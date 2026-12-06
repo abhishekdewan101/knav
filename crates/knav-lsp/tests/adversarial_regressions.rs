@@ -1,8 +1,11 @@
 use knav_android::{AndroidResourceIndex, ResourceKind};
-use knav_index::BuildOptions;
+use knav_index::{BuildOptions, DeclId};
 use knav_lsp::{dispatch_request, path_to_uri, LspEngine};
 use knav_project::WorkspaceModel;
-use knav_resolve::{find_implementations, plan_rename, resolve_at, ResolvedTarget};
+use knav_resolve::{
+    find_implementations, plan_rename, resolve_at, resolve_at_with_mode, ResolveMode,
+    ResolvedTarget,
+};
 use knav_syntax::{kotlin::parse_kotlin, DeclKind, Visibility};
 use lsp_server::{ErrorCode, Request, RequestId};
 use lsp_types::*;
@@ -1567,4 +1570,483 @@ fun Screen(state: UiState) {
         panic!("expected Tokens");
     };
     assert!(!tokens.data.is_empty());
+}
+
+/// R4-C1 + C2: Renaming an overridden method from one subclass MUST rename sibling subclasses
+/// (`RepoA` -> `Repo` -> `RepoB`); same-arity overloads on the same owner MUST refuse rename;
+/// `find_implementations` MUST separate same-arity overloads by parameter type.
+#[test]
+fn r4_c1_c2_sibling_override_rename_and_same_arity_overload_guard() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kt.join("Repos.kt"),
+        r#"package com.ex
+interface Repo {
+    fun fetch(): String
+    fun parse(x: Int): String
+    fun parse(x: String): String
+}
+class RepoA : Repo {
+    override fun fetch(): String = "a"
+    override fun parse(x: Int): String = "int"
+    override fun parse(x: String): String = "str"
+}
+class RepoB : Repo {
+    override fun fetch(): String = "b"
+    override fun parse(x: Int): String = "intB"
+    override fun parse(x: String): String = "strB"
+}
+fun useRepos(r: Repo, a: RepoA, b: RepoB) {
+    r.fetch()
+    a.fetch()
+    b.fetch()
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Repos.kt")).unwrap();
+
+    // C1: Renaming `fetch` starting at `RepoA.fetch` (line 7, col 18) MUST rename
+    // Repo.fetch (line 2), RepoA.fetch (line 7), RepoB.fetch (line 12), and all 3 call sites (lines 17-19) = 6 edits!
+    let edits = plan_rename(&engine.index, fid, 7, 18, "loadAll").unwrap();
+    let lines: Vec<u32> = edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(
+        lines,
+        vec![2, 7, 12, 17, 18, 19],
+        "expected all 6 sibling/interface/call edits, got {edits:?}"
+    );
+
+    // C2: Same-arity overloads `parse(x: Int)` (line 3, col 9) and `parse(x: String)` (line 4, col 9)
+    // MUST be refused by both `can_rename_at` and `plan_rename`!
+    assert!(
+        knav_resolve::can_rename_at(&engine.index, fid, 3, 9).is_err(),
+        "expected can_rename_at to refuse same-arity overload"
+    );
+    assert!(
+        plan_rename(&engine.index, fid, 3, 9, "decode").is_err(),
+        "expected plan_rename to refuse same-arity overload"
+    );
+
+    // C2: `find_implementations` on `Repo.parse(x: Int)` (line 3, col 9) MUST return ONLY
+    // `RepoA.parse(Int)` (line 8) and `RepoB.parse(Int)` (line 13) — NOT the `String` overloads!
+    let impls = knav_resolve::find_implementations(&engine.index, fid, 3, 9);
+    let impl_lines: Vec<u32> = impls
+        .iter()
+        .map(|d| engine.index.decl(*d).name_span.start_line)
+        .collect();
+    assert_eq!(
+        impl_lines,
+        vec![8, 13],
+        "expected only Int-overload implementations, got {impl_lines:?}"
+    );
+}
+
+/// R4-H3 + H9 + H10: Strict supertypes (no cross-package leaks), Kotlin/Java static nested vs
+/// `inner class` scoping, and instance receiver extension beating Companion method.
+#[test]
+fn r4_h3_h9_h10_strict_supertypes_nested_vs_inner_and_companion_vs_extension() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let ka = root.join("app/src/main/kotlin/com/a");
+    let kb = root.join("app/src/main/kotlin/com/b");
+    let jv = root.join("app/src/main/java/com/a");
+    std::fs::create_dir_all(&ka).unwrap();
+    std::fs::create_dir_all(&kb).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        ka.join("Alpha.kt"),
+        r#"package com.a
+interface Base { fun ping() }
+class Outer {
+    val secret = 42
+    companion object { val TAG = "O" }
+    class Nested {
+        fun bad() = secret
+        fun ok() = TAG
+    }
+    inner class Inner {
+        fun ok() = secret
+    }
+}
+class Widget {
+    companion object {
+        fun render(): String = "companion"
+    }
+}
+fun Widget.render(): String = "extension"
+fun testWidget(w: Widget) {
+    val a = w.render()
+    val b = Widget.render()
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kb.join("Beta.kt"),
+        r#"package com.b
+class SubWithoutImport : Base {
+    override fun ping() {}
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        jv.join("JOuter.java"),
+        r#"package com.a;
+public class JOuter {
+    int instField = 1;
+    static int STATIC_VAL = 2;
+    static class StaticNested {
+        int bad() { return instField; }
+        int ok() { return STATIC_VAL; }
+    }
+    class Inner {
+        int ok() { return instField; }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let afid = engine.index.file_id_for_path(&ka.join("Alpha.kt")).unwrap();
+    let bfid = engine.index.file_id_for_path(&kb.join("Beta.kt")).unwrap();
+    let jfid = engine.index.file_id_for_path(&jv.join("JOuter.java")).unwrap();
+
+    // H3: `com.b.SubWithoutImport : Base` MUST NOT link to unimported `com.a.Base`!
+    let impls = knav_resolve::find_implementations(&engine.index, afid, 1, 11);
+    assert!(impls.is_empty(), "cross-package leak in find_implementations: {impls:?}");
+    let sub_decl = DeclId { file: bfid, idx: 0 };
+    assert!(
+        knav_resolve::type_hierarchy_supertypes(&engine.index, sub_decl).is_empty(),
+        "cross-package leak in type_hierarchy_supertypes"
+    );
+
+    // H9 (Kotlin): `Nested.bad()` (`secret` at line 6, col 21) MUST NOT resolve to `Outer.secret` in Strict mode;
+    // `Nested.ok()` (`TAG` at line 7, col 20) MUST resolve to `Outer.Companion.TAG`;
+    // `Inner.ok()` (`secret` at line 10, col 20) MUST resolve to `Outer.secret`!
+    assert!(
+        resolve_at_with_mode(&engine.index, afid, 6, 21, ResolveMode::Strict).is_none(),
+        "static Nested leaked Outer.secret!"
+    );
+    match resolve_at_with_mode(&engine.index, afid, 7, 20, ResolveMode::Strict).expect("Nested TAG") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.Outer.Companion.TAG"),
+        other => panic!("expected Outer.Companion.TAG, got {other:?}"),
+    }
+    match resolve_at_with_mode(&engine.index, afid, 10, 20, ResolveMode::Strict).expect("Inner secret") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.Outer.secret"),
+        other => panic!("expected Outer.secret, got {other:?}"),
+    }
+
+    // H9 (Java): `StaticNested.bad()` MUST NOT see `instField`; `StaticNested.ok()` sees `STATIC_VAL`;
+    // `Inner.ok()` sees `instField`!
+    assert!(
+        resolve_at_with_mode(&engine.index, jfid, 5, 29, ResolveMode::Strict).is_none(),
+        "Java StaticNested leaked instField!"
+    );
+    match resolve_at_with_mode(&engine.index, jfid, 6, 28, ResolveMode::Strict).expect("Java STATIC_VAL") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.JOuter.STATIC_VAL"),
+        other => panic!("expected JOuter.STATIC_VAL, got {other:?}"),
+    }
+    match resolve_at_with_mode(&engine.index, jfid, 9, 28, ResolveMode::Strict).expect("Java Inner instField") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.JOuter.instField"),
+        other => panic!("expected JOuter.instField, got {other:?}"),
+    }
+
+    // H10: `w.render()` (line 20, col 15) MUST resolve to extension `com.a.render`,
+    // whereas `Widget.render()` (line 21, col 20) MUST resolve to `com.a.Widget.Companion.render`!
+    match resolve_at_with_mode(&engine.index, afid, 20, 15, ResolveMode::Strict).expect("w.render") {
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.a.render");
+            assert!(engine.index.decl(d).modifiers.is_extension);
+        }
+        other => panic!("expected extension com.a.render, got {other:?}"),
+    }
+    match resolve_at_with_mode(&engine.index, afid, 21, 20, ResolveMode::Strict).expect("Widget.render") {
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.a.Widget.Companion.render");
+        }
+        other => panic!("expected Widget.Companion.render, got {other:?}"),
+    }
+}
+
+/// R4-H6, H7, H8, H11, H14, H15, H17, H18: Scoped smart casts & word-boundary `return`,
+/// strict semantic tokens (no unresolved leaks), `@Suppress("internal_api")` ctor visibility,
+/// `data class .copy` token & rename rejection, `var`/Java mutability, qualified annotation,
+/// type parameter decl/where, `const val` static, and `@Deprecated`.
+#[test]
+fn r4_h6_to_h18_semantic_tokens_hover_and_syntax_precision() {
+    use knav_resolve::semantic_tokens::*;
+    use knav_syntax::Visibility;
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let ka = root.join("app/src/main/kotlin/com/a");
+    let kb = root.join("app/src/main/kotlin/com/b");
+    let jv = root.join("app/src/main/java/com/a");
+    std::fs::create_dir_all(&ka).unwrap();
+    std::fs::create_dir_all(&kb).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kb.join("Hidden.kt"),
+        "package com.b\nval secretGlobal = 999\n",
+    )
+    .unwrap();
+    std::fs::write(
+        jv.join("JMut.java"),
+        r#"package com.a;
+public class JMut {
+    public int mutField = 1;
+    public final int roField = 2;
+    public void run() {
+        int mutLocal = 3;
+        final int roLocal = 4;
+        int x = mutLocal + roLocal;
+    }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ka.join("Check.kt"),
+        r#"package com.a
+annotation class MyAnn
+interface BaseTag { val tag: String }
+class Svc(@Suppress("internal_api") val api: String, override val tag: String) : BaseTag
+data class Item(val id: Int)
+sealed interface Ui
+data class Ready(val msg: String) : Ui
+class Holder(val state: Ui)
+const val LIMIT = 10
+@Deprecated("old")
+fun legacy() {}
+fun returnEarly() {}
+@com.a.MyAnn
+fun <T> genericFn(x: T) where T : Any {}
+fun testAll(state: Ui, holder: Holder, item: Item) {
+    var counter = 0
+    counter = 1
+    if (state is Ready) {
+        val a = holder.state
+        val state = 42
+        val b = state
+    }
+    if (state !is Ready) returnEarly()
+    val afterNonTerm = state
+    val c = item.copy(id = 2)
+    legacy()
+    val u = secretGlobal
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&ka.join("Check.kt")).unwrap();
+    let jfid = engine.index.file_id_for_path(&jv.join("JMut.java")).unwrap();
+    let f = engine.index.file(fid);
+
+    // H11: `@Suppress("internal_api") val api` is Public (not Internal!), `override val tag` has is_override = true
+    let api_decl = f.summary.decls.iter().find(|d| d.name == "api").expect("api decl");
+    assert_eq!(api_decl.visibility, Visibility::Public, "api visibility corrupted by @Suppress");
+    let tag_decl = f.summary.decls.iter().find(|d| d.name == "tag" && d.parent_idx.is_some() && d.modifiers.is_override);
+    assert!(tag_decl.is_some(), "override val tag missing is_override modifier");
+
+    let toks = collect_semantic_tokens(&engine.index, fid);
+
+    // H6: `holder.state` (line 18) and shadowed `state` (line 20) MUST NOT have MOD_SMART_CAST!
+    assert!(
+        !toks.iter().any(|t| t.span.start_line == 18 && (t.modifiers & MOD_SMART_CAST) != 0),
+        "holder.state got bogus MOD_SMART_CAST!"
+    );
+    assert!(
+        !toks.iter().any(|t| t.span.start_line == 20 && (t.modifiers & MOD_SMART_CAST) != 0),
+        "shadowed local `state` got bogus MOD_SMART_CAST!"
+    );
+    let hover_holder_state = knav_resolve::hover_at(&engine.index, fid, 18, 24).expect("hover holder.state");
+    assert!(!hover_holder_state.markdown.contains("smart cast"), "holder.state hover had bogus smart cast");
+
+    // H7: `if (state !is Ready) returnEarly()` MUST NOT smart-cast `state` on line 23!
+    assert!(
+        !toks.iter().any(|t| t.span.start_line == 23 && (t.modifiers & MOD_SMART_CAST) != 0),
+        "returnEarly() triggered bogus smart cast!"
+    );
+
+    // H8: Unimported `secretGlobal` on line 26 MUST NOT emit any semantic token!
+    assert!(
+        !toks.iter().any(|t| t.span.start_line == 26 && t.span.start_col >= 12),
+        "unimported secretGlobal leaked semantic token!"
+    );
+
+    // H14: `item.copy(...)` on line 24 emits TOK_METHOD (not TOK_CLASS) and refuses rename!
+    let copy_tok = toks
+        .iter()
+        .find(|t| t.span.start_line == 24 && t.span.start_col == 17)
+        .expect("copy token");
+    assert_eq!(copy_tok.token_type, TOK_METHOD, "data class copy should be TOK_METHOD");
+    let rename_err = knav_resolve::can_rename_at(&engine.index, fid, 24, 18).unwrap_err();
+    assert!(rename_err.contains("copy"), "unexpected rename err: {rename_err}");
+
+    // H15: Kotlin `var counter` hover displays `var` (not `val`), and Java mutability works!
+    let hover_var = knav_resolve::hover_at(&engine.index, fid, 16, 6).expect("hover counter");
+    assert!(hover_var.markdown.contains("var counter"), "expected `var counter` in hover: {}", hover_var.markdown);
+    let jtoks = collect_semantic_tokens(&engine.index, jfid);
+    assert!(jtoks.iter().any(|t| t.span.start_line == 2 && (t.modifiers & MOD_MUTABLE) != 0), "Java mutField should be MOD_MUTABLE");
+    assert!(jtoks.iter().any(|t| t.span.start_line == 3 && (t.modifiers & MOD_READONLY) != 0), "Java roField should be MOD_READONLY");
+    assert!(jtoks.iter().any(|t| t.span.start_line == 5 && (t.modifiers & MOD_MUTABLE) != 0), "Java mutLocal should be MOD_MUTABLE");
+    assert!(jtoks.iter().any(|t| t.span.start_line == 6 && (t.modifiers & MOD_READONLY) != 0), "Java roLocal should be MOD_READONLY");
+
+    // H17: `@com.a.MyAnn` (line 12): ONLY `MyAnn` is TOK_DECORATOR (not `com` or `a`);
+    // `<T>` decl + `x: T` + `where T` on line 13 all emit TOK_TYPE_PARAM!
+    let line12_decs: Vec<_> = toks
+        .iter()
+        .filter(|t| t.span.start_line == 12 && t.token_type == TOK_DECORATOR)
+        .collect();
+    assert_eq!(line12_decs.len(), 1, "only final segment of @com.a.MyAnn should be decorator: {line12_decs:?}");
+    let line13_tps: Vec<_> = toks
+        .iter()
+        .filter(|t| t.span.start_line == 13 && t.token_type == TOK_TYPE_PARAM)
+        .collect();
+    assert_eq!(line13_tps.len(), 3, "expected 3 TOK_TYPE_PARAM spans (<T>, : T, where T), got {line13_tps:?}");
+
+    // H18: `const val LIMIT` (line 8) has MOD_STATIC | MOD_READONLY; `legacy()` (line 25) has MOD_DEPRECATED!
+    let limit_tok = toks.iter().find(|t| t.span.start_line == 8 && t.token_type == TOK_PROPERTY).expect("LIMIT tok");
+    assert_ne!(limit_tok.modifiers & MOD_STATIC, 0, "const val LIMIT should have MOD_STATIC");
+    let legacy_tok = toks.iter().find(|t| t.span.start_line == 25).expect("legacy() tok");
+    assert_ne!(legacy_tok.modifiers & MOD_DEPRECATED, 0, "@Deprecated legacy() should have MOD_DEPRECATED");
+}
+
+/// R4-H12 + H16: TOML version ranges like `"[1.0,2.0)"` do not swallow the rest of `libs.versions.toml`;
+/// symlinked Android `res/` directories and `didSave` `params.text` update `AndroidResourceIndex`.
+#[test]
+fn r4_h12_h16_toml_version_range_and_symlink_didsave_xml() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("gradle")).unwrap();
+    std::fs::write(
+        root.join("gradle/libs.versions.toml"),
+        r#"[versions]
+ranged = "[1.0,2.0)"
+compose = "1.7.0"
+
+[libraries]
+compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
+"#,
+    )
+    .unwrap();
+
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let real_res = root.join("shared_res/values");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&real_res).unwrap();
+    let xml_real = real_res.join("strings.xml");
+    std::fs::write(
+        &xml_real,
+        r#"<resources><string name="from_symlink">Hello</string></resources>"#,
+    )
+    .unwrap();
+    let linked_res = root.join("app/src/main/res");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("shared_res"), &linked_res).unwrap();
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(&linked_res).unwrap();
+
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kt.join("ResUse.kt"),
+        "package com.ex\nval a = R.string.from_symlink\nval b = R.string.from_didsave\n",
+    )
+    .unwrap();
+
+    // H12: Static Gradle parser still discovers modules & catalog cleanly after `"[1.0,2.0)"`
+    let project = WorkspaceModel::discover_static_only(root).unwrap();
+    assert!(
+        project.modules.iter().any(|m| m.gradle_path == ":app"),
+        "expected :app module"
+    );
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("ResUse.kt")).unwrap();
+
+    // H16a: Symlinked res/ directory is indexed cleanly at startup
+    #[cfg(unix)]
+    {
+        match resolve_at(&engine.index, fid, 1, 20).expect("R.string.from_symlink") {
+            ResolvedTarget::AndroidResource { name, .. } => assert_eq!(name, "from_symlink"),
+            other => panic!("expected from_symlink, got {other:?}"),
+        }
+    }
+
+    // H16b: `didSave` with `params.text` updates AndroidResourceIndex from `params.text` immediately!
+    let xml_via_link = linked_res.join("values/strings.xml");
+    engine.handle_did_save(DidSaveTextDocumentParams {
+        text_document: TextDocumentIdentifier {
+            uri: path_to_uri(&xml_via_link).unwrap(),
+        },
+        text: Some(
+            r#"<resources>
+    <string name="from_symlink">Hello</string>
+    <string name="from_didsave">Saved Text</string>
+</resources>"#
+                .to_string(),
+        ),
+    });
+    match resolve_at(&engine.index, fid, 2, 20).expect("R.string.from_didsave after didSave") {
+        ResolvedTarget::AndroidResource { name, entries, .. } => {
+            assert_eq!(name, "from_didsave");
+            assert_eq!(entries[0].value_preview.as_deref(), Some("Saved Text"));
+        }
+        other => panic!("expected from_didsave, got {other:?}"),
+    }
 }

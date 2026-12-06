@@ -1,5 +1,5 @@
 use crate::resolve::{
-    find_smart_cast, resolve_occurrence_with_mode, ResolveMode, ResolvedTarget,
+    active_smart_cast, resolve_occurrence_with_mode, ResolveMode, ResolvedTarget,
 };
 use knav_binary::BinaryClassKind;
 use knav_index::{FileId, WorkspaceIndex};
@@ -119,13 +119,13 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
         }
 
         let is_decl = occ.kind == OccKind::DeclName;
-        let is_smart_cast = !is_decl
-            && find_smart_cast(&file.summary.smart_casts, &occ.name, occ.span.start_byte).is_some();
 
-        let Some(target) = resolve_occurrence_with_mode(idx, file_id, occ, ResolveMode::Lenient)
+        let Some(target) = resolve_occurrence_with_mode(idx, file_id, occ, ResolveMode::Strict)
         else {
             continue;
         };
+
+        let is_smart_cast = !is_decl && active_smart_cast(idx, file_id, occ, &target).is_some();
 
         let mut mods = if is_decl { MOD_DECLARATION } else { 0 };
         if is_smart_cast {
@@ -160,47 +160,60 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
             }
             ResolvedTarget::WorkspaceDecl(did) => {
                 let d = idx.decl(did);
-                if d.modifiers.is_composable {
-                    mods |= MOD_COMPOSABLE;
-                }
-                if d.modifiers.is_suspend {
-                    mods |= MOD_ASYNC;
-                }
-                if d.modifiers.is_extension {
-                    mods |= MOD_EXTENSION;
-                }
-                if d.modifiers.is_abstract {
-                    mods |= MOD_ABSTRACT;
-                }
-                if d.modifiers.is_static
-                    || matches!(d.kind, DeclKind::Object | DeclKind::CompanionObject)
+                // Synthesized `data class` `.copy(...)` resolves to the class for named-arg unification,
+                // but should be highlighted as a method call rather than a class reference!
+                if occ.kind == OccKind::MemberCall
+                    && occ.name == "copy"
+                    && d.modifiers.is_data
+                    && d.kind.is_type()
                 {
-                    mods |= MOD_STATIC;
-                }
-                match d.kind {
-                    DeclKind::Class | DeclKind::Object | DeclKind::CompanionObject => TOK_CLASS,
-                    DeclKind::Interface => TOK_INTERFACE,
-                    DeclKind::EnumClass => TOK_ENUM,
-                    DeclKind::EnumEntry => {
-                        mods |= MOD_READONLY | MOD_STATIC;
-                        TOK_ENUM_MEMBER
+                    TOK_METHOD
+                } else {
+                    if d.modifiers.is_composable {
+                        mods |= MOD_COMPOSABLE;
                     }
-                    DeclKind::AnnotationClass => TOK_DECORATOR,
-                    DeclKind::TypeAlias => TOK_TYPE,
-                    DeclKind::Function | DeclKind::Constructor => {
-                        if d.parent_idx.is_some() && !d.modifiers.is_extension {
-                            TOK_METHOD
-                        } else {
-                            TOK_FUNCTION
-                        }
+                    if d.modifiers.is_suspend {
+                        mods |= MOD_ASYNC;
                     }
-                    DeclKind::Property | DeclKind::Field => {
-                        if d.modifiers.is_mutable {
-                            mods |= MOD_MUTABLE;
-                        } else {
-                            mods |= MOD_READONLY;
+                    if d.modifiers.is_extension {
+                        mods |= MOD_EXTENSION;
+                    }
+                    if d.modifiers.is_abstract {
+                        mods |= MOD_ABSTRACT;
+                    }
+                    if d.modifiers.is_deprecated {
+                        mods |= MOD_DEPRECATED;
+                    }
+                    if d.modifiers.is_static
+                        || matches!(d.kind, DeclKind::Object | DeclKind::CompanionObject)
+                    {
+                        mods |= MOD_STATIC;
+                    }
+                    match d.kind {
+                        DeclKind::Class | DeclKind::Object | DeclKind::CompanionObject => TOK_CLASS,
+                        DeclKind::Interface => TOK_INTERFACE,
+                        DeclKind::EnumClass => TOK_ENUM,
+                        DeclKind::EnumEntry => {
+                            mods |= MOD_READONLY | MOD_STATIC;
+                            TOK_ENUM_MEMBER
                         }
-                        TOK_PROPERTY
+                        DeclKind::AnnotationClass => TOK_DECORATOR,
+                        DeclKind::TypeAlias => TOK_TYPE,
+                        DeclKind::Function | DeclKind::Constructor => {
+                            if d.parent_idx.is_some() && !d.modifiers.is_extension {
+                                TOK_METHOD
+                            } else {
+                                TOK_FUNCTION
+                            }
+                        }
+                        DeclKind::Property | DeclKind::Field => {
+                            if d.modifiers.is_mutable {
+                                mods |= MOD_MUTABLE;
+                            } else {
+                                mods |= MOD_READONLY;
+                            }
+                            TOK_PROPERTY
+                        }
                     }
                 }
             }
@@ -234,8 +247,13 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
                                 mods |= MOD_STATIC;
                             }
                             if !m.is_method {
-                                mods |= MOD_READONLY;
-                                if cls.kind == BinaryClassKind::Enum {
+                                if m.is_mutable {
+                                    mods |= MOD_MUTABLE;
+                                } else {
+                                    mods |= MOD_READONLY;
+                                }
+                                if m.is_enum_entry {
+                                    mods |= MOD_STATIC;
                                     TOK_ENUM_MEMBER
                                 } else {
                                     TOK_PROPERTY

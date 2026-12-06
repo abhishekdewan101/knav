@@ -215,7 +215,7 @@ impl LspEngine {
 
     pub fn handle_did_save(&mut self, params: DidSaveTextDocumentParams) {
         if let Some(path) = uri_to_path(&params.text_document.uri) {
-            if self.try_sync_android_resource(&path, false) {
+            if self.try_sync_android_resource(&path, false, params.text.as_deref()) {
                 return;
             }
             let text = params
@@ -254,7 +254,7 @@ impl LspEngine {
             };
             match change.typ {
                 FileChangeType::DELETED => {
-                    if self.try_sync_android_resource(&path, true) {
+                    if self.try_sync_android_resource(&path, true, None) {
                         continue;
                     }
                     if let Some(fid) = self.index.file_id_for_path(&path) {
@@ -263,7 +263,7 @@ impl LspEngine {
                     self.index.remove_file(&path);
                 }
                 FileChangeType::CREATED | FileChangeType::CHANGED => {
-                    if self.try_sync_android_resource(&path, false) {
+                    if self.try_sync_android_resource(&path, false, None) {
                         continue;
                     }
                     if let Some(fid) = self.index.file_id_for_path(&path) {
@@ -280,7 +280,12 @@ impl LspEngine {
         }
     }
 
-    fn try_sync_android_resource(&mut self, path: &Path, is_deleted: bool) -> bool {
+    fn try_sync_android_resource(
+        &mut self,
+        path: &Path,
+        is_deleted: bool,
+        text_override: Option<&str>,
+    ) -> bool {
         let canon = knav_index::canonicalize_best_effort(path);
         for m in &self.index.project.modules {
             for ss in &m.source_sets {
@@ -290,10 +295,11 @@ impl LspEngine {
                         if is_deleted {
                             self.index.android_res.remove_file(&canon);
                         } else {
-                            self.index.android_res.update_file(
+                            self.index.android_res.update_file_with_text(
                                 m.id.0,
                                 m.namespace.as_deref(),
                                 &canon,
+                                text_override,
                             );
                         }
                         return true;

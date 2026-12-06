@@ -191,9 +191,10 @@ impl<'a> JavaCtx<'a> {
         }
     }
 
-    fn extract_mods(&self, node: Node) -> (Visibility, DeclModifiers) {
+    fn extract_mods(&self, node: Node) -> (Visibility, DeclModifiers, bool) {
         let mut vis = Visibility::Public;
         let mut mods = DeclModifiers::default();
+        let mut is_final = false;
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             if ch.kind() == "modifiers" {
@@ -204,6 +205,9 @@ impl<'a> JavaCtx<'a> {
                         if ann == "@Override" || ann.ends_with(".Override") {
                             mods.is_override = true;
                         }
+                        if ann == "@Deprecated" || ann.starts_with("@Deprecated(") || ann.contains(".Deprecated") {
+                            mods.is_deprecated = true;
+                        }
                     } else {
                         match self.text(m).trim() {
                             "private" => vis = Visibility::Private,
@@ -211,23 +215,27 @@ impl<'a> JavaCtx<'a> {
                             "abstract" => mods.is_abstract = true,
                             "static" => mods.is_static = true,
                             "sealed" => mods.is_sealed = true,
+                            "final" => is_final = true,
                             _ => {}
                         }
                     }
                 }
             }
         }
-        (vis, mods)
+        (vis, mods, is_final)
     }
 
     fn handle_type_decl(&mut self, node: Node, enclosing: Option<u32>) {
-        let (vis, mods) = self.extract_mods(node);
+        let (vis, mut mods, _) = self.extract_mods(node);
         let kind = match node.kind() {
             "interface_declaration" => DeclKind::Interface,
             "enum_declaration" => DeclKind::EnumClass,
             "annotation_type_declaration" => DeclKind::AnnotationClass,
             _ => DeclKind::Class,
         };
+        if enclosing.is_some() && !mods.is_static && kind == DeclKind::Class {
+            mods.is_inner = true;
+        }
         let Some(name_node) = node.child_by_field_name("name") else {
             return;
         };
@@ -329,7 +337,7 @@ impl<'a> JavaCtx<'a> {
     }
 
     fn handle_method(&mut self, node: Node, enclosing: Option<u32>) {
-        let (vis, mods) = self.extract_mods(node);
+        let (vis, mods, _) = self.extract_mods(node);
         let Some(nn) = node.child_by_field_name("name") else {
             return;
         };
@@ -465,7 +473,8 @@ impl<'a> JavaCtx<'a> {
     }
 
     fn handle_field(&mut self, node: Node, enclosing: Option<u32>) {
-        let (vis, mods) = self.extract_mods(node);
+        let (vis, mut mods, is_final) = self.extract_mods(node);
+        mods.is_mutable = !is_final;
         let ty = node
             .child_by_field_name("type")
             .map(|t| self.text(t).trim().to_string());
@@ -514,6 +523,8 @@ impl<'a> JavaCtx<'a> {
     }
 
     fn handle_local_var(&mut self, node: Node, enclosing: Option<u32>) {
+        let (_, _, is_final) = self.extract_mods(node);
+        let is_mutable = !is_final;
         let ty = node
             .child_by_field_name("type")
             .map(|t| self.text(t).trim().to_string())
@@ -546,7 +557,7 @@ impl<'a> JavaCtx<'a> {
                         init_hint,
                         is_param: false,
                         is_implicit: false,
-                        is_mutable: false,
+                        is_mutable,
                     });
                     self.occurrences.push(IdentOccurrence {
                         name,

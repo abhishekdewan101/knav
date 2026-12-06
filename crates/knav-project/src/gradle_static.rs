@@ -676,8 +676,31 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
                     accum.push(' ');
                 }
                 accum.push_str(trimmed);
+                let mut in_double = false;
+                let mut in_single = false;
+                let mut escaped = false;
                 for ch in trimmed.chars() {
+                    if escaped {
+                        escaped = false;
+                        continue;
+                    }
+                    if in_double {
+                        if ch == '\\' {
+                            escaped = true;
+                        } else if ch == '"' {
+                            in_double = false;
+                        }
+                        continue;
+                    }
+                    if in_single {
+                        if ch == '\'' {
+                            in_single = false;
+                        }
+                        continue;
+                    }
                     match ch {
+                        '"' => in_double = true,
+                        '\'' => in_single = true,
                         '{' => open_braces += 1,
                         '}' => open_braces -= 1,
                         '[' => open_brackets += 1,
@@ -967,6 +990,36 @@ mod tests {
         assert_eq!(
             model.module(fy_id).unwrap().namespace.as_deref(),
             Some("com.example.feature.foryou")
+        );
+    }
+
+    #[test]
+    fn toml_quoted_brackets_do_not_swallow_libraries() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::write(
+            root.join("gradle/libs.versions.toml"),
+            r#"[versions]
+ranged = "[1.0,2.0)"
+compose = "1.7.0"
+
+[libraries]
+range-lib = { module = "com.ex:ranged", version = "[1.0,2.0)" }
+compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
+"#,
+        )
+        .unwrap();
+
+        let cat = parse_version_catalogs(root);
+        assert_eq!(
+            cat.libraries.get("compose.ui"),
+            Some(&(
+                "androidx.compose.ui".to_string(),
+                "ui".to_string(),
+                Some("1.7.0".to_string())
+            )),
+            "compose-ui library after quoted bracket range should parse cleanly"
         );
     }
 }

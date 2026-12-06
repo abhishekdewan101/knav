@@ -1,0 +1,64 @@
+[
+  {
+    "token_type": "function",
+    "token_modifiers": ["composable"],
+    "style": ["function.composable", "function"],
+    "foreground_color": "#57B9A5"
+  },
+  {
+    "token_type": "method",
+    "token_modifiers": ["composable"],
+    "style": ["function.composable", "function"],
+    "foreground_color": "#57B9A5"
+  },
+  {
+    "token_type": "property",
+    "token_modifiers": ["composable"],
+    "style": ["function.composable", "property"],
+    "foreground_color": "#57B9A5"
+  },
+  {
+    "token_modifiers": ["extension"],
+    "font_style": "italic"
+  },
+  {
+    "token_modifiers": ["async"],
+    "foreground_color": "#6BC4E8",
+    "font_style": "italic"
+  },
+  {
+    "token_type": "parameter",
+    "token_modifiers": ["namedArgument"],
+    "foreground_color": "#6FA8DC"
+  },
+  {
+    "token_modifiers": ["androidResource"],
+    "foreground_color": "#C69CF5",
+    "font_style": "italic"
+  },
+  {
+    "token_modifiers": ["smartCast"],
+    "background_color": "#1E3A2F"
+  },
+  {
+    "token_modifiers": ["mutable"],
+    "underline": true
+  },
+  {
+    "token_modifiers": ["deprecated"],
+    "strikethrough": true
+  },
+  {
+    "token_type": "interface",
+    "foreground_color": "#7AC79B"
+  },
+  {
+    "token_type": "decorator",
+    "foreground_color": "#D9C35B"
+  },
+  {
+    "token_type": "enumMember",
+    "foreground_color": "#C69CF5",
+    "font_style": "italic"
+  }
+]

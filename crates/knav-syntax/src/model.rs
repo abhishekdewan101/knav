@@ -113,6 +113,8 @@ pub struct DeclModifiers {
     pub is_static: bool,
     pub is_extension: bool,
     pub is_mutable: bool,
+    pub is_inner: bool,
+    pub is_deprecated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

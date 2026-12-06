@@ -1,5 +1,5 @@
 use crate::resolve::{
-    find_smart_cast, infer_decl_type, infer_local_binding_type, resolve_at, ResolvedTarget,
+    active_smart_cast, infer_decl_type, infer_local_binding_type, resolve_at, ResolvedTarget,
 };
 use knav_index::{DeclId, FileId, WorkspaceIndex};
 use knav_syntax::{DeclKind, DeclSummary, TextSpan};
@@ -24,24 +24,24 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
     let enclosing = occ_opt.and_then(|o| o.enclosing_decl);
     let target = resolve_at(idx, file_id, line, col)?;
 
-    let markdown = match target {
+    let markdown = match &target {
         ResolvedTarget::WorkspaceDecl(did) => {
-            let mut base = format_decl_hover(idx, did);
+            let mut base = format_decl_hover(idx, *did);
             if let Some(occ) = occ_opt {
-                if let Some(sc) = find_smart_cast(&file.summary.smart_casts, &occ.name, occ.span.start_byte) {
+                if let Some(sc) = active_smart_cast(idx, file_id, occ, &target) {
                     base.push_str(&format!("\n\n*(smart cast to `{}`)*", sc.cast_type));
                 }
             }
             base
         }
         ResolvedTarget::LocalVar {
-            file,
+            file: lf,
             binding_idx,
             name,
             ..
         } => {
-            let f = idx.file(file);
-            let lb = &f.summary.locals[binding_idx];
+            let f = idx.file(*lf);
+            let lb = &f.summary.locals[*binding_idx];
             let enc = enclosing.or_else(|| {
                 f.summary
                     .decls
@@ -51,13 +51,19 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                     .find(|(_, d)| d.full_span.contains_byte(lb.decl_span.start_byte))
                     .map(|(i, _)| i as u32)
             });
-            let ty = infer_local_binding_type(idx, file, lb, enc, 0)
+            let ty = infer_local_binding_type(idx, *lf, lb, enc, 0)
                 .map(|t| t.format())
                 .unwrap_or_else(|| "Unknown".to_string());
-            let kind = if lb.is_param { "parameter" } else { "val" };
+            let kind = if lb.is_param {
+                "parameter"
+            } else if lb.is_mutable {
+                "var"
+            } else {
+                "val"
+            };
             let mut md = format!("```kotlin\n{kind} {name}: {ty}\n```");
             if let Some(occ) = occ_opt {
-                if let Some(sc) = find_smart_cast(&f.summary.smart_casts, &occ.name, occ.span.start_byte) {
+                if let Some(sc) = active_smart_cast(idx, file_id, occ, &target) {
                     md.push_str(&format!("\n*(smart cast to `{}`)*", sc.cast_type));
                 }
             }
@@ -66,11 +72,11 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
         ResolvedTarget::NamedParam {
             decl, param_name, ..
         } => {
-            let d = idx.decl(decl);
+            let d = idx.decl(*decl);
             let ty = d
                 .params
                 .iter()
-                .find(|p| p.name == param_name)
+                .find(|p| &p.name == param_name)
                 .and_then(|p| p.type_ref.as_deref())
                 .unwrap_or("Any");
             format!(
@@ -103,9 +109,10 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
             sb
         }
         ResolvedTarget::BinarySymbol { fqn, member_name } => {
-            if let Some(cls) = idx.binary.lookup_fqn(&fqn) {
-                if let Some(ref mname) = member_name {
+            if let Some(cls) = idx.binary.lookup_fqn(fqn) {
+                if let Some(mname) = member_name {
                     if let Some(m) = cls.members.iter().find(|m| &m.name == mname) {
+                        let comp = if m.is_composable { "@Composable " } else { "" };
                         let susp = if m.is_suspend { "suspend " } else { "" };
                         let recv = m
                             .receiver_type
@@ -114,13 +121,14 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                             .unwrap_or_default();
                         let sig = if m.is_method {
                             format!(
-                                "{susp}fun {recv}{}({}): {}",
+                                "{comp}{susp}fun {recv}{}({}): {}",
                                 m.name,
                                 m.param_types.join(", "),
                                 m.return_type
                             )
                         } else {
-                            format!("val {recv}{}: {}", m.name, m.return_type)
+                            let kw = if m.is_mutable { "var" } else { "val" };
+                            format!("{comp}{kw} {recv}{}: {}", m.name, m.return_type)
                         };
                         format!(
                             "```kotlin\n{sig}\n```\nLibrary: `{}` (`{}`)",
@@ -196,7 +204,13 @@ pub fn format_decl_signature(d: &DeclSummary) -> String {
         DeclKind::AnnotationClass => "annotation class",
         DeclKind::TypeAlias => "typealias",
         DeclKind::Function => "fun",
-        DeclKind::Property => "val",
+        DeclKind::Property => {
+            if d.modifiers.is_mutable {
+                "var"
+            } else {
+                "val"
+            }
+        }
         DeclKind::Field => "field",
         DeclKind::Constructor => "constructor",
     };

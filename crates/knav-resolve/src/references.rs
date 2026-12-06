@@ -1,9 +1,10 @@
 use crate::resolve::{
-    resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode, resolve_type_target,
+    resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode, resolve_type_target_with_mode,
     ResolveMode, ResolvedTarget, TargetIdentity,
 };
+use crate::types::TypeExpr;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
-use knav_syntax::{OccKind, TextSpan, Visibility};
+use knav_syntax::{DeclKind, OccKind, ParamSummary, TextSpan, Visibility};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::PathBuf;
@@ -390,7 +391,7 @@ pub fn find_implementations_for_decl(idx: &WorkspaceIndex, target_decl: DeclId) 
                 if md.name == d.name
                     && md.kind == d.kind
                     && md.visibility != Visibility::Private
-                    && md.params.len() == d.params.len()
+                    && params_signature_compatible(&md.params, &d.params)
                 {
                     impls.push(m);
                 }
@@ -405,11 +406,19 @@ pub fn find_implementations_for_decl(idx: &WorkspaceIndex, target_decl: DeclId) 
 }
 
 pub fn type_hierarchy_supertypes(idx: &WorkspaceIndex, type_decl: DeclId) -> Vec<DeclId> {
+    type_hierarchy_supertypes_with_mode(idx, type_decl, ResolveMode::Strict)
+}
+
+fn type_hierarchy_supertypes_with_mode(
+    idx: &WorkspaceIndex,
+    type_decl: DeclId,
+    mode: ResolveMode,
+) -> Vec<DeclId> {
     let d = idx.decl(type_decl);
     let mut out = Vec::new();
     for sup in &d.supertypes {
         if let Some(ResolvedTarget::WorkspaceDecl(sid)) =
-            resolve_type_target(idx, type_decl.file, sup, d.parent_idx)
+            resolve_type_target_with_mode(idx, type_decl.file, sup, d.parent_idx, mode)
         {
             out.push(sid);
         }
@@ -418,22 +427,40 @@ pub fn type_hierarchy_supertypes(idx: &WorkspaceIndex, type_decl: DeclId) -> Vec
 }
 
 pub fn type_hierarchy_subtypes(idx: &WorkspaceIndex, type_decl: DeclId) -> Vec<DeclId> {
+    type_hierarchy_subtypes_with_mode(idx, type_decl, ResolveMode::Strict)
+}
+
+fn type_hierarchy_subtypes_with_mode(
+    idx: &WorkspaceIndex,
+    type_decl: DeclId,
+    mode: ResolveMode,
+) -> Vec<DeclId> {
     let d = idx.decl(type_decl);
     idx.direct_subtypes_of(&d.name)
         .iter()
         .copied()
-        .filter(|&sub| sub != type_decl && type_hierarchy_supertypes(idx, sub).contains(&type_decl))
+        .filter(|&sub| {
+            sub != type_decl && type_hierarchy_supertypes_with_mode(idx, sub, mode).contains(&type_decl)
+        })
         .collect()
 }
 
 fn collect_all_subtypes(idx: &WorkspaceIndex, root_type: DeclId) -> Vec<DeclId> {
+    collect_all_subtypes_with_mode(idx, root_type, ResolveMode::Strict)
+}
+
+fn collect_all_subtypes_with_mode(
+    idx: &WorkspaceIndex,
+    root_type: DeclId,
+    mode: ResolveMode,
+) -> Vec<DeclId> {
     let mut visited = FxHashSet::default();
     let mut queue = vec![root_type];
     let mut out = Vec::new();
     visited.insert(root_type);
 
     while let Some(curr) = queue.pop() {
-        for sub in type_hierarchy_subtypes(idx, curr) {
+        for sub in type_hierarchy_subtypes_with_mode(idx, curr, mode) {
             if visited.insert(sub) {
                 out.push(sub);
                 queue.push(sub);
@@ -442,6 +469,40 @@ fn collect_all_subtypes(idx: &WorkspaceIndex, root_type: DeclId) -> Vec<DeclId> 
     }
     out.sort();
     out
+}
+
+fn normalize_param_simple_type(simple: &str) -> &str {
+    match simple {
+        "int" | "Int" | "Integer" => "Int",
+        "long" | "Long" => "Long",
+        "short" | "Short" => "Short",
+        "byte" | "Byte" => "Byte",
+        "boolean" | "Boolean" => "Boolean",
+        "double" | "Double" => "Double",
+        "float" | "Float" => "Float",
+        "char" | "Char" | "Character" => "Char",
+        other => other,
+    }
+}
+
+fn params_signature_compatible(a: &[ParamSummary], b: &[ParamSummary]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    for (pa, pb) in a.iter().zip(b.iter()) {
+        if let (Some(ta), Some(tb)) = (pa.type_ref.as_deref(), pb.type_ref.as_deref()) {
+            let ea = TypeExpr::parse(ta);
+            let eb = TypeExpr::parse(tb);
+            let sa = normalize_param_simple_type(ea.simple_base());
+            let sb = normalize_param_simple_type(eb.simple_base());
+            let a_is_tp = sa.len() == 1 && sa.chars().all(|c| c.is_ascii_uppercase());
+            let b_is_tp = sb.len() == 1 && sb.chars().all(|c| c.is_ascii_uppercase());
+            if sa != sb && !a_is_tp && !b_is_tp {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<DeclId> {
@@ -466,32 +527,48 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
         md.name == d.name
             && md.kind == d.kind
             && md.visibility != Visibility::Private
-            && md.params.len() == d.params.len()
+            && params_signature_compatible(&md.params, &d.params)
     };
 
     // Walk up ONLY strict supertypes (never merge sibling overloads on `parent_id` itself!)
-    let mut up_queue: Vec<DeclId> = type_hierarchy_supertypes(idx, parent_id);
+    // Collect every ancestor declaring the overridden member as a root so sibling subclasses
+    // (`RepoA` -> `Repo` -> `RepoB`) are all included when renaming or finding references from `RepoA`!
+    let mut roots: Vec<DeclId> = vec![parent_id];
+    let mut up_queue: Vec<DeclId> =
+        type_hierarchy_supertypes_with_mode(idx, parent_id, ResolveMode::Strict);
     let mut seen_types = FxHashSet::default();
     seen_types.insert(parent_id);
     while let Some(cur) = up_queue.pop() {
         if !seen_types.insert(cur) {
             continue;
         }
+        let mut matched_here = false;
         for &m in idx.members_of(cur) {
             if matches_override_sig(m) {
                 family.insert(m);
+                matched_here = true;
             }
         }
-        for sup in type_hierarchy_supertypes(idx, cur) {
+        if matched_here {
+            roots.push(cur);
+        }
+        for sup in type_hierarchy_supertypes_with_mode(idx, cur, ResolveMode::Strict) {
             up_queue.push(sup);
         }
     }
 
-    // Walk down strict subtypes
-    for sub in collect_all_subtypes(idx, parent_id) {
-        for &m in idx.members_of(sub) {
-            if matches_override_sig(m) {
-                family.insert(m);
+    // Walk down strict subtypes from EVERY root (including ancestor interfaces/classes)
+    let mut visited_subs = FxHashSet::default();
+    visited_subs.insert(parent_id);
+    for root in roots {
+        for sub in collect_all_subtypes_with_mode(idx, root, ResolveMode::Strict) {
+            if !visited_subs.insert(sub) {
+                continue;
+            }
+            for &m in idx.members_of(sub) {
+                if matches_override_sig(m) {
+                    family.insert(m);
+                }
             }
         }
     }
@@ -604,6 +681,20 @@ pub fn can_rename_at(
                 ));
             }
             let d = idx.decl(*did);
+            if occ.kind == OccKind::MemberCall
+                && occ.name == "copy"
+                && d.modifiers.is_data
+                && d.kind.is_type()
+            {
+                return Err("Cannot rename synthesized data class method `copy`".to_string());
+            }
+            if d.kind == DeclKind::Function && has_same_arity_sibling_overload(idx, *did) {
+                return Err(format!(
+                    "Cannot safely rename `{}` because another overload with {} parameter(s) exists on the same owner",
+                    d.name,
+                    d.params.len()
+                ));
+            }
             let has_sibling_overload = idx
                 .fqn_to_decls
                 .get(&d.fqn)
@@ -762,6 +853,37 @@ pub fn plan_rename(
         return Err("No references found to rename".to_string());
     }
     Ok(edits)
+}
+
+fn has_same_arity_sibling_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
+    let d = idx.decl(did);
+    if d.kind != DeclKind::Function {
+        return false;
+    }
+    let siblings: Vec<DeclId> = if let Some(pidx) = d.parent_idx {
+        idx.members_of(DeclId {
+            file: did.file,
+            idx: pidx,
+        })
+        .to_vec()
+    } else {
+        let pkg = idx.file(did.file).summary.package.clone();
+        idx.pkg_to_decls
+            .get(&(pkg, d.name.clone()))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let arity = d.params.len();
+    siblings.into_iter().any(|sib| {
+        if sib == did {
+            return false;
+        }
+        let sd = idx.decl(sib);
+        sd.kind == DeclKind::Function
+            && sd.name == d.name
+            && sd.params.len() == arity
+            && sd.receiver_type == d.receiver_type
+    })
 }
 
 fn is_valid_identifier(s: &str) -> bool {

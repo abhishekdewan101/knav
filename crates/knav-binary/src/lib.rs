@@ -3,7 +3,7 @@ pub mod kotlin_meta;
 
 use classfile::{
     jvm_descriptor_to_kotlin, map_jvm_internal_to_kotlin, parse_class_file,
-    parse_method_descriptor, ACC_ANNOTATION, ACC_ENUM, ACC_INTERFACE, ACC_PUBLIC,
+    parse_method_descriptor, ACC_ANNOTATION, ACC_ENUM, ACC_FINAL, ACC_INTERFACE, ACC_PUBLIC,
     ACC_STATIC,
 };
 use rayon::prelude::*;
@@ -31,6 +31,8 @@ pub struct BinaryMember {
     pub is_static: bool,
     pub is_suspend: bool,
     pub is_composable: bool,
+    pub is_mutable: bool,
+    pub is_enum_entry: bool,
     pub receiver_type: Option<String>,
     pub param_types: Vec<String>,
     pub return_type: String,
@@ -59,7 +61,7 @@ struct CachedJarData {
     classes: Vec<BinaryClass>,
 }
 
-const CACHE_FORMAT_VERSION: u32 = 7;
+const CACHE_FORMAT_VERSION: u32 = 8;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -476,6 +478,8 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                 is_static,
                 is_suspend,
                 is_composable,
+                is_mutable: false,
+                is_enum_entry: false,
                 receiver_type: receiver_type.clone(),
                 param_types: params,
                 return_type: return_type.clone(),
@@ -521,6 +525,8 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                             is_static: true,
                             is_suspend: false,
                             is_composable,
+                            is_mutable: kt_prop.map_or(false, |p| p.is_var),
+                            is_enum_entry: false,
                             receiver_type: prop_recv,
                             param_types: Vec::new(),
                             return_type: prop_ret,
@@ -541,25 +547,37 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                 is_static: (f.access_flags & ACC_STATIC) != 0,
                 is_suspend: false,
                 is_composable: false,
+                is_mutable: (f.access_flags & ACC_FINAL) == 0,
+                is_enum_entry: (f.access_flags & ACC_ENUM) != 0,
                 receiver_type: None,
                 param_types: Vec::new(),
                 return_type: jvm_descriptor_to_kotlin(&f.descriptor),
             });
         }
 
-        // Also include Kotlin metadata properties from FileFacade / Class that might only have getters in bytecode
+        // Also include Kotlin metadata properties from FileFacade / Class / Object that only have getters in bytecode
+        // (propagating `@Composable` from `getXxx(Composer, int)` and mutability from `IS_VAR` or `setXxx`!)
         if let Some(ref km) = kt_meta {
             for p in &km.properties {
                 if !members
                     .iter()
                     .any(|m| m.name == p.name && !m.is_method && m.receiver_type == p.receiver_type)
                 {
+                    let cap = capitalize_first(&p.name);
+                    let getter = format!("get{cap}");
+                    let setter = format!("set{cap}");
+                    let is_composable_prop = members
+                        .iter()
+                        .any(|m| m.is_method && m.is_composable && (m.name == getter || m.name == p.name));
+                    let has_setter = members.iter().any(|m| m.is_method && m.name == setter);
                     members.push(BinaryMember {
                         name: p.name.clone(),
                         is_method: false,
                         is_static: kind == BinaryClassKind::FileFacade,
                         is_suspend: false,
-                        is_composable: false,
+                        is_composable: is_composable_prop,
+                        is_mutable: p.is_var || has_setter,
+                        is_enum_entry: false,
                         receiver_type: p.receiver_type.clone(),
                         param_types: Vec::new(),
                         return_type: p.return_type.clone().unwrap_or_else(|| "Any".to_string()),
@@ -635,6 +653,14 @@ fn jvm_getter_to_kotlin_prop(method_name: &str) -> Option<String> {
         return None;
     }
     Some(format!("{}{}", first.to_ascii_lowercase(), chars.as_str()))
+}
+
+fn capitalize_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
 }
 
 fn extract_from_sources_jar(
@@ -856,6 +882,8 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         is_static: false,
         is_suspend: false,
         is_composable: false,
+        is_mutable: false,
+        is_enum_entry: false,
         receiver_type: None,
         param_types: Vec::new(),
         return_type: ret.to_string(),
@@ -1006,6 +1034,8 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             is_static: true,
             is_suspend: false,
             is_composable: false,
+            is_mutable: false,
+            is_enum_entry: false,
             receiver_type: None,
             param_types: Vec::new(),
             return_type: ret.to_string(),
