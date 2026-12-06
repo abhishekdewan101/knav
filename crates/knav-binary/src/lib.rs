@@ -189,6 +189,39 @@ impl BinaryIndex {
             .unwrap_or_default()
     }
 
+    /// Look up non-static member extensions (`receiver_type.is_some()`, e.g. `RowScope.weight`,
+    /// `BoxScope.align`, `LazyItemScope.animateItem`) declared on `owner_fqn` or any of its
+    /// binary supertypes/interfaces.
+    pub fn lookup_member_extensions_on(
+        &self,
+        owner_fqn: &str,
+        name: &str,
+    ) -> Vec<(&BinaryClass, &BinaryMember)> {
+        let mut out = Vec::new();
+        let mut visited = rustc_hash::FxHashSet::default();
+        let mut queue = vec![owner_fqn.to_string()];
+        while let Some(fqn) = queue.pop() {
+            if !visited.insert(fqn.clone()) {
+                continue;
+            }
+            let Some(cls) = self.lookup_fqn(&fqn) else {
+                continue;
+            };
+            for mem in &cls.members {
+                if mem.name == name && mem.receiver_type.is_some() {
+                    out.push((cls, mem));
+                }
+            }
+            if let Some(ref sup) = cls.super_fqn {
+                queue.push(sup.clone());
+            }
+            for iface in &cls.interfaces {
+                queue.push(iface.clone());
+            }
+        }
+        out
+    }
+
     /// Resolve a binary class (and optional member) to a real extracted source file from `sources.jar`
     /// or Android SDK sources, falling back to a generated readable Kotlin stub file on disk.
     pub fn materialize_definition(

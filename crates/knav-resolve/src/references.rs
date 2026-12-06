@@ -1,7 +1,7 @@
 use crate::resolve::{
-    collect_receiver_simple_names, expand_typealias, resolve_at, resolve_at_with_mode,
-    resolve_occurrence_with_mode, resolve_type_target_with_mode, ResolveMode, ResolvedTarget,
-    TargetIdentity,
+    collect_receiver_simple_names, enclosing_instance_type_chain, expand_typealias, is_subtype_of,
+    resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode, resolve_type_target_with_mode,
+    ResolveMode, ResolvedTarget, TargetIdentity,
 };
 use crate::types::TypeExpr;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
@@ -42,7 +42,7 @@ pub fn find_references(
     col: u32,
     include_declaration: bool,
 ) -> Vec<ReferenceLocation> {
-    let Some(target) = resolve_at(idx, file_id, line, col) else {
+    let Some(target) = resolve_at_with_mode(idx, file_id, line, col, ResolveMode::Strict) else {
         return Vec::new();
     };
 
@@ -227,8 +227,7 @@ fn find_references_for_local(
                 let fd = idx.decl(fam_did);
                 let matching_param = param_idx
                     .and_then(|pi| fd.params.get(pi))
-                    .filter(|p| p.name == name)
-                    .or_else(|| fd.params.iter().find(|p| p.name == name));
+                    .filter(|p| p.name == name);
                 if let Some(mp) = matching_param {
                     fam_param_spans.insert((fam_did, mp.span));
                     let ff = idx.file(fam_did.file);
@@ -671,6 +670,15 @@ fn receiver_types_override_compatible(
         (Some(ra), Some(rb)) => {
             let ea = expand_typealias(idx, file_a, &TypeExpr::parse(ra), enc_a, ResolveMode::Strict, 0);
             let eb = expand_typealias(idx, file_b, &TypeExpr::parse(rb), enc_b, ResolveMode::Strict, 0);
+            if let (
+                Some(ResolvedTarget::WorkspaceDecl(da)),
+                Some(ResolvedTarget::WorkspaceDecl(db)),
+            ) = (
+                resolve_type_target_with_mode(idx, file_a, &ea.base, enc_a, ResolveMode::Strict),
+                resolve_type_target_with_mode(idx, file_b, &eb.base, enc_b, ResolveMode::Strict),
+            ) {
+                return da == db;
+            }
             // Distinct companion objects (`BaseComp.Companion` vs `SubComp.Companion`) both have
             // `simple_base() == "Companion"` but do NOT inherit from each other — compare their owners!
             fn comp_owner(base: &str) -> Option<&str> {
@@ -711,6 +719,18 @@ fn params_signature_compatible(
         if let (Some(ta), Some(tb)) = (pa.type_ref.as_deref(), pb.type_ref.as_deref()) {
             let ea = expand_typealias(idx, file_a, &TypeExpr::parse(ta), enc_a, ResolveMode::Strict, 0);
             let eb = expand_typealias(idx, file_b, &TypeExpr::parse(tb), enc_b, ResolveMode::Strict, 0);
+            // Kotlin function types erase to `FunctionN` (ignoring optional parameter labels like
+            // `(value: Int) -> Unit` vs `(Int) -> Unit`)!
+            if ea.base.contains("->") && eb.base.contains("->") {
+                let arity_a = ea.function_arity().unwrap_or(0)
+                    + usize::from(ea.function_receiver_type().is_some());
+                let arity_b = eb.function_arity().unwrap_or(0)
+                    + usize::from(eb.function_receiver_type().is_some());
+                if arity_a != arity_b {
+                    return false;
+                }
+                continue;
+            }
             let sa = normalize_param_simple_type(ea.simple_base());
             let sb = normalize_param_simple_type(eb.simple_base());
             let a_is_tp = sa.len() == 1 && sa.chars().all(|c| c.is_ascii_uppercase());
@@ -871,12 +891,21 @@ pub fn call_hierarchy_outgoing(idx: &WorkspaceIndex, source_decl: DeclId) -> Vec
         if occ.enclosing_decl != Some(source_decl.idx) {
             continue;
         }
-        if !matches!(occ.kind, OccKind::Call | OccKind::MemberCall) {
+        if !matches!(
+            occ.kind,
+            OccKind::Call | OccKind::MemberCall | OccKind::CallableRef
+        ) {
             continue;
         }
         if let Some(ResolvedTarget::WorkspaceDecl(callee)) =
             resolve_occurrence_with_mode(idx, source_decl.file, occ, ResolveMode::Strict)
         {
+            if occ.kind == OccKind::CallableRef {
+                let cd = idx.decl(callee);
+                if !cd.kind.is_callable() && !cd.kind.is_type() {
+                    continue;
+                }
+            }
             if callee != source_decl {
                 grouped.entry(callee).or_default().push(occ.span);
             }
@@ -934,15 +963,76 @@ pub fn can_rename_at(
             {
                 return Err("Cannot rename synthesized data class method `copy`".to_string());
             }
+            // Guard same-FQN type + factory function pairs (`class Person(val full: String)` + `fun Person(first, last)`):
+            // renaming one without the other breaks shared imports or collides on overlapping constructor/factory arity.
+            if d.kind.is_type() || d.kind == DeclKind::Function {
+                if let Some(same_fqn) = idx.fqn_to_decls.get(&d.fqn) {
+                    let opposing: Vec<DeclId> = same_fqn
+                        .iter()
+                        .copied()
+                        .filter(|&other| {
+                            other != *did
+                                && ((d.kind.is_type() && idx.decl(other).kind == DeclKind::Function)
+                                    || (d.kind == DeclKind::Function && idx.decl(other).kind.is_type()))
+                        })
+                        .collect();
+                    if !opposing.is_empty() {
+                        if occ.kind == OccKind::ImportRef {
+                            return Err(format!(
+                                "Cannot rename `{}` from a shared import line while a same-named factory/type exists",
+                                d.name
+                            ));
+                        }
+                        for &opp in &opposing {
+                            if arity_ranges_overlap(
+                                arity_range(&d.params),
+                                arity_range(&idx.decl(opp).params),
+                            ) {
+                                return Err(format!(
+                                    "Cannot safely rename `{}` because a same-named factory/type with overlapping arity exists",
+                                    d.name
+                                ));
+                            }
+                        }
+                        let refs = find_references_for_decl(idx, *did, false);
+                        let decl_pkg = &idx.file(did.file).summary.package;
+                        for r in &refs {
+                            let rf = idx.file(r.file_id);
+                            if let Some(rocc) =
+                                rf.summary.occurrences.iter().find(|o| o.span == r.span)
+                            {
+                                if rocc.kind != OccKind::ImportRef
+                                    && &rf.summary.package != decl_pkg
+                                    && rf.summary.imports.iter().any(|imp| {
+                                        !imp.is_wildcard
+                                            && imp.alias.is_none()
+                                            && imp.path == d.fqn
+                                    })
+                                {
+                                    return Err(format!(
+                                        "Cannot safely rename `{}` while another declaration shares `import {}`",
+                                        d.name, d.fqn
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if d.kind == DeclKind::Function && has_same_arity_sibling_overload(idx, *did) {
                 return Err(format!(
                     "Cannot safely rename `{}` because another overload with overlapping arity exists",
                     d.name
                 ));
             }
+            let potential_overloads = if d.kind == DeclKind::Function {
+                collect_potential_overloads(idx, *did)
+            } else {
+                Vec::new()
+            };
             let has_any_overload = d.kind == DeclKind::Function
                 && (idx.fqn_to_decls.get(&d.fqn).map_or(false, |v| v.len() > 1)
-                    || has_any_distinct_overload(idx, *did));
+                    || !potential_overloads.is_empty());
             if has_any_overload {
                 if occ.kind == OccKind::ImportRef {
                     return Err(
@@ -955,30 +1045,51 @@ pub fn can_rename_at(
                         d.name
                     ));
                 }
-                // Check if any reference in the workspace is an ambiguous `::fn` callable reference
-                // OR a cross-package call relying on a shared `import pkg.fn` line!
+                // Check for ambiguous `::fn` / `Cls::fn` callable references resolving to ANY
+                // overload in the overload set (not just `*did`, since `::bar` has `arg_count = None`
+                // and resolves to the 1st overload even when renaming the 2nd overload!).
+                let mut overload_set = collect_override_family(idx, *did);
+                if let Some(same_fqn) = idx.fqn_to_decls.get(&d.fqn) {
+                    overload_set.extend(same_fqn.iter().copied());
+                }
+                for (m, sib) in &potential_overloads {
+                    overload_set.insert(*m);
+                    overload_set.insert(*sib);
+                }
+                if let Some(cfiles) = idx.ident_to_files.get(&d.name) {
+                    for &cfid in cfiles {
+                        let cf = idx.file(cfid);
+                        for co in &cf.summary.occurrences {
+                            if co.name == d.name && co.kind == OccKind::CallableRef {
+                                if let Some(ResolvedTarget::WorkspaceDecl(rd)) =
+                                    resolve_occurrence_with_mode(idx, cfid, co, ResolveMode::Strict)
+                                {
+                                    if overload_set.contains(&rd) {
+                                        return Err(format!(
+                                            "Cannot safely rename overloaded function `{}` while ambiguous callable references exist",
+                                            d.name
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Check if any caller relies on a shared explicit `import pkg.fn` or `import pkg.Obj.fn`!
                 let refs = find_references_for_decl(idx, *did, false);
                 let decl_pkg = &idx.file(did.file).summary.package;
                 for r in &refs {
                     let rf = idx.file(r.file_id);
                     if let Some(rocc) = rf.summary.occurrences.iter().find(|o| o.span == r.span) {
-                        if rocc.kind == OccKind::CallableRef {
+                        let relies_on_explicit_import = rocc.kind != OccKind::ImportRef
+                            && (rocc.qualifier_chain.is_empty() || d.receiver_type.is_some())
+                            && (d.parent_idx.is_some() || &rf.summary.package != decl_pkg)
+                            && rf.summary.imports.iter().any(|imp| {
+                                !imp.is_wildcard && imp.alias.is_none() && imp.path == d.fqn
+                            });
+                        if relies_on_explicit_import {
                             return Err(format!(
-                                "Cannot safely rename overloaded function `{}` while ambiguous callable references exist",
-                                d.name
-                            ));
-                        }
-                        if d.parent_idx.is_none()
-                            && rocc.kind != OccKind::ImportRef
-                            && &rf.summary.package != decl_pkg
-                            && rf
-                                .summary
-                                .imports
-                                .iter()
-                                .any(|imp| !imp.is_wildcard && imp.path == d.fqn)
-                        {
-                            return Err(format!(
-                                "Cannot safely rename one overload of imported top-level function `{}` without breaking shared imports",
+                                "Cannot safely rename one overload of imported function `{}` without breaking shared imports",
                                 d.name
                             ));
                         }
@@ -991,13 +1102,30 @@ pub fn can_rename_at(
             file,
             binding_idx,
             name,
-            ..
+            span,
         } => {
             if idx.file(*file).is_external {
                 return Err("Cannot rename symbol inside external library file".to_string());
             }
-            if idx.file(*file).summary.locals[*binding_idx].is_implicit {
+            let lb = &idx.file(*file).summary.locals[*binding_idx];
+            if lb.is_implicit {
                 return Err("Cannot rename implicit lambda parameter `it`".to_string());
+            }
+            if lb.is_param {
+                let lf = idx.file(*file);
+                if let Some((didx, _)) = lf
+                    .summary
+                    .decls
+                    .iter()
+                    .enumerate()
+                    .find(|(_, d)| d.params.iter().any(|p| p.span == *span))
+                {
+                    let owner_did = DeclId {
+                        file: *file,
+                        idx: didx as u32,
+                    };
+                    check_param_overload_collision(idx, owner_did, name)?;
+                }
             }
             name.clone()
         }
@@ -1013,6 +1141,7 @@ pub fn can_rename_at(
             if idx.file(decl.file).is_external {
                 return Err("Cannot rename external library parameter".to_string());
             }
+            check_param_overload_collision(idx, *decl, param_name)?;
             param_name.clone()
         }
     };
@@ -1169,6 +1298,17 @@ fn receivers_may_collide(
         (Some(ra), Some(rb)) => {
             let ea = expand_typealias(idx, file_a, &TypeExpr::parse(ra), enc_a, ResolveMode::Strict, 0);
             let eb = expand_typealias(idx, file_b, &TypeExpr::parse(rb), enc_b, ResolveMode::Strict, 0);
+            // Resolve workspace receiver types by DeclId first so distinct named companion objects
+            // (`Alpha.Factory` vs `Beta.Factory`) or same-named unrelated classes never falsely collide!
+            if let (
+                Some(ResolvedTarget::WorkspaceDecl(da)),
+                Some(ResolvedTarget::WorkspaceDecl(db)),
+            ) = (
+                resolve_type_target_with_mode(idx, file_a, &ea.base, enc_a, ResolveMode::Strict),
+                resolve_type_target_with_mode(idx, file_b, &eb.base, enc_b, ResolveMode::Strict),
+            ) {
+                return da == db || is_subtype_of(idx, da, db) || is_subtype_of(idx, db, da);
+            }
             // Distinct companion objects (`BaseComp.Companion` vs `SubComp.Companion`) both have
             // `simple_base() == "Companion"` but do NOT inherit from each other — compare their owners!
             fn comp_owner(base: &str) -> Option<&str> {
@@ -1310,6 +1450,56 @@ fn collect_potential_overloads(idx: &WorkspaceIndex, did: DeclId) -> Vec<(DeclId
             }
         }
 
+        // Cross-package non-extension top-level / object overloads co-imported in a 3rd file
+        // (e.g. `import p1.process; import p2.process` in `p3/C.kt`):
+        if md.receiver_type.is_none() {
+            let is_importable_top_or_obj = md.parent_idx.map_or(true, |pi| {
+                matches!(
+                    idx.decl(DeclId {
+                        file: member_id.file,
+                        idx: pi,
+                    })
+                    .kind,
+                    DeclKind::Object | DeclKind::CompanionObject
+                )
+            });
+            if is_importable_top_or_obj {
+                if let Some(same_name_decls) = idx.name_to_decls.get(&md.name) {
+                    if let Some(cfiles) = idx.ident_to_files.get(&md.name) {
+                        for &other in same_name_decls {
+                            if other == member_id || family.contains(&other) {
+                                continue;
+                            }
+                            let od = idx.decl(other);
+                            if od.kind != DeclKind::Function || od.receiver_type.is_some() {
+                                continue;
+                            }
+                            let other_importable = od.parent_idx.map_or(true, |pi| {
+                                matches!(
+                                    idx.decl(DeclId {
+                                        file: other.file,
+                                        idx: pi,
+                                    })
+                                    .kind,
+                                    DeclKind::Object | DeclKind::CompanionObject
+                                )
+                            });
+                            if !other_importable {
+                                continue;
+                            }
+                            let co_in_scope = cfiles.iter().any(|&fid| {
+                                file_brings_decl_in_unqualified_scope(idx, fid, member_id)
+                                    && file_brings_decl_in_unqualified_scope(idx, fid, other)
+                            });
+                            if co_in_scope {
+                                candidates.push(other);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // For extension functions: ALSO check same-named extensions across packages (since a 3rd file
         // can import both — skipping member extensions on unrelated host classes like HostA vs HostB!)
         // AND non-extension members on the extension's receiver type hierarchy!
@@ -1346,9 +1536,10 @@ fn collect_potential_overloads(idx: &WorkspaceIndex, did: DeclId) -> Vec<(DeclId
                         }
                     });
                     // Two member extensions declared in unrelated classes (`HostA` vs `HostB`) can
-                    // never share a dispatch scope at any call site!
+                    // never share a dispatch scope — UNLESS one host is a subtype or `inner`
+                    // descendant of the other (`Outer` vs `Outer.Inner`)!
                     if let (Some(ha), Some(hb)) = (md_class_host, ed_class_host) {
-                        if ha != hb {
+                        if !hosts_can_share_dispatch_scope(idx, ha, hb) {
                             continue;
                         }
                     }
@@ -1426,8 +1617,95 @@ fn collect_potential_overloads(idx: &WorkspaceIndex, did: DeclId) -> Vec<(DeclId
     pairs
 }
 
-fn has_any_distinct_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
-    !collect_potential_overloads(idx, did).is_empty()
+fn hosts_can_share_dispatch_scope(idx: &WorkspaceIndex, ha: DeclId, hb: DeclId) -> bool {
+    if ha == hb {
+        return true;
+    }
+    let chain_a = enclosing_instance_type_chain(idx, ha.file, Some(ha.idx));
+    let chain_b = enclosing_instance_type_chain(idx, hb.file, Some(hb.idx));
+    for &ta in &chain_a {
+        for &tb in &chain_b {
+            if ta == tb || is_subtype_of(idx, ta, tb) || is_subtype_of(idx, tb, ta) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn file_brings_decl_in_unqualified_scope(
+    idx: &WorkspaceIndex,
+    fid: FileId,
+    did: DeclId,
+) -> bool {
+    let rf = idx.file(fid);
+    let df = idx.file(did.file);
+    let d = idx.decl(did);
+    if d.parent_idx.is_none() && rf.summary.package == df.summary.package {
+        return true;
+    }
+    let owner_fqn = d.parent_idx.map(|pi| {
+        idx.decl(DeclId {
+            file: did.file,
+            idx: pi,
+        })
+        .fqn
+        .as_str()
+    });
+    rf.summary.imports.iter().any(|imp| {
+        if imp.is_wildcard {
+            (d.parent_idx.is_none() && imp.path == df.summary.package)
+                || owner_fqn == Some(imp.path.as_str())
+        } else {
+            imp.alias.is_none() && imp.path == d.fqn
+        }
+    })
+}
+
+fn check_param_overload_collision(
+    idx: &WorkspaceIndex,
+    owner_did: DeclId,
+    param_name: &str,
+) -> Result<(), String> {
+    let od = idx.decl(owner_did);
+    if od.kind != DeclKind::Function {
+        return Ok(());
+    }
+    let mut conflicting_siblings = Vec::new();
+    for (member_id, sib) in collect_potential_overloads(idx, owner_did) {
+        let md = idx.decl(member_id);
+        let sd = idx.decl(sib);
+        if arity_ranges_overlap(arity_range(&md.params), arity_range(&sd.params))
+            && sd.params.iter().any(|p| p.name == param_name)
+        {
+            conflicting_siblings.push(sib);
+        }
+    }
+    if conflicting_siblings.is_empty() {
+        return Ok(());
+    }
+    let mut watch_set = collect_override_family(idx, owner_did);
+    watch_set.extend(conflicting_siblings);
+    if let Some(cfiles) = idx.ident_to_files.get(param_name) {
+        for &cfid in cfiles {
+            let cf = idx.file(cfid);
+            for co in &cf.summary.occurrences {
+                if co.name == param_name && co.kind == OccKind::NamedArg {
+                    if let Some(ResolvedTarget::NamedParam { decl, .. }) =
+                        resolve_occurrence_with_mode(idx, cfid, co, ResolveMode::Strict)
+                    {
+                        if watch_set.contains(&decl) {
+                            return Err(format!(
+                                "Cannot safely rename parameter `{param_name}` of overloaded function `{}` while ambiguous named-argument call sites exist",
+                                od.name
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Checks whether ANY member in `did`'s override family collides with another distinct overload

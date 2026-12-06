@@ -408,6 +408,12 @@ impl<'a> JavaCtx<'a> {
             arg_count: None,
             callee_hint: None,
         });
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.id() != nn.id() {
+                self.walk_node(ch, Some(decl_idx));
+            }
+        }
     }
 
     fn handle_method(&mut self, node: Node, enclosing: Option<u32>) {
@@ -477,6 +483,7 @@ impl<'a> JavaCtx<'a> {
                 is_param: true,
                 is_implicit: false,
                 is_mutable: false,
+                allowed_spans: Vec::new(),
             });
         }
 
@@ -516,6 +523,7 @@ impl<'a> JavaCtx<'a> {
                     is_param: true,
                     is_implicit: false,
                     is_mutable: false,
+                    allowed_spans: Vec::new(),
                 });
             }
         }
@@ -632,6 +640,7 @@ impl<'a> JavaCtx<'a> {
                         is_param: false,
                         is_implicit: false,
                         is_mutable,
+                        allowed_spans: Vec::new(),
                     });
                     self.occurrences.push(IdentOccurrence {
                         name,
@@ -682,6 +691,7 @@ impl<'a> JavaCtx<'a> {
                 is_param: false,
                 is_implicit: false,
                 is_mutable: false,
+                allowed_spans: Vec::new(),
             });
             self.occurrences.push(IdentOccurrence {
                 name,
@@ -731,6 +741,7 @@ impl<'a> JavaCtx<'a> {
                         is_param: true,
                         is_implicit: false,
                         is_mutable: false,
+                        allowed_spans: Vec::new(),
                     });
                     self.occurrences.push(IdentOccurrence {
                         name,
@@ -772,6 +783,7 @@ impl<'a> JavaCtx<'a> {
                         is_param: true,
                         is_implicit: false,
                         is_mutable: false,
+                        allowed_spans: Vec::new(),
                     });
                     self.occurrences.push(IdentOccurrence {
                         name,
@@ -799,6 +811,7 @@ impl<'a> JavaCtx<'a> {
                                 is_param: true,
                                 is_implicit: false,
                                 is_mutable: false,
+                                allowed_spans: Vec::new(),
                             });
                             self.occurrences.push(IdentOccurrence {
                                 name,
@@ -824,6 +837,7 @@ impl<'a> JavaCtx<'a> {
                             is_param: true,
                             is_implicit: false,
                             is_mutable: false,
+                            allowed_spans: Vec::new(),
                         });
                         self.occurrences.push(IdentOccurrence {
                             name: p.name,
@@ -890,7 +904,7 @@ impl<'a> JavaCtx<'a> {
         let obj = node.child_by_field_name("object");
         let name_node = node.child_by_field_name("name");
         let args = node.child_by_field_name("arguments");
-        let arg_count = args.map(|a| a.named_child_count() as u16);
+        let arg_count = args.map(count_java_args);
 
         let chain = obj
             .and_then(|o| self.extract_java_chain(o))
@@ -1102,4 +1116,15 @@ fn collect_scoped_java_type_parts(node: Node, bytes: &[u8], out: &mut Vec<String
         }
         _ => {}
     }
+}
+
+fn count_java_args(args_node: Node) -> u16 {
+    let mut count = 0u16;
+    let mut c = args_node.walk();
+    for ch in args_node.children(&mut c) {
+        if ch.is_named() && !matches!(ch.kind(), "line_comment" | "block_comment") {
+            count += 1;
+        }
+    }
+    count
 }

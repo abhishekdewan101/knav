@@ -191,6 +191,11 @@ pub enum InitExprHint {
         iterable_chain: Vec<String>,
         destructured_index: Option<usize>,
     },
+    /// Destructured component `val (a, b) = expr` (0-based component index)
+    DestructuredComponent {
+        inner: Box<InitExprHint>,
+        index: usize,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,6 +212,11 @@ pub struct LocalBinding {
     pub is_implicit: bool,
     /// True for mutable `var` bindings (used for Kotlin/IntelliJ-style semantic underline).
     pub is_mutable: bool,
+    /// Optional whitelist of sub-spans inside `scope_span` where this binding is visible
+    /// (used for Kotlin primary-constructor non-`val`/`var` params: only delegation specifiers,
+    /// `init` blocks, property initializers/delegates, and the primary constructor itself).
+    #[serde(default)]
+    pub allowed_spans: Vec<TextSpan>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

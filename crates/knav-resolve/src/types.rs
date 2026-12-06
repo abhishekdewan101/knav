@@ -17,8 +17,8 @@ impl TypeExpr {
         if nullable {
             s = s.trim_end_matches('?').trim();
         }
-        // Handle Kotlin function types `(A) -> B`
-        if s.starts_with('(') {
+        // Handle Kotlin function types `(A) -> B` or `suspend (A) -> B` or `Receiver.(A) -> B`
+        if s.starts_with('(') || has_top_level_arrow(s) {
             return Self {
                 base: s.to_string(),
                 args: Vec::new(),
@@ -27,17 +27,20 @@ impl TypeExpr {
         }
 
         if let Some(lt) = s.find('<') {
-            if let Some(gt) = s.rfind('>') {
-                if gt > lt {
-                    let base = s[..lt].trim().to_string();
-                    let inner = &s[lt + 1..gt];
-                    let args = split_top_level_args(inner);
-                    return Self {
-                        base,
-                        args,
-                        nullable,
-                    };
-                }
+            if let Some(gt) = find_matching_angle(s, lt) {
+                let tail = s[gt + 1..].trim();
+                let base = if tail.is_empty() {
+                    s[..lt].trim().to_string()
+                } else {
+                    format!("{}{}", s[..lt].trim(), tail)
+                };
+                let inner = &s[lt + 1..gt];
+                let args = split_top_level_args(inner);
+                return Self {
+                    base,
+                    args,
+                    nullable,
+                };
             }
         }
 
@@ -176,12 +179,13 @@ fn split_top_level_args(s: &str) -> Vec<String> {
     let mut depth_angle = 0i32;
     let mut depth_paren = 0i32;
     let mut start = 0usize;
+    let mut prev = '\0';
     for (i, ch) in s.char_indices() {
         match ch {
             '<' => depth_angle += 1,
-            '>' => depth_angle -= 1,
+            '>' if prev != '-' => depth_angle = (depth_angle - 1).max(0),
             '(' => depth_paren += 1,
-            ')' => depth_paren -= 1,
+            ')' => depth_paren = (depth_paren - 1).max(0),
             ',' if depth_angle == 0 && depth_paren == 0 => {
                 let piece = s[start..i].trim();
                 if !piece.is_empty() {
@@ -191,12 +195,50 @@ fn split_top_level_args(s: &str) -> Vec<String> {
             }
             _ => {}
         }
+        prev = ch;
     }
     let tail = s[start..].trim();
     if !tail.is_empty() {
         out.push(tail.to_string());
     }
     out
+}
+
+fn find_matching_angle(s: &str, open_idx: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut prev = '\0';
+    for (i, ch) in s[open_idx..].char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' if prev != '-' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open_idx + i);
+                }
+            }
+            _ => {}
+        }
+        prev = ch;
+    }
+    None
+}
+
+fn has_top_level_arrow(s: &str) -> bool {
+    let mut depth_angle = 0i32;
+    let mut depth_paren = 0i32;
+    let mut prev = '\0';
+    for ch in s.chars() {
+        match ch {
+            '<' => depth_angle += 1,
+            '>' if prev == '-' && depth_angle == 0 && depth_paren == 0 => return true,
+            '>' if prev != '-' => depth_angle = (depth_angle - 1).max(0),
+            '(' => depth_paren += 1,
+            ')' => depth_paren = (depth_paren - 1).max(0),
+            _ => {}
+        }
+        prev = ch;
+    }
+    false
 }
 
 fn find_matching_paren(s: &str) -> Option<usize> {
