@@ -58,7 +58,7 @@ struct CachedJarData {
     classes: Vec<BinaryClass>,
 }
 
-const CACHE_FORMAT_VERSION: u32 = 5;
+const CACHE_FORMAT_VERSION: u32 = 6;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -201,9 +201,15 @@ impl BinaryIndex {
             }
         }
 
-        // 2. Try Android SDK sources directory
+        // 2. Try Android SDK sources directory (resolve outer class file for nested classes like `AlertDialog.Builder`)
         if let Some(ref sdk_src) = self.android_sources_dir {
-            let rel_java = format!("{}.java", cls.fqn.replace('.', "/"));
+            let pkg_path = cls.package.replace('.', "/");
+            let outer = outer_class_name(cls);
+            let rel_java = if pkg_path.is_empty() {
+                format!("{outer}.java")
+            } else {
+                format!("{pkg_path}/{outer}.java")
+            };
             let p = sdk_src.join(&rel_java);
             if p.is_file() {
                 let line = find_decl_line_in_file(&p, member_name.unwrap_or(&cls.simple_name));
@@ -539,7 +545,10 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
         // Also include Kotlin metadata properties from FileFacade / Class that might only have getters in bytecode
         if let Some(ref km) = kt_meta {
             for p in &km.properties {
-                if !members.iter().any(|m| m.name == p.name && !m.is_method) {
+                if !members
+                    .iter()
+                    .any(|m| m.name == p.name && !m.is_method && m.receiver_type == p.receiver_type)
+                {
                     members.push(BinaryMember {
                         name: p.name.clone(),
                         is_method: false,
@@ -579,13 +588,37 @@ fn is_anonymous_class_name(name: &str) -> bool {
 }
 
 fn strip_kotlin_mangle(name: &str) -> &str {
-    // Kotlin mangles value-class params with `-<7-char-base64>` suffix
-    if let Some((base, suffix)) = name.rsplit_once('-') {
-        if !base.is_empty() && suffix.len() == 7 {
-            return base;
+    // Kotlin mangles value-class params with `-<7-char-base64url>` suffix, where the 7-char hash
+    // itself may contain `-` (e.g. `verticalGradient-8A-3gB4`).
+    let bytes = name.as_bytes();
+    if bytes.len() > 8 && bytes[bytes.len() - 8] == b'-' {
+        let suffix = &bytes[bytes.len() - 7..];
+        if suffix
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return &name[..bytes.len() - 8];
         }
     }
     name
+}
+
+fn rel_class_name(cls: &BinaryClass) -> &str {
+    if cls.package.is_empty() {
+        &cls.fqn
+    } else {
+        cls.fqn
+            .strip_prefix(&cls.package)
+            .and_then(|s| s.strip_prefix('.'))
+            .unwrap_or(&cls.simple_name)
+    }
+}
+
+fn outer_class_name(cls: &BinaryClass) -> &str {
+    rel_class_name(cls)
+        .split('.')
+        .next()
+        .unwrap_or(&cls.simple_name)
 }
 
 fn jvm_getter_to_kotlin_prop(method_name: &str) -> Option<String> {
@@ -608,15 +641,15 @@ fn extract_from_sources_jar(
     let mut archive = ZipArchive::new(file).ok()?;
 
     let pkg_path = cls.package.replace('.', "/");
-    let stem = cls
-        .simple_name
-        .strip_suffix("Kt")
-        .unwrap_or(&cls.simple_name);
+    let outer = outer_class_name(cls);
+    let stem = outer.strip_suffix("Kt").unwrap_or(outer);
 
-    // Candidate entry paths inside sources JAR
+    // Candidate entry paths inside sources JAR (preferring outer class file for nested/Companion classes!)
     let candidates = [
-        format!("{pkg_path}/{}.kt", cls.simple_name),
+        format!("{pkg_path}/{outer}.kt"),
         format!("{pkg_path}/{stem}.kt"),
+        format!("{pkg_path}/{outer}.java"),
+        format!("{pkg_path}/{}.kt", cls.simple_name),
         format!("{pkg_path}/{}.java", cls.simple_name),
     ];
 
@@ -631,11 +664,12 @@ fn extract_from_sources_jar(
     // Fallback scan for multi-platform prefixes like `commonMain/kotlin/pkg/Foo.kt`
     if matched_entry.is_none() {
         let kt_suffix = format!("/{stem}.kt");
-        let java_suffix = format!("/{}.java", cls.simple_name);
+        let outer_kt_suffix = format!("/{outer}.kt");
+        let java_suffix = format!("/{outer}.java");
         for i in 0..archive.len() {
             if let Ok(e) = archive.by_index(i) {
                 let n = e.name();
-                if n.ends_with(&kt_suffix) || n.ends_with(&java_suffix) {
+                if n.ends_with(&kt_suffix) || n.ends_with(&outer_kt_suffix) || n.ends_with(&java_suffix) {
                     matched_entry = Some(n.to_string());
                     break;
                 }
@@ -690,7 +724,8 @@ fn generate_kotlin_stub(
 ) -> Option<(PathBuf, u32)> {
     let stub_dir = cache_dir.join("stubs").join(cls.package.replace('.', "/"));
     let _ = std::fs::create_dir_all(&stub_dir);
-    let stub_path = stub_dir.join(format!("{}.kt", cls.simple_name));
+    let stub_file_stem = rel_class_name(cls).replace('.', "$");
+    let stub_path = stub_dir.join(format!("{stub_file_stem}.kt"));
 
     let mut sb = String::new();
     sb.push_str("// Generated decompiled signature stub by knav\n");
@@ -989,6 +1024,8 @@ mod tests {
     #[test]
     fn strips_kotlin_value_class_mangling() {
         assert_eq!(strip_kotlin_mangle("padding-3ABfNKs"), "padding");
+        assert_eq!(strip_kotlin_mangle("verticalGradient-8A-3gB4"), "verticalGradient");
+        assert_eq!(strip_kotlin_mangle("radialGradient-P_Vx-Ks"), "radialGradient");
         assert_eq!(strip_kotlin_mangle("normalMethod"), "normalMethod");
     }
 

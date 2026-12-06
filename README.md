@@ -55,8 +55,8 @@ Measured on Apple Silicon (M-series) against real [`android/nowinandroid`](https
 
 | Target Workspace | Modules | Files | Binary Classes | Cold Startup | Warm Startup | Peak RSS | Go-to-Def (p50 / p95) | References (p50 / p95) | Hover (p50 / p95) | Workspace Symbol (p50 / p95) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **NowInAndroid** (real) | 36 | 309 | 23,581 | 601 ms | **62 ms** | 214 MB | 0.002 ms / 1.02 ms | 0.003 ms / 0.09 ms | 0.001 ms / 0.004 ms | 0.28 ms / 0.36 ms |
-| **Synth250** (synthetic) | 250 | 1,794 | 13,039 | 326 ms | **75 ms** | 142 MB | 0.004 ms / 0.13 ms | 0.002 ms / 0.15 ms | 0.001 ms / 0.004 ms | 0.12 ms / 0.15 ms |
+| **NowInAndroid** (real) | 36 | 309 | 23,581 | 584 ms | **62 ms** | 224 MB | 0.002 ms / 1.12 ms | 0.003 ms / 0.11 ms | 0.001 ms / 0.004 ms | 0.28 ms / 0.38 ms |
+| **Synth250** (synthetic) | 250 | 1,794 | 13,039 | 311 ms | **75 ms** | 142 MB | 0.005 ms / 0.31 ms | 0.002 ms / 0.14 ms | 0.001 ms / 0.005 ms | 0.13 ms / 0.14 ms |
 
 ---
 

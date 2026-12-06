@@ -250,6 +250,8 @@ impl<'a> JavaCtx<'a> {
             }
         }
 
+        let type_params = self.extract_java_type_params(node);
+
         let decl_idx = self.decls.len() as u32;
         self.decls.push(DeclSummary {
             name: name.clone(),
@@ -259,7 +261,7 @@ impl<'a> JavaCtx<'a> {
             modifiers: mods,
             parent_idx: enclosing,
             receiver_type: None,
-            type_params: Vec::new(),
+            type_params,
             params: Vec::new(),
             return_type: None,
             init_hint: None,
@@ -343,6 +345,8 @@ impl<'a> JavaCtx<'a> {
             .map(|p| self.extract_formal_params(p))
             .unwrap_or_default();
 
+        let type_params = self.extract_java_type_params(node);
+
         let decl_idx = self.decls.len() as u32;
         self.decls.push(DeclSummary {
             name: name.clone(),
@@ -352,7 +356,7 @@ impl<'a> JavaCtx<'a> {
             modifiers: mods,
             parent_idx: enclosing,
             receiver_type: None,
-            type_params: Vec::new(),
+            type_params,
             params: params.clone(),
             return_type: ret,
             init_hint: None,
@@ -880,6 +884,26 @@ impl<'a> JavaCtx<'a> {
             }
             _ => None,
         }
+    }
+
+    fn extract_java_type_params(&self, node: Node) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(tp_node) = node.child_by_field_name("type_parameters") else {
+            return out;
+        };
+        let mut c = tp_node.walk();
+        for ch in tp_node.children(&mut c) {
+            if ch.kind() == "type_parameter" {
+                let mut pc = ch.walk();
+                for sub in ch.children(&mut pc) {
+                    if sub.kind() == "type_identifier" {
+                        out.push(self.text(sub).to_string());
+                        break;
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn extract_formal_params(&self, node: Node) -> Vec<ParamSummary> {
