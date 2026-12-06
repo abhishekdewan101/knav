@@ -3640,6 +3640,8 @@ fun LayoutDemo() {
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -3651,6 +3653,8 @@ fun LayoutDemo() {
             interfaces: Vec::new(),
             members: vec![BinaryMember::new("weight".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), vec!["Float".to_string(), "Boolean".to_string()], Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -3662,6 +3666,8 @@ fun LayoutDemo() {
             interfaces: Vec::new(),
             members: vec![BinaryMember::new("align".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
@@ -3766,7 +3772,9 @@ fun test(h: Holder, raw: ByteArray, s: String?) {
         interfaces: Vec::new(),
         members: vec![BinaryMember::new("SDK_INT".to_string(), false, true, false, false, false, false, None, Vec::new(), Vec::new(), &[], "Int".to_string())],
         ctor_params: Vec::new(),
-        jar_id: knav_binary::BUILTIN_JAR_ID,
+        type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: knav_binary::BUILTIN_JAR_ID,
     });
     let idx_last = engine.index.binary.classes.len() - 1;
     engine
@@ -4186,6 +4194,8 @@ fun probe() {
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -4200,6 +4210,8 @@ fun probe() {
                 BinaryMember::new("align".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string()),
             ],
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -4211,6 +4223,8 @@ fun probe() {
             interfaces: Vec::new(),
             members: vec![BinaryMember::new("align".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
@@ -4348,6 +4362,8 @@ import com.other.Spec
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -4359,6 +4375,8 @@ import com.other.Spec
             interfaces: Vec::new(),
             members: vec![BinaryMember::new("weight".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), vec!["Float".to_string()], Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
@@ -4664,6 +4682,8 @@ fun demo() {
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -4691,6 +4711,8 @@ fun demo() {
                 "androidx.compose.ui.Modifier",
             )],
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -4715,6 +4737,8 @@ fun demo() {
                     is_vararg: false,
                 },
             ]],
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -4726,6 +4750,8 @@ fun demo() {
             interfaces: Vec::new(),
             members: vec![BinaryMember::new("application".to_string(), true, false, false, false, false, false, None, Vec::new(), Vec::new(), &[], "java.lang.Class".to_string())],
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
@@ -4870,6 +4896,8 @@ fun demo(items: List<String>) {
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -4897,6 +4925,8 @@ fun demo(items: List<String>) {
                 "androidx.compose.ui.Modifier",
             )],
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -4908,6 +4938,8 @@ fun demo(items: List<String>) {
             interfaces: Vec::new(),
             members: vec![BinaryMember::new("clipToBounds".to_string(), true, true, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
@@ -5221,6 +5253,8 @@ fun demo(title: String) {
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -5248,6 +5282,8 @@ fun demo(title: String) {
                 "androidx.compose.ui.Modifier",
             )],
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -5259,6 +5295,8 @@ fun demo(title: String) {
             interfaces: Vec::new(),
             members: vec![BinaryMember::new("clipToBounds".to_string(), true, true, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
@@ -5478,7 +5516,9 @@ public class JavaHints {
         interfaces: Vec::new(),
         members: vec![BinaryMember::new("run".to_string(), true, false, false, false, false, false, None, Vec::new(), Vec::new(), &[], "Unit".to_string())],
         ctor_params: Vec::new(),
-        jar_id: knav_binary::BUILTIN_JAR_ID,
+        type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: knav_binary::BUILTIN_JAR_ID,
     });
     engine.index.binary.rebuild_maps();
 
@@ -5695,6 +5735,8 @@ class Validator {
                 "Unit",
             )],
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -5706,6 +5748,8 @@ class Validator {
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -5717,6 +5761,8 @@ class Validator {
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -5728,6 +5774,8 @@ class Validator {
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
             jar_id: BUILTIN_JAR_ID,
         },
     ]);
@@ -5788,4 +5836,229 @@ class Validator {
     .unwrap();
     assert_eq!(warm.last_stats.parsed_fresh, 0);
     assert!(warm.last_stats.cache_hits >= 2);
+}
+
+#[test]
+fn batch3_binary_extension_dsl_and_signature_help_fixes() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember, BinaryParam, BUILTIN_JAR_ID};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let kt_dir = root.join("src/main/kotlin/com/app");
+    std::fs::create_dir_all(&kt_dir).unwrap();
+
+    let demo_path = kt_dir.join("SigDemo.kt");
+    let demo_src = r#"package com.app
+import com.custom.CustomRow
+import androidx.compose.ui.Modifier
+import android.content.Intent
+
+fun foo(path: String, count: Int) {}
+fun check(flag: Boolean, a: Int) {}
+fun sub(a: Int, b: Int) {}
+class OnlySecondary {
+    constructor(x: Int)
+}
+
+fun demo(a: Int) {
+    foo("bar\\", )
+    check(a == )
+    foo(/* a, b ( */ "ok", )
+    val i = Intent()
+    val s = OnlySecondary()
+    sub(1, )
+    CustomRow {
+        Modifier.customWeight(1f)
+    }
+}
+"#;
+    std::fs::write(&demo_path, demo_src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        knav_index::BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    // Inject synthetic custom binary DSL builder with `@ExtensionFunctionType` param (#10)
+    // and synthetic Java `android.content.Intent` with JVM `<init>` ctors (#32)
+    engine.index.binary.classes.extend([
+        BinaryClass {
+            fqn: "androidx.compose.ui.Modifier".to_string(),
+            simple_name: "Modifier".to_string(),
+            package: "androidx.compose.ui".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: BUILTIN_JAR_ID,
+        },
+        BinaryClass {
+            fqn: "com.custom.CustomScope".to_string(),
+            simple_name: "CustomScope".to_string(),
+            package: "com.custom".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember::new(
+                "customWeight",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                Some("androidx.compose.ui.Modifier".to_string()),
+                vec!["Float".to_string()],
+                vec!["weight".to_string()],
+                &[false],
+                "androidx.compose.ui.Modifier",
+            )],
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: BUILTIN_JAR_ID,
+        },
+        BinaryClass {
+            fqn: "com.custom.CustomDslKt".to_string(),
+            simple_name: "CustomDslKt".to_string(),
+            package: "com.custom".to_string(),
+            kind: BinaryClassKind::FileFacade,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember::new(
+                "CustomRow",
+                true,
+                true,
+                false,
+                true,
+                false,
+                false,
+                None,
+                vec!["com.custom.CustomScope.() -> kotlin.Unit".to_string()],
+                vec!["content".to_string()],
+                &[false],
+                "Unit",
+            )],
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: BUILTIN_JAR_ID,
+        },
+        BinaryClass {
+            fqn: "android.content.Intent".to_string(),
+            simple_name: "Intent".to_string(),
+            package: "android.content".to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: vec![
+                vec![],
+                vec![BinaryParam {
+                    name: String::new(),
+                    ty: "String".to_string(),
+                    has_default: false,
+                    is_vararg: false,
+                }],
+            ],
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: BUILTIN_JAR_ID,
+        },
+    ]);
+    engine.index.binary.rebuild_maps();
+
+    let fid = engine.index.file_id_for_path(&demo_path).unwrap();
+    let uri = path_to_uri(&demo_path).unwrap();
+
+    // #10: `Modifier.customWeight(1f)` inside non-hardcoded `CustomRow { ... }` resolves dynamically!
+    let dsl_target = resolve_at(&engine.index, fid, 20, 20).expect("CustomScope.customWeight");
+    assert!(
+        matches!(
+            dsl_target,
+            ResolvedTarget::BinarySymbol { ref fqn, ref member_name }
+                if fqn == "com.custom.CustomScope" && member_name.as_deref() == Some("customWeight")
+        ),
+        "expected dynamic @ExtensionFunctionType CustomScope.customWeight, got {dsl_target:?}"
+    );
+
+    // #32a: `foo("bar\\", <cursor>)` (line 13, col 17) handles escaped backslash before `"` -> active_parameter = 1!
+    let sh_esc = engine
+        .handle_signature_help(SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(13, 17),
+            },
+            work_done_progress_params: Default::default(),
+            context: None,
+        })
+        .expect("signature help after bar\\\\");
+    assert_eq!(sh_esc.active_parameter, Some(1));
+
+    // #32b: `check(a == <cursor>)` (line 14, col 15) MUST NOT jump to param `a` -> stays on param 0 (`flag`)!
+    let sh_eq = engine
+        .handle_signature_help(SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(14, 15),
+            },
+            work_done_progress_params: Default::default(),
+            context: None,
+        })
+        .expect("signature help on a ==");
+    assert_eq!(sh_eq.active_parameter, Some(0));
+
+    // #32c: `foo(/* a, b ( */ "ok", <cursor>)` (line 15, col 27) skips comment commas/parens -> active_parameter = 1!
+    let sh_cmt = engine
+        .handle_signature_help(SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(15, 27),
+            },
+            work_done_progress_params: Default::default(),
+            context: None,
+        })
+        .expect("signature help after block comment");
+    assert_eq!(sh_cmt.active_parameter, Some(1));
+
+    // #32d: Java/Android `Intent(<cursor>)` (line 16, col 19) returns binary constructor overloads!
+    let sh_intent = engine
+        .handle_signature_help(SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(16, 19),
+            },
+            work_done_progress_params: Default::default(),
+            context: None,
+        })
+        .expect("signature help on Intent(");
+    assert_eq!(sh_intent.signatures.len(), 2);
+
+    // #32e: `sub(1, <cursor>)` (line 18, col 11) emits `ParameterLabel::LabelOffsets` with distinct spans!
+    let sh_sub = engine
+        .handle_signature_help(SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(18, 11),
+            },
+            work_done_progress_params: Default::default(),
+            context: None,
+        })
+        .expect("signature help on sub(");
+    let params = sh_sub.signatures[0].parameters.as_ref().unwrap();
+    assert!(matches!(params[0].label, ParameterLabel::LabelOffsets([s, e]) if e > s));
+    assert!(matches!(params[1].label, ParameterLabel::LabelOffsets([s, e]) if e > s));
+    if let (ParameterLabel::LabelOffsets([_, e0]), ParameterLabel::LabelOffsets([s1, _])) =
+        (&params[0].label, &params[1].label)
+    {
+        assert!(s1 > e0, "second param offset must follow first param");
+    }
 }

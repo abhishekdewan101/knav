@@ -12,6 +12,7 @@ rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 walkdir.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
