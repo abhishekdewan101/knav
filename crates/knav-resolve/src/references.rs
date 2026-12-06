@@ -815,30 +815,69 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
         idx: parent_idx,
     };
 
-    let matches_override_sig = |m: DeclId| -> bool {
-        let md = idx.decl(m);
-        md.name == d.name
-            && md.kind == d.kind
-            && md.visibility != Visibility::Private
-            && receiver_types_override_compatible(
+    let matches_override_sig_with_subst =
+        |m: DeclId, ref_m: DeclId, subst: Option<&[(String, String)]>, require_kt_override: bool| -> bool {
+            let md = idx.decl(m);
+            let rd = idx.decl(ref_m);
+            if md.name != rd.name || md.kind != rd.kind || md.visibility == Visibility::Private {
+                return false;
+            }
+            if require_kt_override
+                && idx.file(m.file).summary.language == knav_syntax::SourceLanguage::Kotlin
+                && matches!(md.kind, DeclKind::Function | DeclKind::Property)
+                && !md.modifiers.is_override
+            {
+                return false;
+            }
+            if !receiver_types_override_compatible(
                 idx,
                 m.file,
                 md.parent_idx,
                 md.receiver_type.as_deref(),
-                target.file,
-                d.parent_idx,
-                d.receiver_type.as_deref(),
-            )
-            && params_signature_compatible(
-                idx,
-                m.file,
-                md.parent_idx,
-                &md.params,
-                target.file,
-                d.parent_idx,
-                &d.params,
-            )
-    };
+                ref_m.file,
+                rd.parent_idx,
+                rd.receiver_type.as_deref(),
+            ) {
+                return false;
+            }
+            if let Some(map) = subst.filter(|s| !s.is_empty()) {
+                let substituted_ref_params: Vec<knav_syntax::ParamSummary> = rd
+                    .params
+                    .iter()
+                    .map(|p| {
+                        let mut cloned = p.clone();
+                        if let Some(ref tr) = cloned.type_ref {
+                            cloned.type_ref = Some(TypeExpr::parse(tr).substitute(map).format());
+                        }
+                        cloned
+                    })
+                    .collect();
+                params_signature_compatible(
+                    idx,
+                    m.file,
+                    md.parent_idx,
+                    &md.params,
+                    ref_m.file,
+                    rd.parent_idx,
+                    &substituted_ref_params,
+                )
+            } else {
+                params_signature_compatible(
+                    idx,
+                    m.file,
+                    md.parent_idx,
+                    &md.params,
+                    ref_m.file,
+                    rd.parent_idx,
+                    &rd.params,
+                )
+            }
+        };
+
+    // Track which member in `family` represents each visited type so supertype/subtype generic
+    // substitution always compares against the actual member on `origin`!
+    let mut member_on_type: FxHashMap<DeclId, DeclId> = FxHashMap::default();
+    member_on_type.insert(parent_id, target);
 
     // Bidirectional fixed-point BFS over supertypes & subtypes (seeded with `parent_id` AND any
     // KMP `expect`/`actual` peers of `parent_id`) so diamond / multi-interface hierarchies,
@@ -860,25 +899,41 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
     }
 
     while let Some(origin) = type_queue.pop() {
-        // Walk up transitive supertypes of `origin`
-        let mut up_q = type_hierarchy_supertypes_with_mode(idx, origin, ResolveMode::Strict);
-        let mut up_seen = FxHashSet::default();
-        up_seen.insert(origin);
-        while let Some(sup) = up_q.pop() {
-            if !up_seen.insert(sup) {
-                continue;
-            }
-            let mut matched_here = false;
-            for &m in idx.members_of(sup) {
-                if matches_override_sig(m) {
-                    family.insert(m);
-                    matched_here = true;
+        let origin_member = member_on_type.get(&origin).copied().unwrap_or(target);
+        let origin_md = idx.decl(origin_member);
+        let origin_is_kt_non_override =
+            idx.file(origin.file).summary.language == knav_syntax::SourceLanguage::Kotlin
+                && matches!(origin_md.kind, DeclKind::Function | DeclKind::Property)
+                && !origin_md.modifiers.is_override;
+
+        // Walk up transitive supertypes of `origin` (skip when `origin_member` is a Kotlin member
+        // without `override`, which can never override a supertype member!).
+        if !origin_is_kt_non_override {
+            let mut up_q: Vec<(DeclId, Vec<(String, String)>)> =
+                direct_supertypes_with_subst(idx, origin);
+            let mut up_seen = FxHashSet::default();
+            up_seen.insert(origin);
+            while let Some((sup, subst)) = up_q.pop() {
+                if !up_seen.insert(sup) {
+                    continue;
+                }
+                let mut matched_here = false;
+                for &m in idx.members_of(sup) {
+                    // Compare `origin_member` against `sup`'s member `m` with `sup`'s type params substituted!
+                    if matches_override_sig_with_subst(origin_member, m, Some(&subst), false) {
+                        family.insert(m);
+                        member_on_type.entry(sup).or_insert(m);
+                        matched_here = true;
+                    }
+                }
+                if matched_here && expanded_types.insert(sup) {
+                    type_queue.push(sup);
+                }
+                for (next_sup, next_subst) in direct_supertypes_with_subst(idx, sup) {
+                    let composed = compose_type_subst(&next_subst, &subst);
+                    up_q.push((next_sup, composed));
                 }
             }
-            if matched_here && expanded_types.insert(sup) {
-                type_queue.push(sup);
-            }
-            up_q.extend(type_hierarchy_supertypes_with_mode(idx, sup, ResolveMode::Strict));
         }
 
         // Walk down transitive subtypes of `origin`
@@ -886,10 +941,12 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
             if sub == parent_id {
                 continue;
             }
+            let subst = compute_supertype_subst(idx, sub, origin);
             let mut matched_here = false;
             for &m in idx.members_of(sub) {
-                if matches_override_sig(m) {
+                if matches_override_sig_with_subst(m, origin_member, Some(&subst), true) {
                     family.insert(m);
+                    member_on_type.entry(sub).or_insert(m);
                     matched_here = true;
                 }
             }
@@ -900,6 +957,151 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
     }
 
     family
+}
+
+fn direct_supertypes_with_subst(
+    idx: &WorkspaceIndex,
+    sub_id: DeclId,
+) -> Vec<(DeclId, Vec<(String, String)>)> {
+    let sub_d = idx.decl(sub_id);
+    let mut text_cache = FxHashMap::default();
+    let mut out = Vec::new();
+    for sup_str in crate::code_actions::supertype_exprs_with_args(idx, sub_id, &mut text_cache) {
+        let sup_ty = TypeExpr::parse(&sup_str);
+        if let Some(ResolvedTarget::WorkspaceDecl(mut sup_did)) = resolve_type_target_with_mode(
+            idx,
+            sub_id.file,
+            &sup_ty.base,
+            sub_d.parent_idx,
+            ResolveMode::Strict,
+        ) {
+            let mut eff_ty = sup_ty;
+            if idx.decl(sup_did).kind == DeclKind::TypeAlias {
+                let exp = crate::resolve::expand_typealias(
+                    idx,
+                    sub_id.file,
+                    &eff_ty,
+                    sub_d.parent_idx,
+                    ResolveMode::Strict,
+                    0,
+                );
+                if let Some(ResolvedTarget::WorkspaceDecl(td)) = resolve_type_target_with_mode(
+                    idx,
+                    sub_id.file,
+                    &exp.base,
+                    sub_d.parent_idx,
+                    ResolveMode::Strict,
+                ) {
+                    sup_did = td;
+                    eff_ty = exp;
+                }
+            }
+            let sup_d = idx.decl(sup_did);
+            let mut map = Vec::new();
+            for (tp, arg) in sup_d.type_params.iter().zip(eff_ty.args.iter()) {
+                let tp_name = tp.split(':').next().unwrap_or(tp).trim();
+                if !tp_name.is_empty() {
+                    map.push((tp_name.to_string(), arg.clone()));
+                }
+            }
+            out.push((sup_did, map));
+        }
+    }
+    out
+}
+
+fn compose_type_subst(
+    upper: &[(String, String)],
+    lower: &[(String, String)],
+) -> Vec<(String, String)> {
+    if lower.is_empty() {
+        return upper.to_vec();
+    }
+    upper
+        .iter()
+        .map(|(k, v)| (k.clone(), TypeExpr::parse(v).substitute(lower).format()))
+        .collect()
+}
+
+fn compute_supertype_subst(
+    idx: &WorkspaceIndex,
+    sub_id: DeclId,
+    target_super: DeclId,
+) -> Vec<(String, String)> {
+    let mut q: Vec<(DeclId, Vec<(String, String)>)> = direct_supertypes_with_subst(idx, sub_id);
+    let mut seen = FxHashSet::default();
+    seen.insert(sub_id);
+    while let Some((curr, subst)) = q.pop() {
+        if curr == target_super {
+            return subst;
+        }
+        if !seen.insert(curr) {
+            continue;
+        }
+        for (next_sup, next_subst) in direct_supertypes_with_subst(idx, curr) {
+            q.push((next_sup, compose_type_subst(&next_subst, &subst)));
+        }
+    }
+    Vec::new()
+}
+
+/// Returns the binary supertype FQN if `owner_did` (or any of its workspace supertypes) inherits a
+/// binary class/interface declaring a non-static member matching `d.name` and `d.kind`.
+fn overrides_binary_supertype_member(
+    idx: &WorkspaceIndex,
+    owner_did: DeclId,
+    d: &knav_syntax::DeclSummary,
+) -> Option<String> {
+    let want_method = d.kind == DeclKind::Function;
+    let mut ws_q = vec![owner_did];
+    let mut ws_seen = FxHashSet::default();
+    let mut bin_q: Vec<String> = Vec::new();
+    let mut bin_seen = FxHashSet::default();
+
+    while let Some(curr) = ws_q.pop() {
+        if !ws_seen.insert(curr) {
+            continue;
+        }
+        let cd = idx.decl(curr);
+        for sup_str in &cd.supertypes {
+            let sup_ty = TypeExpr::parse(sup_str);
+            match resolve_type_target_with_mode(
+                idx,
+                curr.file,
+                &sup_ty.base,
+                cd.parent_idx,
+                ResolveMode::Strict,
+            ) {
+                Some(ResolvedTarget::WorkspaceDecl(sdid)) => ws_q.push(sdid),
+                Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_q.push(fqn),
+                _ => {}
+            }
+        }
+    }
+
+    while let Some(fqn) = bin_q.pop() {
+        if !bin_seen.insert(fqn.clone()) {
+            continue;
+        }
+        let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
+            continue;
+        };
+        if cls.members.iter().any(|m| {
+            !m.is_static
+                && m.receiver_type.is_none()
+                && m.is_method == want_method
+                && m.name == d.name
+        }) {
+            return Some(cls.fqn.clone());
+        }
+        if let Some(ref sup) = cls.super_fqn {
+            bin_q.push(sup.clone());
+        }
+        for iface in &cls.interfaces {
+            bin_q.push(iface.clone());
+        }
+    }
+    None
 }
 
 /// Call hierarchy: find all functions/classes that call `target_decl` across all modules.
@@ -1101,6 +1303,21 @@ pub fn can_rename_at(
                                 }
                             }
                         }
+                    }
+                }
+            }
+            if matches!(d.kind, DeclKind::Function | DeclKind::Property) && d.modifiers.is_override
+            {
+                if let Some(pidx) = d.parent_idx {
+                    let owner_did = DeclId {
+                        file: did.file,
+                        idx: pidx,
+                    };
+                    if let Some(bin_fqn) = overrides_binary_supertype_member(idx, owner_did, d) {
+                        return Err(format!(
+                            "Cannot rename `{}` because it overrides external library member `{bin_fqn}.{}`",
+                            d.name, d.name
+                        ));
                     }
                 }
             }

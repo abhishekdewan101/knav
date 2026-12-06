@@ -7,7 +7,7 @@ use crate::types::TypeExpr;
 use knav_binary::{format_binary_type_display, BinaryClassKind};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
 use knav_syntax::{DeclKind, OccKind, SourceLanguage, Visibility};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 #[derive(Debug, Clone)]
 pub struct CodeActionEdit {
@@ -211,37 +211,87 @@ fn collect_implement_members_action(
     };
     let cls_decl = idx.decl(cls_did);
 
-    // Already-declared members on `cls_did`
-    let mut implemented: FxHashSet<(String, bool)> = FxHashSet::default();
+    // Already-declared members on `cls_did` (keyed by (name, is_fn, arity) so distinct-arity overloads are preserved)
+    let mut implemented: FxHashSet<(String, bool, usize)> = FxHashSet::default();
     for &mid in idx.members_of(cls_did) {
         let md = idx.decl(mid);
         if matches!(md.kind, DeclKind::Function | DeclKind::Property | DeclKind::Field) {
-            implemented.insert((md.name.clone(), md.kind == DeclKind::Function));
+            let is_fn = md.kind == DeclKind::Function;
+            implemented.insert((md.name.clone(), is_fn, if is_fn { md.params.len() } else { 0 }));
         }
     }
 
+    let mut file_text_cache: FxHashMap<FileId, Option<String>> = FxHashMap::default();
+    file_text_cache.insert(file_id, Some(source_text.to_string()));
+
     let mut visited_ws: FxHashSet<DeclId> = FxHashSet::from_iter([cls_did]);
     let mut visited_bin: FxHashSet<String> = FxHashSet::default();
-    let mut ws_queue: std::collections::VecDeque<DeclId> = std::collections::VecDeque::new();
+    let mut ws_queue: std::collections::VecDeque<(DeclId, Vec<(String, String)>)> =
+        std::collections::VecDeque::new();
     let mut bin_queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
 
-    for sup in &cls_decl.supertypes {
-        let ty = TypeExpr::parse(sup);
+    for sup in supertype_exprs_with_args(idx, cls_did, &mut file_text_cache) {
+        let ty = TypeExpr::parse(&sup);
         match resolve_type_target_with_mode(idx, file_id, &ty.base, cls_decl.parent_idx, ResolveMode::Lenient) {
-            Some(ResolvedTarget::WorkspaceDecl(sdid)) => ws_queue.push_back(sdid),
+            Some(ResolvedTarget::WorkspaceDecl(sdid)) => {
+                let subst = build_type_subst(idx.decl(sdid), &ty.args);
+                ws_queue.push_back((sdid, subst));
+            }
             Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back(fqn),
             _ => {}
         }
     }
 
-    let mut stubs: Vec<String> = Vec::new();
-    let mut seen_stubs: FxHashSet<(String, bool)> = FxHashSet::default();
-
-    // 1. Workspace interfaces & abstract superclasses
-    while let Some(curr) = ws_queue.pop_front() {
+    // Walk workspace supertypes in BFS order, recording concrete implementations from superclasses
+    // BEFORE emitting missing abstract/interface stubs!
+    let mut ws_supers_ordered: Vec<(DeclId, Vec<(String, String)>)> = Vec::new();
+    while let Some((curr, subst)) = ws_queue.pop_front() {
         if !visited_ws.insert(curr) {
             continue;
         }
+        let cd = idx.decl(curr);
+        // Any concrete (non-abstract) member on a superclass (Class/Object) is already inherited!
+        if matches!(cd.kind, DeclKind::Class | DeclKind::Object) {
+            for &mid in idx.members_of(curr) {
+                let md = idx.decl(mid);
+                if matches!(md.kind, DeclKind::Function | DeclKind::Property | DeclKind::Field)
+                    && !md.modifiers.is_abstract
+                    && !md.modifiers.is_static
+                    && md.receiver_type.is_none()
+                    && !matches!(md.visibility, Visibility::Private)
+                {
+                    let is_fn = md.kind == DeclKind::Function;
+                    implemented.insert((
+                        md.name.clone(),
+                        is_fn,
+                        if is_fn { md.params.len() } else { 0 },
+                    ));
+                }
+            }
+        }
+        for sup in supertype_exprs_with_args(idx, curr, &mut file_text_cache) {
+            let ty = TypeExpr::parse(&sup);
+            match resolve_type_target_with_mode(idx, curr.file, &ty.base, cd.parent_idx, ResolveMode::Lenient) {
+                Some(ResolvedTarget::WorkspaceDecl(sdid)) => {
+                    let next_raw = build_type_subst(idx.decl(sdid), &ty.args);
+                    let composed = next_raw
+                        .into_iter()
+                        .map(|(k, v)| (k, TypeExpr::parse(&v).substitute(&subst).format()))
+                        .collect();
+                    ws_queue.push_back((sdid, composed));
+                }
+                Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back(fqn),
+                _ => {}
+            }
+        }
+        ws_supers_ordered.push((curr, subst));
+    }
+
+    let mut stubs: Vec<String> = Vec::new();
+    let mut seen_stubs: FxHashSet<(String, bool, usize)> = FxHashSet::default();
+
+    // 1. Workspace interfaces & abstract superclasses
+    for (curr, subst) in ws_supers_ordered {
         let cd = idx.decl(curr);
         let is_iface = cd.kind == DeclKind::Interface;
         for &mid in idx.members_of(curr) {
@@ -254,22 +304,33 @@ fn collect_implement_members_action(
             if matches!(md.visibility, Visibility::Private) {
                 continue;
             }
-            // Only require abstract members or interface members without default body
-            let needs_impl = md.modifiers.is_abstract || is_iface;
+            // Skip concrete superclass members and Kotlin interface members that already have a default body!
+            let needs_impl = md.modifiers.is_abstract
+                || (is_iface && !workspace_member_has_default_body(idx, mid, &mut file_text_cache));
             if !needs_impl {
                 continue;
             }
-            let key = (md.name.clone(), is_fn);
+            let key = (md.name.clone(), is_fn, if is_fn { md.params.len() } else { 0 });
             if implemented.contains(&key) || !seen_stubs.insert(key) {
                 continue;
             }
+            let comp = if md.modifiers.is_composable {
+                "    @Composable\n"
+            } else {
+                ""
+            };
             if is_fn {
                 let susp = if md.modifiers.is_suspend { "suspend " } else { "" };
                 let params_str = md
                     .params
                     .iter()
                     .map(|p| {
-                        let ty = p.type_ref.as_deref().unwrap_or("Any");
+                        let raw_ty = p.type_ref.as_deref().unwrap_or("Any");
+                        let ty = if subst.is_empty() {
+                            raw_ty.to_string()
+                        } else {
+                            TypeExpr::parse(raw_ty).substitute(&subst).format()
+                        };
                         format!("{}: {ty}", p.name)
                     })
                     .collect::<Vec<_>>()
@@ -277,28 +338,32 @@ fn collect_implement_members_action(
                 let ret_str = md
                     .return_type
                     .as_deref()
-                    .filter(|r| *r != "Unit")
+                    .map(|r| {
+                        if subst.is_empty() {
+                            r.to_string()
+                        } else {
+                            TypeExpr::parse(r).substitute(&subst).format()
+                        }
+                    })
+                    .filter(|r| r != "Unit")
                     .map(|r| format!(": {r}"))
                     .unwrap_or_default();
                 stubs.push(format!(
-                    "    override {susp}fun {}({params_str}){ret_str} {{\n        TODO(\"Not yet implemented\")\n    }}",
+                    "{comp}    override {susp}fun {}({params_str}){ret_str} {{\n        TODO(\"Not yet implemented\")\n    }}",
                     md.name
                 ));
             } else {
                 let kw = if md.modifiers.is_mutable { "var" } else { "val" };
-                let ty = md.return_type.as_deref().unwrap_or("Any");
+                let raw_ty = md.return_type.as_deref().unwrap_or("Any");
+                let ty = if subst.is_empty() {
+                    raw_ty.to_string()
+                } else {
+                    TypeExpr::parse(raw_ty).substitute(&subst).format()
+                };
                 stubs.push(format!(
-                    "    override {kw} {}: {ty} = TODO(\"Not yet implemented\")",
+                    "{comp}    override {kw} {}: {ty} = TODO(\"Not yet implemented\")",
                     md.name
                 ));
-            }
-        }
-        for sup in &cd.supertypes {
-            let ty = TypeExpr::parse(sup);
-            match resolve_type_target_with_mode(idx, curr.file, &ty.base, cd.parent_idx, ResolveMode::Lenient) {
-                Some(ResolvedTarget::WorkspaceDecl(sdid)) => ws_queue.push_back(sdid),
-                Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back(fqn),
-                _ => {}
             }
         }
     }
@@ -322,10 +387,16 @@ fn collect_implement_members_action(
                 ) {
                     continue;
                 }
-                let key = (m.name.clone(), m.is_method);
+                let arity = if m.is_method { m.param_types.len() } else { 0 };
+                let key = (m.name.clone(), m.is_method, arity);
                 if implemented.contains(&key) || !seen_stubs.insert(key) {
                     continue;
                 }
+                let comp = if m.is_composable {
+                    "    @Composable\n"
+                } else {
+                    ""
+                };
                 if m.is_method {
                     let susp = if m.is_suspend { "suspend " } else { "" };
                     let params_str = m
@@ -351,14 +422,14 @@ fn collect_implement_members_action(
                         format!(": {ret_short}")
                     };
                     stubs.push(format!(
-                        "    override {susp}fun {}({params_str}){ret_str} {{\n        TODO(\"Not yet implemented\")\n    }}",
+                        "{comp}    override {susp}fun {}({params_str}){ret_str} {{\n        TODO(\"Not yet implemented\")\n    }}",
                         m.name
                     ));
                 } else {
                     let kw = if m.is_mutable { "var" } else { "val" };
                     let ty = format_binary_type_display(&m.return_type);
                     stubs.push(format!(
-                        "    override {kw} {}: {ty} = TODO(\"Not yet implemented\")",
+                        "{comp}    override {kw} {}: {ty} = TODO(\"Not yet implemented\")",
                         m.name
                     ));
                 }
@@ -380,7 +451,9 @@ fn collect_implement_members_action(
     let cls_start_byte = (cls_decl.full_span.start_byte as usize).min(cls_end_byte);
     let cls_slice = &source_text[cls_start_byte..cls_end_byte];
 
-    let edit = if let Some(rel_close) = cls_slice.rfind('}') {
+    // Only match a top-level class body `{ ... }` AFTER the header/constructor/supertypes so a
+    // default-lambda primary constructor (`class Foo(val cb: () -> Unit = {}) : Bar`) is NEVER corrupted!
+    let edit = if let Some((_, rel_close)) = find_top_level_body_braces(cls_slice) {
         let insert_byte = cls_start_byte + rel_close;
         let (ins_line, ins_col) = byte_to_line_col(source_text, insert_byte);
         let prefix_nl = if insert_byte > 0 && source_text.as_bytes()[insert_byte - 1] != b'\n' {
@@ -413,6 +486,393 @@ fn collect_implement_members_action(
         is_preferred: true,
         edits: vec![edit],
     });
+}
+
+fn build_type_subst(decl: &knav_syntax::DeclSummary, args: &[String]) -> Vec<(String, String)> {
+    let mut map = Vec::new();
+    for (tp, arg) in decl.type_params.iter().zip(args.iter()) {
+        let name = tp.split(':').next().unwrap_or(tp).trim();
+        if !name.is_empty() {
+            map.push((name.to_string(), arg.clone()));
+        }
+    }
+    map
+}
+
+/// Returns `(open_brace_rel, close_brace_rel)` for a top-level `{ ... }` class body in `cls_slice`,
+/// skipping any `{}` nested inside primary constructor parentheses `(...)`, `<...>`, strings, or comments.
+fn find_top_level_body_braces(cls_slice: &str) -> Option<(usize, usize)> {
+    let bytes = cls_slice.as_bytes();
+    let mut i = 0usize;
+    let mut dp = 0i32;
+    let mut da = 0i32;
+    let mut db = 0i32;
+    let mut in_str = false;
+    let mut in_char = false;
+    let mut in_line_comment = false;
+    let mut block_depth = 0u32;
+    let mut open_pos: Option<usize> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_line_comment {
+            if b == b'\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if block_depth > 0 {
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                block_depth += 1;
+                i += 2;
+                continue;
+            }
+            if b == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                block_depth -= 1;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_char {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'\'' {
+                in_char = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                in_line_comment = true;
+                i += 2;
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                block_depth = 1;
+                i += 2;
+                continue;
+            }
+        }
+        match b {
+            b'"' => in_str = true,
+            b'\'' => in_char = true,
+            b'(' if open_pos.is_none() => dp += 1,
+            b')' if open_pos.is_none() => dp = (dp - 1).max(0),
+            b'<' if open_pos.is_none() && dp == 0 => da += 1,
+            b'>' if open_pos.is_none() && dp == 0 => da = (da - 1).max(0),
+            b'{' if dp == 0 && da == 0 => {
+                if open_pos.is_none() {
+                    open_pos = Some(i);
+                }
+                db += 1;
+            }
+            b'}' if open_pos.is_some() => {
+                db -= 1;
+                if db == 0 {
+                    return open_pos.map(|op| (op, i));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Extracts raw supertype expressions (preserving generic arguments like `Greeter<String>`)
+/// from a declaration's source header, falling back to `decl.supertypes` if source is unavailable.
+pub(crate) fn supertype_exprs_with_args(
+    idx: &WorkspaceIndex,
+    did: DeclId,
+    cache: &mut FxHashMap<FileId, Option<String>>,
+) -> Vec<String> {
+    let decl = idx.decl(did);
+    if decl.supertypes.is_empty() {
+        return Vec::new();
+    }
+    let lang = idx.file(did.file).summary.language;
+    let text_opt = cache
+        .entry(did.file)
+        .or_insert_with(|| std::fs::read_to_string(&idx.file(did.file).path).ok());
+    let Some(text) = text_opt.as_deref() else {
+        return decl.supertypes.clone();
+    };
+    let s = (decl.full_span.start_byte as usize).min(text.len());
+    let e = (decl.full_span.end_byte as usize).min(text.len());
+    let extracted = extract_header_supertypes(&text[s..e], lang);
+    if extracted.is_empty() {
+        return decl.supertypes.clone();
+    }
+    decl.supertypes
+        .iter()
+        .map(|bare| {
+            let bare_base = TypeExpr::parse(bare).base;
+            extracted
+                .iter()
+                .find(|raw| TypeExpr::parse(raw).base == bare_base)
+                .cloned()
+                .unwrap_or_else(|| bare.clone())
+        })
+        .collect()
+}
+
+fn extract_header_supertypes(slice: &str, lang: SourceLanguage) -> Vec<String> {
+    let header_end = find_top_level_body_braces(slice)
+        .map(|(open, _)| open)
+        .unwrap_or(slice.len());
+    let header = &slice[..header_end];
+    let hbytes = header.as_bytes();
+
+    if lang == SourceLanguage::Kotlin {
+        let mut i = 0usize;
+        let mut dp = 0i32;
+        let mut da = 0i32;
+        let mut in_str = false;
+        let mut in_char = false;
+        let mut in_line_comment = false;
+        let mut block_depth = 0i32;
+        let mut colon_pos = None;
+        while i < hbytes.len() {
+            let b = hbytes[i];
+            if in_line_comment {
+                if b == b'\n' {
+                    in_line_comment = false;
+                }
+                i += 1;
+                continue;
+            }
+            if block_depth > 0 {
+                if b == b'/' && i + 1 < hbytes.len() && hbytes[i + 1] == b'*' {
+                    block_depth += 1;
+                    i += 2;
+                    continue;
+                }
+                if b == b'*' && i + 1 < hbytes.len() && hbytes[i + 1] == b'/' {
+                    block_depth -= 1;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if in_str {
+                if b == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            if in_char {
+                if b == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b == b'\'' {
+                    in_char = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'/' && i + 1 < hbytes.len() {
+                if hbytes[i + 1] == b'/' {
+                    in_line_comment = true;
+                    i += 2;
+                    continue;
+                }
+                if hbytes[i + 1] == b'*' {
+                    block_depth = 1;
+                    i += 2;
+                    continue;
+                }
+            }
+            match b {
+                b'"' => in_str = true,
+                b'\'' => in_char = true,
+                b'(' => dp += 1,
+                b')' => dp = (dp - 1).max(0),
+                b'<' if dp == 0 => da += 1,
+                b'>' if dp == 0 => da = (da - 1).max(0),
+                b':' if dp == 0 && da == 0 => {
+                    colon_pos = Some(i + 1);
+                    break;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        let Some(start) = colon_pos else {
+            return Vec::new();
+        };
+        let list_raw = &header[start..];
+        let list_str = truncate_at_top_level_keyword(list_raw, "where");
+        split_top_level_commas(list_str)
+            .into_iter()
+            .filter_map(|entry| {
+                let entry = truncate_at_top_level_keyword(entry, "by");
+                let cleaned = strip_top_level_call_args(entry).trim();
+                if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(cleaned.to_string())
+                }
+            })
+            .collect()
+    } else {
+        let mut out = Vec::new();
+        for kw in ["extends", "implements"] {
+            if let Some(pos) = find_top_level_keyword(header, kw) {
+                let rest = &header[pos + kw.len()..];
+                let seg = if kw == "extends" {
+                    truncate_at_top_level_keyword(rest, "implements")
+                } else {
+                    rest
+                };
+                let seg = truncate_at_top_level_keyword(seg, "permits");
+                for entry in split_top_level_commas(seg) {
+                    let cleaned = entry.trim();
+                    if !cleaned.is_empty() {
+                        out.push(cleaned.to_string());
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+fn find_top_level_keyword(s: &str, kw: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let kbytes = kw.as_bytes();
+    let mut dp = 0i32;
+    let mut da = 0i32;
+    let mut i = 0usize;
+    while i + kbytes.len() <= bytes.len() {
+        match bytes[i] {
+            b'(' => dp += 1,
+            b')' => dp = (dp - 1).max(0),
+            b'<' => da += 1,
+            b'>' => da = (da - 1).max(0),
+            _ if dp == 0 && da == 0 && &bytes[i..i + kbytes.len()] == kbytes => {
+                let prev_ok = i == 0 || !is_ident_byte(bytes[i - 1]);
+                let next_ok =
+                    i + kbytes.len() == bytes.len() || !is_ident_byte(bytes[i + kbytes.len()]);
+                if prev_ok && next_ok {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn truncate_at_top_level_keyword<'a>(s: &'a str, kw: &str) -> &'a str {
+    find_top_level_keyword(s, kw).map(|p| &s[..p]).unwrap_or(s)
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut dp = 0i32;
+    let mut da = 0i32;
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'(' => dp += 1,
+            b')' => dp = (dp - 1).max(0),
+            b'<' => da += 1,
+            b'>' => da = (da - 1).max(0),
+            b',' if dp == 0 && da == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start <= s.len() {
+        out.push(&s[start..]);
+    }
+    out
+}
+
+fn strip_top_level_call_args(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut da = 0i32;
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'<' => da += 1,
+            b'>' => da = (da - 1).max(0),
+            b'(' if da == 0 => return &s[..i],
+            _ => {}
+        }
+    }
+    s
+}
+
+/// Checks whether a Kotlin interface member has a default implementation (`{ ... }`, `= expr`, or `get()`).
+fn workspace_member_has_default_body(
+    idx: &WorkspaceIndex,
+    mid: DeclId,
+    cache: &mut FxHashMap<FileId, Option<String>>,
+) -> bool {
+    let md = idx.decl(mid);
+    if md.init_hint.is_some() {
+        return true;
+    }
+    let text_opt = cache
+        .entry(mid.file)
+        .or_insert_with(|| std::fs::read_to_string(&idx.file(mid.file).path).ok());
+    let Some(text) = text_opt.as_deref() else {
+        return false;
+    };
+    let s = (md.full_span.start_byte as usize).min(text.len());
+    let e = (md.full_span.end_byte as usize).min(text.len());
+    let slice = &text[s..e];
+    if md.kind == DeclKind::Function {
+        // Scan past parameter parens `(...)` for top-level `{` or `=`
+        let bytes = slice.as_bytes();
+        let mut i = 0usize;
+        let mut dp = 0i32;
+        let mut saw_paren = false;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'(' => {
+                    dp += 1;
+                    saw_paren = true;
+                }
+                b')' => dp = (dp - 1).max(0),
+                b'{' | b'=' if saw_paren && dp == 0 => return true,
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    } else {
+        // Property: default getter `get()` / `get() =` or initializer `=`
+        slice.contains("get()") || slice.contains('=')
+    }
 }
 
 fn needs_import(idx: &WorkspaceIndex, file_id: FileId, fqn: &str) -> bool {
