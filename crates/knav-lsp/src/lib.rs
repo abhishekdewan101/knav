@@ -623,7 +623,7 @@ impl LspEngine {
                     CompletionKind::Constant => CompletionItemKind::CONSTANT,
                     CompletionKind::TypeParameter => CompletionItemKind::TYPE_PARAMETER,
                 };
-                let sort_text = Some(format!("{}_{}", c.sort_priority, c.label.to_lowercase()));
+                let sort_text = Some(format!("{:03}_{}", c.sort_priority, c.label.to_lowercase()));
                 let filter_text = Some(c.label.clone());
                 let insert_text_format = if c.is_snippet {
                     Some(InsertTextFormat::SNIPPET)

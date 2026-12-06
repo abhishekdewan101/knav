@@ -1,7 +1,7 @@
 use anyhow::{bail, Result};
 use knav_index::{BuildOptions, WorkspaceIndex};
 use knav_lsp::{path_to_uri, LspEngine};
-use knav_resolve::{resolve_occurrence, ResolvedTarget};
+use knav_resolve::{complete_at, resolve_occurrence, ResolvedTarget};
 use knav_syntax::OccKind;
 use lsp_types::*;
 use rayon::prelude::*;
@@ -38,6 +38,20 @@ pub struct LatencySummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompletionStats {
+    pub queries: usize,
+    pub top1_hits: usize,
+    pub top5_hits: usize,
+    pub any_hits: usize,
+    pub top1_pct: f64,
+    pub top5_pct: f64,
+    pub any_pct: f64,
+    pub latency: LatencySummary,
+    #[serde(default)]
+    pub sample_misses: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BenchmarkReport {
     pub root: String,
     pub modules: usize,
@@ -49,6 +63,7 @@ pub struct BenchmarkReport {
     pub warm_index_ms: f64,
     pub rss_mb: f64,
     pub resolution: ResolutionStats,
+    pub completion: CompletionStats,
     pub definition: LatencySummary,
     pub references: LatencySummary,
     pub hover: LatencySummary,
@@ -67,6 +82,8 @@ pub struct RegressionThresholds {
     pub max_refs_p95_ms: Option<f64>,
     pub max_hover_p95_ms: Option<f64>,
     pub max_edit_p95_ms: Option<f64>,
+    pub min_completion_top5_pct: Option<f64>,
+    pub max_completion_p95_ms: Option<f64>,
 }
 
 pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
@@ -365,6 +382,97 @@ pub fn run_benchmark(
         let _ = engine.index.update_file(&p, &content);
     }
 
+    // Measure textDocument/completion recall & latency on sampled resolved occurrences
+    let comp_budget = queries.min(120);
+    let mut comp_times = Vec::with_capacity(comp_budget);
+    let mut comp_top1 = 0usize;
+    let mut comp_top5 = 0usize;
+    let mut comp_any = 0usize;
+    let mut comp_total = 0usize;
+    let mut sample_misses = Vec::new();
+    'comp_files: for f in engine.index.files.iter().step_by(step) {
+        let Ok(content) = std::fs::read_to_string(&f.path) else {
+            continue;
+        };
+        let mut taken_in_file = 0usize;
+        for occ in &f.summary.occurrences {
+            if taken_in_file >= 4 {
+                break;
+            }
+            if !matches!(
+                occ.kind,
+                OccKind::MemberAccess
+                    | OccKind::MemberCall
+                    | OccKind::NamedArg
+                    | OccKind::AnnotationRef
+                    | OccKind::Call
+                    | OccKind::TypeRef
+                    | OccKind::SimpleRef
+            ) || occ.name.len() < 2
+                || !occ.name.is_ascii()
+            {
+                continue;
+            }
+            if resolve_occurrence(&engine.index, f.id, occ).is_none() {
+                continue;
+            }
+            let prefix_len = (occ.name.len() / 2).clamp(1, 3) as u32;
+            let expected = if occ.kind == OccKind::NamedArg {
+                format!("{} =", occ.name)
+            } else {
+                occ.name.clone()
+            };
+            let t = Instant::now();
+            let res = complete_at(
+                &engine.index,
+                f.id,
+                &content,
+                occ.span.start_line,
+                occ.span.start_col + prefix_len,
+            );
+            comp_times.push(t.elapsed().as_secs_f64() * 1000.0);
+            comp_total += 1;
+            taken_in_file += 1;
+            if let Some(pos) = res.items.iter().position(|c| c.label == expected) {
+                comp_any += 1;
+                if pos < 5 {
+                    comp_top5 += 1;
+                }
+                if pos == 0 {
+                    comp_top1 += 1;
+                }
+            } else if sample_misses.len() < 15 {
+                sample_misses.push(format!("{:?}:{} (prefix={})", occ.kind, expected, &occ.name[..prefix_len as usize]));
+            }
+            if comp_total >= comp_budget {
+                break 'comp_files;
+            }
+        }
+    }
+    let completion = CompletionStats {
+        queries: comp_total,
+        top1_hits: comp_top1,
+        top5_hits: comp_top5,
+        any_hits: comp_any,
+        top1_pct: if comp_total == 0 {
+            100.0
+        } else {
+            round2((comp_top1 as f64 / comp_total as f64) * 100.0)
+        },
+        top5_pct: if comp_total == 0 {
+            100.0
+        } else {
+            round2((comp_top5 as f64 / comp_total as f64) * 100.0)
+        },
+        any_pct: if comp_total == 0 {
+            100.0
+        } else {
+            round2((comp_any as f64 / comp_total as f64) * 100.0)
+        },
+        latency: summarize_latencies(&mut comp_times),
+        sample_misses,
+    };
+
     let rss_mb = current_rss_mb();
 
     Ok(BenchmarkReport {
@@ -378,6 +486,7 @@ pub fn run_benchmark(
         warm_index_ms: round2(warm_index_ms),
         rss_mb: round2(rss_mb),
         resolution,
+        completion,
         definition: summarize_latencies(&mut def_times),
         references: summarize_latencies(&mut ref_times),
         hover: summarize_latencies(&mut hover_times),
@@ -450,6 +559,22 @@ pub fn check_regression_gate(
             failures.push(format!(
                 "incremental_edit p95 {:.2}ms > max {:.2}ms",
                 report.incremental_edit.p95_ms, max
+            ));
+        }
+    }
+    if let Some(min) = gate.min_completion_top5_pct {
+        if report.completion.top5_pct < min {
+            failures.push(format!(
+                "completion top5_pct {:.2}% < min {:.2}%",
+                report.completion.top5_pct, min
+            ));
+        }
+    }
+    if let Some(max) = gate.max_completion_p95_ms {
+        if report.completion.latency.p95_ms > max {
+            failures.push(format!(
+                "completion p95 {:.2}ms > max {:.2}ms",
+                report.completion.latency.p95_ms, max
             ));
         }
     }

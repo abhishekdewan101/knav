@@ -281,6 +281,16 @@ fn main() -> Result<()> {
                     report.incremental_edit.p50_ms,
                     report.incremental_edit.p95_ms,
                 );
+                println!(
+                    "Complete:  top1={:.1}% ({}/{}) | top5={:.1}% | any={:.1}% | p50={:.3}ms p95={:.3}ms",
+                    report.completion.top1_pct,
+                    report.completion.top1_hits,
+                    report.completion.queries,
+                    report.completion.top5_pct,
+                    report.completion.any_pct,
+                    report.completion.latency.p50_ms,
+                    report.completion.latency.p95_ms,
+                );
             }
             if let Some(gate_path) = gate {
                 let raw = std::fs::read_to_string(&gate_path)?;

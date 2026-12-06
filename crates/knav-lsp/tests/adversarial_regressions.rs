@@ -4545,3 +4545,147 @@ import com.other.Spec
         .expect("missing import completion");
     assert!(imp_spec.additional_text_edits.is_none());
 }
+
+#[test]
+fn r10_fuzzy_camelcase_import_ranking_cast_and_chained_generic_completion() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("settings.gradle.kts"),
+        "rootProject.name = \"r10\"\ninclude(\":app\")\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/com/pkg")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        root.join("app/src/main/kotlin/com/pkg/Models.kt"),
+        r#"package com.pkg
+
+class NiaIconToggleButton {
+    val contentPadding: Int = 8
+}
+
+sealed interface FeedState {
+    data object Loading : FeedState
+    data class Success(val totalItems: Int) : FeedState
+}
+
+class Holder(val users: List<NiaIconToggleButton>)
+"#,
+    )
+    .unwrap();
+    // A root-level class whose name starts with `com` to verify package `com` ranks above it in `import com`!
+    std::fs::write(
+        root.join("app/src/main/kotlin/CompilerPluginRoot.kt"),
+        "class CompilerPluginRoot\n",
+    )
+    .unwrap();
+    let screen_path = root.join("app/src/main/kotlin/com/app/Screen.kt");
+    std::fs::write(
+        &screen_path,
+        r#"package com.app
+import com.pkg.FeedState
+import com.pkg.Holder
+import com.pkg.NiaIconToggleButton
+
+fun demo(holder: Holder, state: FeedState, btn: NiaIconToggleButton) {
+    val a = NiaBtn
+    val b = btn.pad
+    val c = (state as FeedState.Success).tot
+    val d = state.
+    val e = FeedState.
+    val f = holder.users.first().con
+    holder.users.forEach { it.con }
+}
+import com
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let screen_uri = path_to_uri(&screen_path).unwrap();
+    let complete_at_pos = |eng: &mut LspEngine, line: u32, ch: u32| -> Vec<CompletionItem> {
+        let resp = eng
+            .handle_completion(CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier {
+                        uri: screen_uri.clone(),
+                    },
+                    position: Position::new(line, ch),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .expect("expected completion list");
+        match resp {
+            CompletionResponse::List(l) => l.items,
+            CompletionResponse::Array(a) => a,
+        }
+    };
+
+    // 1. CamelCase query `NiaBtn` matches `NiaIconToggleButton`
+    let camel = complete_at_pos(&mut engine, 6, 18);
+    assert!(
+        camel.iter().any(|i| i.label == "NiaIconToggleButton"),
+        "expected camelCase NiaBtn -> NiaIconToggleButton, got {:?}",
+        camel.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // 2. Word-boundary query `btn.pad` matches `contentPadding`
+    let boundary = complete_at_pos(&mut engine, 7, 19);
+    assert!(
+        boundary.iter().any(|i| i.label == "contentPadding"),
+        "expected btn.pad -> contentPadding, got {:?}",
+        boundary.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // 3. Parenthesized cast `(state as FeedState.Success).tot` -> `totalItems`
+    let cast = complete_at_pos(&mut engine, 8, 44);
+    assert!(
+        cast.iter().any(|i| i.label == "totalItems"),
+        "expected cast completion totalItems, got {:?}",
+        cast.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // 4. Instance `state.` excludes nested non-inner `Loading`/`Success`, while type `FeedState.` includes them!
+    let inst = complete_at_pos(&mut engine, 9, 18);
+    assert!(!inst.iter().any(|i| i.label == "Loading" || i.label == "Success"));
+    let typ = complete_at_pos(&mut engine, 10, 22);
+    assert!(typ.iter().any(|i| i.label == "Loading"));
+    assert!(typ.iter().any(|i| i.label == "Success"));
+
+    // 5. Chained generic `holder.users.first().con` -> `contentPadding`
+    let chain = complete_at_pos(&mut engine, 11, 36);
+    assert!(
+        chain.iter().any(|i| i.label == "contentPadding"),
+        "expected holder.users.first().con -> contentPadding, got {:?}",
+        chain.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // 6. Trailing lambda `it.con` -> `contentPadding`
+    let it_items = complete_at_pos(&mut engine, 12, 33);
+    assert!(
+        it_items.iter().any(|i| i.label == "contentPadding"),
+        "expected it.con -> contentPadding, got {:?}",
+        it_items.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // 7. `import com` ranks package `com` ABOVE root class `CompilerPluginRoot`
+    let imp = complete_at_pos(&mut engine, 14, 10);
+    assert_eq!(
+        imp.first().map(|i| i.label.as_str()),
+        Some("com"),
+        "expected package `com` first in {:?}",
+        imp.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+}
