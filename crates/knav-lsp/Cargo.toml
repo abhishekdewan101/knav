@@ -1,0 +1,22 @@
+[package]
+name = "knav-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+knav-android.workspace = true
+knav-binary.workspace = true
+knav-index.workspace = true
+knav-project.workspace = true
+knav-resolve.workspace = true
+knav-syntax.workspace = true
+lsp-server.workspace = true
+lsp-types.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

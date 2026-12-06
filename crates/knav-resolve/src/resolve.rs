@@ -1,0 +1,1797 @@
+use crate::types::{infer_stdlib_step, TypeExpr};
+use knav_android::{ResourceEntry, ResourceKind};
+use knav_index::{DeclId, FileId, WorkspaceIndex};
+use knav_project::ModuleId;
+use knav_syntax::{
+    DeclKind, DeclSummary, IdentOccurrence, InitExprHint, LocalBinding, OccKind, SmartCast,
+    TextSpan, Visibility,
+};
+use rustc_hash::FxHashSet;
+
+/// Controls whether speculative/heuristic fallbacks are permitted.
+/// - `Lenient`: used for interactive go-to-definition & hover (prefers a best-effort answer when receiver type is opaque).
+/// - `Strict`: used for `findReferences`, `callHierarchy`, and `planRename` (NEVER guesses across unrelated types!).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolveMode {
+    Lenient,
+    Strict,
+}
+
+#[derive(Debug, Clone)]
+pub enum ResolvedTarget {
+    WorkspaceDecl(DeclId),
+    LocalVar {
+        file: FileId,
+        binding_idx: usize,
+        name: String,
+        span: TextSpan,
+    },
+    NamedParam {
+        decl: DeclId,
+        param_name: String,
+        span: TextSpan,
+    },
+    AndroidResource {
+        namespace: Option<String>,
+        kind: ResourceKind,
+        name: String,
+        entries: Vec<ResourceEntry>,
+    },
+    BinarySymbol {
+        fqn: String,
+        member_name: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetIdentity {
+    WorkspaceDecl(DeclId),
+    LocalVar(FileId, TextSpan),
+    AndroidResource(Option<String>, ResourceKind, String),
+    BinarySymbol(String, Option<String>),
+}
+
+impl ResolvedTarget {
+    pub fn identity(&self) -> Option<TargetIdentity> {
+        match self {
+            Self::WorkspaceDecl(d) => Some(TargetIdentity::WorkspaceDecl(*d)),
+            Self::LocalVar { file, span, .. } => Some(TargetIdentity::LocalVar(*file, *span)),
+            Self::AndroidResource {
+                namespace,
+                kind,
+                name,
+                ..
+            } => Some(TargetIdentity::AndroidResource(
+                namespace.clone(),
+                *kind,
+                name.clone(),
+            )),
+            Self::BinarySymbol { fqn, member_name } => {
+                Some(TargetIdentity::BinarySymbol(fqn.clone(), member_name.clone()))
+            }
+            Self::NamedParam { .. } => None,
+        }
+    }
+}
+
+/// Resolve the symbol under 0-based `(line, col)` in `file_id`.
+pub fn resolve_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> Option<ResolvedTarget> {
+    resolve_at_with_mode(idx, file_id, line, col, ResolveMode::Lenient)
+}
+
+pub fn resolve_at_with_mode(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    line: u32,
+    col: u32,
+    mode: ResolveMode,
+) -> Option<ResolvedTarget> {
+    let file = idx.get_file(file_id)?;
+    if let Some((_oi, occ)) = file.summary.occurrence_at(line, col) {
+        return resolve_occurrence_with_mode(idx, file_id, occ, mode);
+    }
+    if let Some((didx, _)) = file.summary.decl_at_name(line, col) {
+        return Some(ResolvedTarget::WorkspaceDecl(DeclId {
+            file: file_id,
+            idx: didx,
+        }));
+    }
+    None
+}
+
+/// Core semantic occurrence resolver (lenient mode for navigation/hover).
+pub fn resolve_occurrence(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+) -> Option<ResolvedTarget> {
+    resolve_occurrence_with_mode(idx, file_id, occ, ResolveMode::Lenient)
+}
+
+pub fn resolve_occurrence_with_mode(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+    mode: ResolveMode,
+) -> Option<ResolvedTarget> {
+    let file = idx.get_file(file_id)?;
+
+    // 0. If cursor is directly on a declaration name
+    if occ.kind == OccKind::DeclName {
+        if let Some(enclosing) = occ.enclosing_decl {
+            if let Some(d) = file.summary.decls.get(enclosing as usize) {
+                if d.name_span == occ.span {
+                    return Some(ResolvedTarget::WorkspaceDecl(DeclId {
+                        file: file_id,
+                        idx: enclosing,
+                    }));
+                }
+            }
+        }
+        // Check local bindings (including function & constructor parameters!)
+        if let Some((bi, lb)) = file
+            .summary
+            .locals
+            .iter()
+            .enumerate()
+            .find(|(_, l)| l.decl_span == occ.span)
+        {
+            return Some(ResolvedTarget::LocalVar {
+                file: file_id,
+                binding_idx: bi,
+                name: lb.name.clone(),
+                span: lb.decl_span,
+            });
+        }
+    }
+
+    // 1. Import line navigation
+    if occ.kind == OccKind::ImportRef {
+        let fqn = if occ.qualifier_chain.is_empty() {
+            occ.name.clone()
+        } else {
+            format!("{}.{}", occ.qualifier_chain.join("."), occ.name)
+        };
+        return resolve_fqn_target(idx, file_id, occ.enclosing_decl, &fqn);
+    }
+
+    // 2. Android R.<kind>.<name> or imported `drawable.<name>` navigation into XML resources
+    if let Some(res) = try_resolve_android_resource(idx, file_id, occ) {
+        return Some(res);
+    }
+
+    // 3. Named argument: `ForYouScreen(isSyncing = ...)` or `User(name = "Ada")`
+    if occ.kind == OccKind::NamedArg {
+        if let Some(ref callee) = occ.callee_hint {
+            if let Some((decl_id, param_span)) =
+                resolve_named_arg_target(idx, file_id, occ, callee, mode)
+            {
+                // If this parameter is a primary constructor `val`/`var` property, unify identity
+                // directly with the WorkspaceDecl property!
+                if idx.decl(decl_id).kind.is_type() {
+                    if let Some(&prop_id) = idx.members_of(decl_id).iter().find(|&&m| {
+                        let md = idx.decl(m);
+                        md.kind == DeclKind::Property
+                            && md.name == occ.name
+                            && md.name_span == param_span
+                    }) {
+                        return Some(ResolvedTarget::WorkspaceDecl(prop_id));
+                    }
+                }
+                return Some(ResolvedTarget::NamedParam {
+                    decl: decl_id,
+                    param_name: occ.name.clone(),
+                    span: param_span,
+                });
+            }
+            if mode == ResolveMode::Lenient {
+                if let Some((bcls, bmem)) = idx.binary.lookup_facade_by_name(callee).first() {
+                    return Some(ResolvedTarget::BinarySymbol {
+                        fqn: bcls.fqn.clone(),
+                        member_name: Some(bmem.name.clone()),
+                    });
+                }
+                if let Some(bcls) = idx.binary.lookup_simple(callee).first() {
+                    return Some(ResolvedTarget::BinarySymbol {
+                        fqn: bcls.fqn.clone(),
+                        member_name: None,
+                    });
+                }
+            }
+        }
+        return None;
+    }
+
+    // 4. Qualified access / call / nested type (`a.b.c`)
+    if !occ.qualifier_chain.is_empty() {
+        return resolve_qualified(idx, file_id, occ, mode);
+    }
+
+    // 5. Unqualified type / supertype / annotation reference
+    if matches!(
+        occ.kind,
+        OccKind::TypeRef | OccKind::SupertypeRef | OccKind::AnnotationRef
+    ) {
+        return resolve_type_target_with_mode(idx, file_id, &occ.name, occ.enclosing_decl, mode);
+    }
+
+    // 6. Unqualified expression / call / simple reference
+    resolve_unqualified_expr(idx, file_id, occ, mode)
+}
+
+fn resolve_named_arg_target(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+    callee: &str,
+    mode: ResolveMode,
+) -> Option<(DeclId, TextSpan)> {
+    let file = idx.file(file_id);
+    let param_name = &occ.name;
+
+    // 1. Synthesize a callee occurrence so we resolve the callee using full lexical/import/receiver scoping!
+    let synth_callee = IdentOccurrence {
+        name: callee.to_string(),
+        span: occ.span,
+        kind: if occ.qualifier_chain.is_empty() {
+            OccKind::Call
+        } else {
+            OccKind::MemberCall
+        },
+        qualifier_chain: occ.qualifier_chain.clone(),
+        enclosing_decl: occ.enclosing_decl,
+        arg_count: occ.arg_count,
+        callee_hint: None,
+    };
+    if let Some(ResolvedTarget::WorkspaceDecl(callee_did)) =
+        resolve_occurrence_with_mode(idx, file_id, &synth_callee, mode)
+    {
+        // Check the resolved callee and any sibling overloads with the same FQN!
+        let fqn = &idx.decl(callee_did).fqn;
+        let siblings: Vec<DeclId> = idx
+            .fqn_to_decls
+            .get(fqn)
+            .map(|v| {
+                v.iter()
+                    .copied()
+                    .filter(|&d| {
+                        is_decl_visible_from(idx, file_id, occ.enclosing_decl, d)
+                            && idx.decl(d).params.iter().any(|p| p.name == *param_name)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(best) = pick_best_decl(idx, file.module_id, &siblings, occ.arg_count) {
+            if let Some(p) = idx.decl(best).params.iter().find(|p| p.name == *param_name) {
+                return Some((best, p.span));
+            }
+        }
+        if let Some(p) = idx
+            .decl(callee_did)
+            .params
+            .iter()
+            .find(|p| p.name == *param_name)
+        {
+            return Some((callee_did, p.span));
+        }
+    }
+
+    // 2. Lenient-only fallback across workspace declarations by callee name
+    if mode == ResolveMode::Lenient {
+        let cands = idx.name_to_decls.get(callee)?;
+        let with_param: Vec<DeclId> = cands
+            .iter()
+            .copied()
+            .filter(|&d| {
+                is_decl_visible_from(idx, file_id, occ.enclosing_decl, d)
+                    && idx.decl(d).params.iter().any(|p| p.name == *param_name)
+            })
+            .collect();
+        let best = pick_best_decl(idx, file.module_id, &with_param, occ.arg_count)?;
+        let p = idx.decl(best).params.iter().find(|p| p.name == *param_name)?;
+        return Some((best, p.span));
+    }
+    None
+}
+
+fn try_resolve_android_resource(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+) -> Option<ResolvedTarget> {
+    let file = idx.file(file_id);
+    let chain = &occ.qualifier_chain;
+
+    // Case A: `R.<kind>` itself (e.g. hovering on `string` in `R.string.app_name`)
+    if chain.len() >= 1 && ResourceKind::from_r_class_name(&occ.name).is_some() {
+        let prev = chain.last().map(|s| s.as_str()).unwrap_or("");
+        let is_r_alias = prev == "R"
+            || file.summary.imports.iter().any(|imp| {
+                imp.path.ends_with(".R")
+                    && (imp.alias.as_deref() == Some(prev) || imp.path.rsplit('.').next() == Some(prev))
+            });
+        if is_r_alias {
+            let kind = ResourceKind::from_r_class_name(&occ.name)?;
+            return Some(ResolvedTarget::AndroidResource {
+                namespace: None,
+                kind,
+                name: format!("R.{}", kind.as_r_class_name()),
+                entries: Vec::new(),
+            });
+        }
+    }
+
+    // Case B: Imported `R.<kind>` directly: `import com.foo.R.drawable` + `drawable.ic_bar`
+    if chain.len() == 1 {
+        let seg = chain[0].as_str();
+        for imp in &file.summary.imports {
+            if imp.is_wildcard {
+                continue;
+            }
+            let local = imp.alias.as_deref().or_else(|| imp.path.rsplit('.').next());
+            if local == Some(seg) {
+                if let Some((prefix, kind_str)) = imp.path.rsplit_once(".R.") {
+                    if let Some(kind) = ResourceKind::from_r_class_name(kind_str) {
+                        let preferred: Vec<u32> = idx
+                            .project
+                            .module_search_order(file.module_id)
+                            .into_iter()
+                            .map(|m| m.0)
+                            .collect();
+                        let entries = idx
+                            .android_res
+                            .lookup_with_mode(Some(prefix), kind, &occ.name, &preferred, true);
+                        if !entries.is_empty() {
+                            return Some(ResolvedTarget::AndroidResource {
+                                namespace: Some(prefix.to_string()),
+                                kind,
+                                name: occ.name.clone(),
+                                entries: entries.into_iter().cloned().collect(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        return None;
+    }
+
+    if chain.len() < 2 {
+        return None;
+    }
+    let kind_str = chain.last()?.as_str();
+    let r_ident = chain[chain.len() - 2].as_str();
+    let kind = ResourceKind::from_r_class_name(kind_str)?;
+
+    let mut explicit_ns: Option<String> = None;
+    if r_ident == "R" && chain.len() >= 3 {
+        explicit_ns = Some(chain[..chain.len() - 2].join("."));
+    } else {
+        for imp in &file.summary.imports {
+            let imported_alias = imp
+                .alias
+                .as_deref()
+                .or_else(|| imp.path.rsplit('.').next());
+            if imported_alias == Some(r_ident) && imp.path.ends_with(".R") {
+                explicit_ns = Some(imp.path.trim_end_matches(".R").to_string());
+                break;
+            }
+        }
+    }
+
+    if r_ident != "R" && explicit_ns.is_none() {
+        return None;
+    }
+
+    let strict_ns = explicit_ns.is_some();
+    let ns = explicit_ns
+        .as_deref()
+        .or_else(|| idx.project.module(file.module_id).and_then(|m| m.namespace.as_deref()));
+    let preferred: Vec<u32> = idx
+        .project
+        .module_search_order(file.module_id)
+        .into_iter()
+        .map(|m| m.0)
+        .collect();
+
+    let entries = idx
+        .android_res
+        .lookup_with_mode(ns, kind, &occ.name, &preferred, strict_ns);
+    if entries.is_empty() {
+        return None;
+    }
+    let resolved_ns = entries
+        .first()
+        .and_then(|e| e.namespace.clone())
+        .or_else(|| ns.map(|s| s.to_string()));
+    Some(ResolvedTarget::AndroidResource {
+        namespace: resolved_ns,
+        kind,
+        name: occ.name.clone(),
+        entries: entries.into_iter().cloned().collect(),
+    })
+}
+
+fn resolve_fqn_target(
+    idx: &WorkspaceIndex,
+    from_file: FileId,
+    from_enclosing: Option<u32>,
+    fqn: &str,
+) -> Option<ResolvedTarget> {
+    let from_mod = idx.file(from_file).module_id;
+    if let Some(decls) = idx.fqn_to_decls.get(fqn) {
+        let visible: Vec<DeclId> = decls
+            .iter()
+            .copied()
+            .filter(|&d| is_decl_visible_from(idx, from_file, from_enclosing, d))
+            .collect();
+        if let Some(best) = pick_best_decl(idx, from_mod, &visible, None) {
+            return Some(ResolvedTarget::WorkspaceDecl(best));
+        }
+    }
+    if let Some(bcls) = idx.binary.lookup_fqn(fqn) {
+        return Some(ResolvedTarget::BinarySymbol {
+            fqn: bcls.fqn.clone(),
+            member_name: None,
+        });
+    }
+    // Check Kotlin FileFacade top-level member import (e.g. `androidx.compose.foundation.layout.padding`)
+    if let Some((pkg, member)) = fqn.rsplit_once('.') {
+        let facade_hits = idx.binary.lookup_facade_member(pkg, member);
+        if let Some((bcls, bmem)) = facade_hits.first() {
+            return Some(ResolvedTarget::BinarySymbol {
+                fqn: bcls.fqn.clone(),
+                member_name: Some(bmem.name.clone()),
+            });
+        }
+    }
+    None
+}
+
+fn resolve_qualified(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+    mode: ResolveMode,
+) -> Option<ResolvedTarget> {
+    let file = idx.file(file_id);
+    let full_chain_fqn = format!("{}.{}", occ.qualifier_chain.join("."), occ.name);
+
+    // 0. Unqualified `super.member` checks ALL supertypes of the enclosing class (multi-supertype!)
+    if occ.qualifier_chain.len() == 1 && occ.qualifier_chain[0] == "super" {
+        if let Some(enc) = enclosing_type_decl(idx, file_id, occ.enclosing_decl) {
+            for sup in &idx.decl(enc).supertypes {
+                let sup_ty = TypeExpr::parse(sup);
+                if let Some(target) = resolve_member_on_type(
+                    idx,
+                    file_id,
+                    &sup_ty,
+                    &occ.name,
+                    occ.arg_count,
+                    occ.enclosing_decl,
+                ) {
+                    return Some(target);
+                }
+            }
+        }
+    }
+
+    // 1. Direct FQN hit (e.g. `com.example.Foo.Bar` or `NewsUiState.Success`)
+    if let Some(t) = resolve_fqn_target(idx, file_id, occ.enclosing_decl, &full_chain_fqn) {
+        return Some(t);
+    }
+
+    // 2. Check if qualifier_chain resolves directly to a Type/Object/Enum (static/companion/nested/enum access)
+    if let Some(qual_type_decl) = resolve_qualifier_as_type_decl(idx, file_id, &occ.qualifier_chain, occ.enclosing_decl) {
+        if let Some(mem) = lookup_member_in_workspace_type(
+            idx,
+            file_id,
+            occ.enclosing_decl,
+            qual_type_decl,
+            &occ.name,
+            occ.arg_count,
+        ) {
+            return Some(ResolvedTarget::WorkspaceDecl(mem));
+        }
+        for &child_id in idx.members_of(qual_type_decl) {
+            if idx.decl(child_id).kind == DeclKind::CompanionObject {
+                if let Some(mem) = lookup_member_in_workspace_type(
+                    idx,
+                    file_id,
+                    occ.enclosing_decl,
+                    child_id,
+                    &occ.name,
+                    occ.arg_count,
+                ) {
+                    return Some(ResolvedTarget::WorkspaceDecl(mem));
+                }
+            }
+        }
+    }
+
+    // 3. Infer receiver type of `qualifier_chain` and resolve member or extension on that type!
+    let recv_type = infer_chain_type(
+        idx,
+        file_id,
+        &occ.qualifier_chain,
+        occ.span.start_byte,
+        occ.enclosing_decl,
+        0,
+    );
+    if let Some(ref rt) = recv_type {
+        if let Some(target) = resolve_member_on_type(idx, file_id, rt, &occ.name, occ.arg_count, occ.enclosing_decl) {
+            return Some(target);
+        }
+    }
+
+    // 4. Check explicitly imported / same-package extension functions matching `occ.name`
+    if let Some(ext) = resolve_extension_by_name(
+        idx,
+        file_id,
+        occ.enclosing_decl,
+        recv_type.as_ref(),
+        &occ.name,
+        occ.arg_count,
+        mode == ResolveMode::Strict,
+    ) {
+        return Some(ResolvedTarget::WorkspaceDecl(ext));
+    }
+
+    // 5. Explicitly imported binary facade extensions (e.g. `Modifier.padding`, `Flow.collectAsState`)
+    if let Some(bin_ext) = resolve_binary_extension(idx, file_id, recv_type.as_ref(), &occ.name) {
+        return Some(bin_ext);
+    }
+
+    // 6. Lenient-only fallback (NEVER used in Strict mode for findReferences / planRename!)
+    if mode == ResolveMode::Lenient && recv_type.is_none() {
+        if let Some(cands) = idx.name_to_decls.get(&occ.name) {
+            let member_cands: Vec<DeclId> = cands
+                .iter()
+                .copied()
+                .filter(|&d| {
+                    let decl = idx.decl(d);
+                    let kind_ok = if occ.kind == OccKind::MemberCall {
+                        decl.kind.is_callable()
+                    } else {
+                        !decl.kind.is_type()
+                            || decl.kind == DeclKind::EnumEntry
+                            || decl.parent_idx.is_some()
+                    };
+                    kind_ok && is_decl_visible_from(idx, file_id, occ.enclosing_decl, d)
+                })
+                .collect();
+            if let Some(best) = pick_best_decl(idx, file.module_id, &member_cands, occ.arg_count) {
+                return Some(ResolvedTarget::WorkspaceDecl(best));
+            }
+        }
+    }
+
+    None
+}
+
+fn resolve_qualifier_as_type_decl(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    chain: &[String],
+    enclosing: Option<u32>,
+) -> Option<DeclId> {
+    if chain.is_empty() {
+        return None;
+    }
+    let first = &chain[0];
+    let mut curr = if first == "this" {
+        enclosing_type_decl(idx, file_id, enclosing)?
+    } else if let Some(label) = first.strip_prefix("this@") {
+        enclosing_labeled_type_decl(idx, file_id, enclosing, label)?
+    } else if let Some(inner) = first.strip_prefix("super<").and_then(|s| s.strip_suffix('>')) {
+        match resolve_type_target(idx, file_id, inner, enclosing)? {
+            ResolvedTarget::WorkspaceDecl(d) => d,
+            _ => return None,
+        }
+    } else {
+        match resolve_type_target(idx, file_id, first, enclosing)? {
+            ResolvedTarget::WorkspaceDecl(d) => d,
+            _ => return None,
+        }
+    };
+    for seg in &chain[1..] {
+        let next = idx
+            .members_of(curr)
+            .iter()
+            .copied()
+            .find(|&m| idx.decl(m).name == *seg)?;
+        curr = next;
+    }
+    Some(curr)
+}
+
+fn resolve_unqualified_expr(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+    mode: ResolveMode,
+) -> Option<ResolvedTarget> {
+    let file = idx.file(file_id);
+
+    // 1. Local variable / parameter / lambda parameter in innermost lexical scope
+    if occ.kind != OccKind::Call {
+        if let Some((bi, lb)) = find_local_in_scope(&file.summary.locals, &occ.name, occ.span.start_byte) {
+            return Some(ResolvedTarget::LocalVar {
+                file: file_id,
+                binding_idx: bi,
+                name: lb.name.clone(),
+                span: lb.decl_span,
+            });
+        }
+    } else {
+        // A call `onClick()` could invoke:
+        // (a) a local function-typed parameter whose arity matches `occ.arg_count`
+        // (b) a local object/use-case with `operator fun invoke(...)` (e.g. `getFollowableTopics()`)
+        if let Some((bi, lb)) = find_local_in_scope(&file.summary.locals, &occ.name, occ.span.start_byte) {
+            if let Some(ref ty_str) = lb.declared_type {
+                if ty_str.contains("->") {
+                    let te = TypeExpr::parse(ty_str);
+                    let arity_matches = match (te.function_arity(), occ.arg_count) {
+                        (Some(expected), Some(actual)) => expected == actual as usize,
+                        _ => true,
+                    };
+                    if arity_matches {
+                        return Some(ResolvedTarget::LocalVar {
+                            file: file_id,
+                            binding_idx: bi,
+                            name: lb.name.clone(),
+                            span: lb.decl_span,
+                        });
+                    }
+                } else {
+                    let te = TypeExpr::parse(ty_str);
+                    if let Some(inv) = resolve_member_on_type(idx, file_id, &te, "invoke", occ.arg_count, occ.enclosing_decl) {
+                        return Some(inv);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Member of enclosing class / object / supertypes (or enclosing extension receiver type)
+    if let Some(enclosing_type) = enclosing_type_decl(idx, file_id, occ.enclosing_decl) {
+        if let Some(mem) = lookup_member_in_workspace_type(
+            idx,
+            file_id,
+            occ.enclosing_decl,
+            enclosing_type,
+            &occ.name,
+            occ.arg_count,
+        ) {
+            let md = idx.decl(mem);
+            if occ.kind == OccKind::Call && md.kind == DeclKind::Property {
+                if let Some(ref rt) = md.return_type {
+                    if !rt.contains("->") {
+                        let te = TypeExpr::parse(rt);
+                        if let Some(inv) = resolve_member_on_type(idx, file_id, &te, "invoke", occ.arg_count, occ.enclosing_decl) {
+                            return Some(inv);
+                        }
+                    }
+                }
+            }
+            return Some(ResolvedTarget::WorkspaceDecl(mem));
+        }
+    }
+    if let Some(ext_recv) = enclosing_extension_receiver(idx, file_id, occ.enclosing_decl) {
+        let ty = TypeExpr::parse(&ext_recv);
+        if let Some(target) = resolve_member_on_type(idx, file_id, &ty, &occ.name, occ.arg_count, occ.enclosing_decl) {
+            return Some(target);
+        }
+    }
+
+    // 3. Explicit import (including aliased imports `import a.b.Foo as Bar`)
+    for imp in &file.summary.imports {
+        if imp.is_wildcard {
+            continue;
+        }
+        let local_name = imp
+            .alias
+            .as_deref()
+            .or_else(|| imp.path.rsplit('.').next());
+        if local_name == Some(occ.name.as_str()) {
+            if let Some(t) = resolve_fqn_target(idx, file_id, occ.enclosing_decl, &imp.path) {
+                return Some(t);
+            }
+        }
+    }
+
+    // 4. Same-package top-level declarations (prefer visible modules)
+    if let Some(decls) = idx
+        .pkg_to_decls
+        .get(&(file.summary.package.clone(), occ.name.clone()))
+    {
+        let visible: Vec<DeclId> = decls
+            .iter()
+            .copied()
+            .filter(|&d| is_decl_visible_from(idx, file_id, occ.enclosing_decl, d))
+            .collect();
+        if let Some(best) = pick_best_decl(idx, file.module_id, &visible, occ.arg_count) {
+            return Some(ResolvedTarget::WorkspaceDecl(best));
+        }
+    }
+
+    // 5. Wildcard imports (`import com.example.core.*`)
+    for imp in &file.summary.imports {
+        if !imp.is_wildcard {
+            continue;
+        }
+        if let Some(decls) = idx.pkg_to_decls.get(&(imp.path.clone(), occ.name.clone())) {
+            let visible: Vec<DeclId> = decls
+                .iter()
+                .copied()
+                .filter(|&d| is_decl_visible_from(idx, file_id, occ.enclosing_decl, d))
+                .collect();
+            if let Some(best) = pick_best_decl(idx, file.module_id, &visible, occ.arg_count) {
+                return Some(ResolvedTarget::WorkspaceDecl(best));
+            }
+        }
+        let fqn = format!("{}.{}", imp.path, occ.name);
+        if let Some(t) = resolve_fqn_target(idx, file_id, occ.enclosing_decl, &fqn) {
+            return Some(t);
+        }
+        let facade_hits = idx.binary.lookup_facade_member(&imp.path, &occ.name);
+        if let Some((bcls, bmem)) = facade_hits.first() {
+            return Some(ResolvedTarget::BinarySymbol {
+                fqn: bcls.fqn.clone(),
+                member_name: Some(bmem.name.clone()),
+            });
+        }
+    }
+
+    // 6. Implicit Kotlin stdlib & java.lang binary types / facade functions
+    for pkg in [
+        "kotlin",
+        "kotlin.collections",
+        "kotlin.text",
+        "kotlin.io",
+        "kotlin.ranges",
+        "java.lang",
+    ] {
+        let fqn = format!("{pkg}.{}", occ.name);
+        if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
+            return Some(ResolvedTarget::BinarySymbol {
+                fqn: bcls.fqn.clone(),
+                member_name: None,
+            });
+        }
+        let facade = idx.binary.lookup_facade_member(pkg, &occ.name);
+        if let Some((bcls, bmem)) = facade.first() {
+            return Some(ResolvedTarget::BinarySymbol {
+                fqn: bcls.fqn.clone(),
+                member_name: Some(bmem.name.clone()),
+            });
+        }
+    }
+
+    // 7 & 8: Lenient-only global fallbacks (never used in Strict mode for rename/references!)
+    if mode == ResolveMode::Lenient {
+        if let Some(decl_id) = resolve_unqualified_workspace_decl(
+            idx,
+            file_id,
+            &occ.name,
+            occ.enclosing_decl,
+            occ.arg_count,
+            false,
+        ) {
+            return Some(ResolvedTarget::WorkspaceDecl(decl_id));
+        }
+
+        if let Some(bcls) = idx.binary.lookup_simple(&occ.name).first() {
+            return Some(ResolvedTarget::BinarySymbol {
+                fqn: bcls.fqn.clone(),
+                member_name: None,
+            });
+        }
+        if let Some((bcls, bmem)) = idx.binary.lookup_facade_by_name(&occ.name).first() {
+            return Some(ResolvedTarget::BinarySymbol {
+                fqn: bcls.fqn.clone(),
+                member_name: Some(bmem.name.clone()),
+            });
+        }
+    }
+
+    None
+}
+
+pub fn resolve_type_target(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    type_name: &str,
+    enclosing: Option<u32>,
+) -> Option<ResolvedTarget> {
+    resolve_type_target_with_mode(idx, file_id, type_name, enclosing, ResolveMode::Lenient)
+}
+
+pub fn resolve_type_target_with_mode(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    type_name: &str,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+) -> Option<ResolvedTarget> {
+    let clean = TypeExpr::parse(type_name);
+    let simple = clean.simple_base();
+    let file = idx.file(file_id);
+
+    if clean.base.contains('.') {
+        if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &clean.base) {
+            return Some(t);
+        }
+        // Handle nested class path like `NewsFeedUiState.Success` where `NewsFeedUiState` is imported or same-package!
+        let segs: Vec<String> = clean.base.split('.').map(|s| s.to_string()).collect();
+        if segs.len() >= 2 {
+            if let Some(decl_id) = resolve_qualifier_as_type_decl(idx, file_id, &segs, enclosing) {
+                return Some(ResolvedTarget::WorkspaceDecl(decl_id));
+            }
+        }
+    }
+
+    if let Some(enc_type) = enclosing_type_decl(idx, file_id, enclosing) {
+        if let Some(nested) = lookup_member_in_workspace_type(idx, file_id, enclosing, enc_type, simple, None) {
+            if idx.decl(nested).kind.is_type() {
+                return Some(ResolvedTarget::WorkspaceDecl(nested));
+            }
+        }
+    }
+
+    for imp in &file.summary.imports {
+        if imp.is_wildcard {
+            continue;
+        }
+        let local_name = imp.alias.as_deref().or_else(|| imp.path.rsplit('.').next());
+        if local_name == Some(simple) {
+            if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &imp.path) {
+                return Some(t);
+            }
+        }
+    }
+
+    if let Some(decls) = idx
+        .pkg_to_decls
+        .get(&(file.summary.package.clone(), simple.to_string()))
+    {
+        let types: Vec<DeclId> = decls
+            .iter()
+            .copied()
+            .filter(|&d| {
+                idx.decl(d).kind.is_type() && is_decl_visible_from(idx, file_id, enclosing, d)
+            })
+            .collect();
+        if let Some(best) = pick_best_decl(idx, file.module_id, &types, None) {
+            return Some(ResolvedTarget::WorkspaceDecl(best));
+        }
+    }
+
+    for imp in &file.summary.imports {
+        if !imp.is_wildcard {
+            continue;
+        }
+        let fqn = format!("{}.{simple}", imp.path);
+        if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &fqn) {
+            return Some(t);
+        }
+    }
+
+    for pkg in ["kotlin", "kotlin.collections", "kotlin.text", "java.lang"] {
+        let fqn = format!("{pkg}.{simple}");
+        if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
+            return Some(ResolvedTarget::BinarySymbol {
+                fqn: bcls.fqn.clone(),
+                member_name: None,
+            });
+        }
+    }
+
+    if mode == ResolveMode::Lenient {
+        if let Some(decl_id) =
+            resolve_unqualified_workspace_decl(idx, file_id, simple, enclosing, None, true)
+        {
+            return Some(ResolvedTarget::WorkspaceDecl(decl_id));
+        }
+        if let Some(bcls) = idx.binary.lookup_simple(simple).first() {
+            return Some(ResolvedTarget::BinarySymbol {
+                fqn: bcls.fqn.clone(),
+                member_name: None,
+            });
+        }
+    }
+
+    None
+}
+
+fn resolve_unqualified_workspace_decl(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    name: &str,
+    enclosing: Option<u32>,
+    arg_count: Option<u16>,
+    types_only: bool,
+) -> Option<DeclId> {
+    let file = idx.file(file_id);
+    let _ = enclosing;
+    let cands = idx.name_to_decls.get(name)?;
+    let filtered: Vec<DeclId> = cands
+        .iter()
+        .copied()
+        .filter(|&d| {
+            let decl = idx.decl(d);
+            if types_only && !decl.kind.is_type() {
+                return false;
+            }
+            if !types_only && decl.parent_idx.is_some() && !decl.kind.is_type() {
+                return false;
+            }
+            is_decl_visible_from(idx, file_id, enclosing, d)
+        })
+        .collect();
+    pick_best_decl(idx, file.module_id, &filtered, arg_count)
+}
+
+/// Infer the Kotlin/Java type of a qualified expression chain `["viewModel", "uiState", "value"]`.
+pub fn infer_chain_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    chain: &[String],
+    at_byte: u32,
+    enclosing: Option<u32>,
+    depth: u8,
+) -> Option<TypeExpr> {
+    if chain.is_empty() || depth > 16 {
+        return None;
+    }
+
+    let mut current_type = infer_root_segment_type(idx, file_id, &chain[0], at_byte, enclosing, depth + 1)?;
+
+    for seg in &chain[1..] {
+        current_type = expand_typealias(idx, file_id, &current_type, enclosing, 0);
+        // Stdlib / reactive shortcuts (`.value`, `.collectAsState()`, `.first()`, `.toList()`, etc.)
+        if let Some(next) = infer_stdlib_step(&current_type, seg) {
+            current_type = next;
+            continue;
+        }
+        // Resolve member on `current_type` and take its return type
+        match resolve_member_on_type(idx, file_id, &current_type, seg, None, enclosing) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                let d = idx.decl(did);
+                if d.kind.is_type() {
+                    current_type = TypeExpr::parse(&d.fqn);
+                } else if let Some(ref rt) = d.return_type {
+                    current_type = substitute_type_params(idx, &current_type, did, rt);
+                } else if let Some(inferred) = infer_decl_type(idx, did, depth + 1) {
+                    current_type = inferred;
+                } else {
+                    return None;
+                }
+            }
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                if let Some(mname) = member_name {
+                    if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
+                        if let Some(bmem) = bcls.members.iter().find(|m| m.name == mname) {
+                            current_type = TypeExpr::parse(&bmem.return_type);
+                            continue;
+                        }
+                    }
+                    return None;
+                } else {
+                    current_type = TypeExpr::parse(&fqn);
+                }
+            }
+            _ => return None,
+        }
+    }
+
+    Some(expand_typealias(idx, file_id, &current_type, enclosing, 0))
+}
+
+fn infer_root_segment_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    seg: &str,
+    at_byte: u32,
+    enclosing: Option<u32>,
+    depth: u8,
+) -> Option<TypeExpr> {
+    if depth > 16 {
+        return None;
+    }
+    let file = idx.file(file_id);
+
+    if seg == "this" {
+        if let Some(ext_recv) = enclosing_extension_receiver(idx, file_id, enclosing) {
+            return Some(TypeExpr::parse(&ext_recv));
+        }
+        let enc = enclosing_type_decl(idx, file_id, enclosing)?;
+        return Some(TypeExpr::parse(&idx.decl(enc).fqn));
+    }
+    if let Some(label) = seg.strip_prefix("this@") {
+        if let Some(enc) = enclosing_labeled_type_decl(idx, file_id, enclosing, label) {
+            return Some(TypeExpr::parse(&idx.decl(enc).fqn));
+        }
+        return None;
+    }
+    if seg == "super" {
+        let enc = enclosing_type_decl(idx, file_id, enclosing)?;
+        let sup = idx.decl(enc).supertypes.first()?;
+        return Some(TypeExpr::parse(sup));
+    }
+    if let Some(inner) = seg.strip_prefix("super<").and_then(|s| s.strip_suffix('>')) {
+        return Some(TypeExpr::parse(inner));
+    }
+
+    // 0. Smart-cast narrowing from `when (x) { is Sub -> ... }` or `if (x is Sub) { ... }`
+    if let Some(sc) = find_smart_cast(&file.summary.smart_casts, seg, at_byte) {
+        return Some(TypeExpr::parse(&sc.cast_type));
+    }
+
+    // 1. Local variable / parameter / lambda parameter
+    if let Some((_, lb)) = find_local_in_scope(&file.summary.locals, seg, at_byte) {
+        return infer_local_binding_type(idx, file_id, lb, enclosing, depth + 1);
+    }
+
+    // 2. Member of enclosing class / supertypes
+    if let Some(enc_type) = enclosing_type_decl(idx, file_id, enclosing) {
+        if let Some(mem) = lookup_member_in_workspace_type(idx, file_id, enclosing, enc_type, seg, None) {
+            if let Some(ty) = infer_decl_type(idx, mem, depth + 1) {
+                return Some(ty);
+            }
+        }
+    }
+
+    // 3. Imported or same-package type / object / top-level function or property
+    if let Some(target) = resolve_type_target(idx, file_id, seg, enclosing) {
+        match target {
+            ResolvedTarget::WorkspaceDecl(did) => return Some(TypeExpr::parse(&idx.decl(did).fqn)),
+            ResolvedTarget::BinarySymbol { fqn, .. } => return Some(TypeExpr::parse(&fqn)),
+            _ => {}
+        }
+    }
+
+    // 4. Top-level function/property (constructor-like factory or val)
+    if let Some(did) = resolve_unqualified_workspace_decl(idx, file_id, seg, enclosing, None, false) {
+        if let Some(ty) = infer_decl_type(idx, did, depth + 1) {
+            return Some(ty);
+        }
+    }
+
+    None
+}
+
+/// Infer the type of a workspace declaration, including unannotated member/top-level properties
+/// via their `init_hint` (e.g. `val isSyncing = syncManager.isSyncing.stateIn(...)`).
+pub fn infer_decl_type(idx: &WorkspaceIndex, did: DeclId, depth: u8) -> Option<TypeExpr> {
+    if depth > 16 {
+        return None;
+    }
+    let d = idx.decl(did);
+    if let Some(ref rt) = d.return_type {
+        return Some(TypeExpr::parse(rt));
+    }
+    if let Some(ref hint) = d.init_hint {
+        return infer_init_hint_type(
+            idx,
+            did.file,
+            hint,
+            d.name_span.start_byte,
+            d.parent_idx,
+            depth + 1,
+        );
+    }
+    if d.kind.is_type() {
+        return Some(TypeExpr::parse(&d.fqn));
+    }
+    None
+}
+
+pub fn find_smart_cast<'a>(
+    smart_casts: &'a [SmartCast],
+    name: &str,
+    at_byte: u32,
+) -> Option<&'a SmartCast> {
+    let mut best: Option<&'a SmartCast> = None;
+    for sc in smart_casts {
+        if sc.var_name == name && sc.scope_span.contains_byte(at_byte) {
+            if best.map_or(true, |prev| sc.scope_span.len() < prev.scope_span.len()) {
+                best = Some(sc);
+            }
+        }
+    }
+    best
+}
+
+fn expand_typealias(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    ty: &TypeExpr,
+    enclosing: Option<u32>,
+    depth: u8,
+) -> TypeExpr {
+    if depth > 4 {
+        return ty.clone();
+    }
+    if let Some(ResolvedTarget::WorkspaceDecl(did)) =
+        resolve_type_target(idx, file_id, &ty.base, enclosing)
+    {
+        let d = idx.decl(did);
+        if d.kind == DeclKind::TypeAlias {
+            if let Some(ref rhs) = d.return_type {
+                let mapping: Vec<(String, String)> = d
+                    .type_params
+                    .iter()
+                    .zip(ty.args.iter())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let mut expanded = TypeExpr::parse(rhs).substitute(&mapping);
+                if ty.nullable {
+                    expanded.nullable = true;
+                }
+                return expand_typealias(idx, did.file, &expanded, d.parent_idx, depth + 1);
+            }
+        }
+    }
+    ty.clone()
+}
+
+pub fn infer_local_binding_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    lb: &LocalBinding,
+    enclosing: Option<u32>,
+    depth: u8,
+) -> Option<TypeExpr> {
+    if depth > 16 {
+        return None;
+    }
+    if let Some(ref dt) = lb.declared_type {
+        return Some(TypeExpr::parse(dt));
+    }
+    infer_init_hint_type(idx, file_id, lb.init_hint.as_ref()?, lb.decl_span.start_byte, enclosing, depth)
+}
+
+fn infer_init_hint_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    hint: &InitExprHint,
+    at_byte: u32,
+    enclosing: Option<u32>,
+    depth: u8,
+) -> Option<TypeExpr> {
+    if depth > 16 {
+        return None;
+    }
+    match hint {
+        InitExprHint::KnownType(t) => Some(TypeExpr::parse(t)),
+        InitExprHint::Delegated { inner } => {
+            let inner_ty = infer_init_hint_type(idx, file_id, inner, at_byte, enclosing, depth + 1)?;
+            inner_ty.unwrap_element_type().or(Some(inner_ty))
+        }
+        InitExprHint::Chain { segments, .. } => {
+            infer_chain_type(idx, file_id, segments, at_byte, enclosing, depth + 1)
+        }
+        InitExprHint::ForLoopElement {
+            iterable_chain,
+            destructured_index,
+        } => {
+            let iter_ty = infer_chain_type(idx, file_id, iterable_chain, at_byte, enclosing, depth + 1)?;
+            if let Some(didx) = destructured_index {
+                let b = iter_ty.simple_base();
+                if matches!(b, "Map" | "MutableMap" | "Pair") {
+                    if let Some(arg) = iter_ty.args.get(*didx) {
+                        return Some(TypeExpr::parse(arg));
+                    }
+                }
+            }
+            iter_ty.unwrap_element_type()
+        }
+        InitExprHint::LambdaParam {
+            callee_chain,
+            param_index,
+        } => {
+            let callee = callee_chain.last()?.as_str();
+            if callee_chain.len() >= 2 {
+                let recv_chain = &callee_chain[..callee_chain.len() - 1];
+                let recv_ty = infer_chain_type(idx, file_id, recv_chain, at_byte, enclosing, depth + 1)?;
+                match callee {
+                    "let" | "also" | "takeIf" | "takeUnless" => return Some(recv_ty),
+                    "map" | "mapNotNull" | "flatMap" | "filter" | "filterNot" | "forEach"
+                    | "forEachIndexed" | "any" | "all" | "none" | "find" | "first"
+                    | "firstOrNull" | "sortedBy" | "sortedByDescending" | "groupBy"
+                    | "associateBy" | "collect" | "collectLatest" | "onEach" | "items" => {
+                        if matches!(recv_ty.simple_base(), "Map" | "MutableMap") {
+                            if let Some(arg) = recv_ty.args.get(*param_index) {
+                                return Some(TypeExpr::parse(arg));
+                            }
+                        }
+                        return recv_ty.unwrap_element_type();
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(did) =
+                resolve_unqualified_workspace_decl(idx, file_id, callee, enclosing, None, false)
+            {
+                let d = idx.decl(did);
+                if let Some(last_p) = d.params.last() {
+                    if let Some(ref pty) = last_p.type_ref {
+                        let te = TypeExpr::parse(pty);
+                        if let Some(pt) = te.function_param_type(*param_index) {
+                            return Some(pt);
+                        }
+                    }
+                }
+            }
+            None
+        }
+    }
+}
+
+fn substitute_type_params(
+    idx: &WorkspaceIndex,
+    recv: &TypeExpr,
+    member_did: DeclId,
+    raw_ret: &str,
+) -> TypeExpr {
+    let parsed = TypeExpr::parse(raw_ret);
+    if recv.args.is_empty() {
+        return parsed;
+    }
+    let member = idx.decl(member_did);
+    if let Some(parent_idx) = member.parent_idx {
+        let owner = idx.decl(DeclId {
+            file: member_did.file,
+            idx: parent_idx,
+        });
+        if !owner.type_params.is_empty() {
+            let mapping: Vec<(String, String)> = owner
+                .type_params
+                .iter()
+                .zip(recv.args.iter())
+                .map(|(tp, arg)| (tp.clone(), arg.clone()))
+                .collect();
+            return parsed.substitute(&mapping);
+        }
+    }
+    // Single-param fallback when owner has no recorded type_params
+    if parsed.base.len() == 1
+        && parsed.base.chars().all(|c| c.is_ascii_uppercase())
+        && recv.args.len() == 1
+    {
+        return TypeExpr::parse(&recv.args[0]);
+    }
+    parsed
+}
+
+/// Resolve a member, inherited member, or extension function on `recv_type`.
+pub fn resolve_member_on_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    recv_type: &TypeExpr,
+    member_name: &str,
+    arg_count: Option<u16>,
+    enclosing: Option<u32>,
+) -> Option<ResolvedTarget> {
+    let expanded = expand_typealias(idx, file_id, recv_type, enclosing, 0);
+
+    // 1. Workspace type + full supertype chain
+    if let Some(ResolvedTarget::WorkspaceDecl(type_decl)) =
+        resolve_type_target(idx, file_id, &expanded.base, enclosing)
+    {
+        if let Some(mem) = lookup_member_in_workspace_type(
+            idx,
+            file_id,
+            enclosing,
+            type_decl,
+            member_name,
+            arg_count,
+        ) {
+            return Some(ResolvedTarget::WorkspaceDecl(mem));
+        }
+    }
+
+    // 2. Binary class + supertype chain + Companion object (including Java bean getter `getFoo`)
+    if let Some(ResolvedTarget::BinarySymbol { fqn, .. }) =
+        resolve_type_target(idx, file_id, &expanded.base, enclosing)
+    {
+        if let Some(target) = lookup_member_in_binary_type(idx, &fqn, member_name) {
+            return Some(target);
+        }
+    }
+
+    // 3. Workspace extension functions / properties targeting `expanded` (or any supertype)
+    if let Some(ext) =
+        resolve_extension_by_name(idx, file_id, enclosing, Some(&expanded), member_name, arg_count, false)
+    {
+        return Some(ResolvedTarget::WorkspaceDecl(ext));
+    }
+
+    // 4. Binary FileFacade extension functions (e.g. `Modifier.padding`, `Flow.collectAsState`)
+    if let Some(bin_ext) = resolve_binary_extension(idx, file_id, Some(&expanded), member_name) {
+        return Some(bin_ext);
+    }
+
+    None
+}
+
+fn lookup_member_in_workspace_type(
+    idx: &WorkspaceIndex,
+    from_file: FileId,
+    from_enclosing: Option<u32>,
+    type_decl: DeclId,
+    member_name: &str,
+    arg_count: Option<u16>,
+) -> Option<DeclId> {
+    let from_mod = idx.file(from_file).module_id;
+    let mut visited = FxHashSet::default();
+    let mut queue = vec![type_decl];
+
+    // Java bean getter equivalent (`foo` -> `getFoo` / `isFoo`)
+    let getter_name = to_java_getter(member_name);
+    let is_getter_name = to_java_is_getter(member_name);
+
+    while let Some(curr) = queue.pop() {
+        if !visited.insert(curr) {
+            continue;
+        }
+        // Handle typealias transparently
+        let cdecl = idx.decl(curr);
+        if cdecl.kind == DeclKind::TypeAlias {
+            if let Some(ref target) = cdecl.return_type {
+                if let Some(ResolvedTarget::WorkspaceDecl(td)) =
+                    resolve_type_target(idx, curr.file, target, None)
+                {
+                    queue.push(td);
+                }
+            }
+            continue;
+        }
+
+        let mut exact_matches = Vec::new();
+        let mut getter_matches = Vec::new();
+        for &m in idx.members_of(curr) {
+            if !is_decl_visible_from(idx, from_file, from_enclosing, m) {
+                continue;
+            }
+            let md = idx.decl(m);
+            if md.name == member_name {
+                exact_matches.push(m);
+            } else if arg_count.is_none() && (md.name == getter_name || md.name == is_getter_name) {
+                getter_matches.push(m);
+            }
+        }
+        if !exact_matches.is_empty() {
+            return pick_best_decl(idx, from_mod, &exact_matches, arg_count);
+        }
+        if !getter_matches.is_empty() {
+            return pick_best_decl(idx, from_mod, &getter_matches, arg_count);
+        }
+
+        // Enqueue supertypes
+        for sup in &cdecl.supertypes {
+            if let Some(ResolvedTarget::WorkspaceDecl(sup_id)) =
+                resolve_type_target(idx, curr.file, sup, None)
+            {
+                queue.push(sup_id);
+            }
+        }
+    }
+    None
+}
+
+fn lookup_member_in_binary_type(
+    idx: &WorkspaceIndex,
+    start_fqn: &str,
+    member_name: &str,
+) -> Option<ResolvedTarget> {
+    let getter = to_java_getter(member_name);
+    let is_getter = to_java_is_getter(member_name);
+    let mut visited = FxHashSet::default();
+    let mut queue = vec![start_fqn.to_string()];
+
+    while let Some(fqn) = queue.pop() {
+        if !visited.insert(fqn.clone()) {
+            continue;
+        }
+        let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
+            continue;
+        };
+        if let Some(m) = cls
+            .members
+            .iter()
+            .find(|m| m.name == member_name || m.name == getter || m.name == is_getter)
+        {
+            return Some(ResolvedTarget::BinarySymbol {
+                fqn: cls.fqn.clone(),
+                member_name: Some(m.name.clone()),
+            });
+        }
+        // Check Kotlin binary Companion object (`Color.Transparent` -> `Color.Companion.getTransparent`)
+        if !fqn.ends_with(".Companion") {
+            let comp_fqn = format!("{fqn}.Companion");
+            if idx.binary.lookup_fqn(&comp_fqn).is_some() {
+                queue.push(comp_fqn);
+            }
+        }
+        if let Some(ref s) = cls.super_fqn {
+            queue.push(s.clone());
+        }
+        for i in &cls.interfaces {
+            queue.push(i.clone());
+        }
+    }
+    None
+}
+
+fn resolve_extension_by_name(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    from_enclosing: Option<u32>,
+    recv_type: Option<&TypeExpr>,
+    name: &str,
+    arg_count: Option<u16>,
+    require_import_if_no_recv: bool,
+) -> Option<DeclId> {
+    let file = idx.file(file_id);
+    let cands = idx.extension_by_name.get(name)?;
+    let recv_simple = recv_type.map(|t| t.simple_base());
+
+    let mut matching: Vec<DeclId> = Vec::new();
+    for &cid in cands {
+        if !is_decl_visible_from(idx, file_id, from_enclosing, cid) {
+            continue;
+        }
+        let d = idx.decl(cid);
+        let df = idx.file(cid.file);
+        if let Some(rs) = recv_simple {
+            if let Some(ref ext_recv) = d.receiver_type {
+                let er = TypeExpr::parse(ext_recv);
+                let er_simple = er.simple_base();
+                let ok = er_simple == rs
+                    || er_simple == "Any"
+                    || (er_simple.len() == 1 && er_simple.chars().all(|c| c.is_ascii_uppercase()));
+                if !ok {
+                    continue;
+                }
+            }
+        } else if require_import_if_no_recv {
+            let imported = file.summary.imports.iter().any(|imp| {
+                imp.path == d.fqn || (imp.is_wildcard && imp.path == df.summary.package)
+            });
+            let same_pkg = df.summary.package == file.summary.package;
+            if !imported && !same_pkg {
+                continue;
+            }
+        }
+        matching.push(cid);
+    }
+
+    matching.sort_by_key(|&d| {
+        let df = idx.file(d.file);
+        let decl = idx.decl(d);
+        let imported = file.summary.imports.iter().any(|imp| {
+            imp.path == decl.fqn || (imp.is_wildcard && imp.path == df.summary.package)
+        });
+        let same_pkg = df.summary.package == file.summary.package;
+        let vis_rank = idx.project.module_rank(file.module_id, df.module_id);
+        let arity_penalty = arg_count_penalty(decl, arg_count);
+        (!imported, !same_pkg, vis_rank, arity_penalty)
+    });
+
+    matching.first().copied()
+}
+
+fn resolve_binary_extension(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    recv_type: Option<&TypeExpr>,
+    name: &str,
+) -> Option<ResolvedTarget> {
+    let file = idx.file(file_id);
+    for imp in &file.summary.imports {
+        if imp.is_wildcard {
+            let hits = idx.binary.lookup_facade_member(&imp.path, name);
+            if let Some((bcls, bmem)) = pick_binary_ext(&hits, recv_type) {
+                return Some(ResolvedTarget::BinarySymbol {
+                    fqn: bcls.fqn.clone(),
+                    member_name: Some(bmem.name.clone()),
+                });
+            }
+        } else if imp.path.rsplit('.').next() == Some(name) {
+            if let Some((pkg, _)) = imp.path.rsplit_once('.') {
+                let hits = idx.binary.lookup_facade_member(pkg, name);
+                if let Some((bcls, bmem)) = pick_binary_ext(&hits, recv_type) {
+                    return Some(ResolvedTarget::BinarySymbol {
+                        fqn: bcls.fqn.clone(),
+                        member_name: Some(bmem.name.clone()),
+                    });
+                }
+            }
+        }
+    }
+
+    if let Some(rt) = recv_type {
+        let all = idx.binary.lookup_facade_by_name(name);
+        let rs = rt.simple_base();
+        if let Some((bcls, bmem)) = all.iter().find(|(_, m)| {
+            m.receiver_type
+                .as_deref()
+                .map(|r| TypeExpr::parse(r).simple_base() == rs)
+                .unwrap_or(false)
+        }) {
+            return Some(ResolvedTarget::BinarySymbol {
+                fqn: bcls.fqn.clone(),
+                member_name: Some(bmem.name.clone()),
+            });
+        }
+    }
+    None
+}
+
+fn pick_binary_ext<'a>(
+    hits: &[(&'a knav_binary::BinaryClass, &'a knav_binary::BinaryMember)],
+    recv_type: Option<&TypeExpr>,
+) -> Option<(&'a knav_binary::BinaryClass, &'a knav_binary::BinaryMember)> {
+    if let Some(rt) = recv_type {
+        let rs = rt.simple_base();
+        if let Some(exact) = hits.iter().find(|(_, m)| {
+            m.receiver_type
+                .as_deref()
+                .map(|r| TypeExpr::parse(r).simple_base() == rs)
+                .unwrap_or(false)
+        }) {
+            return Some(*exact);
+        }
+    }
+    hits.first().copied()
+}
+
+/// Resolve the **type definition** of the symbol under `(line, col)` (for `textDocument/typeDefinition`).
+pub fn resolve_type_definition(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    line: u32,
+    col: u32,
+) -> Option<ResolvedTarget> {
+    let file = idx.file(file_id);
+    let (_, occ) = file.summary.occurrence_at(line, col)?;
+    let target = resolve_occurrence(idx, file_id, occ)?;
+    match target {
+        ResolvedTarget::LocalVar { binding_idx, .. } => {
+            let lb = &file.summary.locals[binding_idx];
+            let ty = infer_local_binding_type(idx, file_id, lb, occ.enclosing_decl, 0)?;
+            resolve_type_target(idx, file_id, &ty.base, occ.enclosing_decl)
+        }
+        ResolvedTarget::WorkspaceDecl(did) => {
+            let d = idx.decl(did);
+            if d.kind.is_type() {
+                Some(ResolvedTarget::WorkspaceDecl(did))
+            } else if let Some(ty) = infer_decl_type(idx, did, 0) {
+                resolve_type_target(idx, did.file, &ty.base, d.parent_idx)
+            } else {
+                None
+            }
+        }
+        other => Some(other),
+    }
+}
+
+pub fn find_local_in_scope<'a>(
+    locals: &'a [LocalBinding],
+    name: &str,
+    at_byte: u32,
+) -> Option<(usize, &'a LocalBinding)> {
+    let mut best: Option<(usize, &'a LocalBinding)> = None;
+    for (i, lb) in locals.iter().enumerate() {
+        let visible_here = at_byte >= lb.visible_from_byte || lb.decl_span.contains_byte(at_byte);
+        if lb.name == name && lb.scope_span.contains_byte(at_byte) && visible_here {
+            if best.map_or(true, |(_, prev)| lb.scope_span.len() < prev.scope_span.len()) {
+                best = Some((i, lb));
+            }
+        }
+    }
+    best
+}
+
+pub fn enclosing_type_decl(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    mut enclosing: Option<u32>,
+) -> Option<DeclId> {
+    let file = idx.file(file_id);
+    while let Some(didx) = enclosing {
+        let d = &file.summary.decls[didx as usize];
+        if d.kind.is_type() {
+            return Some(DeclId {
+                file: file_id,
+                idx: didx,
+            });
+        }
+        enclosing = d.parent_idx;
+    }
+    None
+}
+
+fn enclosing_labeled_type_decl(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    mut enclosing: Option<u32>,
+    label: &str,
+) -> Option<DeclId> {
+    let file = idx.file(file_id);
+    while let Some(didx) = enclosing {
+        let d = &file.summary.decls[didx as usize];
+        if d.kind.is_type() && d.name == label {
+            return Some(DeclId {
+                file: file_id,
+                idx: didx,
+            });
+        }
+        enclosing = d.parent_idx;
+    }
+    None
+}
+
+fn enclosing_extension_receiver(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    mut enclosing: Option<u32>,
+) -> Option<String> {
+    let file = idx.file(file_id);
+    while let Some(didx) = enclosing {
+        let d = &file.summary.decls[didx as usize];
+        if let Some(ref rt) = d.receiver_type {
+            return Some(rt.clone());
+        }
+        enclosing = d.parent_idx;
+    }
+    None
+}
+
+pub fn is_decl_visible_from(
+    idx: &WorkspaceIndex,
+    from_file: FileId,
+    from_enclosing: Option<u32>,
+    target: DeclId,
+) -> bool {
+    let d = idx.decl(target);
+    match d.visibility {
+        Visibility::Public => true,
+        Visibility::Internal => {
+            idx.file(target.file).module_id == idx.file(from_file).module_id
+        }
+        Visibility::Private => {
+            if target.file != from_file {
+                return false;
+            }
+            let Some(owner_idx) = d.parent_idx else {
+                // File-private top-level declaration
+                return true;
+            };
+            let tf = idx.file(target.file);
+            let owner = &tf.summary.decls[owner_idx as usize];
+            if !owner.kind.is_type() {
+                return true;
+            }
+            // Private class member: accessible only within the owning class (and its nested/companion classes)
+            let effective_owner = if owner.kind == DeclKind::CompanionObject {
+                owner.parent_idx.unwrap_or(owner_idx)
+            } else {
+                owner_idx
+            };
+            let mut cur = from_enclosing;
+            while let Some(ci) = cur {
+                if ci == owner_idx || ci == effective_owner {
+                    return true;
+                }
+                cur = tf.summary.decls.get(ci as usize).and_then(|cd| cd.parent_idx);
+            }
+            false
+        }
+        Visibility::Protected => {
+            if target.file == from_file {
+                return true;
+            }
+            if idx.file(target.file).summary.package == idx.file(from_file).summary.package {
+                return true;
+            }
+            let Some(owner_idx) = d.parent_idx else {
+                return true;
+            };
+            let owner_id = DeclId {
+                file: target.file,
+                idx: owner_idx,
+            };
+            let Some(from_type) = enclosing_type_decl(idx, from_file, from_enclosing) else {
+                return false;
+            };
+            is_subtype_of(idx, from_type, owner_id)
+        }
+    }
+}
+
+fn is_subtype_of(idx: &WorkspaceIndex, sub: DeclId, ancestor: DeclId) -> bool {
+    if sub == ancestor {
+        return true;
+    }
+    let mut visited = FxHashSet::default();
+    let mut queue = vec![sub];
+    while let Some(cur) = queue.pop() {
+        if !visited.insert(cur) {
+            continue;
+        }
+        let d = idx.decl(cur);
+        for sup in &d.supertypes {
+            if let Some(ResolvedTarget::WorkspaceDecl(sid)) =
+                resolve_type_target(idx, cur.file, sup, d.parent_idx)
+            {
+                if sid == ancestor {
+                    return true;
+                }
+                queue.push(sid);
+            }
+        }
+    }
+    false
+}
+
+fn pick_best_decl(
+    idx: &WorkspaceIndex,
+    from_mod: ModuleId,
+    cands: &[DeclId],
+    arg_count: Option<u16>,
+) -> Option<DeclId> {
+    if cands.is_empty() {
+        return None;
+    }
+    if cands.len() == 1 {
+        return Some(cands[0]);
+    }
+    cands
+        .iter()
+        .copied()
+        .min_by_key(|&did| {
+            let f = idx.file(did.file);
+            let d = idx.decl(did);
+            let mod_rank = idx.project.module_rank(from_mod, f.module_id);
+            let gen_rank = if f.is_generated { 1 } else { 0 };
+            let arity = arg_count_penalty(d, arg_count);
+            (mod_rank, arity, gen_rank)
+        })
+}
+
+fn arg_count_penalty(d: &DeclSummary, arg_count: Option<u16>) -> u32 {
+    let Some(argc) = arg_count else { return 0 };
+    if d.params.is_empty() && argc == 0 {
+        return 0;
+    }
+    let max_p = d.params.len() as u16;
+    let min_p = d.params.iter().filter(|p| !p.has_default).count() as u16;
+    if argc >= min_p && argc <= max_p {
+        0
+    } else {
+        (argc as i32 - max_p as i32).unsigned_abs() + 1
+    }
+}
+
+fn to_java_getter(prop: &str) -> String {
+    let mut chars = prop.chars();
+    match chars.next() {
+        Some(c) => format!("get{}{}", c.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn to_java_is_getter(prop: &str) -> String {
+    if prop.starts_with("is") {
+        prop.to_string()
+    } else {
+        let mut chars = prop.chars();
+        match chars.next() {
+            Some(c) => format!("is{}{}", c.to_uppercase(), chars.as_str()),
+            None => String::new(),
+        }
+    }
+}

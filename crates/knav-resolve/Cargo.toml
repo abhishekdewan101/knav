@@ -1,0 +1,19 @@
+[package]
+name = "knav-resolve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+knav-android.workspace = true
+knav-binary.workspace = true
+knav-index.workspace = true
+knav-project.workspace = true
+knav-syntax.workspace = true
+rayon.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

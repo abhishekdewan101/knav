@@ -1,0 +1,1074 @@
+use knav_android::{AndroidResourceIndex, ResourceKind};
+use knav_index::BuildOptions;
+use knav_lsp::{dispatch_request, path_to_uri, LspEngine};
+use knav_project::WorkspaceModel;
+use knav_resolve::{find_implementations, plan_rename, resolve_at, ResolvedTarget};
+use knav_syntax::{kotlin::parse_kotlin, DeclKind, Visibility};
+use lsp_server::{ErrorCode, Request, RequestId};
+use lsp_types::*;
+use tempfile::tempdir;
+
+/// C1: Renaming `NewsItem.id` must NEVER corrupt `unknownThing.id` via heuristic fallback!
+#[test]
+fn c1_rename_never_corrupts_unrelated_or_opaque_receivers() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), r#"android { namespace = "com.ex" }"#).unwrap();
+    std::fs::write(
+        kt.join("Models.kt"),
+        r#"package com.ex
+data class NewsItem(val id: String)
+data class Topic(val id: String)
+fun test(n: NewsItem, t: Topic, mystery: UnresolvedExternal) {
+    val a = n.id
+    val b = t.id
+    val c = mystery.id
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Models.kt")).unwrap();
+
+    // Rename `NewsItem.id` (line 1, col 24)
+    let edits = plan_rename(&engine.index, fid, 1, 24, "newsId").unwrap();
+    let lines: Vec<u32> = edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(lines, vec![1, 4], "must only rename decl(1) and n.id(4), NOT t.id(5) or mystery.id(6): {edits:?}");
+}
+
+/// C2: Function parameter declaration can be hovered/renamed AND `onClick: () -> Unit` never hijacks 2-arg DSL call.
+#[test]
+fn c2_param_rename_includes_decl_and_respects_lambda_arity() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), r#"android { namespace = "com.ex" }"#).unwrap();
+    std::fs::write(
+        kt.join("Card.kt"),
+        r#"package com.ex
+fun Card(onClick: () -> Unit) {
+    onClick()
+    semantics { onClick(label = "open", action = null) }
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Card.kt")).unwrap();
+
+    // Rename directly at parameter declaration (line 1, col 10)
+    let edits = plan_rename(&engine.index, fid, 1, 10, "onCardClick").unwrap();
+    let lines: Vec<u32> = edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(
+        lines,
+        vec![1, 2],
+        "must rename param decl(1) + 0-arg call(2), and MUST NOT touch 2-arg DSL call on line 3: {edits:?}"
+    );
+}
+
+/// C3: Identical interface names in two separate packages must NEVER collide in implementations or rename.
+#[test]
+fn c3_cross_package_same_interface_name_isolated() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":modA", ":modB")"#).unwrap();
+
+    let a_kt = root.join("modA/src/main/kotlin/com/a");
+    let b_kt = root.join("modB/src/main/kotlin/com/b");
+    std::fs::create_dir_all(&a_kt).unwrap();
+    std::fs::create_dir_all(&b_kt).unwrap();
+    std::fs::write(root.join("modA/build.gradle.kts"), "").unwrap();
+    std::fs::write(root.join("modB/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        a_kt.join("RepoA.kt"),
+        r#"package com.a
+interface Repo { fun load(): String }
+class RepoImplA : Repo { override fun load(): String = "a" }
+fun useA(r: Repo) = r.load()
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        b_kt.join("RepoB.kt"),
+        r#"package com.b
+interface Repo { fun load(): String }
+class RepoImplB : Repo { override fun load(): String = "b" }
+fun useB(r: Repo) = r.load()
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid_a = engine.index.file_id_for_path(&a_kt.join("RepoA.kt")).unwrap();
+
+    let impls = find_implementations(&engine.index, fid_a, 1, 12);
+    let impl_names: Vec<&str> = impls.iter().map(|d| engine.index.decl(*d).name.as_str()).collect();
+    assert_eq!(impl_names, vec!["RepoImplA"]);
+
+    let edits = plan_rename(&engine.index, fid_a, 1, 22, "fetch").unwrap();
+    assert!(
+        edits.iter().all(|e| e.path.ends_with("RepoA.kt")),
+        "rename leaked into RepoB.kt: {edits:?}"
+    );
+}
+
+/// C4: Non-ASCII emoji + CJK lines use exact LSP UTF-16 columns for hover & rename.
+#[test]
+fn c4_utf16_columns_for_emoji_and_cjk() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let line0 = "package com.ex";
+    let line1 = r#"fun f() { val s = "🚀你好"; val target = 1; val y = target }"#;
+    std::fs::write(kt.join("Utf.kt"), format!("{line0}\n{line1}\n")).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let canon = std::fs::canonicalize(kt.join("Utf.kt")).unwrap();
+    let uri = path_to_uri(&canon).unwrap();
+
+    // Compute true UTF-16 column of `target`
+    let target_byte = line1.find("target").unwrap();
+    let target_utf16 = line1[..target_byte].encode_utf16().count() as u32;
+
+    let hover = engine.handle_hover(HoverParams {
+        text_document_position_params: TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            position: Position::new(1, target_utf16),
+        },
+        work_done_progress_params: Default::default(),
+    });
+    assert!(hover.is_some(), "hover at UTF-16 col {target_utf16} must succeed");
+
+    let edit = engine
+        .handle_rename(RenameParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(1, target_utf16),
+            },
+            new_name: "renamed".to_string(),
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+    let file_edits = &edit.changes.unwrap()[&uri];
+    assert_eq!(file_edits.len(), 2);
+    assert_eq!(file_edits[0].range.start.character, target_utf16);
+    assert_eq!(file_edits[0].range.end.character, target_utf16 + 6);
+}
+
+/// C5: Long non-ASCII Android XML string (>100 bytes CJK) must never panic.
+#[test]
+fn c5_long_non_ascii_xml_string_no_panic() {
+    let tmp = tempdir().unwrap();
+    let res = tmp.path().join("res");
+    std::fs::create_dir_all(res.join("values-zh")).unwrap();
+    let long_zh = "你".repeat(120); // 360 UTF-8 bytes, 120 chars
+    let mid_zh = "你".repeat(60); // 180 UTF-8 bytes, 60 chars (previously panicked on &t[..97])
+    std::fs::write(
+        res.join("values-zh/strings.xml"),
+        format!("<resources><string name=\"long_zh\">{long_zh}</string><string name=\"mid_zh\">{mid_zh}</string></resources>"),
+    )
+    .unwrap();
+
+    let idx = AndroidResourceIndex::build(&[(0, Some("com.ex".to_string()), vec![res])]);
+    let hits = idx.lookup(Some("com.ex"), ResourceKind::String, "long_zh", &[0]);
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].value_preview.as_deref().unwrap().ends_with("..."));
+    let mid_hits = idx.lookup(Some("com.ex"), ResourceKind::String, "mid_zh", &[0]);
+    assert_eq!(mid_hits.len(), 1);
+}
+
+/// C6: Stale HierarchyData after deleting a function must return None without panicking.
+#[test]
+fn c6_stale_hierarchy_data_does_not_panic() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(kt.join("A.kt"), "package com.ex\nfun a() { b() }\nfun b() {}\n").unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let canon = std::fs::canonicalize(kt.join("A.kt")).unwrap();
+    let uri = path_to_uri(&canon).unwrap();
+
+    let items = engine
+        .handle_prepare_call_hierarchy(CallHierarchyPrepareParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(2, 4),
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+
+    // Delete `fun b()` via didChange
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: uri.clone(),
+            version: 2,
+        },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: "package com.ex\nfun a() {}\n".to_string(),
+        }],
+    });
+
+    // Must not panic!
+    let res = engine.handle_incoming_calls(CallHierarchyIncomingCallsParams {
+        item: items[0].clone(),
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    });
+    assert!(res.is_none());
+}
+
+/// C8: Opening an extracted external library file under `.knav/cache/sources/` must not pollute workspace or allow rename.
+#[test]
+fn c8_external_library_file_is_isolated_from_workspace_and_rename() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(kt.join("App.kt"), "package com.ex\nclass App\n").unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let ext_file = engine.index.cache_dir.join("sources/fake/FakeModifier.kt");
+    std::fs::create_dir_all(ext_file.parent().unwrap()).unwrap();
+    let ext_code = "package ext.lib\ninterface FakeModifier\n";
+    std::fs::write(&ext_file, ext_code).unwrap();
+    let ext_uri = path_to_uri(&ext_file).unwrap();
+
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: ext_uri.clone(),
+            language_id: "kotlin".to_string(),
+            version: 1,
+            text: ext_code.to_string(),
+        },
+    });
+
+    // Must NOT appear in workspace/symbol
+    let syms = engine
+        .handle_workspace_symbol(WorkspaceSymbolParams {
+            query: "FakeModifier".to_string(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .unwrap();
+    if let WorkspaceSymbolResponse::Flat(list) = syms {
+        assert!(list.is_empty(), "external library file leaked into workspace/symbol: {list:?}");
+    }
+
+    // Must refuse rename on external file
+    let rename_res = engine.handle_rename(RenameParams {
+        text_document_position: TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: ext_uri },
+            position: Position::new(1, 12),
+        },
+        new_name: "Hacked".to_string(),
+        work_done_progress_params: Default::default(),
+    });
+    assert!(rename_res.is_err());
+}
+
+/// H1 + M4: Property delegation (`by`), callable refs (`::`), destructuring lambdas, `invoke()`,
+/// imported `R.drawable`, and exact modifiers (annotation strings must not fake `private`/`data`/`interface`).
+#[test]
+fn h1_compose_delegates_callable_refs_invoke_imported_r_and_modifiers() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let res = root.join("app/src/main/res/drawable");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&res).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), r#"android { namespace = "com.ex" }"#).unwrap();
+    std::fs::write(res.join("ic_star.xml"), "<vector/>").unwrap();
+    std::fs::write(
+        kt.join("Screen.kt"),
+        r#"package com.ex
+
+import com.ex.R.drawable
+
+@Deprecated("private data interface")
+class UseCase {
+    operator fun invoke(): String = "ok"
+}
+
+data class UiState(val count: Int)
+class VM {
+    val uiState: StateFlow<UiState> = TODO()
+    fun onTap() {}
+}
+
+fun Screen(vm: VM, uc: UseCase, pairs: Map<String, UiState>) {
+    val state by vm.uiState.collectAsStateWithLifecycle()
+    val c = state.count
+    val fn = vm::onTap
+    val res = uc()
+    val icon = drawable.ic_star
+    pairs.forEach { (k, v) -> val x = v.count }
+}
+"#,
+    )
+    .unwrap();
+
+    // Check exact modifier extraction: @Deprecated("private data interface") class UseCase is Public non-data Class!
+    let parsed = parse_kotlin(&std::fs::read_to_string(kt.join("Screen.kt")).unwrap());
+    let uc_decl = parsed.decls.iter().find(|d| d.name == "UseCase").unwrap();
+    assert_eq!(uc_decl.kind, DeclKind::Class);
+    assert_eq!(uc_decl.visibility, Visibility::Public);
+    assert!(!uc_decl.modifiers.is_data);
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Screen.kt")).unwrap();
+
+    // 1. `by`-delegated `state.count` -> UiState.count (line 17, col 19)
+    match resolve_at(&engine.index, fid, 17, 19).expect("state.count") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.UiState.count"),
+        other => panic!("expected UiState.count, got {other:?}"),
+    }
+
+    // 2. Callable reference `vm::onTap` -> VM.onTap (line 18, col 18)
+    match resolve_at(&engine.index, fid, 18, 18).expect("vm::onTap") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.VM.onTap"),
+        other => panic!("expected VM.onTap, got {other:?}"),
+    }
+
+    // 3. `uc()` -> UseCase.invoke (line 19, col 15)
+    match resolve_at(&engine.index, fid, 19, 15).expect("uc()") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.UseCase.invoke"),
+        other => panic!("expected UseCase.invoke, got {other:?}"),
+    }
+
+    // 4. Imported `drawable.ic_star` -> ic_star.xml (line 20, col 25)
+    match resolve_at(&engine.index, fid, 20, 25).expect("drawable.ic_star") {
+        ResolvedTarget::AndroidResource { name, .. } => assert_eq!(name, "ic_star"),
+        other => panic!("expected AndroidResource ic_star, got {other:?}"),
+    }
+
+    // 5. Destructured lambda `(k, v) -> v.count` -> UiState.count (line 21, col 41)
+    match resolve_at(&engine.index, fid, 21, 41).expect("v.count") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.UiState.count"),
+        other => panic!("expected UiState.count, got {other:?}"),
+    }
+}
+
+/// H2: Top-level `typeHierarchyProvider`, preserved `RequestId` on bad params, `MethodNotFound`,
+/// `didClose` disk reload, and keyword rejection in `plan_rename`.
+#[test]
+fn h2_protocol_compliance_did_close_and_keyword_rejection() {
+    let caps = LspEngine::server_capabilities_json();
+    assert_eq!(caps["typeHierarchyProvider"], serde_json::Value::Bool(true));
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(kt.join("K.kt"), "package com.ex\nfun realFn() {}\n").unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    // Preserves req.id = 777 on invalid params
+    let bad_resp = dispatch_request(
+        &mut engine,
+        Request {
+            id: RequestId::from(777),
+            method: "textDocument/definition".to_string(),
+            params: serde_json::json!({"garbage": true}),
+        },
+    );
+    assert_eq!(bad_resp.id, RequestId::from(777));
+    assert_eq!(bad_resp.response_result.unwrap_err().code, ErrorCode::InvalidParams as i32);
+
+    // Unknown method returns MethodNotFound (-32601)
+    let unk_resp = dispatch_request(
+        &mut engine,
+        Request {
+            id: RequestId::from(888),
+            method: "textDocument/completion".to_string(),
+            params: serde_json::json!({}),
+        },
+    );
+    assert_eq!(unk_resp.id, RequestId::from(888));
+    assert_eq!(unk_resp.response_result.unwrap_err().code, ErrorCode::MethodNotFound as i32);
+
+    // Unsaved ghost edit is discarded on didClose
+    let canon = std::fs::canonicalize(kt.join("K.kt")).unwrap();
+    let uri = path_to_uri(&canon).unwrap();
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "kotlin".to_string(),
+            version: 1,
+            text: "package com.ex\nfun realFn() {}\nfun unsavedGhost() {}\n".to_string(),
+        },
+    });
+    assert!(!engine.index.search_symbols("unsavedGhost", 10).is_empty());
+    engine.handle_did_close(DidCloseTextDocumentParams {
+        text_document: TextDocumentIdentifier { uri: uri.clone() },
+    });
+    assert!(engine.index.search_symbols("unsavedGhost", 10).is_empty());
+
+    // Keyword rename rejected
+    let fid = engine.index.file_id_for_path(&canon).unwrap();
+    assert!(plan_rename(&engine.index, fid, 1, 5, "class").is_err());
+    assert!(plan_rename(&engine.index, fid, 1, 5, "return").is_err());
+}
+
+/// H3: Groovy DSL settings/build + TOML `[libraries]` before `[versions]` + `[bundles]`.
+#[test]
+fn h3_groovy_gradle_and_toml_catalog_ordering() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("gradle")).unwrap();
+    std::fs::write(
+        root.join("gradle/libs.versions.toml"),
+        r#"
+[libraries]
+my-lib = { group = "com.ex", name = "lib", version.ref = "mylib" }
+[bundles]
+core = ["my-lib"]
+[versions]
+mylib = "1.2.3"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("settings.gradle"),
+        r#"
+include ':app', ':lib'
+project(':lib').projectDir = new File(rootDir, 'custom_lib')
+"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+    std::fs::create_dir_all(root.join("custom_lib/src/main/kotlin")).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle"),
+        "dependencies {\n    implementation project(':lib')\n    implementation libs.bundles.core\n}\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("custom_lib/build.gradle"), "").unwrap();
+
+    let model = WorkspaceModel::discover_static_only(root).unwrap();
+    assert!(model.path_to_id.contains_key(":lib"));
+    assert!(!model.path_to_id.contains_key(":custom_lib"));
+    let app_id = model.path_to_id[":app"];
+    let lib_id = model.path_to_id[":lib"];
+    assert!(model.is_visible(app_id, lib_id));
+}
+
+// =============================================================================
+// Round 2 Adversarial Regressions (C2, C3, C4, H1, H3, H5, H6, M1-M4, L1-L2)
+// =============================================================================
+
+/// R2-C2: Property writes (`obj.count = 1`, `obj.count += 2`) must preserve qualifier_chain
+/// for go-to-definition, findReferences, and rename.
+#[test]
+fn r2_c2_property_assignment_and_compound_assignment() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    let src = r#"package com.ex
+class Counter { var count: Int = 0 }
+class Other { var count: Int = 0 }
+fun bump(c: Counter, o: Other) {
+    c.count = 1
+    c.count += 2
+    o.count = 99
+    val v = c.count
+}
+"#;
+    std::fs::write(kt.join("Counter.kt"), src).unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Counter.kt")).unwrap();
+
+    // `c.count = 1` (line 4, col 7) -> Counter.count
+    match resolve_at(&engine.index, fid, 4, 7).expect("c.count = 1") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Counter.count"),
+        other => panic!("expected Counter.count, got {other:?}"),
+    }
+    // `c.count += 2` (line 5, col 7) -> Counter.count
+    match resolve_at(&engine.index, fid, 5, 7).expect("c.count += 2") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Counter.count"),
+        other => panic!("expected Counter.count, got {other:?}"),
+    }
+    // Rename Counter.count -> hits decl (line 1), write (line 4), += (line 5), read (line 7), NOT o.count (line 6)!
+    let edits = plan_rename(&engine.index, fid, 1, 21, "total").unwrap();
+    let lines: Vec<u32> = edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(lines, vec![1, 4, 5, 7], "edits: {edits:?}");
+}
+
+/// R2-C3: No duplicate or overlapping rename edits on Kotlin function/secondary-ctor params
+/// or Java method/constructor params.
+#[test]
+fn r2_c3_no_duplicate_edits_on_kotlin_and_java_params() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kt.join("Params.kt"),
+        r#"package com.ex
+class Sec(val x: String) {
+    constructor(alt: String, n: Int) : this(alt) {
+        val len = alt.length
+    }
+    fun work(arg: String): Int = arg.length
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        jv.join("JParams.java"),
+        r#"package com.ex;
+public class JParams {
+    public JParams(String ctorArg) {
+        int a = ctorArg.length();
+    }
+    public int compute(String input) {
+        return input.length();
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let kfid = engine.index.file_id_for_path(&kt.join("Params.kt")).unwrap();
+    let jfid = engine.index.file_id_for_path(&jv.join("JParams.java")).unwrap();
+
+    // Kotlin secondary ctor param `alt`: decl + this(alt) + alt.length = 3 non-overlapping edits
+    let alt_edits = plan_rename(&engine.index, kfid, 2, 17, "altName").unwrap();
+    assert_eq!(alt_edits.len(), 3, "alt_edits: {alt_edits:?}");
+    for w in alt_edits.windows(2) {
+        assert!(w[0].span.end_byte <= w[1].span.start_byte, "overlapping edits: {w:?}");
+    }
+
+    // Kotlin function param `arg`: decl + arg.length = 2 edits
+    let arg_edits = plan_rename(&engine.index, kfid, 5, 14, "argName").unwrap();
+    assert_eq!(arg_edits.len(), 2, "arg_edits: {arg_edits:?}");
+
+    // Java ctor param `ctorArg`: decl + ctorArg.length() = 2 edits
+    let jctor_edits = plan_rename(&engine.index, jfid, 2, 28, "renamedArg").unwrap();
+    assert_eq!(jctor_edits.len(), 2, "jctor_edits: {jctor_edits:?}");
+
+    // Java method param `input`: decl + input.length() = 2 edits
+    let jmeth_edits = plan_rename(&engine.index, jfid, 5, 31, "renamedIn").unwrap();
+    assert_eq!(jmeth_edits.len(), 2, "jmeth_edits: {jmeth_edits:?}");
+}
+
+/// R2-C4: Primary constructor `val`/`var` properties share ONE unified identity across
+/// declaration, class-body uses, external member accesses, AND named arguments;
+/// regular function parameters also rename across cross-file named arguments.
+#[test]
+fn r2_c4_primary_ctor_val_single_identity_and_named_args() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kt.join("User.kt"),
+        r#"package com.ex
+data class User(val name: String) {
+    fun greeting(): String = "Hello $name"
+}
+fun greet(msg: String): String = msg.uppercase()
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kt.join("Caller.kt"),
+        r#"package com.ex
+fun useUser() {
+    val u = User(name = "Ada")
+    val n = u.name
+    val g = greet(msg = "hi")
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let ufid = engine.index.file_id_for_path(&kt.join("User.kt")).unwrap();
+    let cfid = engine.index.file_id_for_path(&kt.join("Caller.kt")).unwrap();
+
+    // Rename `User.name` from its declaration -> touches:
+    // User.kt decl (line 1), User.kt `$name` (line 2), Caller.kt `User(name = ...)` (line 2), Caller.kt `u.name` (line 3)!
+    let user_edits = plan_rename(&engine.index, ufid, 1, 21, "fullName").unwrap();
+    assert_eq!(user_edits.len(), 4, "expected 4 edits for User.name, got {user_edits:?}");
+
+    // Renaming from INSIDE the class body (`$name` on line 2, col 38) produces the EXACT same 4 edits!
+    let body_edits = plan_rename(&engine.index, ufid, 2, 38, "fullName").unwrap();
+    assert_eq!(body_edits.len(), 4, "body_edits: {body_edits:?}");
+
+    // Rename function param `msg` in `fun greet(msg: String)` -> touches decl, body, AND `greet(msg = "hi")` in Caller.kt!
+    let msg_edits = plan_rename(&engine.index, ufid, 4, 11, "message").unwrap();
+    assert_eq!(msg_edits.len(), 3, "expected 3 edits for greet(msg), got {msg_edits:?}");
+    assert!(msg_edits.iter().any(|e| e.path.ends_with("Caller.kt") && e.span.start_line == 4));
+
+    // Renaming starting at the NamedArg `msg =` in Caller.kt (line 4, col 19) also works!
+    let named_edits = plan_rename(&engine.index, cfid, 4, 19, "message").unwrap();
+    assert_eq!(named_edits.len(), 3, "named_edits: {named_edits:?}");
+}
+
+/// R2-H1: `prepareRename` and `plan_rename` share strict admissibility:
+/// reject lenient-only guesses, import alias usages, and implicit lambda `it`.
+#[test]
+fn r2_h1_prepare_rename_strict_alias_and_implicit_it() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let other = root.join("app/src/main/kotlin/com/other");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(other.join("Orig.kt"), "package com.other\nclass Orig\n").unwrap();
+    std::fs::write(
+        kt.join("Use.kt"),
+        r#"package com.ex
+import com.other.Orig as AliasedOrig
+fun run(items: List<String>) {
+    val a: AliasedOrig? = null
+    items.map { it.length }
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let use_path = std::fs::canonicalize(kt.join("Use.kt")).unwrap();
+    let uri = path_to_uri(&use_path).unwrap();
+    let fid = engine.index.file_id_for_path(&use_path).unwrap();
+
+    // Alias usage `AliasedOrig` (line 3, col 14) must be rejected by BOTH prepareRename and plan_rename!
+    let prep_alias = engine.handle_prepare_rename(TextDocumentPositionParams {
+        text_document: TextDocumentIdentifier { uri: uri.clone() },
+        position: Position::new(3, 14),
+    });
+    assert!(prep_alias.is_none(), "prepareRename must reject import alias usage");
+    assert!(plan_rename(&engine.index, fid, 3, 14, "Renamed").is_err());
+
+    // Implicit lambda `it` (line 4, col 17) must be rejected by BOTH prepareRename and plan_rename!
+    let prep_it = engine.handle_prepare_rename(TextDocumentPositionParams {
+        text_document: TextDocumentIdentifier { uri: uri.clone() },
+        position: Position::new(4, 17),
+    });
+    assert!(prep_it.is_none(), "prepareRename must reject implicit `it`");
+    assert!(plan_rename(&engine.index, fid, 4, 17, "elem").is_err());
+}
+
+/// R2-H3: Multi-param generics (`PairBox<Alpha, Beta>`), nested container substitution (`List<T>`),
+/// nested stdlib reactive chains (`StateFlow<List<User>>.collectAsState()`), and generic `typealias`.
+#[test]
+fn r2_h3_multi_param_generics_nested_stdlib_and_typealias() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kt.join("Generics.kt"),
+        r#"package com.ex
+class Alpha { val aVal: Int = 1 }
+class Beta { val bVal: String = "b" }
+class PairBox<A, B>(val first: A, val second: B)
+class ListBox<T>(val items: List<T>)
+typealias BetaBox = ListBox<Beta>
+fun test(pair: PairBox<Alpha, Beta>, box: BetaBox, flow: StateFlow<List<Beta>>) {
+    val x = pair.second.bVal
+    val y = box.items.first().bVal
+    val state = flow.collectAsState()
+    val z = state.value.first().bVal
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Generics.kt")).unwrap();
+
+    // `pair.second.bVal` -> Beta.bVal (NOT Alpha!)
+    match resolve_at(&engine.index, fid, 7, 25).expect("pair.second.bVal") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Beta.bVal"),
+        other => panic!("expected Beta.bVal, got {other:?}"),
+    }
+    // `box.items.first().bVal` (through `typealias BetaBox = ListBox<Beta>` + `List<T>` substitution!) -> Beta.bVal
+    match resolve_at(&engine.index, fid, 8, 31).expect("box.items.first().bVal") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Beta.bVal"),
+        other => panic!("expected Beta.bVal, got {other:?}"),
+    }
+    // `state.value.first().bVal` (through `StateFlow<List<Beta>>.collectAsState()` preserving `List<Beta>`!) -> Beta.bVal
+    match resolve_at(&engine.index, fid, 10, 33).expect("state.value.first().bVal") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Beta.bVal"),
+        other => panic!("expected Beta.bVal, got {other:?}"),
+    }
+}
+
+/// R2-H5: Smart casts in `when (x) { is Sub -> x.prop }` and `if (x is Sub) { x.prop }`
+/// resolve members on `Sub` while preserving `x`'s true identity for references & rename.
+#[test]
+fn r2_h5_smart_casts_in_when_and_if() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kt.join("Feed.kt"),
+        r#"package com.ex
+sealed interface FeedState {
+    data object Loading : FeedState
+    data class Success(val feed: List<String>) : FeedState
+}
+fun render(feedState: FeedState) {
+    when (feedState) {
+        is FeedState.Success -> {
+            val items = feedState.feed
+        }
+        else -> {}
+    }
+    if (feedState is FeedState.Success) {
+        val more = feedState.feed
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Feed.kt")).unwrap();
+
+    // `feedState.feed` inside `when` (line 8, col 35) -> FeedState.Success.feed
+    match resolve_at(&engine.index, fid, 8, 35).expect("when feedState.feed") {
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.FeedState.Success.feed");
+        }
+        other => panic!("expected FeedState.Success.feed, got {other:?}"),
+    }
+    // `feedState.feed` inside `if` (line 13, col 30) -> FeedState.Success.feed
+    match resolve_at(&engine.index, fid, 13, 30).expect("if feedState.feed") {
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.FeedState.Success.feed");
+        }
+        other => panic!("expected FeedState.Success.feed, got {other:?}"),
+    }
+    // Renaming `feedState` parameter renames ALL 5 occurrences (decl + when + when body + if + if body)!
+    let edits = plan_rename(&engine.index, fid, 5, 13, "uiState").unwrap();
+    assert_eq!(edits.len(), 5, "smart-cast rename edits: {edits:?}");
+}
+
+/// R2-H6 + L2: Symlink-prefixed unsaved new files are NOT marked external,
+/// deleted watched files are cleanly removed and NOT resurrected by `rebuild_tables`,
+/// `src/test/` gets `SourceSetKind::Test`, and `didSave` on non-open files doesn't leak `open_docs`.
+#[test]
+fn r2_h6_l2_symlink_unsaved_deleted_and_lifecycle() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(kt.join("Keep.kt"), "package com.ex\nclass Keep\n").unwrap();
+    std::fs::write(kt.join("Doomed.kt"), "package com.ex\nclass DoomedClass\n").unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    // 1. Open an UNSAVED new file using the non-canonical tempdir path (`/var/...` on macOS)
+    let unsaved_path = kt.join("UnsavedNew.kt");
+    let unsaved_uri = path_to_uri(&unsaved_path).unwrap();
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: unsaved_uri,
+            language_id: "kotlin".to_string(),
+            version: 1,
+            text: "package com.ex\nclass BrandNewUnsaved\n".to_string(),
+        },
+    });
+    let unsaved_fid = engine.index.file_id_for_path(&unsaved_path).unwrap();
+    assert!(
+        !engine.index.file(unsaved_fid).is_external,
+        "unsaved new workspace file must NOT be marked external"
+    );
+    assert!(!engine.index.search_symbols("BrandNewUnsaved", 10).is_empty());
+
+    // 2. Delete Doomed.kt from disk BEFORE sending watched-files DELETED using non-canonical path
+    let doomed_path = kt.join("Doomed.kt");
+    std::fs::remove_file(&doomed_path).unwrap();
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: path_to_uri(&doomed_path).unwrap(),
+            typ: FileChangeType::DELETED,
+        }],
+    });
+    assert!(engine.index.search_symbols("DoomedClass", 10).is_empty());
+    // Must NOT resurrect on rebuild_tables!
+    engine.index.rebuild_tables();
+    assert!(engine.index.file_id_for_path(&doomed_path).is_none());
+    assert!(engine.index.search_symbols("DoomedClass", 10).is_empty());
+
+    // 3. New test file gets SourceSetKind::Test
+    let test_file = root.join("app/src/test/kotlin/com/ex/MyTest.kt");
+    let test_fid = engine.index.update_file(&test_file, "package com.ex\nclass MyTest\n").unwrap();
+    assert_eq!(engine.index.file(test_fid).source_set, knav_project::SourceSetKind::Test);
+
+    // 4. didSave on a non-open file does NOT leak into open_docs
+    let keep_uri = path_to_uri(&kt.join("Keep.kt")).unwrap();
+    let open_before = engine.open_docs.len();
+    engine.handle_did_save(DidSaveTextDocumentParams {
+        text_document: TextDocumentIdentifier { uri: keep_uri },
+        text: Some("package com.ex\nclass Keep\n".to_string()),
+    });
+    assert_eq!(engine.open_docs.len(), open_before);
+}
+
+/// R2-M1, M2, M3, M4, L1: Visibility enforcement (Java private field vs public getter + Kotlin
+/// private member isolation), `this@Outer` / `super<Iface>` / multi-supertype `super`,
+/// and unannotated member property type inference.
+#[test]
+fn r2_m2_m3_l1_visibility_java_getter_super_and_inferred_member_prop() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        jv.join("JavaPeer.java"),
+        r#"package com.ex;
+public class JavaPeer {
+    private String title = "secret";
+    public String getTitle() { return title; }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kt.join("Advanced.kt"),
+        r#"package com.ex
+interface First { fun ping(): Int = 1 }
+interface Second { fun pong(): String = "ok"; fun ping(): Int = 2 }
+class Secret {
+    private val hidden: Int = 7
+    inner class Inner {
+        fun readOuter(): Int = this@Secret.hidden
+    }
+}
+class Repo { fun loadPeer(): JavaPeer = JavaPeer() }
+class Child(private val repo: Repo) : First, Second {
+    val derivedPeer = repo.loadPeer()
+    override fun ping(): Int = super<Second>.ping()
+    fun callPong(): String = super.pong()
+    fun readJavaTitle(): String = derivedPeer.title
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Advanced.kt")).unwrap();
+
+    // M2 + L1: `derivedPeer.title` infers `derivedPeer: JavaPeer` (unannotated member prop!)
+    // AND skips `private String title` to resolve to `public String getTitle()`!
+    match resolve_at(&engine.index, fid, 14, 47).expect("derivedPeer.title") {
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.JavaPeer.getTitle");
+        }
+        other => panic!("expected JavaPeer.getTitle, got {other:?}"),
+    }
+
+    // L1: Hovering `derivedPeer` shows inferred `: JavaPeer`!
+    let hover = knav_resolve::hover_at(&engine.index, fid, 11, 10).expect("hover derivedPeer");
+    assert!(
+        hover.markdown.contains("JavaPeer"),
+        "expected inferred JavaPeer in hover, got: {}",
+        hover.markdown
+    );
+
+    // M3: `this@Secret.hidden` resolves to Secret.hidden (visible inside inner class!)
+    match resolve_at(&engine.index, fid, 6, 44).expect("this@Secret.hidden") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Secret.hidden"),
+        other => panic!("expected Secret.hidden, got {other:?}"),
+    }
+
+    // M3: `super<Second>.ping()` resolves to Second.ping (NOT First.ping!)
+    match resolve_at(&engine.index, fid, 12, 46).expect("super<Second>.ping") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Second.ping"),
+        other => panic!("expected Second.ping, got {other:?}"),
+    }
+
+    // M3: `super.pong()` resolves to Second.pong (2nd supertype!)
+    match resolve_at(&engine.index, fid, 13, 36).expect("super.pong") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Second.pong"),
+        other => panic!("expected Second.pong, got {other:?}"),
+    }
+}

@@ -1,0 +1,300 @@
+use knav_index::BuildOptions;
+use knav_lsp::{path_to_uri, LspEngine};
+use lsp_types::*;
+use tempfile::tempdir;
+
+fn setup_e2e_workspace() -> (tempfile::TempDir, LspEngine) {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+
+    std::fs::write(
+        root.join("settings.gradle.kts"),
+        r#"
+enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
+include(":core:model", ":feature:feed")
+"#,
+    )
+    .unwrap();
+
+    let core = root.join("core/model");
+    std::fs::create_dir_all(core.join("src/main/kotlin/com/app/model")).unwrap();
+    std::fs::write(
+        core.join("build.gradle.kts"),
+        r#"android { namespace = "com.app.model" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        core.join("src/main/kotlin/com/app/model/FeedRepo.kt"),
+        r#"package com.app.model
+
+/** Represents a feed entry. */
+data class FeedItem(val id: String, val headline: String)
+
+interface FeedRepo {
+    suspend fun fetchFeed(): List<FeedItem>
+}
+
+class LocalFeedRepo : FeedRepo {
+    override suspend fun fetchFeed(): List<FeedItem> = emptyList()
+}
+"#,
+    )
+    .unwrap();
+
+    let feat = root.join("feature/feed");
+    std::fs::create_dir_all(feat.join("src/main/kotlin/com/app/feed")).unwrap();
+    std::fs::create_dir_all(feat.join("src/main/res/values")).unwrap();
+    std::fs::write(
+        feat.join("build.gradle.kts"),
+        r#"
+android { namespace = "com.app.feed" }
+dependencies { implementation(projects.core.model) }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        feat.join("src/main/res/values/strings.xml"),
+        r#"<resources>
+    <string name="feed_title">Latest Feed</string>
+</resources>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        feat.join("src/main/kotlin/com/app/feed/FeedScreen.kt"),
+        r#"package com.app.feed
+
+import com.app.model.FeedItem
+import com.app.model.FeedRepo
+
+@Composable
+fun FeedScreen(repo: FeedRepo) {
+    val title = stringResource(R.string.feed_title)
+    val items = repo.fetchFeed()
+    val first = items.first()
+    val h = first.headline
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    (tmp, engine)
+}
+
+#[test]
+fn e2e_navigation_hierarchy_hover_rename_and_live_edit() {
+    let (tmp, mut engine) = setup_e2e_workspace();
+    let root_canon = std::fs::canonicalize(tmp.path()).unwrap();
+    let screen_path = root_canon.join("feature/feed/src/main/kotlin/com/app/feed/FeedScreen.kt");
+    let repo_path = root_canon.join("core/model/src/main/kotlin/com/app/model/FeedRepo.kt");
+    let screen_uri = path_to_uri(&screen_path).unwrap();
+    let repo_uri = path_to_uri(&repo_path).unwrap();
+
+    // 1. Go-to-definition on R.string.feed_title -> strings.xml
+    let def_r = engine
+        .handle_definition(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: screen_uri.clone(),
+                },
+                position: Position::new(7, 42),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("R.string definition");
+    match def_r {
+        GotoDefinitionResponse::Scalar(loc) => {
+            assert!(loc.uri.as_str().ends_with("strings.xml"));
+            assert_eq!(loc.range.start.line, 1);
+        }
+        other => panic!("unexpected response: {other:?}"),
+    }
+
+    // 2. Hover on R.string.feed_title shows XML value preview
+    let hover_r = engine
+        .handle_hover(HoverParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: screen_uri.clone(),
+                },
+                position: Position::new(7, 42),
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .expect("R.string hover");
+    if let HoverContents::Markup(m) = hover_r.contents {
+        assert!(m.value.contains("Latest Feed"), "hover: {}", m.value);
+    }
+
+    // 3. Go-to-type-definition on local variable `first` -> FeedItem
+    let type_def = engine
+        .handle_type_definition(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: screen_uri.clone(),
+                },
+                position: Position::new(10, 14),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("typeDefinition on first");
+    match type_def {
+        GotoDefinitionResponse::Scalar(loc) => {
+            assert_eq!(loc.uri, repo_uri);
+            assert_eq!(loc.range.start.line, 3);
+        }
+        other => panic!("unexpected typeDefinition: {other:?}"),
+    }
+
+    // 4. Go-to-implementation on FeedRepo -> LocalFeedRepo
+    let impls = engine
+        .handle_implementation(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: repo_uri.clone(),
+                },
+                position: Position::new(5, 12),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("implementation on FeedRepo");
+    match impls {
+        GotoDefinitionResponse::Array(locs) => {
+            assert_eq!(locs.len(), 1);
+            assert_eq!(locs[0].range.start.line, 9);
+        }
+        other => panic!("unexpected impls: {other:?}"),
+    }
+
+    // 5. Call hierarchy prepare + incoming calls on FeedRepo.fetchFeed
+    let ch_items = engine
+        .handle_prepare_call_hierarchy(CallHierarchyPrepareParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: repo_uri.clone(),
+                },
+                position: Position::new(6, 18),
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .expect("prepareCallHierarchy");
+    let incoming = engine
+        .handle_incoming_calls(CallHierarchyIncomingCallsParams {
+            item: ch_items[0].clone(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("incomingCalls");
+    assert_eq!(incoming.len(), 1);
+    assert_eq!(incoming[0].from.name, "FeedScreen");
+
+    // 6. Type hierarchy subtypes on FeedRepo
+    let th_items = engine
+        .handle_prepare_type_hierarchy(TypeHierarchyPrepareParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: repo_uri.clone(),
+                },
+                position: Position::new(5, 12),
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .expect("prepareTypeHierarchy");
+    let subtypes = engine
+        .handle_subtypes(TypeHierarchySubtypesParams {
+            item: th_items[0].clone(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("subtypes");
+    assert_eq!(subtypes.len(), 1);
+    assert_eq!(subtypes[0].name, "LocalFeedRepo");
+
+    // 7. Workspace symbol fuzzy search
+    let wsyms = engine
+        .handle_workspace_symbol(WorkspaceSymbolParams {
+            query: "FeedScr".to_string(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("workspace/symbol");
+    match wsyms {
+        WorkspaceSymbolResponse::Flat(list) => {
+            assert!(list.iter().any(|s| s.name == "FeedScreen"));
+        }
+        _ => panic!("expected flat workspace symbols"),
+    }
+
+    // 8. Inlay hints on FeedScreen infer `first: FeedItem`
+    let hints = engine
+        .handle_inlay_hints(InlayHintParams {
+            work_done_progress_params: Default::default(),
+            text_document: TextDocumentIdentifier {
+                uri: screen_uri.clone(),
+            },
+            range: Range::new(Position::new(0, 0), Position::new(20, 0)),
+        })
+        .expect("inlay hints");
+    assert!(
+        hints.iter().any(|h| matches!(&h.label, InlayHintLabel::String(s) if s.contains("FeedItem"))),
+        "expected FeedItem inlay hint, got {hints:?}"
+    );
+
+    // 9. Semantic rename on FeedItem.headline across modules
+    let edit = engine
+        .handle_rename(RenameParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: repo_uri.clone(),
+                },
+                position: Position::new(3, 42),
+            },
+            new_name: "summary".to_string(),
+            work_done_progress_params: Default::default(),
+        })
+        .expect("rename");
+    let changes = edit.changes.unwrap();
+    assert_eq!(changes.len(), 2, "expected edits across 2 modules: {changes:?}");
+
+    // 10. Live incremental `didChange` immediately updates go-to-def!
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: repo_uri.clone(),
+            version: 2,
+        },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: r#"package com.app.model
+data class FeedItem(val id: String, val headline: String, val extraBadge: String)
+interface FeedRepo { suspend fun fetchFeed(): List<FeedItem> }
+class LocalFeedRepo : FeedRepo { override suspend fun fetchFeed(): List<FeedItem> = emptyList() }
+"#
+            .to_string(),
+        }],
+    });
+    let wsyms_after = engine
+        .handle_workspace_symbol(WorkspaceSymbolParams {
+            query: "extraBadge".to_string(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .unwrap();
+    match wsyms_after {
+        WorkspaceSymbolResponse::Flat(list) => {
+            assert!(list.iter().any(|s| s.name == "extraBadge"));
+        }
+        _ => panic!("expected extraBadge after didChange"),
+    }
+}

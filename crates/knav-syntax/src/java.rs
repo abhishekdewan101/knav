@@ -1,0 +1,920 @@
+use crate::model::*;
+use tree_sitter::{Node, Parser};
+
+pub fn parse_java(source: &str) -> ParsedFileSummary {
+    let has_non_ascii = !source.is_ascii();
+    let mut parser = Parser::new();
+    let _ = parser.set_language(&tree_sitter_java::LANGUAGE.into());
+    let Some(tree) = parser.parse(source, None) else {
+        return ParsedFileSummary {
+            language: SourceLanguage::Java,
+            package: String::new(),
+            imports: Vec::new(),
+            decls: Vec::new(),
+            occurrences: Vec::new(),
+            locals: Vec::new(),
+            smart_casts: Vec::new(),
+            has_non_ascii,
+        };
+    };
+
+    let mut ctx = JavaCtx {
+        bytes: source.as_bytes(),
+        package: String::new(),
+        imports: Vec::new(),
+        decls: Vec::new(),
+        occurrences: Vec::new(),
+        locals: Vec::new(),
+    };
+    ctx.walk_node(tree.root_node(), None);
+
+    ParsedFileSummary {
+        language: SourceLanguage::Java,
+        package: ctx.package,
+        imports: ctx.imports,
+        decls: ctx.decls,
+        occurrences: ctx.occurrences,
+        locals: ctx.locals,
+        smart_casts: Vec::new(),
+        has_non_ascii,
+    }
+}
+
+struct JavaCtx<'a> {
+    bytes: &'a [u8],
+    package: String,
+    imports: Vec<ImportDecl>,
+    decls: Vec<DeclSummary>,
+    occurrences: Vec<IdentOccurrence>,
+    locals: Vec<LocalBinding>,
+}
+
+impl<'a> JavaCtx<'a> {
+    fn text(&self, node: Node) -> &'a str {
+        node.utf8_text(self.bytes).unwrap_or("")
+    }
+
+    fn span(&self, node: Node) -> TextSpan {
+        let s = node.start_position();
+        let e = node.end_position();
+        TextSpan {
+            start_byte: node.start_byte() as u32,
+            end_byte: node.end_byte() as u32,
+            start_line: s.row as u32,
+            start_col: s.column as u32,
+            end_line: e.row as u32,
+            end_col: e.column as u32,
+        }
+    }
+
+    fn make_fqn(&self, parent_idx: Option<u32>, name: &str) -> String {
+        if let Some(pidx) = parent_idx {
+            let pf = &self.decls[pidx as usize].fqn;
+            if pf.is_empty() {
+                name.to_string()
+            } else {
+                format!("{pf}.{name}")
+            }
+        } else if self.package.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}.{name}", self.package)
+        }
+    }
+
+    fn walk_node(&mut self, node: Node, enclosing: Option<u32>) {
+        match node.kind() {
+            "package_declaration" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "scoped_identifier" || ch.kind() == "identifier" {
+                        self.package = self.text(ch).replace(|c: char| c.is_whitespace(), "");
+                        break;
+                    }
+                }
+            }
+            "import_declaration" => self.handle_import(node),
+            "class_declaration"
+            | "interface_declaration"
+            | "enum_declaration"
+            | "record_declaration"
+            | "annotation_type_declaration" => self.handle_type_decl(node, enclosing),
+            "enum_constant" => self.handle_enum_constant(node, enclosing),
+            "method_declaration" => self.handle_method(node, enclosing),
+            "constructor_declaration" => self.handle_constructor(node, enclosing),
+            "field_declaration" => self.handle_field(node, enclosing),
+            "local_variable_declaration" => self.handle_local_var(node, enclosing),
+            "enhanced_for_statement" => self.handle_enhanced_for(node, enclosing),
+            "catch_clause" => self.handle_catch_clause(node, enclosing),
+            "lambda_expression" => self.handle_lambda(node, enclosing),
+            "method_reference" => self.handle_method_ref(node, enclosing),
+            "method_invocation" => self.handle_method_invocation(node, enclosing),
+            "field_access" => self.handle_field_access(node, enclosing),
+            "type_identifier" => {
+                self.occurrences.push(IdentOccurrence {
+                    name: self.text(node).to_string(),
+                    span: self.span(node),
+                    kind: OccKind::TypeRef,
+                    qualifier_chain: Vec::new(),
+                    enclosing_decl: enclosing,
+                    arg_count: None,
+                    callee_hint: None,
+                });
+            }
+            "identifier" => {
+                let name = self.text(node);
+                if !name.is_empty() && name != "this" && name != "super" {
+                    self.occurrences.push(IdentOccurrence {
+                        name: name.to_string(),
+                        span: self.span(node),
+                        kind: OccKind::SimpleRef,
+                        qualifier_chain: Vec::new(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                }
+            }
+            "string_literal" | "line_comment" | "block_comment" => {}
+            _ => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    self.walk_node(ch, enclosing);
+                }
+            }
+        }
+    }
+
+    fn handle_import(&mut self, node: Node) {
+        let raw = self.text(node);
+        let is_wildcard = raw.contains(".*");
+        let is_static = raw.contains("import static");
+        let mut path = String::new();
+        let mut last_name_node = None;
+
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "scoped_identifier" || ch.kind() == "identifier" {
+                path = self.text(ch).replace(|c: char| c.is_whitespace(), "");
+                if ch.kind() == "scoped_identifier" {
+                    last_name_node = ch.child_by_field_name("name");
+                } else {
+                    last_name_node = Some(ch);
+                }
+            }
+        }
+        if !path.is_empty() {
+            if !is_wildcard {
+                if let Some(ln) = last_name_node {
+                    let chain: Vec<String> = path
+                        .rsplit_once('.')
+                        .map(|(p, _)| p.split('.').map(|s| s.to_string()).collect())
+                        .unwrap_or_default();
+                    self.occurrences.push(IdentOccurrence {
+                        name: self.text(ln).to_string(),
+                        span: self.span(ln),
+                        kind: OccKind::ImportRef,
+                        qualifier_chain: chain,
+                        enclosing_decl: None,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                }
+            }
+            self.imports.push(ImportDecl {
+                path,
+                alias: None,
+                is_wildcard,
+                is_static,
+                span: self.span(node),
+            });
+        }
+    }
+
+    fn extract_mods(&self, node: Node) -> (Visibility, DeclModifiers) {
+        let mut vis = Visibility::Public;
+        let mut mods = DeclModifiers::default();
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "modifiers" {
+                let mut mc = ch.walk();
+                for m in ch.children(&mut mc) {
+                    if matches!(m.kind(), "marker_annotation" | "annotation") {
+                        let ann = self.text(m).trim();
+                        if ann == "@Override" || ann.ends_with(".Override") {
+                            mods.is_override = true;
+                        }
+                    } else {
+                        match self.text(m).trim() {
+                            "private" => vis = Visibility::Private,
+                            "protected" => vis = Visibility::Protected,
+                            "abstract" => mods.is_abstract = true,
+                            "static" => mods.is_static = true,
+                            "sealed" => mods.is_sealed = true,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        (vis, mods)
+    }
+
+    fn handle_type_decl(&mut self, node: Node, enclosing: Option<u32>) {
+        let (vis, mods) = self.extract_mods(node);
+        let kind = match node.kind() {
+            "interface_declaration" => DeclKind::Interface,
+            "enum_declaration" => DeclKind::EnumClass,
+            "annotation_type_declaration" => DeclKind::AnnotationClass,
+            _ => DeclKind::Class,
+        };
+        let Some(name_node) = node.child_by_field_name("name") else {
+            return;
+        };
+        let name = self.text(name_node).to_string();
+        let name_span = self.span(name_node);
+        let fqn = self.make_fqn(enclosing, &name);
+
+        let mut supertypes = Vec::new();
+        if let Some(sc) = node.child_by_field_name("superclass") {
+            collect_java_type_names(sc, self.bytes, &mut supertypes);
+        }
+        if let Some(ifaces) = node.child_by_field_name("interfaces") {
+            collect_java_type_names(ifaces, self.bytes, &mut supertypes);
+        }
+        // `extends_interfaces` on Java interfaces
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "extends_interfaces" {
+                collect_java_type_names(ch, self.bytes, &mut supertypes);
+            }
+        }
+
+        let decl_idx = self.decls.len() as u32;
+        self.decls.push(DeclSummary {
+            name: name.clone(),
+            fqn,
+            kind,
+            visibility: vis,
+            modifiers: mods,
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params: Vec::new(),
+            params: Vec::new(),
+            return_type: None,
+            init_hint: None,
+            supertypes,
+            doc: None,
+            name_span,
+            full_span: self.span(node),
+        });
+        self.occurrences.push(IdentOccurrence {
+            name,
+            span: name_span,
+            kind: OccKind::DeclName,
+            qualifier_chain: Vec::new(),
+            enclosing_decl: Some(decl_idx),
+            arg_count: None,
+            callee_hint: None,
+        });
+
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.id() != name_node.id() {
+                self.walk_node(ch, Some(decl_idx));
+            }
+        }
+    }
+
+    fn handle_enum_constant(&mut self, node: Node, enclosing: Option<u32>) {
+        let Some(nn) = node.child_by_field_name("name") else {
+            return;
+        };
+        let name = self.text(nn).to_string();
+        let name_span = self.span(nn);
+        let fqn = self.make_fqn(enclosing, &name);
+        let parent_type = enclosing.map(|p| self.decls[p as usize].name.clone());
+        let decl_idx = self.decls.len() as u32;
+        self.decls.push(DeclSummary {
+            name: name.clone(),
+            fqn,
+            kind: DeclKind::EnumEntry,
+            visibility: Visibility::Public,
+            modifiers: DeclModifiers {
+                is_static: true,
+                ..Default::default()
+            },
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params: Vec::new(),
+            params: Vec::new(),
+            return_type: parent_type,
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc: None,
+            name_span,
+            full_span: self.span(node),
+        });
+        self.occurrences.push(IdentOccurrence {
+            name,
+            span: name_span,
+            kind: OccKind::DeclName,
+            qualifier_chain: Vec::new(),
+            enclosing_decl: Some(decl_idx),
+            arg_count: None,
+            callee_hint: None,
+        });
+    }
+
+    fn handle_method(&mut self, node: Node, enclosing: Option<u32>) {
+        let (vis, mods) = self.extract_mods(node);
+        let Some(nn) = node.child_by_field_name("name") else {
+            return;
+        };
+        let name = self.text(nn).to_string();
+        let name_span = self.span(nn);
+        let full_span = self.span(node);
+        let fqn = self.make_fqn(enclosing, &name);
+        let ret = node
+            .child_by_field_name("type")
+            .map(|t| self.text(t).trim().to_string());
+        let params = node
+            .child_by_field_name("parameters")
+            .map(|p| self.extract_formal_params(p))
+            .unwrap_or_default();
+
+        let decl_idx = self.decls.len() as u32;
+        self.decls.push(DeclSummary {
+            name: name.clone(),
+            fqn,
+            kind: DeclKind::Function,
+            visibility: vis,
+            modifiers: mods,
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params: Vec::new(),
+            params: params.clone(),
+            return_type: ret,
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc: None,
+            name_span,
+            full_span,
+        });
+        self.occurrences.push(IdentOccurrence {
+            name,
+            span: name_span,
+            kind: OccKind::DeclName,
+            qualifier_chain: Vec::new(),
+            enclosing_decl: Some(decl_idx),
+            arg_count: None,
+            callee_hint: None,
+        });
+
+        for p in &params {
+            self.occurrences.push(IdentOccurrence {
+                name: p.name.clone(),
+                span: p.span,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new(),
+                enclosing_decl: Some(decl_idx),
+                arg_count: None,
+                callee_hint: None,
+            });
+            self.locals.push(LocalBinding {
+                name: p.name.clone(),
+                decl_span: p.span,
+                scope_span: full_span,
+                visible_from_byte: p.span.end_byte,
+                declared_type: p.type_ref.clone(),
+                init_hint: None,
+                is_param: true,
+                is_implicit: false,
+            });
+        }
+
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.id() == nn.id() {
+                continue;
+            }
+            if ch.kind() == "formal_parameters" {
+                self.walk_formal_params_refs(ch, Some(decl_idx));
+            } else {
+                self.walk_node(ch, Some(decl_idx));
+            }
+        }
+    }
+
+    fn handle_constructor(&mut self, node: Node, enclosing: Option<u32>) {
+        let full_span = self.span(node);
+        if let Some(pnode) = node.child_by_field_name("parameters") {
+            for p in self.extract_formal_params(pnode) {
+                self.occurrences.push(IdentOccurrence {
+                    name: p.name.clone(),
+                    span: p.span,
+                    kind: OccKind::DeclName,
+                    qualifier_chain: Vec::new(),
+                    enclosing_decl: enclosing,
+                    arg_count: None,
+                    callee_hint: None,
+                });
+                self.locals.push(LocalBinding {
+                    name: p.name,
+                    decl_span: p.span,
+                    scope_span: full_span,
+                    visible_from_byte: p.span.end_byte,
+                    declared_type: p.type_ref,
+                    init_hint: None,
+                    is_param: true,
+                    is_implicit: false,
+                });
+            }
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "formal_parameters" {
+                self.walk_formal_params_refs(ch, enclosing);
+            } else {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    fn walk_formal_params_refs(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "formal_parameter" || ch.kind() == "spread_parameter" {
+                let name_id = ch.child_by_field_name("name").map(|n| n.id());
+                let mut pc = ch.walk();
+                for sub in ch.children(&mut pc) {
+                    if Some(sub.id()) != name_id {
+                        self.walk_node(sub, enclosing);
+                    }
+                }
+            } else {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    fn handle_field(&mut self, node: Node, enclosing: Option<u32>) {
+        let (vis, mods) = self.extract_mods(node);
+        let ty = node
+            .child_by_field_name("type")
+            .map(|t| self.text(t).trim().to_string());
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "variable_declarator" {
+                if let Some(nn) = ch.child_by_field_name("name") {
+                    let name = self.text(nn).to_string();
+                    let name_span = self.span(nn);
+                    let fqn = self.make_fqn(enclosing, &name);
+                    let decl_idx = self.decls.len() as u32;
+                    self.decls.push(DeclSummary {
+                        name: name.clone(),
+                        fqn,
+                        kind: DeclKind::Field,
+                        visibility: vis,
+                        modifiers: mods.clone(),
+                        parent_idx: enclosing,
+                        receiver_type: None,
+                        type_params: Vec::new(),
+                        params: Vec::new(),
+                        return_type: ty.clone(),
+                        init_hint: None,
+                        supertypes: Vec::new(),
+                        doc: None,
+                        name_span,
+                        full_span: self.span(node),
+                    });
+                    self.occurrences.push(IdentOccurrence {
+                        name,
+                        span: name_span,
+                        kind: OccKind::DeclName,
+                        qualifier_chain: Vec::new(),
+                        enclosing_decl: Some(decl_idx),
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                    if let Some(val) = ch.child_by_field_name("value") {
+                        self.walk_node(val, Some(decl_idx));
+                    }
+                }
+            } else {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    fn handle_local_var(&mut self, node: Node, enclosing: Option<u32>) {
+        let ty = node
+            .child_by_field_name("type")
+            .map(|t| self.text(t).trim().to_string())
+            .filter(|t| t != "var");
+        let scope_span = node
+            .parent()
+            .map(|p| self.span(p))
+            .unwrap_or_else(|| self.span(node));
+
+        let visible_from = node.end_byte() as u32;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "variable_declarator" {
+                let init_hint = ch
+                    .child_by_field_name("value")
+                    .and_then(|v| self.extract_java_chain(v))
+                    .map(|segments| InitExprHint::Chain {
+                        segments,
+                        last_is_call: false,
+                    });
+                if let Some(nn) = ch.child_by_field_name("name") {
+                    let name = self.text(nn).to_string();
+                    let span = self.span(nn);
+                    self.locals.push(LocalBinding {
+                        name: name.clone(),
+                        decl_span: span,
+                        scope_span,
+                        visible_from_byte: visible_from,
+                        declared_type: ty.clone(),
+                        init_hint,
+                        is_param: false,
+                        is_implicit: false,
+                    });
+                    self.occurrences.push(IdentOccurrence {
+                        name,
+                        span,
+                        kind: OccKind::DeclName,
+                        qualifier_chain: Vec::new(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                }
+                if let Some(val) = ch.child_by_field_name("value") {
+                    self.walk_node(val, enclosing);
+                }
+            } else {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    fn handle_enhanced_for(&mut self, node: Node, enclosing: Option<u32>) {
+        let scope_span = self.span(node);
+        let ty = node
+            .child_by_field_name("type")
+            .map(|t| self.text(t).trim().to_string())
+            .filter(|t| t != "var");
+        let name_node = node.child_by_field_name("name");
+        let iter_node = node.child_by_field_name("value");
+        let iter_chain = iter_node.and_then(|v| self.extract_java_chain(v));
+        let visible_from = iter_node
+            .map(|v| v.end_byte() as u32)
+            .or_else(|| name_node.map(|n| n.end_byte() as u32))
+            .unwrap_or(scope_span.start_byte);
+
+        if let Some(nn) = name_node {
+            let name = self.text(nn).to_string();
+            let span = self.span(nn);
+            self.locals.push(LocalBinding {
+                name: name.clone(),
+                decl_span: span,
+                scope_span,
+                visible_from_byte: visible_from.max(span.end_byte),
+                declared_type: ty,
+                init_hint: iter_chain.map(|iterable_chain| InitExprHint::ForLoopElement {
+                    iterable_chain,
+                    destructured_index: None,
+                }),
+                is_param: false,
+                is_implicit: false,
+            });
+            self.occurrences.push(IdentOccurrence {
+                name,
+                span,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new(),
+                enclosing_decl: enclosing,
+                arg_count: None,
+                callee_hint: None,
+            });
+        }
+
+        let name_id = name_node.map(|n| n.id());
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if Some(ch.id()) != name_id {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    fn handle_catch_clause(&mut self, node: Node, enclosing: Option<u32>) {
+        let scope_span = self.span(node);
+        let mut name_id = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "catch_formal_parameter" {
+                let mut catch_ty = None;
+                let mut pc = ch.walk();
+                for sub in ch.children(&mut pc) {
+                    if sub.kind() == "catch_type" {
+                        let raw = self.text(sub).trim();
+                        catch_ty = raw.split('|').next().map(|s| s.trim().to_string());
+                    }
+                }
+                if let Some(nn) = ch.child_by_field_name("name") {
+                    name_id = Some(nn.id());
+                    let name = self.text(nn).to_string();
+                    let span = self.span(nn);
+                    self.locals.push(LocalBinding {
+                        name: name.clone(),
+                        decl_span: span,
+                        scope_span,
+                        visible_from_byte: span.end_byte,
+                        declared_type: catch_ty,
+                        init_hint: None,
+                        is_param: true,
+                        is_implicit: false,
+                    });
+                    self.occurrences.push(IdentOccurrence {
+                        name,
+                        span,
+                        kind: OccKind::DeclName,
+                        qualifier_chain: Vec::new(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                }
+                let mut pc = ch.walk();
+                for sub in ch.children(&mut pc) {
+                    if Some(sub.id()) != name_id {
+                        self.walk_node(sub, enclosing);
+                    }
+                }
+            } else {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    fn handle_lambda(&mut self, node: Node, enclosing: Option<u32>) {
+        let scope_span = self.span(node);
+        let params_node = node.child_by_field_name("parameters");
+        if let Some(pn) = params_node {
+            match pn.kind() {
+                "identifier" => {
+                    let name = self.text(pn).to_string();
+                    let span = self.span(pn);
+                    self.locals.push(LocalBinding {
+                        name: name.clone(),
+                        decl_span: span,
+                        scope_span,
+                        visible_from_byte: span.end_byte,
+                        declared_type: None,
+                        init_hint: None,
+                        is_param: true,
+                        is_implicit: false,
+                    });
+                    self.occurrences.push(IdentOccurrence {
+                        name,
+                        span,
+                        kind: OccKind::DeclName,
+                        qualifier_chain: Vec::new(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                }
+                "inferred_parameters" => {
+                    let mut pc = pn.walk();
+                    for sub in pn.children(&mut pc) {
+                        if sub.kind() == "identifier" {
+                            let name = self.text(sub).to_string();
+                            let span = self.span(sub);
+                            self.locals.push(LocalBinding {
+                                name: name.clone(),
+                                decl_span: span,
+                                scope_span,
+                                visible_from_byte: span.end_byte,
+                                declared_type: None,
+                                init_hint: None,
+                                is_param: true,
+                                is_implicit: false,
+                            });
+                            self.occurrences.push(IdentOccurrence {
+                                name,
+                                span,
+                                kind: OccKind::DeclName,
+                                qualifier_chain: Vec::new(),
+                                enclosing_decl: enclosing,
+                                arg_count: None,
+                                callee_hint: None,
+                            });
+                        }
+                    }
+                }
+                "formal_parameters" => {
+                    for p in self.extract_formal_params(pn) {
+                        self.locals.push(LocalBinding {
+                            name: p.name.clone(),
+                            decl_span: p.span,
+                            scope_span,
+                            visible_from_byte: p.span.end_byte,
+                            declared_type: p.type_ref,
+                            init_hint: None,
+                            is_param: true,
+                            is_implicit: false,
+                        });
+                        self.occurrences.push(IdentOccurrence {
+                            name: p.name,
+                            span: p.span,
+                            kind: OccKind::DeclName,
+                            qualifier_chain: Vec::new(),
+                            enclosing_decl: enclosing,
+                            arg_count: None,
+                            callee_hint: None,
+                        });
+                    }
+                    self.walk_formal_params_refs(pn, enclosing);
+                }
+                _ => {}
+            }
+        }
+        if let Some(body) = node.child_by_field_name("body") {
+            self.walk_node(body, enclosing);
+        }
+    }
+
+    fn handle_method_ref(&mut self, node: Node, enclosing: Option<u32>) {
+        // `Foo::bar` or `obj::run` or `Foo::new`
+        let mut lhs = None;
+        let mut rhs = None;
+        let mut seen_colons = false;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "::" {
+                seen_colons = true;
+            } else if !seen_colons && ch.is_named() {
+                lhs = Some(ch);
+            } else if seen_colons && ch.is_named() {
+                rhs = Some(ch);
+            }
+        }
+        let chain = lhs
+            .and_then(|l| self.extract_java_chain(l))
+            .unwrap_or_default();
+        if let Some(l) = lhs {
+            self.walk_node(l, enclosing);
+        }
+        if let Some(r) = rhs {
+            let name = self.text(r).to_string();
+            if !name.is_empty() && name != "new" {
+                self.occurrences.push(IdentOccurrence {
+                    name,
+                    span: self.span(r),
+                    kind: if chain.is_empty() {
+                        OccKind::SimpleRef
+                    } else {
+                        OccKind::MemberAccess
+                    },
+                    qualifier_chain: chain,
+                    enclosing_decl: enclosing,
+                    arg_count: None,
+                    callee_hint: None,
+                });
+            }
+        }
+    }
+
+    fn handle_method_invocation(&mut self, node: Node, enclosing: Option<u32>) {
+        let obj = node.child_by_field_name("object");
+        let name_node = node.child_by_field_name("name");
+        let args = node.child_by_field_name("arguments");
+        let arg_count = args.map(|a| a.named_child_count() as u16);
+
+        let chain = obj
+            .and_then(|o| self.extract_java_chain(o))
+            .unwrap_or_default();
+
+        if let Some(o) = obj {
+            self.walk_node(o, enclosing);
+        }
+        if let Some(nn) = name_node {
+            self.occurrences.push(IdentOccurrence {
+                name: self.text(nn).to_string(),
+                span: self.span(nn),
+                kind: if chain.is_empty() {
+                    OccKind::Call
+                } else {
+                    OccKind::MemberCall
+                },
+                qualifier_chain: chain,
+                enclosing_decl: enclosing,
+                arg_count,
+                callee_hint: None,
+            });
+        }
+        if let Some(a) = args {
+            self.walk_node(a, enclosing);
+        }
+    }
+
+    fn handle_field_access(&mut self, node: Node, enclosing: Option<u32>) {
+        let obj = node.child_by_field_name("object");
+        let field = node.child_by_field_name("field");
+        let chain = obj
+            .and_then(|o| self.extract_java_chain(o))
+            .unwrap_or_default();
+
+        if let Some(o) = obj {
+            self.walk_node(o, enclosing);
+        }
+        if let Some(f) = field {
+            self.occurrences.push(IdentOccurrence {
+                name: self.text(f).to_string(),
+                span: self.span(f),
+                kind: OccKind::MemberAccess,
+                qualifier_chain: chain,
+                enclosing_decl: enclosing,
+                arg_count: None,
+                callee_hint: None,
+            });
+        }
+    }
+
+    fn extract_java_chain(&self, node: Node) -> Option<Vec<String>> {
+        match node.kind() {
+            "identifier" | "type_identifier" => Some(vec![self.text(node).to_string()]),
+            "this" => Some(vec!["this".to_string()]),
+            "super" => Some(vec!["super".to_string()]),
+            "field_access" => {
+                let mut v = node
+                    .child_by_field_name("object")
+                    .and_then(|o| self.extract_java_chain(o))
+                    .unwrap_or_default();
+                if let Some(f) = node.child_by_field_name("field") {
+                    v.push(self.text(f).to_string());
+                }
+                if v.is_empty() {
+                    None
+                } else {
+                    Some(v)
+                }
+            }
+            "method_invocation" => {
+                let mut v = node
+                    .child_by_field_name("object")
+                    .and_then(|o| self.extract_java_chain(o))
+                    .unwrap_or_default();
+                if let Some(n) = node.child_by_field_name("name") {
+                    v.push(self.text(n).to_string());
+                }
+                if v.is_empty() {
+                    None
+                } else {
+                    Some(v)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn extract_formal_params(&self, node: Node) -> Vec<ParamSummary> {
+        let mut out = Vec::new();
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "formal_parameter" || ch.kind() == "spread_parameter" {
+                let ty = ch
+                    .child_by_field_name("type")
+                    .map(|t| self.text(t).trim().to_string());
+                if let Some(nn) = ch.child_by_field_name("name") {
+                    out.push(ParamSummary {
+                        name: self.text(nn).to_string(),
+                        type_ref: ty,
+                        has_default: false,
+                        span: self.span(nn),
+                    });
+                }
+            }
+        }
+        out
+    }
+}
+
+fn collect_java_type_names(node: Node, bytes: &[u8], out: &mut Vec<String>) {
+    if node.kind() == "type_identifier" {
+        if let Ok(t) = node.utf8_text(bytes) {
+            out.push(t.to_string());
+        }
+        return;
+    }
+    let mut c = node.walk();
+    for ch in node.children(&mut c) {
+        if ch.kind() != "type_arguments" {
+            collect_java_type_names(ch, bytes, out);
+        }
+    }
+}

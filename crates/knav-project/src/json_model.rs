@@ -1,0 +1,234 @@
+use crate::{
+    gradle_static::gradle_path_to_accessor, LibraryEntry, ModelTier, ModuleDep, ModuleId,
+    ModuleInfo, SourceSet, SourceSetKind, WorkspaceModel,
+};
+use anyhow::{Context, Result};
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Deserialize)]
+struct JsonWorkspace {
+    #[serde(default)]
+    jdk: Option<JsonJdk>,
+    #[serde(default)]
+    modules: Vec<JsonModule>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JsonJdk {
+    home: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JsonModule {
+    path: String,
+    directory: String,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    is_android: Option<bool>,
+    #[serde(default)]
+    source_sets: Vec<JsonSourceSet>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JsonSourceSet {
+    name: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    source_directories: Vec<String>,
+    #[serde(default)]
+    generated_directories: Vec<String>,
+    #[serde(default)]
+    resource_directories: Vec<String>,
+    #[serde(default)]
+    module_dependencies: Vec<JsonModuleDep>,
+    #[serde(default)]
+    libraries: Vec<JsonLibrary>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JsonModuleDep {
+    module: String,
+    #[serde(default)]
+    is_api: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JsonLibrary {
+    #[serde(default)]
+    coordinates: Option<String>,
+    jar: String,
+    #[serde(default)]
+    sources_jar: Option<String>,
+}
+
+pub fn find_model_json(root: &Path) -> Option<PathBuf> {
+    for rel in [".knav/project.json", ".kotlin-analyzer/project.json"] {
+        let p = root.join(rel);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> {
+    let raw = std::fs::read_to_string(json_path)
+        .with_context(|| format!("reading {}", json_path.display()))?;
+    let parsed: JsonWorkspace = serde_json::from_str(&raw)?;
+
+    let mut path_to_id: FxHashMap<String, ModuleId> = FxHashMap::default();
+    for (i, m) in parsed.modules.iter().enumerate() {
+        path_to_id.insert(m.path.clone(), ModuleId(i as u32));
+    }
+
+    let resolve_path = |s: &str| -> PathBuf {
+        let p = PathBuf::from(s);
+        if p.is_absolute() {
+            p
+        } else {
+            root.join(p)
+        }
+    };
+
+    let mut seen_jars = FxHashSet::default();
+    let mut global_libraries = Vec::new();
+    let mut modules = Vec::with_capacity(parsed.modules.len());
+
+    for (i, jm) in parsed.modules.into_iter().enumerate() {
+        let id = ModuleId(i as u32);
+        let dir = resolve_path(&jm.directory);
+        let mut deps_map: FxHashMap<(ModuleId, bool), bool> = FxHashMap::default();
+        let mut mod_libs = Vec::new();
+        let mut source_sets = Vec::new();
+        let mut is_android = jm.is_android.unwrap_or(false);
+
+        for jss in jm.source_sets {
+            let kind = match jss.kind.as_deref().unwrap_or(&jss.name) {
+                "test" => SourceSetKind::Test,
+                "androidTest" => SourceSetKind::AndroidTest,
+                "testFixtures" => SourceSetKind::TestFixtures,
+                _ => SourceSetKind::Main,
+            };
+            let is_test = matches!(kind, SourceSetKind::Test | SourceSetKind::AndroidTest);
+
+            for d in jss.module_dependencies {
+                if let Some(&tid) = path_to_id.get(&d.module) {
+                    if tid != id {
+                        let e = deps_map.entry((tid, is_test)).or_insert(false);
+                        *e = *e || d.is_api;
+                    }
+                }
+            }
+
+            for lib in jss.libraries {
+                let jar_path = resolve_path(&lib.jar);
+                if jar_path.is_file() {
+                    let entry = LibraryEntry {
+                        coordinates: lib.coordinates,
+                        jar_path: jar_path.clone(),
+                        sources_jar: lib.sources_jar.map(|s| resolve_path(&s)),
+                    };
+                    if seen_jars.insert(jar_path) {
+                        global_libraries.push(entry.clone());
+                    }
+                    mod_libs.push(entry);
+                }
+            }
+
+            let res_dirs: Vec<PathBuf> = if jss.resource_directories.is_empty() {
+                let default_res = dir.join("src").join(&jss.name).join("res");
+                if default_res.is_dir() {
+                    is_android = true;
+                    vec![default_res]
+                } else {
+                    Vec::new()
+                }
+            } else {
+                is_android = true;
+                jss.resource_directories
+                    .iter()
+                    .map(|s| resolve_path(s))
+                    .collect()
+            };
+
+            source_sets.push(SourceSet {
+                name: jss.name,
+                kind,
+                source_dirs: jss
+                    .source_directories
+                    .iter()
+                    .map(|s| resolve_path(s))
+                    .filter(|p| p.is_dir())
+                    .collect(),
+                generated_dirs: jss
+                    .generated_directories
+                    .iter()
+                    .map(|s| resolve_path(s))
+                    .filter(|p| p.is_dir())
+                    .collect(),
+                resource_dirs: res_dirs,
+            });
+        }
+
+        let deps = deps_map
+            .into_iter()
+            .map(|((target, is_test), is_api)| ModuleDep {
+                target,
+                is_api,
+                is_test,
+            })
+            .collect();
+
+        modules.push(ModuleInfo {
+            id,
+            accessor_key: gradle_path_to_accessor(&jm.path),
+            gradle_path: jm.path,
+            dir,
+            namespace: jm.namespace,
+            is_android,
+            source_sets,
+            deps,
+            libraries: mod_libs,
+        });
+    }
+
+    let (android_jar, android_sources_dir) = crate::sdk::discover_android_sdk(root, None);
+    if let Some(ref ajar) = android_jar {
+        if seen_jars.insert(ajar.clone()) {
+            global_libraries.insert(
+                0,
+                LibraryEntry {
+                    coordinates: Some("com.android:android-sdk".to_string()),
+                    jar_path: ajar.clone(),
+                    sources_jar: None,
+                },
+            );
+        }
+    }
+    let jdk_home = parsed
+        .jdk
+        .and_then(|j| j.home.map(PathBuf::from))
+        .or_else(crate::sdk::discover_jdk_home);
+
+    Ok(WorkspaceModel {
+        root: root.to_path_buf(),
+        tier: ModelTier::GradleJson,
+        modules,
+        android_jar,
+        android_sources_dir,
+        jdk_home,
+        global_libraries,
+        path_to_id: FxHashMap::default(),
+        visible_modules: Vec::new(),
+        module_ranks: Vec::new(),
+        reverse_dependents: Vec::new(),
+    })
+}

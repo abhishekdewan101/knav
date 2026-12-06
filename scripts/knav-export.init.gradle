@@ -1,0 +1,131 @@
+// Optional Tier-1 Gradle model exporter for knav.
+// Usage:
+//   ./gradlew --no-configuration-cache --init-script scripts/knav-export.init.gradle knavExportModel
+//
+// Writes `.knav/project.json` with exact module graph, source/generated/res roots,
+// and resolved JAR/AAR + sources.jar paths from the local Gradle cache.
+
+import groovy.json.JsonOutput
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.attributes.Attribute
+
+def artifactType = Attribute.of("artifactType", String)
+
+def findSourcesJar = { project, ModuleComponentIdentifier comp, File jar ->
+    def sourcesName = jar.name.replaceAll(/\.jar$/, "-sources.jar")
+    def sibling = new File(jar.parentFile, sourcesName)
+    if (sibling.isFile()) return sibling.absolutePath
+    def cached = new File(project.gradle.gradleUserHomeDir,
+        "caches/modules-2/files-2.1/${comp.group}/${comp.module}/${comp.version}")
+    if (!cached.isDirectory()) return null
+    return cached.listFiles()?.findResult { hashDir ->
+        def cand = new File(hashDir, "${comp.module}-${comp.version}-sources.jar")
+        cand.isFile() ? cand.absolutePath : null
+    }
+}
+
+gradle.projectsEvaluated {
+    rootProject.tasks.register("knavExportModel") {
+        doLast {
+            def modules = []
+            rootProject.allprojects.each { proj ->
+                def isAndroid = proj.extensions.findByName("android") != null
+                def namespace = null
+                def sourceDirs = new LinkedHashSet<String>()
+                def resDirs = new LinkedHashSet<String>()
+                def genDirs = new LinkedHashSet<String>()
+                def modDeps = new LinkedHashMap<String, Boolean>()
+                def libs = new LinkedHashMap<String, Map>()
+
+                if (isAndroid) {
+                    def android = proj.extensions.findByName("android")
+                    try { namespace = android.namespace } catch (ignored) {}
+                    try {
+                        android.sourceSets.each { ss ->
+                            if (ss.name in ["main", "debug", "demo", "demoDebug"]) {
+                                ss.java.srcDirs.each { if (it.isDirectory()) sourceDirs.add(it.absolutePath) }
+                                try { ss.kotlin.srcDirs.each { if (it.isDirectory()) sourceDirs.add(it.absolutePath) } } catch (ignored) {}
+                                ss.res.srcDirs.each { if (it.isDirectory()) resDirs.add(it.absolutePath) }
+                            }
+                        }
+                    } catch (ignored) {}
+                } else {
+                    ["src/main/kotlin", "src/main/java"].each { rel ->
+                        def f = proj.file(rel)
+                        if (f.isDirectory()) sourceDirs.add(f.absolutePath)
+                    }
+                }
+
+                // Collect existing generated sources under build/generated
+                def buildGen = new File(proj.layout.buildDirectory.get().asFile, "generated")
+                if (buildGen.isDirectory()) {
+                    buildGen.eachDirRecurse { d ->
+                        if (d.name == "kotlin" || d.name == "java") {
+                            genDirs.add(d.absolutePath)
+                        }
+                    }
+                }
+
+                // Resolve compile classpath leniently
+                def cfgNames = isAndroid
+                    ? ["demoDebugCompileClasspath", "debugCompileClasspath", "compileClasspath"]
+                    : ["compileClasspath"]
+                def cfg = cfgNames.findResult { proj.configurations.findByName(it) }
+                if (cfg != null && cfg.canBeResolved) {
+                    def views = [cfg.incoming.artifactView { lenient(true) }]
+                    if (isAndroid) {
+                        views << cfg.incoming.artifactView {
+                            lenient(true)
+                            attributes { it.attribute(artifactType, "android-classes-jar") }
+                        }
+                    }
+                    views.each { view ->
+                        try {
+                            view.artifacts.each { art ->
+                                def cid = art.id.componentIdentifier
+                                if (cid instanceof ProjectComponentIdentifier) {
+                                    modDeps.putIfAbsent(cid.projectPath, false)
+                                } else if (cid instanceof ModuleComponentIdentifier && art.file.name.endsWith(".jar")) {
+                                    libs.putIfAbsent(art.file.absolutePath, [
+                                        coordinates: "${cid.group}:${cid.module}:${cid.version}".toString(),
+                                        jar: art.file.absolutePath,
+                                        sourcesJar: findSourcesJar(proj, cid, art.file)
+                                    ])
+                                }
+                            }
+                        } catch (ignored) {}
+                    }
+                }
+
+                if (!sourceDirs.isEmpty() || !resDirs.isEmpty()) {
+                    modules << [
+                        path: proj.path,
+                        directory: proj.projectDir.absolutePath,
+                        namespace: namespace,
+                        isAndroid: isAndroid,
+                        sourceSets: [[
+                            name: "main",
+                            kind: "main",
+                            sourceDirectories: sourceDirs.toList(),
+                            generatedDirectories: genDirs.toList(),
+                            resourceDirectories: resDirs.toList(),
+                            moduleDependencies: modDeps.collect { k, v -> [module: k, isApi: v] },
+                            libraries: libs.values().toList()
+                        ]]
+                    ]
+                }
+            }
+
+            def outDir = new File(rootProject.projectDir, ".knav")
+            outDir.mkdirs()
+            def outFile = new File(outDir, "project.json")
+            outFile.text = JsonOutput.prettyPrint(JsonOutput.toJson([
+                version: 1,
+                jdk: [home: System.getProperty("java.home")],
+                modules: modules
+            ]))
+            println("[knav] Exported ${modules.size()} modules to ${outFile.absolutePath}")
+        }
+    }
+}

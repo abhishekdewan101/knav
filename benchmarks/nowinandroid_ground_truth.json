@@ -1,0 +1,78 @@
+{
+  "cases": [
+    {
+      "kind": "Definition",
+      "label": "Cross-module UserDataRepository.userData property (:feature:foryou:impl -> :core:data)",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
+      "line": 58,
+      "col": 29,
+      "expected_target_substring": "UserDataRepository.userData"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module UserNewsResourceRepository.observeAll call",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
+      "line": 68,
+      "col": 45,
+      "expected_target_substring": "UserNewsResourceRepository.observeAll"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module NewsFeedUiState.Loading sealed object (:feature:foryou:impl -> :core:ui)",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
+      "line": 95,
+      "col": 49,
+      "expected_target_substring": "NewsFeedUiState.Loading"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module UserDataRepository.setTopicIdFollowed suspend call",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
+      "line": 117,
+      "col": 35,
+      "expected_target_substring": "UserDataRepository.setTopicIdFollowed"
+    },
+    {
+      "kind": "Definition",
+      "label": "Binary Jetpack Lifecycle ViewModel.viewModelScope extension property",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
+      "line": 77,
+      "col": 22,
+      "expected_target_substring": "viewModelScope"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module Android R.string XML jump (:feature:foryou:impl -> :feature:foryou:api strings.xml)",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouScreen.kt",
+      "line": 218,
+      "col": 75,
+      "expected_target_substring": "strings.xml"
+    },
+    {
+      "kind": "Implementation",
+      "label": "NewsRepository interface -> OfflineFirstNewsRepository implementation",
+      "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/NewsRepository.kt",
+      "line": 39,
+      "col": 12,
+      "expected_impl_name": "OfflineFirstNewsRepository"
+    },
+    {
+      "kind": "References",
+      "label": "Cross-module find references on NewsRepository.getNewsResources",
+      "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/NewsRepository.kt",
+      "line": 43,
+      "col": 12,
+      "min_refs": 3,
+      "max_refs": null
+    },
+    {
+      "kind": "Rename",
+      "label": "Cross-module semantic rename plan on NewsResourceQuery",
+      "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/NewsRepository.kt",
+      "line": 25,
+      "col": 14,
+      "new_name": "ArticleQuery",
+      "min_edits": 5
+    }
+  ]
+}

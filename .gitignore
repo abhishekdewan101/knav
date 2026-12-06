@@ -1,0 +1,7 @@
+/target
+/.bench
+/.knav
+**/*.rs.bk
+.DS_Store
+*.profraw
+*.log

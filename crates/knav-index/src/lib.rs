@@ -1,0 +1,858 @@
+use anyhow::Result;
+use knav_android::AndroidResourceIndex;
+use knav_binary::BinaryIndex;
+use knav_project::{ModuleId, SourceSetKind, WorkspaceModel};
+use knav_syntax::{parse_file, DeclKind, DeclSummary, ParsedFileSummary, SourceLanguage};
+use rayon::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use walkdir::WalkDir;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct FileId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DeclId {
+    pub file: FileId,
+    pub idx: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct IndexedFile {
+    pub id: FileId,
+    pub path: PathBuf,
+    pub module_id: ModuleId,
+    pub source_set: SourceSetKind,
+    pub is_generated: bool,
+    /// True for read-only extracted library sources/stubs outside workspace source roots.
+    /// External files are never indexed into workspace symbol/reference tables or renameable.
+    pub is_external: bool,
+    /// True once removed via `remove_file`; skipped by `rebuild_tables` and `search_symbols`.
+    pub is_deleted: bool,
+    pub summary: ParsedFileSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedFileEntry {
+    path: PathBuf,
+    size: u64,
+    mtime_secs: u64,
+    summary: ParsedFileSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct WorkspaceFileCache {
+    format_version: u32,
+    entries: Vec<CachedFileEntry>,
+}
+
+const WORKSPACE_CACHE_VERSION: u32 = 3;
+
+#[derive(Debug, Clone)]
+pub struct IndexStats {
+    pub module_count: usize,
+    pub file_count: usize,
+    pub decl_count: usize,
+    pub occurrence_count: usize,
+    pub binary_class_count: usize,
+    pub android_resource_count: usize,
+    pub cache_hits: usize,
+    pub parsed_fresh: usize,
+}
+
+pub struct WorkspaceIndex {
+    pub project: WorkspaceModel,
+    pub android_res: AndroidResourceIndex,
+    pub binary: BinaryIndex,
+    pub cache_dir: PathBuf,
+
+    pub files: Vec<IndexedFile>,
+    pub path_to_file: FxHashMap<PathBuf, FileId>,
+
+    // Fast semantic lookup maps (workspace files only; never polluted by external library sources!)
+    pub fqn_to_decls: FxHashMap<String, Vec<DeclId>>,
+    pub name_to_decls: FxHashMap<String, Vec<DeclId>>,
+    pub pkg_to_decls: FxHashMap<(String, String), Vec<DeclId>>,
+    pub extension_by_name: FxHashMap<String, Vec<DeclId>>,
+    pub members_by_parent: FxHashMap<DeclId, Vec<DeclId>>,
+    /// Supertype simple name -> direct subtypes (verified semantically against resolved DeclId by callers)
+    pub subtypes_by_super: FxHashMap<String, Vec<DeclId>>,
+    /// Inverted index: identifier name -> files containing that identifier (O(1) insert/remove)
+    pub ident_to_files: FxHashMap<String, FxHashSet<FileId>>,
+    /// Import target simple name -> files that import it under an alias (deduplicated)
+    pub alias_to_files: FxHashMap<String, FxHashSet<FileId>>,
+
+    pub last_stats: IndexStats,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BuildOptions {
+    pub use_disk_cache: bool,
+    pub index_binaries: bool,
+    pub static_project_only: bool,
+}
+
+impl Default for BuildOptions {
+    fn default() -> Self {
+        Self {
+            use_disk_cache: true,
+            index_binaries: true,
+            static_project_only: false,
+        }
+    }
+}
+
+impl WorkspaceIndex {
+    pub fn build(root: &Path, opts: BuildOptions) -> Result<Self> {
+        let project = if opts.static_project_only {
+            WorkspaceModel::discover_static_only(root)?
+        } else {
+            WorkspaceModel::discover(root)?
+        };
+        Self::build_from_model(project, opts)
+    }
+
+    pub fn build_from_model(project: WorkspaceModel, opts: BuildOptions) -> Result<Self> {
+        let cache_dir = project.root.join(".knav/cache");
+        if opts.use_disk_cache {
+            let _ = std::fs::create_dir_all(&cache_dir);
+        }
+
+        let raw_files = collect_workspace_files(&project);
+
+        let cached_map: FxHashMap<PathBuf, CachedFileEntry> = if opts.use_disk_cache {
+            load_file_cache(&cache_dir)
+                .into_iter()
+                .map(|e| (e.path.clone(), e))
+                .collect()
+        } else {
+            FxHashMap::default()
+        };
+
+        let res_inputs: Vec<(u32, Option<String>, Vec<PathBuf>)> = project
+            .modules
+            .iter()
+            .map(|m| {
+                let rdirs: Vec<PathBuf> = m
+                    .source_sets
+                    .iter()
+                    .flat_map(|ss| ss.resource_dirs.iter().cloned())
+                    .collect();
+                (m.id.0, m.namespace.clone(), rdirs)
+            })
+            .collect();
+
+        let jar_inputs: Vec<(PathBuf, Option<PathBuf>)> = if opts.index_binaries {
+            project
+                .global_libraries
+                .iter()
+                .map(|l| (l.jar_path.clone(), l.sources_jar.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let ((parsed_files, android_res), binary) = rayon::join(
+            || {
+                rayon::join(
+                    || parse_all_files(&raw_files, &cached_map),
+                    || AndroidResourceIndex::build(&res_inputs),
+                )
+            },
+            || {
+                BinaryIndex::build(
+                    &jar_inputs,
+                    if opts.use_disk_cache {
+                        Some(cache_dir.as_path())
+                    } else {
+                        None
+                    },
+                    project.android_sources_dir.clone(),
+                )
+            },
+        );
+
+        let mut cache_hits = 0usize;
+        let mut parsed_fresh = 0usize;
+        let mut files = Vec::with_capacity(parsed_files.len());
+        let mut new_cache_entries = Vec::new();
+
+        for (i, item) in parsed_files.into_iter().enumerate() {
+            let id = FileId(i as u32);
+            if item.from_cache {
+                cache_hits += 1;
+            } else {
+                parsed_fresh += 1;
+            }
+            if opts.use_disk_cache {
+                new_cache_entries.push(CachedFileEntry {
+                    path: item.path.clone(),
+                    size: item.size,
+                    mtime_secs: item.mtime_secs,
+                    summary: item.summary.clone(),
+                });
+            }
+            files.push(IndexedFile {
+                id,
+                path: item.path,
+                module_id: item.module_id,
+                source_set: item.source_set,
+                is_generated: item.is_generated,
+                is_external: false,
+                is_deleted: false,
+                summary: item.summary,
+            });
+        }
+
+        if opts.use_disk_cache && parsed_fresh > 0 {
+            save_file_cache(&cache_dir, new_cache_entries);
+        }
+
+        let mut index = Self {
+            project,
+            android_res,
+            binary,
+            cache_dir,
+            files,
+            path_to_file: FxHashMap::default(),
+            fqn_to_decls: FxHashMap::default(),
+            name_to_decls: FxHashMap::default(),
+            pkg_to_decls: FxHashMap::default(),
+            extension_by_name: FxHashMap::default(),
+            members_by_parent: FxHashMap::default(),
+            subtypes_by_super: FxHashMap::default(),
+            ident_to_files: FxHashMap::default(),
+            alias_to_files: FxHashMap::default(),
+            last_stats: IndexStats {
+                module_count: 0,
+                file_count: 0,
+                decl_count: 0,
+                occurrence_count: 0,
+                binary_class_count: 0,
+                android_resource_count: 0,
+                cache_hits,
+                parsed_fresh,
+            },
+        };
+        index.rebuild_tables();
+        index.last_stats.cache_hits = cache_hits;
+        index.last_stats.parsed_fresh = parsed_fresh;
+        Ok(index)
+    }
+
+    pub fn is_external_path(&self, path: &Path) -> bool {
+        let canon = canonicalize_best_effort(path);
+        let cache_canon = canonicalize_best_effort(&self.cache_dir);
+        if canon.starts_with(&cache_canon) {
+            return true;
+        }
+        if let Some(ref sdk_src) = self.project.android_sources_dir {
+            let sdk_canon = canonicalize_best_effort(sdk_src);
+            if canon.starts_with(&sdk_canon) {
+                return true;
+            }
+        }
+        let root_canon = canonicalize_best_effort(&self.project.root);
+        if !canon.starts_with(&root_canon) {
+            return true;
+        }
+        false
+    }
+
+    pub fn rebuild_tables(&mut self) {
+        self.path_to_file.clear();
+        self.fqn_to_decls.clear();
+        self.name_to_decls.clear();
+        self.pkg_to_decls.clear();
+        self.extension_by_name.clear();
+        self.members_by_parent.clear();
+        self.subtypes_by_super.clear();
+        self.ident_to_files.clear();
+        self.alias_to_files.clear();
+
+        let mut decl_count = 0usize;
+        let mut occ_count = 0usize;
+        let mut ws_file_count = 0usize;
+
+        for f in &self.files {
+            if f.is_deleted {
+                continue;
+            }
+            self.path_to_file.insert(f.path.clone(), f.id);
+            if f.is_external {
+                continue;
+            }
+            ws_file_count += 1;
+            decl_count += f.summary.decls.len();
+            occ_count += f.summary.occurrences.len();
+
+            for (idx, decl) in f.summary.decls.iter().enumerate() {
+                let did = DeclId {
+                    file: f.id,
+                    idx: idx as u32,
+                };
+                self.fqn_to_decls
+                    .entry(decl.fqn.clone())
+                    .or_default()
+                    .push(did);
+                self.name_to_decls
+                    .entry(decl.name.clone())
+                    .or_default()
+                    .push(did);
+
+                if decl.parent_idx.is_none() {
+                    self.pkg_to_decls
+                        .entry((f.summary.package.clone(), decl.name.clone()))
+                        .or_default()
+                        .push(did);
+                } else if let Some(pidx) = decl.parent_idx {
+                    let parent_id = DeclId {
+                        file: f.id,
+                        idx: pidx,
+                    };
+                    self.members_by_parent
+                        .entry(parent_id)
+                        .or_default()
+                        .push(did);
+                }
+
+                if decl.modifiers.is_extension {
+                    self.extension_by_name
+                        .entry(decl.name.clone())
+                        .or_default()
+                        .push(did);
+                }
+
+                if decl.kind.is_type() {
+                    for sup in &decl.supertypes {
+                        let simple = sup.rsplit('.').next().unwrap_or(sup);
+                        self.subtypes_by_super
+                            .entry(simple.to_string())
+                            .or_default()
+                            .push(did);
+                    }
+                }
+            }
+
+            for occ in &f.summary.occurrences {
+                self.ident_to_files
+                    .entry(occ.name.clone())
+                    .or_default()
+                    .insert(f.id);
+            }
+
+            for imp in &f.summary.imports {
+                if imp.alias.is_some() {
+                    let target = imp.path.rsplit('.').next().unwrap_or(&imp.path);
+                    self.alias_to_files
+                        .entry(target.to_string())
+                        .or_default()
+                        .insert(f.id);
+                }
+            }
+        }
+
+        self.last_stats = IndexStats {
+            module_count: self.project.modules.len(),
+            file_count: ws_file_count,
+            decl_count,
+            occurrence_count: occ_count,
+            binary_class_count: self.binary.classes.len(),
+            android_resource_count: self.android_res.len(),
+            cache_hits: self.last_stats.cache_hits,
+            parsed_fresh: self.last_stats.parsed_fresh,
+        };
+    }
+
+    /// Incrementally update a single open/edited file in the index without re-indexing the workspace.
+    /// External/cached library files are kept isolated (`is_external = true`) and never pollute workspace tables.
+    pub fn update_file(&mut self, path: &Path, content: &str) -> Option<FileId> {
+        let canon = canonicalize_best_effort(path);
+        let new_summary = parse_file(&canon, content)?;
+        let is_external = self.is_external_path(&canon);
+
+        let file_id = if let Some(&fid) = self.path_to_file.get(&canon) {
+            if !self.files[fid.0 as usize].is_external && !self.files[fid.0 as usize].is_deleted {
+                self.remove_file_from_tables(fid);
+            }
+            self.files[fid.0 as usize].is_deleted = false;
+            self.files[fid.0 as usize].is_external = is_external;
+            self.files[fid.0 as usize].summary = new_summary;
+            fid
+        } else {
+            let fid = FileId(self.files.len() as u32);
+            let module_id = self
+                .project
+                .module_for_path(&canon)
+                .unwrap_or(ModuleId(0));
+            let source_set = infer_source_set_kind(&canon);
+            self.files.push(IndexedFile {
+                id: fid,
+                path: canon.clone(),
+                module_id,
+                source_set,
+                is_generated: false,
+                is_external,
+                is_deleted: false,
+                summary: new_summary,
+            });
+            self.path_to_file.insert(canon, fid);
+            fid
+        };
+
+        if !self.files[file_id.0 as usize].is_external {
+            self.insert_file_into_tables(file_id);
+        }
+        Some(file_id)
+    }
+
+    /// Remove a deleted file's declarations and occurrences from all lookup tables.
+    pub fn remove_file(&mut self, path: &Path) {
+        let canon = canonicalize_best_effort(path);
+        let Some(&fid) = self.path_to_file.get(&canon).or_else(|| self.path_to_file.get(path)) else {
+            return;
+        };
+        if !self.files[fid.0 as usize].is_external && !self.files[fid.0 as usize].is_deleted {
+            self.remove_file_from_tables(fid);
+        }
+        self.files[fid.0 as usize].is_deleted = true;
+        self.files[fid.0 as usize].summary = ParsedFileSummary {
+            language: SourceLanguage::Kotlin,
+            package: String::new(),
+            imports: Vec::new(),
+            decls: Vec::new(),
+            occurrences: Vec::new(),
+            locals: Vec::new(),
+            smart_casts: Vec::new(),
+            has_non_ascii: false,
+        };
+        self.path_to_file.remove(&canon);
+        self.path_to_file.remove(path);
+    }
+
+    fn remove_file_from_tables(&mut self, fid: FileId) {
+        let old = &self.files[fid.0 as usize];
+        for (idx, decl) in old.summary.decls.iter().enumerate() {
+            let did = DeclId {
+                file: fid,
+                idx: idx as u32,
+            };
+            if let Some(v) = self.fqn_to_decls.get_mut(&decl.fqn) {
+                v.retain(|d| *d != did);
+                if v.is_empty() {
+                    self.fqn_to_decls.remove(&decl.fqn);
+                }
+            }
+            if let Some(v) = self.name_to_decls.get_mut(&decl.name) {
+                v.retain(|d| *d != did);
+                if v.is_empty() {
+                    self.name_to_decls.remove(&decl.name);
+                }
+            }
+            if decl.parent_idx.is_none() {
+                let key = (old.summary.package.clone(), decl.name.clone());
+                if let Some(v) = self.pkg_to_decls.get_mut(&key) {
+                    v.retain(|d| *d != did);
+                    if v.is_empty() {
+                        self.pkg_to_decls.remove(&key);
+                    }
+                }
+            } else if let Some(pidx) = decl.parent_idx {
+                self.members_by_parent.remove(&DeclId {
+                    file: fid,
+                    idx: pidx,
+                });
+            }
+            if decl.modifiers.is_extension {
+                if let Some(v) = self.extension_by_name.get_mut(&decl.name) {
+                    v.retain(|d| *d != did);
+                    if v.is_empty() {
+                        self.extension_by_name.remove(&decl.name);
+                    }
+                }
+            }
+            if decl.kind.is_type() {
+                for sup in &decl.supertypes {
+                    let simple = sup.rsplit('.').next().unwrap_or(sup);
+                    if let Some(v) = self.subtypes_by_super.get_mut(simple) {
+                        v.retain(|d| *d != did);
+                        if v.is_empty() {
+                            self.subtypes_by_super.remove(simple);
+                        }
+                    }
+                }
+            }
+        }
+        for occ in &old.summary.occurrences {
+            if let Some(set) = self.ident_to_files.get_mut(&occ.name) {
+                set.remove(&fid);
+                if set.is_empty() {
+                    self.ident_to_files.remove(&occ.name);
+                }
+            }
+        }
+        for imp in &old.summary.imports {
+            if imp.alias.is_some() {
+                let target = imp.path.rsplit('.').next().unwrap_or(&imp.path);
+                if let Some(set) = self.alias_to_files.get_mut(target) {
+                    set.remove(&fid);
+                    if set.is_empty() {
+                        self.alias_to_files.remove(target);
+                    }
+                }
+            }
+        }
+    }
+
+    fn insert_file_into_tables(&mut self, fid: FileId) {
+        let f = &self.files[fid.0 as usize];
+        for (idx, decl) in f.summary.decls.iter().enumerate() {
+            let did = DeclId {
+                file: fid,
+                idx: idx as u32,
+            };
+            self.fqn_to_decls
+                .entry(decl.fqn.clone())
+                .or_default()
+                .push(did);
+            self.name_to_decls
+                .entry(decl.name.clone())
+                .or_default()
+                .push(did);
+            if decl.parent_idx.is_none() {
+                self.pkg_to_decls
+                    .entry((f.summary.package.clone(), decl.name.clone()))
+                    .or_default()
+                    .push(did);
+            } else if let Some(pidx) = decl.parent_idx {
+                self.members_by_parent
+                    .entry(DeclId {
+                        file: fid,
+                        idx: pidx,
+                    })
+                    .or_default()
+                    .push(did);
+            }
+            if decl.modifiers.is_extension {
+                self.extension_by_name
+                    .entry(decl.name.clone())
+                    .or_default()
+                    .push(did);
+            }
+            if decl.kind.is_type() {
+                for sup in &decl.supertypes {
+                    let simple = sup.rsplit('.').next().unwrap_or(sup);
+                    self.subtypes_by_super
+                        .entry(simple.to_string())
+                        .or_default()
+                        .push(did);
+                }
+            }
+        }
+
+        for occ in &f.summary.occurrences {
+            self.ident_to_files
+                .entry(occ.name.clone())
+                .or_default()
+                .insert(fid);
+        }
+        for imp in &f.summary.imports {
+            if imp.alias.is_some() {
+                let target = imp.path.rsplit('.').next().unwrap_or(&imp.path);
+                self.alias_to_files
+                    .entry(target.to_string())
+                    .or_default()
+                    .insert(fid);
+            }
+        }
+    }
+
+    pub fn file(&self, id: FileId) -> &IndexedFile {
+        &self.files[id.0 as usize]
+    }
+
+    pub fn get_file(&self, id: FileId) -> Option<&IndexedFile> {
+        self.files.get(id.0 as usize)
+    }
+
+    pub fn decl(&self, id: DeclId) -> &DeclSummary {
+        &self.files[id.file.0 as usize].summary.decls[id.idx as usize]
+    }
+
+    pub fn get_decl(&self, id: DeclId) -> Option<&DeclSummary> {
+        self.files
+            .get(id.file.0 as usize)?
+            .summary
+            .decls
+            .get(id.idx as usize)
+    }
+
+    pub fn file_id_for_path(&self, path: &Path) -> Option<FileId> {
+        if let Some(&fid) = self.path_to_file.get(path) {
+            return Some(fid);
+        }
+        let canon = canonicalize_best_effort(path);
+        self.path_to_file.get(&canon).copied()
+    }
+
+    pub fn members_of(&self, parent: DeclId) -> &[DeclId] {
+        self.members_by_parent
+            .get(&parent)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn direct_subtypes_of(&self, type_name: &str) -> &[DeclId] {
+        self.subtypes_by_super
+            .get(type_name)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Fuzzy search across all workspace declarations for `workspace/symbol` (never returns external files).
+    pub fn search_symbols(&self, query: &str, limit: usize) -> Vec<(DeclId, i32)> {
+        let q = query.trim().to_ascii_lowercase();
+        let q_bytes = q.as_bytes();
+        let mut matches: Vec<(DeclId, i32)> = Vec::new();
+        for f in &self.files {
+            if f.is_generated || f.is_external || f.is_deleted {
+                continue;
+            }
+            for (idx, d) in f.summary.decls.iter().enumerate() {
+                if matches!(d.kind, DeclKind::CompanionObject) || d.name == "AnonymousObject" {
+                    continue;
+                }
+                let score = if q_bytes.is_empty() {
+                    if d.parent_idx.is_none() { 10 } else { 1 }
+                } else {
+                    match fuzzy_score_ascii(&d.name, q_bytes) {
+                        Some(s) => s,
+                        None => continue,
+                    }
+                };
+                matches.push((
+                    DeclId {
+                        file: f.id,
+                        idx: idx as u32,
+                    },
+                    score,
+                ));
+            }
+        }
+        matches.sort_by(|a, b| b.1.cmp(&a.1));
+        matches.truncate(limit);
+        matches
+    }
+}
+
+/// Zero-allocation ASCII case-insensitive fuzzy scorer.
+fn fuzzy_score_ascii(candidate: &str, query_lower: &[u8]) -> Option<i32> {
+    let cb = candidate.as_bytes();
+    if cb.len() == query_lower.len()
+        && cb
+            .iter()
+            .zip(query_lower)
+            .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    {
+        return Some(1000);
+    }
+    if cb.len() >= query_lower.len()
+        && cb[..query_lower.len()]
+            .iter()
+            .zip(query_lower)
+            .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    {
+        return Some(800 - cb.len() as i32);
+    }
+    if query_lower.len() <= cb.len() {
+        for start in 0..=cb.len() - query_lower.len() {
+            if cb[start..start + query_lower.len()]
+                .iter()
+                .zip(query_lower)
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+            {
+                return Some(500 - start as i32 * 2 - cb.len() as i32);
+            }
+        }
+    }
+    let mut qi = 0usize;
+    let mut score = 200;
+    for &b in cb {
+        if qi < query_lower.len() && b.to_ascii_lowercase() == query_lower[qi] {
+            qi += 1;
+            score += 5;
+        }
+    }
+    if qi == query_lower.len() {
+        Some(score - cb.len() as i32)
+    } else {
+        None
+    }
+}
+
+struct RawSourceFile {
+    path: PathBuf,
+    module_id: ModuleId,
+    source_set: SourceSetKind,
+    is_generated: bool,
+}
+
+fn collect_workspace_files(project: &WorkspaceModel) -> Vec<RawSourceFile> {
+    let source_dirs = project.all_source_dirs();
+    let per_dir: Vec<Vec<RawSourceFile>> = source_dirs
+        .par_iter()
+        .map(|(mod_id, ss_kind, dir, is_gen)| {
+            let mut local = Vec::new();
+            for entry in WalkDir::new(dir).into_iter().flatten() {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let p = entry.path();
+                if matches!(p.extension().and_then(|e| e.to_str()), Some("kt" | "java")) {
+                    local.push(RawSourceFile {
+                        path: p.to_path_buf(),
+                        module_id: *mod_id,
+                        source_set: *ss_kind,
+                        is_generated: *is_gen,
+                    });
+                }
+            }
+            local
+        })
+        .collect();
+
+    let mut seen = FxHashSet::default();
+    let mut out = Vec::new();
+    for batch in per_dir {
+        for f in batch {
+            if seen.insert(f.path.clone()) {
+                out.push(f);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+struct ParsedWorkItem {
+    path: PathBuf,
+    module_id: ModuleId,
+    source_set: SourceSetKind,
+    is_generated: bool,
+    size: u64,
+    mtime_secs: u64,
+    summary: ParsedFileSummary,
+    from_cache: bool,
+}
+
+fn parse_all_files(
+    raw: &[RawSourceFile],
+    cached: &FxHashMap<PathBuf, CachedFileEntry>,
+) -> Vec<ParsedWorkItem> {
+    raw.par_iter()
+        .filter_map(|rf| {
+            let meta = std::fs::metadata(&rf.path).ok()?;
+            let size = meta.len();
+            let mtime_secs = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+
+            if let Some(hit) = cached.get(&rf.path) {
+                if hit.size == size && hit.mtime_secs == mtime_secs {
+                    return Some(ParsedWorkItem {
+                        path: rf.path.clone(),
+                        module_id: rf.module_id,
+                        source_set: rf.source_set,
+                        is_generated: rf.is_generated,
+                        size,
+                        mtime_secs,
+                        summary: hit.summary.clone(),
+                        from_cache: true,
+                    });
+                }
+            }
+
+            let content = std::fs::read_to_string(&rf.path).ok()?;
+            let summary = parse_file(&rf.path, &content)?;
+            Some(ParsedWorkItem {
+                path: rf.path.clone(),
+                module_id: rf.module_id,
+                source_set: rf.source_set,
+                is_generated: rf.is_generated,
+                size,
+                mtime_secs,
+                summary,
+                from_cache: false,
+            })
+        })
+        .collect()
+}
+
+fn load_file_cache(cache_dir: &Path) -> Vec<CachedFileEntry> {
+    let p = cache_dir.join("workspace_files.bin");
+    let Ok(bytes) = std::fs::read(&p) else {
+        return Vec::new();
+    };
+    let Ok(cache) = postcard::from_bytes::<WorkspaceFileCache>(&bytes) else {
+        return Vec::new();
+    };
+    if cache.format_version != WORKSPACE_CACHE_VERSION {
+        return Vec::new();
+    }
+    cache.entries
+}
+
+fn save_file_cache(cache_dir: &Path, entries: Vec<CachedFileEntry>) {
+    let p = cache_dir.join("workspace_files.bin");
+    let tmp = cache_dir.join("workspace_files.bin.tmp");
+    let cache = WorkspaceFileCache {
+        format_version: WORKSPACE_CACHE_VERSION,
+        entries,
+    };
+    if let Ok(bytes) = postcard::to_allocvec(&cache) {
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
+}
+
+/// Canonicalize `path` even when the leaf (or intermediate directories) do not exist yet
+/// or were already deleted — critical on macOS where `/var` is a symlink to `/private/var`.
+pub fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    if let Ok(c) = std::fs::canonicalize(path) {
+        return c;
+    }
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = path;
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            tail.push(name.to_os_string());
+        }
+        if parent.exists() {
+            if let Ok(mut canon) = std::fs::canonicalize(parent) {
+                for comp in tail.into_iter().rev() {
+                    canon.push(comp);
+                }
+                return canon;
+            }
+            break;
+        }
+        cur = parent;
+    }
+    path.to_path_buf()
+}
+
+fn infer_source_set_kind(path: &Path) -> SourceSetKind {
+    let s = path.to_string_lossy();
+    if s.contains("/src/androidTest/") || s.contains("\\src\\androidTest\\") {
+        SourceSetKind::AndroidTest
+    } else if s.contains("/src/test/") || s.contains("\\src\\test\\") {
+        SourceSetKind::Test
+    } else {
+        SourceSetKind::Main
+    }
+}

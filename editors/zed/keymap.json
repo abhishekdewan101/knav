@@ -1,0 +1,32 @@
+[
+  {
+    "context": "Editor",
+    "bindings": {
+      "cmd-b": "editor::GoToDefinition",
+      "f12": "editor::GoToDefinition",
+      "cmd-alt-b": "editor::GoToImplementation",
+      "alt-f12": "editor::GoToImplementation",
+      "cmd-shift-b": "editor::GoToTypeDefinition",
+      "alt-f7": "editor::FindAllReferences",
+      "shift-f12": "editor::FindAllReferences",
+      "shift-f6": "editor::Rename",
+      "f2": "editor::Rename",
+      "f1": "editor::Hover",
+      "cmd-k cmd-i": "editor::Hover",
+      "ctrl-alt-i": "editor::ToggleInlayHints",
+      "cmd-f12": "outline::Toggle",
+      "cmd-alt-left": "pane::GoBack",
+      "cmd-[": "pane::GoBack",
+      "cmd-alt-right": "pane::GoForward",
+      "cmd-]": "pane::GoForward"
+    }
+  },
+  {
+    "context": "Workspace",
+    "bindings": {
+      "cmd-o": "project_symbols::Toggle",
+      "cmd-shift-o": "file_finder::Toggle",
+      "cmd-e": "file_finder::Toggle"
+    }
+  }
+]

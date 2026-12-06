@@ -1,0 +1,509 @@
+/// Pure-Rust JVM `.class` reader (JVMS Chapter 4) with `Lkotlin/Metadata;` extraction.
+/// Zero JVM required.
+
+#[derive(Debug, Clone)]
+pub struct ParsedClassFile {
+    pub internal_name: String, // e.g. "androidx/compose/ui/Modifier"
+    pub super_name: Option<String>,
+    pub interfaces: Vec<String>,
+    pub access_flags: u16,
+    pub fields: Vec<ClassField>,
+    pub methods: Vec<ClassMethod>,
+    pub kotlin_metadata: Option<RawKotlinMetadata>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClassField {
+    pub name: String,
+    pub descriptor: String,
+    pub signature: Option<String>,
+    pub access_flags: u16,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClassMethod {
+    pub name: String,
+    pub descriptor: String,
+    pub signature: Option<String>,
+    pub access_flags: u16,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawKotlinMetadata {
+    pub kind: i32,
+    pub d1: Vec<String>,
+    pub d2: Vec<String>,
+}
+
+pub const ACC_PUBLIC: u16 = 0x0001;
+pub const ACC_STATIC: u16 = 0x0008;
+pub const ACC_FINAL: u16 = 0x0010;
+pub const ACC_INTERFACE: u16 = 0x0200;
+pub const ACC_ABSTRACT: u16 = 0x0400;
+pub const ACC_SYNTHETIC: u16 = 0x1000;
+pub const ACC_ANNOTATION: u16 = 0x2000;
+pub const ACC_ENUM: u16 = 0x4000;
+
+#[derive(Debug, Clone)]
+enum CpEntry {
+    Empty,
+    Utf8(String),
+    Class(u16),
+    Int(i32),
+    Other,
+}
+
+struct Reader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    fn u1(&mut self) -> Option<u8> {
+        let b = *self.data.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn u2(&mut self) -> Option<u16> {
+        let end = self.pos.checked_add(2)?;
+        let slice = self.data.get(self.pos..end)?;
+        self.pos = end;
+        Some(u16::from_be_bytes([slice[0], slice[1]]))
+    }
+
+    fn u4(&mut self) -> Option<u32> {
+        let end = self.pos.checked_add(4)?;
+        let slice = self.data.get(self.pos..end)?;
+        self.pos = end;
+        Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    }
+
+    fn bytes(&mut self, len: usize) -> Option<&'a [u8]> {
+        let end = self.pos.checked_add(len)?;
+        let slice = self.data.get(self.pos..end)?;
+        self.pos = end;
+        Some(slice)
+    }
+
+    fn skip(&mut self, len: usize) -> Option<()> {
+        let end = self.pos.checked_add(len)?;
+        if end > self.data.len() {
+            return None;
+        }
+        self.pos = end;
+        Some(())
+    }
+}
+
+pub fn parse_class_file(data: &[u8]) -> Option<ParsedClassFile> {
+    let mut r = Reader::new(data);
+    let magic = r.u4()?;
+    if magic != 0xCAFEBABE {
+        return None;
+    }
+    let _minor = r.u2()?;
+    let _major = r.u2()?;
+    let cp_count = r.u2()? as usize;
+
+    let mut cp = vec![CpEntry::Empty; cp_count];
+    let mut i = 1;
+    while i < cp_count {
+        let tag = r.u1()?;
+        match tag {
+            1 => {
+                // Utf8 (modified UTF-8)
+                let len = r.u2()? as usize;
+                let raw = r.bytes(len)?;
+                cp[i] = CpEntry::Utf8(decode_mutf8(raw));
+            }
+            3 => {
+                let v = r.u4()? as i32;
+                cp[i] = CpEntry::Int(v);
+            }
+            4 => {
+                r.skip(4)?;
+                cp[i] = CpEntry::Other;
+            }
+            5 | 6 => {
+                // Long / Double occupy two constant pool slots
+                r.skip(8)?;
+                cp[i] = CpEntry::Other;
+                i += 1;
+            }
+            7 => {
+                let name_idx = r.u2()?;
+                cp[i] = CpEntry::Class(name_idx);
+            }
+            8 | 16 | 19 | 20 => {
+                r.skip(2)?;
+                cp[i] = CpEntry::Other;
+            }
+            9 | 10 | 11 | 12 | 17 | 18 => {
+                r.skip(4)?;
+                cp[i] = CpEntry::Other;
+            }
+            15 => {
+                r.skip(3)?;
+                cp[i] = CpEntry::Other;
+            }
+            _ => return None,
+        }
+        i += 1;
+    }
+
+    let access_flags = r.u2()?;
+    let this_class_idx = r.u2()?;
+    let super_class_idx = r.u2()?;
+
+    let internal_name = cp_class_name(&cp, this_class_idx)?.to_string();
+    let super_name = if super_class_idx == 0 {
+        None
+    } else {
+        cp_class_name(&cp, super_class_idx).map(|s| s.to_string())
+    };
+
+    let if_count = r.u2()? as usize;
+    let mut interfaces = Vec::with_capacity(if_count);
+    for _ in 0..if_count {
+        let idx = r.u2()?;
+        if let Some(name) = cp_class_name(&cp, idx) {
+            interfaces.push(name.to_string());
+        }
+    }
+
+    // Fields
+    let field_count = r.u2()? as usize;
+    let mut fields = Vec::with_capacity(field_count);
+    for _ in 0..field_count {
+        let flags = r.u2()?;
+        let name_idx = r.u2()?;
+        let desc_idx = r.u2()?;
+        let attr_count = r.u2()? as usize;
+        let mut sig = None;
+        for _ in 0..attr_count {
+            let aname_idx = r.u2()?;
+            let alen = r.u4()? as usize;
+            if cp_utf8(&cp, aname_idx) == Some("Signature") && alen == 2 {
+                let sidx = r.u2()?;
+                sig = cp_utf8(&cp, sidx).map(|s| s.to_string());
+            } else {
+                r.skip(alen)?;
+            }
+        }
+        if (flags & ACC_SYNTHETIC) == 0 {
+            if let (Some(name), Some(desc)) = (cp_utf8(&cp, name_idx), cp_utf8(&cp, desc_idx)) {
+                fields.push(ClassField {
+                    name: name.to_string(),
+                    descriptor: desc.to_string(),
+                    signature: sig,
+                    access_flags: flags,
+                });
+            }
+        }
+    }
+
+    // Methods
+    let method_count = r.u2()? as usize;
+    let mut methods = Vec::with_capacity(method_count);
+    for _ in 0..method_count {
+        let flags = r.u2()?;
+        let name_idx = r.u2()?;
+        let desc_idx = r.u2()?;
+        let attr_count = r.u2()? as usize;
+        let mut sig = None;
+        for _ in 0..attr_count {
+            let aname_idx = r.u2()?;
+            let alen = r.u4()? as usize;
+            if cp_utf8(&cp, aname_idx) == Some("Signature") && alen == 2 {
+                let sidx = r.u2()?;
+                sig = cp_utf8(&cp, sidx).map(|s| s.to_string());
+            } else {
+                r.skip(alen)?;
+            }
+        }
+        if (flags & ACC_SYNTHETIC) == 0 {
+            if let (Some(name), Some(desc)) = (cp_utf8(&cp, name_idx), cp_utf8(&cp, desc_idx)) {
+                if name != "<clinit>" {
+                    methods.push(ClassMethod {
+                        name: name.to_string(),
+                        descriptor: desc.to_string(),
+                        signature: sig,
+                        access_flags: flags,
+                    });
+                }
+            }
+        }
+    }
+
+    // Class attributes — look for RuntimeVisibleAnnotations -> Lkotlin/Metadata;
+    let attr_count = r.u2()? as usize;
+    let mut kotlin_metadata = None;
+    for _ in 0..attr_count {
+        let aname_idx = r.u2()?;
+        let alen = r.u4()? as usize;
+        if cp_utf8(&cp, aname_idx) == Some("RuntimeVisibleAnnotations") {
+            let raw = r.bytes(alen)?;
+            if let Some(meta) = parse_kotlin_metadata_attr(raw, &cp) {
+                kotlin_metadata = Some(meta);
+            }
+        } else {
+            r.skip(alen)?;
+        }
+    }
+
+    Some(ParsedClassFile {
+        internal_name,
+        super_name,
+        interfaces,
+        access_flags,
+        fields,
+        methods,
+        kotlin_metadata,
+    })
+}
+
+fn cp_utf8(cp: &[CpEntry], idx: u16) -> Option<&str> {
+    match cp.get(idx as usize) {
+        Some(CpEntry::Utf8(s)) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+fn cp_int(cp: &[CpEntry], idx: u16) -> Option<i32> {
+    match cp.get(idx as usize) {
+        Some(CpEntry::Int(v)) => Some(*v),
+        _ => None,
+    }
+}
+
+fn cp_class_name(cp: &[CpEntry], idx: u16) -> Option<&str> {
+    match cp.get(idx as usize) {
+        Some(CpEntry::Class(name_idx)) => cp_utf8(cp, *name_idx),
+        _ => None,
+    }
+}
+
+fn parse_kotlin_metadata_attr(raw: &[u8], cp: &[CpEntry]) -> Option<RawKotlinMetadata> {
+    let mut r = Reader::new(raw);
+    let num_annotations = r.u2()? as usize;
+    for _ in 0..num_annotations {
+        let type_idx = r.u2()?;
+        let num_pairs = r.u2()? as usize;
+        let is_kotlin_meta = cp_utf8(cp, type_idx) == Some("Lkotlin/Metadata;");
+        if is_kotlin_meta {
+            let mut kind = 1i32;
+            let mut d1 = Vec::new();
+            let mut d2 = Vec::new();
+            for _ in 0..num_pairs {
+                let elem_name_idx = r.u2()?;
+                let elem_name = cp_utf8(cp, elem_name_idx).unwrap_or("");
+                match elem_name {
+                    "k" => {
+                        let tag = r.u1()?;
+                        if tag == b'I' {
+                            let v_idx = r.u2()?;
+                            if let Some(v) = cp_int(cp, v_idx) {
+                                kind = v;
+                            }
+                        } else {
+                            skip_element_value_after_tag(&mut r, tag)?;
+                        }
+                    }
+                    "d1" => {
+                        d1 = read_string_array_value(&mut r, cp)?;
+                    }
+                    "d2" => {
+                        d2 = read_string_array_value(&mut r, cp)?;
+                    }
+                    _ => {
+                        skip_element_value(&mut r)?;
+                    }
+                }
+            }
+            return Some(RawKotlinMetadata { kind, d1, d2 });
+        } else {
+            for _ in 0..num_pairs {
+                let _ = r.u2()?;
+                skip_element_value(&mut r)?;
+            }
+        }
+    }
+    None
+}
+
+fn read_string_array_value(r: &mut Reader, cp: &[CpEntry]) -> Option<Vec<String>> {
+    let tag = r.u1()?;
+    if tag != b'[' {
+        skip_element_value_after_tag(r, tag)?;
+        return Some(Vec::new());
+    }
+    let count = r.u2()? as usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let etag = r.u1()?;
+        if etag == b's' {
+            let idx = r.u2()?;
+            if let Some(s) = cp_utf8(cp, idx) {
+                out.push(s.to_string());
+            }
+        } else {
+            skip_element_value_after_tag(r, etag)?;
+        }
+    }
+    Some(out)
+}
+
+fn skip_element_value(r: &mut Reader) -> Option<()> {
+    let tag = r.u1()?;
+    skip_element_value_after_tag(r, tag)
+}
+
+fn skip_element_value_after_tag(r: &mut Reader, tag: u8) -> Option<()> {
+    match tag {
+        b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' | b's' | b'c' => {
+            r.skip(2)?;
+        }
+        b'e' => {
+            r.skip(4)?;
+        }
+        b'@' => {
+            let _type_idx = r.u2()?;
+            let num_pairs = r.u2()? as usize;
+            for _ in 0..num_pairs {
+                let _ = r.u2()?;
+                skip_element_value(r)?;
+            }
+        }
+        b'[' => {
+            let count = r.u2()? as usize;
+            for _ in 0..count {
+                skip_element_value(r)?;
+            }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// Decode JVM Modified UTF-8 (which represents U+0000 as 0xC0 0x80 and encodes
+/// supplementary codepoints as CESU-8 surrogate pairs — critical for Kotlin `d1`!).
+fn decode_mutf8(bytes: &[u8]) -> String {
+    // Fast path for plain valid UTF-8 with no 0xC0 0x80
+    if !bytes.contains(&0xC0) && !bytes.contains(&0xED) {
+        if let Ok(s) = std::str::from_utf8(bytes) {
+            return s.to_string();
+        }
+    }
+    let mut units: Vec<u16> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b0 = bytes[i];
+        if b0 < 0x80 {
+            units.push(b0 as u16);
+            i += 1;
+        } else if (b0 & 0xE0) == 0xC0 && i + 1 < bytes.len() {
+            let b1 = bytes[i + 1];
+            let ch = (((b0 & 0x1F) as u16) << 6) | ((b1 & 0x3F) as u16);
+            units.push(ch);
+            i += 2;
+        } else if (b0 & 0xF0) == 0xE0 && i + 2 < bytes.len() {
+            let b1 = bytes[i + 1];
+            let b2 = bytes[i + 2];
+            let ch = (((b0 & 0x0F) as u16) << 12)
+                | (((b1 & 0x3F) as u16) << 6)
+                | ((b2 & 0x3F) as u16);
+            units.push(ch);
+            i += 3;
+        } else {
+            units.push(b0 as u16);
+            i += 1;
+        }
+    }
+    String::from_utf16_lossy(&units)
+}
+
+/// Convert a JVM type descriptor (e.g. `Ljava/util/List;`, `I`, `[Ljava/lang/String;`) to Kotlin type syntax.
+pub fn jvm_descriptor_to_kotlin(desc: &str) -> String {
+    let mut pos = 0;
+    parse_type_desc(desc.as_bytes(), &mut pos)
+}
+
+pub fn parse_method_descriptor(desc: &str) -> (Vec<String>, String) {
+    let bytes = desc.as_bytes();
+    let mut pos = 0;
+    let mut params = Vec::new();
+    if bytes.get(pos) == Some(&b'(') {
+        pos += 1;
+        while pos < bytes.len() && bytes[pos] != b')' {
+            params.push(parse_type_desc(bytes, &mut pos));
+        }
+        if pos < bytes.len() && bytes[pos] == b')' {
+            pos += 1;
+        }
+    }
+    let ret = if pos < bytes.len() {
+        parse_type_desc(bytes, &mut pos)
+    } else {
+        "Unit".to_string()
+    };
+    (params, ret)
+}
+
+fn parse_type_desc(bytes: &[u8], pos: &mut usize) -> String {
+    if *pos >= bytes.len() {
+        return "Any".to_string();
+    }
+    let b = bytes[*pos];
+    *pos += 1;
+    match b {
+        b'V' => "Unit".to_string(),
+        b'Z' => "Boolean".to_string(),
+        b'B' => "Byte".to_string(),
+        b'C' => "Char".to_string(),
+        b'S' => "Short".to_string(),
+        b'I' => "Int".to_string(),
+        b'J' => "Long".to_string(),
+        b'F' => "Float".to_string(),
+        b'D' => "Double".to_string(),
+        b'[' => {
+            let elem = parse_type_desc(bytes, pos);
+            format!("Array<{elem}>")
+        }
+        b'L' => {
+            let start = *pos;
+            while *pos < bytes.len() && bytes[*pos] != b';' {
+                *pos += 1;
+            }
+            let raw = std::str::from_utf8(&bytes[start..*pos]).unwrap_or("Any");
+            if *pos < bytes.len() && bytes[*pos] == b';' {
+                *pos += 1;
+            }
+            map_jvm_internal_to_kotlin(raw)
+        }
+        _ => "Any".to_string(),
+    }
+}
+
+pub fn map_jvm_internal_to_kotlin(internal: &str) -> String {
+    match internal {
+        "java/lang/Object" => "Any".to_string(),
+        "java/lang/String" => "String".to_string(),
+        "java/lang/CharSequence" => "CharSequence".to_string(),
+        "java/lang/Integer" => "Int".to_string(),
+        "java/lang/Long" => "Long".to_string(),
+        "java/lang/Boolean" => "Boolean".to_string(),
+        "java/lang/Float" => "Float".to_string(),
+        "java/lang/Double" => "Double".to_string(),
+        "java/util/List" => "List".to_string(),
+        "java/util/Set" => "Set".to_string(),
+        "java/util/Map" => "Map".to_string(),
+        "java/util/Collection" => "Collection".to_string(),
+        "kotlin/Unit" => "Unit".to_string(),
+        other => other.replace('/', ".").replace('$', "."),
+    }
+}
