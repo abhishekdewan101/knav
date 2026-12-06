@@ -17,7 +17,7 @@ impl TypeExpr {
         if nullable {
             s = s.trim_end_matches('?').trim();
         }
-        // Handle Kotlin function types `(A) -> B` or `suspend (A) -> B` or `Receiver.(A) -> B`
+        // Handle Kotlin function types `(A) -> B`, `((A) -> B)?`, `suspend (A) -> B`, or `Receiver.(A) -> B`
         if s.starts_with('(') || has_top_level_arrow(s) {
             return Self {
                 base: s.to_string(),
@@ -26,22 +26,37 @@ impl TypeExpr {
             };
         }
 
-        if let Some(lt) = s.find('<') {
-            if let Some(gt) = find_matching_angle(s, lt) {
-                let tail = s[gt + 1..].trim();
-                let base = if tail.is_empty() {
-                    s[..lt].trim().to_string()
-                } else {
-                    format!("{}{}", s[..lt].trim(), tail)
-                };
-                let inner = &s[lt + 1..gt];
-                let args = split_top_level_args(inner);
-                return Self {
-                    base,
-                    args,
-                    nullable,
-                };
+        if s.contains('<') {
+            // Handle both `Map<(Int) -> Unit, Item>` and nested generics `Outer<Alpha>.Inner<Beta>`:
+            // strip `<...>` from non-final qualified segments while keeping the final segment's
+            // generic arguments as `args`!
+            let segs = split_top_level_dots(s);
+            let mut base_parts = Vec::with_capacity(segs.len());
+            let mut last_args = Vec::new();
+            for (i, seg) in segs.iter().enumerate() {
+                let is_last = i + 1 == segs.len();
+                if let Some(lt) = seg.find('<') {
+                    if let Some(gt) = find_matching_angle(seg, lt) {
+                        let head = seg[..lt].trim();
+                        let tail = seg[gt + 1..].trim();
+                        if tail.is_empty() {
+                            base_parts.push(head.to_string());
+                        } else {
+                            base_parts.push(format!("{head}{tail}"));
+                        }
+                        if is_last && tail.is_empty() {
+                            last_args = split_top_level_args(&seg[lt + 1..gt]);
+                        }
+                        continue;
+                    }
+                }
+                base_parts.push(seg.trim().to_string());
             }
+            return Self {
+                base: base_parts.join("."),
+                args: last_args,
+                nullable,
+            };
         }
 
         Self {
@@ -129,11 +144,12 @@ impl TypeExpr {
         }
     }
 
-    /// For a Kotlin lambda/function type `(A, B) -> R`, count its parameters.
+    /// For a Kotlin lambda/function type `(A, B) -> R`, `((A, B) -> R)?`, `suspend (A) -> R`,
+    /// or `Receiver.(A) -> R`, count its value parameters.
     pub fn function_arity(&self) -> Option<usize> {
-        let s = self.base.trim();
-        let start = s.find('(')?;
-        let rest = &s[start..];
+        let s = unwrap_function_type(&self.base);
+        let params_start = find_function_param_open_paren(s)?;
+        let rest = &s[params_start..];
         let close = find_matching_paren(rest)?;
         let inside = rest[1..close].trim();
         if inside.is_empty() {
@@ -143,26 +159,31 @@ impl TypeExpr {
         }
     }
 
-    /// For a Kotlin lambda/function type `(A, B) -> R`, extract parameter `idx`.
+    /// For a Kotlin lambda/function type `(A, B) -> R`, `suspend (A) -> R`, `((A) -> R)?`,
+    /// or `Receiver.(A) -> R`, extract parameter `idx`.
     pub fn function_param_type(&self, idx: usize) -> Option<TypeExpr> {
-        let s = self.base.trim();
-        if !s.starts_with('(') {
-            return None;
-        }
-        let close = find_matching_paren(s)?;
-        let inside = &s[1..close];
+        let s = unwrap_function_type(&self.base);
+        let params_start = find_function_param_open_paren(s)?;
+        let rest = &s[params_start..];
+        let close = find_matching_paren(rest)?;
+        let inside = &rest[1..close];
         let params = split_top_level_args(inside);
         let p = params.get(idx)?;
-        // Strip optional parameter name `name: Type`
-        let ty = p.split_once(':').map(|(_, t)| t.trim()).unwrap_or(p.trim());
+        // Strip optional parameter name `name: Type` (only top-level `:`)
+        let ty = strip_param_label(p);
         Some(TypeExpr::parse(ty))
     }
 
-    /// For a Kotlin function type `Receiver.(A) -> R`, extract the receiver type.
+    /// For a Kotlin function type `Receiver.(A) -> R`, `suspend Receiver.() -> R`,
+    /// `@Composable (Receiver.() -> R)?`, extract the receiver type.
     pub fn function_receiver_type(&self) -> Option<TypeExpr> {
-        let s = self.base.trim();
-        let dot_paren = s.find(".(")?;
-        Some(TypeExpr::parse(&s[..dot_paren]))
+        let s = unwrap_function_type(&self.base);
+        let dot_paren = find_top_level_dot_paren(s)?;
+        let recv = s[..dot_paren].trim();
+        if recv.is_empty() {
+            return None;
+        }
+        Some(TypeExpr::parse(recv))
     }
 }
 
@@ -256,6 +277,137 @@ fn find_matching_paren(s: &str) -> Option<usize> {
         }
     }
     None
+}
+
+fn split_top_level_dots(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth_angle = 0i32;
+    let mut depth_paren = 0i32;
+    let mut start = 0usize;
+    let mut prev = '\0';
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '<' => depth_angle += 1,
+            '>' if prev != '-' => depth_angle = (depth_angle - 1).max(0),
+            '(' => depth_paren += 1,
+            ')' => depth_paren = (depth_paren - 1).max(0),
+            '.' if depth_angle == 0 && depth_paren == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        prev = ch;
+    }
+    out.push(&s[start..]);
+    out
+}
+
+/// Normalize Kotlin function types by stripping enclosing nullable/grouping parens,
+/// leading annotations (`@Composable`, `@OptIn(...)`), and `suspend` / `noinline` / `crossinline` modifiers.
+fn unwrap_function_type(raw: &str) -> &str {
+    let mut s = raw.trim();
+    loop {
+        let prev = s;
+        if let Some(stripped) = s.strip_suffix('?') {
+            s = stripped.trim();
+        }
+        // Strip leading `@Annotation` or `@Annotation(...)`
+        while s.starts_with('@') {
+            let rest = &s[1..];
+            let mut end = 0usize;
+            let bytes = rest.as_bytes();
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric()
+                    || bytes[end] == b'_'
+                    || bytes[end] == b'.'
+                    || bytes[end] == b':')
+            {
+                end += 1;
+            }
+            let after_name = &rest[end..];
+            if after_name.starts_with('(') {
+                if let Some(close) = find_matching_paren(after_name) {
+                    s = after_name[close + 1..].trim_start();
+                    continue;
+                }
+            }
+            s = after_name.trim_start();
+        }
+        for kw in ["suspend", "noinline", "crossinline"] {
+            if let Some(rest) = s.strip_prefix(kw) {
+                if rest.starts_with(|c: char| c.is_whitespace() || c == '(' || c == '@') {
+                    s = rest.trim_start();
+                }
+            }
+        }
+        // Unwrap outer grouping parens `((Int, String) -> Unit)` -> `(Int, String) -> Unit`
+        if s.starts_with('(') && find_matching_paren(s) == Some(s.len() - 1) {
+            let inner = s[1..s.len() - 1].trim();
+            if inner.contains("->") {
+                s = inner;
+            }
+        }
+        if s == prev {
+            break;
+        }
+    }
+    s
+}
+
+fn find_top_level_dot_paren(s: &str) -> Option<usize> {
+    let mut depth_angle = 0i32;
+    let mut depth_paren = 0i32;
+    let mut prev = '\0';
+    let bytes = s.as_bytes();
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '<' => depth_angle += 1,
+            '>' if prev != '-' => depth_angle = (depth_angle - 1).max(0),
+            '(' => depth_paren += 1,
+            ')' => depth_paren = (depth_paren - 1).max(0),
+            '.' if depth_angle == 0 && depth_paren == 0 && bytes.get(i + 1) == Some(&b'(') => {
+                return Some(i);
+            }
+            _ => {}
+        }
+        prev = ch;
+    }
+    None
+}
+
+fn find_function_param_open_paren(s: &str) -> Option<usize> {
+    if !has_top_level_arrow(s) {
+        return None;
+    }
+    if let Some(dp) = find_top_level_dot_paren(s) {
+        return Some(dp + 1);
+    }
+    if s.starts_with('(') {
+        return Some(0);
+    }
+    None
+}
+
+fn strip_param_label(p: &str) -> &str {
+    let trimmed = p.trim();
+    let mut depth_angle = 0i32;
+    let mut depth_paren = 0i32;
+    let mut prev = '\0';
+    for (i, ch) in trimmed.char_indices() {
+        match ch {
+            '<' => depth_angle += 1,
+            '>' if prev != '-' => depth_angle = (depth_angle - 1).max(0),
+            '(' => depth_paren += 1,
+            ')' => depth_paren = (depth_paren - 1).max(0),
+            ':' if depth_angle == 0 && depth_paren == 0 => {
+                return trimmed[i + 1..].trim();
+            }
+            _ => {}
+        }
+        prev = ch;
+    }
+    trimmed
 }
 
 /// Apply standard Kotlin / Coroutines / Compose stdlib member type rules when transforming

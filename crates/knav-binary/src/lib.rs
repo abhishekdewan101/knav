@@ -1066,15 +1066,39 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         mk_mem("endsWith", true, "Boolean"),
         mk_mem("replace", true, "String"),
         mk_mem("substring", true, "String"),
-        mk_mem("format", true, "String"),
+        BinaryMember {
+            name: "format".to_string(),
+            is_method: true,
+            is_static: true,
+            is_suspend: false,
+            is_composable: false,
+            is_mutable: false,
+            is_enum_entry: false,
+            receiver_type: None,
+            param_types: Vec::new(),
+            return_type: "String".to_string(),
+        },
     ];
+
+    let mk_static_mem = |name: &str, is_method: bool, ret: &str| BinaryMember {
+        name: name.to_string(),
+        is_method,
+        is_static: true,
+        is_suspend: false,
+        is_composable: false,
+        is_mutable: false,
+        is_enum_entry: false,
+        receiver_type: None,
+        param_types: Vec::new(),
+        return_type: ret.to_string(),
+    };
 
     let numeric_consts = |ty: &str| {
         vec![
-            mk_mem("MAX_VALUE", false, ty),
-            mk_mem("MIN_VALUE", false, ty),
-            mk_mem("SIZE_BITS", false, "Int"),
-            mk_mem("SIZE_BYTES", false, "Int"),
+            mk_static_mem("MAX_VALUE", false, ty),
+            mk_static_mem("MIN_VALUE", false, ty),
+            mk_static_mem("SIZE_BITS", false, "Int"),
+            mk_static_mem("SIZE_BYTES", false, "Int"),
             mk_mem("toByte", true, "Byte"),
             mk_mem("toShort", true, "Short"),
             mk_mem("toInt", true, "Int"),

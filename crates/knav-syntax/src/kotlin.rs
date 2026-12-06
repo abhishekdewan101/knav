@@ -284,6 +284,11 @@ impl<'a> KtCtx<'a> {
                                 mods.is_suspend = true;
                             }
                         }
+                        "platform_modifier" => match self.text(m).trim() {
+                            "expect" => mods.is_expect = true,
+                            "actual" => mods.is_actual = true,
+                            _ => {}
+                        },
                         "annotation" => {
                             let ann_name = annotation_simple_name(self.text(m));
                             if ann_name == "Composable" {
@@ -1747,7 +1752,9 @@ impl<'a> KtCtx<'a> {
 
         let arg_count = suffix.map(|s| self.count_call_args(s));
         let callee_chain = callee.and_then(|cn| self.extract_chain_segments(cn));
-        let callee_name = callee_chain.as_ref().and_then(|v| v.last().cloned());
+        let callee_name = callee_chain
+            .as_ref()
+            .and_then(|v| v.last().map(|s| s.trim_end_matches("()").to_string()));
 
         if let Some(cn) = callee {
             match cn.kind() {
@@ -2489,7 +2496,15 @@ impl<'a> KtCtx<'a> {
                 let mut c = node.walk();
                 for ch in node.children(&mut c) {
                     if ch.kind() != "call_suffix" && is_code_node(ch) {
-                        return self.extract_chain_segments(ch);
+                        let mut segs = self.extract_chain_segments(ch)?;
+                        if let Some(last) = segs.last_mut() {
+                            if last.chars().next().map_or(false, |c| c.is_ascii_uppercase())
+                                && !last.ends_with("()")
+                            {
+                                last.push_str("()");
+                            }
+                        }
+                        return Some(segs);
                     }
                 }
                 None
