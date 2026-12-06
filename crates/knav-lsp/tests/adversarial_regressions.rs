@@ -3639,6 +3639,7 @@ fun LayoutDemo() {
             super_fqn: None,
             interfaces: Vec::new(),
             members: Vec::new(),
+            ctor_params: Vec::new(),
             jar_path: std::path::PathBuf::from("compose-ui.jar"),
             sources_jar: None,
         },
@@ -3659,8 +3660,11 @@ fun LayoutDemo() {
                 is_enum_entry: false,
                 receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
                 param_types: vec!["Float".to_string(), "Boolean".to_string()],
+                param_names: Vec::new(),
+                param_defaults: Vec::new(),
                 return_type: "androidx.compose.ui.Modifier".to_string(),
             }],
+            ctor_params: Vec::new(),
             jar_path: std::path::PathBuf::from("compose-foundation-layout.jar"),
             sources_jar: None,
         },
@@ -3681,8 +3685,11 @@ fun LayoutDemo() {
                 is_enum_entry: false,
                 receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
                 param_types: Vec::new(),
+                param_names: Vec::new(),
+                param_defaults: Vec::new(),
                 return_type: "androidx.compose.ui.Modifier".to_string(),
             }],
+            ctor_params: Vec::new(),
             jar_path: std::path::PathBuf::from("compose-foundation-layout.jar"),
             sources_jar: None,
         },
@@ -3796,8 +3803,11 @@ fun test(h: Holder, raw: ByteArray, s: String?) {
             is_enum_entry: false,
             receiver_type: None,
             param_types: Vec::new(),
+            param_names: Vec::new(),
+            param_defaults: Vec::new(),
             return_type: "Int".to_string(),
         }],
+        ctor_params: Vec::new(),
         jar_path: std::path::PathBuf::from("android.jar"),
         sources_jar: None,
     });
@@ -4218,6 +4228,7 @@ fun probe() {
             super_fqn: None,
             interfaces: Vec::new(),
             members: Vec::new(),
+            ctor_params: Vec::new(),
             jar_path: std::path::PathBuf::from("compose-ui.jar"),
             sources_jar: None,
         },
@@ -4239,6 +4250,8 @@ fun probe() {
                     is_enum_entry: false,
                     receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
                     param_types: vec!["Float".to_string()],
+                    param_names: Vec::new(),
+                    param_defaults: Vec::new(),
                     return_type: "androidx.compose.ui.Modifier".to_string(),
                 },
                 BinaryMember {
@@ -4251,9 +4264,12 @@ fun probe() {
                     is_enum_entry: false,
                     receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
                     param_types: Vec::new(),
+                    param_names: Vec::new(),
+                    param_defaults: Vec::new(),
                     return_type: "androidx.compose.ui.Modifier".to_string(),
                 },
             ],
+            ctor_params: Vec::new(),
             jar_path: std::path::PathBuf::from("compose-layout.jar"),
             sources_jar: None,
         },
@@ -4274,8 +4290,11 @@ fun probe() {
                 is_enum_entry: false,
                 receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
                 param_types: Vec::new(),
+                param_names: Vec::new(),
+                param_defaults: Vec::new(),
                 return_type: "androidx.compose.ui.Modifier".to_string(),
             }],
+            ctor_params: Vec::new(),
             jar_path: std::path::PathBuf::from("compose-layout.jar"),
             sources_jar: None,
         },
@@ -4413,6 +4432,7 @@ import com.other.Spec
             super_fqn: None,
             interfaces: Vec::new(),
             members: Vec::new(),
+            ctor_params: Vec::new(),
             jar_path: std::path::PathBuf::from("compose-ui.jar"),
             sources_jar: None,
         },
@@ -4433,8 +4453,11 @@ import com.other.Spec
                 is_enum_entry: false,
                 receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
                 param_types: vec!["Float".to_string()],
+                param_names: Vec::new(),
+                param_defaults: Vec::new(),
                 return_type: "androidx.compose.ui.Modifier".to_string(),
             }],
+            ctor_params: Vec::new(),
             jar_path: std::path::PathBuf::from("compose-layout.jar"),
             sources_jar: None,
         },
@@ -4687,5 +4710,203 @@ import com
         Some("com"),
         "expected package `com` first in {:?}",
         imp.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn r11_binary_metadata_named_args_annotations_ctors_and_hover() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember, BinaryParam};
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("settings.gradle.kts"),
+        "rootProject.name = \"r11\"\ninclude(\":app\")\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let screen_path = root.join("app/src/main/kotlin/com/app/Screen.kt");
+    std::fs::write(
+        &screen_path,
+        r#"package com.app
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.DpOffset
+import org.robolectric.annotation.Config
+
+@Config(app)
+fun demo() {
+    val m = Modifier.padding(hor)
+    val o = DpOffset(xOff)
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    engine.index.binary.classes.extend([
+        BinaryClass {
+            fqn: "androidx.compose.ui.Modifier".to_string(),
+            simple_name: "Modifier".to_string(),
+            package: "androidx.compose.ui".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            jar_path: std::path::PathBuf::from("compose-ui.jar"),
+            sources_jar: None,
+        },
+        BinaryClass {
+            fqn: "androidx.compose.foundation.layout.PaddingKt".to_string(),
+            simple_name: "PaddingKt".to_string(),
+            package: "androidx.compose.foundation.layout".to_string(),
+            kind: BinaryClassKind::FileFacade,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember {
+                name: "padding".to_string(),
+                is_method: true,
+                is_static: true,
+                is_suspend: false,
+                is_composable: false,
+                is_mutable: false,
+                is_enum_entry: false,
+                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
+                param_types: vec![
+                    "androidx.compose.ui.unit.Dp".to_string(),
+                    "androidx.compose.ui.unit.Dp".to_string(),
+                ],
+                param_names: vec!["horizontal".to_string(), "vertical".to_string()],
+                param_defaults: vec![true, true],
+                return_type: "androidx.compose.ui.Modifier".to_string(),
+            }],
+            ctor_params: Vec::new(),
+            jar_path: std::path::PathBuf::from("compose-layout.jar"),
+            sources_jar: None,
+        },
+        BinaryClass {
+            fqn: "androidx.compose.ui.unit.DpOffset".to_string(),
+            simple_name: "DpOffset".to_string(),
+            package: "androidx.compose.ui.unit".to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: vec![vec![
+                BinaryParam {
+                    name: "xOffset".to_string(),
+                    ty: "androidx.compose.ui.unit.Dp".to_string(),
+                    has_default: false,
+                    is_vararg: false,
+                },
+                BinaryParam {
+                    name: "yOffset".to_string(),
+                    ty: "androidx.compose.ui.unit.Dp".to_string(),
+                    has_default: false,
+                    is_vararg: false,
+                },
+            ]],
+            jar_path: std::path::PathBuf::from("compose-unit.jar"),
+            sources_jar: None,
+        },
+        BinaryClass {
+            fqn: "org.robolectric.annotation.Config".to_string(),
+            simple_name: "Config".to_string(),
+            package: "org.robolectric.annotation".to_string(),
+            kind: BinaryClassKind::Annotation,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember {
+                name: "application".to_string(),
+                is_method: true,
+                is_static: false,
+                is_suspend: false,
+                is_composable: false,
+                is_mutable: false,
+                is_enum_entry: false,
+                receiver_type: None,
+                param_types: Vec::new(),
+                param_names: Vec::new(),
+                param_defaults: Vec::new(),
+                return_type: "java.lang.Class".to_string(),
+            }],
+            ctor_params: Vec::new(),
+            jar_path: std::path::PathBuf::from("robolectric.jar"),
+            sources_jar: None,
+        },
+    ]);
+    engine.index.binary.rebuild_maps();
+
+    let uri = path_to_uri(&screen_path).unwrap();
+    let complete_at_pos = |eng: &mut LspEngine, line: u32, ch: u32| -> Vec<CompletionItem> {
+        let resp = eng
+            .handle_completion(CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(line, ch),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .expect("expected completion");
+        match resp {
+            CompletionResponse::List(l) => l.items,
+            CompletionResponse::Array(a) => a,
+        }
+    };
+
+    // 1. Java `@interface` annotation attribute: `@Config(app)` -> `application =`
+    let ann_args = complete_at_pos(&mut engine, 6, 11);
+    assert!(
+        ann_args.iter().any(|i| i.label == "application ="),
+        "expected @Config(application =), got {:?}",
+        ann_args.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // 2. Binary Compose extension named arg: `Modifier.padding(hor)` -> `horizontal =` with `Dp = ...`
+    let pad_args = complete_at_pos(&mut engine, 8, 32);
+    let hor = pad_args
+        .iter()
+        .find(|i| i.label == "horizontal =")
+        .expect("expected horizontal = on Modifier.padding");
+    assert_eq!(hor.detail.as_deref(), Some("horizontal: Dp = ..."));
+
+    // 3. Binary Kotlin constructor named arg: `DpOffset(xOff)` -> `xOffset =`
+    let ctor_args = complete_at_pos(&mut engine, 9, 25);
+    assert!(
+        ctor_args.iter().any(|i| i.label == "xOffset ="),
+        "expected xOffset = on DpOffset, got {:?}",
+        ctor_args.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // 4. Hover on `Modifier.padding` displays Kotlin `@Metadata` param names + short `Dp` types!
+    let hov = engine
+        .handle_hover(HoverParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(8, 22),
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .expect("expected hover");
+    let HoverContents::Markup(m) = hov.contents else {
+        panic!("expected markdown hover");
+    };
+    assert!(
+        m.value.contains("horizontal: Dp = ..., vertical: Dp = ..."),
+        "expected Kotlin @Metadata signature in hover, got: {}",
+        m.value
     );
 }

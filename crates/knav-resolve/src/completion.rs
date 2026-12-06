@@ -1146,15 +1146,22 @@ fn make_binary_member_candidate(
         CompletionKind::Method
     };
     let detail = if m.is_method {
-        let params_str = m.param_types.join(", ");
+        let params_str = m.format_params();
         let recv_prefix = m
             .receiver_type
             .as_deref()
-            .map(|r| format!("{}.", r.rsplit('.').next().unwrap_or(r)))
+            .map(|r| format!("{}.", knav_binary::format_binary_type_display(r)))
             .unwrap_or_default();
-        Some(format!("fun {recv_prefix}{}({params_str}): {}", m.name, m.return_type))
+        let comp = if m.is_composable { "@Composable " } else { "" };
+        let susp = if m.is_suspend { "suspend " } else { "" };
+        let ret = knav_binary::format_binary_type_display(&m.return_type);
+        Some(format!("{comp}{susp}fun {recv_prefix}{}({params_str}): {ret}", m.name))
     } else {
-        Some(format!("val {}: {}", m.name, m.return_type))
+        Some(format!(
+            "val {}: {}",
+            m.name,
+            knav_binary::format_binary_type_display(&m.return_type)
+        ))
     };
     let (insert_text, is_snippet) = if !is_callable_ref && m.is_method {
         if m.param_types.is_empty() {
@@ -2275,54 +2282,171 @@ fn complete_named_args(
         callee_hint: None,
     };
 
-    let mut target_did = match resolve_occurrence_with_mode(idx, file_id, &synth, ResolveMode::Lenient)
-    {
-        Some(ResolvedTarget::WorkspaceDecl(did)) => Some(did),
-        _ => None,
-    };
-    if let Some(did) = target_did {
-        if idx.decl(did).kind == DeclKind::TypeAlias {
-            let exp = expand_typealias(
-                idx,
-                did.file,
-                &TypeExpr::parse(&idx.decl(did).fqn),
-                idx.decl(did).parent_idx,
-                ResolveMode::Lenient,
-                0,
-            );
-            if let Some(ResolvedTarget::WorkspaceDecl(td)) = resolve_type_target_with_mode(
-                idx,
-                did.file,
-                &exp.base,
-                idx.decl(did).parent_idx,
-                ResolveMode::Lenient,
-            ) {
-                target_did = Some(td);
+    let resolved = resolve_occurrence_with_mode(idx, file_id, &synth, ResolveMode::Lenient)
+        .or_else(|| {
+            if call_ctx.callee_chain.len() == 1 {
+                resolve_type_target_with_mode(idx, file_id, callee, enclosing, ResolveMode::Lenient)
+            } else {
+                None
+            }
+        });
+    let prefix_lower = prefix.to_lowercase();
+
+    match resolved {
+        Some(ResolvedTarget::WorkspaceDecl(mut did)) => {
+            if idx.decl(did).kind == DeclKind::TypeAlias {
+                let exp = expand_typealias(
+                    idx,
+                    did.file,
+                    &TypeExpr::parse(&idx.decl(did).fqn),
+                    idx.decl(did).parent_idx,
+                    ResolveMode::Lenient,
+                    0,
+                );
+                if let Some(ResolvedTarget::WorkspaceDecl(td)) = resolve_type_target_with_mode(
+                    idx,
+                    did.file,
+                    &exp.base,
+                    idx.decl(did).parent_idx,
+                    ResolveMode::Lenient,
+                ) {
+                    did = td;
+                }
+            }
+            let d = idx.decl(did);
+            for p in &d.params {
+                if call_ctx.used_named_args.contains(&p.name)
+                    || !matches_query(&p.name, prefix, &prefix_lower)
+                {
+                    continue;
+                }
+                let ty = p.type_ref.as_deref().unwrap_or("Any");
+                let def_suffix = if p.has_default { " = ..." } else { "" };
+                out.push(CompletionCandidate {
+                    label: format!("{} =", p.name),
+                    kind: CompletionKind::Parameter,
+                    detail: Some(format!("{}: {ty}{def_suffix}", p.name)),
+                    documentation: Some(format!("Named parameter of `{}`", d.name)),
+                    sort_priority: 0,
+                    insert_text: Some(format!("{} = $0", p.name)),
+                    is_snippet: true,
+                    is_deprecated: false,
+                    auto_import: None,
+                });
             }
         }
-    }
-    let Some(did) = target_did else {
-        return;
-    };
-    let d = idx.decl(did);
-    let prefix_lower = prefix.to_lowercase();
-    for p in &d.params {
-        if call_ctx.used_named_args.contains(&p.name) || !matches_prefix(&p.name, &prefix_lower) {
-            continue;
+        Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+            let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
+                return;
+            };
+            if let Some(mname) = member_name {
+                // Collect decoded Kotlin `@Metadata` named params across ALL overloads of `mname`
+                let mut members_to_check: Vec<(&BinaryClass, &BinaryMember)> = cls
+                    .members
+                    .iter()
+                    .filter(|m| m.is_method && m.name == mname)
+                    .map(|m| (cls, m))
+                    .collect();
+                if cls.kind == BinaryClassKind::FileFacade {
+                    for (fcls, fmem) in idx.binary.lookup_facade_member(&cls.package, &mname) {
+                        if fcls.fqn != cls.fqn && fmem.is_method {
+                            members_to_check.push((fcls, fmem));
+                        }
+                    }
+                }
+                for (owner_cls, m) in members_to_check {
+                    for (i, pname) in m.param_names.iter().enumerate() {
+                        if pname.is_empty()
+                            || call_ctx.used_named_args.contains(pname)
+                            || !matches_query(pname, prefix, &prefix_lower)
+                        {
+                            continue;
+                        }
+                        let ty = m
+                            .param_types
+                            .get(i)
+                            .map(|t| knav_binary::format_binary_type_display(t))
+                            .unwrap_or_else(|| "Any".to_string());
+                        let def_suffix = if m.param_defaults.get(i).copied().unwrap_or(false) {
+                            " = ..."
+                        } else {
+                            ""
+                        };
+                        out.push(CompletionCandidate {
+                            label: format!("{pname} ="),
+                            kind: CompletionKind::Parameter,
+                            detail: Some(format!("{pname}: {ty}{def_suffix}")),
+                            documentation: Some(format!(
+                                "Named parameter of `{}.{}`",
+                                owner_cls.simple_name, m.name
+                            )),
+                            sort_priority: 0,
+                            insert_text: Some(format!("{pname} = $0")),
+                            is_snippet: true,
+                            is_deprecated: false,
+                            auto_import: None,
+                        });
+                    }
+                }
+            } else {
+                // Binary Kotlin constructor parameters (`ctor_params` from `@Metadata`)
+                for ctor in &cls.ctor_params {
+                    for p in ctor {
+                        if p.name.is_empty()
+                            || call_ctx.used_named_args.contains(&p.name)
+                            || !matches_query(&p.name, prefix, &prefix_lower)
+                        {
+                            continue;
+                        }
+                        let ty = knav_binary::format_binary_type_display(&p.ty);
+                        let def_suffix = if p.has_default { " = ..." } else { "" };
+                        out.push(CompletionCandidate {
+                            label: format!("{} =", p.name),
+                            kind: CompletionKind::Parameter,
+                            detail: Some(format!("{}: {ty}{def_suffix}", p.name)),
+                            documentation: Some(format!("Parameter of `{}`", cls.simple_name)),
+                            sort_priority: 0,
+                            insert_text: Some(format!("{} = $0", p.name)),
+                            is_snippet: true,
+                            is_deprecated: false,
+                            auto_import: None,
+                        });
+                    }
+                }
+                // Java `@interface` annotation attributes are zero-arg non-static methods!
+                if cls.kind == BinaryClassKind::Annotation {
+                    for m in &cls.members {
+                        if m.is_method
+                            && !m.is_static
+                            && m.param_types.is_empty()
+                            && !matches!(
+                                m.name.as_str(),
+                                "annotationType" | "equals" | "hashCode" | "toString"
+                            )
+                            && !call_ctx.used_named_args.contains(&m.name)
+                            && matches_query(&m.name, prefix, &prefix_lower)
+                        {
+                            let ty = knav_binary::format_binary_type_display(&m.return_type);
+                            out.push(CompletionCandidate {
+                                label: format!("{} =", m.name),
+                                kind: CompletionKind::Parameter,
+                                detail: Some(format!("{}: {ty}", m.name)),
+                                documentation: Some(format!(
+                                    "Annotation attribute of `@{}`",
+                                    cls.simple_name
+                                )),
+                                sort_priority: 0,
+                                insert_text: Some(format!("{} = $0", m.name)),
+                                is_snippet: true,
+                                is_deprecated: false,
+                                auto_import: None,
+                            });
+                        }
+                    }
+                }
+            }
         }
-        let ty = p.type_ref.as_deref().unwrap_or("Any");
-        let def_suffix = if p.has_default { " = ..." } else { "" };
-        out.push(CompletionCandidate {
-            label: format!("{} =", p.name),
-            kind: CompletionKind::Parameter,
-            detail: Some(format!("{}: {ty}{def_suffix}", p.name)),
-            documentation: Some(format!("Named parameter of `{}`", d.name)),
-            sort_priority: 0,
-            insert_text: Some(format!("{} = $0", p.name)),
-            is_snippet: true,
-            is_deprecated: false,
-            auto_import: None,
-        });
+        _ => {}
     }
 }
 
