@@ -394,6 +394,7 @@ impl<'a> JavaCtx<'a> {
                 init_hint: None,
                 is_param: true,
                 is_implicit: false,
+                is_mutable: false,
             });
         }
 
@@ -432,6 +433,7 @@ impl<'a> JavaCtx<'a> {
                     init_hint: None,
                     is_param: true,
                     is_implicit: false,
+                    is_mutable: false,
                 });
             }
         }
@@ -544,6 +546,7 @@ impl<'a> JavaCtx<'a> {
                         init_hint,
                         is_param: false,
                         is_implicit: false,
+                        is_mutable: false,
                     });
                     self.occurrences.push(IdentOccurrence {
                         name,
@@ -593,6 +596,7 @@ impl<'a> JavaCtx<'a> {
                 }),
                 is_param: false,
                 is_implicit: false,
+                is_mutable: false,
             });
             self.occurrences.push(IdentOccurrence {
                 name,
@@ -641,6 +645,7 @@ impl<'a> JavaCtx<'a> {
                         init_hint: None,
                         is_param: true,
                         is_implicit: false,
+                        is_mutable: false,
                     });
                     self.occurrences.push(IdentOccurrence {
                         name,
@@ -681,6 +686,7 @@ impl<'a> JavaCtx<'a> {
                         init_hint: None,
                         is_param: true,
                         is_implicit: false,
+                        is_mutable: false,
                     });
                     self.occurrences.push(IdentOccurrence {
                         name,
@@ -707,6 +713,7 @@ impl<'a> JavaCtx<'a> {
                                 init_hint: None,
                                 is_param: true,
                                 is_implicit: false,
+                                is_mutable: false,
                             });
                             self.occurrences.push(IdentOccurrence {
                                 name,
@@ -731,6 +738,7 @@ impl<'a> JavaCtx<'a> {
                             init_hint: None,
                             is_param: true,
                             is_implicit: false,
+                            is_mutable: false,
                         });
                         self.occurrences.push(IdentOccurrence {
                             name: p.name,

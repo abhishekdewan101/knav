@@ -328,7 +328,7 @@ impl<'a> KtCtx<'a> {
         let mut name_node = None;
         let mut supertypes = Vec::new();
         let mut params = Vec::new();
-        let mut ctor_props: Vec<(Node, String, Option<String>, Visibility)> = Vec::new();
+        let mut ctor_props: Vec<(Node, String, Option<String>, Visibility, bool)> = Vec::new();
 
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
@@ -399,7 +399,7 @@ impl<'a> KtCtx<'a> {
         // Register primary constructor `val`/`var` properties as member declarations ONLY
         // (not as duplicate LocalBindings, so internal & external uses share one DeclId identity).
         let mut ctor_prop_names: Vec<String> = Vec::with_capacity(ctor_props.len());
-        for (pnode, pname, ptype, pvis) in ctor_props {
+        for (pnode, pname, ptype, pvis, is_mut) in ctor_props {
             let pfqn = self.make_fqn(Some(decl_idx), &pname);
             let pspan = self.span(pnode);
             let pidx = self.decls.len() as u32;
@@ -409,7 +409,10 @@ impl<'a> KtCtx<'a> {
                 fqn: pfqn,
                 kind: DeclKind::Property,
                 visibility: pvis,
-                modifiers: DeclModifiers::default(),
+                modifiers: DeclModifiers {
+                    is_mutable: is_mut,
+                    ..Default::default()
+                },
                 parent_idx: Some(decl_idx),
                 receiver_type: None,
                 type_params: Vec::new(),
@@ -458,6 +461,7 @@ impl<'a> KtCtx<'a> {
                     init_hint: None,
                     is_param: true,
                     is_implicit: false,
+                    is_mutable: false,
                 });
             }
         }
@@ -777,6 +781,7 @@ impl<'a> KtCtx<'a> {
                 init_hint: None,
                 is_param: true,
                 is_implicit: false,
+                is_mutable: false,
             });
         }
 
@@ -831,6 +836,7 @@ impl<'a> KtCtx<'a> {
                 init_hint: None,
                 is_param: true,
                 is_implicit: false,
+                is_mutable: false,
             });
         }
         let mut c = node.walk();
@@ -857,10 +863,17 @@ impl<'a> KtCtx<'a> {
         let mut receiver_type = None;
         let mut init_node = None;
         let mut seen_eq_or_by = false;
+        let mut is_mutable = false;
 
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             match child.kind() {
+                "binding_pattern_kind" | "var" => {
+                    if self.text(child).trim() == "var" {
+                        is_mutable = true;
+                        mods.is_mutable = true;
+                    }
+                }
                 "receiver_type" => {
                     receiver_type = Some(clean_type_text(self.text(child)));
                     mods.is_extension = true;
@@ -912,6 +925,7 @@ impl<'a> KtCtx<'a> {
                     init_hint: init_hint.clone(),
                     is_param: false,
                     is_implicit: false,
+                    is_mutable,
                 });
                 self.occurrences.push(IdentOccurrence {
                     name: vname,
@@ -1042,6 +1056,7 @@ impl<'a> KtCtx<'a> {
                 }),
                 is_param: false,
                 is_implicit: false,
+                is_mutable: false,
             });
             self.occurrences.push(IdentOccurrence {
                 name: vname,
@@ -1108,6 +1123,7 @@ impl<'a> KtCtx<'a> {
                         init_hint,
                         is_param: false,
                         is_implicit: false,
+                        is_mutable: false,
                     });
                     self.occurrences.push(IdentOccurrence {
                         name: vname,
@@ -1397,6 +1413,7 @@ impl<'a> KtCtx<'a> {
                 init_hint: None,
                 is_param: true,
                 is_implicit: false,
+                is_mutable: false,
             });
             self.occurrences.push(IdentOccurrence {
                 name: vname,
@@ -1450,6 +1467,7 @@ impl<'a> KtCtx<'a> {
                 init_hint: None,
                 is_param: true,
                 is_implicit: false,
+                is_mutable: false,
             });
             self.occurrences.push(IdentOccurrence {
                 name: pname,
@@ -1720,6 +1738,7 @@ impl<'a> KtCtx<'a> {
                                 }),
                                 is_param: true,
                                 is_implicit: false,
+                                is_mutable: false,
                             });
                             self.occurrences.push(IdentOccurrence {
                                 name: vname,
@@ -1753,6 +1772,7 @@ impl<'a> KtCtx<'a> {
                                         }),
                                         is_param: true,
                                         is_implicit: false,
+                                        is_mutable: false,
                                     });
                                     self.occurrences.push(IdentOccurrence {
                                         name: vname,
@@ -1787,6 +1807,7 @@ impl<'a> KtCtx<'a> {
                     }),
                     is_param: true,
                     is_implicit: true,
+                    is_mutable: false,
                 });
             }
         }
@@ -2044,12 +2065,13 @@ impl<'a> KtCtx<'a> {
         &self,
         node: Node<'b>,
         params: &mut Vec<ParamSummary>,
-        ctor_props: &mut Vec<(Node<'b>, String, Option<String>, Visibility)>,
+        ctor_props: &mut Vec<(Node<'b>, String, Option<String>, Visibility, bool)>,
     ) {
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             if ch.kind() == "class_parameter" {
                 let mut is_prop = false;
+                let mut is_mut = false;
                 let mut vis = Visibility::Public;
                 let mut pname_node = None;
                 let mut ptype = None;
@@ -2058,7 +2080,12 @@ impl<'a> KtCtx<'a> {
                 let mut pc = ch.walk();
                 for sub in ch.children(&mut pc) {
                     match sub.kind() {
-                        "binding_pattern_kind" => is_prop = true,
+                        "binding_pattern_kind" => {
+                            is_prop = true;
+                            if self.text(sub).trim() == "var" {
+                                is_mut = true;
+                            }
+                        }
                         "modifiers" => {
                             let t = self.text(sub);
                             if t.contains("private") {
@@ -2086,7 +2113,7 @@ impl<'a> KtCtx<'a> {
                         span: self.span(pn),
                     });
                     if is_prop {
-                        ctor_props.push((pn, pname, ptype, vis));
+                        ctor_props.push((pn, pname, ptype, vis, is_mut));
                     }
                 }
             }

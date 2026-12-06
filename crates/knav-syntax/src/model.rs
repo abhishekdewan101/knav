@@ -112,6 +112,7 @@ pub struct DeclModifiers {
     pub is_composable: bool,
     pub is_static: bool,
     pub is_extension: bool,
+    pub is_mutable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,6 +201,8 @@ pub struct LocalBinding {
     pub is_param: bool,
     /// True for compiler-synthesized implicit bindings like lambda `it` (cannot be renamed).
     pub is_implicit: bool,
+    /// True for mutable `var` bindings (used for Kotlin/IntelliJ-style semantic underline).
+    pub is_mutable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -4,9 +4,10 @@ pub mod utf16;
 use anyhow::Result;
 use knav_index::{BuildOptions, DeclId, FileId, WorkspaceIndex};
 use knav_resolve::{
-    call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at, find_implementations,
-    find_references, format_decl_signature, hover_at, inlay_hints, plan_rename, resolve_at,
-    resolve_type_definition, type_hierarchy_subtypes, type_hierarchy_supertypes, ResolvedTarget,
+    call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at, collect_semantic_tokens,
+    find_implementations, find_references, format_decl_signature, hover_at, inlay_hints,
+    plan_rename, resolve_at, resolve_type_definition, type_hierarchy_subtypes,
+    type_hierarchy_supertypes, ResolvedTarget, SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
 };
 use knav_syntax::{DeclKind, TextSpan};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
@@ -75,6 +76,23 @@ impl LspEngine {
             })),
             call_hierarchy_provider: Some(CallHierarchyServerCapability::Simple(true)),
             inlay_hint_provider: Some(OneOf::Left(true)),
+            semantic_tokens_provider: Some(
+                SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {
+                    legend: SemanticTokensLegend {
+                        token_types: SEMANTIC_TOKEN_TYPES
+                            .iter()
+                            .map(|&s| SemanticTokenType::new(s))
+                            .collect(),
+                        token_modifiers: SEMANTIC_TOKEN_MODIFIERS
+                            .iter()
+                            .map(|&s| SemanticTokenModifier::new(s))
+                            .collect(),
+                    },
+                    range: Some(false),
+                    full: Some(SemanticTokensFullOptions::Bool(true)),
+                    work_done_progress_options: Default::default(),
+                }),
+            ),
             ..Default::default()
         };
         let mut val = serde_json::to_value(caps).unwrap_or_default();
@@ -555,6 +573,70 @@ impl LspEngine {
         )
     }
 
+    pub fn handle_semantic_tokens_full(
+        &mut self,
+        params: SemanticTokensParams,
+    ) -> Option<SemanticTokensResult> {
+        let fid = self.resolve_file_id(&params.text_document.uri)?;
+        let spans = collect_semantic_tokens(&self.index, fid);
+        let has_non_ascii = self
+            .index
+            .get_file(fid)
+            .map_or(false, |f| f.summary.has_non_ascii);
+        let line_idx = if has_non_ascii {
+            self.open_docs
+                .get(&fid)
+                .cloned()
+                .or_else(|| {
+                    self.index
+                        .get_file(fid)
+                        .and_then(|f| std::fs::read_to_string(&f.path).ok())
+                })
+                .map(utf16::LineIndex::new)
+        } else {
+            None
+        };
+
+        let mut data: Vec<SemanticToken> = Vec::with_capacity(spans.len());
+        let mut prev_line = 0u32;
+        let mut prev_start = 0u32;
+
+        for tok in spans {
+            let line = tok.span.start_line;
+            let (start_col, end_col) = match line_idx.as_ref() {
+                Some(li) => (
+                    li.utf8_to_utf16(line, tok.span.start_col),
+                    li.utf8_to_utf16(line, tok.span.end_col),
+                ),
+                None => (tok.span.start_col, tok.span.end_col),
+            };
+            let length = end_col.saturating_sub(start_col);
+            if length == 0 {
+                continue;
+            }
+            let delta_line = line.saturating_sub(prev_line);
+            let delta_start = if delta_line == 0 {
+                start_col.saturating_sub(prev_start)
+            } else {
+                start_col
+            };
+            data.push(SemanticToken {
+                delta_line,
+                delta_start,
+                length,
+                token_type: tok.token_type,
+                token_modifiers_bitset: tok.modifiers,
+            });
+            prev_line = line;
+            prev_start = start_col;
+        }
+
+        Some(SemanticTokensResult::Tokens(SemanticTokens {
+            result_id: None,
+            data,
+        }))
+    }
+
     pub fn handle_inlay_hints(&mut self, params: InlayHintParams) -> Option<Vec<InlayHint>> {
         let fid = self.resolve_file_id(&params.text_document.uri)?;
         let hints = inlay_hints(
@@ -909,6 +991,10 @@ pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
         "textDocument/inlayHint" => {
             let p = parse_or_err!(InlayHintParams);
             ok_resp(id, engine.handle_inlay_hints(p))
+        }
+        "textDocument/semanticTokens/full" => {
+            let p = parse_or_err!(SemanticTokensParams);
+            ok_resp(id, engine.handle_semantic_tokens_full(p))
         }
         other => Response::new_err(
             id,

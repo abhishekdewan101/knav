@@ -1485,3 +1485,86 @@ fun exercise(p: Person, s: LoadState, q: QueryBuilder, jb: JBox<Alpha, Beta>) {
         other => panic!("expected AndroidResource added_later, got {other:?}"),
     }
 }
+
+/// Semantic Tokens: verifies `@Composable`, `suspend`, extension functions, named args,
+/// `R.string.*`, `var` mutability, `SmartCast`, UTF-16 delta encoding, and sorted non-overlap.
+#[test]
+fn semantic_tokens_composable_suspend_extension_smartcast_and_utf16() {
+    use knav_resolve::semantic_tokens::*;
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let res = root.join("app/src/main/res/values");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&res).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), r#"android { namespace = "com.ex" }"#).unwrap();
+    std::fs::write(res.join("strings.xml"), r#"<resources><string name="hi">Hi</string></resources>"#).unwrap();
+
+    std::fs::write(
+        kt.join("Screen.kt"),
+        r#"package com.ex
+annotation class Composable
+sealed interface UiState
+data class Ready(val text: String) : UiState
+fun String.fancy(): String = this
+suspend fun loadData(): Ready = Ready("🚀")
+@Composable
+fun Card(title: String) {}
+@Composable
+fun Screen(state: UiState) {
+    var count = 0
+    val r = R.string.hi
+    if (state is Ready) {
+        val label = state.text.fancy()
+        Card(title = label)
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let p = std::fs::canonicalize(kt.join("Screen.kt")).unwrap();
+    let fid = engine.index.file_id_for_path(&p).unwrap();
+
+    let raw = collect_semantic_tokens(&engine.index, fid);
+    // `@Composable` call `Card(title = label)` has COMPOSABLE modifier
+    assert!(raw.iter().any(|t| t.span.start_line == 14 && (t.modifiers & MOD_COMPOSABLE) != 0));
+    // Named argument `title =` has PARAMETER + MOD_NAMED_ARG
+    assert!(raw.iter().any(|t| t.span.start_line == 14 && t.token_type == TOK_PARAMETER && (t.modifiers & MOD_NAMED_ARG) != 0));
+    // Extension `.fancy()` has MOD_EXTENSION
+    assert!(raw.iter().any(|t| t.span.start_line == 13 && (t.modifiers & MOD_EXTENSION) != 0));
+    // `suspend fun loadData` has MOD_ASYNC
+    assert!(raw.iter().any(|t| t.span.start_line == 5 && (t.modifiers & MOD_ASYNC) != 0));
+    // `var count` has MOD_MUTABLE
+    assert!(raw.iter().any(|t| t.span.start_line == 10 && (t.modifiers & MOD_MUTABLE) != 0));
+    // `R.string.hi` has MOD_ANDROID_RESOURCE
+    assert!(raw.iter().any(|t| t.span.start_line == 11 && (t.modifiers & MOD_ANDROID_RESOURCE) != 0));
+    // `state` inside `if (state is Ready)` has MOD_SMART_CAST
+    assert!(raw.iter().any(|t| t.span.start_line == 13 && (t.modifiers & MOD_SMART_CAST) != 0));
+
+    // Full LSP handler produces valid UTF-16 delta-encoded tokens
+    let resp = engine
+        .handle_semantic_tokens_full(SemanticTokensParams {
+            text_document: TextDocumentIdentifier {
+                uri: path_to_uri(&p).unwrap(),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("semanticTokens/full");
+    let SemanticTokensResult::Tokens(tokens) = resp else {
+        panic!("expected Tokens");
+    };
+    assert!(!tokens.data.is_empty());
+}

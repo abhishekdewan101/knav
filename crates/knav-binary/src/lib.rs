@@ -30,6 +30,7 @@ pub struct BinaryMember {
     pub is_method: bool,
     pub is_static: bool,
     pub is_suspend: bool,
+    pub is_composable: bool,
     pub receiver_type: Option<String>,
     pub param_types: Vec<String>,
     pub return_type: String,
@@ -58,7 +59,7 @@ struct CachedJarData {
     classes: Vec<BinaryClass>,
 }
 
-const CACHE_FORMAT_VERSION: u32 = 6;
+const CACHE_FORMAT_VERSION: u32 = 7;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -457,6 +458,7 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
             });
 
             let is_suspend = kt_info.map_or(false, |k| k.is_suspend) || has_continuation;
+            let is_composable = m.descriptor.contains("Landroidx/compose/runtime/Composer;");
             let receiver_type = kt_info.and_then(|k| k.receiver_type.clone());
             // When Kotlin metadata marks an extension function on a FileFacade, params[0] in JVM bytecode IS the receiver
             let jvm_first_param = params.first().cloned();
@@ -473,6 +475,7 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                 is_method: true,
                 is_static,
                 is_suspend,
+                is_composable,
                 receiver_type: receiver_type.clone(),
                 param_types: params,
                 return_type: return_type.clone(),
@@ -517,6 +520,7 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                             is_method: false,
                             is_static: true,
                             is_suspend: false,
+                            is_composable,
                             receiver_type: prop_recv,
                             param_types: Vec::new(),
                             return_type: prop_ret,
@@ -536,6 +540,7 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                 is_method: false,
                 is_static: (f.access_flags & ACC_STATIC) != 0,
                 is_suspend: false,
+                is_composable: false,
                 receiver_type: None,
                 param_types: Vec::new(),
                 return_type: jvm_descriptor_to_kotlin(&f.descriptor),
@@ -554,6 +559,7 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                         is_method: false,
                         is_static: kind == BinaryClassKind::FileFacade,
                         is_suspend: false,
+                        is_composable: false,
                         receiver_type: p.receiver_type.clone(),
                         param_types: Vec::new(),
                         return_type: p.return_type.clone().unwrap_or_else(|| "Any".to_string()),
@@ -849,6 +855,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         is_method,
         is_static: false,
         is_suspend: false,
+        is_composable: false,
         receiver_type: None,
         param_types: Vec::new(),
         return_type: ret.to_string(),
@@ -998,6 +1005,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             is_method: true,
             is_static: true,
             is_suspend: false,
+            is_composable: false,
             receiver_type: None,
             param_types: Vec::new(),
             return_type: ret.to_string(),

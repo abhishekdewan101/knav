@@ -1,19 +1,97 @@
 {
   "auto_install_extensions": {
     "kotlin": true,
-    "java": true
+    "java": true,
+    "xml": true,
+    "toml": true,
+    "comment": true
+  },
+  "file_types": {
+    "Kotlin": ["*.gradle.kts"],
+    "Properties": ["*.pro", "proguard-rules.pro"]
   },
   "inlay_hints": {
     "enabled": true,
-    "show_type_hints": true
+    "show_type_hints": true,
+    "show_parameter_hints": false,
+    "show_other_hints": false
   },
   "languages": {
     "Kotlin": {
+      "semantic_tokens": "combined",
       "language_servers": ["kotlin-lsp", "!kotlin-language-server"]
     },
     "Java": {
+      "semantic_tokens": "combined",
       "language_servers": ["jdtls"]
+    },
+    "Gradle": {
+      "language_servers": ["!gradle-language-server"]
+    },
+    "Gradle KTS": {
+      "semantic_tokens": "combined",
+      "language_servers": ["kotlin-lsp", "!gradle-language-server"]
     }
+  },
+  "global_lsp_settings": {
+    "semantic_token_rules": [
+      {
+        "token_type": "function",
+        "token_modifiers": ["composable"],
+        "style": ["function.composable", "function"],
+        "foreground_color": "#57B9A5"
+      },
+      {
+        "token_type": "method",
+        "token_modifiers": ["composable"],
+        "style": ["function.composable", "function"],
+        "foreground_color": "#57B9A5"
+      },
+      {
+        "token_modifiers": ["extension"],
+        "font_style": "italic"
+      },
+      {
+        "token_modifiers": ["async"],
+        "foreground_color": "#6BC4E8",
+        "font_style": "italic"
+      },
+      {
+        "token_type": "parameter",
+        "token_modifiers": ["namedArgument"],
+        "foreground_color": "#6FA8DC"
+      },
+      {
+        "token_modifiers": ["androidResource"],
+        "foreground_color": "#C69CF5",
+        "font_style": "italic"
+      },
+      {
+        "token_modifiers": ["smartCast"],
+        "background_color": "#1E3A2F"
+      },
+      {
+        "token_modifiers": ["mutable"],
+        "underline": true
+      },
+      {
+        "token_modifiers": ["deprecated"],
+        "strikethrough": true
+      },
+      {
+        "token_type": "interface",
+        "foreground_color": "#7AC79B"
+      },
+      {
+        "token_type": "decorator",
+        "foreground_color": "#D9C35B"
+      },
+      {
+        "token_type": "enumMember",
+        "foreground_color": "#C69CF5",
+        "font_style": "italic"
+      }
+    ]
   },
   "lsp": {
     "kotlin-lsp": {

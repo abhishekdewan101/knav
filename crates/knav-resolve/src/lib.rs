@@ -1,6 +1,7 @@
 pub mod hover;
 pub mod references;
 pub mod resolve;
+pub mod semantic_tokens;
 pub mod types;
 
 pub use hover::{format_decl_signature, hover_at, inlay_hints, HoverInfo, InlayTypeHint};
@@ -13,6 +14,9 @@ pub use references::{
 pub use resolve::{
     resolve_at, resolve_at_with_mode, resolve_occurrence, resolve_occurrence_with_mode,
     resolve_type_definition, resolve_type_target, ResolveMode, ResolvedTarget, TargetIdentity,
+};
+pub use semantic_tokens::{
+    collect_semantic_tokens, SemanticTokenSpan, SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
 };
 pub use types::TypeExpr;
 
