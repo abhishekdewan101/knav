@@ -285,11 +285,11 @@ impl<'a> KtCtx<'a> {
                             }
                         }
                         "annotation" => {
-                            let ann = self.text(m).trim();
-                            if ann == "@Composable" || ann.starts_with("@Composable(") || ann.ends_with(".Composable") {
+                            let ann_name = annotation_simple_name(self.text(m));
+                            if ann_name == "Composable" {
                                 mods.is_composable = true;
                             }
-                            if ann == "@Deprecated" || ann.starts_with("@Deprecated(") || ann.contains(".Deprecated") {
+                            if ann_name == "Deprecated" || ann_name == "DeprecatedSinceKotlin" {
                                 mods.is_deprecated = true;
                             }
                         }
@@ -449,6 +449,53 @@ impl<'a> KtCtx<'a> {
             });
         }
 
+        // Collect exact allowed spans for non-val/var primary constructor parameters:
+        // Kotlin allows them ONLY in the primary constructor itself (default values),
+        // delegation specifiers, `init` blocks (`anonymous_initializer`), and member property
+        // initializers/delegates (NEVER in getters/setters, secondary constructors, methods, or nested classes).
+        let mut ctor_param_allowed_spans: Vec<TextSpan> = Vec::new();
+        {
+            let mut sc = node.walk();
+            for ch in node.children(&mut sc) {
+                match ch.kind() {
+                    "primary_constructor" | "delegation_specifier" => {
+                        ctor_param_allowed_spans.push(self.span(ch));
+                    }
+                    "class_body" | "enum_class_body" => {
+                        let mut bc = ch.walk();
+                        for member in ch.children(&mut bc) {
+                            match member.kind() {
+                                "anonymous_initializer" => {
+                                    ctor_param_allowed_spans.push(self.span(member));
+                                }
+                                "property_declaration" => {
+                                    let mut seen_eq_or_by = false;
+                                    let mut pc = member.walk();
+                                    for sub in member.children(&mut pc) {
+                                        match sub.kind() {
+                                            "=" | "by" => seen_eq_or_by = true,
+                                            "property_delegate" => {
+                                                ctor_param_allowed_spans.push(self.span(sub));
+                                                break;
+                                            }
+                                            "getter" | "setter" => break,
+                                            _ if seen_eq_or_by && is_code_node(sub) => {
+                                                ctor_param_allowed_spans.push(self.span(sub));
+                                                break;
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         // Register non-val/var primary constructor parameters as locals in class scope + emit DeclName
         for p in self.decls[decl_idx as usize].params.clone() {
             if !ctor_prop_names.contains(&p.name)
@@ -457,6 +504,10 @@ impl<'a> KtCtx<'a> {
                     .iter()
                     .any(|l| l.name == p.name && l.scope_span == full_span)
             {
+                let mut allowed = ctor_param_allowed_spans.clone();
+                if allowed.is_empty() {
+                    allowed.push(p.span);
+                }
                 self.occurrences.push(IdentOccurrence {
                     name: p.name.clone(),
                     span: p.span,
@@ -476,6 +527,7 @@ impl<'a> KtCtx<'a> {
                     is_param: true,
                     is_implicit: false,
                     is_mutable: false,
+                    allowed_spans: allowed,
                 });
             }
         }
@@ -819,6 +871,7 @@ impl<'a> KtCtx<'a> {
                 is_param: true,
                 is_implicit: false,
                 is_mutable: false,
+                allowed_spans: Vec::new(),
             });
         }
 
@@ -874,6 +927,7 @@ impl<'a> KtCtx<'a> {
                 is_param: true,
                 is_implicit: false,
                 is_mutable: false,
+                allowed_spans: Vec::new(),
             });
         }
         let mut c = node.walk();
@@ -897,6 +951,7 @@ impl<'a> KtCtx<'a> {
         let (vis, mut mods) = self.extract_modifiers(node);
         let doc = self.extract_kdoc(node);
         let mut var_decls: Vec<(Node, Option<String>)> = Vec::new();
+        let mut is_destructured = false;
         let mut receiver_type = None;
         let mut init_node = None;
         let mut seen_eq_or_by = false;
@@ -921,11 +976,29 @@ impl<'a> KtCtx<'a> {
                     }
                 }
                 "multi_variable_declaration" => {
+                    is_destructured = true;
                     let mut mc = child.walk();
                     for sub in child.children(&mut mc) {
                         if sub.kind() == "variable_declaration" {
                             if let Some(pair) = self.extract_var_decl(sub) {
                                 var_decls.push(pair);
+                            }
+                        }
+                    }
+                }
+                "getter" => {
+                    let (_, gmods) = self.extract_modifiers(child);
+                    mods.is_composable |= gmods.is_composable;
+                    mods.is_deprecated |= gmods.is_deprecated;
+                    let mut gc = child.walk();
+                    for gch in child.children(&mut gc) {
+                        if gch.kind() == "annotation" {
+                            let ann_name = annotation_simple_name(self.text(gch));
+                            if ann_name == "Composable" {
+                                mods.is_composable = true;
+                            }
+                            if ann_name == "Deprecated" || ann_name == "DeprecatedSinceKotlin" {
+                                mods.is_deprecated = true;
                             }
                         }
                     }
@@ -950,19 +1023,34 @@ impl<'a> KtCtx<'a> {
                 .map(|p| self.span(p))
                 .unwrap_or_else(|| self.span(node));
             let visible_from = node.end_byte() as u32;
-            for (vnode, vtype) in &var_decls {
+            for (comp_idx, (vnode, vtype)) in var_decls.iter().enumerate() {
                 let vname = self.text(*vnode).to_string();
                 let vspan = self.span(*vnode);
+                let (decl_ty, bind_hint) = if is_destructured {
+                    let base_hint = init_hint
+                        .clone()
+                        .or_else(|| inferred_type.clone().map(InitExprHint::KnownType));
+                    (
+                        vtype.clone(),
+                        base_hint.map(|inner| InitExprHint::DestructuredComponent {
+                            inner: Box::new(inner),
+                            index: comp_idx,
+                        }),
+                    )
+                } else {
+                    (vtype.clone().or_else(|| inferred_type.clone()), init_hint.clone())
+                };
                 self.locals.push(LocalBinding {
                     name: vname.clone(),
                     decl_span: vspan,
                     scope_span,
                     visible_from_byte: visible_from,
-                    declared_type: vtype.clone().or_else(|| inferred_type.clone()),
-                    init_hint: init_hint.clone(),
+                    declared_type: decl_ty,
+                    init_hint: bind_hint,
                     is_param: false,
                     is_implicit: false,
                     is_mutable,
+                    allowed_spans: Vec::new(),
                 });
                 self.occurrences.push(IdentOccurrence {
                     name: vname,
@@ -1094,6 +1182,7 @@ impl<'a> KtCtx<'a> {
                 is_param: false,
                 is_implicit: false,
                 is_mutable: false,
+                allowed_spans: Vec::new(),
             });
             self.occurrences.push(IdentOccurrence {
                 name: vname,
@@ -1161,6 +1250,7 @@ impl<'a> KtCtx<'a> {
                         is_param: false,
                         is_implicit: false,
                         is_mutable: false,
+                        allowed_spans: Vec::new(),
                     });
                     self.occurrences.push(IdentOccurrence {
                         name: vname,
@@ -1459,6 +1549,7 @@ impl<'a> KtCtx<'a> {
                 is_param: true,
                 is_implicit: false,
                 is_mutable: false,
+                allowed_spans: Vec::new(),
             });
             self.occurrences.push(IdentOccurrence {
                 name: vname,
@@ -1513,6 +1604,7 @@ impl<'a> KtCtx<'a> {
                 is_param: true,
                 is_implicit: false,
                 is_mutable: false,
+                allowed_spans: Vec::new(),
             });
             self.occurrences.push(IdentOccurrence {
                 name: pname,
@@ -1795,6 +1887,7 @@ impl<'a> KtCtx<'a> {
                                 is_param: true,
                                 is_implicit: false,
                                 is_mutable: false,
+                                allowed_spans: Vec::new(),
                             });
                             self.occurrences.push(IdentOccurrence {
                                 name: vname,
@@ -1829,6 +1922,7 @@ impl<'a> KtCtx<'a> {
                                         is_param: true,
                                         is_implicit: false,
                                         is_mutable: false,
+                                        allowed_spans: Vec::new(),
                                     });
                                     self.occurrences.push(IdentOccurrence {
                                         name: vname,
@@ -1864,6 +1958,7 @@ impl<'a> KtCtx<'a> {
                     is_param: true,
                     is_implicit: true,
                     is_mutable: false,
+                    allowed_spans: Vec::new(),
                 });
             }
         }
@@ -2600,12 +2695,34 @@ fn clean_type_text(s: &str) -> String {
     s.trim().replace('\n', " ")
 }
 
+fn annotation_simple_name(raw: &str) -> &str {
+    let s = raw.trim().trim_start_matches('@');
+    let s = match s.split_once(':') {
+        Some((target, rest))
+            if !target.is_empty() && target.chars().all(|c| c.is_ascii_alphabetic()) =>
+        {
+            rest.trim_start()
+        }
+        _ => s,
+    };
+    let s = s.split(|c| c == '(' || c == '<').next().unwrap_or(s).trim();
+    s.rsplit('.').next().unwrap_or(s)
+}
+
 fn strip_type_args(s: &str) -> String {
-    let trimmed = s.trim();
-    match trimmed.find('<') {
-        Some(idx) => trimmed[..idx].trim().to_string(),
-        None => trimmed.to_string(),
+    let mut out = String::with_capacity(s.len());
+    let mut depth = 0i32;
+    let mut prev = '\0';
+    for ch in s.trim().chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' if prev != '-' && depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+        prev = ch;
     }
+    out.trim().to_string()
 }
 
 fn clean_kdoc(raw: &str) -> String {

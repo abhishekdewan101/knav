@@ -1,25 +1,26 @@
 # AGENTS.md — Engineering Guide for Future Agents & Contributors
 
-This document is the authoritative onboarding and operational guide for any AI coding agent or human contributor working on **`knav`**. Read this before making edits.
+This document is the authoritative onboarding, invariants, and handoff guide for any AI coding agent or human contributor working on **`knav`**. Read this end-to-end before modifying code.
 
 ---
 
 ## 1. Mission & Non-Negotiable Principles
 
-`knav` is a **zero-JVM**, pure-Rust Language Server (LSP 3.17) for multi-module **Kotlin, Jetpack Compose, Java, and Android** codebases (100s of modules) targeting **Zed** and **Neovim**.
+`knav` is a **zero-JVM**, pure-Rust Language Server (LSP 3.17) and Zed syntax-highlighting suite for multi-module **Kotlin, Jetpack Compose, Java, and Android** codebases (100s of modules) targeting **Zed** and **Neovim**.
 
 **Core priorities:**
-1. **Speed & low memory:** Sub-second cold startup, <100ms warm startup, sub-millisecond median navigation/hover/reference latency, zero Gradle daemon wait.
-2. **Semantic safety for refactoring & references:** Never silently corrupt code on `rename`, never emit overlapping `TextEdit`s, never cross unrelated types in `findReferences` or `plan_rename`, and never modify external library sources/stubs.
-3. **Regression-gated changes:** Every bug fix or feature MUST come with a targeted regression test and MUST pass `./scripts/run-regression.sh`.
+1. **Speed & low memory:** Sub-second cold startup, <100 ms warm startup, sub-millisecond median navigation/hover/reference latency, zero Gradle daemon wait.
+2. **Semantic safety for refactoring & references:** Never silently corrupt code on `rename`, never emit overlapping `TextEdit`s, never cross unrelated types or ambiguous overloads in `findReferences` or `plan_rename`, and never modify external library sources/stubs.
+3. **Regression-gated changes:** Every bug fix or feature MUST come with a targeted regression test and MUST pass `./scripts/run-regression.sh` with zero compiler warnings.
 
 **Explicit non-goals (do NOT add these):**
 - Never invoke `gradle` / `kotlinc` / JVM synchronously during LSP `initialize` or query handling.
 - Do not sacrifice startup or query latency to chase full compiler diagnostics.
+- Never weaken Zed's Workspace Trust settings (do NOT set `trust_all_worktrees` in editor configs).
 
 ---
 
-## 2. Workspace Layout (8-Crate Strict DAG)
+## 2. Workspace Layout (8-Crate Strict DAG + Editor Assets)
 
 ```
 knav-cli  ──► knav-lsp ──► knav-resolve ──► knav-index ──┬──► knav-project
@@ -28,45 +29,85 @@ knav-cli  ──► knav-lsp ──► knav-resolve ──► knav-index ──�
                                                          └──► knav-syntax
 ```
 
-| Crate | Path | Responsibility |
+| Component | Path | Responsibility |
 | --- | --- | --- |
-| `knav-project` | `crates/knav-project` | Tier-0 static Gradle discovery (`gradle_static.rs`: Kotlin & Groovy DSL, `libs.versions.toml` with out-of-order sections + `[bundles]`, `projects.*` accessors, `includeBuild`, namespaces), Tier-1 `.knav/project.json` loader (`json_model.rs`), Android SDK & Gradle cache JAR/AAR discovery (`sdk.rs`), and precomputed O(1) `module_ranks`. |
-| `knav-android` | `crates/knav-android` | Parallel `roxmltree` + filesystem indexer for `res/` (`strings`, `colors`, `drawables`, `layouts`/`@+id`, `dimens`, `styles`, etc.) with UTF-8-safe preview truncation and strict/non-transitive namespace lookup. |
-| `knav-binary` | `crates/knav-binary` | Pure-Rust JVMS Ch. 4 `.class` bytecode reader, Kotlin `@Metadata` BitEncoding + protobuf decoder (`kotlin_meta.rs`), `.jar`/`.aar` (`classes.jar`) indexer with `postcard` disk cache (`CACHE_FORMAT_VERSION`), and `*-sources.jar` / Kotlin stub materializer. |
-| `knav-syntax` | `crates/knav-syntax` | Parallel Tree-sitter CST extractors (`kotlin.rs` using `brokk-tree-sitter-kotlin`, `java.rs` using `tree-sitter-java`) emitting `ParsedFileSummary` (`decls`, `occurrences`, `locals`, `smart_casts`, `has_non_ascii`). |
-| `knav-index` | `crates/knav-index` | `WorkspaceIndex` holding `files`, `path_to_file`, `fqn_to_decls`, `name_to_decls`, `pkg_to_decls`, `extension_by_name`, `members_by_parent`, `subtypes_by_super`, O(1) `FxHashSet<FileId>` inverted posting lists (`ident_to_files`, `alias_to_files`), persistent `.knav/cache/workspace_files.bin` (`WORKSPACE_CACHE_VERSION`), `canonicalize_best_effort`, and incremental `update_file`/`remove_file`. |
-| `knav-resolve` | `crates/knav-resolve` | `ResolveMode::{Lenient, Strict}` semantic resolver (`resolve.rs`), `TypeExpr` generic parser/formatter/substitutor + stdlib reactive steps (`types.rs`), semantically verified `find_references`, `find_implementations`, `call_hierarchy_*`, `type_hierarchy_*`, `can_rename_at`, `plan_rename` (`references.rs`), and `hover_at`/`inlay_hints` (`hover.rs`). |
-| `knav-lsp` | `crates/knav-lsp` | Transport-independent `LspEngine` + `lsp-server` stdio loop (`lib.rs`), URI codec (`uri.rs`), bidirectional UTF-16↔UTF-8 codec + `LineIndex` (`utf16.rs`), E2E tests (`tests/lsp_e2e.rs`), and adversarial regression suite (`tests/adversarial_regressions.rs`). |
+| `knav-project` | `crates/knav-project` | Tier-0 static Gradle discovery (`gradle_static.rs`: Kotlin & Groovy DSL, `libs.versions.toml` with quoted brackets/hashes + out-of-order sections + `[bundles]`, `projects.*` accessors, `includeBuild`, namespaces), Tier-1 `.knav/project.json` loader (`json_model.rs`), Android SDK & Gradle cache JAR/AAR discovery (`sdk.rs`, excluding KMP metadata-only `-all.jar` archives and selecting largest primary JAR deterministically), and precomputed O(1) `module_ranks`. |
+| `knav-android` | `crates/knav-android` | Parallel `roxmltree` + filesystem indexer for `res/` (`strings`, `colors`, `drawables`, `layouts`/`@+id`, `dimens`, `styles`, etc.) with UTF-8-safe preview truncation, strict/non-transitive namespace lookup, and live `didSave`/`didChangeWatchedFiles` XML re-indexing. |
+| `knav-binary` | `crates/knav-binary` | Pure-Rust JVMS Ch. 4 `.class` bytecode reader (`classfile.rs`), Kotlin `@Metadata` BitEncoding + protobuf decoder (`kotlin_meta.rs`, including `param_count` for overload scoring, `FileFacade` top-level/extension functions & properties, AND non-static member extensions like `RowScope.weight` / `BoxScope.align`), `.jar`/`.aar` (`classes.jar`) indexer with `postcard` disk cache (`CACHE_FORMAT_VERSION = 11`), `lookup_member_extensions_on`, and `*-sources.jar` / Kotlin stub materializer. |
+| `knav-syntax` | `crates/knav-syntax` | Parallel Tree-sitter CST extractors (`kotlin.rs` using `brokk-tree-sitter-kotlin`, `java.rs` using `tree-sitter-java`) emitting `ParsedFileSummary` (`decls`, `occurrences`, `locals`, `smart_casts`, `has_non_ascii`), plus compile-time validation test `zed_kotlin_highlights_query_compiles_cleanly` for `editors/zed-extension/languages/kotlin/highlights.scm`. |
+| `knav-index` | `crates/knav-index` | `WorkspaceIndex` holding `files`, `path_to_file`, `fqn_to_decls`, `name_to_decls`, `pkg_to_decls`, `extension_by_name`, `members_by_parent`, `subtypes_by_super` (including import-aliased & typealias supertypes), O(1) `FxHashSet<FileId>` inverted posting lists (`ident_to_files`, `alias_to_files`), persistent `.knav/cache/workspace_files.bin` (`WORKSPACE_CACHE_VERSION = 10`), `canonicalize_best_effort`, and clean incremental `update_file`/`remove_file` (with full cleanup in `remove_file_from_tables`). |
+| `knav-resolve` | `crates/knav-resolve` | `ResolveMode::{Lenient, Strict}` semantic resolver (`resolve.rs`), `TypeExpr` arrow-safe generic parser/formatter/substitutor + stdlib reactive steps (`types.rs`), semantically verified `find_references`, `find_implementations`, `call_hierarchy_{incoming,outgoing}`, `type_hierarchy_{supertypes,subtypes}`, shared `can_rename_at`, `plan_rename` (`references.rs`), `hover_at`/`inlay_hints` (`hover.rs`), and LSP 3.17 `collect_semantic_tokens` (`semantic_tokens.rs`). |
+| `knav-lsp` | `crates/knav-lsp` | Transport-independent `LspEngine` + `lsp-server` stdio loop (`lib.rs`), URI codec (`uri.rs`), bidirectional UTF-16↔UTF-8 codec + `LineIndex` (`utf16.rs`), E2E tests (`tests/lsp_e2e.rs`), and 41-test adversarial regression suite (`tests/adversarial_regressions.rs`). |
 | `knav-cli` | `crates/knav-cli` | `knav` CLI binary (`serve`, `--stdio`, `inspect`, `index`, `stats`, `bench --gate`, `verify`, `gen-synth`). |
+| Zed Extension & Highlighting | `editors/zed-extension/`, `editors/zed/`, `scripts/install-zed-highlights.sh` | Upgraded Tree-sitter `highlights.scm` (Kotlin + Gradle KTS), `semantic_token_rules.json` (Jetpack Compose `@Composable` magenta/pink, `suspend`, extensions, Android `R.*`, mutable `var` underline, `@Deprecated` strikethrough, smart casts, named args), and installer script into Zed's installed extensions directory. |
 
 ---
 
 ## 3. Critical Architectural Invariants (DO NOT BREAK)
 
-1. **`ResolveMode::Lenient` vs `ResolveMode::Strict`:**
-   - `Lenient` is ONLY for interactive go-to-definition and hover (may use global name fallbacks when a receiver type is opaque).
-   - `Strict` MUST be used for `findReferences`, `callHierarchy`, `can_rename_at` (`prepareRename`), and `plan_rename` (`rename`). It NEVER guesses across unrelated types.
-2. **`prepareRename` and `rename` MUST share `can_rename_at`:**
-   - Both `LspEngine::handle_prepare_rename` and `plan_rename` call `knav_resolve::can_rename_at`. Never duplicate admissibility checks between them.
-   - Rename MUST reject: external/binary symbols, `AndroidResource`, implicit lambda `it` (`lb.is_implicit`), import-alias usages (`occ.name != target_orig_name`), shared overloaded `ImportRef`s, and Kotlin/Java hard keywords.
-   - `plan_rename` MUST emit strictly sorted, deduplicated, non-overlapping `RenameEdit`s.
-3. **Primary constructor `val`/`var` single identity:**
-   - Primary constructor `val`/`var` properties are registered ONLY as `DeclKind::Property` members (NEVER as duplicate `LocalBinding`s). Internal uses, external `obj.prop` accesses, AND `Cls(prop = ...)` `NamedArg` sites all resolve to the same `ResolvedTarget::WorkspaceDecl(prop_did)`.
-   - Non-`val`/`var` primary ctor params, function params, and secondary ctor params are `LocalBinding`s; cross-file `NamedArg` sites resolve to `ResolvedTarget::NamedParam` and are included by `find_references_for_local` / `plan_rename`.
-4. **Smart casts MUST NOT hijack symbol identity:**
-   - `when (x) { is Sub -> ... }` and `if (x is Sub) { ... }` record `SmartCast` entries on `ParsedFileSummary` (NOT synthetic `LocalBinding`s). Type inference checks `find_smart_cast`, while go-to-definition, `find_references`, and `plan_rename` on `x` still resolve to the true declaration of `x`.
-5. **External library isolation (`is_external`) & deletion lifecycle (`is_deleted`):**
-   - Files outside `project.root` or inside `.knav/cache` or `$ANDROID_HOME/sources` are marked `is_external = true` and NEVER inserted into workspace lookup maps (`fqn_to_decls`, `ident_to_files`, `search_symbols`, etc.).
-   - `remove_file` sets `is_deleted = true` and removes from lookup tables so `rebuild_tables` NEVER resurrects deleted files.
-   - Always use `canonicalize_best_effort(path)` (NOT raw `std::fs::canonicalize`) so unsaved new files and already-deleted files resolve symlinks like macOS `/var` → `/private/var`.
-6. **O(1) ASCII fast-path for LSP UTF-16 mapping:**
-   - `ParsedFileSummary.has_non_ascii` is computed once at parse time.
-   - When `!has_non_ascii`, `lsp_pos_to_utf8` and `span_to_lsp_range` MUST return immediately in O(1) with ZERO disk reads.
-   - For non-ASCII files, batch handlers (`documentSymbol`, `references`, `workspace/symbol`, `rename`, `inlayHint`) MUST use `utf16::LineIndex` cached per file per request so conversion is O(N) instead of O(N×L).
-7. **Disk cache versioning (MANDATORY on schema changes):**
-   - If you change ANY serialized struct in `knav-syntax::model` (`ParsedFileSummary`, `DeclSummary`, `LocalBinding`, `SmartCast`, `IdentOccurrence`, `InitExprHint`), you MUST bump `WORKSPACE_CACHE_VERSION` in `crates/knav-index/src/lib.rs`.
-   - If you change ANY serialized struct in `knav-binary` (`BinaryClass`, `BinaryMember`, `JarCacheFile`), you MUST bump `CACHE_FORMAT_VERSION` in `crates/knav-binary/src/lib.rs`.
-   - Failing to bump cache versions causes stale `.knav/cache/*.bin` files to fail deserialization or silently serve outdated metadata.
+### 3.1 Dual Resolution Modes (`ResolveMode::Lenient` vs `ResolveMode::Strict`)
+- **`Lenient`** is ONLY for interactive go-to-definition (`textDocument/definition`), `typeDefinition`, and `hover`: may fall back globally when a receiver type is opaque, and jumps to `operator fun invoke` on callable property/local invocations.
+- **`Strict`** MUST be used for:
+  - `find_references` (both cursor resolution AND workspace occurrence verification)
+  - `can_rename_at` (`prepareRename`) & `plan_rename` (`rename`)
+  - `call_hierarchy_{incoming,outgoing}` & `type_hierarchy_{supertypes,subtypes}`
+  - `collect_semantic_tokens` (prevents false-positive highlighting on unresolved symbols)
+- In `Strict` mode:
+  - Never perform global workspace-wide fallback across unrelated types/packages.
+  - Preserve `LocalVar` / `Property` identity on `operator fun invoke` calls (`localGreeter("a")` stays bound to `localGreeter` so `references`/`rename` unify cleanly; `resolve_named_arg_target` still resolves `invoke` on `LocalVar`/`Property` for named arguments like `g(greeting = "hi")`).
+  - Only match extensions that are in enclosing dispatch scope, explicitly/wildcard imported, same-package, or implicit Kotlin stdlib (`kotlin.*`, `kotlin.collections.*`, `kotlin.text.*`, `kotlin.sequences.*`, `kotlin.ranges.*`, `kotlin.io.*`).
+
+### 3.2 Rename Safety & `prepareRename` / `rename` Parity
+- Both `LspEngine::handle_prepare_rename` and `plan_rename` call **`knav_resolve::can_rename_at`**. Never duplicate admissibility checks between them.
+- `can_rename_at` MUST reject:
+  1. External/binary symbols (`BinarySymbol` or `file.is_external`) and `AndroidResource`.
+  2. Implicit lambda parameter `it` (`lb.is_implicit`), synthesized `data class` `.copy(...)`, and import-alias usages (`occ.name != target_orig_name`).
+  3. Kotlin and Java hard keywords (`is_hard_keyword`).
+  4. **Overlapping-arity function overloads** (`has_same_arity_sibling_overload` using `arity_range` accounting for default parameters & `vararg`/`...` spread parameters) across:
+     - Same class / companion (except identical-signature class-vs-companion pairs like `Tok.reset()` vs `Tok.Companion.reset()`, which never collide)
+     - Supertype & subtype hierarchies (including diamond / multi-interface hierarchies via bidirectional fixed-point BFS in `collect_override_family`)
+     - Member vs extension on the receiver hierarchy
+     - Subtype/supertype extension receivers & generic-erased/nullable receivers (`receivers_may_collide` resolves workspace `DeclId`s first so distinct named companions like `Alpha.Factory` vs `Beta.Factory` do NOT falsely collide)
+     - Cross-package extensions (`extension_by_name`) and cross-package co-imported non-extension top-level/object functions (`file_brings_decl_in_unqualified_scope`)
+     - `Outer` vs `inner class Inner` member extensions (`hosts_can_share_dispatch_scope`)
+  5. **Overloaded functions (even distinct-arity)** when:
+     - Cursor is on `OccKind::ImportRef` or `OccKind::CallableRef`
+     - ANY `OccKind::CallableRef` (`::bar`, `Foo::bar`) in the workspace resolves to ANY overload in the overload set (not just the target overload!)
+     - Any caller relies on a shared explicit `import pkg.fn` or `import pkg.Obj.fn` (top-level, `object`/`companion` methods, or extensions)
+  6. **Same-FQN type + factory function pairs** (`class Person(...)` + `fun Person(...)`) when renaming from a shared `ImportRef`, when constructor/factory arities overlap, or when a cross-package caller relies on shared `import pkg.Person`.
+  7. **Overloaded function parameter renames** (`check_param_overload_collision`) when an overlapping-arity sibling overload shares the parameter name and ambiguous `NamedArg` call sites exist.
+- Override parameter unification (`find_references_for_local`) MUST match strictly by parameter index (`fd.params.get(pi).filter(|p| p.name == name)`) — never fall back to scanning by name at a different parameter position (swapped override parameters!).
+- `plan_rename` MUST emit strictly sorted, deduplicated, non-overlapping `RenameEdit`s.
+
+### 3.3 Arity-Aware Resolution & Priority Ordering
+- `resolve_fqn_target` takes `(..., arg_count: Option<u16>, types_only: bool)`: pass `occ.arg_count` from call sites (`resolve_qualified` Step 1, `resolve_unqualified_expr` Steps 3 & 5) and `types_only = true` from `resolve_type_target_with_mode`.
+- `pick_best_decl` sorts by `(arity, mod_rank, gen_rank)` — exact arity ALWAYS beats closer module rank.
+- `resolve_extension_by_name` sorts by `(arity_penalty > 0, !in_dispatch, match_rank, !imported, !same_pkg, vis_rank, arity_penalty)` — exact arity ALWAYS beats subtype specificity or dispatch scope.
+- `resolve_qualified` Step 2, `resolve_unqualified_expr` Steps 2a/2b, and `resolve_member_on_type_ex` ONLY short-circuit on a workspace member when `arg_count_penalty == 0`; otherwise they retain it as a fallback and check extensions first.
+- Member extensions (`md.receiver_type.is_some()`) are NEVER returned as regular class members in `lookup_member_in_workspace_type_ex` or `lookup_member_in_binary_type`, and are kept strictly separate from regular methods in `collect_override_family` (`receiver_types_override_compatible`).
+
+### 3.4 Primary Constructor, Scoping & Smart Casts
+- **Primary constructor `val`/`var` single identity:** Registered ONLY as `DeclKind::Property` members (never duplicate `LocalBinding`s). Internal uses, external `obj.prop`, and `Cls(prop = ...)` `NamedArg` sites all resolve to the same `WorkspaceDecl(prop_did)`.
+- **Non-`val`/`var` primary constructor parameters:** Stored as `LocalBinding` with `allowed_spans` whitelisting ONLY `primary_constructor`, `delegation_specifier`s, `anonymous_initializer` (`init` blocks), and member `property_declaration` initializers/delegates (explicitly excluding `getter`/`setter`, `secondary_constructor`, member methods, and nested classes). Anonymous objects inside property initializers / `init` blocks inherit visibility automatically via byte containment.
+- **Smart casts:** `when (x) { is Sub -> ... }`, `if (x is Sub) { ... }`, `if (x !is Sub) return`, and `x is Sub && ...` record `SmartCast` spans (never synthetic `LocalBinding`s). `active_smart_cast` validates `OccKind::SimpleRef` + empty qualifier chain + declaration precedes smart-cast scope so inner shadowing bindings and `holder.state` are never mis-narrowed. `resolve_type_definition` checks `active_smart_cast` first.
+- **Nested vs `inner` class boundaries:** `enclosing_instance_type_chain` stops at non-`inner` nested classes and `companion object`s (while continuing through `EnumEntry` anonymous bodies). `enclosing_extension_receiver` stops at type/anonymous-object boundaries. `Base.Companion` is NOT inherited on type-qualified `Sub.make()` (`!static_only || curr == type_decl`).
+
+### 3.5 Binary Dependencies & Jetpack Compose Member Extensions
+- `sdk.rs` excludes KMP metadata-only `-all.jar` archives (`is_auxiliary_jar`) and picks the largest primary `.jar` deterministically so `kotlin-stdlib-X.Y.Z.jar` is never shadowed by `kotlin-stdlib-X.Y.Z-all.jar`.
+- `knav-binary` decodes BOTH static `FileFacade` extensions AND non-static member extensions (`RowScope.weight`, `BoxScope.align`, `ColumnScope.weight`, `LazyItemScope.animateItem`).
+- `resolve_binary_extension` checks `enclosing_binary_dispatch_scopes(idx, file_id, from_enclosing, at_byte, mode)` FIRST:
+  1. Enclosing trailing-lambda receiver scopes covering `at_byte` (Jetpack Compose layout/lazy/animation builders `Row`/`Column`/`Box`/`BoxWithConstraints`/`FlowRow`/`FlowColumn`/`LazyColumn`/`LazyRow`/`LazyVerticalGrid`/`item`/`items`/`AnimatedVisibility`/etc., `x.apply`/`x.run`, AND workspace functions with receiver-lambda parameters like `fun MyRow(content: RowScope.() -> Unit)`).
+  2. Enclosing extension function receiver (`@Composable fun RowScope.Demo()`).
+  3. Binary supertypes of enclosing workspace classes (`class MyScope : RowScope`).
+
+### 3.6 Incremental Lifecycle, External Isolation & UTF-16 Fast Path
+- **External library isolation (`is_external`):** Files outside `project.root` or under `.knav/cache` or `$ANDROID_HOME/sources` are never inserted into workspace lookup tables and cannot be renamed.
+- **Deletion & edit cleanup:** `remove_file_from_tables` removes every decl, occurrence, import alias, and typealias key cleanly (preventing dangling `DeclId` panics after file deletes/shrinks); `remove_file` sets `is_deleted = true` so `rebuild_tables` never resurrects tombstones.
+- **Symlink safety:** Always use `canonicalize_best_effort(path)` (never raw `std::fs::canonicalize`) so unsaved new files, deleted files, and macOS `/var` → `/private/var` symlinks match reliably (including Android XML `didSave`).
+- **O(1) ASCII fast-path:** When `!ParsedFileSummary.has_non_ascii`, `lsp_pos_to_utf8` and `span_to_lsp_range` return in O(1) with zero disk reads. For non-ASCII files, batch handlers cache `utf16::LineIndex` per file per request.
+- **Disk cache versioning (MANDATORY on schema/extractor changes):**
+  - Bump **`WORKSPACE_CACHE_VERSION`** (currently **`10`**) in `crates/knav-index/src/lib.rs` whenever ANY serialized struct in `knav-syntax::model` OR the syntax extraction output changes.
+  - Bump **`CACHE_FORMAT_VERSION`** (currently **`11`**) in `crates/knav-binary/src/lib.rs` whenever ANY serialized struct in `knav-binary` OR bytecode/metadata decoding changes.
 
 ---
 
@@ -82,49 +123,87 @@ cp target/release/knav /opt/homebrew/bin/knav
 chmod +x "$HOME/.local/bin/knav" /opt/homebrew/bin/knav
 ```
 
-### `brokk-tree-sitter-kotlin` CST Quirks
+### Zed `highlights.scm` Validation
+- **Never trust a visual read of Tree-sitter `.scm` queries alone!** Tree-sitter structural errors (like `(primary_constructor "constructor" @keyword)` where `"constructor"` is inside a child node, not a direct child) fail silently or disable highlighting in Zed.
+- Always run `cargo test -p knav-syntax zed_kotlin_highlights_query_compiles_cleanly` (compiles `editors/zed-extension/languages/kotlin/highlights.scm` against `brokk-tree-sitter-kotlin` via `tree_sitter::Query::new`), and reinstall Zed assets via `./scripts/install-zed-highlights.sh`.
+- `editors/zed/settings.json` sets `"semantic_tokens": "combined"` + `semantic_token_rules` so Tree-sitter handles keywords/strings/comments while `knav` overlays `@Composable`, `suspend`, `extension`, `androidResource`, `mutable`, `deprecated`, `smartCast`, `namedArgument`, and `defaultLibrary`.
+
+### `brokk-tree-sitter-kotlin` & `tree-sitter-java` CST Quirks
 - **`directly_assignable_expression`**: LHS of `obj.prop = x` and `obj.prop += x` is NOT `navigation_expression`; it is `directly_assignable_expression` with `navigation_suffix` children.
-- **`function_value_parameter` wraps `parameter`**: When walking parameter type/default refs in `walk_fn_params_refs`, you MUST recurse into nested `"parameter"` nodes to skip the parameter's `simple_identifier` — otherwise you emit a duplicate `OccKind::SimpleRef` at the exact same span as `OccKind::DeclName`!
-- **`interpolated_identifier`**: Inside `"Hello $name"`, `interpolated_identifier` is a leaf token whose text is `"name"` (without `$`), with NO child `simple_identifier`.
-- **Local vs member `property_declaration`**: Use the CST parent (`!matches!(parent.kind(), "source_file" | "class_body" | "enum_class_body")`), NOT `enclosing.kind.is_type()`, so `init { val tmp = 1 }` is local while `enum_entry` body members stay declarations.
+- **`function_value_parameter` wraps `parameter`**: Recurse into `"parameter"` in `walk_fn_params_refs` to skip the parameter's `simple_identifier` — otherwise you emit a duplicate `OccKind::SimpleRef` on top of `OccKind::DeclName`.
+- **`interpolated_identifier`**: Inside `"Hello $name"`, leaf token text is `"name"` (without `$`), with no child `simple_identifier`.
+- **Local vs member `property_declaration`**: Use the CST parent (`!matches!(parent.kind(), "source_file" | "class_body" | "enum_class_body")`), NOT `enclosing.kind.is_type()`.
+- **Annotations with use-site targets & getters**: `@get:Composable`, `@get:Deprecated("...")`, and `val x: Int @Composable get() = ...` must strip the `@<target>:` prefix (`annotation_simple_name`) AND inspect child `getter` modifiers/annotations in `handle_property`.
+- **Java `argument_list` comments**: `named_child_count()` in `tree-sitter-java` counts `line_comment` and `block_comment` nodes! Always use `count_java_args` to ignore comments.
+- **Java `enum_constant` bodies**: Must walk children of `enum_constant` with `Some(decl_idx)` so overrides and helper calls inside enum constant anonymous bodies are indexed.
+- **`ImportRef` emission**: Emit `OccKind::ImportRef` on the final segment of non-wildcard imports and on uppercase (type-like) intermediate/wildcard qualifiers (`Outer` in `import a.Outer.Inner` / `import a.Outer.*`), NEVER on lowercase package segments (`com`, `google`, `androidx`), which otherwise add ~16k unresolved occurrences and bloat `ident_to_files`.
+- **Function arrows in `TypeExpr`**: `->` contains `>`! Both `split_top_level_args` and `find_matching_angle` in `crates/knav-resolve/src/types.rs` (and `strip_type_args` in `kotlin.rs`) MUST ignore `>` immediately preceded by `-` so `Map<(Int) -> Unit, Item>` and `Outer<Int>.Inner` parse intact.
 
 ### Kotlin `@Metadata` Protobuf (`crates/knav-binary/src/kotlin_meta.rs`)
-Official `org.jetbrains.kotlin.metadata` (`metadata.proto`) field numbers are easy to get wrong — double-check against Kotlin's `metadata.proto` before editing:
-- `Function` / `Property`: `old_flags = 1`, `name = 2` (NOT `6`!), `return_type = 3`, `return_type_id = 9`, `receiver_type = 5`, `receiver_type_id = 10` (on `Property`), `value_parameter = 6` (on `Function`).
+Double-check field numbers against official `org.jetbrains.kotlin.metadata` (`metadata.proto`):
+- `Function` / `Property`: `old_flags = 1`, `name = 2` (NOT `6`!), `return_type = 3`, `return_type_id = 7` (`Function`) / `9` (`Property`), `receiver_type = 5`, `receiver_type_id = 8` (`Function`) / `10` (`Property`), `value_parameter = 6` (`Function`).
 - `Type`: `argument = 2`, `nullable = 3`, `class_name = 6`, `type_parameter_name = 9`.
-- Kotlin `FileFacade` classes frequently have overloaded extension functions/properties (e.g. `Int.dp`, `Float.dp`, `Double.dp`) — always store overloads as `Vec<...>` and match by receiver type!
+- `FileFacade` overloads (e.g. `Int.dp`, `Float.dp`, `Double.dp`) and `k=4` multi-file facades: always store overloads as `Vec<...>` and score by `(arity_diff, recv_rank)`; never synthesize a `Composer` receiver on top-level `@Composable val` properties.
 
 ### `lsp-server` 0.10 & `lsp-types` 0.97 Quirks
 - Always call `drop(connection);` before `io_threads.join()?;` in `run_stdio_server`, otherwise `io_threads.join()` deadlocks after `shutdown`/`exit`.
-- `lsp-server` 0.10's `Response` uses `response_result: Result<Value, ResponseError>`.
-- `lsp-types` 0.97's `ServerCapabilities` lacks `type_hierarchy_provider`, so `LspEngine::server_capabilities_json()` injects `"typeHierarchyProvider": true` directly into the serialized JSON object.
-
-### Gradle Cache & AndroidX KMP AARs
-- AndroidX KMP artifacts in `~/.gradle/caches/modules-2/files-2.1` often store bytecode as unversioned `runtime.aar` / `material3.aar` / `ui.aar` inside versioned directories. `knav-project/src/sdk.rs` handles this — do not assume AAR filenames always contain a version number.
+- `lsp-types` 0.97 lacks `type_hierarchy_provider` on `ServerCapabilities`, so `LspEngine::server_capabilities_json()` injects `"typeHierarchyProvider": true` directly into the serialized JSON object.
 
 ---
 
-## 5. Development & Verification Workflow
+## 5. Known Boundaries & High-Value Future Work
+
+`knav` has passed 8 full adversarial review rounds (reaching **0 Critical** findings in Round 8, 56/56 tests, 84.68% resolution on `nowinandroid`, 100% on `synth250`). If you pick this repo up later, here are the highest-leverage next improvements:
+
+1. **Binary lambda-receiver decoding in `kotlin_meta.rs`:**
+   - Currently `enclosing_binary_dispatch_scopes` in `crates/knav-resolve/src/resolve.rs` maps standard Compose DSL builders (`Row`, `Column`, `Box`, `LazyColumn`, `AnimatedVisibility`, etc.) plus workspace receiver-lambda functions and `apply`/`run`.
+   - Extending `parse_function_proto` in `crates/knav-binary/src/kotlin_meta.rs` to decode `ValueParameter` types (specifically `kotlin.FunctionN` receiver annotations / first type argument on `@ExtensionFunctionType` parameters) would automatically discover *arbitrary* third-party binary DSL scopes (e.g., Accompanist, Ktor, custom design-system `MyRow(content: RowScope.() -> Unit)` inside prebuilt AARs) without a static name table. (Remember to bump `CACHE_FORMAT_VERSION`!)
+2. **Type-directed overload disambiguation:**
+   - Overload resolution is currently arity + receiver + visibility/module based (no argument expression type inference for distinguishing `foo(Int)` vs `foo(String)` of the same arity). `can_rename_at` intentionally refuses ambiguous same-arity renames for safety. Adding lightweight literal/expression argument type matching in `arg_type_penalty` would improve go-to-definition precision on same-arity overloads and unlock safe same-arity renames when all call sites are unambiguously typed.
+3. **Kotlin `with(receiver) { ... }` scope receiver inference:**
+   - `x.apply { ... }` and `x.run { ... }` already propagate `x` into `enclosing_binary_dispatch_scopes`; propagating `with(x) { ... }` (1st call argument) and workspace-type lambda receivers (`fun withHost(block: Host.() -> Unit)`) into unqualified member lookup would further boost Compose/DSL accuracy.
+4. **Remaining ~15% unresolved occurrences on `nowinandroid`:**
+   - Run `knav stats .bench/nowinandroid` to inspect the live top unresolved symbols (typically generated Hilt/Dagger/Protobuf/BuildConfig/Room symbols not built yet, third-party binary DSL lambda receivers, or complex multi-step chained generics).
+5. **Android XML resource rename & Gradle KTS semantic tokens:**
+   - `R.*` navigation, hover, and `findReferences` work today; `can_rename_at` intentionally defers XML resource rename until safe cross-XML/Kotlin/Java rename edits are added.
+
+---
+
+## 6. Development & Verification Workflow
 
 ### Fast inner loop
 ```bash
-cargo test --workspace                                      # All unit, E2E, and adversarial tests
-cargo test -p knav-lsp --test adversarial_regressions       # Adversarial regression suite
-cargo test -p knav-syntax                                   # Tree-sitter extractor unit tests
+cargo test --workspace                                      # All 56 unit, E2E, and adversarial tests
+cargo test -p knav-lsp --test adversarial_regressions       # 41-test adversarial regression suite
+cargo test -p knav-syntax                                   # Tree-sitter extractors + Zed highlights.scm query compile test
 cargo test -p knav-resolve                                  # Multi-module resolution tests
+cargo test -p knav-binary                                   # Bytecode + Kotlin @Metadata + stdlib/android.jar tests
 ```
 
 ### Full 5-stage regression gate (REQUIRED before finishing any task)
 ```bash
 ./scripts/run-regression.sh
 ```
-This builds release, runs all tests, verifies `benchmarks/nowinandroid_ground_truth.json`, enforces `benchmarks/nowinandroid_gate.json`, generates a 250-module synthetic monorepo in `.bench/synth250`, and enforces `benchmarks/synth250_gate.json`.
+Stages:
+1. `cargo test --workspace` (zero warnings, all tests pass)
+2. `cargo build --release`
+3. `.bench/nowinandroid` ground-truth verification (9/9) + performance/accuracy gate (`benchmarks/nowinandroid_gate.json`)
+4. Generate 250-module synthetic Compose/Java/Android monorepo in `.bench/synth250`
+5. `.bench/synth250` ground-truth verification (7/7) + scale gate (`benchmarks/synth250_gate.json`)
 
-### Live stdio LSP smoke test
-You can talk directly to `knav serve` over stdio with JSON-RPC `Content-Length` framing to reproduce editor issues on `.bench/nowinandroid` or any temp workspace.
+### Reinstalling binaries & Zed highlights locally (macOS ARM64)
+```bash
+rm -f "$HOME/.local/bin/knav" /opt/homebrew/bin/knav
+cp target/release/knav "$HOME/.local/bin/knav"
+cp target/release/knav /opt/homebrew/bin/knav
+chmod +x "$HOME/.local/bin/knav" /opt/homebrew/bin/knav
+./scripts/install-zed-highlights.sh   # whenever editors/zed-extension/ changes
+```
 
 ### Where to add new tests
-- Syntax extraction edge cases → `crates/knav-syntax/src/lib.rs`
+- Syntax extraction & Zed `highlights.scm` validation → `crates/knav-syntax/src/lib.rs`
+- Bytecode / Kotlin `@Metadata` / stdlib JAR decoding → `crates/knav-binary/src/lib.rs`
+- Gradle / TOML discovery → `crates/knav-project/src/gradle_static.rs`
 - Multi-module resolution / type inference → `crates/knav-resolve/src/lib.rs`
-- End-to-end LSP flows, rename safety, protocol compliance, adversarial regressions → `crates/knav-lsp/tests/adversarial_regressions.rs`
+- End-to-end LSP flows, rename safety, semantic tokens, protocol compliance, adversarial regressions → `crates/knav-lsp/tests/adversarial_regressions.rs`
 - Real-world Android/Compose ground-truth assertions → `benchmarks/nowinandroid_ground_truth.json`

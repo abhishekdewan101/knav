@@ -3,8 +3,8 @@ use knav_index::{BuildOptions, DeclId};
 use knav_lsp::{dispatch_request, path_to_uri, LspEngine};
 use knav_project::WorkspaceModel;
 use knav_resolve::{
-    find_implementations, plan_rename, resolve_at, resolve_at_with_mode, ResolveMode,
-    ResolvedTarget,
+    find_implementations, find_references, plan_rename, resolve_at, resolve_at_with_mode,
+    ResolveMode, ResolvedTarget,
 };
 use knav_syntax::{kotlin::parse_kotlin, DeclKind, Visibility};
 use lsp_server::{ErrorCode, Request, RequestId};
@@ -3099,4 +3099,634 @@ fun useExtH(t: TargetH) { t.getH().fire() }
     // H18: Expression-bodied `fun TargetH.getH() = this.helper` enables `t.getH().fire()`!
     let fire_edits = plan_rename(&engine.index, fid, 33, 24, "launch").unwrap();
     assert_eq!(fire_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![33, 36]);
+}
+
+/// R8-H1..H5: `resolve_fqn_target` arity threading (explicit imports, FQN calls, `Obj.*`),
+/// 2nd-overload `CallableRef` rename guard, cross-package co-imported non-extension overloads,
+/// `object`/`companion` shared-import rename guard, and class-vs-factory-function FQN collision.
+#[test]
+fn r8_h1_to_h5_fqn_arity_callable_ref_coimport_obj_import_and_factory_guards() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kp1 = root.join("app/src/main/kotlin/p1");
+    let kp2 = root.join("app/src/main/kotlin/p2");
+    let kp3 = root.join("app/src/main/kotlin/p3");
+    std::fs::create_dir_all(&kp1).unwrap();
+    std::fs::create_dir_all(&kp2).unwrap();
+    std::fs::create_dir_all(&kp3).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kp1.join("Math.kt"),
+        r#"package p1
+fun calc(a: Int): Int = a
+fun calc(a: Int, b: Int): Int = a + b
+object Ops {
+    fun run(a: Int): Int = a
+    fun run(a: Int, b: Int): Int = a + b
+}
+fun bar(x: Int): Int = x
+fun bar(x: Int, y: Int): Int = x + y
+fun useBar() {
+    val f: (Int, Int) -> Int = ::bar
+    bar(1)
+    bar(1, 2)
+}
+fun process(x: Int): Int = x
+class Person(val full: String)
+fun Person(first: String, last: String): Person = Person("$first $last")
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kp2.join("B.kt"),
+        "package p2\nfun process(x: String): String = x\n",
+    )
+    .unwrap();
+    std::fs::write(
+        kp3.join("Use.kt"),
+        r#"package p3
+import p1.calc
+import p1.Ops.*
+import p1.Ops.run
+import p1.process
+import p2.process
+import p1.Person
+
+fun go(): Person {
+    val c2 = calc(1, 2)
+    val c2q = p1.calc(1, 2)
+    val r1 = run(1)
+    val r2 = run(1, 2)
+    val a = process(1)
+    val b = process("hi")
+    val p1Obj = Person("Ada")
+    val p2Obj = Person("Ada", "Lovelace")
+    return p2Obj
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let f1 = engine.index.file_id_for_path(&kp1.join("Math.kt")).unwrap();
+    let f3 = engine.index.file_id_for_path(&kp3.join("Use.kt")).unwrap();
+
+    // H1: Imported, FQN-qualified, and `Ops.*`-imported 2-arg calls resolve to the 2-arg overloads!
+    let c2_target = knav_resolve::resolve_at(&engine.index, f3, 9, 14).unwrap();
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(c2_did) = c2_target else { panic!() };
+    assert_eq!(engine.index.decl(c2_did).name_span.start_line, 2);
+
+    let c2q_target = knav_resolve::resolve_at(&engine.index, f3, 10, 18).unwrap();
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(c2q_did) = c2q_target else { panic!() };
+    assert_eq!(engine.index.decl(c2q_did).name_span.start_line, 2);
+
+    let r2_target = knav_resolve::resolve_at(&engine.index, f3, 12, 14).unwrap();
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(r2_did) = r2_target else { panic!() };
+    assert_eq!(engine.index.decl(r2_did).name_span.start_line, 5);
+
+    // H1: References on 2-arg `calc` include BOTH `Use.kt` call sites, and rename refuses shared import!
+    let calc2_refs = find_references(&engine.index, f1, 2, 5, true);
+    assert_eq!(calc2_refs.len(), 3, "expected decl + 2 calls, got {calc2_refs:?}");
+    assert!(plan_rename(&engine.index, f1, 2, 5, "calcTwo").is_err());
+
+    // H2: Renaming the 2nd overload `bar(x: Int, y: Int)` refuses due to `::bar`!
+    assert!(plan_rename(&engine.index, f1, 8, 5, "barTwo").is_err());
+
+    // H3: Cross-package co-imported `p1.process(Int)` + `p2.process(String)` refuses rename!
+    assert!(plan_rename(&engine.index, f1, 14, 5, "processInt").is_err());
+
+    // H4: `object Ops` overloaded `run(a: Int)` imported via `import p1.Ops.run` refuses rename!
+    assert!(plan_rename(&engine.index, f1, 4, 9, "runOne").is_err());
+
+    // H5: `Person("Ada", "Lovelace")` resolves to `fun Person(first, last)` (line 16), and renaming
+    // `class Person` refuses because `Use.kt` shares `import p1.Person`!
+    let p2_target = knav_resolve::resolve_at(&engine.index, f3, 16, 17).unwrap();
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(p2_did) = p2_target else { panic!() };
+    assert_eq!(engine.index.decl(p2_did).name_span.start_line, 16);
+    assert!(plan_rename(&engine.index, f1, 15, 7, "User").is_err());
+}
+
+/// R8-H6..H10: Strict `find_references` on `operator fun invoke` & unknown receivers,
+/// Step 2 / Step 2b arity-aware extension fallback (`Utils.fmt(1)`, `this.work(1)`, `work(1)`, `Widget.make(1)`),
+/// arity-first sorting in `resolve_extension_by_name` and multi-module `pick_best_decl`,
+/// positional-only override param rename + overloaded `NamedArg` param rename guard,
+/// and `Outer` vs `inner class Inner` member-extension collision guard.
+#[test]
+fn r8_h6_to_h10_strict_refs_ext_arity_sort_override_param_swap_and_inner_ext() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":core", ":app")"#).unwrap();
+    let core_kt = root.join("core/src/main/kotlin/shared");
+    let app_kt = root.join("app/src/main/kotlin/shared");
+    std::fs::create_dir_all(&core_kt).unwrap();
+    std::fs::create_dir_all(&app_kt).unwrap();
+    std::fs::write(root.join("core/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        "dependencies { implementation(project(\":core\")) }\n",
+    )
+    .unwrap();
+
+    std::fs::write(core_kt.join("Core.kt"), "package shared\nfun compute(a: Int): Int = a\n").unwrap();
+    std::fs::write(
+        app_kt.join("App.kt"),
+        r#"package shared
+fun compute(a: Int, b: Int): Int = a + b
+fun callCompute() = compute(1)
+
+class Greeter { operator fun invoke(name: String) {} }
+class Unrelated { fun ghost() {} }
+class Demo(val propGreeter: Greeter) {
+    fun test(localGreeter: Greeter) {
+        localGreeter("a"); val x = localGreeter
+        propGreeter("b"); val y = propGreeter
+        unknownThing.ghost()
+    }
+}
+
+object Utils { fun fmt(a: Int, b: Int) {} }
+fun Utils.fmt(a: Int) {}
+class Widget {
+    fun work(a: Int, b: Int) {}
+    fun inside() {
+        this.work(1)
+        work(1)
+    }
+    companion object { fun make(a: Int, b: Int) {} }
+}
+fun Widget.work(a: Int) {}
+fun Widget.Companion.make(a: Int) {}
+fun useExtBypass() {
+    Utils.fmt(1)
+    Widget.make(1)
+}
+
+open class BaseR
+class SubR : BaseR()
+fun BaseR.runExt(a: Int) {}
+fun SubR.runExt(a: Int, b: Int) {}
+class HostExt {
+    fun BaseR.tag(a: Int, b: Int) {}
+    fun inside(b: BaseR, s: SubR) {
+        s.runExt(1)
+        b.tag(1)
+    }
+}
+fun BaseR.tag(a: Int) {}
+
+interface Swapper { fun f(x: Int, y: Int) }
+class SwapperImpl : Swapper {
+    override fun f(y: Int, x: Int) { val a = y; val b = x }
+}
+fun send(msg: String) {}
+fun send(msg: String, urgent: Boolean = false) {}
+fun sendCaller() { send(msg = "hi") }
+
+class TargetIn
+class OuterIn {
+    fun TargetIn.fmt(x: Int) {}
+    inner class InnerIn {
+        fun TargetIn.fmt(x: String) {}
+        fun test(t: TargetIn) { t.fmt(1); t.fmt("a") }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fcore = engine.index.file_id_for_path(&core_kt.join("Core.kt")).unwrap();
+    let fapp = engine.index.file_id_for_path(&app_kt.join("App.kt")).unwrap();
+
+    // H8 (multi-module): `compute(1)` in `:app` resolves to `:core`'s 1-arg `compute(a: Int)`!
+    let comp_t = knav_resolve::resolve_at(&engine.index, fapp, 2, 21).unwrap();
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(comp_did) = comp_t else { panic!() };
+    assert_eq!(comp_did.file, fcore);
+
+    // H6: `references` on `localGreeter("a")`, `propGreeter("b")`, and `unknownThing.ghost()`!
+    let lg_refs = find_references(&engine.index, fapp, 8, 10, true);
+    assert_eq!(lg_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![7, 8, 8]);
+    let pg_refs = find_references(&engine.index, fapp, 9, 10, true);
+    assert_eq!(pg_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![6, 9, 9]);
+    let ghost_refs = find_references(&engine.index, fapp, 10, 22, true);
+    assert!(ghost_refs.is_empty(), "unknownThing.ghost() must not leak Unrelated.ghost: {ghost_refs:?}");
+
+    // H7: `this.work(1)`, `work(1)`, `Utils.fmt(1)`, `Widget.make(1)` resolve to 1-arg extensions!
+    for (line, col, expected_line) in [(19, 14, 24), (20, 9, 24), (27, 11, 15), (28, 12, 25)] {
+        let t = knav_resolve::resolve_at(&engine.index, fapp, line, col).unwrap();
+        let knav_resolve::ResolvedTarget::WorkspaceDecl(did) = t else { panic!("line {line}") };
+        assert_eq!(engine.index.decl(did).name_span.start_line, expected_line, "at {line}:{col}");
+    }
+
+    // H8 (extensions): `s.runExt(1)` -> `BaseR.runExt(a)` (line 33); `b.tag(1)` -> top-level `BaseR.tag(a)` (line 42)!
+    let re_t = knav_resolve::resolve_at(&engine.index, fapp, 38, 11).unwrap();
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(re_did) = re_t else { panic!() };
+    assert_eq!(engine.index.decl(re_did).name_span.start_line, 33);
+    let tag_t = knav_resolve::resolve_at(&engine.index, fapp, 39, 11).unwrap();
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(tag_did) = tag_t else { panic!() };
+    assert_eq!(engine.index.decl(tag_did).name_span.start_line, 42);
+
+    // H9: Swapped override param `Swapper.f`'s 1st param `x` must NOT edit `SwapperImpl.f`'s 2nd param `x`!
+    let swap_edits = plan_rename(&engine.index, fapp, 44, 26, "first").unwrap();
+    assert_eq!(swap_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![44]);
+    // H9: Overloaded `send(msg = "hi")` refuses parameter rename on `msg`!
+    assert!(plan_rename(&engine.index, fapp, 48, 10, "text").is_err());
+
+    // H10: `OuterIn` vs `inner class InnerIn` overlapping member extensions refuse rename!
+    assert!(plan_rename(&engine.index, fapp, 54, 18, "fmtInt").is_err());
+}
+
+/// R8-M1..M10: Primary-ctor `allowed_spans`, `Map<(Int) -> Unit, Item>` arrow parsing,
+/// `is_subtype_of` TypeAlias expansion, `NamedArg` through TypeAlias & `operator fun invoke`,
+/// `val (a, b) = pair` destructuring inference, distinct named companion extensions,
+/// `@get:Composable` / `@Composable get()` / `@get:Deprecated` semantic tokens,
+/// nested generic supertype `Outer<Int>.Inner` + named function-type override params,
+/// Java enum constant bodies & comment-free arg counting, and `CallableRef` outgoing calls +
+/// `typeDefinition` on `NamedParam` & smart casts.
+#[test]
+fn r8_m1_to_m10_ctor_scope_arrow_types_typealias_destructuring_named_comp_annotations_java_and_hierarchies() {
+    use knav_resolve::semantic_tokens::*;
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kp1 = root.join("app/src/main/kotlin/p1");
+    let kp2 = root.join("app/src/main/kotlin/p2");
+    let jdir = root.join("app/src/main/java/j");
+    std::fs::create_dir_all(&kp1).unwrap();
+    std::fs::create_dir_all(&kp2).unwrap();
+    std::fs::create_dir_all(&jdir).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kp1.join("Host.kt"),
+        r#"package p1
+class Target
+open class Host {
+    protected fun secret() {}
+    fun Target.ext() {}
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kp2.join("All.kt"),
+        r#"package p2
+import p1.Host
+import p1.Target
+
+val seed = 99
+interface Listener { fun onEvent() }
+class Box(seed: Int) {
+    val computed: Int get() = seed
+    val listener = object : Listener {
+        override fun onEvent() { val captured = seed }
+    }
+    constructor() : this(seed) { val insideSec = seed }
+}
+
+class Item { fun ping() {} }
+fun mapTest(m: Map<(Int) -> Unit, Item>) {
+    for ((k, v) in m) { v.ping() }
+    val vals = m.values
+    vals.first().ping()
+}
+
+typealias HostAlias = Host
+class SubHost : HostAlias() {
+    fun test(t: Target) { secret(); t.ext() }
+}
+
+data class RealUser(val title: String)
+typealias UserAlias = RealUser
+class Invoker { operator fun invoke(greeting: String) {} }
+fun namedTest(g: Invoker) {
+    val u = UserAlias(title = "Ada")
+    g(greeting = "hello")
+}
+
+class Alpha { fun pingA() {}; companion object Factory }
+class Beta { fun pingB() {}; companion object Factory }
+data class Pair2<A, B>(val first: A, val second: B)
+fun destructTest(p: Pair2<Alpha, Beta>, u: RealUser) {
+    val (a, b) = p
+    a.pingA()
+    b.pingB()
+    val (t) = u
+    val len = t.length
+}
+fun Alpha.Factory.build(): Alpha = Alpha()
+fun Beta.Factory.build(): Beta = Beta()
+
+class Theme {
+    @get:Composable val colors: Int get() = 1
+    val shapes: Int @Composable get() = 2
+    @get:Deprecated("old") val legacy: Int get() = 3
+}
+
+open class OuterG<T> { open class InnerG { open fun gping() {} } }
+class SubInnerG : OuterG<Int>.InnerG() { override fun gping() {} }
+
+interface CbHost { fun register(cb: (value: Int) -> Unit) }
+class CbImpl : CbHost { override fun register(cb: (Int) -> Unit) {} }
+
+sealed interface UiS
+class LoadedS : UiS
+fun helperFn(x: Int) = x + 1
+fun applyFn(f: (Int) -> Int) = f(1)
+fun callerFn(s: UiS, user: RealUser) {
+    applyFn(::helperFn)
+    greetUser(user = user)
+    if (s is LoadedS) { val x = s }
+}
+fun greetUser(user: RealUser) {}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        jdir.join("JTest.java"),
+        r#"package j;
+public class JTest {
+    public void foo(int a) {}
+    public void foo(int a, int b) {}
+    public void run() {
+        foo(/* comment */ 1);
+    }
+    public enum Mode {
+        FAST {
+            @Override
+            public void exec() { helper(); }
+        };
+        public abstract void exec();
+        public void helper() {}
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fhost = engine.index.file_id_for_path(&kp1.join("Host.kt")).unwrap();
+    let fall = engine.index.file_id_for_path(&kp2.join("All.kt")).unwrap();
+    let fjava = engine.index.file_id_for_path(&jdir.join("JTest.java")).unwrap();
+
+    // M1: getter `seed` (line 7) & secondary ctor `seed` (line 11) -> top-level `val seed` (line 4);
+    // anon object inside prop initializer `seed` (line 9) -> ctor param `seed` (line 6)!
+    let getter_t = knav_resolve::resolve_at(&engine.index, fall, 7, 31).unwrap();
+    assert!(matches!(getter_t, knav_resolve::ResolvedTarget::WorkspaceDecl(d) if engine.index.decl(d).name_span.start_line == 4));
+    let anon_t = knav_resolve::resolve_at(&engine.index, fall, 9, 49).unwrap();
+    assert!(matches!(anon_t, knav_resolve::ResolvedTarget::LocalVar { span, .. } if span.start_line == 6));
+    let sec1_t = knav_resolve::resolve_at(&engine.index, fall, 11, 26).unwrap();
+    assert!(matches!(sec1_t, knav_resolve::ResolvedTarget::WorkspaceDecl(d) if engine.index.decl(d).name_span.start_line == 4));
+    let sec2_t = knav_resolve::resolve_at(&engine.index, fall, 11, 50).unwrap();
+    assert!(matches!(sec2_t, knav_resolve::ResolvedTarget::WorkspaceDecl(d) if engine.index.decl(d).name_span.start_line == 4));
+
+    // M2: `Map<(Int) -> Unit, Item>` resolves BOTH `v.ping()` and `vals.first().ping()` in Strict mode!
+    let ping_refs = find_references(&engine.index, fall, 14, 18, true);
+    assert_eq!(ping_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![14, 16, 18]);
+
+    // M3: `SubHost : HostAlias()` accesses cross-package `protected fun secret()` and `Host`'s `Target.ext()`!
+    let sec_refs = find_references(&engine.index, fhost, 3, 19, true);
+    assert_eq!(sec_refs.len(), 2, "secret refs: {sec_refs:?}");
+    let ext_refs = find_references(&engine.index, fhost, 4, 16, true);
+    assert_eq!(ext_refs.len(), 2, "ext refs: {ext_refs:?}");
+
+    // M4: `NamedArg` through `UserAlias(title = "Ada")` and `g(greeting = "hello")` in Strict mode!
+    let title_refs = find_references(&engine.index, fall, 26, 25, true);
+    assert_eq!(title_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![26, 30]);
+    let greet_refs = find_references(&engine.index, fall, 28, 37, true);
+    assert_eq!(greet_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![28, 31]);
+
+    // M5: `val (a, b) = p` (Pair2<Alpha, Beta>) resolves `a.pingA()` and `b.pingB()`!
+    let pa_refs = find_references(&engine.index, fall, 34, 19, true);
+    assert_eq!(pa_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![34, 39]);
+    let pb_refs = find_references(&engine.index, fall, 35, 18, true);
+    assert_eq!(pb_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![35, 40]);
+
+    // M6: Distinct named companion extensions `Alpha.Factory.build` vs `Beta.Factory.build` do NOT collide!
+    assert!(plan_rename(&engine.index, fall, 44, 19, "createAlpha").is_ok());
+
+    // M7: `@get:Composable`, `@Composable get()`, and `@get:Deprecated` emit semantic modifiers!
+    let toks = collect_semantic_tokens(&engine.index, fall);
+    let tok_mods = |line: u32, col: u32| -> u32 {
+        toks.iter()
+            .find(|t| t.span.start_line == line && t.span.start_col == col)
+            .map(|t| t.modifiers)
+            .unwrap_or(0)
+    };
+    assert_ne!(tok_mods(48, 24) & MOD_COMPOSABLE, 0, "@get:Composable missing");
+    assert_ne!(tok_mods(49, 8) & MOD_COMPOSABLE, 0, "@Composable get() missing");
+    assert_ne!(tok_mods(50, 31) & MOD_DEPRECATED, 0, "@get:Deprecated missing");
+
+    // M8: `OuterG<Int>.InnerG()` and named function-type parameter `(value: Int) -> Unit` vs `(Int) -> Unit`!
+    let inner_impls = find_implementations(&engine.index, fall, 53, 35);
+    assert_eq!(inner_impls.len(), 1);
+    let gping_impls = find_implementations(&engine.index, fall, 53, 53);
+    assert_eq!(gping_impls.len(), 1);
+    let cb_impls = find_implementations(&engine.index, fall, 56, 24);
+    assert_eq!(cb_impls.len(), 1);
+
+    // M9: Java `foo(/* comment */ 1)` resolves to 1-arg `foo(int a)` (line 2), and enum constant body
+    // `FAST.exec()` overrides `Mode.exec()` & calls `helper()`!
+    let jfoo_t = knav_resolve::resolve_at(&engine.index, fjava, 5, 9).unwrap();
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(jfoo_did) = jfoo_t else { panic!() };
+    assert_eq!(engine.index.decl(jfoo_did).name_span.start_line, 2);
+    let jhelper_refs = find_references(&engine.index, fjava, 13, 21, true);
+    assert_eq!(jhelper_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![10, 13]);
+    let jexec_impls = find_implementations(&engine.index, fjava, 12, 29);
+    assert_eq!(jexec_impls.len(), 1);
+
+    // M10: `outgoingCalls(callerFn)` includes `::helperFn`; `typeDefinition` handles `NamedParam` & smart cast!
+    let caller_did = DeclId {
+        file: fall,
+        idx: engine.index.file(fall).summary.decl_at_name(63, 5).unwrap().0,
+    };
+    let out = knav_resolve::call_hierarchy_outgoing(&engine.index, caller_did);
+    let out_names: Vec<&str> = out
+        .iter()
+        .map(|e| engine.index.decl(e.caller_or_callee).name.as_str())
+        .collect();
+    assert!(out_names.contains(&"helperFn"), "expected helperFn in outgoing calls: {out_names:?}");
+
+    let named_td = knav_resolve::resolve_type_definition(&engine.index, fall, 65, 15).unwrap();
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(named_td_did) = named_td else { panic!() };
+    assert_eq!(engine.index.decl(named_td_did).name, "RealUser");
+
+    let sc_td = knav_resolve::resolve_type_definition(&engine.index, fall, 66, 32).unwrap();
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(sc_td_did) = sc_td else { panic!() };
+    assert_eq!(engine.index.decl(sc_td_did).name, "LoadedS");
+}
+
+/// R8-H11: Non-static binary member extensions (`RowScope.weight`, `BoxScope.align`) resolve
+/// inside `fun RowScope.Demo()` AND inside Jetpack Compose `Row { Box { ... } }` trailing lambdas,
+/// and emit `function + extension + defaultLibrary` semantic tokens!
+#[test]
+fn r8_h11_binary_member_extensions_row_scope_weight_and_box_scope_align() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
+    use knav_resolve::semantic_tokens::*;
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ui");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        kt.join("Screen.kt"),
+        r#"package com.ui
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.ui.Modifier
+
+fun RowScope.Demo() {
+    val m = Modifier.weight(1f)
+}
+
+fun LayoutDemo() {
+    Row {
+        Box {
+            val w = Modifier.weight(1f)
+            val a = Modifier.align()
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    // Populate synthetic Compose binary classes matching real Kotlin @Metadata bytecode decoding
+    engine.index.binary.classes.extend([
+        BinaryClass {
+            fqn: "androidx.compose.ui.Modifier".to_string(),
+            simple_name: "Modifier".to_string(),
+            package: "androidx.compose.ui".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            jar_path: std::path::PathBuf::from("compose-ui.jar"),
+            sources_jar: None,
+        },
+        BinaryClass {
+            fqn: "androidx.compose.foundation.layout.RowScope".to_string(),
+            simple_name: "RowScope".to_string(),
+            package: "androidx.compose.foundation.layout".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember {
+                name: "weight".to_string(),
+                is_method: true,
+                is_static: false,
+                is_suspend: false,
+                is_composable: false,
+                is_mutable: false,
+                is_enum_entry: false,
+                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
+                param_types: vec!["Float".to_string(), "Boolean".to_string()],
+                return_type: "androidx.compose.ui.Modifier".to_string(),
+            }],
+            jar_path: std::path::PathBuf::from("compose-foundation-layout.jar"),
+            sources_jar: None,
+        },
+        BinaryClass {
+            fqn: "androidx.compose.foundation.layout.BoxScope".to_string(),
+            simple_name: "BoxScope".to_string(),
+            package: "androidx.compose.foundation.layout".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember {
+                name: "align".to_string(),
+                is_method: true,
+                is_static: false,
+                is_suspend: false,
+                is_composable: false,
+                is_mutable: false,
+                is_enum_entry: false,
+                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
+                param_types: Vec::new(),
+                return_type: "androidx.compose.ui.Modifier".to_string(),
+            }],
+            jar_path: std::path::PathBuf::from("compose-foundation-layout.jar"),
+            sources_jar: None,
+        },
+    ]);
+    for (ci, cls) in engine.index.binary.classes.iter().enumerate() {
+        engine.index.binary.by_fqn.entry(cls.fqn.clone()).or_insert(ci);
+        engine
+            .index
+            .binary
+            .by_simple_name
+            .entry(cls.simple_name.clone())
+            .or_default()
+            .push(ci);
+    }
+
+    let fid = engine.index.file_id_for_path(&kt.join("Screen.kt")).unwrap();
+
+    // Inside `fun RowScope.Demo()`
+    assert!(matches!(
+        knav_resolve::resolve_at(&engine.index, fid, 7, 22),
+        Some(knav_resolve::ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+            if fqn == "androidx.compose.foundation.layout.RowScope" && member_name.as_deref() == Some("weight")
+    ));
+    // Inside `Row { Box { Modifier.weight(1f); Modifier.align() } }`
+    assert!(matches!(
+        knav_resolve::resolve_at(&engine.index, fid, 13, 30),
+        Some(knav_resolve::ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+            if fqn == "androidx.compose.foundation.layout.RowScope" && member_name.as_deref() == Some("weight")
+    ));
+    assert!(matches!(
+        knav_resolve::resolve_at(&engine.index, fid, 14, 30),
+        Some(knav_resolve::ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+            if fqn == "androidx.compose.foundation.layout.BoxScope" && member_name.as_deref() == Some("align")
+    ));
+
+    // Semantic tokens emit `TOK_FUNCTION` + `MOD_EXTENSION` + `MOD_DEFAULT_LIBRARY` for both!
+    let toks = collect_semantic_tokens(&engine.index, fid);
+    for (line, col) in [(7, 21), (13, 29), (14, 29)] {
+        let tok = toks
+            .iter()
+            .find(|t| t.span.start_line == line && t.span.start_col == col)
+            .unwrap_or_else(|| panic!("missing semantic token at {line}:{col}"));
+        assert_eq!(tok.token_type, TOK_FUNCTION);
+        assert_ne!(tok.modifiers & MOD_EXTENSION, 0);
+        assert_ne!(tok.modifiers & MOD_DEFAULT_LIBRARY, 0);
+    }
 }
