@@ -222,4 +222,37 @@ public class J {
         }
         assert!(jp.occurrences.iter().any(|o| o.name == "helper" && o.qualifier_chain == vec!["J"]));
     }
+
+    #[test]
+    fn zed_kotlin_highlights_query_compiles_cleanly() {
+        let query_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../editors/zed-extension/languages/kotlin/highlights.scm");
+        let query_src = std::fs::read_to_string(&query_path)
+            .expect("editors/zed-extension/languages/kotlin/highlights.scm must exist");
+        let lang: tree_sitter::Language = tree_sitter_kotlin::LANGUAGE.into();
+        let query = tree_sitter::Query::new(&lang, &query_src)
+            .expect("highlights.scm must compile cleanly against Kotlin Tree-sitter grammar");
+        assert!(query.pattern_count() >= 50, "expected >= 50 highlight patterns");
+
+        // Verify labeled jump (`return@forEach`) actually captures `@keyword.return`
+        let sample = "fun demo(xs: List<Int>) { xs.forEach { if (it == 0) return@forEach } }";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&lang).unwrap();
+        let tree = parser.parse(sample, None).unwrap();
+        let mut cursor = tree_sitter::QueryCursor::new();
+        let mut captures = Vec::new();
+        use tree_sitter::StreamingIterator;
+        let mut matches = cursor.matches(&query, tree.root_node(), sample.as_bytes());
+        while let Some(m) = matches.next() {
+            for cap in m.captures {
+                let cname = query.capture_names()[cap.index as usize];
+                let text = &sample[cap.node.byte_range()];
+                captures.push((cname, text));
+            }
+        }
+        assert!(
+            captures.iter().any(|&(c, t)| c == "keyword.return" && t == "return@"),
+            "expected `return@` to capture @keyword.return, got {captures:?}"
+        );
+    }
 }

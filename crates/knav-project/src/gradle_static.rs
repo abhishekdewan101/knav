@@ -77,6 +77,13 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     for (_, (g, a, v)) in &catalog.libraries {
         all_coords.push((g.clone(), a.clone(), v.clone()));
     }
+    // The Kotlin Gradle plugin implicitly adds `kotlin-stdlib` to every Kotlin project even when
+    // it is not explicitly listed in `libs.versions.toml` — seed it from local Gradle/Maven caches!
+    all_coords.push((
+        "org.jetbrains.kotlin".to_string(),
+        "kotlin-stdlib".to_string(),
+        catalog.versions.get("kotlin").cloned(),
+    ));
 
     let (android_jar, android_sources_dir) = crate::sdk::discover_android_sdk(root, preferred_sdk);
     let jdk_home = crate::sdk::discover_jdk_home();

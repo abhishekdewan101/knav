@@ -118,18 +118,19 @@ impl<'a> KtCtx<'a> {
         let is_wildcard = raw.contains(".*");
         let mut path = String::new();
         let mut alias = None;
-        let mut last_ident_node = None;
+        let mut seg_nodes: Vec<Node> = Vec::new();
 
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             match child.kind() {
                 "identifier" => {
                     path = self.text(child).replace(|c: char| c.is_whitespace(), "");
-                    // Record last simple_identifier as ImportRef so go-to-def works on import lines!
+                    // Record every simple_identifier segment so intermediate & wildcard import
+                    // targets (`import a.Outer.Inner`, `import a.Outer.*`) resolve & rename!
                     let mut sc = child.walk();
                     for sub in child.children(&mut sc) {
                         if sub.kind() == "simple_identifier" {
-                            last_ident_node = Some(sub);
+                            seg_nodes.push(sub);
                         }
                     }
                 }
@@ -146,22 +147,29 @@ impl<'a> KtCtx<'a> {
         }
 
         if !path.is_empty() {
-            if !is_wildcard {
-                if let Some(ln) = last_ident_node {
-                    let name = self.text(ln).to_string();
-                    let chain: Vec<String> = path
-                        .rsplit_once('.')
-                        .map(|(prefix, _)| prefix.split('.').map(|s| s.to_string()).collect())
-                        .unwrap_or_default();
-                    self.occurrences.push(IdentOccurrence {
-                        name,
-                        span: self.span(ln),
-                        kind: OccKind::ImportRef,
-                        qualifier_chain: chain,
-                        enclosing_decl: None,
-                        arg_count: None,
-                        callee_hint: None,
-                    });
+            let last_idx = seg_nodes.len().saturating_sub(1);
+            let mut prefix: Vec<String> = Vec::with_capacity(seg_nodes.len());
+            for (i, seg) in seg_nodes.into_iter().enumerate() {
+                let name = self.text(seg).to_string();
+                if !name.is_empty() {
+                    // Always emit the final segment of a non-wildcard import (covers types, top-level
+                    // functions/properties like `padding`), and emit uppercase intermediate/wildcard
+                    // type qualifiers (`Outer` in `import a.Outer.Inner` or `import a.Outer.*`),
+                    // skipping lowercase package prefixes (`com`, `androidx`, ...).
+                    let is_type_like = name.chars().next().map_or(false, |c| c.is_uppercase());
+                    let emit = (!is_wildcard && i == last_idx) || is_type_like;
+                    if emit {
+                        self.occurrences.push(IdentOccurrence {
+                            name: name.clone(),
+                            span: self.span(seg),
+                            kind: OccKind::ImportRef,
+                            qualifier_chain: prefix.clone(),
+                            enclosing_decl: None,
+                            arg_count: None,
+                            callee_hint: None,
+                        });
+                    }
+                    prefix.push(name);
                 }
             }
             self.imports.push(ImportDecl {
@@ -1586,7 +1594,22 @@ impl<'a> KtCtx<'a> {
             .and_then(|l| self.extract_chain_segments(l))
             .unwrap_or_default();
         if let Some(l) = lhs {
-            self.walk_node(l, enclosing);
+            if l.kind() == "type_identifier" {
+                let name = self.text(l).to_string();
+                if !name.is_empty() {
+                    self.occurrences.push(IdentOccurrence {
+                        name,
+                        span: self.span(l),
+                        kind: OccKind::SimpleRef,
+                        qualifier_chain: Vec::new(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                }
+            } else {
+                self.walk_node(l, enclosing);
+            }
         }
         if let Some(r) = rhs {
             let name = self.text(r).to_string();
@@ -1874,7 +1897,22 @@ impl<'a> KtCtx<'a> {
             .unwrap_or_default();
 
         if let Some(l) = lhs {
-            self.walk_node(l, enclosing);
+            if l.kind() == "type_identifier" {
+                let name = self.text(l).to_string();
+                if !name.is_empty() {
+                    self.occurrences.push(IdentOccurrence {
+                        name,
+                        span: self.span(l),
+                        kind: OccKind::SimpleRef,
+                        qualifier_chain: Vec::new(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                }
+            } else {
+                self.walk_node(l, enclosing);
+            }
         }
 
         let last_idx = suffixes.len().saturating_sub(1);

@@ -281,6 +281,7 @@ fn is_auxiliary_jar(fname: &str) -> bool {
         || fname.ends_with("-api.jar")
         || fname.ends_with("-kotlin-tooling-metadata.jar")
         || fname.ends_with("-metadata.jar")
+        || fname.ends_with("-all.jar")
 }
 
 fn find_artifact_files(
@@ -306,7 +307,19 @@ fn find_artifact_files(
                 } else if fname.ends_with(".aar") {
                     bin_aar = Some(path);
                 } else if fname.ends_with(".jar") {
-                    bin_jar = Some(path);
+                    // Prefer the primary artifact JAR (e.g. `kotlin-stdlib-2.4.21.jar`) or largest JAR
+                    // deterministically instead of depending on filesystem iteration order.
+                    let replace = match &bin_jar {
+                        None => true,
+                        Some(prev) => {
+                            let new_sz = std::fs::metadata(&path).map_or(0, |m| m.len());
+                            let old_sz = std::fs::metadata(prev).map_or(0, |m| m.len());
+                            new_sz > old_sz
+                        }
+                    };
+                    if replace {
+                        bin_jar = Some(path);
+                    }
                 }
             }
         }

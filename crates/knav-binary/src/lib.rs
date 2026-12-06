@@ -61,7 +61,7 @@ struct CachedJarData {
     classes: Vec<BinaryClass>,
 }
 
-const CACHE_FORMAT_VERSION: u32 = 8;
+const CACHE_FORMAT_VERSION: u32 = 9;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -380,7 +380,11 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
             .as_ref()
             .map(kotlin_meta::decode_metadata);
 
-        let kind = if kt_meta.as_ref().map_or(false, |m| m.is_file_facade) || is_kotlin_facade_part {
+        // Multi-file facade classes (k=4, e.g. `FlowKt`) only contain synthetic JVM forwarders without
+        // Kotlin protobuf metadata; keep them as regular `Class` (for explicit Java `FlowKt.foo` calls)
+        // while `k=2` (FileFacade) and `k=5` (MultifileClassPart, e.g. `FlowKt__ShareKt`) populate
+        // `FileFacade` indices with full receiver types, generics, and suspend/composable metadata!
+        let kind = if kt_meta.as_ref().map_or(false, |m| m.is_file_facade) {
             BinaryClassKind::FileFacade
         } else if kt_meta.as_ref().map_or(false, |m| m.is_object || m.is_companion) {
             BinaryClassKind::Object
@@ -440,18 +444,19 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                 params.pop();
             }
 
-            // Pick the best matching Kotlin function overload (matching receiver in params[0] when present)
+            // Pick the best matching Kotlin function overload (matching erased receiver in params[0] when present)
             let kt_info = kt_func_map.get(clean_name).and_then(|overloads| {
-                let first_simple = params
-                    .first()
-                    .map(|p| p.rsplit('.').next().unwrap_or(p));
+                let first_simple = params.first().map(|p| erased_simple_name(p));
                 overloads
                     .iter()
                     .copied()
                     .find(|f| match (&f.receiver_type, first_simple) {
                         (Some(rt), Some(fs)) if is_static => {
-                            let rs = rt.trim_end_matches('?').rsplit('.').next().unwrap_or(rt);
+                            let rs = erased_simple_name(rt);
                             rs == fs
+                                || (rs.len() == 1
+                                    && rs.chars().all(|c| c.is_ascii_uppercase())
+                                    && matches!(fs, "Object" | "Any"))
                         }
                         (None, _) => true,
                         _ => false,
@@ -486,51 +491,63 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
             });
 
             // For Kotlin FileFacades (*Kt), extension/top-level properties like `Int.dp`, `Double.dp`,
-            // `Float.dp`, or `ViewModel.viewModelScope` compile to static `getDp(int)` / `getDp(double)` / etc.
+            // `Float.dp`, `WindowInsets.safeDrawing`, or `ViewModel.viewModelScope` compile to static
+            // getters `getDp(int)` / `getSafeDrawing(WindowInsets$Companion, Composer, int)` / etc.
+            // When Kotlin metadata is present, ONLY synthesize properties declared in `kt_prop_map`
+            // and NEVER fabricate a `Composer` receiver on top-level `@Composable val` properties!
             if kind == BinaryClassKind::FileFacade && is_static {
                 if let Some(prop_name) = jvm_getter_to_kotlin_prop(clean_name) {
-                    let first_simple = jvm_first_param
-                        .as_deref()
-                        .map(|p| p.rsplit('.').next().unwrap_or(p));
+                    let first_simple = jvm_first_param.as_deref().map(erased_simple_name);
                     let kt_prop = kt_prop_map.get(&prop_name).and_then(|overloads| {
                         overloads
                             .iter()
                             .copied()
                             .find(|p| match (&p.receiver_type, first_simple) {
                                 (Some(rt), Some(fs)) => {
-                                    let rs = rt.trim_end_matches('?').rsplit('.').next().unwrap_or(rt);
+                                    let rs = erased_simple_name(rt);
                                     rs == fs
+                                        || (rs.len() == 1
+                                            && rs.chars().all(|c| c.is_ascii_uppercase())
+                                            && matches!(fs, "Object" | "Any"))
                                 }
                                 (None, None) => true,
+                                (None, Some("Composer")) => true,
                                 _ => false,
                             })
                             .or_else(|| overloads.first().copied())
                     });
-                    let prop_recv = kt_prop
-                        .and_then(|p| p.receiver_type.clone())
-                        .or(receiver_type)
-                        .or(jvm_first_param);
-                    let prop_ret = kt_prop
-                        .and_then(|p| p.return_type.clone())
-                        .unwrap_or(return_type);
-                    let already = members.iter().any(|existing| {
-                        existing.name == prop_name
-                            && !existing.is_method
-                            && existing.receiver_type == prop_recv
-                    });
-                    if !already {
-                        members.push(BinaryMember {
-                            name: prop_name,
-                            is_method: false,
-                            is_static: true,
-                            is_suspend: false,
-                            is_composable,
-                            is_mutable: kt_prop.map_or(false, |p| p.is_var),
-                            is_enum_entry: false,
-                            receiver_type: prop_recv,
-                            param_types: Vec::new(),
-                            return_type: prop_ret,
+                    let allow_synth = kt_prop.is_some() || kt_meta.is_none();
+                    if allow_synth {
+                        let prop_recv = if let Some(kp) = kt_prop {
+                            kp.receiver_type.clone()
+                        } else {
+                            receiver_type.or_else(|| {
+                                jvm_first_param
+                                    .filter(|p| p != "androidx.compose.runtime.Composer")
+                            })
+                        };
+                        let prop_ret = kt_prop
+                            .and_then(|p| p.return_type.clone())
+                            .unwrap_or(return_type);
+                        let already = members.iter().any(|existing| {
+                            existing.name == prop_name
+                                && !existing.is_method
+                                && existing.receiver_type == prop_recv
                         });
+                        if !already {
+                            members.push(BinaryMember {
+                                name: prop_name,
+                                is_method: false,
+                                is_static: true,
+                                is_suspend: false,
+                                is_composable,
+                                is_mutable: kt_prop.map_or(false, |p| p.is_var),
+                                is_enum_entry: false,
+                                receiver_type: prop_recv,
+                                param_types: Vec::new(),
+                                return_type: prop_ret,
+                            });
+                        }
                     }
                 }
             }
@@ -600,6 +617,12 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
     }
 
     out
+}
+
+fn erased_simple_name(ty: &str) -> &str {
+    let no_generic = ty.split('<').next().unwrap_or(ty);
+    let clean = no_generic.trim().trim_end_matches('?');
+    clean.rsplit('.').next().unwrap_or(clean)
 }
 
 fn is_anonymous_class_name(name: &str) -> bool {
@@ -1083,5 +1106,46 @@ mod tests {
                 assert!(act.members.iter().any(|m| m.name == "onCreate"));
             }
         }
+    }
+
+    #[test]
+    fn indexes_real_kotlin_stdlib_if_present() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let stdlib_root =
+            PathBuf::from(home).join(".gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib");
+        let Ok(vers) = std::fs::read_dir(&stdlib_root) else {
+            return;
+        };
+        let jar = vers
+            .flatten()
+            .filter_map(|v| std::fs::read_dir(v.path()).ok())
+            .flatten()
+            .flatten()
+            .filter_map(|h| std::fs::read_dir(h.path()).ok())
+            .flatten()
+            .flatten()
+            .map(|f| f.path())
+            .find(|p| {
+                let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                n.ends_with(".jar") && !n.ends_with("-sources.jar") && !n.ends_with("-all.jar")
+            });
+        let Some(jar) = jar else {
+            return;
+        };
+        let idx = BinaryIndex::build(&[(jar, None)], None, None);
+        let chunked = idx.lookup_facade_member("kotlin.collections", "chunked");
+        assert!(
+            chunked
+                .iter()
+                .any(|(_, m)| m.receiver_type.as_deref().map_or(false, |r| r.contains("Iterable"))),
+            "expected Iterable.chunked in kotlin-stdlib FileFacade"
+        );
+        let for_each = idx.lookup_facade_member("kotlin.collections", "forEach");
+        assert!(
+            for_each
+                .iter()
+                .any(|(_, m)| m.receiver_type.as_deref().map_or(false, |r| r.contains("Iterable"))),
+            "expected Iterable.forEach in kotlin-stdlib FileFacade"
+        );
     }
 }

@@ -276,26 +276,49 @@ pub fn find_references_for_decl(
     }
     candidate_set.insert(target_decl.file);
 
-    // Scope candidate files by visibility — for primary constructor `private val`/`var` properties,
-    // use the owning class's visibility so cross-file `NamedArg` call sites (`MyVm(repo = ...)`) are found!
-    let effective_vis = if let Some(pidx) = decl.parent_idx {
-        let parent = idx.decl(DeclId {
-            file: target_decl.file,
-            idx: pidx,
-        });
-        if parent.kind.is_type() && parent.params.iter().any(|p| p.span == decl.name_span) {
-            parent.visibility
-        } else {
-            decl.visibility
+    // Scope candidate files by the BROADEST visibility across the entire override family
+    // (so `internal class Impl(override val title: String) : PublicNamed` still searches `:api` and `:app`!).
+    // For primary constructor `private val`/`var` properties, also include the owning class's visibility
+    // so cross-file `NamedArg` call sites (`MyVm(repo = ...)`) are found.
+    let vis_breadth = |v: Visibility| -> u8 {
+        match v {
+            Visibility::Private => 0,
+            Visibility::Internal => 1,
+            Visibility::Protected => 2,
+            Visibility::Public => 3,
         }
-    } else {
-        decl.visibility
     };
+    let mut effective_vis = decl.visibility;
+    let mut family_files: FxHashSet<FileId> = FxHashSet::default();
+    let mut family_modules: FxHashSet<knav_project::ModuleId> = FxHashSet::default();
+    for &eq_id in &equivalent_decls {
+        let eq = idx.decl(eq_id);
+        let eq_file = idx.file(eq_id.file);
+        family_files.insert(eq_id.file);
+        family_modules.insert(eq_file.module_id);
+        if vis_breadth(eq.visibility) > vis_breadth(effective_vis) {
+            effective_vis = eq.visibility;
+        }
+        if let Some(pidx) = eq.parent_idx {
+            let parent = idx.decl(DeclId {
+                file: eq_id.file,
+                idx: pidx,
+            });
+            if parent.kind.is_type() && parent.params.iter().any(|p| p.span == eq.name_span) {
+                // Primary-ctor `val`/`var`: if it's an override, family_vis already captured the base;
+                // if it's a private ctor prop on a public class, expose up to parent.visibility for NamedArgs.
+                if vis_breadth(parent.visibility) > vis_breadth(effective_vis) {
+                    effective_vis = parent.visibility;
+                }
+            }
+        }
+    }
+    let _ = target_file;
     let candidate_files: Vec<FileId> = candidate_set
         .into_iter()
         .filter(|&fid| match effective_vis {
-            Visibility::Private => fid == target_decl.file,
-            Visibility::Internal => idx.file(fid).module_id == target_file.module_id,
+            Visibility::Private => family_files.contains(&fid),
+            Visibility::Internal => family_modules.contains(&idx.file(fid).module_id),
             Visibility::Public | Visibility::Protected => true,
         })
         .collect();
@@ -319,7 +342,10 @@ pub fn find_references_for_decl(
                 if !name_matches {
                     continue;
                 }
-                let is_decl = fid == target_decl.file && occ.span == decl.name_span;
+                let is_decl = occ.kind == OccKind::DeclName
+                    && equivalent_decls
+                        .iter()
+                        .any(|&eq| eq.file == fid && idx.decl(eq).name_span == occ.span);
                 if is_decl {
                     if include_declaration {
                         local.push(ReferenceLocation {
@@ -855,35 +881,56 @@ pub fn plan_rename(
     Ok(edits)
 }
 
+fn arity_range(params: &[ParamSummary]) -> (usize, usize) {
+    let min_req = params.iter().filter(|p| !p.has_default).count();
+    (min_req, params.len())
+}
+
+fn arity_ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 <= b.1 && b.0 <= a.1
+}
+
+/// Checks whether ANY member in `did`'s override family shares its owner (or package) with another
+/// distinct overload whose accepted `[min_required, max_params]` arity range overlaps `did`'s.
+/// Because arity-only overload disambiguation cannot separate overlapping call sites by argument type,
+/// refusing rename here prevents silently corrupting calls to sibling or inherited overloads!
 fn has_same_arity_sibling_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
     let d = idx.decl(did);
     if d.kind != DeclKind::Function {
         return false;
     }
-    let siblings: Vec<DeclId> = if let Some(pidx) = d.parent_idx {
-        idx.members_of(DeclId {
-            file: did.file,
-            idx: pidx,
-        })
-        .to_vec()
-    } else {
-        let pkg = idx.file(did.file).summary.package.clone();
-        idx.pkg_to_decls
-            .get(&(pkg, d.name.clone()))
-            .cloned()
-            .unwrap_or_default()
-    };
-    let arity = d.params.len();
-    siblings.into_iter().any(|sib| {
-        if sib == did {
-            return false;
+    let family = collect_override_family(idx, did);
+    for &member_id in &family {
+        let md = idx.decl(member_id);
+        let range = arity_range(&md.params);
+        let siblings: Vec<DeclId> = if let Some(pidx) = md.parent_idx {
+            idx.members_of(DeclId {
+                file: member_id.file,
+                idx: pidx,
+            })
+            .to_vec()
+        } else {
+            let pkg = idx.file(member_id.file).summary.package.clone();
+            idx.pkg_to_decls
+                .get(&(pkg, md.name.clone()))
+                .cloned()
+                .unwrap_or_default()
+        };
+        for sib in siblings {
+            if sib == member_id || family.contains(&sib) {
+                continue;
+            }
+            let sd = idx.decl(sib);
+            if sd.kind == DeclKind::Function
+                && sd.name == md.name
+                && sd.receiver_type == md.receiver_type
+                && arity_ranges_overlap(range, arity_range(&sd.params))
+            {
+                return true;
+            }
         }
-        let sd = idx.decl(sib);
-        sd.kind == DeclKind::Function
-            && sd.name == d.name
-            && sd.params.len() == arity
-            && sd.receiver_type == d.receiver_type
-    })
+    }
+    false
 }
 
 fn is_valid_identifier(s: &str) -> bool {
