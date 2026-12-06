@@ -2630,3 +2630,473 @@ public class JOuter {
     let j_lines: Vec<u32> = j_edits.iter().map(|e| e.span.start_line).collect();
     assert_eq!(j_lines, vec![2, 5], "JOuter.count rename missed JOuter.this.count: {j_edits:?}");
 }
+
+/// R7-C1, C11, H14: No panic when editing/deleting import-aliased subtype file;
+/// Kotlin typealias supertypes + Java qualified supertypes (`com.a.JBase`, `com.a.JBase.Nested`);
+/// Diamond / multi-interface override family unification (`IA` <- `Both` -> `IB` <- `OnlyB`).
+#[test]
+fn r7_c1_c11_h14_alias_delete_no_panic_typealias_and_java_supertypes_and_diamond() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let ka = root.join("app/src/main/kotlin/com/a");
+    let kb = root.join("app/src/main/kotlin/com/b");
+    let ja = root.join("app/src/main/java/com/a");
+    let jb = root.join("app/src/main/java/com/b");
+    std::fs::create_dir_all(&ka).unwrap();
+    std::fs::create_dir_all(&kb).unwrap();
+    std::fs::create_dir_all(&ja).unwrap();
+    std::fs::create_dir_all(&jb).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        ka.join("Base.kt"),
+        r#"package com.a
+interface BaseService { fun serve() }
+interface RealBase { fun work() }
+typealias BaseAlias = RealBase
+class AliasImpl : BaseAlias { override fun work() {} }
+
+interface IA { fun ping() }
+interface IB { fun ping() }
+class Both : IA, IB { override fun ping() {} }
+class OnlyB : IB { override fun ping() {} }
+"#,
+    )
+    .unwrap();
+    let alias_sub_path = kb.join("AliasSub.kt");
+    std::fs::write(
+        &alias_sub_path,
+        r#"package com.b
+import com.a.BaseService as BS
+class Dummy
+class AliasService : BS { override fun serve() {} }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ja.join("JBase.java"),
+        r#"package com.a;
+public class JBase {
+    public void go() {}
+    public static class Nested {
+        public void innerGo() {}
+    }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        jb.join("JSub.java"),
+        r#"package com.b;
+public class JSub extends com.a.JBase {
+    @Override public void go() {}
+}
+class JSubNested extends com.a.JBase.Nested {
+    @Override public void innerGo() {}
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let base_fid = engine.index.file_id_for_path(&ka.join("Base.kt")).unwrap();
+    let jbase_fid = engine.index.file_id_for_path(&ja.join("JBase.java")).unwrap();
+
+    // C1: Shrink AliasSub.kt via didChange (removing decl index 1), then delete it — MUST NOT panic!
+    let alias_canon = std::fs::canonicalize(&alias_sub_path).unwrap();
+    let alias_uri = path_to_uri(&alias_canon).unwrap();
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: alias_uri.clone(),
+            language_id: "kotlin".into(),
+            version: 1,
+            text: std::fs::read_to_string(&alias_canon).unwrap(),
+        },
+    });
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: alias_uri.clone(),
+            version: 2,
+        },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: String::new(),
+        }],
+    });
+    assert!(find_implementations(&engine.index, base_fid, 1, 11).is_empty());
+    let _ = std::fs::remove_file(&alias_canon);
+    engine.handle_did_close(DidCloseTextDocumentParams {
+        text_document: TextDocumentIdentifier { uri: alias_uri },
+    });
+    assert!(find_implementations(&engine.index, base_fid, 1, 11).is_empty());
+
+    // C11a: Kotlin typealias supertype `class AliasImpl : BaseAlias` -> renaming `RealBase.work` edits BOTH!
+    let work_edits = plan_rename(&engine.index, base_fid, 2, 26, "execute").unwrap();
+    let work_lines: Vec<u32> = work_edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(work_lines, vec![2, 4], "RealBase.work missed typealias AliasImpl.work: {work_edits:?}");
+
+    // C11b: Java qualified supertypes `extends com.a.JBase` and `extends com.a.JBase.Nested`!
+    let go_edits = plan_rename(&engine.index, jbase_fid, 2, 17, "runGo").unwrap();
+    assert_eq!(go_edits.len(), 2, "JBase.go missed JSub.go: {go_edits:?}");
+    let inner_edits = plan_rename(&engine.index, jbase_fid, 4, 21, "runInnerGo").unwrap();
+    assert_eq!(inner_edits.len(), 2, "JBase.Nested.innerGo missed JSubNested.innerGo: {inner_edits:?}");
+
+    // H14: Diamond override family `IA` <- `Both` -> `IB` <- `OnlyB` unifies ALL 4 declarations!
+    let ping_edits = plan_rename(&engine.index, base_fid, 6, 20, "pong").unwrap();
+    let ping_lines: Vec<u32> = ping_edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(ping_lines, vec![6, 7, 8, 9], "diamond IA.ping missed IB/OnlyB: {ping_edits:?}");
+}
+
+/// R7-C2, C3, C4, C5, C6: Inherited different-arity overloads, member extensions isolated from
+/// regular members & overrides, object/companion member extensions in Strict mode, primary-ctor
+/// non-val/var param scope, and `operator fun invoke` preserving property/local identity on rename.
+#[test]
+fn r7_c2_to_c6_inherited_arity_member_ext_object_ext_ctor_scope_and_invoke() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let ka = root.join("app/src/main/kotlin/com/a");
+    let kb = root.join("app/src/main/kotlin/com/b");
+    std::fs::create_dir_all(&ka).unwrap();
+    std::fs::create_dir_all(&kb).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        ka.join("Cases.kt"),
+        r#"package com.a
+open class ArityBase { open fun compute(a: Int) = a }
+class AritySub : ArityBase() { fun compute(a: Int, b: Int) = a + b }
+fun useArity(s: AritySub) {
+    s.compute(1)
+    s.compute(1, 2)
+}
+
+class Target
+open class RenderBase { open fun render() = "base" }
+class RenderHost : RenderBase() {
+    fun Target.render() = "ext"
+    fun selfCall() = render()
+}
+fun extCall(h: RenderHost) { h.render() }
+
+object Helpers {
+    fun Target.fmt() = ""
+    fun use(t: Target) = t.fmt()
+}
+class Box {
+    companion object {
+        fun Target.tag() = ""
+        fun useInComp(t: Target) = t.tag()
+    }
+    fun useInClass(t: Target) = t.tag()
+}
+
+open class BaseId(val id: Int)
+class SubId(id: Int) : BaseId(id) {
+    val copyId = id
+    fun show(): Int = id
+}
+
+class Greeter { operator fun invoke() {} }
+class Holder {
+    val greeter: Greeter = Greeter()
+    fun run() { greeter() }
+}
+fun localRun() {
+    val localGreeter: Greeter = Greeter()
+    localGreeter()
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kb.join("ExtUser.kt"),
+        r#"package com.b
+import com.a.Target
+import com.a.Helpers.*
+fun externalUse(t: Target) = t.fmt()
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&ka.join("Cases.kt")).unwrap();
+
+    // C2: `AritySub.compute(a, b)` renames ONLY lines 2 & 5; `ArityBase.compute(a)` renames lines 1 & 4!
+    let sub_edits = plan_rename(&engine.index, fid, 2, 36, "compute2").unwrap();
+    assert_eq!(sub_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![2, 5]);
+    let base_edits = plan_rename(&engine.index, fid, 1, 33, "compute1").unwrap();
+    assert_eq!(base_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![1, 4]);
+
+    // C3: `RenderHost.(Target.render)` (line 11) is isolated from `RenderBase.render` (line 9, 12, 14)!
+    let ext_edits = plan_rename(&engine.index, fid, 11, 16, "renderExt").unwrap();
+    assert_eq!(ext_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![11]);
+    let rb_edits = plan_rename(&engine.index, fid, 9, 34, "renderBase").unwrap();
+    assert_eq!(rb_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![9, 12, 14]);
+
+    // C4: `Helpers.(Target.fmt)` edits Cases.kt:17,18 AND ExtUser.kt:3 = 3 edits!
+    // `Box.Companion.(Target.tag)` edits Cases.kt:22,23,25 = 3 edits!
+    let fmt_edits = plan_rename(&engine.index, fid, 17, 16, "format").unwrap();
+    assert_eq!(fmt_edits.len(), 3, "Helpers.fmt missed calls: {fmt_edits:?}");
+    let tag_edits = plan_rename(&engine.index, fid, 22, 20, "labelTag").unwrap();
+    assert_eq!(tag_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![22, 23, 25]);
+
+    // C5: `BaseId.id` (line 28) renames decl (28) AND `fun show() = id` (31);
+    // `SubId(id: Int)` (line 29, col 12) renames ctor param + `: BaseId(id)` + `val copyId = id`, NOT line 31!
+    let base_id_edits = plan_rename(&engine.index, fid, 28, 23, "baseId").unwrap();
+    assert_eq!(base_id_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![28, 31]);
+    let ctor_id_edits = plan_rename(&engine.index, fid, 29, 12, "rawId").unwrap();
+    assert!(
+        !ctor_id_edits.iter().any(|e| e.span.start_line == 31),
+        "ctor param rename leaked into member method show(): {ctor_id_edits:?}"
+    );
+    assert!(ctor_id_edits.iter().any(|e| e.span.start_line == 30));
+
+    // C6: Renaming `Holder.greeter` (line 36) renames `greeter()` (line 37);
+    // renaming `localGreeter` (line 40) renames `localGreeter()` (line 41)!
+    let prop_inv_edits = plan_rename(&engine.index, fid, 36, 9, "welcomer").unwrap();
+    assert_eq!(prop_inv_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![36, 37]);
+    let local_inv_edits = plan_rename(&engine.index, fid, 40, 9, "localWelcomer").unwrap();
+    assert_eq!(local_inv_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![40, 41]);
+}
+
+/// R7-C7, C8, C9, C10, C12: Member-vs-extension overloads (same & diff arity), callable refs on
+/// overloaded functions, subtype/cross-package/companion/vararg overload guards, unannotated local
+/// lambdas & function typealiases, and cross-package imported top-level overload refusal.
+#[test]
+fn r7_c7_to_c10_c12_overload_guards_callable_refs_lambdas_and_shared_imports() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kp1 = root.join("app/src/main/kotlin/com/p1");
+    let kp2 = root.join("app/src/main/kotlin/com/p2");
+    let kp3 = root.join("app/src/main/kotlin/com/p3");
+    std::fs::create_dir_all(&kp1).unwrap();
+    std::fs::create_dir_all(&kp2).unwrap();
+    std::fs::create_dir_all(&kp3).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kp1.join("P1.kt"),
+        r#"package com.p1
+class Item
+fun Item.xFmt(x: Int) {}
+fun sharedHelper(x: Int) {}
+fun sharedHelper(x: Int, y: Int) {}
+
+class Foo {
+    fun sameArity(x: Int) {}
+    fun diffArity(x: Int, y: Int) {}
+    fun bar(x: Int) {}
+    fun bar(x: Int, y: Int) {}
+    fun make(x: String) {}
+    fun build(x: Int, y: Int) {}
+    companion object {
+        fun make(x: Int) {}
+        fun build(x: Int) {}
+    }
+    fun internalCall() {
+        build(1)
+        build(1, 2)
+    }
+}
+fun Foo.sameArity(x: String) {}
+fun Foo.diffArity(x: Int) {}
+fun useFoo(f: Foo) {
+    f.diffArity(1, 2)
+    f.diffArity(1)
+    val r: (Foo, Int, Int) -> Unit = Foo::bar
+}
+
+open class RecvBase
+class RecvSub : RecvBase()
+fun RecvBase.sFmt(x: Int) {}
+fun RecvSub.sFmt(x: String) {}
+
+open class LogBase { open fun log(msg: String) {} }
+class LogSub : LogBase() { fun log(vararg msgs: String) {} }
+
+typealias Action = (Int) -> Unit
+fun cb(x: Int) = x
+fun act(x: Int) {}
+fun testCallables(act: Action) {
+    val cb = { x: Int -> x + 1 }
+    cb(5)
+    act(1)
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kp2.join("P2.kt"),
+        "package com.p2\nimport com.p1.Item\nfun Item.xFmt(x: String) {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        kp3.join("P3.kt"),
+        r#"package com.p3
+import com.p1.sharedHelper
+fun useShared() { sharedHelper(1) }
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let p1 = engine.index.file_id_for_path(&kp1.join("P1.kt")).unwrap();
+
+    // C7a: Same-arity member vs extension `Foo.sameArity(Int)` vs `fun Foo.sameArity(String)` refuses!
+    assert!(plan_rename(&engine.index, p1, 7, 9, "same2").is_err());
+    // C7b: Different-arity member vs extension cleanly separates `f.diffArity(1, 2)` vs `f.diffArity(1)`!
+    let mem_diff = plan_rename(&engine.index, p1, 8, 9, "diff2").unwrap();
+    assert_eq!(mem_diff.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![8, 25]);
+    let ext_diff = plan_rename(&engine.index, p1, 23, 9, "diff1").unwrap();
+    assert_eq!(ext_diff.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![23, 26]);
+
+    // C8: Overloaded `Foo.bar` with ambiguous `Foo::bar` callable reference refuses rename!
+    assert!(plan_rename(&engine.index, p1, 9, 9, "bar1").is_err());
+
+    // C9a: Subtype/supertype extension receivers `RecvSub.sFmt(String)` vs `RecvBase.sFmt(Int)` refuses!
+    assert!(plan_rename(&engine.index, p1, 33, 13, "sFmt2").is_err());
+    // C9b: Cross-package extension overloads `com.p1.Item.xFmt(Int)` vs `com.p2.Item.xFmt(String)` refuses!
+    assert!(plan_rename(&engine.index, p1, 2, 10, "xFmt2").is_err());
+    // C9c: Class vs Companion same-arity different-type `make(String)` vs `Companion.make(Int)` refuses;
+    // different-arity `build(Int, Int)` vs `Companion.build(Int)` separates `build(1)` and `build(1, 2)`!
+    assert!(plan_rename(&engine.index, p1, 11, 9, "make2").is_err());
+    let build2 = plan_rename(&engine.index, p1, 12, 9, "build2").unwrap();
+    assert_eq!(build2.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![12, 19]);
+    // C9d: `LogBase.log(msg: String)` vs `LogSub.log(vararg msgs: String)` refuses (not merged into family)!
+    assert!(plan_rename(&engine.index, p1, 35, 31, "logOne").is_err());
+
+    // C10: Unannotated local lambda `cb` and function typealias param `act` stay isolated from top-level fns!
+    let cb_edits = plan_rename(&engine.index, p1, 39, 5, "topCb").unwrap();
+    assert_eq!(cb_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![39]);
+    let act_top_edits = plan_rename(&engine.index, p1, 40, 5, "topAct").unwrap();
+    assert_eq!(act_top_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![40]);
+    let act_param_edits = plan_rename(&engine.index, p1, 41, 19, "myAction").unwrap();
+    assert_eq!(act_param_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![41, 44]);
+
+    // C12: Cross-package explicitly imported overloaded top-level `sharedHelper(Int)` refuses instead of breaking P3.kt!
+    assert!(plan_rename(&engine.index, p1, 3, 5, "assist").is_err());
+}
+
+/// R7-H13, H15, H16, H17, H18: Enum entry `super.run()` & entry-local `helper()`,
+/// `Sub.make()` resolving `Sub.Companion.make()` over `Base.Companion.make()`,
+/// multi-supertype `super.helper.ping()`, overridden method parameter rename,
+/// and expression-bodied function `fun Target.getH() = this.helper` chained resolution.
+#[test]
+fn r7_h13_h15_h16_h17_h18_enum_super_companion_inheritance_multi_super_param_override_and_expr_body() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kt.join("High.kt"),
+        r#"package com.ex
+enum class Mode {
+    FAST {
+        fun helper() = 1
+        override fun run() {
+            super.run()
+            helper()
+        }
+    };
+    open fun run() {}
+}
+
+open class BaseComp { companion object { fun make() = "base" } }
+class SubComp : BaseComp() { companion object }
+fun SubComp.Companion.make() = "sub_ext"
+fun useSubComp() { SubComp.make() }
+
+class Helper { fun ping() {} }
+interface IA { val a: Int }
+interface IB { val helper: Helper }
+class Multi(override val a: Int, override val helper: Helper) : IA, IB {
+    fun go() { super.helper.ping() }
+}
+
+interface Repo { fun fetch(query: String) }
+class RepoImpl : Repo {
+    override fun fetch(query: String) { println(query) }
+}
+fun callRepo(r: Repo, impl: RepoImpl) {
+    r.fetch(query = "a")
+    impl.fetch(query = "b")
+}
+
+class FireHelper { fun fire() {} }
+class TargetH(val helper: FireHelper)
+fun TargetH.getH() = this.helper
+fun useExtH(t: TargetH) { t.getH().fire() }
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("High.kt")).unwrap();
+
+    // H13: `Mode.run` renames decl (9), override (4), AND `super.run()` (5); `FAST.helper` renames (3) & (6)!
+    let run_edits = plan_rename(&engine.index, fid, 9, 14, "exec").unwrap();
+    assert_eq!(run_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![4, 5, 9]);
+    let helper_edits = plan_rename(&engine.index, fid, 3, 13, "assist").unwrap();
+    assert_eq!(helper_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![3, 6]);
+
+    // H15: `SubComp.make()` resolves to `SubComp.Companion.make` (line 14), NOT `BaseComp.Companion.make` (line 12)!
+    let sub_comp_edits = plan_rename(&engine.index, fid, 14, 23, "buildSub").unwrap();
+    assert_eq!(sub_comp_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![14, 15]);
+    let base_comp_edits = plan_rename(&engine.index, fid, 12, 46, "buildBase").unwrap();
+    assert_eq!(base_comp_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![12]);
+
+    // H16: Multi-supertype `super.helper.ping()` resolves to `Helper.ping`!
+    let ping_edits = plan_rename(&engine.index, fid, 17, 20, "ring").unwrap();
+    assert_eq!(ping_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![17, 21]);
+
+    // H17: Renaming `Repo.fetch`'s `query` parameter renames Repo (24), RepoImpl param (26), body (26), AND both named-arg calls (29, 30)!
+    let q_edits = plan_rename(&engine.index, fid, 24, 28, "term").unwrap();
+    assert_eq!(
+        q_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(),
+        vec![24, 26, 26, 29, 30],
+        "overridden param rename missed override/body/named-args: {q_edits:?}"
+    );
+
+    // H18: Expression-bodied `fun TargetH.getH() = this.helper` enables `t.getH().fire()`!
+    let fire_edits = plan_rename(&engine.index, fid, 33, 24, "launch").unwrap();
+    assert_eq!(fire_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![33, 36]);
+}

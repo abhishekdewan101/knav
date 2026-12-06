@@ -1,6 +1,7 @@
 use crate::resolve::{
-    expand_typealias, resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode,
-    resolve_type_target_with_mode, ResolveMode, ResolvedTarget, TargetIdentity,
+    collect_receiver_simple_names, expand_typealias, resolve_at, resolve_at_with_mode,
+    resolve_occurrence_with_mode, resolve_type_target_with_mode, ResolveMode, ResolvedTarget,
+    TargetIdentity,
 };
 use crate::types::TypeExpr;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
@@ -200,9 +201,10 @@ fn find_references_for_local(
         }
     }
 
-    // Also include verified cross-file Kotlin `NamedArg` call sites (`greet(msg = "hi")`) for parameters!
+    // Also include overridden/overriding method parameters (and their body usages) + verified
+    // cross-file Kotlin `NamedArg` call sites (`fetch(query = "a")`) across the entire override family!
     if lb.is_param && !lb.is_implicit {
-        if let Some((didx, _)) = f
+        if let Some((didx, owner_decl)) = f
             .summary
             .decls
             .iter()
@@ -213,6 +215,51 @@ fn find_references_for_local(
                 file,
                 idx: didx as u32,
             };
+            let param_idx = owner_decl.params.iter().position(|p| p.span == decl_span);
+            let family = collect_override_family(idx, owner_did);
+            let mut fam_param_spans: FxHashSet<(DeclId, TextSpan)> = FxHashSet::default();
+            fam_param_spans.insert((owner_did, decl_span));
+
+            for &fam_did in &family {
+                if fam_did == owner_did {
+                    continue;
+                }
+                let fd = idx.decl(fam_did);
+                let matching_param = param_idx
+                    .and_then(|pi| fd.params.get(pi))
+                    .filter(|p| p.name == name)
+                    .or_else(|| fd.params.iter().find(|p| p.name == name));
+                if let Some(mp) = matching_param {
+                    fam_param_spans.insert((fam_did, mp.span));
+                    let ff = idx.file(fam_did.file);
+                    if let Some(flb) = ff.summary.locals.iter().find(|l| l.decl_span == mp.span) {
+                        for occ in &ff.summary.occurrences {
+                            if occ.name != name || !flb.scope_span.contains_byte(occ.span.start_byte)
+                            {
+                                continue;
+                            }
+                            let is_decl = occ.span == mp.span;
+                            if is_decl && !include_declaration {
+                                continue;
+                            }
+                            if is_decl
+                                || matches!(
+                                    resolve_occurrence_with_mode(idx, fam_did.file, occ, ResolveMode::Strict),
+                                    Some(ResolvedTarget::LocalVar { span, .. }) if span == mp.span
+                                )
+                            {
+                                out.push(ReferenceLocation {
+                                    file_id: fam_did.file,
+                                    path: ff.path.clone(),
+                                    span: occ.span,
+                                    is_declaration: is_decl,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
             if let Some(files) = idx.ident_to_files.get(name) {
                 let cand_files: Vec<FileId> = files.iter().copied().collect();
                 let named_refs: Vec<ReferenceLocation> = cand_files
@@ -227,7 +274,7 @@ fn find_references_for_local(
                             if matches!(
                                 resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict),
                                 Some(ResolvedTarget::NamedParam { decl, span, .. })
-                                    if decl == owner_did && span == decl_span
+                                    if fam_param_spans.contains(&(decl, span))
                             ) {
                                 local.push(ReferenceLocation {
                                     file_id: fid,
@@ -417,6 +464,15 @@ pub fn find_implementations_for_decl(idx: &WorkspaceIndex, target_decl: DeclId) 
                 if md.name == d.name
                     && md.kind == d.kind
                     && md.visibility != Visibility::Private
+                    && receiver_types_override_compatible(
+                        idx,
+                        m.file,
+                        md.parent_idx,
+                        md.receiver_type.as_deref(),
+                        target_decl.file,
+                        d.parent_idx,
+                        d.receiver_type.as_deref(),
+                    )
                     && params_signature_compatible(
                         idx,
                         m.file,
@@ -443,11 +499,19 @@ pub fn type_hierarchy_supertypes(idx: &WorkspaceIndex, type_decl: DeclId) -> Vec
     type_hierarchy_supertypes_with_mode(idx, type_decl, ResolveMode::Strict)
 }
 
+fn is_valid_decl_id(idx: &WorkspaceIndex, did: DeclId) -> bool {
+    idx.get_file(did.file)
+        .map_or(false, |f| !f.is_deleted && (did.idx as usize) < f.summary.decls.len())
+}
+
 fn type_hierarchy_supertypes_with_mode(
     idx: &WorkspaceIndex,
     type_decl: DeclId,
     mode: ResolveMode,
 ) -> Vec<DeclId> {
+    if !is_valid_decl_id(idx, type_decl) {
+        return Vec::new();
+    }
     let d = idx.decl(type_decl);
     let mut out = Vec::new();
     // Enum entries with overriding member bodies (`FAST { override fun run() {} }`) implicitly extend their EnumClass!
@@ -457,16 +521,34 @@ fn type_hierarchy_supertypes_with_mode(
                 file: type_decl.file,
                 idx: pidx,
             };
-            if idx.decl(parent).kind == DeclKind::EnumClass {
+            if is_valid_decl_id(idx, parent) && idx.decl(parent).kind == DeclKind::EnumClass {
                 out.push(parent);
             }
         }
     }
     for sup in &d.supertypes {
-        if let Some(ResolvedTarget::WorkspaceDecl(sid)) =
+        if let Some(ResolvedTarget::WorkspaceDecl(mut sid)) =
             resolve_type_target_with_mode(idx, type_decl.file, sup, d.parent_idx, mode)
         {
-            out.push(sid);
+            // Expand `typealias BaseAlias = RealBase` transparently!
+            if idx.decl(sid).kind == DeclKind::TypeAlias {
+                let expanded = expand_typealias(
+                    idx,
+                    type_decl.file,
+                    &TypeExpr::parse(sup),
+                    d.parent_idx,
+                    mode,
+                    0,
+                );
+                if let Some(ResolvedTarget::WorkspaceDecl(real_sid)) =
+                    resolve_type_target_with_mode(idx, sid.file, &expanded.base, idx.decl(sid).parent_idx, mode)
+                {
+                    sid = real_sid;
+                }
+            }
+            if !out.contains(&sid) {
+                out.push(sid);
+            }
         }
     }
     out
@@ -481,20 +563,51 @@ fn type_hierarchy_subtypes_with_mode(
     type_decl: DeclId,
     mode: ResolveMode,
 ) -> Vec<DeclId> {
+    if !is_valid_decl_id(idx, type_decl) {
+        return Vec::new();
+    }
     let d = idx.decl(type_decl);
-    let mut subs: Vec<DeclId> = idx
-        .direct_subtypes_of(&d.name)
-        .iter()
-        .copied()
-        .filter(|&sub| {
-            sub != type_decl
-                && type_hierarchy_supertypes_with_mode(idx, sub, mode).contains(&type_decl)
-        })
-        .collect();
+    let mut subs: Vec<DeclId> = Vec::new();
+    let mut visited_aliases = FxHashSet::default();
+    let mut name_queue = vec![d.name.clone()];
+
+    while let Some(super_name) = name_queue.pop() {
+        for &cand in idx.direct_subtypes_of(&super_name) {
+            if !is_valid_decl_id(idx, cand) || cand == type_decl {
+                continue;
+            }
+            let cd = idx.decl(cand);
+            if cd.kind == DeclKind::TypeAlias {
+                // Follow typealias chains (`typealias BaseAlias = RealBase; class Impl : BaseAlias`)
+                if visited_aliases.insert(cand) {
+                    if let Some(ref rhs) = cd.return_type {
+                        let expanded =
+                            expand_typealias(idx, cand.file, &TypeExpr::parse(rhs), cd.parent_idx, mode, 0);
+                        if matches!(
+                            resolve_type_target_with_mode(idx, cand.file, &expanded.base, cd.parent_idx, mode),
+                            Some(ResolvedTarget::WorkspaceDecl(tid)) if tid == type_decl
+                        ) {
+                            name_queue.push(cd.name.clone());
+                        }
+                    }
+                }
+                continue;
+            }
+            if type_hierarchy_supertypes_with_mode(idx, cand, mode).contains(&type_decl)
+                && !subs.contains(&cand)
+            {
+                subs.push(cand);
+            }
+        }
+    }
     // Include enum entries that declare overriding member bodies as subtypes of their EnumClass
     if d.kind == DeclKind::EnumClass {
         for &m in idx.members_of(type_decl) {
-            if idx.decl(m).kind == DeclKind::EnumEntry && !idx.members_of(m).is_empty() {
+            if is_valid_decl_id(idx, m)
+                && idx.decl(m).kind == DeclKind::EnumEntry
+                && !idx.members_of(m).is_empty()
+                && !subs.contains(&m)
+            {
                 subs.push(m);
             }
         }
@@ -543,6 +656,42 @@ fn normalize_param_simple_type(simple: &str) -> &str {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn receiver_types_override_compatible(
+    idx: &WorkspaceIndex,
+    file_a: FileId,
+    enc_a: Option<u32>,
+    recv_a: Option<&str>,
+    file_b: FileId,
+    enc_b: Option<u32>,
+    recv_b: Option<&str>,
+) -> bool {
+    match (recv_a, recv_b) {
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+        (Some(ra), Some(rb)) => {
+            let ea = expand_typealias(idx, file_a, &TypeExpr::parse(ra), enc_a, ResolveMode::Strict, 0);
+            let eb = expand_typealias(idx, file_b, &TypeExpr::parse(rb), enc_b, ResolveMode::Strict, 0);
+            // Distinct companion objects (`BaseComp.Companion` vs `SubComp.Companion`) both have
+            // `simple_base() == "Companion"` but do NOT inherit from each other — compare their owners!
+            fn comp_owner(base: &str) -> Option<&str> {
+                base.strip_suffix(".Companion")
+                    .or_else(|| base.strip_suffix("$Companion"))
+                    .map(|o| o.rsplit('.').next().unwrap_or(o))
+            }
+            match (comp_owner(&ea.base), comp_owner(&eb.base)) {
+                (Some(oa), Some(ob)) => return oa == ob,
+                (Some(_), None) | (None, Some(_)) => return false,
+                (None, None) => {}
+            }
+            let sa = normalize_param_simple_type(ea.simple_base());
+            let sb = normalize_param_simple_type(eb.simple_base());
+            let is_tp = |s: &str| s.len() == 1 && s.chars().all(|c| c.is_ascii_uppercase());
+            sa == sb || is_tp(sa) || is_tp(sb)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn params_signature_compatible(
     idx: &WorkspaceIndex,
     file_a: FileId,
@@ -556,6 +705,9 @@ fn params_signature_compatible(
         return false;
     }
     for (pa, pb) in a.iter().zip(b.iter()) {
+        if pa.is_vararg != pb.is_vararg {
+            return false;
+        }
         if let (Some(ta), Some(tb)) = (pa.type_ref.as_deref(), pb.type_ref.as_deref()) {
             let ea = expand_typealias(idx, file_a, &TypeExpr::parse(ta), enc_a, ResolveMode::Strict, 0);
             let eb = expand_typealias(idx, file_b, &TypeExpr::parse(tb), enc_b, ResolveMode::Strict, 0);
@@ -593,6 +745,15 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
         md.name == d.name
             && md.kind == d.kind
             && md.visibility != Visibility::Private
+            && receiver_types_override_compatible(
+                idx,
+                m.file,
+                md.parent_idx,
+                md.receiver_type.as_deref(),
+                target.file,
+                d.parent_idx,
+                d.receiver_type.as_deref(),
+            )
             && params_signature_compatible(
                 idx,
                 m.file,
@@ -604,45 +765,49 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
             )
     };
 
-    // Walk up ONLY strict supertypes (never merge sibling overloads on `parent_id` itself!)
-    // Collect every ancestor declaring the overridden member as a root so sibling subclasses
-    // (`RepoA` -> `Repo` -> `RepoB`) are all included when renaming or finding references from `RepoA`!
-    let mut roots: Vec<DeclId> = vec![parent_id];
-    let mut up_queue: Vec<DeclId> =
-        type_hierarchy_supertypes_with_mode(idx, parent_id, ResolveMode::Strict);
-    let mut seen_types = FxHashSet::default();
-    seen_types.insert(parent_id);
-    while let Some(cur) = up_queue.pop() {
-        if !seen_types.insert(cur) {
-            continue;
-        }
-        let mut matched_here = false;
-        for &m in idx.members_of(cur) {
-            if matches_override_sig(m) {
-                family.insert(m);
-                matched_here = true;
-            }
-        }
-        if matched_here {
-            roots.push(cur);
-        }
-        for sup in type_hierarchy_supertypes_with_mode(idx, cur, ResolveMode::Strict) {
-            up_queue.push(sup);
-        }
-    }
+    // Bidirectional fixed-point BFS over supertypes & subtypes so diamond / multi-interface
+    // hierarchies (`IA` <- `Both` -> `IB` <- `OnlyB`) AND sibling subclasses (`RepoA` -> `Repo` -> `RepoB`)
+    // are completely unified without ever merging sibling overloads on `parent_id` itself!
+    let mut type_queue: Vec<DeclId> = vec![parent_id];
+    let mut expanded_types: FxHashSet<DeclId> = FxHashSet::default();
+    expanded_types.insert(parent_id);
 
-    // Walk down strict subtypes from EVERY root (including ancestor interfaces/classes)
-    let mut visited_subs = FxHashSet::default();
-    visited_subs.insert(parent_id);
-    for root in roots {
-        for sub in collect_all_subtypes_with_mode(idx, root, ResolveMode::Strict) {
-            if !visited_subs.insert(sub) {
+    while let Some(origin) = type_queue.pop() {
+        // Walk up transitive supertypes of `origin`
+        let mut up_q = type_hierarchy_supertypes_with_mode(idx, origin, ResolveMode::Strict);
+        let mut up_seen = FxHashSet::default();
+        up_seen.insert(origin);
+        while let Some(sup) = up_q.pop() {
+            if !up_seen.insert(sup) {
                 continue;
             }
+            let mut matched_here = false;
+            for &m in idx.members_of(sup) {
+                if matches_override_sig(m) {
+                    family.insert(m);
+                    matched_here = true;
+                }
+            }
+            if matched_here && expanded_types.insert(sup) {
+                type_queue.push(sup);
+            }
+            up_q.extend(type_hierarchy_supertypes_with_mode(idx, sup, ResolveMode::Strict));
+        }
+
+        // Walk down transitive subtypes of `origin`
+        for sub in collect_all_subtypes_with_mode(idx, origin, ResolveMode::Strict) {
+            if sub == parent_id {
+                continue;
+            }
+            let mut matched_here = false;
             for &m in idx.members_of(sub) {
                 if matches_override_sig(m) {
                     family.insert(m);
+                    matched_here = true;
                 }
+            }
+            if matched_here && expanded_types.insert(sub) {
+                type_queue.push(sub);
             }
         }
     }
@@ -771,19 +936,54 @@ pub fn can_rename_at(
             }
             if d.kind == DeclKind::Function && has_same_arity_sibling_overload(idx, *did) {
                 return Err(format!(
-                    "Cannot safely rename `{}` because another overload with {} parameter(s) exists on the same owner",
-                    d.name,
-                    d.params.len()
+                    "Cannot safely rename `{}` because another overload with overlapping arity exists",
+                    d.name
                 ));
             }
-            let has_sibling_overload = idx
-                .fqn_to_decls
-                .get(&d.fqn)
-                .map_or(false, |v| v.len() > 1);
-            if has_sibling_overload && occ.kind == OccKind::ImportRef {
-                return Err(
-                    "Cannot rename an overloaded symbol from a shared import line".to_string(),
-                );
+            let has_any_overload = d.kind == DeclKind::Function
+                && (idx.fqn_to_decls.get(&d.fqn).map_or(false, |v| v.len() > 1)
+                    || has_any_distinct_overload(idx, *did));
+            if has_any_overload {
+                if occ.kind == OccKind::ImportRef {
+                    return Err(
+                        "Cannot rename an overloaded symbol from a shared import line".to_string(),
+                    );
+                }
+                if occ.kind == OccKind::CallableRef {
+                    return Err(format!(
+                        "Cannot safely rename overloaded function `{}` from an ambiguous callable reference",
+                        d.name
+                    ));
+                }
+                // Check if any reference in the workspace is an ambiguous `::fn` callable reference
+                // OR a cross-package call relying on a shared `import pkg.fn` line!
+                let refs = find_references_for_decl(idx, *did, false);
+                let decl_pkg = &idx.file(did.file).summary.package;
+                for r in &refs {
+                    let rf = idx.file(r.file_id);
+                    if let Some(rocc) = rf.summary.occurrences.iter().find(|o| o.span == r.span) {
+                        if rocc.kind == OccKind::CallableRef {
+                            return Err(format!(
+                                "Cannot safely rename overloaded function `{}` while ambiguous callable references exist",
+                                d.name
+                            ));
+                        }
+                        if d.parent_idx.is_none()
+                            && rocc.kind != OccKind::ImportRef
+                            && &rf.summary.package != decl_pkg
+                            && rf
+                                .summary
+                                .imports
+                                .iter()
+                                .any(|imp| !imp.is_wildcard && imp.path == d.fqn)
+                        {
+                            return Err(format!(
+                                "Cannot safely rename one overload of imported top-level function `{}` without breaking shared imports",
+                                d.name
+                            ));
+                        }
+                    }
+                }
             }
             d.name.clone()
         }
@@ -951,7 +1151,9 @@ fn arity_ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
 }
 
 /// Checks whether two receiver annotations could match the same erased call site
-/// (e.g. `List<Int>` vs `List<String>`, `String` vs `String?`, `com.a.Foo` vs `Foo`, `T` vs `Any`).
+/// (including `List<Int>` vs `List<String>`, `String` vs `String?`, `com.a.Foo` vs `Foo`,
+/// `T` vs `Any`, AND subtype/supertype receivers like `Base` vs `Sub : Base`).
+#[allow(clippy::too_many_arguments)]
 fn receivers_may_collide(
     idx: &WorkspaceIndex,
     file_a: FileId,
@@ -967,6 +1169,18 @@ fn receivers_may_collide(
         (Some(ra), Some(rb)) => {
             let ea = expand_typealias(idx, file_a, &TypeExpr::parse(ra), enc_a, ResolveMode::Strict, 0);
             let eb = expand_typealias(idx, file_b, &TypeExpr::parse(rb), enc_b, ResolveMode::Strict, 0);
+            // Distinct companion objects (`BaseComp.Companion` vs `SubComp.Companion`) both have
+            // `simple_base() == "Companion"` but do NOT inherit from each other — compare their owners!
+            fn comp_owner(base: &str) -> Option<&str> {
+                base.strip_suffix(".Companion")
+                    .or_else(|| base.strip_suffix("$Companion"))
+                    .map(|o| o.rsplit('.').next().unwrap_or(o))
+            }
+            match (comp_owner(&ea.base), comp_owner(&eb.base)) {
+                (Some(oa), Some(ob)) => return oa == ob,
+                (Some(_), None) | (None, Some(_)) => return false,
+                (None, None) => {}
+            }
             let sa = normalize_param_simple_type(ea.simple_base());
             let sb = normalize_param_simple_type(eb.simple_base());
             if sa == sb {
@@ -975,34 +1189,56 @@ fn receivers_may_collide(
             let is_wild = |s: &str| {
                 s == "Any" || (s.len() == 1 && s.chars().all(|c| c.is_ascii_uppercase()))
             };
-            is_wild(sa) || is_wild(sb)
+            if is_wild(sa) || is_wild(sb) {
+                return true;
+            }
+            let a_supers = collect_receiver_simple_names(idx, file_a, enc_a, &ea);
+            if a_supers.iter().any(|s| normalize_param_simple_type(s) == sb) {
+                return true;
+            }
+            let b_supers = collect_receiver_simple_names(idx, file_b, enc_b, &eb);
+            b_supers.iter().any(|s| normalize_param_simple_type(s) == sa)
         }
     }
 }
 
-/// Checks whether ANY member in `did`'s override family shares its owner, supertype/subtype
-/// hierarchy, or package with another distinct overload whose erased receiver and accepted
-/// `[min_required, max_params]` arity range (accounting for default args & `vararg`) overlap `did`'s.
-/// Refusing rename here prevents silently corrupting calls to sibling, inherited, or generic-erased overloads!
-fn has_same_arity_sibling_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
+/// Collect all candidate sibling/inherited/companion/extension overloads of `did` (across its
+/// override family) that could share a call site with `did`.
+fn collect_potential_overloads(idx: &WorkspaceIndex, did: DeclId) -> Vec<(DeclId, DeclId)> {
     let d = idx.decl(did);
     if d.kind != DeclKind::Function {
-        return false;
+        return Vec::new();
     }
     let family = collect_override_family(idx, did);
+    let mut pairs: Vec<(DeclId, DeclId)> = Vec::new();
+    let mut seen_pairs: FxHashSet<(DeclId, DeclId)> = FxHashSet::default();
+
     for &member_id in &family {
         let md = idx.decl(member_id);
-        let range = arity_range(&md.params);
         let mut candidates: Vec<DeclId> = Vec::new();
+
         if let Some(pidx) = md.parent_idx {
             let owner = DeclId {
                 file: member_id.file,
                 idx: pidx,
             };
-            // Check owner itself, ALL supertypes, AND ALL subtypes so non-overriding inherited
-            // overloads (`Base.process(Int)` vs `Sub.process(String)`) are caught symmetrically!
+            let owner_decl = idx.decl(owner);
             let mut hierarchy_types = FxHashSet::default();
             hierarchy_types.insert(owner);
+            // Include companion object of `owner` (and owning class if `owner` IS a companion)
+            for &m in idx.members_of(owner) {
+                if idx.decl(m).kind == DeclKind::CompanionObject {
+                    hierarchy_types.insert(m);
+                }
+            }
+            if owner_decl.kind == DeclKind::CompanionObject {
+                if let Some(host_idx) = owner_decl.parent_idx {
+                    hierarchy_types.insert(DeclId {
+                        file: owner.file,
+                        idx: host_idx,
+                    });
+                }
+            }
             let mut up_q = type_hierarchy_supertypes_with_mode(idx, owner, ResolveMode::Strict);
             while let Some(sup) = up_q.pop() {
                 if hierarchy_types.insert(sup) {
@@ -1012,12 +1248,59 @@ fn has_same_arity_sibling_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
             for sub in collect_all_subtypes_with_mode(idx, owner, ResolveMode::Strict) {
                 hierarchy_types.insert(sub);
             }
-            for htype in hierarchy_types {
+            for &htype in &hierarchy_types {
                 for &m in idx.members_of(htype) {
-                    if htype != owner && idx.decl(m).visibility == Visibility::Private {
+                    let m_decl = idx.decl(m);
+                    if htype != owner && m_decl.visibility == Visibility::Private {
+                        continue;
+                    }
+                    // Keep member extensions (`fun Target.render()`) strictly separate from regular
+                    // class members (`fun render()`) on the same host class!
+                    if m_decl.receiver_type.is_some() != md.receiver_type.is_some() {
+                        continue;
+                    }
+                    // Identical-signature class vs companion methods (e.g. `Tok.reset()` vs `Tok.Companion.reset()`)
+                    // never collide because `Tok.reset()` is static-only, `t.reset()` is instance-only,
+                    // and unqualified `reset()` inside `Tok` always shadows `Companion.reset()`!
+                    // Only different-param-type overlapping overloads (`make(String)` vs `Companion.make(Int)`) collide.
+                    let is_class_vs_companion = htype != owner
+                        && (idx.decl(htype).kind == DeclKind::CompanionObject
+                            || owner_decl.kind == DeclKind::CompanionObject);
+                    if is_class_vs_companion
+                        && params_signature_compatible(
+                            idx,
+                            m.file,
+                            m_decl.parent_idx,
+                            &m_decl.params,
+                            member_id.file,
+                            md.parent_idx,
+                            &md.params,
+                        )
+                    {
                         continue;
                     }
                     candidates.push(m);
+                }
+            }
+            // Member vs Extension overloads: check extensions targeting `owner` or its supertypes/subtypes!
+            if md.receiver_type.is_none() {
+                if let Some(exts) = idx.extension_by_name.get(&md.name) {
+                    for &ext_id in exts {
+                        let ed = idx.decl(ext_id);
+                        if ed.kind == DeclKind::Function && ed.receiver_type.is_some() {
+                            if receivers_may_collide(
+                                idx,
+                                owner.file,
+                                owner_decl.parent_idx,
+                                Some(&owner_decl.fqn),
+                                ext_id.file,
+                                ed.parent_idx,
+                                ed.receiver_type.as_deref(),
+                            ) {
+                                candidates.push(ext_id);
+                            }
+                        }
+                    }
                 }
             }
         } else {
@@ -1026,14 +1309,104 @@ fn has_same_arity_sibling_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
                 candidates.extend(decls.iter().copied());
             }
         }
+
+        // For extension functions: ALSO check same-named extensions across packages (since a 3rd file
+        // can import both — skipping member extensions on unrelated host classes like HostA vs HostB!)
+        // AND non-extension members on the extension's receiver type hierarchy!
+        if let Some(ref recv_str) = md.receiver_type {
+            let md_class_host = md.parent_idx.and_then(|pi| {
+                let h = DeclId {
+                    file: member_id.file,
+                    idx: pi,
+                };
+                if matches!(
+                    idx.decl(h).kind,
+                    DeclKind::Object | DeclKind::CompanionObject
+                ) {
+                    None
+                } else {
+                    Some(h)
+                }
+            });
+            if let Some(exts) = idx.extension_by_name.get(&md.name) {
+                for &ext_id in exts {
+                    let ed = idx.decl(ext_id);
+                    let ed_class_host = ed.parent_idx.and_then(|pi| {
+                        let h = DeclId {
+                            file: ext_id.file,
+                            idx: pi,
+                        };
+                        if matches!(
+                            idx.decl(h).kind,
+                            DeclKind::Object | DeclKind::CompanionObject
+                        ) {
+                            None
+                        } else {
+                            Some(h)
+                        }
+                    });
+                    // Two member extensions declared in unrelated classes (`HostA` vs `HostB`) can
+                    // never share a dispatch scope at any call site!
+                    if let (Some(ha), Some(hb)) = (md_class_host, ed_class_host) {
+                        if ha != hb {
+                            continue;
+                        }
+                    }
+                    candidates.push(ext_id);
+                }
+            }
+            let r_exp = expand_typealias(
+                idx,
+                member_id.file,
+                &TypeExpr::parse(recv_str),
+                md.parent_idx,
+                ResolveMode::Strict,
+                0,
+            );
+            if let Some(ResolvedTarget::WorkspaceDecl(recv_type_id)) =
+                resolve_type_target_with_mode(idx, member_id.file, &r_exp.base, md.parent_idx, ResolveMode::Strict)
+            {
+                let mut rtypes = FxHashSet::default();
+                rtypes.insert(recv_type_id);
+                let mut up_q = type_hierarchy_supertypes_with_mode(idx, recv_type_id, ResolveMode::Strict);
+                while let Some(sup) = up_q.pop() {
+                    if rtypes.insert(sup) {
+                        up_q.extend(type_hierarchy_supertypes_with_mode(idx, sup, ResolveMode::Strict));
+                    }
+                }
+                for sub in collect_all_subtypes_with_mode(idx, recv_type_id, ResolveMode::Strict) {
+                    rtypes.insert(sub);
+                }
+                for rtype in rtypes {
+                    for &m in idx.members_of(rtype) {
+                        let m_decl = idx.decl(m);
+                        if m_decl.kind == DeclKind::Function
+                            && m_decl.name == md.name
+                            && m_decl.receiver_type.is_none()
+                        {
+                            candidates.push(m);
+                        }
+                    }
+                }
+            }
+        }
+
         for sib in candidates {
             if sib == member_id || family.contains(&sib) {
                 continue;
             }
             let sd = idx.decl(sib);
-            if sd.kind == DeclKind::Function
-                && sd.name == md.name
-                && receivers_may_collide(
+            if sd.kind != DeclKind::Function || sd.name != md.name {
+                continue;
+            }
+            // Member vs Extension pair is already receiver-filtered above; for same-side pairs check receivers
+            let is_member_vs_ext =
+                (md.parent_idx.is_some() && md.receiver_type.is_none() && sd.receiver_type.is_some())
+                    || (sd.parent_idx.is_some()
+                        && sd.receiver_type.is_none()
+                        && md.receiver_type.is_some());
+            if !is_member_vs_ext
+                && !receivers_may_collide(
                     idx,
                     member_id.file,
                     md.parent_idx,
@@ -1042,10 +1415,30 @@ fn has_same_arity_sibling_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
                     sd.parent_idx,
                     sd.receiver_type.as_deref(),
                 )
-                && arity_ranges_overlap(range, arity_range(&sd.params))
             {
-                return true;
+                continue;
             }
+            if seen_pairs.insert((member_id, sib)) {
+                pairs.push((member_id, sib));
+            }
+        }
+    }
+    pairs
+}
+
+fn has_any_distinct_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
+    !collect_potential_overloads(idx, did).is_empty()
+}
+
+/// Checks whether ANY member in `did`'s override family collides with another distinct overload
+/// (same owner, companion, supertype/subtype hierarchy, cross-package extension, or member-vs-extension)
+/// whose erased receiver and accepted `[min_required, max_params]` arity range overlap `did`'s.
+fn has_same_arity_sibling_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
+    for (member_id, sib) in collect_potential_overloads(idx, did) {
+        let md = idx.decl(member_id);
+        let sd = idx.decl(sib);
+        if arity_ranges_overlap(arity_range(&md.params), arity_range(&sd.params)) {
+            return true;
         }
     }
     false

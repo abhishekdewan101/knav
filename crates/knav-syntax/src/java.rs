@@ -1059,16 +1059,47 @@ impl<'a> JavaCtx<'a> {
 }
 
 fn collect_java_type_names(node: Node, bytes: &[u8], out: &mut Vec<String>) {
-    if node.kind() == "type_identifier" {
-        if let Ok(t) = node.utf8_text(bytes) {
-            out.push(t.to_string());
+    match node.kind() {
+        "scoped_type_identifier" => {
+            let mut segs = Vec::new();
+            collect_scoped_java_type_parts(node, bytes, &mut segs);
+            if !segs.is_empty() {
+                out.push(segs.join("."));
+            }
         }
-        return;
+        "type_identifier" => {
+            if let Ok(t) = node.utf8_text(bytes) {
+                out.push(t.to_string());
+            }
+        }
+        _ => {
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if ch.kind() != "type_arguments" {
+                    collect_java_type_names(ch, bytes, out);
+                }
+            }
+        }
     }
-    let mut c = node.walk();
-    for ch in node.children(&mut c) {
-        if ch.kind() != "type_arguments" {
-            collect_java_type_names(ch, bytes, out);
+}
+
+fn collect_scoped_java_type_parts(node: Node, bytes: &[u8], out: &mut Vec<String>) {
+    match node.kind() {
+        "scoped_type_identifier" | "generic_type" => {
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if ch.kind() != "." && ch.kind() != "type_arguments" {
+                    collect_scoped_java_type_parts(ch, bytes, out);
+                }
+            }
         }
+        "type_identifier" | "identifier" => {
+            if let Ok(t) = node.utf8_text(bytes) {
+                if !t.is_empty() {
+                    out.push(t.to_string());
+                }
+            }
+        }
+        _ => {}
     }
 }

@@ -61,7 +61,7 @@ struct CachedJarData {
     classes: Vec<BinaryClass>,
 }
 
-const CACHE_FORMAT_VERSION: u32 = 10;
+const CACHE_FORMAT_VERSION: u32 = 11;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -463,11 +463,13 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                     .iter()
                     .copied()
                     .min_by_key(|f| {
+                        // In JVM bytecode, BOTH static (`FileFacade`) AND non-static member extensions
+                        // (e.g. `RowScope.weight(Modifier, Float)`) pass the extension receiver as `params[0]`.
                         let expected_jvm =
-                            f.param_count + usize::from(is_static && f.receiver_type.is_some());
+                            f.param_count + usize::from(f.receiver_type.is_some());
                         let arity_diff = expected_jvm.abs_diff(user_jvm_params);
                         let recv_rank: u8 = match (&f.receiver_type, first_raw) {
-                            (Some(rt), Some(fp)) if is_static => {
+                            (Some(rt), Some(fp)) => {
                                 if kotlin_recv_matches_jvm_param(rt, fp) {
                                     0
                                 } else if is_single_type_param(erased_simple_name(rt)) {
@@ -486,9 +488,9 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
 
             let is_suspend = kt_info.map_or(false, |k| k.is_suspend) || has_continuation;
             let receiver_type = kt_info.and_then(|k| k.receiver_type.clone());
-            // When Kotlin metadata marks an extension function on a FileFacade, params[0] in JVM bytecode IS the receiver
+            // When Kotlin metadata marks an extension function (static OR member), params[0] in JVM bytecode IS the receiver
             let jvm_first_param = params.first().cloned();
-            if receiver_type.is_some() && is_static && !params.is_empty() {
+            if receiver_type.is_some() && !params.is_empty() {
                 params.remove(0);
             }
 
