@@ -4910,3 +4910,216 @@ fun demo() {
         m.value
     );
 }
+
+#[test]
+fn r12_signature_help_trailing_lambda_and_override_snippets() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("settings.gradle.kts"),
+        "rootProject.name = \"r12\"\ninclude(\":app\")\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    let src_path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+    std::fs::write(
+        &src_path,
+        r#"package com.app
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
+
+fun render(title: String, count: Int = 0, content: () -> Unit) {}
+fun render(title: String) {}
+fun BoxWrap(modifier: Modifier = Modifier, content: () -> Unit) {}
+
+interface Repo {
+    val tag: String
+    suspend fun fetch(id: Int): String
+    fun clear()
+}
+
+class RepoImpl : Repo {
+    override fun clear() {}
+    override 
+}
+
+class RepoImpl2 : Repo {
+    override fun fe
+}
+
+fun demo(items: List<String>) {
+    render("hi", 5)
+    render(content = {})
+    Modifier.padding(vertical = )
+    val b = BoxW
+    items.ma
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    // 1. Verify signatureHelpProvider capability
+    let caps = LspEngine::server_capabilities_json();
+    assert!(caps.get("signatureHelpProvider").is_some());
+
+    // Inject binary Compose Modifier + PaddingKt
+    engine.index.binary.classes.extend([
+        BinaryClass {
+            fqn: "androidx.compose.ui.Modifier".to_string(),
+            simple_name: "Modifier".to_string(),
+            package: "androidx.compose.ui".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            jar_path: std::path::PathBuf::from("compose-ui.jar"),
+            sources_jar: None,
+        },
+        BinaryClass {
+            fqn: "androidx.compose.foundation.layout.PaddingKt".to_string(),
+            simple_name: "PaddingKt".to_string(),
+            package: "androidx.compose.foundation.layout".to_string(),
+            kind: BinaryClassKind::FileFacade,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember {
+                name: "padding".to_string(),
+                is_method: true,
+                is_static: true,
+                is_suspend: false,
+                is_composable: false,
+                is_mutable: false,
+                is_enum_entry: false,
+                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
+                param_types: vec![
+                    "androidx.compose.ui.unit.Dp".to_string(),
+                    "androidx.compose.ui.unit.Dp".to_string(),
+                ],
+                param_names: vec!["horizontal".to_string(), "vertical".to_string()],
+                param_defaults: vec![true, true],
+                return_type: "androidx.compose.ui.Modifier".to_string(),
+            }],
+            ctor_params: Vec::new(),
+            jar_path: std::path::PathBuf::from("compose-layout.jar"),
+            sources_jar: None,
+        },
+    ]);
+    engine.index.binary.rebuild_maps();
+
+    let uri = path_to_uri(&src_path).unwrap();
+
+    // 2. Signature help on positional arg #1 (`render("hi", 5)` cursor at `5`) -> selects 3-param overload, active_parameter = 1!
+    let sh_pos = engine
+        .handle_signature_help(SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(24, 17),
+            },
+            work_done_progress_params: Default::default(),
+            context: None,
+        })
+        .expect("expected positional signature help");
+    assert_eq!(sh_pos.signatures.len(), 2);
+    assert_eq!(sh_pos.active_signature, Some(1));
+    assert_eq!(sh_pos.active_parameter, Some(1));
+
+    // 3. Signature help on out-of-order named arg (`render(content = {})` cursor right after `= `) -> active_parameter = 2!
+    let sh_named = engine
+        .handle_signature_help(SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(25, 21),
+            },
+            work_done_progress_params: Default::default(),
+            context: None,
+        })
+        .expect("expected named signature help");
+    assert_eq!(sh_named.active_signature, Some(1));
+    assert_eq!(sh_named.active_parameter, Some(2));
+
+    // 4. Signature help on binary Compose `Modifier.padding(vertical = )` -> active_parameter = 1 (`vertical: Dp = ...`)!
+    let sh_bin = engine
+        .handle_signature_help(SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(26, 32),
+            },
+            work_done_progress_params: Default::default(),
+            context: None,
+        })
+        .expect("expected binary signature help");
+    assert_eq!(sh_bin.active_parameter, Some(1));
+    assert!(sh_bin.signatures[0].label.contains("vertical: Dp = ..."));
+
+    // 5. Smart trailing-lambda snippets: `BoxW` -> `BoxWrap { $0 }` and `items.ma` -> `map { $0 }`
+    let comp = |eng: &mut LspEngine, line: u32, ch: u32| -> Vec<CompletionItem> {
+        match eng
+            .handle_completion(CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(line, ch),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .unwrap()
+        {
+            CompletionResponse::List(l) => l.items,
+            CompletionResponse::Array(a) => a,
+        }
+    };
+    let box_items = comp(&mut engine, 27, 16);
+    let box_cand = box_items.iter().find(|i| i.label == "BoxWrap").expect("missing BoxWrap");
+    assert_eq!(box_cand.insert_text.as_deref(), Some("BoxWrap { $0 }"));
+    assert_eq!(box_cand.insert_text_format, Some(InsertTextFormat::SNIPPET));
+
+    let map_items = comp(&mut engine, 28, 12);
+    let map_cand = map_items.iter().find(|i| i.label == "map").expect("missing map");
+    assert_eq!(map_cand.insert_text.as_deref(), Some("map { $0 }"));
+
+    // 6. `override ` inside `RepoImpl` offers unimplemented `fetch` & `tag`, skipping already-overridden `clear`!
+    let ovr_any = comp(&mut engine, 16, 13);
+    assert!(!ovr_any.iter().any(|i| i.label == "clear"));
+    let fetch_any = ovr_any.iter().find(|i| i.label == "fetch").expect("missing fetch override");
+    assert!(
+        fetch_any
+            .insert_text
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("suspend fun fetch(id: Int): String {"),
+        "unexpected override stub: {:?}",
+        fetch_any.insert_text
+    );
+    let tag_any = ovr_any.iter().find(|i| i.label == "tag").expect("missing tag override");
+    assert_eq!(tag_any.insert_text.as_deref(), Some("val tag: String = $0"));
+
+    // 7. `override fun fe` inside `RepoImpl2` inserts `fetch(id: Int): String { ... }` without duplicating `fun`!
+    let ovr_fun = comp(&mut engine, 20, 19);
+    let fetch_fun = ovr_fun.iter().find(|i| i.label == "fetch").expect("missing fetch in override fun");
+    assert!(
+        fetch_fun
+            .insert_text
+            .as_deref()
+            .unwrap_or("")
+            .contains("fetch(id: Int): String {"),
+        "unexpected override fun stub: {:?}",
+        fetch_fun.insert_text
+    );
+    assert!(!fetch_fun.insert_text.as_deref().unwrap_or("").contains("fun fetch"));
+}

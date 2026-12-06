@@ -61,12 +61,25 @@ pub struct CompletionResult {
     pub items: Vec<CompletionCandidate>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverrideFilter {
+    Any,
+    FunOnly,
+    ValOnly,
+    VarOnly,
+}
+
 #[derive(Debug, Clone)]
 enum CursorContext {
     Import {
         typed_path: String,
     },
     Annotation {
+        prefix: String,
+    },
+    Override {
+        filter: OverrideFilter,
+        has_suspend: bool,
         prefix: String,
     },
     Member {
@@ -121,6 +134,7 @@ pub fn complete_at(
             .unwrap_or(typed_path.as_str())
             .to_string(),
         CursorContext::Annotation { prefix } => prefix.clone(),
+        CursorContext::Override { prefix, .. } => prefix.clone(),
         CursorContext::Member { prefix, .. } => prefix.clone(),
         CursorContext::Identifier { prefix, .. } => prefix.clone(),
     };
@@ -132,6 +146,23 @@ pub fn complete_at(
         }
         CursorContext::Annotation { prefix } => {
             complete_annotation(idx, file_id, enclosing, &prefix, &import_anchor, &mut collector);
+        }
+        CursorContext::Override {
+            filter,
+            has_suspend,
+            prefix,
+        } => {
+            complete_override(
+                idx,
+                file_id,
+                source_text,
+                cursor_byte,
+                enclosing,
+                filter,
+                has_suspend,
+                &prefix,
+                &mut collector,
+            );
         }
         CursorContext::Member {
             qualifier_chain,
@@ -359,7 +390,7 @@ fn make_auto_import_if_needed(
     })
 }
 
-fn line_col_to_byte(text: &str, line: u32, utf8_col: u32) -> u32 {
+pub(crate) fn line_col_to_byte(text: &str, line: u32, utf8_col: u32) -> u32 {
     let mut cur_line = 0u32;
     let mut line_start = 0usize;
     for (i, b) in text.bytes().enumerate() {
@@ -386,7 +417,7 @@ fn line_col_to_byte(text: &str, line: u32, utf8_col: u32) -> u32 {
     (line_start + col) as u32
 }
 
-fn find_enclosing_decl_at(file: &knav_index::IndexedFile, cursor_byte: u32) -> Option<u32> {
+pub(crate) fn find_enclosing_decl_at(file: &knav_index::IndexedFile, cursor_byte: u32) -> Option<u32> {
     let mut best: Option<(u32, u32)> = None;
     for (i, d) in file.summary.decls.iter().enumerate() {
         if d.full_span.start_byte <= cursor_byte && cursor_byte <= d.full_span.end_byte {
@@ -401,7 +432,7 @@ fn find_enclosing_decl_at(file: &knav_index::IndexedFile, cursor_byte: u32) -> O
 
 /// Returns true if `cursor_byte` is inside a `//` comment, `/* */` block comment, or plain string
 /// literal (returning false for Kotlin `$ident` / `${...}` interpolations so completion works there).
-fn is_inside_comment_or_plain_string(text: &str, cursor_byte: u32, lang: SourceLanguage) -> bool {
+pub(crate) fn is_inside_comment_or_plain_string(text: &str, cursor_byte: u32, lang: SourceLanguage) -> bool {
     let end = (cursor_byte as usize).min(text.len());
     let bytes = &text.as_bytes()[..end];
     let mut i = 0usize;
@@ -531,11 +562,11 @@ fn is_inside_comment_or_plain_string(text: &str, cursor_byte: u32, lang: SourceL
     false
 }
 
-fn is_ident_byte(b: u8) -> bool {
+pub(crate) fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn classify_cursor_context(text: &str, cursor_byte: u32, _lang: SourceLanguage) -> CursorContext {
+fn classify_cursor_context(text: &str, cursor_byte: u32, lang: SourceLanguage) -> CursorContext {
     let end = (cursor_byte as usize).min(text.len());
     let before = &text[..end];
     let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
@@ -549,6 +580,13 @@ fn classify_cursor_context(text: &str, cursor_byte: u32, _lang: SourceLanguage) 
             return CursorContext::Import {
                 typed_path: typed.to_string(),
             };
+        }
+    }
+
+    // 1b. Kotlin `override` member stub completion (`override `, `override fun on`, `override val `)
+    if lang == SourceLanguage::Kotlin {
+        if let Some(after_ovr) = strip_override_header(trimmed_line) {
+            return after_ovr;
         }
     }
 
@@ -624,7 +662,7 @@ fn classify_cursor_context(text: &str, cursor_byte: u32, _lang: SourceLanguage) 
 /// (e.g. `Modifier.padding(8.dp)` -> `["Modifier", "padding"]`,
 /// `new Request.Builder().url(u)` -> `["Request", "Builder()", "url"]`,
 /// `this@Outer` -> `["this@Outer"]`, `super<Base>` -> `["super<Base>"]`).
-fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec<String> {
+pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec<String> {
     let bytes = before.as_bytes();
     let mut rev_segments: Vec<String> = Vec::new();
 
@@ -1095,6 +1133,72 @@ fn decl_to_completion_kind(kind: DeclKind, has_parent: bool, is_extension: bool)
     }
 }
 
+fn is_trailing_lambda_workspace_fn(d: &DeclSummary) -> bool {
+    if d.kind != DeclKind::Function || d.params.is_empty() {
+        return false;
+    }
+    let last = d.params.last().unwrap();
+    let last_is_lambda = last
+        .type_ref
+        .as_deref()
+        .map_or(false, |t| t.contains("->"));
+    if !last_is_lambda {
+        return false;
+    }
+    d.params[..d.params.len() - 1].iter().all(|p| p.has_default)
+}
+
+fn is_trailing_lambda_binary_fn(m: &BinaryMember) -> bool {
+    if !m.is_method {
+        return false;
+    }
+    if matches!(
+        m.name.as_str(),
+        "let"
+            | "apply"
+            | "also"
+            | "run"
+            | "takeIf"
+            | "takeUnless"
+            | "forEach"
+            | "forEachIndexed"
+            | "map"
+            | "mapNotNull"
+            | "flatMap"
+            | "filter"
+            | "filterNot"
+            | "any"
+            | "all"
+            | "none"
+            | "find"
+            | "sortedBy"
+            | "groupBy"
+            | "associateBy"
+            | "buildList"
+            | "buildSet"
+            | "buildMap"
+            | "with"
+            | "repeat"
+    ) && m.param_types.len() <= 1
+    {
+        return true;
+    }
+    if m.param_types.is_empty() {
+        return false;
+    }
+    let last = m.param_types.last().unwrap();
+    let last_is_lambda = last.contains("->")
+        || last.contains("kotlin.Function")
+        || last.contains("SuspendFunction");
+    if !last_is_lambda {
+        return false;
+    }
+    if m.param_types.len() == 1 {
+        return true;
+    }
+    (0..m.param_types.len() - 1).all(|i| m.param_defaults.get(i).copied().unwrap_or(false))
+}
+
 fn make_workspace_decl_candidate(
     d: &DeclSummary,
     priority: u8,
@@ -1106,6 +1210,8 @@ fn make_workspace_decl_candidate(
     let (insert_text, is_snippet) = if !is_callable_ref && d.kind == DeclKind::Function {
         if d.params.is_empty() {
             (Some(format!("{}()", d.name)), false)
+        } else if is_trailing_lambda_workspace_fn(d) {
+            (Some(format!("{} {{ $0 }}", d.name)), true)
         } else {
             (Some(format!("{}($0)", d.name)), true)
         }
@@ -1164,7 +1270,9 @@ fn make_binary_member_candidate(
         ))
     };
     let (insert_text, is_snippet) = if !is_callable_ref && m.is_method {
-        if m.param_types.is_empty() {
+        if is_trailing_lambda_binary_fn(m) {
+            (Some(format!("{} {{ $0 }}", m.name)), true)
+        } else if m.param_types.is_empty() {
             (Some(format!("{}()", m.name)), false)
         } else {
             (Some(format!("{}($0)", m.name)), true)
@@ -2860,4 +2968,402 @@ fn java_getter_to_prop(name: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn strip_override_header(trimmed_line: &str) -> Option<CursorContext> {
+    let mut s = trimmed_line;
+    for vis in ["public ", "protected ", "internal ", "private "] {
+        if let Some(r) = s.strip_prefix(vis) {
+            s = r.trim_start();
+            break;
+        }
+    }
+    let rest = s.strip_prefix("override ")?.trim_start();
+    // Do not trigger once user is past the member name (inside params, return type, or initializer)
+    if rest.contains('(') || rest.contains(':') || rest.contains('=') || rest.contains('{') {
+        return None;
+    }
+    let (has_suspend, rest) = if let Some(r) = rest.strip_prefix("suspend ") {
+        (true, r.trim_start())
+    } else {
+        (false, rest)
+    };
+    let (filter, prefix) = if let Some(r) = rest.strip_prefix("fun ") {
+        (OverrideFilter::FunOnly, r.trim_start())
+    } else if let Some(r) = rest.strip_prefix("val ") {
+        (OverrideFilter::ValOnly, r.trim_start())
+    } else if let Some(r) = rest.strip_prefix("var ") {
+        (OverrideFilter::VarOnly, r.trim_start())
+    } else {
+        (OverrideFilter::Any, rest)
+    };
+    if !prefix.bytes().all(is_ident_byte) {
+        return None;
+    }
+    Some(CursorContext::Override {
+        filter,
+        has_suspend,
+        prefix: prefix.to_string(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn complete_override(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+    cursor_byte: u32,
+    enclosing: Option<u32>,
+    filter: OverrideFilter,
+    has_suspend: bool,
+    prefix: &str,
+    out: &mut CandidateCollector,
+) {
+    // Always find the innermost unclosed `{` before cursor to detect incomplete class headers
+    // (when tree-sitter turns `class Foo : Bar { override \n }` into an ERROR node).
+    let open_brace_byte: Option<u32> = {
+        let bytes = source_text.as_bytes();
+        let mut i = (cursor_byte as usize).min(bytes.len());
+        let mut depth = 0i32;
+        let mut found = None;
+        while i > 0 {
+            i -= 1;
+            match bytes[i] {
+                b'}' => depth += 1,
+                b'{' => {
+                    if depth == 0 {
+                        found = Some(i as u32);
+                        break;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+        }
+        found
+    };
+
+    let enc_did = enclosing_type_decl(idx, file_id, enclosing);
+    let mut already_declared: FxHashSet<(String, bool)> = FxHashSet::default();
+    let mut visited_ws: FxHashSet<DeclId> = FxHashSet::default();
+    let mut visited_bin: FxHashSet<String> = FxHashSet::default();
+    let mut ws_queue: std::collections::VecDeque<DeclId> = std::collections::VecDeque::new();
+    let mut bin_queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let prefix_lower = prefix.to_lowercase();
+
+    let mut supertype_names: Vec<String> = Vec::new();
+    let mut supertype_scope: Option<u32> = enclosing;
+
+    if let Some(edid) = enc_did {
+        visited_ws.insert(edid);
+        let enc_decl = idx.decl(edid);
+        supertype_names.extend(enc_decl.supertypes.iter().cloned());
+        supertype_scope = enc_decl.parent_idx;
+        for &mid in idx.members_of(edid) {
+            let md = idx.decl(mid);
+            if matches!(md.kind, DeclKind::Function | DeclKind::Property | DeclKind::Field) {
+                already_declared.insert((md.name.clone(), md.kind == DeclKind::Function));
+            }
+        }
+    }
+
+    // Fallback: extract supertypes & already-declared override names directly from the raw class
+    // header/body text around `open_brace_byte` when tree-sitter error recovery dropped the class!
+    if supertype_names.is_empty() {
+        if let Some(brace_b) = open_brace_byte {
+            let before_brace = &source_text[..brace_b as usize];
+            // Scan back to the start of the class/object/interface declaration header
+            let hdr_start = before_brace
+                .rfind(|c| c == '}' || c == ';')
+                .map(|p| p + 1)
+                .unwrap_or(0);
+            let hdr = before_brace[hdr_start..].trim();
+            if let Some(colon_pos) = find_top_level_colon(hdr) {
+                let supers_str = &hdr[colon_pos + 1..];
+                for raw_sup in split_top_level_commas(supers_str) {
+                    let clean = raw_sup
+                        .split('(')
+                        .next()
+                        .unwrap_or(raw_sup)
+                        .split(" by ")
+                        .next()
+                        .unwrap_or(raw_sup)
+                        .trim();
+                    if !clean.is_empty() {
+                        supertype_names.push(clean.to_string());
+                    }
+                }
+            }
+            // Collect already-written `fun name(` / `val name` inside the body before cursor
+            let body_before = &source_text[brace_b as usize + 1..(cursor_byte as usize).min(source_text.len())];
+            for line in body_before.lines() {
+                let t = line.trim_start();
+                if let Some(after_fun) = t.split("fun ").nth(1) {
+                    let name: String = after_fun
+                        .trim_start()
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if !name.is_empty() && after_fun.contains('(') {
+                        already_declared.insert((name, true));
+                    }
+                } else if let Some(after_val) = t.split("val ").nth(1).or_else(|| t.split("var ").nth(1)) {
+                    let name: String = after_val
+                        .trim_start()
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if !name.is_empty() && (after_val.contains(':') || after_val.contains('=')) {
+                        already_declared.insert((name, false));
+                    }
+                }
+            }
+        }
+    }
+
+    if supertype_names.is_empty() {
+        return;
+    }
+
+    for sup in &supertype_names {
+        let ty = TypeExpr::parse(sup);
+        match resolve_type_target_with_mode(idx, file_id, &ty.base, supertype_scope, ResolveMode::Lenient) {
+            Some(ResolvedTarget::WorkspaceDecl(sdid)) => ws_queue.push_back(sdid),
+            Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back(fqn),
+            _ => {}
+        }
+    }
+
+    // 1. Workspace supertypes & interfaces
+    while let Some(curr) = ws_queue.pop_front() {
+        if !visited_ws.insert(curr) {
+            continue;
+        }
+        let cd = idx.decl(curr);
+        let is_interface = cd.kind == DeclKind::Interface;
+        for &mid in idx.members_of(curr) {
+            let md = idx.decl(mid);
+            let is_fn = md.kind == DeclKind::Function;
+            let is_prop = md.kind == DeclKind::Property;
+            if (!is_fn && !is_prop) || md.receiver_type.is_some() {
+                continue;
+            }
+            if matches!(md.visibility, knav_syntax::Visibility::Private) || md.modifiers.is_static {
+                continue;
+            }
+            if already_declared.contains(&(md.name.clone(), is_fn)) {
+                continue;
+            }
+            match filter {
+                OverrideFilter::FunOnly if !is_fn => continue,
+                OverrideFilter::ValOnly if !is_prop || md.modifiers.is_mutable => continue,
+                OverrideFilter::VarOnly if !is_prop || !md.modifiers.is_mutable => continue,
+                _ => {}
+            }
+            if !matches_query(&md.name, prefix, &prefix_lower) {
+                continue;
+            }
+            let snippet = if is_fn {
+                let susp = if md.modifiers.is_suspend && !has_suspend {
+                    "suspend "
+                } else {
+                    ""
+                };
+                let kw = if filter == OverrideFilter::FunOnly {
+                    ""
+                } else {
+                    "fun "
+                };
+                let params_str = md
+                    .params
+                    .iter()
+                    .map(|p| {
+                        let ty = p.type_ref.as_deref().unwrap_or("Any");
+                        format!("{}: {ty}", p.name)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let ret_str = md
+                    .return_type
+                    .as_deref()
+                    .filter(|r| *r != "Unit")
+                    .map(|r| format!(": {r}"))
+                    .unwrap_or_default();
+                format!("{susp}{kw}{}({params_str}){ret_str} {{\n    $0\n}}", md.name)
+            } else {
+                let kw = match filter {
+                    OverrideFilter::ValOnly | OverrideFilter::VarOnly => "",
+                    _ => {
+                        if md.modifiers.is_mutable {
+                            "var "
+                        } else {
+                            "val "
+                        }
+                    }
+                };
+                let ty = md.return_type.as_deref().unwrap_or("Any");
+                format!("{kw}{}: {ty} = $0", md.name)
+            };
+            let prio = if md.modifiers.is_abstract || is_interface { 0 } else { 1 };
+            out.push(CompletionCandidate {
+                label: md.name.clone(),
+                kind: if is_fn {
+                    CompletionKind::Method
+                } else {
+                    CompletionKind::Property
+                },
+                detail: Some(format!("override {} (from {})", format_decl_signature(md), cd.name)),
+                documentation: md.doc.clone(),
+                sort_priority: prio,
+                insert_text: Some(snippet),
+                is_snippet: true,
+                is_deprecated: md.modifiers.is_deprecated,
+                auto_import: None,
+            });
+        }
+        for sup in &cd.supertypes {
+            let ty = TypeExpr::parse(sup);
+            match resolve_type_target_with_mode(idx, curr.file, &ty.base, cd.parent_idx, ResolveMode::Lenient) {
+                Some(ResolvedTarget::WorkspaceDecl(sdid)) => ws_queue.push_back(sdid),
+                Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back(fqn),
+                _ => {}
+            }
+        }
+    }
+
+    // 2. Binary supertypes & interfaces (e.g. `Activity.onCreate`, `ViewModel.onCleared`, `Runnable.run`)
+    while let Some(fqn) = bin_queue.pop_front() {
+        if !visited_bin.insert(fqn.clone()) {
+            continue;
+        }
+        let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
+            continue;
+        };
+        for m in &cls.members {
+            if m.is_static || m.receiver_type.is_some() {
+                continue;
+            }
+            if matches!(
+                m.name.as_str(),
+                "wait" | "notify" | "notifyAll" | "getClass" | "finalize" | "clone"
+            ) {
+                continue;
+            }
+            let is_fn = m.is_method;
+            if already_declared.contains(&(m.name.clone(), is_fn)) {
+                continue;
+            }
+            match filter {
+                OverrideFilter::FunOnly if !is_fn => continue,
+                OverrideFilter::ValOnly if is_fn || m.is_mutable => continue,
+                OverrideFilter::VarOnly if is_fn || !m.is_mutable => continue,
+                _ => {}
+            }
+            if !matches_query(&m.name, prefix, &prefix_lower) {
+                continue;
+            }
+            let snippet = if is_fn {
+                let susp = if m.is_suspend && !has_suspend {
+                    "suspend "
+                } else {
+                    ""
+                };
+                let kw = if filter == OverrideFilter::FunOnly {
+                    ""
+                } else {
+                    "fun "
+                };
+                let params_str = m
+                    .param_types
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ty)| {
+                        let short_ty = knav_binary::format_binary_type_display(ty);
+                        let pname = m
+                            .param_names
+                            .get(i)
+                            .filter(|n| !n.is_empty())
+                            .cloned()
+                            .unwrap_or_else(|| format!("p{i}"));
+                        format!("{pname}: {short_ty}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let ret_short = knav_binary::format_binary_type_display(&m.return_type);
+                let ret_str = if ret_short == "Unit" || ret_short == "Void" {
+                    String::new()
+                } else {
+                    format!(": {ret_short}")
+                };
+                format!("{susp}{kw}{}({params_str}){ret_str} {{\n    $0\n}}", m.name)
+            } else {
+                let kw = match filter {
+                    OverrideFilter::ValOnly | OverrideFilter::VarOnly => "",
+                    _ => if m.is_mutable { "var " } else { "val " },
+                };
+                let ty = knav_binary::format_binary_type_display(&m.return_type);
+                format!("{kw}{}: {ty} = $0", m.name)
+            };
+            let prio = if cls.kind == BinaryClassKind::Interface { 1 } else { 2 };
+            out.push(CompletionCandidate {
+                label: m.name.clone(),
+                kind: if is_fn {
+                    CompletionKind::Method
+                } else {
+                    CompletionKind::Property
+                },
+                detail: Some(format!("override from {}", cls.simple_name)),
+                documentation: Some(format!("Overrides `{}.{}`", cls.fqn, m.name)),
+                sort_priority: prio,
+                insert_text: Some(snippet),
+                is_snippet: true,
+                is_deprecated: false,
+                auto_import: None,
+            });
+        }
+        if let Some(ref sup) = cls.super_fqn {
+            bin_queue.push_back(sup.clone());
+        }
+        for iface in &cls.interfaces {
+            bin_queue.push_back(iface.clone());
+        }
+    }
+}
+
+fn find_top_level_colon(s: &str) -> Option<usize> {
+    let mut dp = 0i32;
+    let mut da = 0i32;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'(' => dp += 1,
+            b')' => dp -= 1,
+            b'<' => da += 1,
+            b'>' => da -= 1,
+            b':' if dp == 0 && da == 0 => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut dp = 0i32;
+    let mut da = 0i32;
+    let mut start = 0usize;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'(' => dp += 1,
+            b')' => dp -= 1,
+            b'<' => da += 1,
+            b'>' => da -= 1,
+            b',' if dp == 0 && da == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out
 }

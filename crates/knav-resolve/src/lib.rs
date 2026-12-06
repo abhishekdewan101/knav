@@ -3,12 +3,16 @@ pub mod hover;
 pub mod references;
 pub mod resolve;
 pub mod semantic_tokens;
+pub mod signature_help;
 pub mod types;
 
 pub use completion::{
     complete_at, AutoImportEdit, CompletionCandidate, CompletionKind, CompletionResult,
 };
 pub use hover::{format_decl_signature, hover_at, inlay_hints, HoverInfo, InlayTypeHint};
+pub use signature_help::{
+    signature_help_at, SignatureHelpResult, SignatureItem, SignatureParamInfo,
+};
 pub use references::{
     call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at, find_implementations,
     find_implementations_for_decl, find_references, find_references_for_decl, plan_rename,

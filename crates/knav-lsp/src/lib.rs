@@ -6,9 +6,9 @@ use knav_index::{BuildOptions, DeclId, FileId, WorkspaceIndex};
 use knav_resolve::{
     call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at, collect_semantic_tokens,
     complete_at, find_implementations, find_references, format_decl_signature, hover_at,
-    inlay_hints, plan_rename, resolve_at, resolve_type_definition, type_hierarchy_subtypes,
-    type_hierarchy_supertypes, CompletionKind, ResolvedTarget, SEMANTIC_TOKEN_MODIFIERS,
-    SEMANTIC_TOKEN_TYPES,
+    inlay_hints, plan_rename, resolve_at, resolve_type_definition, signature_help_at,
+    type_hierarchy_subtypes, type_hierarchy_supertypes, CompletionKind, ResolvedTarget,
+    SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
 };
 use knav_syntax::{DeclKind, TextSpan};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
@@ -85,6 +85,11 @@ impl LspEngine {
                 ]),
                 resolve_provider: Some(false),
                 ..Default::default()
+            }),
+            signature_help_provider: Some(SignatureHelpOptions {
+                trigger_characters: Some(vec!["(".to_string(), ",".to_string()]),
+                retrigger_characters: Some(vec![",".to_string()]),
+                work_done_progress_options: Default::default(),
             }),
             semantic_tokens_provider: Some(
                 SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {
@@ -672,6 +677,51 @@ impl LspEngine {
         }))
     }
 
+    pub fn handle_signature_help(
+        &mut self,
+        params: SignatureHelpParams,
+    ) -> Option<SignatureHelp> {
+        let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
+        let pos = params.text_document_position_params.position;
+        let (line, utf8_col) = self.lsp_pos_to_utf8(fid, pos);
+        let source_text = self.open_docs.get(&fid).cloned().or_else(|| {
+            self.index
+                .get_file(fid)
+                .and_then(|f| std::fs::read_to_string(&f.path).ok())
+        })?;
+
+        let result = signature_help_at(&self.index, fid, &source_text, line, utf8_col)?;
+        let signatures = result
+            .signatures
+            .into_iter()
+            .map(|sig| SignatureInformation {
+                label: sig.label,
+                documentation: sig.documentation.map(|d| {
+                    Documentation::MarkupContent(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: d,
+                    })
+                }),
+                parameters: Some(
+                    sig.parameters
+                        .into_iter()
+                        .map(|p| ParameterInformation {
+                            label: ParameterLabel::Simple(p.label),
+                            documentation: None,
+                        })
+                        .collect(),
+                ),
+                active_parameter: sig.active_parameter,
+            })
+            .collect();
+
+        Some(SignatureHelp {
+            signatures,
+            active_signature: Some(result.active_signature),
+            active_parameter: result.active_parameter,
+        })
+    }
+
     pub fn handle_semantic_tokens_full(
         &mut self,
         params: SemanticTokensParams,
@@ -1094,6 +1144,10 @@ pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
         "textDocument/completion" => {
             let p = parse_or_err!(CompletionParams);
             ok_resp(id, engine.handle_completion(p))
+        }
+        "textDocument/signatureHelp" => {
+            let p = parse_or_err!(SignatureHelpParams);
+            ok_resp(id, engine.handle_signature_help(p))
         }
         "textDocument/semanticTokens/full" => {
             let p = parse_or_err!(SemanticTokensParams);
