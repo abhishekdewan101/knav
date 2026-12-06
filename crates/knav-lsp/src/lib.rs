@@ -197,6 +197,9 @@ impl LspEngine {
 
     pub fn handle_did_save(&mut self, params: DidSaveTextDocumentParams) {
         if let Some(path) = uri_to_path(&params.text_document.uri) {
+            if self.try_sync_android_resource(&path, false) {
+                return;
+            }
             let text = params
                 .text
                 .or_else(|| std::fs::read_to_string(&path).ok());
@@ -233,12 +236,18 @@ impl LspEngine {
             };
             match change.typ {
                 FileChangeType::DELETED => {
+                    if self.try_sync_android_resource(&path, true) {
+                        continue;
+                    }
                     if let Some(fid) = self.index.file_id_for_path(&path) {
                         self.open_docs.remove(&fid);
                     }
                     self.index.remove_file(&path);
                 }
                 FileChangeType::CREATED | FileChangeType::CHANGED => {
+                    if self.try_sync_android_resource(&path, false) {
+                        continue;
+                    }
                     if let Some(fid) = self.index.file_id_for_path(&path) {
                         if self.open_docs.contains_key(&fid) {
                             continue;
@@ -251,6 +260,30 @@ impl LspEngine {
                 _ => {}
             }
         }
+    }
+
+    fn try_sync_android_resource(&mut self, path: &Path, is_deleted: bool) -> bool {
+        let canon = knav_index::canonicalize_best_effort(path);
+        for m in &self.index.project.modules {
+            for ss in &m.source_sets {
+                for rdir in &ss.resource_dirs {
+                    let rcanon = knav_index::canonicalize_best_effort(rdir);
+                    if canon.starts_with(&rcanon) {
+                        if is_deleted {
+                            self.index.android_res.remove_file(&canon);
+                        } else {
+                            self.index.android_res.update_file(
+                                m.id.0,
+                                m.namespace.as_deref(),
+                                &canon,
+                            );
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn resolve_file_id(&mut self, uri: &Uri) -> Option<FileId> {

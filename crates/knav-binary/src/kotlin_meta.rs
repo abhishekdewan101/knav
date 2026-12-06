@@ -277,9 +277,10 @@ fn parse_string_record(rec: &[u8]) -> Option<StringRecord> {
     })
 }
 
-/// Extract `ProtoBuf.TypeTable` (field 1: repeated Type).
+/// Extract `ProtoBuf.TypeTable` (field 1: repeated Type) in two passes so nested `Argument.type_id`
+/// references to other entries in the same table resolve cleanly.
 fn parse_type_table(bytes: &[u8], strings: &[String]) -> Vec<Option<String>> {
-    let mut out = Vec::new();
+    let mut raw_slices = Vec::new();
     let mut pos = 0;
     while pos < bytes.len() {
         let Some((field, wire)) = read_tag(bytes, &mut pos) else {
@@ -288,7 +289,7 @@ fn parse_type_table(bytes: &[u8], strings: &[String]) -> Vec<Option<String>> {
         match (field, wire) {
             (1, 2) => {
                 if let Some(tb) = read_len_delim(bytes, &mut pos) {
-                    out.push(parse_type_proto(tb, strings));
+                    raw_slices.push(tb);
                 } else {
                     break;
                 }
@@ -300,7 +301,20 @@ fn parse_type_table(bytes: &[u8], strings: &[String]) -> Vec<Option<String>> {
             }
         }
     }
-    out
+    let mut pass1: Vec<Option<String>> = raw_slices
+        .iter()
+        .map(|tb| parse_type_proto(tb, strings, &[], 0))
+        .collect();
+    let pass2: Vec<Option<String>> = raw_slices
+        .iter()
+        .map(|tb| parse_type_proto(tb, strings, &pass1, 0))
+        .collect();
+    for (p1, p2) in pass1.iter_mut().zip(pass2.into_iter()) {
+        if p2.is_some() {
+            *p1 = p2;
+        }
+    }
+    pass1
 }
 
 /// Parse `ProtoBuf.Class` (metadata.proto):
@@ -445,7 +459,7 @@ fn parse_function_proto(
             (2, 0) => name_idx = Some(read_varint(bytes, &mut pos)? as usize),
             (3, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
-                ret_type = parse_type_proto(tb, strings);
+                ret_type = parse_type_proto(tb, strings, type_table, 0);
             }
             (7, 0) => {
                 let tid = read_varint(bytes, &mut pos)? as usize;
@@ -455,7 +469,7 @@ fn parse_function_proto(
             }
             (5, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
-                recv_type = parse_type_proto(tb, strings);
+                recv_type = parse_type_proto(tb, strings, type_table, 0);
             }
             (8, 0) => {
                 let tid = read_varint(bytes, &mut pos)? as usize;
@@ -500,7 +514,7 @@ fn parse_property_proto(
             (2, 0) => name_idx = Some(read_varint(bytes, &mut pos)? as usize),
             (3, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
-                ret_type = parse_type_proto(tb, strings);
+                ret_type = parse_type_proto(tb, strings, type_table, 0);
             }
             (9, 0) => {
                 let tid = read_varint(bytes, &mut pos)? as usize;
@@ -510,7 +524,7 @@ fn parse_property_proto(
             }
             (5, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
-                recv_type = parse_type_proto(tb, strings);
+                recv_type = parse_type_proto(tb, strings, type_table, 0);
             }
             (10, 0) => {
                 let tid = read_varint(bytes, &mut pos)? as usize;
@@ -534,17 +548,36 @@ fn parse_property_proto(
 }
 
 /// Parse `ProtoBuf.Type` (Kotlin `metadata.proto`):
+/// - field 2: argument (repeated `ProtoBuf.Type.Argument`: field 1=projection, field 2=type, field 3=type_id)
 /// - field 3: nullable (bool)
 /// - field 6: class_name (varint string index)
+/// - field 7: type_parameter (varint ID)
 /// - field 9: type_parameter_name (varint string index)
-fn parse_type_proto(bytes: &[u8], strings: &[String]) -> Option<String> {
+fn parse_type_proto(
+    bytes: &[u8],
+    strings: &[String],
+    type_table: &[Option<String>],
+    depth: u8,
+) -> Option<String> {
+    if depth > 6 {
+        return None;
+    }
     let mut pos = 0;
     let mut nullable = false;
     let mut class_name: Option<String> = None;
+    let mut type_param_id: Option<u64> = None;
+    let mut args: Vec<String> = Vec::new();
 
     while pos < bytes.len() {
         let (field, wire) = read_tag(bytes, &mut pos)?;
         match (field, wire) {
+            (2, 2) => {
+                let ab = read_len_delim(bytes, &mut pos)?;
+                if let Some(arg_str) = parse_type_argument_proto(ab, strings, type_table, depth + 1)
+                {
+                    args.push(arg_str);
+                }
+            }
             (3, 0) => nullable = read_varint(bytes, &mut pos)? != 0,
             (6, 0) | (9, 0) => {
                 let idx = read_varint(bytes, &mut pos)? as usize;
@@ -554,16 +587,69 @@ fn parse_type_proto(bytes: &[u8], strings: &[String]) -> Option<String> {
                     }
                 }
             }
+            (7, 0) => {
+                type_param_id = Some(read_varint(bytes, &mut pos)?);
+            }
             _ => skip_field(bytes, &mut pos, wire)?,
         }
     }
 
-    class_name.map(|mut s| {
-        if nullable {
-            s.push('?');
+    let mut base = match class_name {
+        Some(cn) => cn,
+        None => {
+            if let Some(id) = type_param_id {
+                if id == 0 {
+                    "T".to_string()
+                } else {
+                    format!("T{id}")
+                }
+            } else {
+                return None;
+            }
         }
-        s
-    })
+    };
+
+    if !args.is_empty() {
+        base.push('<');
+        base.push_str(&args.join(", "));
+        base.push('>');
+    }
+    if nullable {
+        base.push('?');
+    }
+    Some(base)
+}
+
+fn parse_type_argument_proto(
+    bytes: &[u8],
+    strings: &[String],
+    type_table: &[Option<String>],
+    depth: u8,
+) -> Option<String> {
+    let mut pos = 0;
+    let mut projection: Option<u64> = None;
+    let mut ty: Option<String> = None;
+    while pos < bytes.len() {
+        let (field, wire) = read_tag(bytes, &mut pos)?;
+        match (field, wire) {
+            (1, 0) => projection = Some(read_varint(bytes, &mut pos)?),
+            (2, 2) => {
+                let tb = read_len_delim(bytes, &mut pos)?;
+                ty = parse_type_proto(tb, strings, type_table, depth);
+            }
+            (3, 0) => {
+                let tid = read_varint(bytes, &mut pos)? as usize;
+                if ty.is_none() {
+                    ty = type_table.get(tid).cloned().flatten();
+                }
+            }
+            _ => skip_field(bytes, &mut pos, wire)?,
+        }
+    }
+    if projection == Some(3) {
+        return Some("*".to_string());
+    }
+    ty
 }
 
 fn read_varint(bytes: &[u8], pos: &mut usize) -> Option<u64> {

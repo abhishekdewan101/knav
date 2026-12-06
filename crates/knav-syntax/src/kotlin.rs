@@ -192,6 +192,7 @@ impl<'a> KtCtx<'a> {
             "callable_reference" => self.handle_callable_ref(node, enclosing),
             "when_expression" => self.handle_when_expr(node, enclosing),
             "if_expression" => self.handle_if_expr(node, enclosing),
+            "conjunction_expression" => self.handle_conjunction_expr(node, enclosing),
             "catch_block" => self.handle_catch_block(node, enclosing),
             "setter" => self.handle_setter(node, enclosing),
             "user_type" => self.handle_user_type(node, enclosing, OccKind::TypeRef),
@@ -461,12 +462,15 @@ impl<'a> KtCtx<'a> {
             }
         }
 
-        // Visit modifiers (annotations), primary_constructor types, delegation_specifiers, and body
+        // Visit modifiers (annotations), type parameter bounds, primary_constructor types, delegation_specifiers, and body
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             match child.kind() {
                 "type_identifier" => {}
                 "modifiers" => self.walk_modifiers_annotations(child, Some(decl_idx)),
+                "type_parameters" | "type_constraints" => {
+                    self.walk_type_params_bounds(child, Some(decl_idx));
+                }
                 "delegation_specifier" => self.walk_delegation_specifier(child, Some(decl_idx)),
                 "primary_constructor" => self.walk_primary_ctor_refs(child, Some(decl_idx)),
                 "class_body" | "enum_class_body" => {
@@ -614,8 +618,14 @@ impl<'a> KtCtx<'a> {
 
         let mut c = node.walk();
         for ch in node.children(&mut c) {
-            if matches!(ch.kind(), "user_type" | "nullable_type" | "function_type") {
-                self.walk_node(ch, Some(decl_idx));
+            match ch.kind() {
+                "type_parameters" | "type_constraints" => {
+                    self.walk_type_params_bounds(ch, Some(decl_idx));
+                }
+                "user_type" | "nullable_type" | "function_type" => {
+                    self.walk_node(ch, Some(decl_idx));
+                }
+                _ => {}
             }
         }
     }
@@ -770,12 +780,15 @@ impl<'a> KtCtx<'a> {
             });
         }
 
-        // Walk children for type refs, annotations, default args, and body expressions
+        // Walk children for type refs, bounds, annotations, default args, and body expressions
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             match child.kind() {
                 "simple_identifier" => {}
                 "modifiers" => self.walk_modifiers_annotations(child, Some(decl_idx)),
+                "type_parameters" | "type_constraints" => {
+                    self.walk_type_params_bounds(child, Some(decl_idx));
+                }
                 "receiver_type" | "user_type" | "nullable_type" | "function_type" => {
                     self.walk_node(child, Some(decl_idx));
                 }
@@ -868,7 +881,7 @@ impl<'a> KtCtx<'a> {
                     }
                 }
                 "=" | "by" => seen_eq_or_by = true,
-                _ if seen_eq_or_by && init_node.is_none() && child.is_named() => {
+                _ if seen_eq_or_by && init_node.is_none() && is_code_node(child) => {
                     init_node = Some(child);
                 }
                 "property_delegate" if init_node.is_none() => {
@@ -1006,7 +1019,7 @@ impl<'a> KtCtx<'a> {
                     }
                 }
                 "in" => seen_in = true,
-                _ if seen_in && iter_chain.is_none() && ch.is_named() => {
+                _ if seen_in && iter_chain.is_none() && is_code_node(ch) => {
                     iter_chain = self.extract_chain_segments(ch);
                     body_start = ch.end_byte() as u32;
                 }
@@ -1043,7 +1056,9 @@ impl<'a> KtCtx<'a> {
 
         let mut c = node.walk();
         for ch in node.children(&mut c) {
-            if ch.kind() != "variable_declaration" && ch.kind() != "multi_variable_declaration" {
+            if ch.kind() == "variable_declaration" || ch.kind() == "multi_variable_declaration" {
+                self.walk_var_decl_types(ch, enclosing);
+            } else {
                 self.walk_node(ch, enclosing);
             }
         }
@@ -1070,7 +1085,7 @@ impl<'a> KtCtx<'a> {
                             }
                         }
                         "=" => seen_eq = true,
-                        _ if seen_eq && init_node.is_none() && sub.is_named() => {
+                        _ if seen_eq && init_node.is_none() && is_code_node(sub) => {
                             init_node = Some(sub);
                         }
                         "simple_identifier" if !seen_eq && var_node.is_none() => {
@@ -1167,9 +1182,13 @@ impl<'a> KtCtx<'a> {
     }
 
     fn handle_if_expr(&mut self, node: Node, enclosing: Option<u32>) {
-        // Detect `if (x is SubType) { ... }` (including `if (x is SubType && ...)`).
+        // Detect:
+        // 1. `if (x is SubType) { ... }` (including `if (x is SubType && ...)`)
+        // 2. `if (x !is SubType) { ... } else { ... }` -> narrows `x` in `else` branch
+        // 3. `if (x !is SubType) return` -> narrows `x` for the remainder of the enclosing `statements` block
         let mut cond_node = None;
         let mut then_body = None;
+        let mut else_body = None;
         let mut seen_else = false;
         let mut c = node.walk();
         for ch in node.children(&mut c) {
@@ -1178,7 +1197,10 @@ impl<'a> KtCtx<'a> {
                 "control_structure_body" if !seen_else && then_body.is_none() => {
                     then_body = Some(ch);
                 }
-                _ if !seen_else && then_body.is_none() && cond_node.is_none() && ch.is_named() => {
+                "control_structure_body" if seen_else && else_body.is_none() => {
+                    else_body = Some(ch);
+                }
+                _ if !seen_else && then_body.is_none() && cond_node.is_none() && is_code_node(ch) => {
                     cond_node = Some(ch);
                 }
                 _ => {}
@@ -1187,6 +1209,31 @@ impl<'a> KtCtx<'a> {
         if let (Some(cond), Some(body)) = (cond_node, then_body) {
             let body_span = self.span(body);
             self.collect_positive_type_checks(cond, body_span);
+
+            if let Some(eb) = else_body {
+                let else_span = self.span(eb);
+                self.collect_negative_type_checks(cond, else_span);
+            } else if self.is_terminating_body(body) {
+                if let Some(parent) = node.parent() {
+                    if matches!(
+                        parent.kind(),
+                        "statements" | "function_body" | "control_structure_body"
+                    ) {
+                        let parent_span = self.span(parent);
+                        let after_span = TextSpan {
+                            start_byte: node.end_byte() as u32,
+                            end_byte: parent_span.end_byte,
+                            start_line: node.end_position().row as u32,
+                            start_col: node.end_position().column as u32,
+                            end_line: parent_span.end_line,
+                            end_col: parent_span.end_col,
+                        };
+                        if after_span.end_byte > after_span.start_byte {
+                            self.collect_negative_type_checks(cond, after_span);
+                        }
+                    }
+                }
+            }
         }
         let mut c = node.walk();
         for ch in node.children(&mut c) {
@@ -1194,28 +1241,57 @@ impl<'a> KtCtx<'a> {
         }
     }
 
+    fn handle_conjunction_expr(&mut self, node: Node, enclosing: Option<u32>) {
+        // For `x is Loaded && x.payload.isNotEmpty()`, narrow `x` on the RHS of `&&`!
+        let mut operands = Vec::new();
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if is_code_node(ch) {
+                operands.push(ch);
+            }
+        }
+        if operands.len() == 2 {
+            let rhs_span = self.span(operands[1]);
+            self.collect_positive_type_checks(operands[0], rhs_span);
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            self.walk_node(ch, enclosing);
+        }
+    }
+
+    fn is_terminating_body(&self, body: Node) -> bool {
+        let mut c = body.walk();
+        let mut last_stmt = None;
+        for ch in body.children(&mut c) {
+            if ch.kind() == "statements" {
+                let mut sc = ch.walk();
+                for s in ch.children(&mut sc) {
+                    if is_code_node(s) {
+                        last_stmt = Some(s);
+                    }
+                }
+            } else if is_code_node(ch) {
+                last_stmt = Some(ch);
+            }
+        }
+        let Some(stmt) = last_stmt else {
+            return false;
+        };
+        if stmt.kind() == "jump_expression" {
+            return true;
+        }
+        let txt = self.text(stmt).trim_start();
+        txt.starts_with("return")
+            || txt.starts_with("throw")
+            || txt.starts_with("break")
+            || txt.starts_with("continue")
+    }
+
     fn collect_positive_type_checks(&mut self, node: Node, body_span: TextSpan) {
         match node.kind() {
             "check_expression" => {
-                let raw = self.text(node);
-                if raw.contains("!is") {
-                    return;
-                }
-                let mut var_name = None;
-                let mut cast_type = None;
-                let mut c = node.walk();
-                for ch in node.children(&mut c) {
-                    match ch.kind() {
-                        "simple_identifier" if var_name.is_none() => {
-                            var_name = Some(self.text(ch).to_string());
-                        }
-                        "user_type" | "nullable_type" if cast_type.is_none() => {
-                            cast_type = Some(clean_type_text(self.text(ch)));
-                        }
-                        _ => {}
-                    }
-                }
-                if let (Some(vn), Some(ct)) = (var_name, cast_type) {
+                if let Some((vn, ct, false)) = self.extract_check_expr(node) {
                     self.smart_casts.push(SmartCast {
                         var_name: vn,
                         cast_type: ct,
@@ -1226,13 +1302,73 @@ impl<'a> KtCtx<'a> {
             "conjunction_expression" | "parenthesized_expression" => {
                 let mut c = node.walk();
                 for ch in node.children(&mut c) {
-                    if ch.is_named() {
+                    if is_code_node(ch) {
                         self.collect_positive_type_checks(ch, body_span);
                     }
                 }
             }
             _ => {}
         }
+    }
+
+    fn collect_negative_type_checks(&mut self, node: Node, target_span: TextSpan) {
+        match node.kind() {
+            "check_expression" => {
+                if let Some((vn, ct, true)) = self.extract_check_expr(node) {
+                    self.smart_casts.push(SmartCast {
+                        var_name: vn,
+                        cast_type: ct,
+                        scope_span: target_span,
+                    });
+                }
+            }
+            "parenthesized_expression" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if is_code_node(ch) {
+                        self.collect_negative_type_checks(ch, target_span);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn extract_check_expr(&self, node: Node) -> Option<(String, String, bool)> {
+        let mut is_negated = false;
+        let mut var_name = None;
+        let mut cast_type = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "simple_identifier" if var_name.is_none() => {
+                    var_name = Some(self.text(ch).to_string());
+                }
+                "user_type" | "nullable_type" if cast_type.is_none() => {
+                    cast_type = Some(clean_type_text(self.text(ch)));
+                }
+                "type_test" => {
+                    if self.text(ch).trim_start().starts_with("!is") {
+                        is_negated = true;
+                    }
+                    let mut tc = ch.walk();
+                    for t in ch.children(&mut tc) {
+                        if matches!(t.kind(), "user_type" | "nullable_type") && cast_type.is_none()
+                        {
+                            cast_type = Some(clean_type_text(self.text(t)));
+                        }
+                    }
+                }
+                "!is" | "!" => is_negated = true,
+                _ => {
+                    let t = self.text(ch).trim();
+                    if t == "!is" || t.starts_with("!is") {
+                        is_negated = true;
+                    }
+                }
+            }
+        }
+        Some((var_name?, cast_type?, is_negated))
     }
 
     fn handle_catch_block(&mut self, node: Node, enclosing: Option<u32>) {
@@ -1344,7 +1480,7 @@ impl<'a> KtCtx<'a> {
         let mut named = Vec::new();
         let mut c = node.walk();
         for ch in node.children(&mut c) {
-            if ch.is_named() {
+            if is_code_node(ch) {
                 named.push(ch);
             }
         }
@@ -1399,9 +1535,9 @@ impl<'a> KtCtx<'a> {
         for ch in node.children(&mut c) {
             if ch.kind() == "::" {
                 seen_colons = true;
-            } else if !seen_colons && ch.is_named() {
+            } else if !seen_colons && is_code_node(ch) {
                 lhs = Some(ch);
-            } else if seen_colons && ch.is_named() {
+            } else if seen_colons && is_code_node(ch) {
                 rhs = Some(ch);
             }
         }
@@ -1438,7 +1574,7 @@ impl<'a> KtCtx<'a> {
         for ch in node.children(&mut c) {
             if ch.kind() == "call_suffix" {
                 suffix = Some(ch);
-            } else if callee.is_none() && ch.is_named() {
+            } else if callee.is_none() && is_code_node(ch) {
                 callee = Some(ch);
             }
         }
@@ -1657,7 +1793,14 @@ impl<'a> KtCtx<'a> {
 
         let mut c = node.walk();
         for ch in node.children(&mut c) {
-            if ch.kind() != "lambda_parameters" {
+            if ch.kind() == "lambda_parameters" {
+                let mut pc = ch.walk();
+                for p in ch.children(&mut pc) {
+                    if p.kind() == "variable_declaration" || p.kind() == "multi_variable_declaration" {
+                        self.walk_var_decl_types(p, enclosing);
+                    }
+                }
+            } else {
                 self.walk_node(ch, enclosing);
             }
         }
@@ -1677,7 +1820,7 @@ impl<'a> KtCtx<'a> {
                         suffixes.push(sub);
                     }
                 }
-            } else if lhs.is_none() && ch.is_named() {
+            } else if lhs.is_none() && is_code_node(ch) {
                 lhs = Some(ch);
             }
         }
@@ -1760,14 +1903,7 @@ impl<'a> KtCtx<'a> {
             match ch.kind() {
                 "user_type" => self.handle_user_type(ch, enclosing, OccKind::AnnotationRef),
                 "constructor_invocation" => {
-                    let mut cc = ch.walk();
-                    for sub in ch.children(&mut cc) {
-                        if sub.kind() == "user_type" {
-                            self.handle_user_type(sub, enclosing, OccKind::AnnotationRef);
-                        } else {
-                            self.walk_node(sub, enclosing);
-                        }
-                    }
+                    self.walk_constructor_invocation(ch, enclosing, OccKind::AnnotationRef);
                 }
                 _ => self.walk_node(ch, enclosing),
             }
@@ -1783,20 +1919,94 @@ impl<'a> KtCtx<'a> {
         }
     }
 
+    fn walk_type_params_bounds(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "type_parameter" | "type_constraint" => {
+                    let mut pc = ch.walk();
+                    let mut skipped_name = false;
+                    for sub in ch.children(&mut pc) {
+                        match sub.kind() {
+                            "type_identifier" | "simple_identifier" if !skipped_name => {
+                                skipped_name = true;
+                            }
+                            "user_type" | "nullable_type" | "function_type" => {
+                                self.walk_node(sub, enclosing);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn walk_constructor_invocation(&mut self, node: Node, enclosing: Option<u32>, kind: OccKind) {
+        let mut callee_chain: Vec<String> = Vec::new();
+        let mut arg_count: Option<u16> = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "user_type" => {
+                    let clean = strip_type_args(self.text(ch));
+                    callee_chain = clean
+                        .split('.')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+                "value_arguments" => {
+                    let mut count = 0u16;
+                    let mut ac = ch.walk();
+                    for a in ch.children(&mut ac) {
+                        if a.kind() == "value_argument" {
+                            count = count.saturating_add(1);
+                        }
+                    }
+                    arg_count = Some(count);
+                }
+                _ => {}
+            }
+        }
+        let callee_name = callee_chain.last().cloned();
+        let callee_qual: &[String] = if callee_chain.len() > 1 {
+            &callee_chain[..callee_chain.len() - 1]
+        } else {
+            &[]
+        };
+
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "user_type" => self.handle_user_type(ch, enclosing, kind),
+                "value_arguments" => {
+                    let mut ac = ch.walk();
+                    for arg in ch.children(&mut ac) {
+                        if arg.kind() == "value_argument" {
+                            self.walk_value_argument(
+                                arg,
+                                enclosing,
+                                callee_name.as_deref(),
+                                callee_qual,
+                                arg_count,
+                            );
+                        }
+                    }
+                }
+                _ => self.walk_node(ch, enclosing),
+            }
+        }
+    }
+
     fn walk_delegation_specifier(&mut self, node: Node, enclosing: Option<u32>) {
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             match ch.kind() {
                 "user_type" => self.handle_user_type(ch, enclosing, OccKind::SupertypeRef),
                 "constructor_invocation" => {
-                    let mut cc = ch.walk();
-                    for sub in ch.children(&mut cc) {
-                        if sub.kind() == "user_type" {
-                            self.handle_user_type(sub, enclosing, OccKind::SupertypeRef);
-                        } else {
-                            self.walk_node(sub, enclosing);
-                        }
-                    }
+                    self.walk_constructor_invocation(ch, enclosing, OccKind::SupertypeRef);
                 }
                 _ => self.walk_node(ch, enclosing),
             }
@@ -2038,7 +2248,7 @@ impl<'a> KtCtx<'a> {
                                 suffixes.push(self.text(sub).to_string());
                             }
                         }
-                    } else if lhs.is_none() && ch.is_named() {
+                    } else if lhs.is_none() && is_code_node(ch) {
                         lhs = Some(ch);
                     }
                 }
@@ -2053,7 +2263,7 @@ impl<'a> KtCtx<'a> {
             "call_expression" => {
                 let mut c = node.walk();
                 for ch in node.children(&mut c) {
-                    if ch.kind() != "call_suffix" && ch.is_named() {
+                    if ch.kind() != "call_suffix" && is_code_node(ch) {
                         return self.extract_chain_segments(ch);
                     }
                 }
@@ -2062,7 +2272,7 @@ impl<'a> KtCtx<'a> {
             "parenthesized_expression" => {
                 let mut c = node.walk();
                 for ch in node.children(&mut c) {
-                    if ch.is_named() {
+                    if is_code_node(ch) {
                         return self.extract_chain_segments(ch);
                     }
                 }
@@ -2072,7 +2282,7 @@ impl<'a> KtCtx<'a> {
                 // Handle `foo!!`
                 let mut c = node.walk();
                 for ch in node.children(&mut c) {
-                    if ch.is_named() {
+                    if is_code_node(ch) {
                         return self.extract_chain_segments(ch);
                     }
                 }
@@ -2086,7 +2296,7 @@ impl<'a> KtCtx<'a> {
         if node.kind() == "property_delegate" {
             let mut c = node.walk();
             for ch in node.children(&mut c) {
-                if ch.is_named() {
+                if is_code_node(ch) {
                     if let Some(inner) = self.extract_init_hint(ch) {
                         return Some(InitExprHint::Delegated {
                             inner: Box::new(inner),
@@ -2137,7 +2347,7 @@ impl<'a> KtCtx<'a> {
                                 let mut last_named = None;
                                 let mut stc = stmts.walk();
                                 for s in stmts.children(&mut stc) {
-                                    if s.is_named() {
+                                    if is_code_node(s) {
                                         last_named = Some(s);
                                     }
                                 }
@@ -2179,7 +2389,7 @@ impl<'a> KtCtx<'a> {
                             if arg.kind() == "value_argument" {
                                 let mut vc = arg.walk();
                                 for v in arg.children(&mut vc) {
-                                    if v.is_named() {
+                                    if is_code_node(v) {
                                         if let Some(t) = self.infer_simple_expr_type(v) {
                                             return Some(t);
                                         }
@@ -2213,7 +2423,7 @@ impl<'a> KtCtx<'a> {
                 // Expression body `= expr`
                 let mut c = node.walk();
                 for ch in node.children(&mut c) {
-                    if ch.is_named() && ch.kind() != "statements" {
+                    if is_code_node(ch) && ch.kind() != "statements" {
                         return self.infer_simple_expr_type(ch);
                     }
                 }
@@ -2244,6 +2454,10 @@ impl<'a> KtCtx<'a> {
         }
         count
     }
+}
+
+fn is_code_node(node: Node) -> bool {
+    node.is_named() && !matches!(node.kind(), "line_comment" | "multiline_comment")
 }
 
 fn clean_type_text(s: &str) -> String {

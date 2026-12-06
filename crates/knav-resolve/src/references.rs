@@ -275,10 +275,24 @@ pub fn find_references_for_decl(
     }
     candidate_set.insert(target_decl.file);
 
-    // Scope candidate files by visibility!
+    // Scope candidate files by visibility — for primary constructor `private val`/`var` properties,
+    // use the owning class's visibility so cross-file `NamedArg` call sites (`MyVm(repo = ...)`) are found!
+    let effective_vis = if let Some(pidx) = decl.parent_idx {
+        let parent = idx.decl(DeclId {
+            file: target_decl.file,
+            idx: pidx,
+        });
+        if parent.kind.is_type() && parent.params.iter().any(|p| p.span == decl.name_span) {
+            parent.visibility
+        } else {
+            decl.visibility
+        }
+    } else {
+        decl.visibility
+    };
     let candidate_files: Vec<FileId> = candidate_set
         .into_iter()
-        .filter(|&fid| match decl.visibility {
+        .filter(|&fid| match effective_vis {
             Visibility::Private => fid == target_decl.file,
             Visibility::Internal => idx.file(fid).module_id == target_file.module_id,
             Visibility::Public | Visibility::Protected => true,
@@ -360,6 +374,9 @@ pub fn find_implementations_for_decl(idx: &WorkspaceIndex, target_decl: DeclId) 
     }
 
     // Method/property override implementations across all subtypes of the containing type
+    if d.visibility == Visibility::Private {
+        return Vec::new();
+    }
     if let Some(parent_idx) = d.parent_idx {
         let parent_id = DeclId {
             file: target_decl.file,
@@ -369,7 +386,12 @@ pub fn find_implementations_for_decl(idx: &WorkspaceIndex, target_decl: DeclId) 
         let mut impls = Vec::new();
         for st in subtypes {
             for &m in idx.members_of(st) {
-                if idx.decl(m).name == d.name {
+                let md = idx.decl(m);
+                if md.name == d.name
+                    && md.kind == d.kind
+                    && md.visibility != Visibility::Private
+                    && md.params.len() == d.params.len()
+                {
                     impls.push(m);
                 }
             }
@@ -427,6 +449,10 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
     family.insert(target);
 
     let d = idx.decl(target);
+    // Private members can never override or be overridden — never merge with superclass/subclass members!
+    if d.visibility == Visibility::Private {
+        return family;
+    }
     let Some(parent_idx) = d.parent_idx else {
         return family;
     };
@@ -435,15 +461,24 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
         idx: parent_idx,
     };
 
-    // Walk up to supertypes to include interface/base declarations of the same member
-    let mut up_queue = vec![parent_id];
+    let matches_override_sig = |m: DeclId| -> bool {
+        let md = idx.decl(m);
+        md.name == d.name
+            && md.kind == d.kind
+            && md.visibility != Visibility::Private
+            && md.params.len() == d.params.len()
+    };
+
+    // Walk up ONLY strict supertypes (never merge sibling overloads on `parent_id` itself!)
+    let mut up_queue: Vec<DeclId> = type_hierarchy_supertypes(idx, parent_id);
     let mut seen_types = FxHashSet::default();
+    seen_types.insert(parent_id);
     while let Some(cur) = up_queue.pop() {
         if !seen_types.insert(cur) {
             continue;
         }
         for &m in idx.members_of(cur) {
-            if idx.decl(m).name == d.name {
+            if matches_override_sig(m) {
                 family.insert(m);
             }
         }
@@ -452,10 +487,10 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
         }
     }
 
-    // Walk down to subtypes
+    // Walk down strict subtypes
     for sub in collect_all_subtypes(idx, parent_id) {
         for &m in idx.members_of(sub) {
-            if idx.decl(m).name == d.name {
+            if matches_override_sig(m) {
                 family.insert(m);
             }
         }

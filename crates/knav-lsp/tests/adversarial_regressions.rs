@@ -1072,3 +1072,416 @@ class Child(private val repo: Repo) : First, Second {
         other => panic!("expected Second.pong, got {other:?}"),
     }
 }
+
+// =============================================================================
+// Round 3 Adversarial Regressions (C1-C5, H1-H8, M1-M6)
+// =============================================================================
+
+/// R3-C1: `#` inside quotes or malformed `"` in `libs.versions.toml` must NEVER panic.
+#[test]
+fn r3_c1_toml_hash_in_quotes_no_panic() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("gradle")).unwrap();
+    std::fs::write(
+        root.join("gradle/libs.versions.toml"),
+        r##"
+[versions]
+ok = "1.0.0" # trailing comment
+[libraries]
+hash-val = "#bar"
+broken = "
+good = "com.ex:good:1.0.0" # inline comment
+"##,
+    )
+    .unwrap();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    let model = WorkspaceModel::discover_static_only(root).unwrap();
+    assert!(model.path_to_id.contains_key(":app"));
+}
+
+/// R3-C2: `collect_override_family` must NOT merge sibling overloads OR unrelated `private` superclass members.
+#[test]
+fn r3_c2_override_family_respects_overloads_and_private_members() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kt.join("Service.kt"),
+        r#"package com.ex
+class Service {
+    fun fetch(): String = "all"
+    fun fetch(id: Int): String = "one"
+}
+fun useService(s: Service) {
+    s.fetch()
+    s.fetch(42)
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kt.join("Base.kt"),
+        r#"package com.ex
+open class Base {
+    private val tag: String = "base"
+    fun readBase(): String = tag
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kt.join("Child.kt"),
+        r#"package com.ex
+class Child : Base() {
+    val tag: String = "child"
+    fun readChild(): String = tag
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let sfid = engine.index.file_id_for_path(&kt.join("Service.kt")).unwrap();
+    let cfid = engine.index.file_id_for_path(&kt.join("Child.kt")).unwrap();
+
+    // Renaming `fetch(id: Int)` (line 3, col 9) must touch ONLY line 3 and line 7 (`s.fetch(42)`), NOT line 2 or line 6!
+    let fetch_edits = plan_rename(&engine.index, sfid, 3, 9, "fetchById").unwrap();
+    let fetch_lines: Vec<u32> = fetch_edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(fetch_lines, vec![3, 7], "fetch_edits: {fetch_edits:?}");
+
+    // Renaming `Child.tag` (line 2, col 9) must NEVER touch `Base.kt` (`private val tag`)!
+    let tag_edits = plan_rename(&engine.index, cfid, 2, 9, "childTag").unwrap();
+    assert!(
+        tag_edits.iter().all(|e| e.path.ends_with("Child.kt")),
+        "Base.kt was corrupted by Child.tag rename: {tag_edits:?}"
+    );
+    assert_eq!(tag_edits.len(), 2, "tag_edits: {tag_edits:?}");
+}
+
+/// R3-C3: `Strict` mode must NOT leak `Lenient` global lookups across unimported packages.
+#[test]
+fn r3_c3_strict_mode_no_cross_package_lenient_leak() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let ka = root.join("app/src/main/kotlin/com/a");
+    let kb = root.join("app/src/main/kotlin/com/b");
+    std::fs::create_dir_all(&ka).unwrap();
+    std::fs::create_dir_all(&kb).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        ka.join("AlphaConfig.kt"),
+        r#"package com.a
+class AlphaConfig { companion object { val SECRET = 1 } }
+class AlphaUser { val username = "ada" }
+fun getAlphaUser(): AlphaUser = AlphaUser()
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kb.join("BetaNoImport.kt"),
+        r#"package com.b
+fun unrelated() {
+    val x = AlphaConfig.SECRET
+    val y = getAlphaUser().username
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let afid = engine.index.file_id_for_path(&ka.join("AlphaConfig.kt")).unwrap();
+
+    // Renaming AlphaConfig.SECRET must NOT touch unimported BetaNoImport.kt!
+    let secret_edits = plan_rename(&engine.index, afid, 1, 44, "NEW_SECRET").unwrap();
+    assert!(
+        secret_edits.iter().all(|e| e.path.ends_with("AlphaConfig.kt")),
+        "BetaNoImport.kt leaked into SECRET rename: {secret_edits:?}"
+    );
+
+    // Renaming AlphaUser.username must NOT touch unimported BetaNoImport.kt!
+    let user_edits = plan_rename(&engine.index, afid, 2, 23, "loginName").unwrap();
+    assert!(
+        user_edits.iter().all(|e| e.path.ends_with("AlphaConfig.kt")),
+        "BetaNoImport.kt leaked into username rename: {user_edits:?}"
+    );
+}
+
+/// R3-C4 + C5: Annotation & super-constructor named arguments must NOT be corrupted by unrelated
+/// globals; `private val` primary constructor properties MUST find & rename cross-file `NamedArg` sites.
+#[test]
+fn r3_c4_c5_annotation_superctor_named_args_and_private_val_ctor_param() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let ka = root.join("app/src/main/kotlin/com/a");
+    let kb = root.join("app/src/main/kotlin/com/b");
+    std::fs::create_dir_all(&ka).unwrap();
+    std::fs::create_dir_all(&kb).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        ka.join("Model.kt"),
+        r#"package com.a
+val tag = "globalTag"
+val heading = "globalHeading"
+annotation class MyAnn(val tag: String)
+open class Base(heading: String)
+@MyAnn(tag = "annVal")
+class Sub : Base(heading = "sub")
+class MyVm(private val repo: String) {
+    fun read(): String = repo
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kb.join("VmTest.kt"),
+        r#"package com.b
+import com.a.MyVm
+fun testVm() {
+    val vm = MyVm(repo = "fake")
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let mfid = engine.index.file_id_for_path(&ka.join("Model.kt")).unwrap();
+    let tfid = engine.index.file_id_for_path(&kb.join("VmTest.kt")).unwrap();
+
+    // C4: Renaming top-level `val tag` (line 1, col 5) must NOT touch `@MyAnn(tag = "annVal")` (line 5)!
+    let tag_edits = plan_rename(&engine.index, mfid, 1, 5, "globalTag2").unwrap();
+    assert_eq!(tag_edits.len(), 1, "tag_edits corrupted annotation: {tag_edits:?}");
+
+    // C4: Renaming top-level `val heading` (line 2, col 5) must NOT touch `: Base(heading = "sub")` (line 6)!
+    let heading_edits = plan_rename(&engine.index, mfid, 2, 5, "globalHeading2").unwrap();
+    assert_eq!(heading_edits.len(), 1, "heading_edits corrupted super-ctor: {heading_edits:?}");
+
+    // C5: Renaming `private val repo` in `MyVm` (line 7, col 24) MUST edit Model.kt decl + body AND VmTest.kt `MyVm(repo = "fake")`!
+    let repo_edits = plan_rename(&engine.index, mfid, 7, 24, "repository").unwrap();
+    assert_eq!(repo_edits.len(), 3, "expected 3 edits for private val repo, got {repo_edits:?}");
+    assert!(repo_edits.iter().any(|e| e.path.ends_with("VmTest.kt") && e.span.start_line == 3));
+
+    // C5: Renaming starting from `VmTest.kt` `repo =` (line 3, col 19) edits the exact same 3 sites!
+    let from_test = plan_rename(&engine.index, tfid, 3, 19, "repository").unwrap();
+    assert_eq!(from_test.len(), 3, "from_test edits: {from_test:?}");
+}
+
+/// R3-H5, H6, H7, H8, M1, M2, M3, M4, M5: Companion access & chains, inner/anonymous outer access,
+/// generic bounds & typed for/lambda refs, data class `.copy(prop = ...)`, comments before exprs,
+/// `&&` / early-return `!is` smart casts, custom `.filter()` not shadowed, Java `type_params`,
+/// and incremental Android XML resource updates.
+#[test]
+fn r3_h5_to_m5_comprehensive_semantics_and_xml_watch() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    let res = root.join("app/src/main/res/values");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::create_dir_all(&res).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        res.join("strings.xml"),
+        r#"<resources><string name="init_str">Init</string></resources>"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        jv.join("JBox.java"),
+        r#"package com.ex;
+public class JBox<A, B> {
+    public A first;
+    public B second;
+}
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        kt.join("Features.kt"),
+        r#"package com.ex
+
+class Token(val raw: String) {
+    fun selfTag(): String = TAG
+    companion object {
+        const val TAG = "Token"
+        val DEFAULT: Token = Token("0")
+        fun create(): Token = Token("1")
+    }
+}
+
+interface ClickListener { fun onClick() }
+class Screen {
+    val state = "ready"
+    inner class Inner { fun readInner() = state }
+    fun makeListener() = object : ClickListener {
+        override fun onClick() { val s = state }
+    }
+}
+
+interface Marker
+class MBox<T : Marker>
+fun <T : Marker> wrap(items: List<Marker>) {
+    for (item: Marker in items) {
+        items.forEach { elem: Marker -> elem }
+    }
+}
+
+data class Person(val fullName: String, val age: Int)
+
+sealed interface LoadState
+data class Loaded(val payload: String) : LoadState
+
+class FilteredResult { val customField: Int = 1 }
+class QueryBuilder { fun filter(): FilteredResult = FilteredResult() }
+class Alpha
+class Beta { val betaProp: String = "b" }
+
+fun exercise(p: Person, s: LoadState, q: QueryBuilder, jb: JBox<Alpha, Beta>) {
+    val t1 = Token.DEFAULT.raw
+    val t2 = Token.create().raw
+    val p2 = p.copy(fullName = "Bob")
+    val x = /* comment */ Loaded("ok")
+    val xp = x.payload
+    if (/* comment */ s is Loaded && s.payload.isNotEmpty()) {
+        val sp = s.payload
+    }
+    val f = q.filter().customField
+    val bp = jb.second.betaProp
+    val r = R.string.added_later
+    if (s !is Loaded) return
+    val guardPayload = s.payload
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Features.kt")).unwrap();
+
+    // H5: unqualified `TAG` inside `selfTag()` (line 3, col 29) + `Token.DEFAULT.raw` + `Token.create().raw`
+    match resolve_at(&engine.index, fid, 3, 29).expect("selfTag TAG") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Token.Companion.TAG"),
+        other => panic!("expected Token.Companion.TAG, got {other:?}"),
+    }
+    let raw_refs = knav_resolve::find_references(&engine.index, fid, 2, 17, true);
+    assert_eq!(raw_refs.len(), 3, "expected 3 refs for Token.raw (decl + DEFAULT.raw + create().raw), got {raw_refs:?}");
+
+    // H6: `Screen.state` accessed from `Inner` and anonymous `object : ClickListener`
+    let state_refs = knav_resolve::find_references(&engine.index, fid, 13, 9, true);
+    assert_eq!(state_refs.len(), 3, "expected 3 refs for Screen.state, got {state_refs:?}");
+
+    // H7: `Marker` refs include decl + `<T : Marker>` (class + fun) + `List<Marker>` + `for (item: Marker)` + `{ elem: Marker -> }` = 6
+    let marker_refs = knav_resolve::find_references(&engine.index, fid, 20, 11, true);
+    assert_eq!(marker_refs.len(), 6, "expected 6 refs for Marker, got {marker_refs:?}");
+
+    // H8: `p.copy(fullName = "Bob")` resolves & renames `Person.fullName`!
+    let fn_edits = plan_rename(&engine.index, fid, 28, 23, "displayName").unwrap();
+    assert_eq!(fn_edits.len(), 2, "expected 2 edits for Person.fullName (decl + copy named arg), got {fn_edits:?}");
+
+    // M1: comment before initializer (`val x = /* comment */ Loaded("ok")`) -> `x.payload` resolves!
+    match resolve_at(&engine.index, fid, 43, 16).expect("x.payload") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Loaded.payload"),
+        other => panic!("expected Loaded.payload, got {other:?}"),
+    }
+
+    // M1 + M2: comment before `s is Loaded`, RHS of `&&` (`s.payload.isNotEmpty()`), body, AND early-return `!is` guard!
+    for (line, col, label) in [
+        (44, 40, "&& RHS s.payload"),
+        (45, 20, "if body s.payload"),
+        (51, 26, "post-guard s.payload"),
+    ] {
+        match resolve_at(&engine.index, fid, line, col).expect(label) {
+            ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Loaded.payload"),
+            other => panic!("expected Loaded.payload for {label}, got {other:?}"),
+        }
+    }
+
+    // M3: `q.filter().customField` resolves to `FilteredResult.customField` (NOT shadowed by stdlib `.filter()`!)
+    match resolve_at(&engine.index, fid, 47, 25).expect("q.filter().customField") {
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.FilteredResult.customField");
+        }
+        other => panic!("expected FilteredResult.customField, got {other:?}"),
+    }
+
+    // M4: Java generic `JBox<Alpha, Beta>.second.betaProp` resolves to `Beta.betaProp`!
+    match resolve_at(&engine.index, fid, 48, 25).expect("jb.second.betaProp") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Beta.betaProp"),
+        other => panic!("expected Beta.betaProp, got {other:?}"),
+    }
+
+    // M5: Incremental Android XML resource update via didChangeWatchedFiles
+    assert!(resolve_at(&engine.index, fid, 49, 24).is_none());
+    let xml_path = res.join("strings.xml");
+    std::fs::write(
+        &xml_path,
+        r#"<resources>
+    <string name="init_str">Init</string>
+    <string name="added_later">Added Dynamically</string>
+</resources>"#,
+    )
+    .unwrap();
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: path_to_uri(&xml_path).unwrap(),
+            typ: FileChangeType::CHANGED,
+        }],
+    });
+    match resolve_at(&engine.index, fid, 49, 24).expect("R.string.added_later after watch update") {
+        ResolvedTarget::AndroidResource { name, entries, .. } => {
+            assert_eq!(name, "added_later");
+            assert_eq!(entries[0].value_preview.as_deref(), Some("Added Dynamically"));
+        }
+        other => panic!("expected AndroidResource added_later, got {other:?}"),
+    }
+}

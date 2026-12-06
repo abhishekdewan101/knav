@@ -567,7 +567,7 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
         // Pass 1: collect all `[versions]` first so section order never breaks `version.ref`!
         let mut section = Section::None;
         for line in text.lines() {
-            let trimmed = line.split('#').next().unwrap_or("").trim();
+            let trimmed = strip_toml_comment(line).trim();
             if trimmed.is_empty() {
                 continue;
             }
@@ -608,8 +608,7 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
             let rhs = rhs.trim();
             match sec {
                 Section::Libraries => {
-                    if rhs.starts_with('"') && rhs.ends_with('"') {
-                        let inner = &rhs[1..rhs.len() - 1];
+                    if let Some(inner) = rhs.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
                         let parts: Vec<&str> = inner.split(':').collect();
                         if parts.len() >= 2 {
                             let ver = parts.get(2).map(|s| s.to_string());
@@ -655,7 +654,7 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
         };
 
         for line in text.lines() {
-            let trimmed = line.split('#').next().unwrap_or("").trim();
+            let trimmed = strip_toml_comment(line).trim();
             if trimmed.is_empty() {
                 continue;
             }
@@ -700,6 +699,38 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
     }
 
     cat
+}
+
+/// Strip `#` comments from a TOML line only when outside single/double quoted strings.
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (i, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '#' => return &line[..i],
+                _ => {}
+            }
+        }
+    }
+    line
 }
 
 fn normalize_gradle_path(s: &str) -> String {

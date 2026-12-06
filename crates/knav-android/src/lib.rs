@@ -208,6 +208,68 @@ impl AndroidResourceIndex {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// Incrementally remove all resource entries coming from `path` (e.g. deleted XML/drawable).
+    pub fn remove_file(&mut self, path: &Path) {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.file != path);
+        if self.entries.len() != before {
+            self.rebuild_maps();
+        }
+    }
+
+    /// Incrementally re-index a single Android resource file (`values/*.xml`, `layout/*.xml`, `drawable/*`, etc.).
+    pub fn update_file(&mut self, module_id: u32, namespace: Option<&str>, path: &Path) {
+        self.entries.retain(|e| e.file != path);
+        if path.is_file() {
+            index_single_res_file(module_id, namespace, path, &mut self.entries);
+        }
+        self.rebuild_maps();
+    }
+}
+
+fn index_single_res_file(
+    module_id: u32,
+    namespace: Option<&str>,
+    path: &Path,
+    out: &mut Vec<ResourceEntry>,
+) {
+    let Some(parent_name) = path.parent().and_then(|p| p.file_name()) else {
+        return;
+    };
+    let folder = parent_name.to_string_lossy();
+    let base_folder = folder.split('-').next().unwrap_or(&folder);
+
+    if base_folder == "values" {
+        if path.extension().and_then(|e| e.to_str()) == Some("xml") {
+            parse_values_xml(module_id, namespace, path, out);
+        }
+        return;
+    }
+
+    if let Some(kind) = ResourceKind::from_r_class_name(base_folder) {
+        if let Some(fname) = path.file_name().and_then(|f| f.to_str()) {
+            let res_name = fname
+                .strip_suffix(".9.png")
+                .or_else(|| fname.rsplit_once('.').map(|(stem, _)| stem))
+                .unwrap_or(fname);
+            if !res_name.is_empty() {
+                out.push(ResourceEntry {
+                    module_id,
+                    namespace: namespace.map(|s| s.to_string()),
+                    kind,
+                    name: res_name.to_string(),
+                    file: path.to_path_buf(),
+                    line: 0,
+                    col: 0,
+                    value_preview: None,
+                });
+            }
+        }
+        if base_folder == "layout" && path.extension().and_then(|e| e.to_str()) == Some("xml") {
+            parse_layout_ids(module_id, namespace, path, out);
+        }
+    }
 }
 
 fn index_res_dir(
@@ -228,43 +290,7 @@ fn index_res_dir(
         if !entry.file_type().is_file() {
             continue;
         }
-        let path = entry.path();
-        let Some(parent_name) = path.parent().and_then(|p| p.file_name()) else {
-            continue;
-        };
-        let folder = parent_name.to_string_lossy();
-        let base_folder = folder.split('-').next().unwrap_or(&folder);
-
-        if base_folder == "values" {
-            if path.extension().and_then(|e| e.to_str()) == Some("xml") {
-                parse_values_xml(module_id, namespace, path, out);
-            }
-            continue;
-        }
-
-        if let Some(kind) = ResourceKind::from_r_class_name(base_folder) {
-            if let Some(fname) = path.file_name().and_then(|f| f.to_str()) {
-                let res_name = fname
-                    .strip_suffix(".9.png")
-                    .or_else(|| fname.rsplit_once('.').map(|(stem, _)| stem))
-                    .unwrap_or(fname);
-                if !res_name.is_empty() {
-                    out.push(ResourceEntry {
-                        module_id,
-                        namespace: namespace.map(|s| s.to_string()),
-                        kind,
-                        name: res_name.to_string(),
-                        file: path.to_path_buf(),
-                        line: 0,
-                        col: 0,
-                        value_preview: None,
-                    });
-                }
-            }
-            if base_folder == "layout" && path.extension().and_then(|e| e.to_str()) == Some("xml") {
-                parse_layout_ids(module_id, namespace, path, out);
-            }
-        }
+        index_single_res_file(module_id, namespace, entry.path(), out);
     }
 }
 
