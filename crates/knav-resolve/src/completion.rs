@@ -114,7 +114,17 @@ pub fn complete_at(
     let import_anchor = compute_import_anchor(source_text, file.summary.language);
     let ctx = classify_cursor_context(source_text, cursor_byte, file.summary.language);
 
-    let mut collector = CandidateCollector::new(MAX_COMPLETION_ITEMS);
+    let active_query = match &ctx {
+        CursorContext::Import { typed_path } => typed_path
+            .rsplit_once('.')
+            .map(|(_, m)| m)
+            .unwrap_or(typed_path.as_str())
+            .to_string(),
+        CursorContext::Annotation { prefix } => prefix.clone(),
+        CursorContext::Member { prefix, .. } => prefix.clone(),
+        CursorContext::Identifier { prefix, .. } => prefix.clone(),
+    };
+    let mut collector = CandidateCollector::new(MAX_COMPLETION_ITEMS, active_query);
 
     match ctx {
         CursorContext::Import { typed_path } => {
@@ -175,15 +185,20 @@ pub fn complete_at(
 
 struct CandidateCollector {
     max_items: usize,
+    query: String,
+    query_lower: String,
     is_incomplete: bool,
     seen: FxHashMap<String, usize>,
     items: Vec<CompletionCandidate>,
 }
 
 impl CandidateCollector {
-    fn new(max_items: usize) -> Self {
+    fn new(max_items: usize, query: String) -> Self {
+        let query_lower = query.to_lowercase();
         Self {
             max_items,
+            query,
+            query_lower,
             is_incomplete: false,
             seen: FxHashMap::default(),
             items: Vec::new(),
@@ -224,6 +239,13 @@ impl CandidateCollector {
     }
 
     fn finish(mut self) -> CompletionResult {
+        for item in &mut self.items {
+            let clean_label = item.label.trim_end_matches(" =");
+            let match_rank = match_score(clean_label, &self.query, &self.query_lower).unwrap_or(4);
+            let penalty = if match_rank >= 3 { 2 } else { 0 };
+            let effective_tier = item.sort_priority.saturating_add(penalty);
+            item.sort_priority = effective_tier.saturating_mul(10).saturating_add(match_rank);
+        }
         self.items.sort_by(|a, b| {
             a.sort_priority
                 .cmp(&b.sort_priority)
@@ -646,7 +668,11 @@ fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec<String> {
                     had_call_parens = true;
                     pos = before_paren;
                 } else {
-                    // Parenthesized receiver like `(user as Admin).`
+                    // Parenthesized receiver like `(user as Admin).` or `(state as? Success).`
+                    let inner = before[open + 1..pos - 1].trim();
+                    if let Some(cast_ty) = extract_kotlin_cast_type(inner) {
+                        rev_segments.push(format!("(as:{cast_ty})"));
+                    }
                     break;
                 }
             } else {
@@ -906,11 +932,148 @@ fn extract_used_named_args(args_slice: &str) -> FxHashSet<String> {
     used
 }
 
+/// Rank how well `candidate` matches `query`:
+/// 0 = exact match, 1 = case-sensitive prefix, 2 = case-insensitive prefix,
+/// 3 = camelCase / word-boundary match, 4 = substring match (when query.len() >= 2).
+fn match_score(candidate: &str, query: &str, query_lower: &str) -> Option<u8> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    if candidate == query {
+        return Some(0);
+    }
+    if candidate.starts_with(query) {
+        return Some(1);
+    }
+    let cand_lower = candidate.to_lowercase();
+    if cand_lower.starts_with(query_lower) {
+        return Some(2);
+    }
+    if query.len() < 2 {
+        return None;
+    }
+    if camel_case_match(candidate, query) {
+        return Some(3);
+    }
+    if cand_lower.contains(query_lower) {
+        return Some(4);
+    }
+    None
+}
+
+fn camel_case_match(candidate: &str, query: &str) -> bool {
+    let cb = candidate.as_bytes();
+    let qb = query.as_bytes();
+    if qb.is_empty() || qb.len() > cb.len() {
+        return false;
+    }
+
+    // 1. Prefix starting at any camelCase or underscore word boundary (e.g. `pad` -> `contentPadding`)
+    for i in 1..cb.len() {
+        let is_boundary = cb[i].is_ascii_uppercase() || cb[i - 1] == b'_';
+        if is_boundary
+            && cb.len() - i >= qb.len()
+            && cb[i..i + qb.len()].eq_ignore_ascii_case(qb)
+        {
+            return true;
+        }
+    }
+
+    // 2. CamelCase subsequence starting from the first character (e.g. `NiaBtn` -> `NiaIconToggleButton`,
+    // `NFUS` -> `NewsFeedUiState`).
+    if !cb[0].eq_ignore_ascii_case(&qb[0]) {
+        return false;
+    }
+    let mut ci = 1usize;
+    for &qch in &qb[1..] {
+        if qch.is_ascii_uppercase() {
+            // Must jump to an uppercase or post-underscore boundary matching `qch`
+            let mut found = false;
+            while ci < cb.len() {
+                let is_boundary = cb[ci].is_ascii_uppercase() || cb[ci - 1] == b'_';
+                if is_boundary && cb[ci].eq_ignore_ascii_case(&qch) {
+                    ci += 1;
+                    found = true;
+                    break;
+                }
+                ci += 1;
+            }
+            if !found {
+                return false;
+            }
+        } else {
+            // Lowercase query char: match sequentially in current word or jump to a word boundary
+            let mut found = false;
+            let start_ci = ci;
+            // First try next char in same word
+            if ci < cb.len() && cb[ci].eq_ignore_ascii_case(&qch) {
+                ci += 1;
+                found = true;
+            } else {
+                // Scan forward within same word (lowercase chars) or next boundary
+                while ci < cb.len() {
+                    let is_boundary = cb[ci].is_ascii_uppercase() || cb[ci - 1] == b'_';
+                    if cb[ci].eq_ignore_ascii_case(&qch)
+                        && (is_boundary || !cb[start_ci..ci].iter().any(|b| b.is_ascii_uppercase()))
+                    {
+                        ci += 1;
+                        found = true;
+                        break;
+                    }
+                    ci += 1;
+                }
+            }
+            if !found {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn matches_prefix(candidate: &str, prefix_lower: &str) -> bool {
     if prefix_lower.is_empty() {
         return true;
     }
-    candidate.to_lowercase().starts_with(prefix_lower)
+    match_score(candidate, prefix_lower, prefix_lower).is_some()
+}
+
+fn matches_query(candidate: &str, query: &str, query_lower: &str) -> bool {
+    match_score(candidate, query, query_lower).is_some()
+}
+
+/// Extract target type from a Kotlin parenthesized cast expression such as `x as NewsFeedUiState.Success`
+/// or `x as? MyClass<Foo>`.
+fn extract_kotlin_cast_type(inner: &str) -> Option<String> {
+    let idx = inner.rfind(" as? ").map(|i| (i, 5)).or_else(|| inner.rfind(" as ").map(|i| (i, 4)))?;
+    let rhs = inner[idx.0 + idx.1..].trim();
+    if rhs.is_empty() {
+        return None;
+    }
+    // Validate it looks like a type expression (starts with uppercase or FQN)
+    if rhs.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(b, b'_' | b'.' | b'<' | b'>' | b',' | b' ' | b'?' | b'*')
+    }) {
+        Some(rhs.to_string())
+    } else {
+        None
+    }
+}
+
+/// Extract the leading camelCase word of `query` (e.g. `NiaBtn` -> `nia`, `LazyCol` -> `lazy`)
+/// for fast O(log N) binary prefix fallback when a camelCase query misses direct prefix lookup.
+fn first_camel_word_lower(query: &str) -> Option<String> {
+    let bytes = query.as_bytes();
+    if bytes.len() < 2 {
+        return None;
+    }
+    let split_idx = bytes[1..].iter().position(|b| b.is_ascii_uppercase()).map(|p| p + 1)?;
+    if split_idx >= 2 {
+        Some(query[..split_idx].to_lowercase())
+    } else {
+        None
+    }
 }
 
 fn decl_to_completion_kind(kind: DeclKind, has_parent: bool, is_extension: bool) -> CompletionKind {
@@ -1065,7 +1228,9 @@ fn complete_import(
             r
         };
         if let Some((next_pkg, _)) = rest.split_once('.') {
-            if matches_prefix(next_pkg, &member_lower) && sub_pkgs.insert(next_pkg.to_string()) {
+            if matches_query(next_pkg, member_prefix, &member_lower)
+                && sub_pkgs.insert(next_pkg.to_string())
+            {
                 out.push(CompletionCandidate {
                     label: next_pkg.to_string(),
                     kind: CompletionKind::Module,
@@ -1075,18 +1240,19 @@ fn complete_import(
                         format!("{pkg_prefix}.{next_pkg}")
                     }),
                     documentation: None,
-                    sort_priority: 2,
+                    sort_priority: if pkg_prefix.is_empty() { 0 } else { 1 },
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
                     auto_import: None,
                 });
             }
-        } else if matches_prefix(rest, &member_lower) {
+        } else if matches_query(rest, member_prefix, &member_lower) {
             if let Some(&did) = decls.first() {
                 if is_decl_visible_from(idx, file_id, None, did) {
                     let d = idx.decl(did);
-                    out.push(make_workspace_decl_candidate(d, 1, None, true));
+                    let prio = if pkg_prefix.is_empty() { 2 } else { 1 };
+                    out.push(make_workspace_decl_candidate(d, prio, None, true));
                 }
             }
         }
@@ -1096,13 +1262,15 @@ fn complete_import(
     if pkg_prefix.is_empty() {
         for cls in &idx.binary.classes {
             if let Some(top_pkg) = cls.package.split('.').next().filter(|s| !s.is_empty()) {
-                if matches_prefix(top_pkg, &member_lower) && sub_pkgs.insert(top_pkg.to_string()) {
+                if matches_query(top_pkg, member_prefix, &member_lower)
+                    && sub_pkgs.insert(top_pkg.to_string())
+                {
                     out.push(CompletionCandidate {
                         label: top_pkg.to_string(),
                         kind: CompletionKind::Module,
                         detail: Some(top_pkg.to_string()),
                         documentation: None,
-                        sort_priority: 2,
+                        sort_priority: 0,
                         insert_text: None,
                         is_snippet: false,
                         is_deprecated: false,
@@ -1116,22 +1284,24 @@ fn complete_import(
             if cls.package == pkg_prefix {
                 if cls.kind == BinaryClassKind::FileFacade {
                     for m in &cls.members {
-                        if matches_prefix(&m.name, &member_lower) {
+                        if matches_query(&m.name, member_prefix, &member_lower) {
                             out.push(make_binary_member_candidate(cls, m, 2, None, true));
                         }
                     }
-                } else if matches_prefix(&cls.simple_name, &member_lower) {
+                } else if matches_query(&cls.simple_name, member_prefix, &member_lower) {
                     out.push(make_binary_class_candidate(cls, 1, None));
                 }
             } else if let Some(rest) = cls.package.strip_prefix(pkg_prefix).and_then(|s| s.strip_prefix('.')) {
                 let next_pkg = rest.split('.').next().unwrap_or(rest);
-                if matches_prefix(next_pkg, &member_lower) && sub_pkgs.insert(next_pkg.to_string()) {
+                if matches_query(next_pkg, member_prefix, &member_lower)
+                    && sub_pkgs.insert(next_pkg.to_string())
+                {
                     out.push(CompletionCandidate {
                         label: next_pkg.to_string(),
                         kind: CompletionKind::Module,
                         detail: Some(format!("{pkg_prefix}.{next_pkg}")),
                         documentation: None,
-                        sort_priority: 2,
+                        sort_priority: 1,
                         insert_text: None,
                         is_snippet: false,
                         is_deprecated: false,
@@ -1287,7 +1457,33 @@ fn complete_member(
     let file = idx.file(file_id);
     let prefix_lower = prefix.to_lowercase();
 
-    // 0. Unqualified `super.<prefix>` -> all supertypes of enclosing class / enum entry
+    // 0a. Parenthesized Kotlin cast receiver: `(expr as TargetType).<prefix>`
+    if let Some(first) = chain.first() {
+        if let Some(cast_ty) = first
+            .strip_prefix("(as:")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let ty = TypeExpr::parse(cast_ty);
+            if chain.len() == 1 {
+                collect_members_for_type(
+                    idx,
+                    file_id,
+                    enclosing,
+                    cursor_byte,
+                    &ty,
+                    &prefix_lower,
+                    false,
+                    false,
+                    is_callable_ref,
+                    import_anchor,
+                    out,
+                );
+                return;
+            }
+        }
+    }
+
+    // 0b. Unqualified `super.<prefix>` -> all supertypes of enclosing class / enum entry
     if chain.len() == 1 && chain[0] == "super" {
         if let Some(enc) = enclosing_type_decl(idx, file_id, enclosing) {
             let enc_d = idx.decl(enc);
@@ -1912,12 +2108,72 @@ fn complete_annotation(
     import_anchor: &ImportAnchor,
     out: &mut CandidateCollector,
 ) {
+    let file = idx.file(file_id);
     let prefix_lower = prefix.to_lowercase();
+
+    // 0. Explicitly & wildcard imported annotations in this file (highest priority!)
+    for imp in &file.summary.imports {
+        if imp.is_wildcard {
+            for ((pkg, name), decls) in &idx.pkg_to_decls {
+                if pkg == &imp.path && matches_query(name, prefix, &prefix_lower) {
+                    for &did in decls {
+                        let d = idx.decl(did);
+                        if d.kind == DeclKind::AnnotationClass
+                            && is_decl_visible_from(idx, file_id, enclosing, did)
+                        {
+                            out.push(make_workspace_decl_candidate(d, 0, None, true));
+                        }
+                    }
+                }
+            }
+            for cls in &idx.binary.classes {
+                if cls.package == imp.path
+                    && cls.kind == BinaryClassKind::Annotation
+                    && matches_query(&cls.simple_name, prefix, &prefix_lower)
+                {
+                    out.push(make_binary_class_candidate(cls, 0, None));
+                }
+            }
+            continue;
+        }
+        let local_name = imp
+            .alias
+            .as_deref()
+            .or_else(|| imp.path.rsplit('.').next())
+            .unwrap_or("");
+        if !matches_query(local_name, prefix, &prefix_lower) {
+            continue;
+        }
+        if let Some(decls) = idx.fqn_to_decls.get(&imp.path) {
+            if let Some(&did) = decls.first() {
+                let d = idx.decl(did);
+                if d.kind == DeclKind::AnnotationClass {
+                    let mut cand = make_workspace_decl_candidate(d, 0, None, true);
+                    cand.label = local_name.to_string();
+                    out.push(cand);
+                    continue;
+                }
+            }
+        }
+        if let Some(cls) = idx.binary.lookup_fqn(&imp.path) {
+            if cls.kind == BinaryClassKind::Annotation {
+                let mut cand = make_binary_class_candidate(cls, 0, None);
+                cand.label = local_name.to_string();
+                out.push(cand);
+            }
+        }
+    }
+
     let common = [
         ("Composable", "androidx.compose.runtime.Composable"),
         ("Preview", "androidx.compose.ui.tooling.preview.Preview"),
         ("Inject", "javax.inject.Inject"),
         ("Singleton", "javax.inject.Singleton"),
+        ("Provides", "dagger.Provides"),
+        ("Binds", "dagger.Binds"),
+        ("Module", "dagger.Module"),
+        ("HiltViewModel", "dagger.hilt.android.lifecycle.HiltViewModel"),
+        ("AndroidEntryPoint", "dagger.hilt.android.AndroidEntryPoint"),
         ("Suppress", "kotlin.Suppress"),
         ("Deprecated", "kotlin.Deprecated"),
         ("OptIn", "kotlin.OptIn"),
@@ -1931,7 +2187,7 @@ fn complete_annotation(
         ("Override", "java.lang.Override"),
     ];
     for (name, fqn) in common {
-        if matches_prefix(name, &prefix_lower) {
+        if matches_query(name, prefix, &prefix_lower) {
             let auto_imp = make_auto_import_if_needed(idx, file_id, fqn, import_anchor);
             out.push(CompletionCandidate {
                 label: name.to_string(),
@@ -1949,7 +2205,7 @@ fn complete_annotation(
 
     // Workspace annotation classes
     for (name, decls) in &idx.name_to_decls {
-        if !matches_prefix(name, &prefix_lower) {
+        if !matches_query(name, prefix, &prefix_lower) {
             continue;
         }
         for &did in decls {
@@ -1963,11 +2219,24 @@ fn complete_annotation(
         }
     }
 
-    // Binary annotation classes
-    for cls in idx.binary.lookup_classes_by_prefix(&prefix_lower, 100) {
+    // Binary annotation classes (scan prefix range for Annotation kind, not capped by non-annotations)
+    let mut ann_hits = 0usize;
+    let start = idx
+        .binary
+        .sorted_classes
+        .partition_point(|(k, _)| k.as_str() < prefix_lower.as_str());
+    for (k, ci) in &idx.binary.sorted_classes[start..] {
+        if !k.starts_with(&prefix_lower) {
+            break;
+        }
+        let cls = &idx.binary.classes[*ci];
         if cls.kind == BinaryClassKind::Annotation {
             let auto_imp = make_auto_import_if_needed(idx, file_id, &cls.fqn, import_anchor);
             out.push(make_binary_class_candidate(cls, 2, auto_imp));
+            ann_hits += 1;
+            if ann_hits >= 60 {
+                break;
+            }
         }
     }
 }
@@ -2156,17 +2425,30 @@ fn complete_identifier(
     // 3. Explicitly imported symbols & same-package declarations (rank 2)
     for imp in &file.summary.imports {
         if imp.is_wildcard {
-            if let Some(cls_list) = idx.binary.classes.iter().filter(|c| c.package == imp.path).take(60).collect::<Vec<_>>().into() {
-                for cls in cls_list {
-                    if cls.kind == BinaryClassKind::FileFacade {
-                        for m in &cls.members {
-                            if m.receiver_type.is_none() && matches_prefix(&m.name, &prefix_lower) {
-                                out.push(make_binary_member_candidate(cls, m, 2, None, false));
+            // Workspace symbols in wildcard-imported package
+            for ((pkg, name), decls) in &idx.pkg_to_decls {
+                if pkg == &imp.path && matches_query(name, prefix, &prefix_lower) {
+                    for &did in decls {
+                        if is_decl_visible_from(idx, file_id, enclosing, did) {
+                            let d = idx.decl(did);
+                            if d.receiver_type.is_none() {
+                                out.push(make_workspace_decl_candidate(d, 2, None, false));
                             }
                         }
-                    } else if matches_prefix(&cls.simple_name, &prefix_lower) {
-                        out.push(make_binary_class_candidate(cls, 2, None));
                     }
+                }
+            }
+            // Binary symbols in wildcard-imported package
+            for cls in idx.binary.classes.iter().filter(|c| c.package == imp.path) {
+                if cls.kind == BinaryClassKind::FileFacade {
+                    for m in &cls.members {
+                        if m.receiver_type.is_none() && matches_query(&m.name, prefix, &prefix_lower)
+                        {
+                            out.push(make_binary_member_candidate(cls, m, 2, None, false));
+                        }
+                    }
+                } else if matches_query(&cls.simple_name, prefix, &prefix_lower) {
+                    out.push(make_binary_class_candidate(cls, 2, None));
                 }
             }
             continue;
@@ -2176,7 +2458,7 @@ fn complete_identifier(
             .as_deref()
             .or_else(|| imp.path.rsplit('.').next())
             .unwrap_or("");
-        if !matches_prefix(local_name, &prefix_lower) {
+        if !matches_query(local_name, prefix, &prefix_lower) {
             continue;
         }
         if let Some(decls) = idx.fqn_to_decls.get(&imp.path) {
@@ -2192,17 +2474,28 @@ fn complete_identifier(
             let mut cand = make_binary_class_candidate(bcls, 2, None);
             cand.label = local_name.to_string();
             out.push(cand);
-        } else if let Some((pkg, mname)) = imp.path.rsplit_once('.') {
-            if let Some((bcls, bmem)) = idx.binary.lookup_facade_member(pkg, mname).first() {
+        } else if let Some((pkg_or_owner, mname)) = imp.path.rsplit_once('.') {
+            if let Some((bcls, bmem)) = idx.binary.lookup_facade_member(pkg_or_owner, mname).first()
+            {
                 let mut cand = make_binary_member_candidate(bcls, bmem, 2, None, false);
                 cand.label = local_name.to_string();
                 out.push(cand);
+            } else if let Some(owner_cls) = idx.binary.lookup_fqn(pkg_or_owner) {
+                if let Some(bmem) = owner_cls
+                    .members
+                    .iter()
+                    .find(|m| m.name == mname && (m.is_static || m.is_enum_entry))
+                {
+                    let mut cand = make_binary_member_candidate(owner_cls, bmem, 2, None, false);
+                    cand.label = local_name.to_string();
+                    out.push(cand);
+                }
             }
         }
     }
 
     for ((pkg, name), decls) in &idx.pkg_to_decls {
-        if pkg != &file.summary.package || !matches_prefix(name, &prefix_lower) {
+        if pkg != &file.summary.package || !matches_query(name, prefix, &prefix_lower) {
             continue;
         }
         for &did in decls {
@@ -2215,15 +2508,112 @@ fn complete_identifier(
         }
     }
 
-    // 4. Implicit Kotlin stdlib builtins (rank 2)
+    // 4. Implicit Kotlin stdlib builtins & core types / Java java.lang types (rank 2)
     if file.summary.language == SourceLanguage::Kotlin {
         for pkg in ["kotlin", "kotlin.collections", "kotlin.text"] {
             if let Some(bcls) = idx.binary.lookup_fqn(&format!("{pkg}.BuiltinsKt")) {
                 for m in &bcls.members {
-                    if m.receiver_type.is_none() && matches_prefix(&m.name, &prefix_lower) {
+                    if m.receiver_type.is_none() && matches_query(&m.name, prefix, &prefix_lower) {
                         out.push(make_binary_member_candidate(bcls, m, 2, None, false));
                     }
                 }
+            }
+        }
+        const KOTLIN_CORE_TYPES: &[(&str, &str)] = &[
+            ("Any", "kotlin.Any"),
+            ("Unit", "kotlin.Unit"),
+            ("Nothing", "kotlin.Nothing"),
+            ("Boolean", "kotlin.Boolean"),
+            ("Byte", "kotlin.Byte"),
+            ("Short", "kotlin.Short"),
+            ("Int", "kotlin.Int"),
+            ("Long", "kotlin.Long"),
+            ("Float", "kotlin.Float"),
+            ("Double", "kotlin.Double"),
+            ("Char", "kotlin.Char"),
+            ("String", "kotlin.String"),
+            ("Number", "kotlin.Number"),
+            ("CharSequence", "kotlin.CharSequence"),
+            ("Comparable", "kotlin.Comparable"),
+            ("Throwable", "kotlin.Throwable"),
+            ("Exception", "kotlin.Exception"),
+            ("RuntimeException", "kotlin.RuntimeException"),
+            ("IllegalArgumentException", "kotlin.IllegalArgumentException"),
+            ("IllegalStateException", "kotlin.IllegalStateException"),
+            ("Pair", "kotlin.Pair"),
+            ("Triple", "kotlin.Triple"),
+            ("Lazy", "kotlin.Lazy"),
+            ("Result", "kotlin.Result"),
+            ("Array", "kotlin.Array"),
+            ("IntArray", "kotlin.IntArray"),
+            ("LongArray", "kotlin.LongArray"),
+            ("FloatArray", "kotlin.FloatArray"),
+            ("DoubleArray", "kotlin.DoubleArray"),
+            ("ByteArray", "kotlin.ByteArray"),
+            ("BooleanArray", "kotlin.BooleanArray"),
+            ("List", "kotlin.collections.List"),
+            ("MutableList", "kotlin.collections.MutableList"),
+            ("Set", "kotlin.collections.Set"),
+            ("MutableSet", "kotlin.collections.MutableSet"),
+            ("Map", "kotlin.collections.Map"),
+            ("MutableMap", "kotlin.collections.MutableMap"),
+            ("Collection", "kotlin.collections.Collection"),
+            ("MutableCollection", "kotlin.collections.MutableCollection"),
+            ("Iterable", "kotlin.collections.Iterable"),
+            ("Sequence", "kotlin.sequences.Sequence"),
+            ("Regex", "kotlin.text.Regex"),
+            ("StringBuilder", "kotlin.text.StringBuilder"),
+            ("IntRange", "kotlin.ranges.IntRange"),
+        ];
+        for &(name, fqn) in KOTLIN_CORE_TYPES {
+            if matches_query(name, prefix, &prefix_lower) {
+                out.push(CompletionCandidate {
+                    label: name.to_string(),
+                    kind: CompletionKind::Class,
+                    detail: Some(fqn.to_string()),
+                    documentation: None,
+                    sort_priority: 2,
+                    insert_text: None,
+                    is_snippet: false,
+                    is_deprecated: false,
+                    auto_import: None,
+                });
+            }
+        }
+    } else {
+        const JAVA_LANG_TYPES: &[(&str, &str)] = &[
+            ("Object", "java.lang.Object"),
+            ("String", "java.lang.String"),
+            ("Integer", "java.lang.Integer"),
+            ("Long", "java.lang.Long"),
+            ("Boolean", "java.lang.Boolean"),
+            ("Double", "java.lang.Double"),
+            ("Float", "java.lang.Float"),
+            ("Character", "java.lang.Character"),
+            ("Number", "java.lang.Number"),
+            ("Throwable", "java.lang.Throwable"),
+            ("Exception", "java.lang.Exception"),
+            ("RuntimeException", "java.lang.RuntimeException"),
+            ("Runnable", "java.lang.Runnable"),
+            ("System", "java.lang.System"),
+            ("Math", "java.lang.Math"),
+            ("StringBuilder", "java.lang.StringBuilder"),
+            ("Class", "java.lang.Class"),
+            ("Override", "java.lang.Override"),
+        ];
+        for &(name, fqn) in JAVA_LANG_TYPES {
+            if matches_query(name, prefix, &prefix_lower) {
+                out.push(CompletionCandidate {
+                    label: name.to_string(),
+                    kind: CompletionKind::Class,
+                    detail: Some(fqn.to_string()),
+                    documentation: None,
+                    sort_priority: 2,
+                    insert_text: None,
+                    is_snippet: false,
+                    is_deprecated: false,
+                    auto_import: None,
+                });
             }
         }
     }
@@ -2257,8 +2647,18 @@ fn complete_identifier(
             out.push(make_workspace_decl_candidate(d, prio, auto_imp, false));
         }
 
-        // Binary classes via O(log N) prefix search
-        for bcls in idx.binary.lookup_classes_by_prefix(&prefix_lower, 60) {
+        // Binary classes via O(log N) prefix search (+ camelCase first-word fallback)
+        let mut bin_classes = idx.binary.lookup_classes_by_prefix(&prefix_lower, 60);
+        if bin_classes.len() < 15 {
+            if let Some(first_word) = first_camel_word_lower(prefix) {
+                for bcls in idx.binary.lookup_classes_by_prefix(&first_word, 250) {
+                    if matches_query(&bcls.simple_name, prefix, &prefix_lower) {
+                        bin_classes.push(bcls);
+                    }
+                }
+            }
+        }
+        for bcls in bin_classes {
             if bcls.simple_name.contains('$') {
                 continue;
             }
@@ -2268,7 +2668,17 @@ fn complete_identifier(
         }
 
         // Binary FileFacade top-level functions (e.g. `Row`, `Column`, `Box`, `Text`, `LaunchedEffect`, `remember`)
-        for (bcls, bmem) in idx.binary.lookup_facade_by_prefix(&prefix_lower, 60) {
+        let mut bin_facades = idx.binary.lookup_facade_by_prefix(&prefix_lower, 60);
+        if bin_facades.len() < 15 {
+            if let Some(first_word) = first_camel_word_lower(prefix) {
+                for (bcls, bmem) in idx.binary.lookup_facade_by_prefix(&first_word, 250) {
+                    if matches_query(&bmem.name, prefix, &prefix_lower) {
+                        bin_facades.push((bcls, bmem));
+                    }
+                }
+            }
+        }
+        for (bcls, bmem) in bin_facades {
             if bmem.receiver_type.is_some() {
                 continue;
             }

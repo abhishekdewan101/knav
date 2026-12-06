@@ -6,5 +6,7 @@
   "max_def_p95_ms": 5.0,
   "max_refs_p95_ms": 15.0,
   "max_hover_p95_ms": 5.0,
-  "max_edit_p95_ms": 10.0
+  "max_edit_p95_ms": 10.0,
+  "min_completion_top5_pct": 70.0,
+  "max_completion_p95_ms": 5.0
 }
