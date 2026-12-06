@@ -47,7 +47,7 @@ struct WorkspaceFileCache {
     entries: Vec<CachedFileEntry>,
 }
 
-const WORKSPACE_CACHE_VERSION: u32 = 3;
+const WORKSPACE_CACHE_VERSION: u32 = 4;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {

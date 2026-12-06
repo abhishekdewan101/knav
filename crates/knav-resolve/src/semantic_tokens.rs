@@ -1,0 +1,309 @@
+use crate::resolve::{
+    find_smart_cast, resolve_occurrence_with_mode, ResolveMode, ResolvedTarget,
+};
+use knav_binary::BinaryClassKind;
+use knav_index::{FileId, WorkspaceIndex};
+use knav_syntax::{DeclKind, OccKind, TextSpan};
+
+pub const SEMANTIC_TOKEN_TYPES: &[&str] = &[
+    "namespace",     // 0
+    "class",         // 1
+    "interface",     // 2
+    "enum",          // 3
+    "enumMember",    // 4
+    "typeParameter", // 5
+    "type",          // 6
+    "parameter",     // 7
+    "variable",      // 8
+    "property",      // 9
+    "function",      // 10
+    "method",        // 11
+    "decorator",     // 12
+];
+
+pub const SEMANTIC_TOKEN_MODIFIERS: &[&str] = &[
+    "declaration",     // bit 0
+    "readonly",        // bit 1
+    "static",          // bit 2
+    "deprecated",      // bit 3
+    "async",           // bit 4
+    "defaultLibrary",  // bit 5
+    "abstract",        // bit 6
+    "composable",      // bit 7
+    "extension",       // bit 8
+    "namedArgument",   // bit 9
+    "androidResource", // bit 10
+    "mutable",         // bit 11
+    "smartCast",       // bit 12
+];
+
+pub const TOK_NAMESPACE: u32 = 0;
+pub const TOK_CLASS: u32 = 1;
+pub const TOK_INTERFACE: u32 = 2;
+pub const TOK_ENUM: u32 = 3;
+pub const TOK_ENUM_MEMBER: u32 = 4;
+pub const TOK_TYPE_PARAM: u32 = 5;
+pub const TOK_TYPE: u32 = 6;
+pub const TOK_PARAMETER: u32 = 7;
+pub const TOK_VARIABLE: u32 = 8;
+pub const TOK_PROPERTY: u32 = 9;
+pub const TOK_FUNCTION: u32 = 10;
+pub const TOK_METHOD: u32 = 11;
+pub const TOK_DECORATOR: u32 = 12;
+
+pub const MOD_DECLARATION: u32 = 1 << 0;
+pub const MOD_READONLY: u32 = 1 << 1;
+pub const MOD_STATIC: u32 = 1 << 2;
+pub const MOD_DEPRECATED: u32 = 1 << 3;
+pub const MOD_ASYNC: u32 = 1 << 4;
+pub const MOD_DEFAULT_LIBRARY: u32 = 1 << 5;
+pub const MOD_ABSTRACT: u32 = 1 << 6;
+pub const MOD_COMPOSABLE: u32 = 1 << 7;
+pub const MOD_EXTENSION: u32 = 1 << 8;
+pub const MOD_NAMED_ARG: u32 = 1 << 9;
+pub const MOD_ANDROID_RESOURCE: u32 = 1 << 10;
+pub const MOD_MUTABLE: u32 = 1 << 11;
+pub const MOD_SMART_CAST: u32 = 1 << 12;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SemanticTokenSpan {
+    pub span: TextSpan,
+    pub token_type: u32,
+    pub modifiers: u32,
+}
+
+/// Collect sorted, strictly non-overlapping semantic tokens for a single workspace file.
+/// Designed for Zed's `"semantic_tokens": "combined"` mode (Tree-sitter handles keywords/strings/comments,
+/// `knav` overlays Android Studio–grade semantic classification on identifiers, calls, types & resources).
+pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<SemanticTokenSpan> {
+    let Some(file) = idx.get_file(file_id) else {
+        return Vec::new();
+    };
+
+    let mut raw: Vec<SemanticTokenSpan> = Vec::with_capacity(file.summary.occurrences.len());
+
+    for occ in &file.summary.occurrences {
+        // LSP semantic tokens must be single-line and non-empty
+        if occ.span.start_line != occ.span.end_line || occ.span.end_col <= occ.span.start_col {
+            continue;
+        }
+
+        // 1. Annotations (`@Composable`, `@Preview`, `@Inject`, `@HiltViewModel`)
+        if occ.kind == OccKind::AnnotationRef {
+            raw.push(SemanticTokenSpan {
+                span: occ.span,
+                token_type: TOK_DECORATOR,
+                modifiers: 0,
+            });
+            continue;
+        }
+
+        // 2. Named arguments (`Text(text = ..., modifier = ...)`)
+        if occ.kind == OccKind::NamedArg {
+            raw.push(SemanticTokenSpan {
+                span: occ.span,
+                token_type: TOK_PARAMETER,
+                modifiers: MOD_NAMED_ARG,
+            });
+            continue;
+        }
+
+        // 3. Type parameter references (`T`, `R`, `K`, `V` declared on enclosing class/function)
+        if occ.kind == OccKind::TypeRef && is_enclosing_type_param(&file.summary.decls, occ.enclosing_decl, &occ.name) {
+            raw.push(SemanticTokenSpan {
+                span: occ.span,
+                token_type: TOK_TYPE_PARAM,
+                modifiers: 0,
+            });
+            continue;
+        }
+
+        let is_decl = occ.kind == OccKind::DeclName;
+        let is_smart_cast = !is_decl
+            && find_smart_cast(&file.summary.smart_casts, &occ.name, occ.span.start_byte).is_some();
+
+        let Some(target) = resolve_occurrence_with_mode(idx, file_id, occ, ResolveMode::Lenient)
+        else {
+            continue;
+        };
+
+        let mut mods = if is_decl { MOD_DECLARATION } else { 0 };
+        if is_smart_cast {
+            mods |= MOD_SMART_CAST;
+        }
+
+        let tok_ty = match target {
+            ResolvedTarget::AndroidResource { .. } => {
+                mods |= MOD_ANDROID_RESOURCE | MOD_READONLY;
+                TOK_PROPERTY
+            }
+            ResolvedTarget::NamedParam { .. } => {
+                mods |= MOD_NAMED_ARG;
+                TOK_PARAMETER
+            }
+            ResolvedTarget::LocalVar {
+                file: lf,
+                binding_idx,
+                ..
+            } => {
+                let lb = &idx.file(lf).summary.locals[binding_idx];
+                if lb.is_mutable {
+                    mods |= MOD_MUTABLE;
+                } else {
+                    mods |= MOD_READONLY;
+                }
+                if lb.is_param {
+                    TOK_PARAMETER
+                } else {
+                    TOK_VARIABLE
+                }
+            }
+            ResolvedTarget::WorkspaceDecl(did) => {
+                let d = idx.decl(did);
+                if d.modifiers.is_composable {
+                    mods |= MOD_COMPOSABLE;
+                }
+                if d.modifiers.is_suspend {
+                    mods |= MOD_ASYNC;
+                }
+                if d.modifiers.is_extension {
+                    mods |= MOD_EXTENSION;
+                }
+                if d.modifiers.is_abstract {
+                    mods |= MOD_ABSTRACT;
+                }
+                if d.modifiers.is_static
+                    || matches!(d.kind, DeclKind::Object | DeclKind::CompanionObject)
+                {
+                    mods |= MOD_STATIC;
+                }
+                match d.kind {
+                    DeclKind::Class | DeclKind::Object | DeclKind::CompanionObject => TOK_CLASS,
+                    DeclKind::Interface => TOK_INTERFACE,
+                    DeclKind::EnumClass => TOK_ENUM,
+                    DeclKind::EnumEntry => {
+                        mods |= MOD_READONLY | MOD_STATIC;
+                        TOK_ENUM_MEMBER
+                    }
+                    DeclKind::AnnotationClass => TOK_DECORATOR,
+                    DeclKind::TypeAlias => TOK_TYPE,
+                    DeclKind::Function | DeclKind::Constructor => {
+                        if d.parent_idx.is_some() && !d.modifiers.is_extension {
+                            TOK_METHOD
+                        } else {
+                            TOK_FUNCTION
+                        }
+                    }
+                    DeclKind::Property | DeclKind::Field => {
+                        if d.modifiers.is_mutable {
+                            mods |= MOD_MUTABLE;
+                        } else {
+                            mods |= MOD_READONLY;
+                        }
+                        TOK_PROPERTY
+                    }
+                }
+            }
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                mods |= MOD_DEFAULT_LIBRARY;
+                if let Some(cls) = idx.binary.lookup_fqn(&fqn) {
+                    if let Some(ref mname) = member_name {
+                        let prefer_prop = !matches!(occ.kind, OccKind::Call | OccKind::MemberCall);
+                        let bmem = if prefer_prop {
+                            cls.members
+                                .iter()
+                                .find(|m| &m.name == mname && !m.is_method)
+                                .or_else(|| cls.members.iter().find(|m| &m.name == mname))
+                        } else {
+                            cls.members
+                                .iter()
+                                .find(|m| &m.name == mname && m.is_method)
+                                .or_else(|| cls.members.iter().find(|m| &m.name == mname))
+                        };
+                        if let Some(m) = bmem {
+                            if m.is_composable {
+                                mods |= MOD_COMPOSABLE;
+                            }
+                            if m.is_suspend {
+                                mods |= MOD_ASYNC;
+                            }
+                            if m.receiver_type.is_some() {
+                                mods |= MOD_EXTENSION;
+                            }
+                            if m.is_static {
+                                mods |= MOD_STATIC;
+                            }
+                            if !m.is_method {
+                                mods |= MOD_READONLY;
+                                if cls.kind == BinaryClassKind::Enum {
+                                    TOK_ENUM_MEMBER
+                                } else {
+                                    TOK_PROPERTY
+                                }
+                            } else if cls.kind == BinaryClassKind::FileFacade
+                                || m.receiver_type.is_some()
+                            {
+                                TOK_FUNCTION
+                            } else {
+                                TOK_METHOD
+                            }
+                        } else {
+                            TOK_FUNCTION
+                        }
+                    } else {
+                        match cls.kind {
+                            BinaryClassKind::Interface => TOK_INTERFACE,
+                            BinaryClassKind::Enum => TOK_ENUM,
+                            BinaryClassKind::Annotation => TOK_DECORATOR,
+                            BinaryClassKind::Object => {
+                                mods |= MOD_STATIC;
+                                TOK_CLASS
+                            }
+                            BinaryClassKind::Class | BinaryClassKind::FileFacade => TOK_CLASS,
+                        }
+                    }
+                } else {
+                    TOK_CLASS
+                }
+            }
+        };
+
+        raw.push(SemanticTokenSpan {
+            span: occ.span,
+            token_type: tok_ty,
+            modifiers: mods,
+        });
+    }
+
+    // Sort by (start_line, start_col, end_col) and drop overlapping spans (required by LSP 3.17)
+    raw.sort_by_key(|t| (t.span.start_line, t.span.start_col, t.span.end_col));
+    let mut out: Vec<SemanticTokenSpan> = Vec::with_capacity(raw.len());
+    for tok in raw {
+        if let Some(prev) = out.last() {
+            if prev.span.start_line == tok.span.start_line
+                && tok.span.start_col < prev.span.end_col
+            {
+                continue;
+            }
+        }
+        out.push(tok);
+    }
+    out
+}
+
+fn is_enclosing_type_param(
+    decls: &[knav_syntax::DeclSummary],
+    mut enclosing: Option<u32>,
+    name: &str,
+) -> bool {
+    while let Some(idx) = enclosing {
+        let Some(d) = decls.get(idx as usize) else {
+            break;
+        };
+        if d.type_params.iter().any(|tp| tp == name) {
+            return true;
+        }
+        enclosing = d.parent_idx;
+    }
+    false
+}
