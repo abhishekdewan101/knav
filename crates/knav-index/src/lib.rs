@@ -47,7 +47,7 @@ struct WorkspaceFileCache {
     entries: Vec<CachedFileEntry>,
 }
 
-const WORKSPACE_CACHE_VERSION: u32 = 8;
+const WORKSPACE_CACHE_VERSION: u32 = 9;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -325,6 +325,30 @@ impl WorkspaceIndex {
                 }
 
                 if decl.kind.is_type() {
+                    if decl.kind == DeclKind::TypeAlias {
+                        if let Some(ref rhs) = decl.return_type {
+                            let rhs_base = rhs.split('<').next().unwrap_or(rhs).trim().trim_end_matches('?');
+                            let rhs_simple = rhs_base.rsplit('.').next().unwrap_or(rhs_base);
+                            if !rhs_simple.is_empty() {
+                                self.subtypes_by_super
+                                    .entry(rhs_simple.to_string())
+                                    .or_default()
+                                    .push(did);
+                                for imp in &f.summary.imports {
+                                    if imp.alias.as_deref() == Some(rhs_simple) {
+                                        let target_simple =
+                                            imp.path.rsplit('.').next().unwrap_or(&imp.path);
+                                        if target_simple != rhs_simple {
+                                            self.subtypes_by_super
+                                                .entry(target_simple.to_string())
+                                                .or_default()
+                                                .push(did);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     for sup in &decl.supertypes {
                         let simple = sup.rsplit('.').next().unwrap_or(sup);
                         self.subtypes_by_super
@@ -486,12 +510,38 @@ impl WorkspaceIndex {
                 }
             }
             if decl.kind.is_type() {
+                let mut keys_to_remove: Vec<String> = Vec::new();
+                if decl.kind == DeclKind::TypeAlias {
+                    if let Some(ref rhs) = decl.return_type {
+                        let rhs_base = rhs.split('<').next().unwrap_or(rhs).trim().trim_end_matches('?');
+                        let rhs_simple = rhs_base.rsplit('.').next().unwrap_or(rhs_base);
+                        if !rhs_simple.is_empty() {
+                            keys_to_remove.push(rhs_simple.to_string());
+                            for imp in &old.summary.imports {
+                                if imp.alias.as_deref() == Some(rhs_simple) {
+                                    let target_simple =
+                                        imp.path.rsplit('.').next().unwrap_or(&imp.path);
+                                    keys_to_remove.push(target_simple.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
                 for sup in &decl.supertypes {
                     let simple = sup.rsplit('.').next().unwrap_or(sup);
-                    if let Some(v) = self.subtypes_by_super.get_mut(simple) {
+                    keys_to_remove.push(simple.to_string());
+                    for imp in &old.summary.imports {
+                        if imp.alias.as_deref() == Some(simple) {
+                            let target_simple = imp.path.rsplit('.').next().unwrap_or(&imp.path);
+                            keys_to_remove.push(target_simple.to_string());
+                        }
+                    }
+                }
+                for key in keys_to_remove {
+                    if let Some(v) = self.subtypes_by_super.get_mut(&key) {
                         v.retain(|d| *d != did);
                         if v.is_empty() {
-                            self.subtypes_by_super.remove(simple);
+                            self.subtypes_by_super.remove(&key);
                         }
                     }
                 }
@@ -554,6 +604,30 @@ impl WorkspaceIndex {
                     .push(did);
             }
             if decl.kind.is_type() {
+                if decl.kind == DeclKind::TypeAlias {
+                    if let Some(ref rhs) = decl.return_type {
+                        let rhs_base = rhs.split('<').next().unwrap_or(rhs).trim().trim_end_matches('?');
+                        let rhs_simple = rhs_base.rsplit('.').next().unwrap_or(rhs_base);
+                        if !rhs_simple.is_empty() {
+                            self.subtypes_by_super
+                                .entry(rhs_simple.to_string())
+                                .or_default()
+                                .push(did);
+                            for imp in &f.summary.imports {
+                                if imp.alias.as_deref() == Some(rhs_simple) {
+                                    let target_simple =
+                                        imp.path.rsplit('.').next().unwrap_or(&imp.path);
+                                    if target_simple != rhs_simple {
+                                        self.subtypes_by_super
+                                            .entry(target_simple.to_string())
+                                            .or_default()
+                                            .push(did);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 for sup in &decl.supertypes {
                     let simple = sup.rsplit('.').next().unwrap_or(sup);
                     self.subtypes_by_super

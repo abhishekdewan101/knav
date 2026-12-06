@@ -748,10 +748,24 @@ impl<'a> KtCtx<'a> {
         let full_span = self.span(node);
         let fqn = self.make_fqn(enclosing, &name);
 
-        // If expression body `fun foo() = Bar(...)`, infer simple return type hint if missing
+        // If expression body `fun foo() = Bar(...)` or `fun Target.getH() = this.helper`,
+        // extract both simple return type and chained `init_hint` for Strict-mode inference!
+        let mut init_hint = None;
         if return_type.is_none() {
             if let Some(bn) = body_node {
                 return_type = self.infer_simple_expr_type(bn);
+                if return_type.is_none() {
+                    let mut seen_eq = false;
+                    let mut bc = bn.walk();
+                    for sub in bn.children(&mut bc) {
+                        if sub.kind() == "=" {
+                            seen_eq = true;
+                        } else if seen_eq && is_code_node(sub) {
+                            init_hint = self.extract_init_hint(sub);
+                            break;
+                        }
+                    }
+                }
             }
         }
 
@@ -767,7 +781,7 @@ impl<'a> KtCtx<'a> {
             type_params,
             params: params.clone(),
             return_type,
-            init_hint: None,
+            init_hint,
             supertypes: Vec::new(),
             doc,
             name_span,
@@ -1617,11 +1631,7 @@ impl<'a> KtCtx<'a> {
                 self.occurrences.push(IdentOccurrence {
                     name,
                     span: self.span(r),
-                    kind: if chain.is_empty() {
-                        OccKind::SimpleRef
-                    } else {
-                        OccKind::CallableRef
-                    },
+                    kind: OccKind::CallableRef,
                     qualifier_chain: chain,
                     enclosing_decl: enclosing,
                     arg_count: None,
@@ -2425,6 +2435,12 @@ impl<'a> KtCtx<'a> {
                 }
             }
             return None;
+        }
+        if matches!(
+            node.kind(),
+            "lambda_literal" | "annotated_lambda" | "anonymous_function"
+        ) {
+            return Some(InitExprHint::KnownType("kotlin.Function".to_string()));
         }
         if node.kind() == "call_expression" {
             if let Some(segs) = self.extract_chain_segments(node) {
