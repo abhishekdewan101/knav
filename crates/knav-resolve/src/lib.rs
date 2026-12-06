@@ -1,9 +1,13 @@
+pub mod completion;
 pub mod hover;
 pub mod references;
 pub mod resolve;
 pub mod semantic_tokens;
 pub mod types;
 
+pub use completion::{
+    complete_at, AutoImportEdit, CompletionCandidate, CompletionKind, CompletionResult,
+};
 pub use hover::{format_decl_signature, hover_at, inlay_hints, HoverInfo, InlayTypeHint};
 pub use references::{
     call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at, find_implementations,

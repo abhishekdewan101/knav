@@ -5,9 +5,10 @@ use anyhow::Result;
 use knav_index::{BuildOptions, DeclId, FileId, WorkspaceIndex};
 use knav_resolve::{
     call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at, collect_semantic_tokens,
-    find_implementations, find_references, format_decl_signature, hover_at, inlay_hints,
-    plan_rename, resolve_at, resolve_type_definition, type_hierarchy_subtypes,
-    type_hierarchy_supertypes, ResolvedTarget, SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
+    complete_at, find_implementations, find_references, format_decl_signature, hover_at,
+    inlay_hints, plan_rename, resolve_at, resolve_type_definition, type_hierarchy_subtypes,
+    type_hierarchy_supertypes, CompletionKind, ResolvedTarget, SEMANTIC_TOKEN_MODIFIERS,
+    SEMANTIC_TOKEN_TYPES,
 };
 use knav_syntax::{DeclKind, TextSpan};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
@@ -76,6 +77,15 @@ impl LspEngine {
             })),
             call_hierarchy_provider: Some(CallHierarchyServerCapability::Simple(true)),
             inlay_hint_provider: Some(OneOf::Left(true)),
+            completion_provider: Some(CompletionOptions {
+                trigger_characters: Some(vec![
+                    ".".to_string(),
+                    ":".to_string(),
+                    "@".to_string(),
+                ]),
+                resolve_provider: Some(false),
+                ..Default::default()
+            }),
             semantic_tokens_provider: Some(
                 SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {
                     legend: SemanticTokensLegend {
@@ -579,6 +589,89 @@ impl LspEngine {
         )
     }
 
+    pub fn handle_completion(
+        &mut self,
+        params: CompletionParams,
+    ) -> Option<CompletionResponse> {
+        let fid = self.resolve_file_id(&params.text_document_position.text_document.uri)?;
+        let pos = params.text_document_position.position;
+        let (line, utf8_col) = self.lsp_pos_to_utf8(fid, pos);
+        let text = self.open_docs.get(&fid).cloned().or_else(|| {
+            self.index
+                .get_file(fid)
+                .and_then(|f| std::fs::read_to_string(&f.path).ok())
+        })?;
+
+        let result = complete_at(&self.index, fid, &text, line, utf8_col);
+        let items: Vec<CompletionItem> = result
+            .items
+            .into_iter()
+            .map(|c| {
+                let kind = match c.kind {
+                    CompletionKind::Class => CompletionItemKind::CLASS,
+                    CompletionKind::Interface => CompletionItemKind::INTERFACE,
+                    CompletionKind::Enum => CompletionItemKind::ENUM,
+                    CompletionKind::EnumMember => CompletionItemKind::ENUM_MEMBER,
+                    CompletionKind::Function => CompletionItemKind::FUNCTION,
+                    CompletionKind::Method => CompletionItemKind::METHOD,
+                    CompletionKind::Property => CompletionItemKind::PROPERTY,
+                    CompletionKind::Field => CompletionItemKind::FIELD,
+                    CompletionKind::Variable => CompletionItemKind::VARIABLE,
+                    CompletionKind::Parameter => CompletionItemKind::PROPERTY,
+                    CompletionKind::Module => CompletionItemKind::MODULE,
+                    CompletionKind::Keyword => CompletionItemKind::KEYWORD,
+                    CompletionKind::Constant => CompletionItemKind::CONSTANT,
+                    CompletionKind::TypeParameter => CompletionItemKind::TYPE_PARAMETER,
+                };
+                let sort_text = Some(format!("{}_{}", c.sort_priority, c.label.to_lowercase()));
+                let filter_text = Some(c.label.clone());
+                let insert_text_format = if c.is_snippet {
+                    Some(InsertTextFormat::SNIPPET)
+                } else {
+                    Some(InsertTextFormat::PLAIN_TEXT)
+                };
+                let documentation = c.documentation.map(|doc| {
+                    Documentation::MarkupContent(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: doc,
+                    })
+                });
+                let tags = if c.is_deprecated {
+                    Some(vec![CompletionItemTag::DEPRECATED])
+                } else {
+                    None
+                };
+                let additional_text_edits = c.auto_import.map(|ai| {
+                    vec![TextEdit {
+                        range: Range::new(
+                            Position::new(ai.insert_line, 0),
+                            Position::new(ai.insert_line, 0),
+                        ),
+                        new_text: ai.insert_text,
+                    }]
+                });
+                CompletionItem {
+                    label: c.label,
+                    kind: Some(kind),
+                    detail: c.detail,
+                    documentation,
+                    tags,
+                    sort_text,
+                    filter_text,
+                    insert_text: c.insert_text,
+                    insert_text_format,
+                    additional_text_edits,
+                    ..Default::default()
+                }
+            })
+            .collect();
+
+        Some(CompletionResponse::List(CompletionList {
+            is_incomplete: result.is_incomplete,
+            items,
+        }))
+    }
+
     pub fn handle_semantic_tokens_full(
         &mut self,
         params: SemanticTokensParams,
@@ -997,6 +1090,10 @@ pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
         "textDocument/inlayHint" => {
             let p = parse_or_err!(InlayHintParams);
             ok_resp(id, engine.handle_inlay_hints(p))
+        }
+        "textDocument/completion" => {
+            let p = parse_or_err!(CompletionParams);
+            ok_resp(id, engine.handle_completion(p))
         }
         "textDocument/semanticTokens/full" => {
             let p = parse_or_err!(SemanticTokensParams);

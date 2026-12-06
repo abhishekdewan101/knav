@@ -471,7 +471,7 @@ fn h2_protocol_compliance_did_close_and_keyword_rejection() {
         &mut engine,
         Request {
             id: RequestId::from(888),
-            method: "textDocument/completion".to_string(),
+            method: "textDocument/codeLens".to_string(),
             params: serde_json::json!({}),
         },
     );
@@ -4318,4 +4318,230 @@ fun probe() {
             "missing semantic token at {line}:{col}"
         );
     }
+}
+
+/// Comprehensive end-to-end LSP `textDocument/completion` test covering:
+/// dot/member + supertype + smart-cast + Compose scope extensions (`Row { Modifier. }`),
+/// workspace extensions with auto-import `additionalTextEdits`, Android `R.*` & `R.string.*`,
+/// Kotlin named-argument completion (skipping already-used args), `@Annotation` completion,
+/// `import` completion, unqualified auto-import completion, and comment/string suppression.
+#[test]
+fn lsp_autocomplete_dot_extensions_compose_resources_named_args_annotations_imports_and_auto_import() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt_main = root.join("app/src/main/kotlin/com/app");
+    let kt_other = root.join("app/src/main/kotlin/com/other");
+    let res_vals = root.join("app/src/main/res/values");
+    std::fs::create_dir_all(&kt_main).unwrap();
+    std::fs::create_dir_all(&kt_other).unwrap();
+    std::fs::create_dir_all(&res_vals).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.app" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        res_vals.join("strings.xml"),
+        r#"<resources><string name="app_title">Knav App</string></resources>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kt_other.join("Extra.kt"),
+        r#"package com.other
+class SpecialRepository { fun loadAll(): Int = 1 }
+fun com.app.User.prettyLabel(): String = ""
+"#,
+    )
+    .unwrap();
+    let screen_path = kt_main.join("Screen.kt");
+    let screen_src = r#"package com.app
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Modifier
+
+open class BaseEntity { fun entityId(): Long = 0 }
+data class User(val displayName: String, val age: Int = 18) : BaseEntity()
+sealed interface UiState
+class Loaded(val itemsCount: Int) : UiState
+
+fun renderCard(title: String, isSyncing: Boolean = false) {}
+
+fun demo(user: User, state: UiState) {
+    val a = user.
+    val b = user.pretty
+    if (state is Loaded) {
+        val c = state.
+    }
+    Row {
+        val m = Modifier.
+    }
+    val r1 = R.
+    val r2 = R.string.
+    renderCard(title = "hi", isS)
+    val repo = SpecialRep
+    // user.
+    val s = "user."
+    val tpl = "$us"
+}
+@Comp
+import com.other.Spec
+"#;
+    std::fs::write(&screen_path, screen_src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    // Verify capability advertisement
+    let caps = LspEngine::server_capabilities_json();
+    assert!(caps.get("completionProvider").is_some());
+
+    // Inject synthetic Compose Modifier + RowScope so `Row { Modifier.<cursor> }` suggests `weight`!
+    engine.index.binary.classes.extend([
+        BinaryClass {
+            fqn: "androidx.compose.ui.Modifier".to_string(),
+            simple_name: "Modifier".to_string(),
+            package: "androidx.compose.ui".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            jar_path: std::path::PathBuf::from("compose-ui.jar"),
+            sources_jar: None,
+        },
+        BinaryClass {
+            fqn: "androidx.compose.foundation.layout.RowScope".to_string(),
+            simple_name: "RowScope".to_string(),
+            package: "androidx.compose.foundation.layout".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember {
+                name: "weight".to_string(),
+                is_method: true,
+                is_static: false,
+                is_suspend: false,
+                is_composable: false,
+                is_mutable: false,
+                is_enum_entry: false,
+                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
+                param_types: vec!["Float".to_string()],
+                return_type: "androidx.compose.ui.Modifier".to_string(),
+            }],
+            jar_path: std::path::PathBuf::from("compose-layout.jar"),
+            sources_jar: None,
+        },
+    ]);
+    engine.index.binary.rebuild_maps();
+
+    let uri = path_to_uri(&screen_path).unwrap();
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "kotlin".to_string(),
+            version: 1,
+            text: screen_src.to_string(),
+        },
+    });
+
+    let complete_at_pos = |eng: &mut LspEngine, line: u32, col: u32| -> Vec<CompletionItem> {
+        let req = Request {
+            id: RequestId::from(1),
+            method: "textDocument/completion".to_string(),
+            params: serde_json::to_value(CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(line, col),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .unwrap(),
+        };
+        let resp = dispatch_request(eng, req);
+        let val = resp.response_result.expect("completion ok");
+        let list: CompletionList = serde_json::from_value(val).unwrap();
+        list.items
+    };
+
+    // 1. `user.` -> own properties, inherited `entityId`, data class `copy`!
+    let user_items = complete_at_pos(&mut engine, 12, 17);
+    let user_labels: Vec<&str> = user_items.iter().map(|i| i.label.as_str()).collect();
+    assert!(user_labels.contains(&"displayName"), "missing displayName: {user_labels:?}");
+    assert!(user_labels.contains(&"entityId"), "missing inherited entityId: {user_labels:?}");
+    assert!(user_labels.contains(&"copy"), "missing data class copy: {user_labels:?}");
+
+    // 2. `user.pretty` -> unimported cross-package extension `prettyLabel` WITH auto-import edit!
+    let ext_items = complete_at_pos(&mut engine, 13, 23);
+    let pretty = ext_items
+        .iter()
+        .find(|i| i.label == "prettyLabel")
+        .expect("missing prettyLabel extension");
+    let edits = pretty.additional_text_edits.as_ref().expect("missing auto-import");
+    assert!(edits[0].new_text.contains("import com.other.prettyLabel"));
+
+    // 3. Smart-casted `state.` inside `if (state is Loaded)` -> `itemsCount`!
+    let sc_items = complete_at_pos(&mut engine, 15, 22);
+    assert!(sc_items.iter().any(|i| i.label == "itemsCount"));
+
+    // 4. Compose scope `Row { Modifier. }` -> `weight`!
+    let mod_items = complete_at_pos(&mut engine, 18, 25);
+    assert!(
+        mod_items.iter().any(|i| i.label == "weight"),
+        "expected RowScope.weight in {:?}",
+        mod_items.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // 5. Android `R.` -> `string`, `drawable`, ... AND `R.string.` -> `app_title` with preview!
+    let r_kinds = complete_at_pos(&mut engine, 20, 15);
+    assert!(r_kinds.iter().any(|i| i.label == "string"));
+    let r_strs = complete_at_pos(&mut engine, 21, 22);
+    let app_title = r_strs.iter().find(|i| i.label == "app_title").expect("missing app_title");
+    assert_eq!(app_title.detail.as_deref(), Some("Knav App"));
+
+    // 6. Named arg `renderCard(title = "hi", isS)` -> suggests `isSyncing =` (NOT already-used `title`)!
+    let na_items = complete_at_pos(&mut engine, 22, 32);
+    assert!(na_items.iter().any(|i| i.label == "isSyncing ="));
+    assert!(!na_items.iter().any(|i| i.label == "title ="));
+
+    // 7. Unqualified auto-import `SpecialRep` -> `SpecialRepository` with `import com.other.SpecialRepository`!
+    let auto_items = complete_at_pos(&mut engine, 23, 25);
+    let spec_repo = auto_items
+        .iter()
+        .find(|i| i.label == "SpecialRepository")
+        .expect("missing SpecialRepository");
+    let repo_edits = spec_repo.additional_text_edits.as_ref().expect("missing auto-import");
+    assert!(repo_edits[0].new_text.contains("import com.other.SpecialRepository"));
+
+    // 8. Comment & plain string suppressed; Kotlin `$us` template allowed!
+    assert!(complete_at_pos(&mut engine, 24, 12).is_empty());
+    assert!(complete_at_pos(&mut engine, 25, 18).is_empty());
+    let tpl_items = complete_at_pos(&mut engine, 26, 18);
+    assert!(tpl_items.iter().any(|i| i.label == "user"));
+
+    // 9. `@Comp` -> `Composable` with auto-import!
+    let ann_items = complete_at_pos(&mut engine, 28, 5);
+    let comp_ann = ann_items.iter().find(|i| i.label == "Composable").expect("missing Composable");
+    assert!(comp_ann
+        .additional_text_edits
+        .as_ref()
+        .unwrap()[0]
+        .new_text
+        .contains("import androidx.compose.runtime.Composable"));
+
+    // 10. `import com.other.Spec` -> `SpecialRepository` (with NO duplicate auto-import)!
+    let imp_items = complete_at_pos(&mut engine, 29, 21);
+    let imp_spec = imp_items
+        .iter()
+        .find(|i| i.label == "SpecialRepository")
+        .expect("missing import completion");
+    assert!(imp_spec.additional_text_edits.is_none());
 }
