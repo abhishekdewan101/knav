@@ -530,13 +530,21 @@ fn resolve_fqn_target(
         return None;
     }
     // Check Kotlin FileFacade top-level member import (e.g. `androidx.compose.foundation.layout.padding`)
-    if let Some((pkg, member)) = fqn.rsplit_once('.') {
-        let facade_hits = idx.binary.lookup_facade_member(pkg, member);
+    // AND static/companion member imports on regular binary classes (e.g. `android.os.Build.VERSION.SDK_INT`,
+    // `java.lang.Math.max`, `java.util.Collections.emptyList`).
+    if let Some((owner_or_pkg, member)) = fqn.rsplit_once('.') {
+        let facade_hits = idx.binary.lookup_facade_member(owner_or_pkg, member);
         if let Some((bcls, bmem)) = facade_hits.first() {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
                 member_name: Some(bmem.name.clone()),
             });
+        }
+        if idx.binary.lookup_fqn(owner_or_pkg).is_some() {
+            if let Some(target) = lookup_member_in_binary_type(idx, owner_or_pkg, member, true, true)
+            {
+                return Some(target);
+            }
         }
     }
     None
@@ -3001,6 +3009,21 @@ fn enclosing_binary_dispatch_scopes(
     at_byte: Option<u32>,
     mode: ResolveMode,
 ) -> Vec<String> {
+    use std::cell::Cell;
+    thread_local! {
+        static IN_BINARY_DISPATCH_SCOPES: Cell<bool> = const { Cell::new(false) };
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            IN_BINARY_DISPATCH_SCOPES.with(|c| c.set(false));
+        }
+    }
+    if IN_BINARY_DISPATCH_SCOPES.with(|c| c.replace(true)) {
+        return Vec::new();
+    }
+    let _guard = Guard;
+
     let mut scopes: Vec<String> = Vec::new();
     let mut push_fqn = |fqn: String| {
         if !scopes.contains(&fqn) && idx.binary.lookup_fqn(&fqn).is_some() {

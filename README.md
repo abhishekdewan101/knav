@@ -53,12 +53,17 @@ To stay under ~80 ms warm startup and sub-millisecond query latency without runn
 
 ## Performance Benchmarks
 
-Measured on Apple Silicon (M-series) against real [`android/nowinandroid`](https://github.com/android/nowinandroid) and a generated 250-module Compose + Java + Android monorepo via `./scripts/run-regression.sh`:
+Measured on Apple Silicon (M-series) across **6 real-world open-source Android / Kotlin / Compose / KMP repositories** (`./scripts/bench-corpus.sh`) plus a generated 250-module Compose + Java + Android monorepo (`./scripts/run-regression.sh`):
 
-| Target Workspace | Modules | Files | Binary Classes | Resolution | Cold Startup | Warm Startup | Peak RSS | Go-to-Def (p50 / p95) | References (p50 / p95) | Hover (p50 / p95) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **NowInAndroid** (real) | 36 | 309 | 24,330 | **84.68%** | 596 ms | **62 ms** | 220 MB | 0.003 ms / 1.08 ms | 0.003 ms / 0.11 ms | 0.001 ms / 0.003 ms |
-| **Synth250** (synthetic) | 250 | 1,794 | 13,788 | **100.00%** | 332 ms | **77 ms** | 143 MB | 0.006 ms / 0.14 ms | 0.002 ms / 0.16 ms | 0.001 ms / 0.005 ms |
+| Target Workspace | Ecosystem | Modules | Files | Binary Classes | Resolution | Cold Startup | Warm Startup | Peak RSS | Go-to-Def (p50 / p95) | Hover (p50 / p95) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **[Coil](https://github.com/coil-kt/coil)** | KMP + Compose + Android | 29 | 474 | 30,165 | **91.84%** | 664 ms | **71 ms** | 286 MB | 0.091 ms / 1.92 ms | 0.002 ms / 0.004 ms |
+| **[CatchUp](https://github.com/ZacSweers/CatchUp)** | Android (Circuit + Metro + Compose) | 34 | 210 | 22,371 | **87.40%** | 331 ms | **56 ms** | 190 MB | 0.172 ms / 1.59 ms | 0.002 ms / 0.034 ms |
+| **[Circuit](https://github.com/slackhq/circuit)** | Compose + KMP Presenter/UI | 45 | 561 | 46,638 | **86.55%** | 1,321 ms | **116 ms** | 427 MB | 0.355 ms / 2.02 ms | 0.002 ms / 0.012 ms |
+| **[OkHttp](https://github.com/square/okhttp)** | Large Kotlin + Java Interop | 35 | 631 | 28,728 | **86.06%** | 716 ms | **104 ms** | 375 MB | 0.058 ms / 1.88 ms | 0.002 ms / 0.009 ms |
+| **[NowInAndroid](https://github.com/android/nowinandroid)** | Official Compose + Hilt App | 36 | 309 | 24,348 | **85.07%** | 605 ms | **63 ms** | 226 MB | 0.002 ms / 1.17 ms | 0.001 ms / 0.006 ms |
+| **[Metro](https://github.com/ZacSweers/metro)** | Kotlin DI + Compiler Plugin + KMP | 55 | 976 | 29,405 | **83.59%** | 791 ms | **178 ms** | 517 MB | 0.003 ms / 0.13 ms | 0.002 ms / 0.043 ms |
+| **Synth250** (synthetic) | 250-Module Compose + Java Monorepo | 250 | 1,794 | 13,788 | **100.00%** | 332 ms | **77 ms** | 143 MB | 0.006 ms / 0.14 ms | 0.001 ms / 0.005 ms |
 
 ---
 
@@ -148,11 +153,20 @@ Before and after any change, run the 5-stage automated regression gate:
 ```
 
 This verifies:
-1. All 56 unit, E2E LSP, Zed query compile, and adversarial regression tests (`cargo test --workspace`)
+1. All 57 unit, E2E LSP, Zed query compile, and adversarial regression tests (`cargo test --workspace`)
 2. Clean release build (`cargo build --release`)
 3. Real `android/nowinandroid` ground-truth navigation assertions (9/9) + performance/memory/accuracy gate ([`benchmarks/nowinandroid_gate.json`](benchmarks/nowinandroid_gate.json))
 4. Generation of a 250-module Compose + Java + Android synthetic monorepo
 5. 250-module scale ground-truth verification (7/7) + performance gate ([`benchmarks/synth250_gate.json`](benchmarks/synth250_gate.json))
+
+### Multi-Repo Real-World Corpus Suite
+
+Run `knav` against all 6 open-source Android / Kotlin / KMP repos (**NowInAndroid**, **Circuit**, **Metro**, **CatchUp**, **Coil**, **OkHttp**) with per-repo accuracy, startup, RSS, and latency gates:
+
+```bash
+./scripts/bench-corpus.sh                  # All 6 repos (auto-clones into gitignored .bench/corpus/)
+./scripts/bench-corpus.sh circuit metro    # Specific repos only
+```
 
 ---
 

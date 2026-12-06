@@ -3730,3 +3730,124 @@ fun LayoutDemo() {
         assert_ne!(tok.modifiers & MOD_DEFAULT_LIBRARY, 0);
     }
 }
+
+/// Corpus regressions:
+/// 1. Nested `x.apply { a.b() }` / `foo.bar { a.b() }` must NEVER stack-overflow in `enclosing_binary_dispatch_scopes`.
+/// 2. Static binary member imports (`import android.os.Build.VERSION.SDK_INT`) resolve via `resolve_fqn_target`.
+/// 3. Kotlin compiler builtins (`ByteArray`, `Int.MAX_VALUE`, `arrayOf`, `let`, `apply`, `also`, `orEmpty`) resolve without external JARs.
+#[test]
+fn corpus_reentrancy_guard_static_binary_import_and_kotlin_builtins() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kt.join("Corpus.kt"),
+        r#"package com.ex
+import android.os.Build.VERSION.SDK_INT
+
+class Holder {
+    fun build(block: () -> Unit) {}
+}
+fun test(h: Holder, raw: ByteArray, s: String?) {
+    val sdk = SDK_INT
+    val mx = Int.MAX_VALUE
+    val arr = arrayOf(1, 2)
+    val clean = s.orEmpty()
+    h.apply {
+        h.build {
+            unknownObj.unknownExt()
+        }
+    }
+    raw.let { it }
+    raw.also { it }
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    engine.index.binary.classes.push(BinaryClass {
+        fqn: "android.os.Build.VERSION".to_string(),
+        simple_name: "VERSION".to_string(),
+        package: "android.os".to_string(),
+        kind: BinaryClassKind::Class,
+        super_fqn: None,
+        interfaces: Vec::new(),
+        members: vec![BinaryMember {
+            name: "SDK_INT".to_string(),
+            is_method: false,
+            is_static: true,
+            is_suspend: false,
+            is_composable: false,
+            is_mutable: false,
+            is_enum_entry: false,
+            receiver_type: None,
+            param_types: Vec::new(),
+            return_type: "Int".to_string(),
+        }],
+        jar_path: std::path::PathBuf::from("android.jar"),
+        sources_jar: None,
+    });
+    let idx_last = engine.index.binary.classes.len() - 1;
+    engine
+        .index
+        .binary
+        .by_fqn
+        .insert("android.os.Build.VERSION".to_string(), idx_last);
+
+    let fid = engine.index.file_id_for_path(&kt.join("Corpus.kt")).unwrap();
+
+    // 1. Nested `h.apply { h.build { unknownObj.unknownExt() } }` must NOT stack-overflow!
+    let _ = knav_resolve::resolve_at(&engine.index, fid, 13, 25);
+
+    // 2. Static binary member import `SDK_INT` resolves!
+    assert!(matches!(
+        knav_resolve::resolve_at(&engine.index, fid, 7, 15),
+        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+            if fqn == "android.os.Build.VERSION" && member_name.as_deref() == Some("SDK_INT")
+    ));
+
+    // 3. Kotlin builtins (`ByteArray`, `MAX_VALUE`, `arrayOf`, `orEmpty`, `let`, `also`) resolve!
+    assert!(matches!(
+        knav_resolve::resolve_at(&engine.index, fid, 6, 26),
+        Some(ResolvedTarget::BinarySymbol { ref fqn, .. }) if fqn == "kotlin.ByteArray"
+    ));
+    assert!(matches!(
+        knav_resolve::resolve_at(&engine.index, fid, 8, 19),
+        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+            if fqn == "kotlin.Int" && member_name.as_deref() == Some("MAX_VALUE")
+    ));
+    assert!(matches!(
+        knav_resolve::resolve_at(&engine.index, fid, 9, 16),
+        Some(ResolvedTarget::BinarySymbol { ref member_name, .. })
+            if member_name.as_deref() == Some("arrayOf")
+    ));
+    assert!(matches!(
+        knav_resolve::resolve_at(&engine.index, fid, 10, 20),
+        Some(ResolvedTarget::BinarySymbol { ref member_name, .. })
+            if member_name.as_deref() == Some("orEmpty")
+    ));
+    assert!(matches!(
+        knav_resolve::resolve_at(&engine.index, fid, 16, 9),
+        Some(ResolvedTarget::BinarySymbol { ref member_name, .. })
+            if member_name.as_deref() == Some("let")
+    ));
+    assert!(matches!(
+        knav_resolve::resolve_at(&engine.index, fid, 17, 9),
+        Some(ResolvedTarget::BinarySymbol { ref member_name, .. })
+            if member_name.as_deref() == Some("also")
+    ));
+}
