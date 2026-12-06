@@ -87,6 +87,10 @@ enum CursorContext {
         prefix: String,
         is_callable_ref: bool,
     },
+    TypePosition {
+        prefix: String,
+        is_check_subject: Option<Vec<String>>,
+    },
     Identifier {
         prefix: String,
         call_arg_context: Option<CallArgContext>,
@@ -136,6 +140,7 @@ pub fn complete_at(
         CursorContext::Annotation { prefix } => prefix.clone(),
         CursorContext::Override { prefix, .. } => prefix.clone(),
         CursorContext::Member { prefix, .. } => prefix.clone(),
+        CursorContext::TypePosition { prefix, .. } => prefix.clone(),
         CursorContext::Identifier { prefix, .. } => prefix.clone(),
     };
     let mut collector = CandidateCollector::new(MAX_COMPLETION_ITEMS, active_query);
@@ -184,6 +189,21 @@ pub fn complete_at(
                 );
             }
         }
+        CursorContext::TypePosition {
+            prefix,
+            is_check_subject,
+        } => {
+            complete_type_position(
+                idx,
+                file_id,
+                enclosing,
+                cursor_byte,
+                &prefix,
+                is_check_subject.as_deref(),
+                &import_anchor,
+                &mut collector,
+            );
+        }
         CursorContext::Identifier {
             prefix,
             call_arg_context,
@@ -202,6 +222,7 @@ pub fn complete_at(
             complete_identifier(
                 idx,
                 file_id,
+                source_text,
                 enclosing,
                 cursor_byte,
                 &prefix,
@@ -648,6 +669,14 @@ fn classify_cursor_context(text: &str, cursor_byte: u32, lang: SourceLanguage) -
                 is_callable_ref: false,
             };
         }
+    }
+
+    // 4b. Type position (`val x: Type`, `fun f(): Type`, `List<Type`, `x is Type`, `x as Type`, `extends Type`)
+    if let Some(is_check_subject) = detect_type_position(before, prefix_start, p, lang) {
+        return CursorContext::TypePosition {
+            prefix,
+            is_check_subject,
+        };
     }
 
     // 5. Unqualified identifier (possibly inside a call's named-argument position)
@@ -2562,6 +2591,7 @@ fn complete_named_args(
 fn complete_identifier(
     idx: &WorkspaceIndex,
     file_id: FileId,
+    source_text: &str,
     enclosing: Option<u32>,
     cursor_byte: u32,
     prefix: &str,
@@ -2571,7 +2601,24 @@ fn complete_identifier(
     let file = idx.file(file_id);
     let prefix_lower = prefix.to_lowercase();
 
-    // 1. Locals & parameters in scope (rank 0)
+    // 0. Expected-type contextual values (enum entries, sealed subtypes, companion constants, booleans)
+    let expected_type = infer_expected_type_at_cursor(idx, file_id, source_text, cursor_byte, enclosing);
+    let expected_simple = expected_type
+        .as_ref()
+        .map(|t| t.simple_base().to_string());
+    if let Some(ref exp_ty) = expected_type {
+        complete_expected_type_values(
+            idx,
+            file_id,
+            enclosing,
+            exp_ty,
+            prefix,
+            &prefix_lower,
+            out,
+        );
+    }
+
+    // 1. Locals & parameters in scope (rank 0 when matching expected type or no expected type, rank 1 otherwise)
     for lb in &file.summary.locals {
         if !lb.scope_span.contains_byte(cursor_byte)
             || cursor_byte < lb.visible_from_byte
@@ -2582,11 +2629,15 @@ fn complete_identifier(
         if !matches_prefix(&lb.name, &prefix_lower) {
             continue;
         }
-        let ty_str = find_smart_cast(&file.summary.smart_casts, &lb.name, cursor_byte)
-            .map(|sc| sc.cast_type.clone())
-            .or_else(|| {
-                infer_local_binding_type(idx, file_id, lb, enclosing, 0).map(|t| t.format())
-            });
+        let ty_expr = find_smart_cast(&file.summary.smart_casts, &lb.name, cursor_byte)
+            .map(|sc| TypeExpr::parse(&sc.cast_type))
+            .or_else(|| infer_local_binding_type(idx, file_id, lb, enclosing, 0));
+        let ty_str = ty_expr.as_ref().map(|t| t.format());
+        let prio = match (&expected_simple, &ty_expr) {
+            (Some(exp_s), Some(t)) if t.simple_base() == exp_s => 0,
+            (Some(_), _) => 1,
+            (None, _) => 0,
+        };
         out.push(CompletionCandidate {
             label: lb.name.clone(),
             kind: if lb.is_param {
@@ -2596,7 +2647,7 @@ fn complete_identifier(
             },
             detail: ty_str,
             documentation: None,
-            sort_priority: 0,
+            sort_priority: prio,
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -3366,4 +3417,796 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
     }
     out.push(&s[start..]);
     out
+}
+
+/// Detect whether the cursor is in a type-only position (returns `Some(is_check_subject)` where
+/// `is_check_subject` is `Some(chain)` for `feedState is <cursor>` / `when (feedState) { is <cursor> }`).
+fn detect_type_position(
+    before: &str,
+    prefix_start: usize,
+    p: usize,
+    lang: SourceLanguage,
+) -> Option<Option<Vec<String>>> {
+    let bytes = before.as_bytes();
+    if p == 0 {
+        return None;
+    }
+
+    // 1. Kotlin `is `, `!is `, `as `, `as? ` (requires whitespace between operator and prefix)
+    if lang == SourceLanguage::Kotlin && prefix_start > p {
+        let head = &before[..p];
+        if let Some(before_is) = strip_trailing_keyword(head, "is") {
+            let before_is_trim = before_is.trim_end();
+            let before_bang = before_is_trim.strip_suffix('!').unwrap_or(before_is_trim);
+            let subj = extract_is_check_subject(before_bang);
+            return Some(subj);
+        }
+        if head.ends_with("as?") {
+            let b_idx = head.len() - 3;
+            if b_idx == 0 || !is_ident_byte(bytes[b_idx - 1]) {
+                return Some(None);
+            }
+        }
+        if strip_trailing_keyword(head, "as").is_some() {
+            return Some(None);
+        }
+    }
+
+    // 2. Java `extends `, `implements `, `instanceof `, `new `
+    if lang == SourceLanguage::Java && prefix_start > p {
+        let head = &before[..p];
+        if strip_trailing_keyword(head, "extends").is_some()
+            || strip_trailing_keyword(head, "implements").is_some()
+            || strip_trailing_keyword(head, "instanceof").is_some()
+            || strip_trailing_keyword(head, "new").is_some()
+        {
+            return Some(None);
+        }
+    }
+
+    // 3. Kotlin `:` type annotation / return type / supertype (not `::`)
+    if lang == SourceLanguage::Kotlin
+        && bytes[p - 1] == b':'
+        && (p < 2 || bytes[p - 2] != b':')
+    {
+        return Some(None);
+    }
+
+    // 4. Inside generic type arguments `List<In`, `Map<String, Ne`
+    if bytes[p - 1] == b'<' || bytes[p - 1] == b',' {
+        let mut i = p;
+        let mut depth = 0i32;
+        while i > 0 {
+            i -= 1;
+            match bytes[i] {
+                b'>' => depth += 1,
+                b'<' => {
+                    if depth == 0 {
+                        // Check identifier immediately before `<` starts with uppercase (type name, not `a < b`)
+                        let mut k = i;
+                        while k > 0 && is_ident_byte(bytes[k - 1]) {
+                            k -= 1;
+                        }
+                        if k < i && bytes[k].is_ascii_uppercase() {
+                            return Some(None);
+                        }
+                        break;
+                    }
+                    depth -= 1;
+                }
+                b'(' | b'{' | b';' | b'\n' => break,
+                _ => {}
+            }
+        }
+    }
+
+    None
+}
+
+fn strip_trailing_keyword<'a>(head: &'a str, kw: &str) -> Option<&'a str> {
+    let rest = head.strip_suffix(kw)?;
+    if rest.is_empty() || !is_ident_byte(*rest.as_bytes().last()?) {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+/// Extract the subject expression chain before `is` (`feedState is ` -> `["feedState"]`,
+/// or `when (feedState) { is ` -> `["feedState"]`).
+fn extract_is_check_subject(before_is: &str) -> Option<Vec<String>> {
+    let trimmed = before_is.trim_end();
+    let direct = scan_qualifier_chain_backward(trimmed, trimmed.len());
+    if !direct.is_empty()
+        && !matches!(
+            direct.last().map(|s| s.as_str()),
+            Some("if" | "while" | "when" | "return" | "val" | "var")
+        )
+    {
+        return Some(direct);
+    }
+    // Check `when (<subject>) { ... is `
+    let bytes = trimmed.as_bytes();
+    let mut i = bytes.len();
+    let mut depth = 0i32;
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b'}' => depth += 1,
+            b'{' => {
+                if depth == 0 {
+                    let pre_brace = trimmed[..i].trim_end();
+                    if pre_brace.ends_with(')') {
+                        if let Some(open_p) = find_matching_open_backward(
+                            pre_brace.as_bytes(),
+                            pre_brace.len() - 1,
+                            b'(',
+                            b')',
+                        ) {
+                            let pre_when = pre_brace[..open_p].trim_end();
+                            if strip_trailing_keyword(pre_when, "when").is_some() {
+                                let inside = pre_brace[open_p + 1..pre_brace.len() - 1].trim();
+                                let subj = scan_qualifier_chain_backward(inside, inside.len());
+                                if !subj.is_empty() {
+                                    return Some(subj);
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn complete_type_position(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    cursor_byte: u32,
+    prefix: &str,
+    is_check_subject: Option<&[String]>,
+    import_anchor: &ImportAnchor,
+    out: &mut CandidateCollector,
+) {
+    let file = idx.file(file_id);
+    let prefix_lower = prefix.to_lowercase();
+
+    // 0. For `subject is <prefix>` or `when (subject) { is <prefix> }`, surface direct subtypes
+    //    of `subject`'s type (e.g. `NewsFeedUiState.Loading`, `NewsFeedUiState.Success`) at priority 0!
+    if let Some(subj_chain) = is_check_subject {
+        if let Some((subj_ty, _)) = infer_chain_type_ex(
+            idx,
+            file_id,
+            subj_chain,
+            cursor_byte,
+            enclosing,
+            ResolveMode::Lenient,
+            0,
+        ) {
+            let expanded = expand_typealias(idx, file_id, &subj_ty, enclosing, ResolveMode::Lenient, 0);
+            if let Some(ResolvedTarget::WorkspaceDecl(super_did)) = resolve_type_target_with_mode(
+                idx,
+                file_id,
+                &expanded.base,
+                enclosing,
+                ResolveMode::Lenient,
+            ) {
+                let super_d = idx.decl(super_did);
+                for &sub_did in idx.direct_subtypes_of(&super_d.name) {
+                    if !is_subtype_of(idx, sub_did, super_did)
+                        || !is_decl_visible_from(idx, file_id, enclosing, sub_did)
+                    {
+                        continue;
+                    }
+                    let sub_d = idx.decl(sub_did);
+                    let display_label = if sub_d.parent_idx == Some(super_did.idx) && sub_did.file == super_did.file {
+                        format!("{}.{}", super_d.name, sub_d.name)
+                    } else {
+                        sub_d.name.clone()
+                    };
+                    if matches_query(&display_label, prefix, &prefix_lower)
+                        || matches_query(&sub_d.name, prefix, &prefix_lower)
+                    {
+                        let auto_imp = if sub_d.parent_idx == Some(super_did.idx) && sub_did.file == super_did.file {
+                            make_auto_import_if_needed(idx, file_id, &super_d.fqn, import_anchor)
+                        } else {
+                            make_auto_import_if_needed(idx, file_id, &sub_d.fqn, import_anchor)
+                        };
+                        let mut cand = make_workspace_decl_candidate(sub_d, 0, auto_imp, true);
+                        cand.label = display_label;
+                        out.push(cand);
+                    }
+                }
+            }
+        }
+    }
+
+    // 1. Enclosing type parameters (`T`, `R`, ...)
+    let mut cur = enclosing;
+    while let Some(di) = cur {
+        let d = &file.summary.decls[di as usize];
+        for tp in &d.type_params {
+            let clean = tp.split(':').next().unwrap_or(tp).trim();
+            if !clean.is_empty() && matches_query(clean, prefix, &prefix_lower) {
+                out.push(CompletionCandidate {
+                    label: clean.to_string(),
+                    kind: CompletionKind::TypeParameter,
+                    detail: Some(format!("type parameter of {}", d.name)),
+                    documentation: None,
+                    sort_priority: 0,
+                    insert_text: None,
+                    is_snippet: false,
+                    is_deprecated: false,
+                    auto_import: None,
+                });
+            }
+        }
+        cur = d.parent_idx;
+    }
+
+    // 2. Enclosing nested types
+    for outer in enclosing_type_chain(idx, file_id, enclosing) {
+        for &mid in idx.members_of(outer) {
+            let md = idx.decl(mid);
+            if md.kind.is_type()
+                && md.kind != DeclKind::CompanionObject
+                && is_decl_visible_from(idx, file_id, enclosing, mid)
+                && matches_query(&md.name, prefix, &prefix_lower)
+            {
+                out.push(make_workspace_decl_candidate(md, 1, None, true));
+            }
+        }
+    }
+
+    // 3. Explicitly & wildcard imported types + same-package types
+    for imp in &file.summary.imports {
+        if imp.is_wildcard {
+            for ((pkg, name), decls) in &idx.pkg_to_decls {
+                if pkg == &imp.path && matches_query(name, prefix, &prefix_lower) {
+                    for &did in decls {
+                        let d = idx.decl(did);
+                        if d.kind.is_type() && is_decl_visible_from(idx, file_id, enclosing, did) {
+                            out.push(make_workspace_decl_candidate(d, 1, None, true));
+                        }
+                    }
+                }
+            }
+            for cls in idx.binary.classes.iter().filter(|c| c.package == imp.path) {
+                if cls.kind != BinaryClassKind::FileFacade
+                    && !cls.simple_name.contains('$')
+                    && matches_query(&cls.simple_name, prefix, &prefix_lower)
+                {
+                    out.push(make_binary_class_candidate(cls, 1, None));
+                }
+            }
+            continue;
+        }
+        let local_name = imp
+            .alias
+            .as_deref()
+            .or_else(|| imp.path.rsplit('.').next())
+            .unwrap_or("");
+        if !matches_query(local_name, prefix, &prefix_lower) {
+            continue;
+        }
+        if let Some(decls) = idx.fqn_to_decls.get(&imp.path) {
+            if let Some(&did) = decls.first() {
+                let d = idx.decl(did);
+                if d.kind.is_type() {
+                    let mut cand = make_workspace_decl_candidate(d, 1, None, true);
+                    cand.label = local_name.to_string();
+                    out.push(cand);
+                    continue;
+                }
+            }
+        }
+        if let Some(bcls) = idx.binary.lookup_fqn(&imp.path) {
+            if bcls.kind != BinaryClassKind::FileFacade {
+                let mut cand = make_binary_class_candidate(bcls, 1, None);
+                cand.label = local_name.to_string();
+                out.push(cand);
+            }
+        }
+    }
+
+    for ((pkg, name), decls) in &idx.pkg_to_decls {
+        if pkg != &file.summary.package || !matches_query(name, prefix, &prefix_lower) {
+            continue;
+        }
+        for &did in decls {
+            let d = idx.decl(did);
+            if d.kind.is_type() && is_decl_visible_from(idx, file_id, enclosing, did) {
+                out.push(make_workspace_decl_candidate(d, 1, None, true));
+            }
+        }
+    }
+
+    // 4. Implicit Kotlin / Java core types (priority 1 in type position!)
+    let core_types: &[(&str, &str)] = if file.summary.language == SourceLanguage::Kotlin {
+        &[
+            ("Any", "kotlin.Any"),
+            ("Unit", "kotlin.Unit"),
+            ("Nothing", "kotlin.Nothing"),
+            ("Boolean", "kotlin.Boolean"),
+            ("Byte", "kotlin.Byte"),
+            ("Short", "kotlin.Short"),
+            ("Int", "kotlin.Int"),
+            ("Long", "kotlin.Long"),
+            ("Float", "kotlin.Float"),
+            ("Double", "kotlin.Double"),
+            ("Char", "kotlin.Char"),
+            ("String", "kotlin.String"),
+            ("Number", "kotlin.Number"),
+            ("CharSequence", "kotlin.CharSequence"),
+            ("Comparable", "kotlin.Comparable"),
+            ("Throwable", "kotlin.Throwable"),
+            ("Exception", "kotlin.Exception"),
+            ("RuntimeException", "kotlin.RuntimeException"),
+            ("IllegalArgumentException", "kotlin.IllegalArgumentException"),
+            ("IllegalStateException", "kotlin.IllegalStateException"),
+            ("Pair", "kotlin.Pair"),
+            ("Triple", "kotlin.Triple"),
+            ("Lazy", "kotlin.Lazy"),
+            ("Result", "kotlin.Result"),
+            ("Array", "kotlin.Array"),
+            ("IntArray", "kotlin.IntArray"),
+            ("LongArray", "kotlin.LongArray"),
+            ("FloatArray", "kotlin.FloatArray"),
+            ("DoubleArray", "kotlin.DoubleArray"),
+            ("ByteArray", "kotlin.ByteArray"),
+            ("BooleanArray", "kotlin.BooleanArray"),
+            ("List", "kotlin.collections.List"),
+            ("MutableList", "kotlin.collections.MutableList"),
+            ("Set", "kotlin.collections.Set"),
+            ("MutableSet", "kotlin.collections.MutableSet"),
+            ("Map", "kotlin.collections.Map"),
+            ("MutableMap", "kotlin.collections.MutableMap"),
+            ("Collection", "kotlin.collections.Collection"),
+            ("MutableCollection", "kotlin.collections.MutableCollection"),
+            ("Iterable", "kotlin.collections.Iterable"),
+            ("Sequence", "kotlin.sequences.Sequence"),
+            ("Regex", "kotlin.text.Regex"),
+            ("StringBuilder", "kotlin.text.StringBuilder"),
+            ("IntRange", "kotlin.ranges.IntRange"),
+        ]
+    } else {
+        &[
+            ("Object", "java.lang.Object"),
+            ("String", "java.lang.String"),
+            ("Integer", "java.lang.Integer"),
+            ("Long", "java.lang.Long"),
+            ("Boolean", "java.lang.Boolean"),
+            ("Double", "java.lang.Double"),
+            ("Float", "java.lang.Float"),
+            ("Character", "java.lang.Character"),
+            ("Number", "java.lang.Number"),
+            ("Throwable", "java.lang.Throwable"),
+            ("Exception", "java.lang.Exception"),
+            ("RuntimeException", "java.lang.RuntimeException"),
+            ("Runnable", "java.lang.Runnable"),
+            ("StringBuilder", "java.lang.StringBuilder"),
+            ("Class", "java.lang.Class"),
+        ]
+    };
+    for &(name, fqn) in core_types {
+        if matches_query(name, prefix, &prefix_lower) {
+            out.push(CompletionCandidate {
+                label: name.to_string(),
+                kind: CompletionKind::Class,
+                detail: Some(fqn.to_string()),
+                documentation: None,
+                sort_priority: 1,
+                insert_text: None,
+                is_snippet: false,
+                is_deprecated: false,
+                auto_import: None,
+            });
+        }
+    }
+
+    // 5. Auto-import workspace & binary types (`prefix_lower.len() >= 2`)
+    if prefix_lower.len() >= 2 {
+        let from_mod = file.module_id;
+        let mut ws_hits: Vec<(u32, DeclId)> = Vec::new();
+        for (name, decls) in &idx.name_to_decls {
+            if !matches_query(name, prefix, &prefix_lower) {
+                continue;
+            }
+            for &did in decls {
+                let d = idx.decl(did);
+                if !d.kind.is_type()
+                    || d.kind == DeclKind::CompanionObject
+                    || !is_decl_visible_from(idx, file_id, enclosing, did)
+                {
+                    continue;
+                }
+                let rank = idx.project.module_rank(from_mod, idx.file(did.file).module_id);
+                ws_hits.push((rank, did));
+            }
+        }
+        ws_hits.sort_by_key(|&(rank, _)| rank);
+        for (_, did) in ws_hits.into_iter().take(60) {
+            let d = idx.decl(did);
+            let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
+            let prio = if auto_imp.is_some() { 3 } else { 1 };
+            out.push(make_workspace_decl_candidate(d, prio, auto_imp, true));
+        }
+
+        let mut bin_classes = idx.binary.lookup_classes_by_prefix(&prefix_lower, 60);
+        if bin_classes.len() < 15 {
+            if let Some(first_word) = first_camel_word_lower(prefix) {
+                for bcls in idx.binary.lookup_classes_by_prefix(&first_word, 250) {
+                    if matches_query(&bcls.simple_name, prefix, &prefix_lower) {
+                        bin_classes.push(bcls);
+                    }
+                }
+            }
+        }
+        for bcls in bin_classes {
+            if bcls.simple_name.contains('$') || bcls.kind == BinaryClassKind::FileFacade {
+                continue;
+            }
+            let auto_imp = make_auto_import_if_needed(idx, file_id, &bcls.fqn, import_anchor);
+            let prio = if auto_imp.is_some() { 3 } else { 1 };
+            out.push(make_binary_class_candidate(bcls, prio, auto_imp));
+        }
+    }
+}
+
+/// Infer the expected expression type at `cursor_byte` from surrounding syntax:
+/// - `val x: ExpectedType = <prefix>` / `var x: ExpectedType = <prefix>`
+/// - `return <prefix>` inside a typed function
+/// - `callee(paramName = <prefix>)` or positional `callee(arg0, <prefix>)`
+fn infer_expected_type_at_cursor(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+    cursor_byte: u32,
+    enclosing: Option<u32>,
+) -> Option<TypeExpr> {
+    let end = (cursor_byte as usize).min(source_text.len());
+    let before = &source_text[..end];
+    let bytes = before.as_bytes();
+
+    // Strip the current partial identifier prefix
+    let mut prefix_start = bytes.len();
+    while prefix_start > 0 && is_ident_byte(bytes[prefix_start - 1]) {
+        prefix_start -= 1;
+    }
+    let pre = before[..prefix_start].trim_end();
+
+    // 1. Inside a call argument (`callee(param = <prefix>)` or `callee(a, <prefix>)`)
+    if let Some(exp) = infer_expected_call_arg_type(idx, file_id, before, prefix_start, cursor_byte, enclosing) {
+        return Some(exp);
+    }
+
+    // 2. Typed local/property initializer: `val/var name: Type = <prefix>`
+    if let Some(before_eq) = pre.strip_suffix('=').filter(|s| !s.ends_with('=') && !s.ends_with('!') && !s.ends_with('<') && !s.ends_with('>')) {
+        let line_start = before_eq.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let stmt = before_eq[line_start..].trim();
+        if stmt.contains("val ") || stmt.contains("var ") {
+            if let Some(colon) = find_top_level_colon(stmt) {
+                let ty_str = stmt[colon + 1..].trim();
+                if !ty_str.is_empty() {
+                    return Some(TypeExpr::parse(ty_str));
+                }
+            }
+        }
+    }
+
+    // 3. `return <prefix>` inside a typed enclosing function
+    if strip_trailing_keyword(pre, "return").is_some() {
+        let file = idx.file(file_id);
+        let mut cur = enclosing;
+        while let Some(di) = cur {
+            let d = &file.summary.decls[di as usize];
+            if d.kind == DeclKind::Function {
+                if let Some(ref rt) = d.return_type {
+                    if rt != "Unit" {
+                        return Some(TypeExpr::parse(rt));
+                    }
+                }
+                break;
+            }
+            cur = d.parent_idx;
+        }
+    }
+
+    None
+}
+
+fn infer_expected_call_arg_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    before: &str,
+    prefix_start: usize,
+    cursor_byte: u32,
+    enclosing: Option<u32>,
+) -> Option<TypeExpr> {
+    let bytes = before.as_bytes();
+    let mut i = prefix_start;
+    let mut dp = 0i32;
+    let mut db = 0i32;
+    let mut comma_count = 0usize;
+    let mut cur_arg_start = prefix_start;
+    let mut found_comma = false;
+
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b')' => dp += 1,
+            b'}' => db += 1,
+            b'{' => {
+                if db == 0 {
+                    return None;
+                }
+                db -= 1;
+            }
+            b',' if dp == 0 && db == 0 => {
+                if !found_comma {
+                    cur_arg_start = i + 1;
+                    found_comma = true;
+                }
+                comma_count += 1;
+            }
+            b'(' => {
+                if dp == 0 && db == 0 {
+                    if !found_comma {
+                        cur_arg_start = i + 1;
+                    }
+                    let callee_chain = scan_qualifier_chain_backward(before, i);
+                    let callee_raw = callee_chain.last()?;
+                    let callee = callee_raw.trim_end_matches("()");
+                    if matches!(callee, "if" | "while" | "for" | "when" | "catch" | "fun" | "class") {
+                        return None;
+                    }
+                    let seg = before.get(cur_arg_start..prefix_start).unwrap_or("").trim();
+                    let named_param: Option<&str> = seg.strip_suffix('=').map(|s| s.trim()).filter(|s| {
+                        !s.is_empty() && s.bytes().all(is_ident_byte)
+                    });
+                    // Only infer positional arg type if there are no other tokens in the current arg
+                    if named_param.is_none() && !seg.is_empty() {
+                        return None;
+                    }
+                    let synth = IdentOccurrence {
+                        name: callee.to_string(),
+                        span: TextSpan {
+                            start_byte: cursor_byte,
+                            end_byte: cursor_byte,
+                            ..TextSpan::default()
+                        },
+                        kind: if callee_chain.len() > 1 {
+                            OccKind::MemberCall
+                        } else {
+                            OccKind::Call
+                        },
+                        qualifier_chain: callee_chain[..callee_chain.len() - 1].to_vec(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    };
+                    let resolved = resolve_occurrence_with_mode(idx, file_id, &synth, ResolveMode::Lenient)?;
+                    match resolved {
+                        ResolvedTarget::WorkspaceDecl(did) => {
+                            let d = idx.decl(did);
+                            let param = if let Some(pname) = named_param {
+                                d.params.iter().find(|p| p.name == pname)
+                            } else {
+                                d.params.get(comma_count)
+                            }?;
+                            return param.type_ref.as_deref().map(TypeExpr::parse);
+                        }
+                        ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                            let cls = idx.binary.lookup_fqn(&fqn)?;
+                            if let Some(mname) = member_name {
+                                for m in cls.members.iter().filter(|m| m.is_method && m.name == mname) {
+                                    let p_idx = if let Some(pname) = named_param {
+                                        m.param_names.iter().position(|n| n == pname)
+                                    } else {
+                                        Some(comma_count)
+                                    };
+                                    if let Some(pi) = p_idx {
+                                        if let Some(ty) = m.param_types.get(pi) {
+                                            return Some(TypeExpr::parse(ty));
+                                        }
+                                    }
+                                }
+                            } else {
+                                for ctor in &cls.ctor_params {
+                                    let p = if let Some(pname) = named_param {
+                                        ctor.iter().find(|p| p.name == pname)
+                                    } else {
+                                        ctor.get(comma_count)
+                                    };
+                                    if let Some(bp) = p {
+                                        return Some(TypeExpr::parse(&bp.ty));
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    return None;
+                }
+                dp -= 1;
+            }
+            b';' if dp == 0 && db == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn complete_expected_type_values(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    expected_type: &TypeExpr,
+    prefix: &str,
+    prefix_lower: &str,
+    out: &mut CandidateCollector,
+) {
+    let expanded = expand_typealias(idx, file_id, expected_type, enclosing, ResolveMode::Lenient, 0);
+    let exp_simple = expanded.simple_base();
+
+    if exp_simple == "Boolean" {
+        for kw in ["true", "false"] {
+            if matches_query(kw, prefix, prefix_lower) {
+                out.push(CompletionCandidate {
+                    label: kw.to_string(),
+                    kind: CompletionKind::Keyword,
+                    detail: Some("Boolean".to_string()),
+                    documentation: None,
+                    sort_priority: 0,
+                    insert_text: None,
+                    is_snippet: false,
+                    is_deprecated: false,
+                    auto_import: None,
+                });
+            }
+        }
+        return;
+    }
+
+    match resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, ResolveMode::Lenient) {
+        Some(ResolvedTarget::WorkspaceDecl(tdid)) => {
+            let td = idx.decl(tdid);
+            if td.kind == DeclKind::EnumClass {
+                for &mid in idx.members_of(tdid) {
+                    let md = idx.decl(mid);
+                    if md.kind == DeclKind::EnumEntry {
+                        let qual = format!("{}.{}", td.name, md.name);
+                        if matches_query(&md.name, prefix, prefix_lower)
+                            || matches_query(&qual, prefix, prefix_lower)
+                        {
+                            out.push(CompletionCandidate {
+                                label: qual,
+                                kind: CompletionKind::EnumMember,
+                                detail: Some(td.name.clone()),
+                                documentation: md.doc.clone(),
+                                sort_priority: 0,
+                                insert_text: None,
+                                is_snippet: false,
+                                is_deprecated: md.modifiers.is_deprecated,
+                                auto_import: None,
+                            });
+                        }
+                    }
+                }
+            } else if td.modifiers.is_sealed {
+                for &sub_did in idx.direct_subtypes_of(&td.name) {
+                    if !is_subtype_of(idx, sub_did, tdid)
+                        || !is_decl_visible_from(idx, file_id, enclosing, sub_did)
+                    {
+                        continue;
+                    }
+                    let sd = idx.decl(sub_did);
+                    let qual = if sd.parent_idx == Some(tdid.idx) && sub_did.file == tdid.file {
+                        format!("{}.{}", td.name, sd.name)
+                    } else {
+                        sd.name.clone()
+                    };
+                    if matches_query(&sd.name, prefix, prefix_lower)
+                        || matches_query(&qual, prefix, prefix_lower)
+                    {
+                        let (insert_text, is_snippet) = if sd.kind == DeclKind::Object {
+                            (None, false)
+                        } else if sd.params.is_empty() {
+                            (Some(format!("{qual}()")), false)
+                        } else {
+                            (Some(format!("{qual}($0)")), true)
+                        };
+                        out.push(CompletionCandidate {
+                            label: qual,
+                            kind: if sd.kind == DeclKind::Object {
+                                CompletionKind::Constant
+                            } else {
+                                CompletionKind::Class
+                            },
+                            detail: Some(format_decl_signature(sd)),
+                            documentation: sd.doc.clone(),
+                            sort_priority: 0,
+                            insert_text,
+                            is_snippet,
+                            is_deprecated: sd.modifiers.is_deprecated,
+                            auto_import: None,
+                        });
+                    }
+                }
+            }
+            // Companion constants whose return type matches `expected_type`
+            for &mid in idx.members_of(tdid) {
+                let md = idx.decl(mid);
+                if md.kind == DeclKind::CompanionObject {
+                    for &cmid in idx.members_of(mid) {
+                        let cmd = idx.decl(cmid);
+                        if !cmd.kind.is_type()
+                            && cmd.receiver_type.is_none()
+                            && cmd
+                                .return_type
+                                .as_deref()
+                                .map(|r| TypeExpr::parse(r).simple_base() == exp_simple)
+                                .unwrap_or(false)
+                        {
+                            let qual = format!("{}.{}", td.name, cmd.name);
+                            if matches_query(&cmd.name, prefix, prefix_lower)
+                                || matches_query(&qual, prefix, prefix_lower)
+                            {
+                                out.push(CompletionCandidate {
+                                    label: qual,
+                                    kind: CompletionKind::Constant,
+                                    detail: Some(format_decl_signature(cmd)),
+                                    documentation: cmd.doc.clone(),
+                                    sort_priority: 0,
+                                    insert_text: None,
+                                    is_snippet: false,
+                                    is_deprecated: cmd.modifiers.is_deprecated,
+                                    auto_import: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
+            if let Some(cls) = idx.binary.lookup_fqn(&fqn) {
+                for m in &cls.members {
+                    if m.is_enum_entry
+                        || (m.is_static
+                            && !m.is_method
+                            && TypeExpr::parse(&m.return_type).simple_base() == exp_simple)
+                    {
+                        let qual = format!("{}.{}", cls.simple_name, m.name);
+                        if matches_query(&m.name, prefix, prefix_lower)
+                            || matches_query(&qual, prefix, prefix_lower)
+                        {
+                            out.push(CompletionCandidate {
+                                label: qual,
+                                kind: if m.is_enum_entry {
+                                    CompletionKind::EnumMember
+                                } else {
+                                    CompletionKind::Constant
+                                },
+                                detail: Some(knav_binary::format_binary_type_display(&m.return_type)),
+                                documentation: Some(format!("Declared in `{}`", cls.fqn)),
+                                sort_priority: 0,
+                                insert_text: None,
+                                is_snippet: false,
+                                is_deprecated: false,
+                                auto_import: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
 }
