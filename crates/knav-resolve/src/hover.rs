@@ -1,9 +1,10 @@
 use crate::resolve::{
-    active_smart_cast, infer_decl_type, infer_local_binding_type, resolve_at, resolve_occurrence,
-    ResolvedTarget,
+    active_smart_cast, infer_decl_type, infer_local_binding_type, resolve_at,
+    resolve_occurrence_with_mode, ResolveMode, ResolvedTarget,
 };
+use knav_binary::BinaryClassKind;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
-use knav_syntax::{DeclKind, DeclSummary, OccKind, TextSpan};
+use knav_syntax::{DeclKind, DeclSummary, OccKind, SourceLanguage, TextSpan};
 
 #[derive(Debug, Clone)]
 pub struct HoverInfo {
@@ -113,7 +114,49 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
         ResolvedTarget::BinarySymbol { fqn, member_name } => {
             if let Some(cls) = idx.binary.lookup_fqn(fqn) {
                 if let Some(mname) = member_name {
-                    if let Some(m) = cls.members.iter().find(|m| &m.name == mname) {
+                    let want_call = occ_opt.map(|o| matches!(o.kind, OccKind::Call | OccKind::MemberCall));
+                    let arg_count = occ_opt.and_then(|o| o.arg_count);
+                    let mut cands: Vec<&knav_binary::BinaryMember> = cls
+                        .members
+                        .iter()
+                        .filter(|m| &m.name == mname)
+                        .collect();
+                    if cls.kind == BinaryClassKind::FileFacade {
+                        for (fcls, fmem) in idx.binary.lookup_facade_member(&cls.package, mname) {
+                            if fcls.fqn != cls.fqn {
+                                cands.push(fmem);
+                            }
+                        }
+                    }
+                    let picked = cands.into_iter().min_by_key(|m| {
+                        let kind_pen: u8 = match want_call {
+                            Some(wc) if m.is_method == wc => 0,
+                            Some(_) => 1,
+                            None => 0,
+                        };
+                        let arity_pen: usize = match (m.is_method, arg_count) {
+                            (true, Some(ac)) => {
+                                let ac = ac as usize;
+                                let req = m
+                                    .param_types
+                                    .len()
+                                    .saturating_sub(m.param_defaults.iter().filter(|&&d| d).count());
+                                if ac >= req && ac <= m.param_types.len() {
+                                    0
+                                } else {
+                                    m.param_types.len().abs_diff(ac) + 1
+                                }
+                            }
+                            _ => 0,
+                        };
+                        let has_names_pen: u8 = if m.param_names.is_empty() && !m.param_types.is_empty() {
+                            1
+                        } else {
+                            0
+                        };
+                        (kind_pen, arity_pen, has_names_pen)
+                    });
+                    if let Some(m) = picked {
                         let comp = if m.is_composable { "@Composable " } else { "" };
                         let susp = if m.is_suspend { "suspend " } else { "" };
                         let recv = m
@@ -360,7 +403,7 @@ pub fn inlay_hints(
 }
 
 /// Compute both inferred-type inlay hints (`: Type`) AND positional call-argument parameter hints
-/// (`param =`) across `[start_line, end_line]`.
+/// (`param =` in Kotlin, `param:` in Java) across `[start_line, end_line]`.
 pub fn inlay_hints_with_source(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -370,7 +413,10 @@ pub fn inlay_hints_with_source(
 ) -> Vec<InlayTypeHint> {
     let mut hints = inlay_hints(idx, file_id, start_line, end_line);
     let f = idx.file(file_id);
+    let lang = f.summary.language;
+    let is_kotlin = lang == SourceLanguage::Kotlin;
     let bytes = source_text.as_bytes();
+    let line_starts = build_line_starts(source_text);
 
     for occ in &f.summary.occurrences {
         if !matches!(occ.kind, OccKind::Call | OccKind::MemberCall) {
@@ -408,41 +454,66 @@ pub fn inlay_hints_with_source(
         if p >= bytes.len() || bytes[p] != b'(' {
             continue;
         }
-        let Some(args) = extract_positional_arg_spans(source_text, p) else {
+        let Some(args) = extract_positional_arg_spans(source_text, p, is_kotlin) else {
             continue;
         };
         if args.is_empty() {
             continue;
         }
 
-        let param_names = match resolve_occurrence(idx, file_id, occ) {
-            Some(ResolvedTarget::WorkspaceDecl(did)) => {
-                let d = idx.decl(did);
-                d.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
-            }
-            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
-                let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
-                    continue;
-                };
-                if let Some(mname) = member_name {
-                    // Pick best overload by arg count that has decoded Kotlin `@Metadata` param names
-                    cls.members
+        // Strict resolution prevents Lenient global fallbacks from painting unrelated parameter names
+        // onto opaque/unresolved receivers!
+        let param_meta: Vec<(String, bool)> =
+            match resolve_occurrence_with_mode(idx, file_id, occ, ResolveMode::Strict) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    let d = idx.decl(did);
+                    d.params
                         .iter()
-                        .filter(|m| m.is_method && m.name == mname && !m.param_names.is_empty())
-                        .min_by_key(|m| m.param_names.len().abs_diff(args.len()))
-                        .map(|m| m.param_names.clone())
-                        .unwrap_or_default()
-                } else {
-                    cls.ctor_params
-                        .iter()
-                        .min_by_key(|c| c.len().abs_diff(args.len()))
-                        .map(|c| c.iter().map(|p| p.name.clone()).collect())
-                        .unwrap_or_default()
+                        .map(|p| (p.name.clone(), p.is_vararg))
+                        .collect()
                 }
-            }
-            _ => continue,
-        };
-        if param_names.is_empty() {
+                Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                    let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
+                        continue;
+                    };
+                    if let Some(mname) = member_name {
+                        let mut cands: Vec<&knav_binary::BinaryMember> = cls
+                            .members
+                            .iter()
+                            .filter(|m| m.is_method && m.name == mname && !m.param_names.is_empty())
+                            .collect();
+                        if cls.kind == BinaryClassKind::FileFacade {
+                            for (fcls, fmem) in idx.binary.lookup_facade_member(&cls.package, &mname)
+                            {
+                                if fcls.fqn != cls.fqn
+                                    && fmem.is_method
+                                    && !fmem.param_names.is_empty()
+                                {
+                                    cands.push(fmem);
+                                }
+                            }
+                        }
+                        cands
+                            .into_iter()
+                            .min_by_key(|m| m.param_names.len().abs_diff(args.len()))
+                            .map(|m| {
+                                m.param_names
+                                    .iter()
+                                    .map(|n| (n.clone(), false))
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        cls.ctor_params
+                            .iter()
+                            .min_by_key(|c| c.len().abs_diff(args.len()))
+                            .map(|c| c.iter().map(|p| (p.name.clone(), p.is_vararg)).collect())
+                            .unwrap_or_default()
+                    }
+                }
+                _ => continue,
+            };
+        if param_meta.is_empty() {
             continue;
         }
 
@@ -450,21 +521,31 @@ pub fn inlay_hints_with_source(
             if is_named {
                 continue;
             }
-            let Some(pname) = param_names.get(arg_idx) else {
+            let Some((pname, is_vararg)) = param_meta.get(arg_idx) else {
                 break;
             };
             // Skip noisy hints: 1-char generic params or args whose identifier already matches `pname`
-            if pname.len() < 2 || arg_text == pname.as_str() || arg_text.ends_with(&format!(".{pname}")) {
-                continue;
+            if pname.len() >= 2
+                && arg_text != pname.as_str()
+                && !arg_text.ends_with(&format!(".{pname}"))
+            {
+                let (l, c) = offset_to_line_col_fast(&line_starts, arg_start_byte);
+                if l >= start_line && l <= end_line {
+                    let label = if is_kotlin {
+                        format!("{pname} =")
+                    } else {
+                        format!("{pname}:")
+                    };
+                    hints.push(InlayTypeHint {
+                        line: l,
+                        col: c,
+                        label,
+                        is_param_hint: true,
+                    });
+                }
             }
-            let (l, c) = offset_to_line_col(source_text, arg_start_byte);
-            if l >= start_line && l <= end_line {
-                hints.push(InlayTypeHint {
-                    line: l,
-                    col: c,
-                    label: format!("{pname} ="),
-                    is_param_hint: true,
-                });
+            if *is_vararg {
+                break;
             }
         }
     }
@@ -472,18 +553,56 @@ pub fn inlay_hints_with_source(
     hints
 }
 
-fn extract_positional_arg_spans(text: &str, open_paren: usize) -> Option<Vec<(usize, &str, bool)>> {
+fn extract_positional_arg_spans(
+    text: &str,
+    open_paren: usize,
+    is_kotlin: bool,
+) -> Option<Vec<(usize, &str, bool)>> {
     let bytes = text.as_bytes();
     let mut i = open_paren + 1;
     let mut dp = 1i32;
     let mut db = 0i32;
     let mut dk = 0i32;
     let mut in_str = false;
+    let mut in_raw_str = false;
+    let mut in_char = false;
+    let mut in_line_comment = false;
+    let mut block_comment_depth = 0u32;
     let mut seg_start = i;
     let mut out = Vec::new();
 
     while i < bytes.len() && dp > 0 {
         let b = bytes[i];
+        if in_line_comment {
+            if b == b'\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if block_comment_depth > 0 {
+            if is_kotlin && b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                block_comment_depth += 1;
+                i += 2;
+                continue;
+            }
+            if b == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                block_comment_depth -= 1;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if in_raw_str {
+            if b == b'"' && i + 2 < bytes.len() && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
+                in_raw_str = false;
+                i += 3;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
         if in_str {
             if b == b'\\' {
                 i += 2;
@@ -495,13 +614,52 @@ fn extract_positional_arg_spans(text: &str, open_paren: usize) -> Option<Vec<(us
             i += 1;
             continue;
         }
+        if in_char {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'\'' {
+                in_char = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if b == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                in_line_comment = true;
+                i += 2;
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                block_comment_depth = 1;
+                i += 2;
+                continue;
+            }
+        }
+        if b == b'"' {
+            if is_kotlin && i + 2 < bytes.len() && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
+                in_raw_str = true;
+                i += 3;
+                continue;
+            }
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if b == b'\'' {
+            in_char = true;
+            i += 1;
+            continue;
+        }
+
         match b {
-            b'"' => in_str = true,
             b'(' => dp += 1,
             b')' => {
                 dp -= 1;
                 if dp == 0 {
-                    push_arg_seg(text, seg_start, i, &mut out);
+                    push_arg_seg(text, seg_start, i, is_kotlin, &mut out);
                     return Some(out);
                 }
             }
@@ -510,7 +668,7 @@ fn extract_positional_arg_spans(text: &str, open_paren: usize) -> Option<Vec<(us
             b'[' => dk += 1,
             b']' => dk -= 1,
             b',' if dp == 1 && db == 0 && dk == 0 => {
-                push_arg_seg(text, seg_start, i, &mut out);
+                push_arg_seg(text, seg_start, i, is_kotlin, &mut out);
                 seg_start = i + 1;
             }
             _ => {}
@@ -520,10 +678,46 @@ fn extract_positional_arg_spans(text: &str, open_paren: usize) -> Option<Vec<(us
     None
 }
 
-fn push_arg_seg<'a>(text: &'a str, start: usize, end: usize, out: &mut Vec<(usize, &'a str, bool)>) {
-    let raw = &text[start..end];
-    let trimmed_start = raw.len() - raw.trim_start().len();
-    let trimmed = raw.trim();
+fn push_arg_seg<'a>(
+    text: &'a str,
+    start: usize,
+    end: usize,
+    is_kotlin: bool,
+    out: &mut Vec<(usize, &'a str, bool)>,
+) {
+    // Advance past leading whitespace and `//` / `/* */` comments so hints land on the expression itself
+    let bytes = text.as_bytes();
+    let mut s = start;
+    while s < end {
+        while s < end && bytes[s].is_ascii_whitespace() {
+            s += 1;
+        }
+        if s + 1 < end && bytes[s] == b'/' && bytes[s + 1] == b'/' {
+            s += 2;
+            while s < end && bytes[s] != b'\n' {
+                s += 1;
+            }
+            continue;
+        }
+        if s + 1 < end && bytes[s] == b'/' && bytes[s + 1] == b'*' {
+            s += 2;
+            let mut depth = 1u32;
+            while s < end && depth > 0 {
+                if is_kotlin && s + 1 < end && bytes[s] == b'/' && bytes[s + 1] == b'*' {
+                    depth += 1;
+                    s += 2;
+                } else if s + 1 < end && bytes[s] == b'*' && bytes[s + 1] == b'/' {
+                    depth -= 1;
+                    s += 2;
+                } else {
+                    s += 1;
+                }
+            }
+            continue;
+        }
+        break;
+    }
+    let trimmed = text[s..end].trim_end();
     if trimmed.is_empty() {
         return;
     }
@@ -537,16 +731,23 @@ fn push_arg_seg<'a>(text: &'a str, start: usize, end: usize, out: &mut Vec<(usiz
                 && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
         .unwrap_or(false);
-    out.push((start + trimmed_start, trimmed, is_named));
+    out.push((s, trimmed, is_named));
 }
 
-fn offset_to_line_col(text: &str, byte_offset: usize) -> (u32, u32) {
-    let clamped = byte_offset.min(text.len());
-    let before = &text[..clamped];
-    let line = before.bytes().filter(|&b| b == b'\n').count() as u32;
-    let col = before
-        .rfind('\n')
-        .map(|p| (clamped - p - 1) as u32)
-        .unwrap_or(clamped as u32);
-    (line, col)
+fn build_line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0usize];
+    for (i, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            starts.push(i + 1);
+        }
+    }
+    starts
+}
+
+fn offset_to_line_col_fast(line_starts: &[usize], byte_offset: usize) -> (u32, u32) {
+    let line = line_starts
+        .partition_point(|&s| s <= byte_offset)
+        .saturating_sub(1);
+    let col = byte_offset.saturating_sub(line_starts[line]);
+    (line as u32, col as u32)
 }

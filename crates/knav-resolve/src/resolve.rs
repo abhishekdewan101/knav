@@ -333,7 +333,19 @@ fn resolve_named_arg_target(
 
     if let Some(callee_did) = resolved_callee_did {
         let lookup_param_on = |target_did: DeclId| -> Option<(DeclId, TextSpan)> {
-            let fqn = &idx.decl(target_did).fqn;
+            let td = idx.decl(target_did);
+            // Check the already-resolved callee directly first so disjoint-receiver overloads
+            // sharing an FQN (e.g. `Int.fmt` vs `String.fmt`) never hijack each other!
+            if arg_count_penalty(td, occ.arg_count) == 0 {
+                if let Some(p) = td.params.iter().find(|p| p.name == *param_name) {
+                    return Some((target_did, p.span));
+                }
+            }
+            let target_recv_base = td
+                .receiver_type
+                .as_deref()
+                .map(|r| TypeExpr::parse(r).simple_base().to_string());
+            let fqn = &td.fqn;
             let siblings: Vec<DeclId> = idx
                 .fqn_to_decls
                 .get(fqn)
@@ -341,8 +353,18 @@ fn resolve_named_arg_target(
                     v.iter()
                         .copied()
                         .filter(|&d| {
-                            is_decl_visible_from(idx, file_id, occ.enclosing_decl, d)
-                                && idx.decl(d).params.iter().any(|p| p.name == *param_name)
+                            let cd = idx.decl(d);
+                            if cd.kind != td.kind
+                                || !is_decl_visible_from(idx, file_id, occ.enclosing_decl, d)
+                                || !cd.params.iter().any(|p| p.name == *param_name)
+                            {
+                                return false;
+                            }
+                            let cand_recv_base = cd
+                                .receiver_type
+                                .as_deref()
+                                .map(|r| TypeExpr::parse(r).simple_base().to_string());
+                            target_recv_base == cand_recv_base
                         })
                         .collect()
                 })
@@ -352,12 +374,7 @@ fn resolve_named_arg_target(
                     return Some((best, p.span));
                 }
             }
-            if let Some(p) = idx
-                .decl(target_did)
-                .params
-                .iter()
-                .find(|p| p.name == *param_name)
-            {
+            if let Some(p) = td.params.iter().find(|p| p.name == *param_name) {
                 return Some((target_did, p.span));
             }
             None

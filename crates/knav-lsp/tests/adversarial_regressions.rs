@@ -5018,6 +5018,31 @@ fun demo(items: List<String>) {
             jar_path: std::path::PathBuf::from("compose-layout.jar"),
             sources_jar: None,
         },
+        BinaryClass {
+            fqn: "androidx.compose.ui.draw.ClipKt".to_string(),
+            simple_name: "ClipKt".to_string(),
+            package: "androidx.compose.ui.draw".to_string(),
+            kind: BinaryClassKind::FileFacade,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember {
+                name: "clipToBounds".to_string(),
+                is_method: true,
+                is_static: true,
+                is_suspend: false,
+                is_composable: false,
+                is_mutable: false,
+                is_enum_entry: false,
+                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
+                param_types: Vec::new(),
+                param_names: Vec::new(),
+                param_defaults: Vec::new(),
+                return_type: "androidx.compose.ui.Modifier".to_string(),
+            }],
+            ctor_params: Vec::new(),
+            jar_path: std::path::PathBuf::from("compose-ui.jar"),
+            sources_jar: None,
+        },
     ]);
     engine.index.binary.rebuild_maps();
 
@@ -5278,6 +5303,7 @@ fn r14_code_actions_auto_import_implement_members_and_param_inlay_hints() {
     std::fs::write(
         &src_path,
         r#"package com.app
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
 
 interface DataStore {
@@ -5295,6 +5321,7 @@ fun render(title: String, count: Int) {}
 fun demo(title: String) {
     val r: SpecialRepo? = null
     val m = Modifier.padding(16, 8)
+    val m2 = Modifier.clipToBounds()
     render("hello", 42)
     render(title, count = 99)
 }
@@ -5358,6 +5385,31 @@ fun demo(title: String) {
             jar_path: std::path::PathBuf::from("compose-layout.jar"),
             sources_jar: None,
         },
+        BinaryClass {
+            fqn: "androidx.compose.ui.draw.ClipKt".to_string(),
+            simple_name: "ClipKt".to_string(),
+            package: "androidx.compose.ui.draw".to_string(),
+            kind: BinaryClassKind::FileFacade,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember {
+                name: "clipToBounds".to_string(),
+                is_method: true,
+                is_static: true,
+                is_suspend: false,
+                is_composable: false,
+                is_mutable: false,
+                is_enum_entry: false,
+                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
+                param_types: Vec::new(),
+                param_names: Vec::new(),
+                param_defaults: Vec::new(),
+                return_type: "androidx.compose.ui.Modifier".to_string(),
+            }],
+            ctor_params: Vec::new(),
+            jar_path: std::path::PathBuf::from("compose-ui.jar"),
+            sources_jar: None,
+        },
     ]);
     engine.index.binary.rebuild_maps();
 
@@ -5381,7 +5433,7 @@ fun demo(title: String) {
     };
 
     // 2. Auto-import on unresolved workspace class `SpecialRepo`
-    let imp_cls = get_actions(&mut engine, 16, 13);
+    let imp_cls = get_actions(&mut engine, 17, 13);
     let imp_action = imp_cls
         .iter()
         .find(|a| a.title == "Import com.other.SpecialRepo")
@@ -5389,18 +5441,18 @@ fun demo(title: String) {
     let cls_edits = &imp_action.edit.as_ref().unwrap().changes.as_ref().unwrap()[&uri];
     assert_eq!(cls_edits[0].new_text, "import com.other.SpecialRepo\n");
 
-    // 3. Auto-import on unresolved binary extension `Modifier.padding`
-    let imp_ext = get_actions(&mut engine, 17, 23);
+    // 3. Auto-import on unresolved binary extension `Modifier.clipToBounds`
+    let imp_ext = get_actions(&mut engine, 19, 25);
     assert!(
         imp_ext
             .iter()
-            .any(|a| a.title == "Import androidx.compose.foundation.layout.padding"),
-        "expected Import padding quick-fix, got {:?}",
+            .any(|a| a.title == "Import androidx.compose.ui.draw.clipToBounds"),
+        "expected Import clipToBounds quick-fix, got {:?}",
         imp_ext.iter().map(|a| &a.title).collect::<Vec<_>>()
     );
 
     // 4. Implement missing members on `class StoreImpl : DataStore` (only `tag` & `fetch`, skips `clear`!)
-    let impl_acts = get_actions(&mut engine, 9, 8);
+    let impl_acts = get_actions(&mut engine, 10, 8);
     let impl_action = impl_acts
         .iter()
         .find(|a| a.title == "Implement missing members (2)")
@@ -5410,11 +5462,11 @@ fun demo(title: String) {
     assert!(stub_text.contains("override val tag: String"));
     assert!(!stub_text.contains("fun clear"));
 
-    // 5. Parameter-name inlay hints on positional calls (workspace + binary @Metadata!), skipping named & same-name args
+    // 5. Parameter-name inlay hints on positional calls (workspace + imported binary @Metadata!), skipping named & same-name args
     let hints = engine
         .handle_inlay_hints(InlayHintParams {
             text_document: TextDocumentIdentifier { uri: uri.clone() },
-            range: Range::new(Position::new(15, 0), Position::new(20, 0)),
+            range: Range::new(Position::new(16, 0), Position::new(22, 0)),
             work_done_progress_params: Default::default(),
         })
         .expect("expected inlay hints");
@@ -5430,18 +5482,307 @@ fun demo(title: String) {
         })
         .collect();
     assert!(
-        param_hints.contains(&(17, "horizontal =".to_string()))
-            && param_hints.contains(&(17, "vertical =".to_string())),
-        "expected Compose @Metadata param hints on line 17, got {param_hints:?}"
+        param_hints.contains(&(18, "horizontal =".to_string()))
+            && param_hints.contains(&(18, "vertical =".to_string())),
+        "expected Compose @Metadata param hints on line 18, got {param_hints:?}"
     );
     assert!(
-        param_hints.contains(&(18, "title =".to_string()))
-            && param_hints.contains(&(18, "count =".to_string())),
-        "expected workspace param hints on line 18, got {param_hints:?}"
+        param_hints.contains(&(20, "title =".to_string()))
+            && param_hints.contains(&(20, "count =".to_string())),
+        "expected workspace param hints on line 20, got {param_hints:?}"
     );
-    // Line 19 `render(title, count = 99)`: `title` matches param name & `count = 99` is already named -> ZERO param hints!
+    // Line 21 `render(title, count = 99)`: `title` matches param name & `count = 99` is already named -> ZERO param hints!
     assert!(
-        !param_hints.iter().any(|(l, _)| *l == 19),
-        "expected no redundant param hints on line 19, got {param_hints:?}"
+        !param_hints.iter().any(|(l, _)| *l == 21),
+        "expected no redundant param hints on line 21, got {param_hints:?}"
     );
+}
+
+#[test]
+fn batch1_p0_named_arg_override_family_code_action_and_inlay_hints() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("settings.gradle.kts"),
+        "rootProject.name = \"batch1\"\ninclude(\":app\")\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/com/p")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/java/com/p")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    // #19: Disjoint-receiver extensions sharing FQN & param name `width`
+    let ext_path = root.join("app/src/main/kotlin/com/p/Fmt.kt");
+    std::fs::write(
+        &ext_path,
+        r#"package com.p
+fun Int.fmt(width: Int) = width
+fun String.fmt(width: Int) = width
+fun testFmt(s: String, n: Int) {
+    s.fmt(width = 4)
+    n.fmt(width = 8)
+}
+"#,
+    )
+    .unwrap();
+
+    // #20: Generic supertype override family + sibling non-override overload + binary supertype override
+    let ovr_path = root.join("app/src/main/kotlin/com/p/Handlers.kt");
+    std::fs::write(
+        &ovr_path,
+        r#"package com.p
+import java.lang.Runnable
+
+interface Handler<T> {
+    fun handle(v: T)
+}
+class StringHandler : Handler<String> {
+    override fun handle(v: String) {}
+    fun handle(v: Int) {}
+}
+class Worker : Runnable {
+    override fun run() {}
+}
+"#,
+    )
+    .unwrap();
+
+    // #30: Bodyless class with default-lambda ctor param + default interface method + inherited concrete impl + @Composable generic interface
+    let act_path = root.join("app/src/main/kotlin/com/p/Actions.kt");
+    std::fs::write(
+        &act_path,
+        r#"package com.p
+import androidx.compose.runtime.Composable
+
+interface Greeter<T> {
+    @Composable
+    fun greet(value: T): T
+    fun defaultHello() = "hi"
+}
+open class BaseGreeter : Greeter<String> {
+    @Composable
+    override fun greet(value: String): String = value
+}
+class BodylessGreeter(val onDone: () -> Unit = {}) : Greeter<String>
+class SubGreeter : BaseGreeter()
+"#,
+    )
+    .unwrap();
+
+    // #29: Inlay hints Strict mode, comments/char literals/raw strings, vararg, and Java `param:`
+    let hint_kt = root.join("app/src/main/kotlin/com/p/Hints.kt");
+    std::fs::write(
+        &hint_kt,
+        r#####"package com.p
+fun draw(width: Int, height: Int) {}
+fun split(sep: Char, limit: Int) {}
+fun join(prefix: String, vararg items: String) {}
+fun demoHints(opaque: UnknownThing) {
+    draw(
+        // w, h
+        100,
+        200,
+    )
+    split(',', 2)
+    join("""a, "b", c""", "x", "y")
+    opaque.draw(1, 2)
+}
+"#####,
+    )
+    .unwrap();
+
+    let hint_java = root.join("app/src/main/java/com/p/JavaHints.java");
+    std::fs::write(
+        &hint_java,
+        r#"package com.p;
+public class JavaHints {
+    void paint(int width, int height) {}
+    void call() {
+        paint(10, 20);
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    // Inject binary `java.lang.Runnable` for #20 binary-supertype override rename guard
+    engine.index.binary.classes.push(BinaryClass {
+        fqn: "java.lang.Runnable".to_string(),
+        simple_name: "Runnable".to_string(),
+        package: "java.lang".to_string(),
+        kind: BinaryClassKind::Interface,
+        super_fqn: None,
+        interfaces: Vec::new(),
+        members: vec![BinaryMember {
+            name: "run".to_string(),
+            is_method: true,
+            is_static: false,
+            is_suspend: false,
+            is_composable: false,
+            is_mutable: false,
+            is_enum_entry: false,
+            receiver_type: None,
+            param_types: Vec::new(),
+            param_names: Vec::new(),
+            param_defaults: Vec::new(),
+            return_type: "Unit".to_string(),
+        }],
+        ctor_params: Vec::new(),
+        jar_path: std::path::PathBuf::from("rt.jar"),
+        sources_jar: None,
+    });
+    engine.index.binary.rebuild_maps();
+
+    // --- Verify #19 ---
+    let ext_fid = engine.index.file_id_for_path(&ext_path).unwrap();
+    // Line 4: `    s.fmt(width = 4)` -> must resolve `width` to `String.fmt` (line 2), NOT `Int.fmt` (line 1)!
+    let s_target = resolve_at(&engine.index, ext_fid, 4, 11).expect("expected s.fmt width target");
+    match s_target {
+        ResolvedTarget::NamedParam { decl, .. } => {
+            assert_eq!(engine.index.decl(decl).name_span.start_line, 2);
+        }
+        other => panic!("expected NamedParam on String.fmt, got {other:?}"),
+    }
+    // Renaming `Int.fmt`'s `width` (line 1, col 12) must NEVER edit line 4 (`s.fmt(width = 4)`)!
+    let edits = plan_rename(&engine.index, ext_fid, 1, 12, "pad").expect("rename Int.fmt width");
+    assert!(
+        edits.iter().all(|e| e.span.start_line != 4),
+        "disjoint-receiver String.fmt call on line 4 was corrupted: {edits:?}"
+    );
+    assert!(edits.iter().any(|e| e.span.start_line == 5));
+
+    // --- Verify #20 ---
+    let ovr_fid = engine.index.file_id_for_path(&ovr_path).unwrap();
+    // `StringHandler.handle(Int)` (line 8, col 9) must NOT pull `Handler.handle(T)` (line 4) into its references!
+    let int_refs = find_references(&engine.index, ovr_fid, 8, 9, true);
+    assert!(
+        int_refs.iter().all(|r| r.span.start_line != 4 && r.span.start_line != 7),
+        "non-override StringHandler.handle(Int) leaked into override family: {int_refs:?}"
+    );
+    // Renaming `Handler.handle` (line 4, col 9) must be REJECTED because `StringHandler` has same-arity sibling `handle(Int)`!
+    assert!(
+        knav_resolve::can_rename_at(&engine.index, ovr_fid, 4, 9).is_err(),
+        "expected rename rejection due to same-arity sibling handle(Int)"
+    );
+    // Renaming `Worker.run` (line 11, col 18) overriding binary `java.lang.Runnable.run` must be REJECTED!
+    assert!(
+        knav_resolve::can_rename_at(&engine.index, ovr_fid, 11, 18).is_err(),
+        "expected rename rejection for member overriding binary java.lang.Runnable.run"
+    );
+
+    // --- Verify #30 ---
+    let act_uri = path_to_uri(&act_path).unwrap();
+    // Line 12: `class BodylessGreeter(val onDone: () -> Unit = {}) : Greeter<String>`
+    let bodyless_acts = engine
+        .handle_code_action(CodeActionParams {
+            text_document: TextDocumentIdentifier { uri: act_uri.clone() },
+            range: Range::new(Position::new(12, 8), Position::new(12, 8)),
+            context: CodeActionContext::default(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .unwrap_or_default();
+    let act = bodyless_acts
+        .into_iter()
+        .find_map(|c| match c {
+            CodeActionOrCommand::CodeAction(a) if a.title == "Implement missing members (1)" => {
+                Some(a)
+            }
+            _ => None,
+        })
+        .expect("expected exactly 1 missing member (defaultHello must be skipped!)");
+    let edit = &act.edit.as_ref().unwrap().changes.as_ref().unwrap()[&act_uri][0];
+    // Edit MUST append AFTER `: Greeter<String>` (col 68), NOT inside `= {}`!
+    assert!(
+        edit.range.start.character >= 65,
+        "bodyless class edit corrupted ctor default lambda at col {}",
+        edit.range.start.character
+    );
+    assert!(edit.new_text.contains("@Composable"));
+    assert!(
+        edit.new_text.contains("override fun greet(value: String): String"),
+        "expected generic substitution T -> String, got:\n{}",
+        edit.new_text
+    );
+    assert!(!edit.new_text.contains("defaultHello"));
+
+    // Line 13: `class SubGreeter : BaseGreeter()` already inherits `greet` -> ZERO implement-member actions!
+    let sub_acts = engine
+        .handle_code_action(CodeActionParams {
+            text_document: TextDocumentIdentifier { uri: act_uri.clone() },
+            range: Range::new(Position::new(13, 8), Position::new(13, 8)),
+            context: CodeActionContext::default(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .unwrap_or_default();
+    assert!(
+        !sub_acts.iter().any(|c| matches!(c, CodeActionOrCommand::CodeAction(a) if a.title.starts_with("Implement missing"))),
+        "SubGreeter already inherits greet from BaseGreeter"
+    );
+
+    // --- Verify #29 ---
+    let hint_uri = path_to_uri(&hint_kt).unwrap();
+    let kt_hints = engine
+        .handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri: hint_uri },
+            range: Range::new(Position::new(4, 0), Position::new(14, 0)),
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+    let p_hints: Vec<(u32, u32, String)> = kt_hints
+        .into_iter()
+        .filter(|h| h.kind == Some(InlayHintKind::PARAMETER))
+        .map(|h| {
+            let lbl = match h.label {
+                InlayHintLabel::String(s) => s,
+                _ => String::new(),
+            };
+            (h.position.line, h.position.character, lbl)
+        })
+        .collect();
+    // `draw(/* comment */ 100, 200)` -> hints land on lines 7 (`100`) and 8 (`200`), NEVER line 6 (`// w, h`)!
+    assert!(p_hints.iter().any(|(l, _, s)| *l == 7 && s == "width ="), "got {p_hints:?}");
+    assert!(p_hints.iter().any(|(l, _, s)| *l == 8 && s == "height ="), "got {p_hints:?}");
+    assert!(!p_hints.iter().any(|(l, _, _)| *l == 6), "comment line got hint: {p_hints:?}");
+    // `split(',', 2)` -> char literal `','` doesn't corrupt arg split!
+    assert!(p_hints.iter().any(|(l, _, s)| *l == 10 && s == "sep ="), "got {p_hints:?}");
+    assert!(p_hints.iter().any(|(l, _, s)| *l == 10 && s == "limit ="), "got {p_hints:?}");
+    // `join("""a, "b", c""", "x", "y")` -> raw string intact & vararg stops after first vararg item!
+    assert!(p_hints.iter().any(|(l, _, s)| *l == 11 && s == "prefix ="), "got {p_hints:?}");
+    assert!(p_hints.iter().any(|(l, _, s)| *l == 11 && s == "items ="), "got {p_hints:?}");
+    assert_eq!(p_hints.iter().filter(|(l, _, _)| *l == 11).count(), 2);
+    // `opaque.draw(1, 2)` (line 12) -> Strict mode emits ZERO bogus hints!
+    assert!(!p_hints.iter().any(|(l, _, _)| *l == 12), "unresolved receiver got bogus hints: {p_hints:?}");
+
+    // Java calls render `width:` / `height:` (not Kotlin `=`)!
+    let java_uri = path_to_uri(&hint_java).unwrap();
+    let j_hints = engine
+        .handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri: java_uri },
+            range: Range::new(Position::new(0, 0), Position::new(6, 0)),
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+    let j_labels: Vec<String> = j_hints
+        .into_iter()
+        .filter(|h| h.kind == Some(InlayHintKind::PARAMETER))
+        .map(|h| match h.label {
+            InlayHintLabel::String(s) => s,
+            _ => String::new(),
+        })
+        .collect();
+    assert!(j_labels.contains(&"width:".to_string()) && j_labels.contains(&"height:".to_string()), "got {j_labels:?}");
 }
