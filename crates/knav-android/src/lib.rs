@@ -1,0 +1,440 @@
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use walkdir::WalkDir;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ResourceKind {
+    String,
+    Drawable,
+    Mipmap,
+    Color,
+    Dimen,
+    Layout,
+    Id,
+    Style,
+    Bool,
+    Integer,
+    Array,
+    Plurals,
+    Attr,
+    Raw,
+    Font,
+    Xml,
+    Anim,
+    Menu,
+    Navigation,
+    Styleable,
+}
+
+impl ResourceKind {
+    pub fn from_r_class_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "string" => Self::String,
+            "drawable" => Self::Drawable,
+            "mipmap" => Self::Mipmap,
+            "color" => Self::Color,
+            "dimen" => Self::Dimen,
+            "layout" => Self::Layout,
+            "id" => Self::Id,
+            "style" => Self::Style,
+            "bool" => Self::Bool,
+            "integer" => Self::Integer,
+            "array" => Self::Array,
+            "plurals" => Self::Plurals,
+            "attr" => Self::Attr,
+            "raw" => Self::Raw,
+            "font" => Self::Font,
+            "xml" => Self::Xml,
+            "anim" | "animator" => Self::Anim,
+            "menu" => Self::Menu,
+            "navigation" => Self::Navigation,
+            "styleable" => Self::Styleable,
+            _ => return None,
+        })
+    }
+
+    pub fn as_r_class_name(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Drawable => "drawable",
+            Self::Mipmap => "mipmap",
+            Self::Color => "color",
+            Self::Dimen => "dimen",
+            Self::Layout => "layout",
+            Self::Id => "id",
+            Self::Style => "style",
+            Self::Bool => "bool",
+            Self::Integer => "integer",
+            Self::Array => "array",
+            Self::Plurals => "plurals",
+            Self::Attr => "attr",
+            Self::Raw => "raw",
+            Self::Font => "font",
+            Self::Xml => "xml",
+            Self::Anim => "anim",
+            Self::Menu => "menu",
+            Self::Navigation => "navigation",
+            Self::Styleable => "styleable",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceEntry {
+    pub module_id: u32,
+    pub namespace: Option<String>,
+    pub kind: ResourceKind,
+    pub name: String,
+    pub file: PathBuf,
+    /// 0-based line and column
+    pub line: u32,
+    pub col: u32,
+    /// Optional value preview (e.g., string literal or hex color) for hover tooltips
+    pub value_preview: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct AndroidResourceIndex {
+    pub entries: Vec<ResourceEntry>,
+    /// (kind, name) -> indices into `entries`
+    #[serde(skip)]
+    by_kind_name: FxHashMap<(ResourceKind, String), Vec<usize>>,
+    /// (namespace, kind, name) -> indices into `entries`
+    #[serde(skip)]
+    by_ns_kind_name: FxHashMap<(String, ResourceKind, String), Vec<usize>>,
+}
+
+impl AndroidResourceIndex {
+    pub fn build(inputs: &[(u32, Option<String>, Vec<PathBuf>)]) -> Self {
+        let entries: Vec<ResourceEntry> = inputs
+            .par_iter()
+            .flat_map(|(mod_id, ns, res_dirs)| {
+                let mut local = Vec::new();
+                for res_dir in res_dirs {
+                    index_res_dir(*mod_id, ns.as_deref(), res_dir, &mut local);
+                }
+                local
+            })
+            .collect();
+
+        let mut idx = Self {
+            entries,
+            by_kind_name: FxHashMap::default(),
+            by_ns_kind_name: FxHashMap::default(),
+        };
+        idx.rebuild_maps();
+        idx
+    }
+
+    pub fn rebuild_maps(&mut self) {
+        self.by_kind_name.clear();
+        self.by_ns_kind_name.clear();
+        for (i, e) in self.entries.iter().enumerate() {
+            self.by_kind_name
+                .entry((e.kind, e.name.clone()))
+                .or_default()
+                .push(i);
+            if let Some(ref ns) = e.namespace {
+                self.by_ns_kind_name
+                    .entry((ns.clone(), e.kind, e.name.clone()))
+                    .or_default()
+                    .push(i);
+            }
+        }
+    }
+
+    /// Look up Android XML resources. When `strict_namespace` is true and `namespace` is Some,
+    /// only resources belonging to that exact namespace are returned (enforcing AGP 8+ non-transitive R).
+    pub fn lookup(
+        &self,
+        namespace: Option<&str>,
+        kind: ResourceKind,
+        name: &str,
+        preferred_modules: &[u32],
+    ) -> Vec<&ResourceEntry> {
+        self.lookup_with_mode(namespace, kind, name, preferred_modules, false)
+    }
+
+    pub fn lookup_with_mode(
+        &self,
+        namespace: Option<&str>,
+        kind: ResourceKind,
+        name: &str,
+        preferred_modules: &[u32],
+        strict_namespace: bool,
+    ) -> Vec<&ResourceEntry> {
+        let indices = if let Some(ns) = namespace {
+            let exact = self
+                .by_ns_kind_name
+                .get(&(ns.to_string(), kind, name.to_string()));
+            if strict_namespace {
+                exact
+            } else {
+                exact.or_else(|| self.by_kind_name.get(&(kind, name.to_string())))
+            }
+        } else {
+            self.by_kind_name.get(&(kind, name.to_string()))
+        };
+
+        let Some(indices) = indices else {
+            return Vec::new();
+        };
+
+        let mut res: Vec<&ResourceEntry> = indices.iter().map(|&i| &self.entries[i]).collect();
+        // Sort so resources in the caller's own module or direct dependencies come first,
+        // and default (non-qualified) values/res files come before localized qualifiers.
+        res.sort_by_key(|e| {
+            let mod_rank = preferred_modules
+                .iter()
+                .position(|&m| m == e.module_id)
+                .unwrap_or(usize::MAX);
+            let is_qualified = e
+                .file
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().contains('-'))
+                .unwrap_or(false);
+            (mod_rank, is_qualified, &e.file, e.line)
+        });
+        res
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+fn index_res_dir(
+    module_id: u32,
+    namespace: Option<&str>,
+    res_dir: &Path,
+    out: &mut Vec<ResourceEntry>,
+) {
+    if !res_dir.is_dir() {
+        return;
+    }
+    for entry in WalkDir::new(res_dir)
+        .min_depth(2)
+        .max_depth(2)
+        .into_iter()
+        .flatten()
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Some(parent_name) = path.parent().and_then(|p| p.file_name()) else {
+            continue;
+        };
+        let folder = parent_name.to_string_lossy();
+        let base_folder = folder.split('-').next().unwrap_or(&folder);
+
+        if base_folder == "values" {
+            if path.extension().and_then(|e| e.to_str()) == Some("xml") {
+                parse_values_xml(module_id, namespace, path, out);
+            }
+            continue;
+        }
+
+        if let Some(kind) = ResourceKind::from_r_class_name(base_folder) {
+            if let Some(fname) = path.file_name().and_then(|f| f.to_str()) {
+                let res_name = fname
+                    .strip_suffix(".9.png")
+                    .or_else(|| fname.rsplit_once('.').map(|(stem, _)| stem))
+                    .unwrap_or(fname);
+                if !res_name.is_empty() {
+                    out.push(ResourceEntry {
+                        module_id,
+                        namespace: namespace.map(|s| s.to_string()),
+                        kind,
+                        name: res_name.to_string(),
+                        file: path.to_path_buf(),
+                        line: 0,
+                        col: 0,
+                        value_preview: None,
+                    });
+                }
+            }
+            if base_folder == "layout" && path.extension().and_then(|e| e.to_str()) == Some("xml") {
+                parse_layout_ids(module_id, namespace, path, out);
+            }
+        }
+    }
+}
+
+fn parse_values_xml(
+    module_id: u32,
+    namespace: Option<&str>,
+    path: &Path,
+    out: &mut Vec<ResourceEntry>,
+) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(doc) = roxmltree::Document::parse(&text) else {
+        return;
+    };
+    let line_starts = compute_line_starts(&text);
+
+    for node in doc.root_element().children().filter(|n| n.is_element()) {
+        let tag = node.tag_name().name();
+        let Some(raw_name) = node.attribute("name") else {
+            continue;
+        };
+        let kind = match tag {
+            "string" => Some(ResourceKind::String),
+            "color" => Some(ResourceKind::Color),
+            "dimen" => Some(ResourceKind::Dimen),
+            "bool" => Some(ResourceKind::Bool),
+            "integer" => Some(ResourceKind::Integer),
+            "style" => Some(ResourceKind::Style),
+            "string-array" | "integer-array" | "array" => Some(ResourceKind::Array),
+            "plurals" => Some(ResourceKind::Plurals),
+            "attr" => Some(ResourceKind::Attr),
+            "declare-styleable" => Some(ResourceKind::Styleable),
+            "drawable" => Some(ResourceKind::Drawable),
+            "item" => node
+                .attribute("type")
+                .and_then(ResourceKind::from_r_class_name),
+            _ => None,
+        };
+        let Some(kind) = kind else {
+            continue;
+        };
+
+        let offset = node.range().start;
+        let (line, col) = offset_to_line_col(&line_starts, offset);
+        let preview = node
+            .text()
+            .map(|t| t.trim())
+            .filter(|t| !t.is_empty())
+            .map(|t| {
+                if t.chars().count() > 100 {
+                    let prefix: String = t.chars().take(97).collect();
+                    format!("{prefix}...")
+                } else {
+                    t.to_string()
+                }
+            });
+
+        // Android turns `.` into `_` in R.style.* names (e.g. Theme.Nia -> Theme_Nia)
+        let r_name = raw_name.replace('.', "_");
+        out.push(ResourceEntry {
+            module_id,
+            namespace: namespace.map(|s| s.to_string()),
+            kind,
+            name: r_name,
+            file: path.to_path_buf(),
+            line,
+            col,
+            value_preview: preview,
+        });
+    }
+}
+
+fn parse_layout_ids(
+    module_id: u32,
+    namespace: Option<&str>,
+    path: &Path,
+    out: &mut Vec<ResourceEntry>,
+) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(doc) = roxmltree::Document::parse(&text) else {
+        return;
+    };
+    let line_starts = compute_line_starts(&text);
+
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        for attr in node.attributes() {
+            if attr.name() == "id" {
+                if let Some(id_name) = attr.value().strip_prefix("@+id/") {
+                    let (line, col) = offset_to_line_col(&line_starts, node.range().start);
+                    out.push(ResourceEntry {
+                        module_id,
+                        namespace: namespace.map(|s| s.to_string()),
+                        kind: ResourceKind::Id,
+                        name: id_name.to_string(),
+                        file: path.to_path_buf(),
+                        line,
+                        col,
+                        value_preview: None,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn compute_line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    for (i, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            starts.push(i + 1);
+        }
+    }
+    starts
+}
+
+fn offset_to_line_col(line_starts: &[usize], offset: usize) -> (u32, u32) {
+    let line = match line_starts.binary_search(&offset) {
+        Ok(i) => i,
+        Err(i) => i.saturating_sub(1),
+    };
+    let col = offset.saturating_sub(line_starts[line]);
+    (line as u32, col as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn indexes_strings_colors_drawables_and_layout_ids() {
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        std::fs::create_dir_all(res.join("values")).unwrap();
+        std::fs::create_dir_all(res.join("drawable")).unwrap();
+        std::fs::create_dir_all(res.join("layout")).unwrap();
+
+        std::fs::write(
+            res.join("values/strings.xml"),
+            r#"<resources>
+    <string name="app_name">Now in Android</string>
+    <color name="brand_primary">#FF6200EE</color>
+</resources>"#,
+        )
+        .unwrap();
+        std::fs::write(res.join("drawable/ic_bookmark.xml"), "<vector/>").unwrap();
+        std::fs::write(
+            res.join("layout/activity_main.xml"),
+            r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root_container"/>"#,
+        )
+        .unwrap();
+
+        let idx = AndroidResourceIndex::build(&[(
+            0,
+            Some("com.example.app".to_string()),
+            vec![res.clone()],
+        )]);
+
+        let app_name = idx.lookup(Some("com.example.app"), ResourceKind::String, "app_name", &[0]);
+        assert_eq!(app_name.len(), 1);
+        assert_eq!(app_name[0].line, 1);
+        assert_eq!(app_name[0].value_preview.as_deref(), Some("Now in Android"));
+
+        let ic = idx.lookup(None, ResourceKind::Drawable, "ic_bookmark", &[0]);
+        assert_eq!(ic.len(), 1);
+
+        let id = idx.lookup(None, ResourceKind::Id, "root_container", &[0]);
+        assert_eq!(id.len(), 1);
+    }
+}

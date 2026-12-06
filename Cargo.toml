@@ -1,0 +1,51 @@
+[workspace]
+members = [
+    "crates/knav-project",
+    "crates/knav-android",
+    "crates/knav-binary",
+    "crates/knav-syntax",
+    "crates/knav-index",
+    "crates/knav-resolve",
+    "crates/knav-lsp",
+    "crates/knav-cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+knav-project = { path = "crates/knav-project" }
+knav-android = { path = "crates/knav-android" }
+knav-binary = { path = "crates/knav-binary" }
+knav-syntax = { path = "crates/knav-syntax" }
+knav-index = { path = "crates/knav-index" }
+knav-resolve = { path = "crates/knav-resolve" }
+knav-lsp = { path = "crates/knav-lsp" }
+
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+lsp-server = "0.10"
+lsp-types = "0.97"
+postcard = { version = "1", features = ["use-std"] }
+rayon = "1"
+regex = "1"
+roxmltree = "0.21"
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tree-sitter = "0.26"
+tree-sitter-java = "0.23"
+tree-sitter-kotlin = { package = "brokk-tree-sitter-kotlin", version = "0.4" }
+walkdir = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"

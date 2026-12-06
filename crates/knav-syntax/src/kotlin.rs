@@ -1,0 +1,2299 @@
+use crate::model::*;
+use tree_sitter::{Node, Parser};
+
+pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
+    let has_non_ascii = !source.is_ascii();
+    let mut parser = Parser::new();
+    let _ = parser.set_language(&tree_sitter_kotlin::LANGUAGE.into());
+    let Some(tree) = parser.parse(source, None) else {
+        return ParsedFileSummary {
+            language: SourceLanguage::Kotlin,
+            package: String::new(),
+            imports: Vec::new(),
+            decls: Vec::new(),
+            occurrences: Vec::new(),
+            locals: Vec::new(),
+            smart_casts: Vec::new(),
+            has_non_ascii,
+        };
+    };
+
+    let mut ctx = KtCtx {
+        bytes: source.as_bytes(),
+        package: String::new(),
+        imports: Vec::new(),
+        decls: Vec::new(),
+        occurrences: Vec::new(),
+        locals: Vec::new(),
+        smart_casts: Vec::new(),
+    };
+    ctx.walk_root(tree.root_node());
+
+    ParsedFileSummary {
+        language: SourceLanguage::Kotlin,
+        package: ctx.package,
+        imports: ctx.imports,
+        decls: ctx.decls,
+        occurrences: ctx.occurrences,
+        locals: ctx.locals,
+        smart_casts: ctx.smart_casts,
+        has_non_ascii,
+    }
+}
+
+struct KtCtx<'a> {
+    bytes: &'a [u8],
+    package: String,
+    imports: Vec<ImportDecl>,
+    decls: Vec<DeclSummary>,
+    occurrences: Vec<IdentOccurrence>,
+    locals: Vec<LocalBinding>,
+    smart_casts: Vec<SmartCast>,
+}
+
+impl<'a> KtCtx<'a> {
+    fn text(&self, node: Node) -> &'a str {
+        node.utf8_text(self.bytes).unwrap_or("")
+    }
+
+    fn span(&self, node: Node) -> TextSpan {
+        let s = node.start_position();
+        let e = node.end_position();
+        TextSpan {
+            start_byte: node.start_byte() as u32,
+            end_byte: node.end_byte() as u32,
+            start_line: s.row as u32,
+            start_col: s.column as u32,
+            end_line: e.row as u32,
+            end_col: e.column as u32,
+        }
+    }
+
+    fn make_fqn(&self, parent_idx: Option<u32>, name: &str) -> String {
+        if let Some(pidx) = parent_idx {
+            let parent_fqn = &self.decls[pidx as usize].fqn;
+            if parent_fqn.is_empty() {
+                name.to_string()
+            } else {
+                format!("{parent_fqn}.{name}")
+            }
+        } else if self.package.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}.{name}", self.package)
+        }
+    }
+
+    fn walk_root(&mut self, root: Node) {
+        let mut cursor = root.walk();
+        for child in root.children(&mut cursor) {
+            match child.kind() {
+                "package_header" => self.handle_package(child),
+                "import_list" => {
+                    let mut ic = child.walk();
+                    for imp in child.children(&mut ic) {
+                        if imp.kind() == "import_header" {
+                            self.handle_import(imp);
+                        }
+                    }
+                }
+                "import_header" => self.handle_import(child),
+                _ => self.walk_node(child, None),
+            }
+        }
+    }
+
+    fn handle_package(&mut self, node: Node) {
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if child.kind() == "identifier" {
+                self.package = self.text(child).replace(|c: char| c.is_whitespace(), "");
+                break;
+            }
+        }
+    }
+
+    fn handle_import(&mut self, node: Node) {
+        let raw = self.text(node);
+        let is_wildcard = raw.contains(".*");
+        let mut path = String::new();
+        let mut alias = None;
+        let mut last_ident_node = None;
+
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            match child.kind() {
+                "identifier" => {
+                    path = self.text(child).replace(|c: char| c.is_whitespace(), "");
+                    // Record last simple_identifier as ImportRef so go-to-def works on import lines!
+                    let mut sc = child.walk();
+                    for sub in child.children(&mut sc) {
+                        if sub.kind() == "simple_identifier" {
+                            last_ident_node = Some(sub);
+                        }
+                    }
+                }
+                "import_alias" => {
+                    let mut ac = child.walk();
+                    for sub in child.children(&mut ac) {
+                        if sub.kind() == "type_identifier" || sub.kind() == "simple_identifier" {
+                            alias = Some(self.text(sub).to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !path.is_empty() {
+            if !is_wildcard {
+                if let Some(ln) = last_ident_node {
+                    let name = self.text(ln).to_string();
+                    let chain: Vec<String> = path
+                        .rsplit_once('.')
+                        .map(|(prefix, _)| prefix.split('.').map(|s| s.to_string()).collect())
+                        .unwrap_or_default();
+                    self.occurrences.push(IdentOccurrence {
+                        name,
+                        span: self.span(ln),
+                        kind: OccKind::ImportRef,
+                        qualifier_chain: chain,
+                        enclosing_decl: None,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                }
+            }
+            self.imports.push(ImportDecl {
+                path,
+                alias,
+                is_wildcard,
+                is_static: false,
+                span: self.span(node),
+            });
+        }
+    }
+
+    fn walk_node(&mut self, node: Node, enclosing: Option<u32>) {
+        match node.kind() {
+            "class_declaration" => self.handle_class(node, enclosing),
+            "object_declaration" => self.handle_object(node, enclosing, false),
+            "object_literal" => self.handle_object(node, enclosing, false),
+            "companion_object" => self.handle_object(node, enclosing, true),
+            "type_alias" => self.handle_type_alias(node, enclosing),
+            "function_declaration" => self.handle_function(node, enclosing),
+            "property_declaration" => self.handle_property(node, enclosing),
+            "secondary_constructor" => self.handle_secondary_ctor(node, enclosing),
+            "enum_entry" => self.handle_enum_entry(node, enclosing),
+            "call_expression" => self.handle_call_expr(node, enclosing),
+            "navigation_expression" => self.handle_nav_expr(node, enclosing, None),
+            "directly_assignable_expression" => self.handle_directly_assignable(node, enclosing),
+            "infix_expression" => self.handle_infix_expr(node, enclosing),
+            "callable_reference" => self.handle_callable_ref(node, enclosing),
+            "when_expression" => self.handle_when_expr(node, enclosing),
+            "if_expression" => self.handle_if_expr(node, enclosing),
+            "catch_block" => self.handle_catch_block(node, enclosing),
+            "setter" => self.handle_setter(node, enclosing),
+            "user_type" => self.handle_user_type(node, enclosing, OccKind::TypeRef),
+            "annotation" => self.handle_annotation(node, enclosing),
+            "for_statement" => self.handle_for_statement(node, enclosing),
+            "lambda_literal" => self.handle_lambda(node, enclosing, None),
+            "simple_identifier" | "interpolated_identifier" => {
+                let name = self.text(node);
+                if !name.is_empty() && !is_kotlin_keyword(name) {
+                    self.occurrences.push(IdentOccurrence {
+                        name: name.to_string(),
+                        span: self.span(node),
+                        kind: OccKind::SimpleRef,
+                        qualifier_chain: Vec::new(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                }
+            }
+            "string_literal" => {
+                // Inside string templates `$foo` / `${foo.bar}`, visit interpolated expressions & identifiers!
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if matches!(
+                        ch.kind(),
+                        "interpolated_expression" | "interpolated_identifier" | "string_content"
+                    ) {
+                        self.walk_node(ch, enclosing);
+                    }
+                }
+            }
+            "line_comment" | "multiline_comment" => {}
+            _ => {
+                let mut cursor = node.walk();
+                for child in node.children(&mut cursor) {
+                    self.walk_node(child, enclosing);
+                }
+            }
+        }
+    }
+
+    fn extract_modifiers(&self, node: Node) -> (Visibility, DeclModifiers) {
+        let mut vis = Visibility::Public;
+        let mut mods = DeclModifiers::default();
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if child.kind() == "modifiers" {
+                let mut mc = child.walk();
+                for m in child.children(&mut mc) {
+                    match m.kind() {
+                        "visibility_modifier" => match self.text(m).trim() {
+                            "private" => vis = Visibility::Private,
+                            "internal" => vis = Visibility::Internal,
+                            "protected" => vis = Visibility::Protected,
+                            _ => {}
+                        },
+                        "class_modifier" => match self.text(m).trim() {
+                            "sealed" => mods.is_sealed = true,
+                            "data" => mods.is_data = true,
+                            _ => {}
+                        },
+                        "inheritance_modifier" => match self.text(m).trim() {
+                            "abstract" => mods.is_abstract = true,
+                            "sealed" => mods.is_sealed = true,
+                            _ => {}
+                        },
+                        "member_modifier" => {
+                            if self.text(m).trim() == "override" {
+                                mods.is_override = true;
+                            }
+                        }
+                        "function_modifier" => {
+                            if self.text(m).trim() == "suspend" {
+                                mods.is_suspend = true;
+                            }
+                        }
+                        "annotation" => {
+                            let ann = self.text(m).trim();
+                            if ann == "@Composable" || ann.starts_with("@Composable(") || ann.ends_with(".Composable") {
+                                mods.is_composable = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        (vis, mods)
+    }
+
+    fn extract_kdoc(&self, node: Node) -> Option<String> {
+        let prev = node.prev_sibling()?;
+        if prev.kind() == "multiline_comment" {
+            let txt = self.text(prev);
+            if txt.starts_with("/**") {
+                return Some(clean_kdoc(txt));
+            }
+        }
+        None
+    }
+
+    fn extract_type_params(&self, node: Node) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "type_parameters" {
+                let mut tc = ch.walk();
+                for tp in ch.children(&mut tc) {
+                    if tp.kind() == "type_parameter" {
+                        let mut pc = tp.walk();
+                        for sub in tp.children(&mut pc) {
+                            if sub.kind() == "type_identifier" || sub.kind() == "simple_identifier"
+                            {
+                                out.push(self.text(sub).to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn handle_class(&mut self, node: Node, enclosing: Option<u32>) {
+        let (vis, mods) = self.extract_modifiers(node);
+        let doc = self.extract_kdoc(node);
+        let type_params = self.extract_type_params(node);
+
+        let raw_head = self.text(node);
+        let mut kind = DeclKind::Class;
+        let mut name_node = None;
+        let mut supertypes = Vec::new();
+        let mut params = Vec::new();
+        let mut ctor_props: Vec<(Node, String, Option<String>, Visibility)> = Vec::new();
+
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            match child.kind() {
+                "interface" => kind = DeclKind::Interface,
+                "enum" => kind = DeclKind::EnumClass,
+                "modifiers" => {
+                    let mut mc = child.walk();
+                    for m in child.children(&mut mc) {
+                        if m.kind() == "class_modifier" {
+                            match self.text(m).trim() {
+                                "enum" => kind = DeclKind::EnumClass,
+                                "annotation" => kind = DeclKind::AnnotationClass,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                "type_identifier" if name_node.is_none() => name_node = Some(child),
+                "primary_constructor" => {
+                    self.extract_primary_ctor(child, &mut params, &mut ctor_props);
+                }
+                "delegation_specifier" => {
+                    if let Some(st) = self.extract_delegation_type(child) {
+                        supertypes.push(st);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let _ = raw_head;
+        let Some(nn) = name_node else { return };
+        let name = self.text(nn).to_string();
+        let fqn = self.make_fqn(enclosing, &name);
+        let name_span = self.span(nn);
+        let full_span = self.span(node);
+
+        let decl_idx = self.decls.len() as u32;
+        self.decls.push(DeclSummary {
+            name: name.clone(),
+            fqn,
+            kind,
+            visibility: vis,
+            modifiers: mods,
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params,
+            params,
+            return_type: None,
+            init_hint: None,
+            supertypes,
+            doc,
+            name_span,
+            full_span,
+        });
+
+        self.occurrences.push(IdentOccurrence {
+            name,
+            span: name_span,
+            kind: OccKind::DeclName,
+            qualifier_chain: Vec::new(),
+            enclosing_decl: Some(decl_idx),
+            arg_count: None,
+            callee_hint: None,
+        });
+
+        // Register primary constructor `val`/`var` properties as member declarations ONLY
+        // (not as duplicate LocalBindings, so internal & external uses share one DeclId identity).
+        let mut ctor_prop_names: Vec<String> = Vec::with_capacity(ctor_props.len());
+        for (pnode, pname, ptype, pvis) in ctor_props {
+            let pfqn = self.make_fqn(Some(decl_idx), &pname);
+            let pspan = self.span(pnode);
+            let pidx = self.decls.len() as u32;
+            ctor_prop_names.push(pname.clone());
+            self.decls.push(DeclSummary {
+                name: pname.clone(),
+                fqn: pfqn,
+                kind: DeclKind::Property,
+                visibility: pvis,
+                modifiers: DeclModifiers::default(),
+                parent_idx: Some(decl_idx),
+                receiver_type: None,
+                type_params: Vec::new(),
+                params: Vec::new(),
+                return_type: ptype,
+                init_hint: None,
+                supertypes: Vec::new(),
+                doc: None,
+                name_span: pspan,
+                full_span: pspan,
+            });
+            self.occurrences.push(IdentOccurrence {
+                name: pname,
+                span: pspan,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new(),
+                enclosing_decl: Some(pidx),
+                arg_count: None,
+                callee_hint: None,
+            });
+        }
+
+        // Register non-val/var primary constructor parameters as locals in class scope + emit DeclName
+        for p in self.decls[decl_idx as usize].params.clone() {
+            if !ctor_prop_names.contains(&p.name)
+                && !self
+                    .locals
+                    .iter()
+                    .any(|l| l.name == p.name && l.scope_span == full_span)
+            {
+                self.occurrences.push(IdentOccurrence {
+                    name: p.name.clone(),
+                    span: p.span,
+                    kind: OccKind::DeclName,
+                    qualifier_chain: Vec::new(),
+                    enclosing_decl: Some(decl_idx),
+                    arg_count: None,
+                    callee_hint: None,
+                });
+                self.locals.push(LocalBinding {
+                    name: p.name,
+                    decl_span: p.span,
+                    scope_span: full_span,
+                    visible_from_byte: p.span.end_byte,
+                    declared_type: p.type_ref,
+                    init_hint: None,
+                    is_param: true,
+                    is_implicit: false,
+                });
+            }
+        }
+
+        // Visit modifiers (annotations), primary_constructor types, delegation_specifiers, and body
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            match child.kind() {
+                "type_identifier" => {}
+                "modifiers" => self.walk_modifiers_annotations(child, Some(decl_idx)),
+                "delegation_specifier" => self.walk_delegation_specifier(child, Some(decl_idx)),
+                "primary_constructor" => self.walk_primary_ctor_refs(child, Some(decl_idx)),
+                "class_body" | "enum_class_body" => {
+                    let mut bc = child.walk();
+                    for member in child.children(&mut bc) {
+                        self.walk_node(member, Some(decl_idx));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn handle_object(&mut self, node: Node, enclosing: Option<u32>, is_companion: bool) {
+        let (vis, mods) = self.extract_modifiers(node);
+        let doc = self.extract_kdoc(node);
+        let mut name_node = None;
+        let mut supertypes = Vec::new();
+
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            match child.kind() {
+                "type_identifier" if name_node.is_none() => name_node = Some(child),
+                "delegation_specifier" => {
+                    if let Some(st) = self.extract_delegation_type(child) {
+                        supertypes.push(st);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let name = name_node
+            .map(|n| self.text(n).to_string())
+            .unwrap_or_else(|| {
+                if is_companion {
+                    "Companion".to_string()
+                } else {
+                    "AnonymousObject".to_string()
+                }
+            });
+        let name_span = name_node.map(|n| self.span(n)).unwrap_or_else(|| self.span(node));
+        let fqn = self.make_fqn(enclosing, &name);
+        let decl_idx = self.decls.len() as u32;
+
+        self.decls.push(DeclSummary {
+            name: name.clone(),
+            fqn,
+            kind: if is_companion {
+                DeclKind::CompanionObject
+            } else {
+                DeclKind::Object
+            },
+            visibility: vis,
+            modifiers: mods,
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params: Vec::new(),
+            params: Vec::new(),
+            return_type: None,
+            init_hint: None,
+            supertypes,
+            doc,
+            name_span,
+            full_span: self.span(node),
+        });
+
+        if name_node.is_some() {
+            self.occurrences.push(IdentOccurrence {
+                name,
+                span: name_span,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new(),
+                enclosing_decl: Some(decl_idx),
+                arg_count: None,
+                callee_hint: None,
+            });
+        }
+
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            match child.kind() {
+                "modifiers" => self.walk_modifiers_annotations(child, Some(decl_idx)),
+                "delegation_specifier" => self.walk_delegation_specifier(child, Some(decl_idx)),
+                "class_body" => {
+                    let mut bc = child.walk();
+                    for member in child.children(&mut bc) {
+                        self.walk_node(member, Some(decl_idx));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn handle_type_alias(&mut self, node: Node, enclosing: Option<u32>) {
+        let (vis, mods) = self.extract_modifiers(node);
+        let doc = self.extract_kdoc(node);
+        let mut name_node = None;
+        let mut rhs_type = None;
+
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "type_identifier" if name_node.is_none() => name_node = Some(ch),
+                "user_type" | "nullable_type" | "function_type" => {
+                    rhs_type = Some(self.text(ch).to_string());
+                }
+                _ => {}
+            }
+        }
+
+        let Some(nn) = name_node else { return };
+        let name = self.text(nn).to_string();
+        let name_span = self.span(nn);
+        let fqn = self.make_fqn(enclosing, &name);
+        let decl_idx = self.decls.len() as u32;
+
+        self.decls.push(DeclSummary {
+            name: name.clone(),
+            fqn,
+            kind: DeclKind::TypeAlias,
+            visibility: vis,
+            modifiers: mods,
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params: self.extract_type_params(node),
+            params: Vec::new(),
+            return_type: rhs_type,
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc,
+            name_span,
+            full_span: self.span(node),
+        });
+        self.occurrences.push(IdentOccurrence {
+            name,
+            span: name_span,
+            kind: OccKind::DeclName,
+            qualifier_chain: Vec::new(),
+            enclosing_decl: Some(decl_idx),
+            arg_count: None,
+            callee_hint: None,
+        });
+
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if matches!(ch.kind(), "user_type" | "nullable_type" | "function_type") {
+                self.walk_node(ch, Some(decl_idx));
+            }
+        }
+    }
+
+    fn handle_enum_entry(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut name_node = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "simple_identifier" {
+                name_node = Some(ch);
+                break;
+            }
+        }
+        let Some(nn) = name_node else { return };
+        let name = self.text(nn).to_string();
+        let name_span = self.span(nn);
+        let fqn = self.make_fqn(enclosing, &name);
+        let parent_type = enclosing.map(|p| self.decls[p as usize].name.clone());
+        let decl_idx = self.decls.len() as u32;
+
+        self.decls.push(DeclSummary {
+            name: name.clone(),
+            fqn,
+            kind: DeclKind::EnumEntry,
+            visibility: Visibility::Public,
+            modifiers: DeclModifiers::default(),
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params: Vec::new(),
+            params: Vec::new(),
+            return_type: parent_type,
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc: self.extract_kdoc(node),
+            name_span,
+            full_span: self.span(node),
+        });
+        self.occurrences.push(IdentOccurrence {
+            name,
+            span: name_span,
+            kind: OccKind::DeclName,
+            qualifier_chain: Vec::new(),
+            enclosing_decl: Some(decl_idx),
+            arg_count: None,
+            callee_hint: None,
+        });
+
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() != "simple_identifier" {
+                self.walk_node(ch, Some(decl_idx));
+            }
+        }
+    }
+
+    fn handle_function(&mut self, node: Node, enclosing: Option<u32>) {
+        let (vis, mut mods) = self.extract_modifiers(node);
+        let doc = self.extract_kdoc(node);
+        let type_params = self.extract_type_params(node);
+
+        let mut name_node = None;
+        let mut receiver_type = None;
+        let mut return_type = None;
+        let mut params = Vec::new();
+        let mut seen_params = false;
+        let mut body_node = None;
+
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            match child.kind() {
+                "receiver_type" => {
+                    receiver_type = Some(clean_type_text(self.text(child)));
+                    mods.is_extension = true;
+                }
+                "simple_identifier" if name_node.is_none() => {
+                    name_node = Some(child);
+                }
+                "function_value_parameters" => {
+                    seen_params = true;
+                    self.extract_fn_params(child, &mut params);
+                }
+                "user_type" | "nullable_type" | "function_type" if seen_params && return_type.is_none() => {
+                    return_type = Some(clean_type_text(self.text(child)));
+                }
+                "function_body" => body_node = Some(child),
+                _ => {}
+            }
+        }
+
+        let Some(nn) = name_node else { return };
+        let name = self.text(nn).to_string();
+        let name_span = self.span(nn);
+        let full_span = self.span(node);
+        let fqn = self.make_fqn(enclosing, &name);
+
+        // If expression body `fun foo() = Bar(...)`, infer simple return type hint if missing
+        if return_type.is_none() {
+            if let Some(bn) = body_node {
+                return_type = self.infer_simple_expr_type(bn);
+            }
+        }
+
+        let decl_idx = self.decls.len() as u32;
+        self.decls.push(DeclSummary {
+            name: name.clone(),
+            fqn,
+            kind: DeclKind::Function,
+            visibility: vis,
+            modifiers: mods,
+            parent_idx: enclosing,
+            receiver_type,
+            type_params,
+            params: params.clone(),
+            return_type,
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc,
+            name_span,
+            full_span,
+        });
+
+        self.occurrences.push(IdentOccurrence {
+            name,
+            span: name_span,
+            kind: OccKind::DeclName,
+            qualifier_chain: Vec::new(),
+            enclosing_decl: Some(decl_idx),
+            arg_count: None,
+            callee_hint: None,
+        });
+
+        // Register parameters as local bindings scoped to function + emit DeclName for rename/hover/refs!
+        for p in &params {
+            self.occurrences.push(IdentOccurrence {
+                name: p.name.clone(),
+                span: p.span,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new(),
+                enclosing_decl: Some(decl_idx),
+                arg_count: None,
+                callee_hint: None,
+            });
+            self.locals.push(LocalBinding {
+                name: p.name.clone(),
+                decl_span: p.span,
+                scope_span: full_span,
+                visible_from_byte: p.span.end_byte,
+                declared_type: p.type_ref.clone(),
+                init_hint: None,
+                is_param: true,
+                is_implicit: false,
+            });
+        }
+
+        // Walk children for type refs, annotations, default args, and body expressions
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            match child.kind() {
+                "simple_identifier" => {}
+                "modifiers" => self.walk_modifiers_annotations(child, Some(decl_idx)),
+                "receiver_type" | "user_type" | "nullable_type" | "function_type" => {
+                    self.walk_node(child, Some(decl_idx));
+                }
+                "function_value_parameters" => {
+                    self.walk_fn_params_refs(child, Some(decl_idx));
+                }
+                "function_body" => {
+                    self.walk_node(child, Some(decl_idx));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn handle_secondary_ctor(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut params = Vec::new();
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "function_value_parameters" {
+                self.extract_fn_params(ch, &mut params);
+            }
+        }
+        let full_span = self.span(node);
+        for p in &params {
+            self.occurrences.push(IdentOccurrence {
+                name: p.name.clone(),
+                span: p.span,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new(),
+                enclosing_decl: enclosing,
+                arg_count: None,
+                callee_hint: None,
+            });
+            self.locals.push(LocalBinding {
+                name: p.name.clone(),
+                decl_span: p.span,
+                scope_span: full_span,
+                visible_from_byte: p.span.end_byte,
+                declared_type: p.type_ref.clone(),
+                init_hint: None,
+                is_param: true,
+                is_implicit: false,
+            });
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "function_value_parameters" {
+                self.walk_fn_params_refs(ch, enclosing);
+            } else {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    fn handle_property(&mut self, node: Node, enclosing: Option<u32>) {
+        // Distinguish top-level / class / object / enum-entry member properties from local `val`/`var`
+        // inside function bodies, `init` blocks, getters/setters, lambdas, etc.
+        let is_local = node
+            .parent()
+            .map(|p| !matches!(p.kind(), "source_file" | "class_body" | "enum_class_body"))
+            .unwrap_or(false);
+
+        let (vis, mut mods) = self.extract_modifiers(node);
+        let doc = self.extract_kdoc(node);
+        let mut var_decls: Vec<(Node, Option<String>)> = Vec::new();
+        let mut receiver_type = None;
+        let mut init_node = None;
+        let mut seen_eq_or_by = false;
+
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            match child.kind() {
+                "receiver_type" => {
+                    receiver_type = Some(clean_type_text(self.text(child)));
+                    mods.is_extension = true;
+                }
+                "variable_declaration" => {
+                    if let Some(pair) = self.extract_var_decl(child) {
+                        var_decls.push(pair);
+                    }
+                }
+                "multi_variable_declaration" => {
+                    let mut mc = child.walk();
+                    for sub in child.children(&mut mc) {
+                        if sub.kind() == "variable_declaration" {
+                            if let Some(pair) = self.extract_var_decl(sub) {
+                                var_decls.push(pair);
+                            }
+                        }
+                    }
+                }
+                "=" | "by" => seen_eq_or_by = true,
+                _ if seen_eq_or_by && init_node.is_none() && child.is_named() => {
+                    init_node = Some(child);
+                }
+                "property_delegate" if init_node.is_none() => {
+                    init_node = Some(child);
+                }
+                _ => {}
+            }
+        }
+
+        let init_hint = init_node.and_then(|n| self.extract_init_hint(n));
+        let inferred_type = init_node.and_then(|n| self.infer_simple_expr_type(n));
+
+        if is_local {
+            let scope_span = node
+                .parent()
+                .map(|p| self.span(p))
+                .unwrap_or_else(|| self.span(node));
+            let visible_from = node.end_byte() as u32;
+            for (vnode, vtype) in &var_decls {
+                let vname = self.text(*vnode).to_string();
+                let vspan = self.span(*vnode);
+                self.locals.push(LocalBinding {
+                    name: vname.clone(),
+                    decl_span: vspan,
+                    scope_span,
+                    visible_from_byte: visible_from,
+                    declared_type: vtype.clone().or_else(|| inferred_type.clone()),
+                    init_hint: init_hint.clone(),
+                    is_param: false,
+                    is_implicit: false,
+                });
+                self.occurrences.push(IdentOccurrence {
+                    name: vname,
+                    span: vspan,
+                    kind: OccKind::DeclName,
+                    qualifier_chain: Vec::new(),
+                    enclosing_decl: enclosing,
+                    arg_count: None,
+                    callee_hint: None,
+                });
+            }
+            // Walk type refs and initializer expressions
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                match ch.kind() {
+                    "variable_declaration" | "multi_variable_declaration" => {
+                        self.walk_var_decl_types(ch, enclosing);
+                    }
+                    "modifiers" => self.walk_modifiers_annotations(ch, enclosing),
+                    _ => self.walk_node(ch, enclosing),
+                }
+            }
+            return;
+        }
+
+        // Top-level or class/object member property
+        let mut primary_decl = enclosing;
+        for (vnode, vtype) in var_decls {
+            let vname = self.text(vnode).to_string();
+            let name_span = self.span(vnode);
+            let fqn = self.make_fqn(enclosing, &vname);
+            let decl_idx = self.decls.len() as u32;
+            primary_decl = Some(decl_idx);
+
+            let ret_ty = vtype.or_else(|| inferred_type.clone());
+            self.decls.push(DeclSummary {
+                name: vname.clone(),
+                fqn,
+                kind: DeclKind::Property,
+                visibility: vis,
+                modifiers: mods.clone(),
+                parent_idx: enclosing,
+                receiver_type: receiver_type.clone(),
+                type_params: Vec::new(),
+                params: Vec::new(),
+                return_type: ret_ty.clone(),
+                init_hint: if ret_ty.is_none() {
+                    init_hint.clone()
+                } else {
+                    None
+                },
+                supertypes: Vec::new(),
+                doc: doc.clone(),
+                name_span,
+                full_span: self.span(node),
+            });
+            self.occurrences.push(IdentOccurrence {
+                name: vname,
+                span: name_span,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new(),
+                enclosing_decl: Some(decl_idx),
+                arg_count: None,
+                callee_hint: None,
+            });
+        }
+
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "variable_declaration" | "multi_variable_declaration" => {
+                    self.walk_var_decl_types(ch, primary_decl);
+                }
+                "modifiers" => self.walk_modifiers_annotations(ch, primary_decl),
+                _ => self.walk_node(ch, primary_decl),
+            }
+        }
+    }
+
+    fn handle_for_statement(&mut self, node: Node, enclosing: Option<u32>) {
+        let scope_span = self.span(node);
+        let mut var_decls: Vec<(Node, Option<String>, Option<usize>)> = Vec::new();
+        let mut iter_chain = None;
+        let mut seen_in = false;
+        let mut body_start = node.start_byte() as u32;
+
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "variable_declaration" => {
+                    if let Some((vn, vt)) = self.extract_var_decl(ch) {
+                        var_decls.push((vn, vt, None));
+                    }
+                }
+                "multi_variable_declaration" => {
+                    let mut mc = ch.walk();
+                    let mut didx = 0usize;
+                    for sub in ch.children(&mut mc) {
+                        if sub.kind() == "variable_declaration" {
+                            if let Some((vn, vt)) = self.extract_var_decl(sub) {
+                                var_decls.push((vn, vt, Some(didx)));
+                                didx += 1;
+                            }
+                        }
+                    }
+                }
+                "in" => seen_in = true,
+                _ if seen_in && iter_chain.is_none() && ch.is_named() => {
+                    iter_chain = self.extract_chain_segments(ch);
+                    body_start = ch.end_byte() as u32;
+                }
+                _ => {}
+            }
+        }
+
+        for (vn, var_type, destructured_index) in var_decls {
+            let vname = self.text(vn).to_string();
+            let vspan = self.span(vn);
+            self.locals.push(LocalBinding {
+                name: vname.clone(),
+                decl_span: vspan,
+                scope_span,
+                visible_from_byte: body_start.max(vspan.end_byte),
+                declared_type: var_type,
+                init_hint: iter_chain.as_ref().map(|ic| InitExprHint::ForLoopElement {
+                    iterable_chain: ic.clone(),
+                    destructured_index,
+                }),
+                is_param: false,
+                is_implicit: false,
+            });
+            self.occurrences.push(IdentOccurrence {
+                name: vname,
+                span: vspan,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new(),
+                enclosing_decl: enclosing,
+                arg_count: None,
+                callee_hint: None,
+            });
+        }
+
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() != "variable_declaration" && ch.kind() != "multi_variable_declaration" {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    fn handle_when_expr(&mut self, node: Node, enclosing: Option<u32>) {
+        let scope_span = self.span(node);
+        let mut subject_var: Option<String> = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "when_subject" {
+                let mut var_node = None;
+                let mut var_type = None;
+                let mut init_node = None;
+                let mut seen_eq = false;
+                let mut simple_subject = None;
+                let mut sc = ch.walk();
+                for sub in ch.children(&mut sc) {
+                    match sub.kind() {
+                        "variable_declaration" => {
+                            if let Some((vn, vt)) = self.extract_var_decl(sub) {
+                                var_node = Some(vn);
+                                var_type = vt;
+                            }
+                        }
+                        "=" => seen_eq = true,
+                        _ if seen_eq && init_node.is_none() && sub.is_named() => {
+                            init_node = Some(sub);
+                        }
+                        "simple_identifier" if !seen_eq && var_node.is_none() => {
+                            simple_subject = Some(self.text(sub).to_string());
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(vn) = var_node {
+                    let vname = self.text(vn).to_string();
+                    subject_var = Some(vname.clone());
+                    let vspan = self.span(vn);
+                    let init_hint = init_node.and_then(|n| self.extract_init_hint(n));
+                    self.locals.push(LocalBinding {
+                        name: vname.clone(),
+                        decl_span: vspan,
+                        scope_span,
+                        visible_from_byte: ch.end_byte() as u32,
+                        declared_type: var_type,
+                        init_hint,
+                        is_param: false,
+                        is_implicit: false,
+                    });
+                    self.occurrences.push(IdentOccurrence {
+                        name: vname,
+                        span: vspan,
+                        kind: OccKind::DeclName,
+                        qualifier_chain: Vec::new(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                } else if let Some(sv) = simple_subject {
+                    subject_var = Some(sv);
+                }
+                let mut sc = ch.walk();
+                for sub in ch.children(&mut sc) {
+                    if sub.kind() == "variable_declaration" {
+                        self.walk_var_decl_types(sub, enclosing);
+                    } else {
+                        self.walk_node(sub, enclosing);
+                    }
+                }
+            } else if ch.kind() == "when_entry" {
+                if let Some(ref sv) = subject_var {
+                    if let Some((cast_type, body_span)) = self.extract_when_entry_smart_cast(ch) {
+                        self.smart_casts.push(SmartCast {
+                            var_name: sv.clone(),
+                            cast_type,
+                            scope_span: body_span,
+                        });
+                    }
+                }
+                self.walk_node(ch, enclosing);
+            } else {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    fn extract_when_entry_smart_cast(&self, entry: Node) -> Option<(String, TextSpan)> {
+        let mut conds = Vec::new();
+        let mut body_node = None;
+        let mut c = entry.walk();
+        for ch in entry.children(&mut c) {
+            match ch.kind() {
+                "when_condition" => conds.push(ch),
+                "control_structure_body" => body_node = Some(ch),
+                _ => {}
+            }
+        }
+        // Only smart-cast when there is a single positive `is Type` condition
+        if conds.len() != 1 {
+            return None;
+        }
+        let body = body_node?;
+        let cond = conds[0];
+        let mut cc = cond.walk();
+        for sub in cond.children(&mut cc) {
+            if sub.kind() == "type_test" {
+                let raw = self.text(sub).trim();
+                if raw.starts_with("!is") {
+                    return None;
+                }
+                let mut tc = sub.walk();
+                for t in sub.children(&mut tc) {
+                    if matches!(t.kind(), "user_type" | "nullable_type") {
+                        return Some((clean_type_text(self.text(t)), self.span(body)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn handle_if_expr(&mut self, node: Node, enclosing: Option<u32>) {
+        // Detect `if (x is SubType) { ... }` (including `if (x is SubType && ...)`).
+        let mut cond_node = None;
+        let mut then_body = None;
+        let mut seen_else = false;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "else" => seen_else = true,
+                "control_structure_body" if !seen_else && then_body.is_none() => {
+                    then_body = Some(ch);
+                }
+                _ if !seen_else && then_body.is_none() && cond_node.is_none() && ch.is_named() => {
+                    cond_node = Some(ch);
+                }
+                _ => {}
+            }
+        }
+        if let (Some(cond), Some(body)) = (cond_node, then_body) {
+            let body_span = self.span(body);
+            self.collect_positive_type_checks(cond, body_span);
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            self.walk_node(ch, enclosing);
+        }
+    }
+
+    fn collect_positive_type_checks(&mut self, node: Node, body_span: TextSpan) {
+        match node.kind() {
+            "check_expression" => {
+                let raw = self.text(node);
+                if raw.contains("!is") {
+                    return;
+                }
+                let mut var_name = None;
+                let mut cast_type = None;
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    match ch.kind() {
+                        "simple_identifier" if var_name.is_none() => {
+                            var_name = Some(self.text(ch).to_string());
+                        }
+                        "user_type" | "nullable_type" if cast_type.is_none() => {
+                            cast_type = Some(clean_type_text(self.text(ch)));
+                        }
+                        _ => {}
+                    }
+                }
+                if let (Some(vn), Some(ct)) = (var_name, cast_type) {
+                    self.smart_casts.push(SmartCast {
+                        var_name: vn,
+                        cast_type: ct,
+                        scope_span: body_span,
+                    });
+                }
+            }
+            "conjunction_expression" | "parenthesized_expression" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.is_named() {
+                        self.collect_positive_type_checks(ch, body_span);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_catch_block(&mut self, node: Node, enclosing: Option<u32>) {
+        let scope_span = self.span(node);
+        let mut var_node = None;
+        let mut var_type = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "simple_identifier" if var_node.is_none() => var_node = Some(ch),
+                "user_type" | "nullable_type" if var_type.is_none() => {
+                    var_type = Some(clean_type_text(self.text(ch)));
+                }
+                _ => {}
+            }
+        }
+        if let Some(vn) = var_node {
+            let vname = self.text(vn).to_string();
+            let vspan = self.span(vn);
+            self.locals.push(LocalBinding {
+                name: vname.clone(),
+                decl_span: vspan,
+                scope_span,
+                visible_from_byte: vspan.end_byte,
+                declared_type: var_type,
+                init_hint: None,
+                is_param: true,
+                is_implicit: false,
+            });
+            self.occurrences.push(IdentOccurrence {
+                name: vname,
+                span: vspan,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new(),
+                enclosing_decl: enclosing,
+                arg_count: None,
+                callee_hint: None,
+            });
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if Some(ch.id()) == var_node.map(|n| n.id()) {
+                continue;
+            }
+            self.walk_node(ch, enclosing);
+        }
+    }
+
+    fn handle_setter(&mut self, node: Node, enclosing: Option<u32>) {
+        let scope_span = self.span(node);
+        let mut param_node = None;
+        let mut param_type = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "parameter_with_optional_type" {
+                let mut pc = ch.walk();
+                for sub in ch.children(&mut pc) {
+                    match sub.kind() {
+                        "simple_identifier" if param_node.is_none() => param_node = Some(sub),
+                        "user_type" | "nullable_type" | "function_type" if param_type.is_none() => {
+                            param_type = Some(clean_type_text(self.text(sub)));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if let Some(pn) = param_node {
+            let pname = self.text(pn).to_string();
+            let pspan = self.span(pn);
+            self.locals.push(LocalBinding {
+                name: pname.clone(),
+                decl_span: pspan,
+                scope_span,
+                visible_from_byte: pspan.end_byte,
+                declared_type: param_type.or_else(|| {
+                    enclosing.and_then(|e| self.decls.get(e as usize)?.return_type.clone())
+                }),
+                init_hint: None,
+                is_param: true,
+                is_implicit: false,
+            });
+            self.occurrences.push(IdentOccurrence {
+                name: pname,
+                span: pspan,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new(),
+                enclosing_decl: enclosing,
+                arg_count: None,
+                callee_hint: None,
+            });
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "parameter_with_optional_type" {
+                let mut pc = ch.walk();
+                for sub in ch.children(&mut pc) {
+                    if sub.kind() != "simple_identifier" {
+                        self.walk_node(sub, enclosing);
+                    }
+                }
+            } else {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    fn handle_infix_expr(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut named = Vec::new();
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.is_named() {
+                named.push(ch);
+            }
+        }
+        if named.len() == 3 && named[1].kind() == "simple_identifier" {
+            let lhs = named[0];
+            let op = named[1];
+            let rhs = named[2];
+            let chain = self.extract_chain_segments(lhs).unwrap_or_default();
+            self.walk_node(lhs, enclosing);
+            self.occurrences.push(IdentOccurrence {
+                name: self.text(op).to_string(),
+                span: self.span(op),
+                kind: OccKind::MemberCall,
+                qualifier_chain: chain,
+                enclosing_decl: enclosing,
+                arg_count: Some(1),
+                callee_hint: None,
+            });
+            self.walk_node(rhs, enclosing);
+            return;
+        }
+        for ch in named {
+            self.walk_node(ch, enclosing);
+        }
+    }
+
+    fn handle_directly_assignable(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut has_nav_suffix = false;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "navigation_suffix" {
+                has_nav_suffix = true;
+                break;
+            }
+        }
+        if has_nav_suffix {
+            self.handle_nav_expr(node, enclosing, None);
+        } else {
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    fn handle_callable_ref(&mut self, node: Node, enclosing: Option<u32>) {
+        // `receiver::member` or `::topLevelFun`
+        let mut lhs = None;
+        let mut rhs = None;
+        let mut seen_colons = false;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "::" {
+                seen_colons = true;
+            } else if !seen_colons && ch.is_named() {
+                lhs = Some(ch);
+            } else if seen_colons && ch.is_named() {
+                rhs = Some(ch);
+            }
+        }
+        let chain = lhs
+            .and_then(|l| self.extract_chain_segments(l))
+            .unwrap_or_default();
+        if let Some(l) = lhs {
+            self.walk_node(l, enclosing);
+        }
+        if let Some(r) = rhs {
+            let name = self.text(r).to_string();
+            if !name.is_empty() && name != "class" {
+                self.occurrences.push(IdentOccurrence {
+                    name,
+                    span: self.span(r),
+                    kind: if chain.is_empty() {
+                        OccKind::SimpleRef
+                    } else {
+                        OccKind::MemberAccess
+                    },
+                    qualifier_chain: chain,
+                    enclosing_decl: enclosing,
+                    arg_count: None,
+                    callee_hint: None,
+                });
+            }
+        }
+    }
+
+    fn handle_call_expr(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut callee = None;
+        let mut suffix = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "call_suffix" {
+                suffix = Some(ch);
+            } else if callee.is_none() && ch.is_named() {
+                callee = Some(ch);
+            }
+        }
+
+        let arg_count = suffix.map(|s| self.count_call_args(s));
+        let callee_chain = callee.and_then(|cn| self.extract_chain_segments(cn));
+        let callee_name = callee_chain.as_ref().and_then(|v| v.last().cloned());
+
+        if let Some(cn) = callee {
+            match cn.kind() {
+                "simple_identifier" => {
+                    let name = self.text(cn).to_string();
+                    self.occurrences.push(IdentOccurrence {
+                        name,
+                        span: self.span(cn),
+                        kind: OccKind::Call,
+                        qualifier_chain: Vec::new(),
+                        enclosing_decl: enclosing,
+                        arg_count,
+                        callee_hint: None,
+                    });
+                }
+                "navigation_expression" => {
+                    self.handle_nav_expr(cn, enclosing, arg_count);
+                }
+                _ => self.walk_node(cn, enclosing),
+            }
+        }
+
+        if let Some(suf) = suffix {
+            self.walk_call_suffix(
+                suf,
+                enclosing,
+                callee_name.as_deref(),
+                callee_chain.as_deref(),
+                arg_count,
+            );
+        }
+    }
+
+    fn walk_call_suffix(
+        &mut self,
+        suffix: Node,
+        enclosing: Option<u32>,
+        callee_name: Option<&str>,
+        callee_chain: Option<&[String]>,
+        arg_count: Option<u16>,
+    ) {
+        let mut c = suffix.walk();
+        for ch in suffix.children(&mut c) {
+            match ch.kind() {
+                "value_arguments" => {
+                    let callee_qual: &[String] = callee_chain
+                        .filter(|cc| cc.len() > 1)
+                        .map(|cc| &cc[..cc.len() - 1])
+                        .unwrap_or(&[]);
+                    let mut ac = ch.walk();
+                    for arg in ch.children(&mut ac) {
+                        if arg.kind() == "value_argument" {
+                            self.walk_value_argument(
+                                arg,
+                                enclosing,
+                                callee_name,
+                                callee_qual,
+                                arg_count,
+                            );
+                        }
+                    }
+                }
+                "annotated_lambda" => {
+                    let mut lc = ch.walk();
+                    for sub in ch.children(&mut lc) {
+                        if sub.kind() == "lambda_literal" {
+                            self.handle_lambda(sub, enclosing, callee_chain);
+                        } else {
+                            self.walk_node(sub, enclosing);
+                        }
+                    }
+                }
+                "lambda_literal" => self.handle_lambda(ch, enclosing, callee_chain),
+                _ => self.walk_node(ch, enclosing),
+            }
+        }
+    }
+
+    fn walk_value_argument(
+        &mut self,
+        arg: Node,
+        enclosing: Option<u32>,
+        callee_name: Option<&str>,
+        callee_qual: &[String],
+        arg_count: Option<u16>,
+    ) {
+        // Check for named argument: `simple_identifier = expr`
+        let mut children = Vec::new();
+        let mut c = arg.walk();
+        for ch in arg.children(&mut c) {
+            children.push(ch);
+        }
+        let has_eq = children.iter().any(|ch| ch.kind() == "=");
+        let mut skipped_label = false;
+        for ch in children {
+            if has_eq && !skipped_label && ch.kind() == "simple_identifier" {
+                skipped_label = true;
+                self.occurrences.push(IdentOccurrence {
+                    name: self.text(ch).to_string(),
+                    span: self.span(ch),
+                    kind: OccKind::NamedArg,
+                    qualifier_chain: callee_qual.to_vec(),
+                    enclosing_decl: enclosing,
+                    arg_count,
+                    callee_hint: callee_name.map(|s| s.to_string()),
+                });
+            } else {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    fn handle_lambda(&mut self, node: Node, enclosing: Option<u32>, callee_chain: Option<&[String]>) {
+        let scope_span = self.span(node);
+        let mut explicit_params = false;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "lambda_parameters" {
+                explicit_params = true;
+                let mut pc = ch.walk();
+                let mut pidx = 0usize;
+                for p in ch.children(&mut pc) {
+                    if p.kind() == "variable_declaration" {
+                        if let Some((vn, vt)) = self.extract_var_decl(p) {
+                            let vname = self.text(vn).to_string();
+                            let vspan = self.span(vn);
+                            self.locals.push(LocalBinding {
+                                name: vname.clone(),
+                                decl_span: vspan,
+                                scope_span,
+                                visible_from_byte: vspan.end_byte,
+                                declared_type: vt,
+                                init_hint: callee_chain.map(|cc| InitExprHint::LambdaParam {
+                                    callee_chain: cc.to_vec(),
+                                    param_index: pidx,
+                                }),
+                                is_param: true,
+                                is_implicit: false,
+                            });
+                            self.occurrences.push(IdentOccurrence {
+                                name: vname,
+                                span: vspan,
+                                kind: OccKind::DeclName,
+                                qualifier_chain: Vec::new(),
+                                enclosing_decl: enclosing,
+                                arg_count: None,
+                                callee_hint: None,
+                            });
+                            pidx += 1;
+                        }
+                    } else if p.kind() == "multi_variable_declaration" {
+                        let mut mc = p.walk();
+                        for sub in p.children(&mut mc) {
+                            if sub.kind() == "variable_declaration" {
+                                if let Some((vn, vt)) = self.extract_var_decl(sub) {
+                                    let vname = self.text(vn).to_string();
+                                    let vspan = self.span(vn);
+                                    self.locals.push(LocalBinding {
+                                        name: vname.clone(),
+                                        decl_span: vspan,
+                                        scope_span,
+                                        visible_from_byte: vspan.end_byte,
+                                        declared_type: vt,
+                                        init_hint: callee_chain.map(|cc| {
+                                            InitExprHint::LambdaParam {
+                                                callee_chain: cc.to_vec(),
+                                                param_index: pidx,
+                                            }
+                                        }),
+                                        is_param: true,
+                                        is_implicit: false,
+                                    });
+                                    self.occurrences.push(IdentOccurrence {
+                                        name: vname,
+                                        span: vspan,
+                                        kind: OccKind::DeclName,
+                                        qualifier_chain: Vec::new(),
+                                        enclosing_decl: enclosing,
+                                        arg_count: None,
+                                        callee_hint: None,
+                                    });
+                                    pidx += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Register implicit `it` parameter when no explicit lambda parameters are given
+        if !explicit_params {
+            if let Some(cc) = callee_chain {
+                self.locals.push(LocalBinding {
+                    name: "it".to_string(),
+                    decl_span: scope_span,
+                    scope_span,
+                    visible_from_byte: scope_span.start_byte,
+                    declared_type: None,
+                    init_hint: Some(InitExprHint::LambdaParam {
+                        callee_chain: cc.to_vec(),
+                        param_index: 0,
+                    }),
+                    is_param: true,
+                    is_implicit: true,
+                });
+            }
+        }
+
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() != "lambda_parameters" {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    fn handle_nav_expr(&mut self, node: Node, enclosing: Option<u32>, call_arg_count: Option<u16>) {
+        // Flatten both left-nested navigation_expression chains AND flat sequences of navigation_suffixes
+        // (such as `directly_assignable_expression` on `a.b.c = 1`).
+        let mut lhs = None;
+        let mut suffixes = Vec::new();
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "navigation_suffix" {
+                let mut sc = ch.walk();
+                for sub in ch.children(&mut sc) {
+                    if sub.kind() == "simple_identifier" {
+                        suffixes.push(sub);
+                    }
+                }
+            } else if lhs.is_none() && ch.is_named() {
+                lhs = Some(ch);
+            }
+        }
+
+        let mut qual_chain = lhs
+            .and_then(|l| self.extract_chain_segments(l))
+            .unwrap_or_default();
+
+        if let Some(l) = lhs {
+            self.walk_node(l, enclosing);
+        }
+
+        let last_idx = suffixes.len().saturating_sub(1);
+        for (i, si) in suffixes.into_iter().enumerate() {
+            let name = self.text(si).to_string();
+            let is_last = i == last_idx;
+            let argc = if is_last { call_arg_count } else { None };
+            self.occurrences.push(IdentOccurrence {
+                name: name.clone(),
+                span: self.span(si),
+                kind: if argc.is_some() {
+                    OccKind::MemberCall
+                } else {
+                    OccKind::MemberAccess
+                },
+                qualifier_chain: qual_chain.clone(),
+                enclosing_decl: enclosing,
+                arg_count: argc,
+                callee_hint: None,
+            });
+            qual_chain.push(name);
+        }
+    }
+
+    fn handle_user_type(&mut self, node: Node, enclosing: Option<u32>, kind: OccKind) {
+        let mut segs: Vec<Node> = Vec::new();
+        let mut type_args: Vec<Node> = Vec::new();
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "simple_user_type" => {
+                    let mut sc = ch.walk();
+                    for sub in ch.children(&mut sc) {
+                        if sub.kind() == "type_identifier" || sub.kind() == "simple_identifier" {
+                            segs.push(sub);
+                        } else if sub.kind() == "type_arguments" {
+                            type_args.push(sub);
+                        }
+                    }
+                }
+                "type_identifier" | "simple_identifier" => segs.push(ch),
+                "type_arguments" => type_args.push(ch),
+                _ => {}
+            }
+        }
+
+        let mut prefix = Vec::new();
+        for seg in segs {
+            let name = self.text(seg).to_string();
+            self.occurrences.push(IdentOccurrence {
+                name: name.clone(),
+                span: self.span(seg),
+                kind,
+                qualifier_chain: prefix.clone(),
+                enclosing_decl: enclosing,
+                arg_count: None,
+                callee_hint: None,
+            });
+            prefix.push(name);
+        }
+
+        for ta in type_args {
+            self.walk_node(ta, enclosing);
+        }
+    }
+
+    fn handle_annotation(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "user_type" => self.handle_user_type(ch, enclosing, OccKind::AnnotationRef),
+                "constructor_invocation" => {
+                    let mut cc = ch.walk();
+                    for sub in ch.children(&mut cc) {
+                        if sub.kind() == "user_type" {
+                            self.handle_user_type(sub, enclosing, OccKind::AnnotationRef);
+                        } else {
+                            self.walk_node(sub, enclosing);
+                        }
+                    }
+                }
+                _ => self.walk_node(ch, enclosing),
+            }
+        }
+    }
+
+    fn walk_modifiers_annotations(&mut self, modifiers: Node, enclosing: Option<u32>) {
+        let mut c = modifiers.walk();
+        for ch in modifiers.children(&mut c) {
+            if ch.kind() == "annotation" {
+                self.handle_annotation(ch, enclosing);
+            }
+        }
+    }
+
+    fn walk_delegation_specifier(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "user_type" => self.handle_user_type(ch, enclosing, OccKind::SupertypeRef),
+                "constructor_invocation" => {
+                    let mut cc = ch.walk();
+                    for sub in ch.children(&mut cc) {
+                        if sub.kind() == "user_type" {
+                            self.handle_user_type(sub, enclosing, OccKind::SupertypeRef);
+                        } else {
+                            self.walk_node(sub, enclosing);
+                        }
+                    }
+                }
+                _ => self.walk_node(ch, enclosing),
+            }
+        }
+    }
+
+    fn extract_delegation_type(&self, node: Node) -> Option<String> {
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "user_type" => return Some(strip_type_args(self.text(ch))),
+                "constructor_invocation" => {
+                    let mut cc = ch.walk();
+                    for sub in ch.children(&mut cc) {
+                        if sub.kind() == "user_type" {
+                            return Some(strip_type_args(self.text(sub)));
+                        }
+                    }
+                }
+                "explicit_delegation" => {
+                    let mut ec = ch.walk();
+                    for sub in ch.children(&mut ec) {
+                        if sub.kind() == "user_type" {
+                            return Some(strip_type_args(self.text(sub)));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn extract_primary_ctor<'b>(
+        &self,
+        node: Node<'b>,
+        params: &mut Vec<ParamSummary>,
+        ctor_props: &mut Vec<(Node<'b>, String, Option<String>, Visibility)>,
+    ) {
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "class_parameter" {
+                let mut is_prop = false;
+                let mut vis = Visibility::Public;
+                let mut pname_node = None;
+                let mut ptype = None;
+                let mut has_default = false;
+
+                let mut pc = ch.walk();
+                for sub in ch.children(&mut pc) {
+                    match sub.kind() {
+                        "binding_pattern_kind" => is_prop = true,
+                        "modifiers" => {
+                            let t = self.text(sub);
+                            if t.contains("private") {
+                                vis = Visibility::Private;
+                            } else if t.contains("internal") {
+                                vis = Visibility::Internal;
+                            } else if t.contains("protected") {
+                                vis = Visibility::Protected;
+                            }
+                        }
+                        "simple_identifier" if pname_node.is_none() => pname_node = Some(sub),
+                        "user_type" | "nullable_type" | "function_type" if ptype.is_none() => {
+                            ptype = Some(clean_type_text(self.text(sub)));
+                        }
+                        "=" => has_default = true,
+                        _ => {}
+                    }
+                }
+                if let Some(pn) = pname_node {
+                    let pname = self.text(pn).to_string();
+                    params.push(ParamSummary {
+                        name: pname.clone(),
+                        type_ref: ptype.clone(),
+                        has_default,
+                        span: self.span(pn),
+                    });
+                    if is_prop {
+                        ctor_props.push((pn, pname, ptype, vis));
+                    }
+                }
+            }
+        }
+    }
+
+    fn walk_primary_ctor_refs(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "class_parameter" {
+                let mut seen_eq = false;
+                let mut pc = ch.walk();
+                for sub in ch.children(&mut pc) {
+                    match sub.kind() {
+                        "modifiers" => self.walk_modifiers_annotations(sub, enclosing),
+                        "user_type" | "nullable_type" | "function_type" => {
+                            self.walk_node(sub, enclosing);
+                        }
+                        "=" => seen_eq = true,
+                        _ if seen_eq => self.walk_node(sub, enclosing),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn extract_fn_params(&self, node: Node, params: &mut Vec<ParamSummary>) {
+        let mut children = Vec::new();
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            children.push(ch);
+        }
+        let mut i = 0;
+        while i < children.len() {
+            let ch = children[i];
+            if ch.kind() == "parameter" || ch.kind() == "function_value_parameter" {
+                let mut pname_node = None;
+                let mut ptype = None;
+                let mut has_default = false;
+                self.collect_param_fields(ch, &mut pname_node, &mut ptype, &mut has_default);
+                // In brokk-tree-sitter-kotlin, default value sometimes sits as next sibling after `=`
+                if i + 1 < children.len() && children[i + 1].kind() == "=" {
+                    has_default = true;
+                }
+                if let Some(pn) = pname_node {
+                    params.push(ParamSummary {
+                        name: self.text(pn).to_string(),
+                        type_ref: ptype,
+                        has_default,
+                        span: self.span(pn),
+                    });
+                }
+            }
+            i += 1;
+        }
+    }
+
+    fn collect_param_fields<'b>(
+        &self,
+        node: Node<'b>,
+        pname_node: &mut Option<Node<'b>>,
+        ptype: &mut Option<String>,
+        has_default: &mut bool,
+    ) {
+        let mut pc = node.walk();
+        for sub in node.children(&mut pc) {
+            match sub.kind() {
+                "parameter" => self.collect_param_fields(sub, pname_node, ptype, has_default),
+                "simple_identifier" if pname_node.is_none() => *pname_node = Some(sub),
+                "user_type" | "nullable_type" | "function_type" if ptype.is_none() => {
+                    *ptype = Some(clean_type_text(self.text(sub)));
+                }
+                "=" => *has_default = true,
+                _ => {}
+            }
+        }
+    }
+
+    fn walk_fn_params_refs(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "parameter" | "function_value_parameter" => {
+                    let mut pc = ch.walk();
+                    for sub in ch.children(&mut pc) {
+                        match sub.kind() {
+                            "simple_identifier" => {}
+                            "parameter" => self.walk_fn_params_refs(sub, enclosing),
+                            "modifiers" => self.walk_modifiers_annotations(sub, enclosing),
+                            _ => self.walk_node(sub, enclosing),
+                        }
+                    }
+                }
+                "simple_identifier" if node.kind() == "parameter" => {}
+                "modifiers" if node.kind() == "parameter" => {
+                    self.walk_modifiers_annotations(ch, enclosing);
+                }
+                _ => self.walk_node(ch, enclosing),
+            }
+        }
+    }
+
+    fn extract_var_decl<'b>(&self, node: Node<'b>) -> Option<(Node<'b>, Option<String>)> {
+        let mut name_node = None;
+        let mut ty = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "simple_identifier" if name_node.is_none() => name_node = Some(ch),
+                "user_type" | "nullable_type" | "function_type" if ty.is_none() => {
+                    ty = Some(clean_type_text(self.text(ch)));
+                }
+                _ => {}
+            }
+        }
+        name_node.map(|n| (n, ty))
+    }
+
+    fn walk_var_decl_types(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "user_type" | "nullable_type" | "function_type" => self.walk_node(ch, enclosing),
+                "variable_declaration" => self.walk_var_decl_types(ch, enclosing),
+                _ => {}
+            }
+        }
+    }
+
+    fn extract_chain_segments(&self, node: Node) -> Option<Vec<String>> {
+        match node.kind() {
+            "simple_identifier" | "type_identifier" => Some(vec![self.text(node).to_string()]),
+            "this_expression" => {
+                let raw = self.text(node).trim();
+                if raw.contains('@') {
+                    Some(vec![raw.replace(char::is_whitespace, "")])
+                } else {
+                    Some(vec!["this".to_string()])
+                }
+            }
+            "super_expression" => {
+                let raw = self.text(node).trim();
+                if raw.contains('<') {
+                    Some(vec![raw.replace(char::is_whitespace, "")])
+                } else {
+                    Some(vec!["super".to_string()])
+                }
+            }
+            "navigation_expression" | "directly_assignable_expression" => {
+                let mut lhs = None;
+                let mut suffixes = Vec::new();
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "navigation_suffix" {
+                        let mut sc = ch.walk();
+                        for sub in ch.children(&mut sc) {
+                            if sub.kind() == "simple_identifier" {
+                                suffixes.push(self.text(sub).to_string());
+                            }
+                        }
+                    } else if lhs.is_none() && ch.is_named() {
+                        lhs = Some(ch);
+                    }
+                }
+                let mut segs = lhs.and_then(|l| self.extract_chain_segments(l)).unwrap_or_default();
+                segs.extend(suffixes);
+                if segs.is_empty() {
+                    None
+                } else {
+                    Some(segs)
+                }
+            }
+            "call_expression" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() != "call_suffix" && ch.is_named() {
+                        return self.extract_chain_segments(ch);
+                    }
+                }
+                None
+            }
+            "parenthesized_expression" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.is_named() {
+                        return self.extract_chain_segments(ch);
+                    }
+                }
+                None
+            }
+            "postfix_expression" => {
+                // Handle `foo!!`
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.is_named() {
+                        return self.extract_chain_segments(ch);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn extract_init_hint(&self, node: Node) -> Option<InitExprHint> {
+        if node.kind() == "property_delegate" {
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if ch.is_named() {
+                    if let Some(inner) = self.extract_init_hint(ch) {
+                        return Some(InitExprHint::Delegated {
+                            inner: Box::new(inner),
+                        });
+                    }
+                }
+            }
+            return None;
+        }
+        if node.kind() == "call_expression" {
+            if let Some(segs) = self.extract_chain_segments(node) {
+                if segs.last().map(|s| s.as_str()) == Some("remember") {
+                    if let Some(inner_hint) = self.extract_remember_body_hint(node) {
+                        return Some(inner_hint);
+                    }
+                }
+            }
+        }
+        if let Some(t) = self.infer_simple_expr_type(node) {
+            return Some(InitExprHint::KnownType(t));
+        }
+        let last_is_call = node.kind() == "call_expression";
+        self.extract_chain_segments(node)
+            .map(|segments| InitExprHint::Chain {
+                segments,
+                last_is_call,
+            })
+    }
+
+    fn extract_remember_body_hint(&self, call_node: Node) -> Option<InitExprHint> {
+        let mut c = call_node.walk();
+        for ch in call_node.children(&mut c) {
+            if ch.kind() == "call_suffix" {
+                let mut sc = ch.walk();
+                for sub in ch.children(&mut sc) {
+                    let lambda = if sub.kind() == "lambda_literal" {
+                        Some(sub)
+                    } else if sub.kind() == "annotated_lambda" {
+                        let mut ac = sub.walk();
+                        sub.children(&mut ac).find(|n| n.kind() == "lambda_literal")
+                    } else {
+                        None
+                    };
+                    if let Some(lam) = lambda {
+                        let mut lc = lam.walk();
+                        for stmts in lam.children(&mut lc) {
+                            if stmts.kind() == "statements" {
+                                let mut last_named = None;
+                                let mut stc = stmts.walk();
+                                for s in stmts.children(&mut stc) {
+                                    if s.is_named() {
+                                        last_named = Some(s);
+                                    }
+                                }
+                                if let Some(expr) = last_named {
+                                    if expr.kind() == "call_expression" {
+                                        if let Some(segs) = self.extract_chain_segments(expr) {
+                                            if matches!(
+                                                segs.last().map(|s| s.as_str()),
+                                                Some("mutableStateOf" | "mutableIntStateOf" | "mutableFloatStateOf" | "derivedStateOf")
+                                            ) {
+                                                if let Some(arg_ty) = self.first_arg_simple_type(expr) {
+                                                    return Some(InitExprHint::KnownType(format!(
+                                                        "State<{arg_ty}>"
+                                                    )));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    return self.extract_init_hint(expr);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn first_arg_simple_type(&self, call_node: Node) -> Option<String> {
+        let mut c = call_node.walk();
+        for ch in call_node.children(&mut c) {
+            if ch.kind() == "call_suffix" {
+                let mut sc = ch.walk();
+                for sub in ch.children(&mut sc) {
+                    if sub.kind() == "value_arguments" {
+                        let mut ac = sub.walk();
+                        for arg in sub.children(&mut ac) {
+                            if arg.kind() == "value_argument" {
+                                let mut vc = arg.walk();
+                                for v in arg.children(&mut vc) {
+                                    if v.is_named() {
+                                        if let Some(t) = self.infer_simple_expr_type(v) {
+                                            return Some(t);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn infer_simple_expr_type(&self, node: Node) -> Option<String> {
+        match node.kind() {
+            "string_literal" => Some("String".to_string()),
+            "integer_literal" | "hex_literal" | "bin_literal" => Some("Int".to_string()),
+            "long_literal" => Some("Long".to_string()),
+            "real_literal" => {
+                let t = self.text(node);
+                if t.ends_with('f') || t.ends_with('F') {
+                    Some("Float".to_string())
+                } else {
+                    Some("Double".to_string())
+                }
+            }
+            "boolean_literal" => Some("Boolean".to_string()),
+            "character_literal" => Some("Char".to_string()),
+            "function_body" => {
+                // Expression body `= expr`
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.is_named() && ch.kind() != "statements" {
+                        return self.infer_simple_expr_type(ch);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn count_call_args(&self, suffix: Node) -> u16 {
+        let mut count = 0u16;
+        let mut c = suffix.walk();
+        for ch in suffix.children(&mut c) {
+            match ch.kind() {
+                "value_arguments" => {
+                    let mut ac = ch.walk();
+                    for a in ch.children(&mut ac) {
+                        if a.kind() == "value_argument" {
+                            count = count.saturating_add(1);
+                        }
+                    }
+                }
+                "annotated_lambda" | "lambda_literal" => {
+                    count = count.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+        count
+    }
+}
+
+fn clean_type_text(s: &str) -> String {
+    s.trim().replace('\n', " ")
+}
+
+fn strip_type_args(s: &str) -> String {
+    let trimmed = s.trim();
+    match trimmed.find('<') {
+        Some(idx) => trimmed[..idx].trim().to_string(),
+        None => trimmed.to_string(),
+    }
+}
+
+fn clean_kdoc(raw: &str) -> String {
+    let inner = raw
+        .trim()
+        .strip_prefix("/**")
+        .unwrap_or(raw)
+        .strip_suffix("*/")
+        .unwrap_or(raw);
+    inner
+        .lines()
+        .map(|l| l.trim().trim_start_matches('*').trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn is_kotlin_keyword(s: &str) -> bool {
+    matches!(
+        s,
+        "this"
+            | "super"
+            | "null"
+            | "true"
+            | "false"
+            | "return"
+            | "if"
+            | "else"
+            | "when"
+            | "for"
+            | "while"
+            | "do"
+            | "try"
+            | "catch"
+            | "finally"
+            | "throw"
+            | "is"
+            | "as"
+            | "in"
+    )
+}

@@ -1,0 +1,32 @@
+{
+  "auto_install_extensions": {
+    "kotlin": true,
+    "java": true
+  },
+  "inlay_hints": {
+    "enabled": true,
+    "show_type_hints": true
+  },
+  "languages": {
+    "Kotlin": {
+      "language_servers": ["kotlin-lsp", "!kotlin-language-server"]
+    },
+    "Java": {
+      "language_servers": ["jdtls"]
+    }
+  },
+  "lsp": {
+    "kotlin-lsp": {
+      "binary": {
+        "path": "knav",
+        "arguments": ["serve"]
+      }
+    },
+    "jdtls": {
+      "binary": {
+        "path": "knav",
+        "arguments": ["serve"]
+      }
+    }
+  }
+}

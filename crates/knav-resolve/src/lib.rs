@@ -1,0 +1,257 @@
+pub mod hover;
+pub mod references;
+pub mod resolve;
+pub mod types;
+
+pub use hover::{format_decl_signature, hover_at, inlay_hints, HoverInfo, InlayTypeHint};
+pub use references::{
+    call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at, find_implementations,
+    find_implementations_for_decl, find_references, find_references_for_decl, plan_rename,
+    type_hierarchy_subtypes, type_hierarchy_supertypes, CallHierarchyEdge, ReferenceLocation,
+    RenameEdit,
+};
+pub use resolve::{
+    resolve_at, resolve_at_with_mode, resolve_occurrence, resolve_occurrence_with_mode,
+    resolve_type_definition, resolve_type_target, ResolveMode, ResolvedTarget, TargetIdentity,
+};
+pub use types::TypeExpr;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use knav_index::{BuildOptions, WorkspaceIndex};
+    use tempfile::tempdir;
+
+    fn build_multi_module_fixture() -> (tempfile::TempDir, WorkspaceIndex) {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"
+            enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
+            include(":core:model", ":core:data", ":feature:home")
+            "#,
+        )
+        .unwrap();
+
+        // :core:model (Kotlin + Java)
+        let m_model = root.join("core/model");
+        std::fs::create_dir_all(m_model.join("src/main/kotlin/com/ex/model")).unwrap();
+        std::fs::create_dir_all(m_model.join("src/main/java/com/ex/model")).unwrap();
+        std::fs::write(
+            m_model.join("build.gradle.kts"),
+            r#"android { namespace = "com.ex.model" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            m_model.join("src/main/kotlin/com/ex/model/Article.kt"),
+            r#"package com.ex.model
+
+data class Article(val id: String, val title: String)
+
+data class OtherItem(val id: String, val title: String)
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            m_model.join("src/main/java/com/ex/model/JavaTag.java"),
+            r#"package com.ex.model;
+public class JavaTag {
+    public String getLabel() { return "tag"; }
+}
+"#,
+        )
+        .unwrap();
+
+        // :core:data
+        let m_data = root.join("core/data");
+        std::fs::create_dir_all(m_data.join("src/main/kotlin/com/ex/data")).unwrap();
+        std::fs::write(
+            m_data.join("build.gradle.kts"),
+            r#"
+android { namespace = "com.ex.data" }
+dependencies { api(projects.core.model) }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            m_data.join("src/main/kotlin/com/ex/data/ArticleRepo.kt"),
+            r#"package com.ex.data
+
+import com.ex.model.Article
+
+interface ArticleRepo {
+    suspend fun loadArticles(): List<Article>
+}
+
+class OfflineArticleRepo : ArticleRepo {
+    override suspend fun loadArticles(): List<Article> = emptyList()
+}
+
+fun Article.displayHeading(): String = title
+"#,
+        )
+        .unwrap();
+
+        // :feature:home (Compose + R.string + cross-module calls + Java interop)
+        let m_home = root.join("feature/home");
+        std::fs::create_dir_all(m_home.join("src/main/kotlin/com/ex/home")).unwrap();
+        std::fs::create_dir_all(m_home.join("src/main/res/values")).unwrap();
+        std::fs::write(
+            m_home.join("build.gradle.kts"),
+            r#"
+android { namespace = "com.ex.home" }
+dependencies {
+    implementation(projects.core.data)
+    implementation(projects.core.model)
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            m_home.join("src/main/res/values/strings.xml"),
+            r#"<resources>
+    <string name="home_header">Welcome Home</string>
+</resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            m_home.join("src/main/kotlin/com/ex/home/HomeScreen.kt"),
+            r#"package com.ex.home
+
+import com.ex.data.ArticleRepo
+import com.ex.data.displayHeading
+import com.ex.model.Article
+import com.ex.model.JavaTag
+import com.ex.model.OtherItem
+
+@Composable
+fun HomeScreen(repo: ArticleRepo, tag: JavaTag, other: OtherItem) {
+    val header = stringResource(R.string.home_header)
+    val items = repo.loadArticles()
+    val first = items.first()
+    val heading = first.displayHeading()
+    val t = first.title
+    val otherTitle = other.title
+    val lbl = tag.label
+}
+"#,
+        )
+        .unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        (tmp, idx)
+    }
+
+    #[test]
+    fn resolves_cross_module_chains_extensions_java_and_r_xml() {
+        let (tmp, idx) = build_multi_module_fixture();
+        let home_path = tmp
+            .path()
+            .join("feature/home/src/main/kotlin/com/ex/home/HomeScreen.kt");
+        let home_fid = idx.file_id_for_path(&home_path).unwrap();
+
+        // 1. R.string.home_header -> strings.xml line 1
+        let r_target = resolve_at(&idx, home_fid, 10, 42).expect("R.string.home_header");
+        match r_target {
+            ResolvedTarget::AndroidResource { name, entries, .. } => {
+                assert_eq!(name, "home_header");
+                assert_eq!(entries[0].line, 1);
+                assert_eq!(entries[0].value_preview.as_deref(), Some("Welcome Home"));
+            }
+            other => panic!("expected AndroidResource, got {other:?}"),
+        }
+
+        // 2. repo.loadArticles() -> ArticleRepo.loadArticles
+        let load_target = resolve_at(&idx, home_fid, 11, 24).expect("loadArticles");
+        match load_target {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                assert_eq!(idx.decl(did).fqn, "com.ex.data.ArticleRepo.loadArticles");
+            }
+            other => panic!("expected loadArticles decl, got {other:?}"),
+        }
+
+        // 3. first.displayHeading() -> extension function Article.displayHeading in :core:data
+        let ext_target = resolve_at(&idx, home_fid, 13, 28).expect("displayHeading");
+        match ext_target {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                assert_eq!(idx.decl(did).fqn, "com.ex.data.displayHeading");
+            }
+            other => panic!("expected displayHeading, got {other:?}"),
+        }
+
+        // 4. first.title -> Article.title (NOT OtherItem.title!)
+        let art_title = resolve_at(&idx, home_fid, 14, 20).expect("first.title");
+        match art_title {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                assert_eq!(idx.decl(did).fqn, "com.ex.model.Article.title");
+            }
+            other => panic!("expected Article.title, got {other:?}"),
+        }
+
+        // 5. other.title -> OtherItem.title (proving receiver-disambiguated resolution!)
+        let other_title = resolve_at(&idx, home_fid, 15, 29).expect("other.title");
+        match other_title {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                assert_eq!(idx.decl(did).fqn, "com.ex.model.OtherItem.title");
+            }
+            other => panic!("expected OtherItem.title, got {other:?}"),
+        }
+
+        // 6. tag.label -> Java getter JavaTag.getLabel()!
+        let java_lbl = resolve_at(&idx, home_fid, 16, 20).expect("tag.label");
+        match java_lbl {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                assert_eq!(idx.decl(did).fqn, "com.ex.model.JavaTag.getLabel");
+            }
+            other => panic!("expected JavaTag.getLabel, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn find_references_separates_colliding_property_names_and_finds_implementations() {
+        let (tmp, idx) = build_multi_module_fixture();
+        let article_path = tmp
+            .path()
+            .join("core/model/src/main/kotlin/com/ex/model/Article.kt");
+        let article_fid = idx.file_id_for_path(&article_path).unwrap();
+
+        // Find references of `Article.title` (line 2, col 40)
+        let refs = find_references(&idx, article_fid, 2, 40, false);
+        // Should match `title` in Article.displayHeading() AND `first.title` in HomeScreen,
+        // and MUST NOT match `other.title` (OtherItem.title)!
+        assert_eq!(refs.len(), 2, "got refs: {refs:?}");
+        assert!(refs.iter().all(|r| r.span.start_line != 15));
+
+        // Go-to-implementation on ArticleRepo -> OfflineArticleRepo
+        let repo_path = tmp
+            .path()
+            .join("core/data/src/main/kotlin/com/ex/data/ArticleRepo.kt");
+        let repo_fid = idx.file_id_for_path(&repo_path).unwrap();
+        let impls = find_implementations(&idx, repo_fid, 4, 12);
+        assert_eq!(impls.len(), 1);
+        assert_eq!(idx.decl(impls[0]).name, "OfflineArticleRepo");
+
+        // Call hierarchy incoming on ArticleRepo.loadArticles -> HomeScreen
+        let load_decl = idx
+            .fqn_to_decls
+            .get("com.ex.data.ArticleRepo.loadArticles")
+            .unwrap()[0];
+        let incoming = call_hierarchy_incoming(&idx, load_decl);
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(idx.decl(incoming[0].caller_or_callee).name, "HomeScreen");
+
+        // Semantic rename of Article.title only touches Article.title sites (decl + 2 refs = 3)
+        let edits = plan_rename(&idx, article_fid, 2, 40, "headline").unwrap();
+        assert_eq!(edits.len(), 3, "edits: {edits:?}");
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "knav-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rayon.workspace = true
+roxmltree.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

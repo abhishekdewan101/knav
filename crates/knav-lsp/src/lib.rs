@@ -1,0 +1,1012 @@
+pub mod uri;
+pub mod utf16;
+
+use anyhow::Result;
+use knav_index::{BuildOptions, DeclId, FileId, WorkspaceIndex};
+use knav_resolve::{
+    call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at, find_implementations,
+    find_references, format_decl_signature, hover_at, inlay_hints, plan_rename, resolve_at,
+    resolve_type_definition, type_hierarchy_subtypes, type_hierarchy_supertypes, ResolvedTarget,
+};
+use knav_syntax::{DeclKind, TextSpan};
+use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
+use lsp_types::*;
+use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+pub use uri::{path_to_uri, uri_to_path};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct HierarchyData {
+    file: u32,
+    idx: u32,
+    #[serde(default)]
+    fqn: String,
+}
+
+/// Core stateful LSP engine decoupled from stdio transport so both the real LSP server
+/// and automated integration/benchmark suites run the exact same code paths.
+pub struct LspEngine {
+    pub index: WorkspaceIndex,
+    /// Open document contents for exact LSP UTF-16 <-> UTF-8 column conversion
+    pub open_docs: FxHashMap<FileId, String>,
+}
+
+impl LspEngine {
+    pub fn open_workspace(root: &Path, opts: BuildOptions) -> Result<Self> {
+        let index = WorkspaceIndex::build(root, opts)?;
+        Ok(Self {
+            index,
+            open_docs: FxHashMap::default(),
+        })
+    }
+
+    pub fn from_index(index: WorkspaceIndex) -> Self {
+        Self {
+            index,
+            open_docs: FxHashMap::default(),
+        }
+    }
+
+    pub fn server_capabilities_json() -> serde_json::Value {
+        let caps = ServerCapabilities {
+            text_document_sync: Some(TextDocumentSyncCapability::Options(
+                TextDocumentSyncOptions {
+                    open_close: Some(true),
+                    change: Some(TextDocumentSyncKind::FULL),
+                    save: Some(TextDocumentSyncSaveOptions::SaveOptions(SaveOptions {
+                        include_text: Some(true),
+                    })),
+                    ..Default::default()
+                },
+            )),
+            definition_provider: Some(OneOf::Left(true)),
+            type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
+            implementation_provider: Some(ImplementationProviderCapability::Simple(true)),
+            references_provider: Some(OneOf::Left(true)),
+            hover_provider: Some(HoverProviderCapability::Simple(true)),
+            document_symbol_provider: Some(OneOf::Left(true)),
+            workspace_symbol_provider: Some(OneOf::Left(true)),
+            rename_provider: Some(OneOf::Right(RenameOptions {
+                prepare_provider: Some(true),
+                work_done_progress_options: Default::default(),
+            })),
+            call_hierarchy_provider: Some(CallHierarchyServerCapability::Simple(true)),
+            inlay_hint_provider: Some(OneOf::Left(true)),
+            ..Default::default()
+        };
+        let mut val = serde_json::to_value(caps).unwrap_or_default();
+        // Advertise standard LSP 3.17 top-level `typeHierarchyProvider` for Zed & Neovim!
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("typeHierarchyProvider".to_string(), serde_json::Value::Bool(true));
+        }
+        val
+    }
+
+    /// Convert an incoming LSP UTF-16 `Position` in `file_id` into Tree-sitter's UTF-8 byte `(line, col)`.
+    /// Pure-ASCII files take the O(1) zero-disk-read fast path.
+    fn lsp_pos_to_utf8(&self, file_id: FileId, pos: Position) -> (u32, u32) {
+        if self
+            .index
+            .get_file(file_id)
+            .map_or(false, |f| !f.summary.has_non_ascii)
+        {
+            return (pos.line, pos.character);
+        }
+        if let Some(text) = self.open_docs.get(&file_id) {
+            if let Some(line_str) = utf16::nth_line(text, pos.line) {
+                return (pos.line, utf16::utf16_to_utf8_col(line_str, pos.character));
+            }
+        } else if let Some(f) = self.index.get_file(file_id) {
+            if let Ok(text) = std::fs::read_to_string(&f.path) {
+                if let Some(line_str) = utf16::nth_line(&text, pos.line) {
+                    return (pos.line, utf16::utf16_to_utf8_col(line_str, pos.character));
+                }
+            }
+        }
+        (pos.line, pos.character)
+    }
+
+    /// Convert an internal Tree-sitter UTF-8 byte `TextSpan` in `file_id` to an LSP UTF-16 `Range`.
+    /// Pure-ASCII files take the O(1) zero-disk-read fast path.
+    fn span_to_lsp_range(&self, file_id: FileId, span: TextSpan) -> Range {
+        if self
+            .index
+            .get_file(file_id)
+            .map_or(false, |f| !f.summary.has_non_ascii)
+        {
+            return span_to_raw_range(span);
+        }
+        if let Some(text) = self.open_docs.get(&file_id) {
+            return span_to_range_with_text(text, span);
+        }
+        if let Some(f) = self.index.get_file(file_id) {
+            if let Ok(text) = std::fs::read_to_string(&f.path) {
+                return span_to_range_with_text(&text, span);
+            }
+        }
+        span_to_raw_range(span)
+    }
+
+    /// Batch-friendly span converter that caches `LineIndex` per non-ASCII file for the duration of a request.
+    fn span_to_lsp_range_cached(
+        &self,
+        file_id: FileId,
+        span: TextSpan,
+        cache: &mut FxHashMap<FileId, Option<utf16::LineIndex>>,
+    ) -> Range {
+        if self
+            .index
+            .get_file(file_id)
+            .map_or(false, |f| !f.summary.has_non_ascii)
+        {
+            return span_to_raw_range(span);
+        }
+        let li = cache.entry(file_id).or_insert_with(|| {
+            if let Some(text) = self.open_docs.get(&file_id) {
+                return Some(utf16::LineIndex::new(text.clone()));
+            }
+            self.index
+                .get_file(file_id)
+                .and_then(|f| std::fs::read_to_string(&f.path).ok())
+                .map(utf16::LineIndex::new)
+        });
+        match li {
+            Some(idx) => Range::new(
+                Position::new(span.start_line, idx.utf8_to_utf16(span.start_line, span.start_col)),
+                Position::new(span.end_line, idx.utf8_to_utf16(span.end_line, span.end_col)),
+            ),
+            None => span_to_raw_range(span),
+        }
+    }
+
+    fn span_to_lsp_range_path_cached(
+        &self,
+        path: &Path,
+        span: TextSpan,
+        cache: &mut FxHashMap<FileId, Option<utf16::LineIndex>>,
+    ) -> Range {
+        if let Some(fid) = self.index.file_id_for_path(path) {
+            return self.span_to_lsp_range_cached(fid, span, cache);
+        }
+        if let Ok(text) = std::fs::read_to_string(path) {
+            return span_to_range_with_text(&text, span);
+        }
+        span_to_raw_range(span)
+    }
+
+    pub fn handle_did_open(&mut self, params: DidOpenTextDocumentParams) {
+        if let Some(path) = uri_to_path(&params.text_document.uri) {
+            if let Some(fid) = self.index.update_file(&path, &params.text_document.text) {
+                self.open_docs.insert(fid, params.text_document.text);
+            }
+        }
+    }
+
+    pub fn handle_did_change(&mut self, params: DidChangeTextDocumentParams) {
+        if let Some(path) = uri_to_path(&params.text_document.uri) {
+            if let Some(change) = params.content_changes.into_iter().last() {
+                if let Some(fid) = self.index.update_file(&path, &change.text) {
+                    self.open_docs.insert(fid, change.text);
+                }
+            }
+        }
+    }
+
+    pub fn handle_did_save(&mut self, params: DidSaveTextDocumentParams) {
+        if let Some(path) = uri_to_path(&params.text_document.uri) {
+            let text = params
+                .text
+                .or_else(|| std::fs::read_to_string(&path).ok());
+            if let Some(t) = text {
+                if let Some(fid) = self.index.update_file(&path, &t) {
+                    if self.open_docs.contains_key(&fid) {
+                        self.open_docs.insert(fid, t);
+                    }
+                }
+            }
+        }
+    }
+
+    /// On `didClose`, discard unsaved buffer edits by re-indexing the on-disk file (or removing if deleted).
+    pub fn handle_did_close(&mut self, params: DidCloseTextDocumentParams) {
+        if let Some(path) = uri_to_path(&params.text_document.uri) {
+            if let Some(fid) = self.index.file_id_for_path(&path) {
+                self.open_docs.remove(&fid);
+            }
+            if path.is_file() {
+                if let Ok(disk_text) = std::fs::read_to_string(&path) {
+                    let _ = self.index.update_file(&path, &disk_text);
+                }
+            } else {
+                self.index.remove_file(&path);
+            }
+        }
+    }
+
+    pub fn handle_watched_files(&mut self, params: DidChangeWatchedFilesParams) {
+        for change in params.changes {
+            let Some(path) = uri_to_path(&change.uri) else {
+                continue;
+            };
+            match change.typ {
+                FileChangeType::DELETED => {
+                    if let Some(fid) = self.index.file_id_for_path(&path) {
+                        self.open_docs.remove(&fid);
+                    }
+                    self.index.remove_file(&path);
+                }
+                FileChangeType::CREATED | FileChangeType::CHANGED => {
+                    if let Some(fid) = self.index.file_id_for_path(&path) {
+                        if self.open_docs.contains_key(&fid) {
+                            continue;
+                        }
+                    }
+                    if let Ok(text) = std::fs::read_to_string(&path) {
+                        let _ = self.index.update_file(&path, &text);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn resolve_file_id(&mut self, uri: &Uri) -> Option<FileId> {
+        let path = uri_to_path(uri)?;
+        if let Some(fid) = self.index.file_id_for_path(&path) {
+            return Some(fid);
+        }
+        if path.is_file() {
+            if let Ok(content) = std::fs::read_to_string(&path) {
+                return self.index.update_file(&path, &content);
+            }
+        }
+        None
+    }
+
+    pub fn handle_definition(&mut self, params: GotoDefinitionParams) -> Option<GotoDefinitionResponse> {
+        let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
+        let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
+        let target = resolve_at(&self.index, fid, line, col)?;
+        self.target_to_goto_response(target)
+    }
+
+    pub fn handle_type_definition(
+        &mut self,
+        params: GotoDefinitionParams,
+    ) -> Option<GotoDefinitionResponse> {
+        let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
+        let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
+        let target = resolve_type_definition(&self.index, fid, line, col)?;
+        self.target_to_goto_response(target)
+    }
+
+    pub fn handle_implementation(
+        &mut self,
+        params: GotoDefinitionParams,
+    ) -> Option<GotoDefinitionResponse> {
+        let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
+        let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
+        let impls = find_implementations(&self.index, fid, line, col);
+        let locs: Vec<Location> = impls
+            .into_iter()
+            .filter_map(|did| self.decl_to_location(did))
+            .collect();
+        if locs.is_empty() {
+            None
+        } else {
+            Some(GotoDefinitionResponse::Array(locs))
+        }
+    }
+
+    pub fn handle_references(&mut self, params: ReferenceParams) -> Option<Vec<Location>> {
+        let fid = self.resolve_file_id(&params.text_document_position.text_document.uri)?;
+        let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position.position);
+        let refs = find_references(
+            &self.index,
+            fid,
+            line,
+            col,
+            params.context.include_declaration,
+        );
+        let mut cache = FxHashMap::default();
+        let locs: Vec<Location> = refs
+            .into_iter()
+            .filter_map(|r| {
+                Some(Location {
+                    uri: path_to_uri(&r.path)?,
+                    range: self.span_to_lsp_range_cached(r.file_id, r.span, &mut cache),
+                })
+            })
+            .collect();
+        Some(locs)
+    }
+
+    pub fn handle_hover(&mut self, params: HoverParams) -> Option<Hover> {
+        let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
+        let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
+        let info = hover_at(&self.index, fid, line, col)?;
+        Some(Hover {
+            contents: HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: info.markdown,
+            }),
+            range: info.span.map(|s| self.span_to_lsp_range(fid, s)),
+        })
+    }
+
+    pub fn handle_document_symbol(
+        &mut self,
+        params: DocumentSymbolParams,
+    ) -> Option<DocumentSymbolResponse> {
+        let fid = self.resolve_file_id(&params.text_document.uri)?;
+        let f = self.index.get_file(fid)?;
+        let syms = build_doc_symbols_linear(self, fid, &f.summary.decls);
+        Some(DocumentSymbolResponse::Nested(syms))
+    }
+
+    #[allow(deprecated)]
+    pub fn handle_workspace_symbol(
+        &self,
+        params: WorkspaceSymbolParams,
+    ) -> Option<WorkspaceSymbolResponse> {
+        let results = self.index.search_symbols(&params.query, 100);
+        let mut cache = FxHashMap::default();
+        let infos: Vec<SymbolInformation> = results
+            .into_iter()
+            .filter_map(|(did, _)| {
+                let d = self.index.get_decl(did)?;
+                let f = self.index.get_file(did.file)?;
+                let container_name = d
+                    .parent_idx
+                    .and_then(|p| f.summary.decls.get(p as usize))
+                    .map(|p| p.fqn.clone())
+                    .or_else(|| {
+                        if f.summary.package.is_empty() {
+                            None
+                        } else {
+                            Some(f.summary.package.clone())
+                        }
+                    });
+                Some(SymbolInformation {
+                    name: d.name.clone(),
+                    kind: decl_kind_to_lsp(d.kind),
+                    tags: None,
+                    deprecated: None,
+                    location: Location {
+                        uri: path_to_uri(&f.path)?,
+                        range: self.span_to_lsp_range_cached(did.file, d.name_span, &mut cache),
+                    },
+                    container_name,
+                })
+            })
+            .collect();
+        Some(WorkspaceSymbolResponse::Flat(infos))
+    }
+
+    pub fn handle_prepare_rename(
+        &mut self,
+        params: TextDocumentPositionParams,
+    ) -> Option<PrepareRenameResponse> {
+        let fid = self.resolve_file_id(&params.text_document.uri)?;
+        let (line, col) = self.lsp_pos_to_utf8(fid, params.position);
+        let (_target, span, placeholder) = can_rename_at(&self.index, fid, line, col).ok()?;
+        Some(PrepareRenameResponse::RangeWithPlaceholder {
+            range: self.span_to_lsp_range(fid, span),
+            placeholder,
+        })
+    }
+
+    pub fn handle_rename(&mut self, params: RenameParams) -> std::result::Result<WorkspaceEdit, String> {
+        let fid = self
+            .resolve_file_id(&params.text_document_position.text_document.uri)
+            .ok_or_else(|| "File not indexed".to_string())?;
+        let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position.position);
+        let edits = plan_rename(&self.index, fid, line, col, &params.new_name)?;
+
+        let mut cache = FxHashMap::default();
+        let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
+        for e in edits {
+            if let Some(uri) = path_to_uri(&e.path) {
+                let range = self.span_to_lsp_range_path_cached(&e.path, e.span, &mut cache);
+                changes.entry(uri).or_default().push(TextEdit {
+                    range,
+                    new_text: e.new_text,
+                });
+            }
+        }
+
+        Ok(WorkspaceEdit {
+            changes: Some(changes),
+            ..Default::default()
+        })
+    }
+
+    pub fn handle_prepare_call_hierarchy(
+        &mut self,
+        params: CallHierarchyPrepareParams,
+    ) -> Option<Vec<CallHierarchyItem>> {
+        let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
+        let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
+        if let Some(ResolvedTarget::WorkspaceDecl(did)) = resolve_at(&self.index, fid, line, col) {
+            return self.decl_to_call_hierarchy_item(did).map(|item| vec![item]);
+        }
+        None
+    }
+
+    pub fn handle_incoming_calls(
+        &self,
+        params: CallHierarchyIncomingCallsParams,
+    ) -> Option<Vec<CallHierarchyIncomingCall>> {
+        let did = self.resolve_hierarchy_data(params.item.data.as_ref()?)?;
+        let edges = call_hierarchy_incoming(&self.index, did);
+        let items: Vec<CallHierarchyIncomingCall> = edges
+            .into_iter()
+            .filter_map(|e| {
+                let caller = e.caller_or_callee;
+                Some(CallHierarchyIncomingCall {
+                    from: self.decl_to_call_hierarchy_item(caller)?,
+                    from_ranges: e
+                        .call_sites
+                        .into_iter()
+                        .map(|s| self.span_to_lsp_range(caller.file, s))
+                        .collect(),
+                })
+            })
+            .collect();
+        Some(items)
+    }
+
+    pub fn handle_outgoing_calls(
+        &self,
+        params: CallHierarchyOutgoingCallsParams,
+    ) -> Option<Vec<CallHierarchyOutgoingCall>> {
+        let did = self.resolve_hierarchy_data(params.item.data.as_ref()?)?;
+        let edges = call_hierarchy_outgoing(&self.index, did);
+        let items: Vec<CallHierarchyOutgoingCall> = edges
+            .into_iter()
+            .filter_map(|e| {
+                Some(CallHierarchyOutgoingCall {
+                    to: self.decl_to_call_hierarchy_item(e.caller_or_callee)?,
+                    from_ranges: e
+                        .call_sites
+                        .into_iter()
+                        .map(|s| self.span_to_lsp_range(did.file, s))
+                        .collect(),
+                })
+            })
+            .collect();
+        Some(items)
+    }
+
+    pub fn handle_prepare_type_hierarchy(
+        &mut self,
+        params: TypeHierarchyPrepareParams,
+    ) -> Option<Vec<TypeHierarchyItem>> {
+        let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
+        let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
+        if let Some(ResolvedTarget::WorkspaceDecl(did)) = resolve_at(&self.index, fid, line, col) {
+            if self.index.get_decl(did)?.kind.is_type() {
+                return self.decl_to_type_hierarchy_item(did).map(|i| vec![i]);
+            }
+        }
+        None
+    }
+
+    pub fn handle_supertypes(
+        &self,
+        params: TypeHierarchySupertypesParams,
+    ) -> Option<Vec<TypeHierarchyItem>> {
+        let did = self.resolve_hierarchy_data(params.item.data.as_ref()?)?;
+        let supers = type_hierarchy_supertypes(&self.index, did);
+        Some(
+            supers
+                .into_iter()
+                .filter_map(|s| self.decl_to_type_hierarchy_item(s))
+                .collect(),
+        )
+    }
+
+    pub fn handle_subtypes(
+        &self,
+        params: TypeHierarchySubtypesParams,
+    ) -> Option<Vec<TypeHierarchyItem>> {
+        let did = self.resolve_hierarchy_data(params.item.data.as_ref()?)?;
+        let subs = type_hierarchy_subtypes(&self.index, did);
+        Some(
+            subs.into_iter()
+                .filter_map(|s| self.decl_to_type_hierarchy_item(s))
+                .collect(),
+        )
+    }
+
+    pub fn handle_inlay_hints(&mut self, params: InlayHintParams) -> Option<Vec<InlayHint>> {
+        let fid = self.resolve_file_id(&params.text_document.uri)?;
+        let hints = inlay_hints(
+            &self.index,
+            fid,
+            params.range.start.line,
+            params.range.end.line,
+        );
+        let has_non_ascii = self
+            .index
+            .get_file(fid)
+            .map_or(false, |f| f.summary.has_non_ascii);
+        let line_idx = if has_non_ascii {
+            self.open_docs
+                .get(&fid)
+                .cloned()
+                .or_else(|| {
+                    self.index
+                        .get_file(fid)
+                        .and_then(|f| std::fs::read_to_string(&f.path).ok())
+                })
+                .map(utf16::LineIndex::new)
+        } else {
+            None
+        };
+        Some(
+            hints
+                .into_iter()
+                .map(|h| {
+                    let utf16_col = line_idx
+                        .as_ref()
+                        .map(|li| li.utf8_to_utf16(h.line, h.col))
+                        .unwrap_or(h.col);
+                    InlayHint {
+                        position: Position::new(h.line, utf16_col),
+                        label: InlayHintLabel::String(h.label),
+                        kind: Some(InlayHintKind::TYPE),
+                        text_edits: None,
+                        tooltip: None,
+                        padding_left: None,
+                        padding_right: None,
+                        data: None,
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// Safely resolve `HierarchyData` without panicking if the file was edited or shrunk.
+    fn resolve_hierarchy_data(&self, val: &serde_json::Value) -> Option<DeclId> {
+        let data: HierarchyData = serde_json::from_value(val.clone()).ok()?;
+        let cand = DeclId {
+            file: FileId(data.file),
+            idx: data.idx,
+        };
+        if let Some(d) = self.index.get_decl(cand) {
+            if data.fqn.is_empty() || d.fqn == data.fqn {
+                return Some(cand);
+            }
+        }
+        // Fallback: if declaration indices shifted after an edit, recover by FQN!
+        if !data.fqn.is_empty() {
+            if let Some(list) = self.index.fqn_to_decls.get(&data.fqn) {
+                return list
+                    .iter()
+                    .copied()
+                    .find(|d| d.file.0 == data.file)
+                    .or_else(|| list.first().copied());
+            }
+        }
+        None
+    }
+
+    fn target_to_goto_response(&self, target: ResolvedTarget) -> Option<GotoDefinitionResponse> {
+        match target {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                Some(GotoDefinitionResponse::Scalar(self.decl_to_location(did)?))
+            }
+            ResolvedTarget::LocalVar { file, span, .. } => Some(GotoDefinitionResponse::Scalar(
+                Location {
+                    uri: path_to_uri(&self.index.get_file(file)?.path)?,
+                    range: self.span_to_lsp_range(file, span),
+                },
+            )),
+            ResolvedTarget::NamedParam { decl, span, .. } => {
+                Some(GotoDefinitionResponse::Scalar(Location {
+                    uri: path_to_uri(&self.index.get_file(decl.file)?.path)?,
+                    range: self.span_to_lsp_range(decl.file, span),
+                }))
+            }
+            ResolvedTarget::AndroidResource { entries, .. } => {
+                let locs: Vec<Location> = entries
+                    .into_iter()
+                    .filter_map(|e| {
+                        let col = std::fs::read_to_string(&e.file)
+                            .ok()
+                            .and_then(|t| {
+                                utf16::nth_line(&t, e.line)
+                                    .map(|l| utf16::utf8_to_utf16_col(l, e.col))
+                            })
+                            .unwrap_or(e.col);
+                        let pos = Position::new(e.line, col);
+                        Some(Location {
+                            uri: path_to_uri(&e.file)?,
+                            range: Range::new(pos, pos),
+                        })
+                    })
+                    .collect();
+                if locs.len() == 1 {
+                    Some(GotoDefinitionResponse::Scalar(locs.into_iter().next()?))
+                } else if locs.is_empty() {
+                    None
+                } else {
+                    Some(GotoDefinitionResponse::Array(locs))
+                }
+            }
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                let cls = self.index.binary.lookup_fqn(&fqn)?;
+                let (path, line) = self.index.binary.materialize_definition(
+                    cls,
+                    member_name.as_deref(),
+                    &self.index.cache_dir,
+                )?;
+                let pos = Position::new(line, 0);
+                Some(GotoDefinitionResponse::Scalar(Location {
+                    uri: path_to_uri(&path)?,
+                    range: Range::new(pos, pos),
+                }))
+            }
+        }
+    }
+
+    fn decl_to_location(&self, did: DeclId) -> Option<Location> {
+        let f = self.index.get_file(did.file)?;
+        let d = self.index.get_decl(did)?;
+        Some(Location {
+            uri: path_to_uri(&f.path)?,
+            range: self.span_to_lsp_range(did.file, d.name_span),
+        })
+    }
+
+    fn decl_to_call_hierarchy_item(&self, did: DeclId) -> Option<CallHierarchyItem> {
+        let f = self.index.get_file(did.file)?;
+        let d = self.index.get_decl(did)?;
+        let mod_path = self
+            .index
+            .project
+            .module(f.module_id)
+            .map(|m| m.gradle_path.clone());
+        Some(CallHierarchyItem {
+            name: d.name.clone(),
+            kind: decl_kind_to_lsp(d.kind),
+            tags: None,
+            detail: mod_path,
+            uri: path_to_uri(&f.path)?,
+            range: self.span_to_lsp_range(did.file, d.full_span),
+            selection_range: self.span_to_lsp_range(did.file, d.name_span),
+            data: serde_json::to_value(HierarchyData {
+                file: did.file.0,
+                idx: did.idx,
+                fqn: d.fqn.clone(),
+            })
+            .ok(),
+        })
+    }
+
+    fn decl_to_type_hierarchy_item(&self, did: DeclId) -> Option<TypeHierarchyItem> {
+        let f = self.index.get_file(did.file)?;
+        let d = self.index.get_decl(did)?;
+        Some(TypeHierarchyItem {
+            name: d.name.clone(),
+            kind: decl_kind_to_lsp(d.kind),
+            tags: None,
+            detail: Some(d.fqn.clone()),
+            uri: path_to_uri(&f.path)?,
+            range: self.span_to_lsp_range(did.file, d.full_span),
+            selection_range: self.span_to_lsp_range(did.file, d.name_span),
+            data: serde_json::to_value(HierarchyData {
+                file: did.file.0,
+                idx: did.idx,
+                fqn: d.fqn.clone(),
+            })
+            .ok(),
+        })
+    }
+}
+
+/// Run the LSP server over stdio until the client sends `shutdown` + `exit`.
+pub fn run_stdio_server(opts: BuildOptions) -> Result<()> {
+    let (connection, io_threads) = Connection::stdio();
+    let server_caps = LspEngine::server_capabilities_json();
+    let init_params_val = connection.initialize(server_caps)?;
+    let init_params: InitializeParams = serde_json::from_value(init_params_val)?;
+
+    let root = extract_root_path(&init_params)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+    eprintln!("[knav] indexing workspace {}...", root.display());
+    let t0 = std::time::Instant::now();
+    let mut engine = LspEngine::open_workspace(&root, opts)?;
+    eprintln!(
+        "[knav] ready in {:.0}ms ({} modules, {} files, {} decls, {} bin classes, {} xml resources)",
+        t0.elapsed().as_secs_f64() * 1000.0,
+        engine.index.last_stats.module_count,
+        engine.index.last_stats.file_count,
+        engine.index.last_stats.decl_count,
+        engine.index.last_stats.binary_class_count,
+        engine.index.last_stats.android_resource_count,
+    );
+
+    main_loop(&connection, &mut engine)?;
+    drop(connection);
+    io_threads.join()?;
+    Ok(())
+}
+
+fn main_loop(connection: &Connection, engine: &mut LspEngine) -> Result<()> {
+    for msg in &connection.receiver {
+        match msg {
+            Message::Request(req) => {
+                if connection.handle_shutdown(&req)? {
+                    return Ok(());
+                }
+                let resp = dispatch_request(engine, req);
+                connection.sender.send(Message::Response(resp))?;
+            }
+            Message::Notification(not) => {
+                dispatch_notification(engine, not);
+            }
+            Message::Response(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn dispatch_notification(engine: &mut LspEngine, not: Notification) {
+    match not.method.as_str() {
+        "textDocument/didOpen" => {
+            if let Ok(p) = serde_json::from_value(not.params) {
+                engine.handle_did_open(p);
+            }
+        }
+        "textDocument/didChange" => {
+            if let Ok(p) = serde_json::from_value(not.params) {
+                engine.handle_did_change(p);
+            }
+        }
+        "textDocument/didSave" => {
+            if let Ok(p) = serde_json::from_value(not.params) {
+                engine.handle_did_save(p);
+            }
+        }
+        "textDocument/didClose" => {
+            if let Ok(p) = serde_json::from_value(not.params) {
+                engine.handle_did_close(p);
+            }
+        }
+        "workspace/didChangeWatchedFiles" => {
+            if let Ok(p) = serde_json::from_value(not.params) {
+                engine.handle_watched_files(p);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Dispatch an LSP request while always preserving `req.id` on JSON parse errors
+/// and returning standard JSON-RPC `MethodNotFound` (-32601) for unsupported methods.
+pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
+    let id = req.id;
+    let params = req.params;
+
+    macro_rules! parse_or_err {
+        ($ty:ty) => {
+            match serde_json::from_value::<$ty>(params) {
+                Ok(p) => p,
+                Err(e) => {
+                    return Response::new_err(
+                        id,
+                        ErrorCode::InvalidParams as i32,
+                        format!("invalid params: {e}"),
+                    );
+                }
+            }
+        };
+    }
+
+    match req.method.as_str() {
+        "textDocument/definition" => {
+            let p = parse_or_err!(GotoDefinitionParams);
+            ok_resp(id, engine.handle_definition(p))
+        }
+        "textDocument/typeDefinition" => {
+            let p = parse_or_err!(GotoDefinitionParams);
+            ok_resp(id, engine.handle_type_definition(p))
+        }
+        "textDocument/implementation" => {
+            let p = parse_or_err!(GotoDefinitionParams);
+            ok_resp(id, engine.handle_implementation(p))
+        }
+        "textDocument/references" => {
+            let p = parse_or_err!(ReferenceParams);
+            ok_resp(id, engine.handle_references(p))
+        }
+        "textDocument/hover" => {
+            let p = parse_or_err!(HoverParams);
+            ok_resp(id, engine.handle_hover(p))
+        }
+        "textDocument/documentSymbol" => {
+            let p = parse_or_err!(DocumentSymbolParams);
+            ok_resp(id, engine.handle_document_symbol(p))
+        }
+        "workspace/symbol" => {
+            let p = parse_or_err!(WorkspaceSymbolParams);
+            ok_resp(id, engine.handle_workspace_symbol(p))
+        }
+        "textDocument/prepareRename" => {
+            let p = parse_or_err!(TextDocumentPositionParams);
+            ok_resp(id, engine.handle_prepare_rename(p))
+        }
+        "textDocument/rename" => {
+            let p = parse_or_err!(RenameParams);
+            match engine.handle_rename(p) {
+                Ok(edit) => ok_resp(id, Some(edit)),
+                Err(msg) => err_resp(id, msg),
+            }
+        }
+        "textDocument/prepareCallHierarchy" => {
+            let p = parse_or_err!(CallHierarchyPrepareParams);
+            ok_resp(id, engine.handle_prepare_call_hierarchy(p))
+        }
+        "callHierarchy/incomingCalls" => {
+            let p = parse_or_err!(CallHierarchyIncomingCallsParams);
+            ok_resp(id, engine.handle_incoming_calls(p))
+        }
+        "callHierarchy/outgoingCalls" => {
+            let p = parse_or_err!(CallHierarchyOutgoingCallsParams);
+            ok_resp(id, engine.handle_outgoing_calls(p))
+        }
+        "textDocument/prepareTypeHierarchy" => {
+            let p = parse_or_err!(TypeHierarchyPrepareParams);
+            ok_resp(id, engine.handle_prepare_type_hierarchy(p))
+        }
+        "typeHierarchy/supertypes" => {
+            let p = parse_or_err!(TypeHierarchySupertypesParams);
+            ok_resp(id, engine.handle_supertypes(p))
+        }
+        "typeHierarchy/subtypes" => {
+            let p = parse_or_err!(TypeHierarchySubtypesParams);
+            ok_resp(id, engine.handle_subtypes(p))
+        }
+        "textDocument/inlayHint" => {
+            let p = parse_or_err!(InlayHintParams);
+            ok_resp(id, engine.handle_inlay_hints(p))
+        }
+        other => Response::new_err(
+            id,
+            ErrorCode::MethodNotFound as i32,
+            format!("method not supported: {other}"),
+        ),
+    }
+}
+
+fn ok_resp<T: Serialize>(id: RequestId, val: T) -> Response {
+    match serde_json::to_value(val) {
+        Ok(v) => Response::new_ok(id, v),
+        Err(e) => err_resp(id, e.to_string()),
+    }
+}
+
+fn err_resp(id: RequestId, msg: String) -> Response {
+    Response::new_err(id, ErrorCode::InvalidRequest as i32, msg)
+}
+
+#[allow(deprecated)]
+fn extract_root_path(params: &InitializeParams) -> Option<PathBuf> {
+    if let Some(ref folders) = params.workspace_folders {
+        if let Some(first) = folders.first() {
+            if let Some(p) = uri_to_path(&first.uri) {
+                return Some(p);
+            }
+        }
+    }
+    if let Some(ref uri) = params.root_uri {
+        if let Some(p) = uri_to_path(uri) {
+            return Some(p);
+        }
+    }
+    if let Some(ref rp) = params.root_path {
+        return Some(PathBuf::from(rp));
+    }
+    None
+}
+
+fn span_to_raw_range(span: TextSpan) -> Range {
+    Range::new(
+        Position::new(span.start_line, span.start_col),
+        Position::new(span.end_line, span.end_col),
+    )
+}
+
+fn span_to_range_with_text(text: &str, span: TextSpan) -> Range {
+    let start_col = utf16::nth_line(text, span.start_line)
+        .map(|l| utf16::utf8_to_utf16_col(l, span.start_col))
+        .unwrap_or(span.start_col);
+    let end_col = utf16::nth_line(text, span.end_line)
+        .map(|l| utf16::utf8_to_utf16_col(l, span.end_col))
+        .unwrap_or(span.end_col);
+    Range::new(
+        Position::new(span.start_line, start_col),
+        Position::new(span.end_line, end_col),
+    )
+}
+
+/// O(D) DocumentSymbol builder using pre-grouped children by parent_idx and cached LineIndex.
+#[allow(deprecated)]
+fn build_doc_symbols_linear(
+    engine: &LspEngine,
+    file_id: FileId,
+    decls: &[knav_syntax::DeclSummary],
+) -> Vec<DocumentSymbol> {
+    let mut children_map: FxHashMap<Option<u32>, Vec<u32>> = FxHashMap::default();
+    for (idx, d) in decls.iter().enumerate() {
+        children_map
+            .entry(d.parent_idx)
+            .or_default()
+            .push(idx as u32);
+    }
+    let mut line_cache: FxHashMap<FileId, Option<utf16::LineIndex>> = FxHashMap::default();
+
+    fn build_node(
+        engine: &LspEngine,
+        file_id: FileId,
+        decls: &[knav_syntax::DeclSummary],
+        children_map: &FxHashMap<Option<u32>, Vec<u32>>,
+        line_cache: &mut FxHashMap<FileId, Option<utf16::LineIndex>>,
+        parent: Option<u32>,
+    ) -> Vec<DocumentSymbol> {
+        let Some(indices) = children_map.get(&parent) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(indices.len());
+        for &idx in indices {
+            let d = &decls[idx as usize];
+            let children = build_node(engine, file_id, decls, children_map, line_cache, Some(idx));
+            let full = engine.span_to_lsp_range_cached(file_id, d.full_span, line_cache);
+            let sel = engine.span_to_lsp_range_cached(file_id, d.name_span, line_cache);
+            let range = if sel.start < full.start || sel.end > full.end {
+                sel
+            } else {
+                full
+            };
+            out.push(DocumentSymbol {
+                name: d.name.clone(),
+                detail: Some(format_decl_signature(d)),
+                kind: decl_kind_to_lsp(d.kind),
+                tags: None,
+                deprecated: None,
+                range,
+                selection_range: sel,
+                children: if children.is_empty() {
+                    None
+                } else {
+                    Some(children)
+                },
+            });
+        }
+        out
+    }
+
+    build_node(engine, file_id, decls, &children_map, &mut line_cache, None)
+}
+
+fn decl_kind_to_lsp(kind: DeclKind) -> SymbolKind {
+    match kind {
+        DeclKind::Class => SymbolKind::CLASS,
+        DeclKind::Interface => SymbolKind::INTERFACE,
+        DeclKind::Object | DeclKind::CompanionObject => SymbolKind::OBJECT,
+        DeclKind::EnumClass => SymbolKind::ENUM,
+        DeclKind::EnumEntry => SymbolKind::ENUM_MEMBER,
+        DeclKind::AnnotationClass => SymbolKind::INTERFACE,
+        DeclKind::TypeAlias => SymbolKind::TYPE_PARAMETER,
+        DeclKind::Function => SymbolKind::FUNCTION,
+        DeclKind::Property => SymbolKind::PROPERTY,
+        DeclKind::Field => SymbolKind::FIELD,
+        DeclKind::Constructor => SymbolKind::CONSTRUCTOR,
+    }
+}

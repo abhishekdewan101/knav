@@ -1,0 +1,1012 @@
+pub mod classfile;
+pub mod kotlin_meta;
+
+use classfile::{
+    jvm_descriptor_to_kotlin, map_jvm_internal_to_kotlin, parse_class_file,
+    parse_method_descriptor, ACC_ANNOTATION, ACC_ENUM, ACC_INTERFACE, ACC_PUBLIC,
+    ACC_STATIC,
+};
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+use zip::ZipArchive;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BinaryClassKind {
+    Class,
+    Interface,
+    Enum,
+    Annotation,
+    Object,
+    FileFacade,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BinaryMember {
+    pub name: String,
+    pub is_method: bool,
+    pub is_static: bool,
+    pub is_suspend: bool,
+    pub receiver_type: Option<String>,
+    pub param_types: Vec<String>,
+    pub return_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BinaryClass {
+    pub fqn: String,
+    pub simple_name: String,
+    pub package: String,
+    pub kind: BinaryClassKind,
+    pub super_fqn: Option<String>,
+    pub interfaces: Vec<String>,
+    pub members: Vec<BinaryMember>,
+    pub jar_path: PathBuf,
+    pub sources_jar: Option<PathBuf>,
+}
+
+/// Serialized per-JAR summary cached on disk under `.knav/cache/jars/`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedJarData {
+    format_version: u32,
+    size: u64,
+    mtime_secs: u64,
+    sources_jar: Option<PathBuf>,
+    classes: Vec<BinaryClass>,
+}
+
+const CACHE_FORMAT_VERSION: u32 = 5;
+
+#[derive(Debug, Default)]
+pub struct BinaryIndex {
+    pub classes: Vec<BinaryClass>,
+    pub by_fqn: FxHashMap<String, usize>,
+    pub by_simple_name: FxHashMap<String, Vec<usize>>,
+    /// Package-level Kotlin facade functions/properties: (package, member_name) -> (class_idx, member_idx)
+    pub facade_members: FxHashMap<(String, String), Vec<(usize, usize)>>,
+    /// Top-level facade members by simple name (for wildcard/extension resolution)
+    pub facade_by_name: FxHashMap<String, Vec<(usize, usize)>>,
+    /// Subtypes map for go-to-implementation across library interfaces
+    pub subtypes: FxHashMap<String, Vec<String>>,
+    pub android_sources_dir: Option<PathBuf>,
+}
+
+impl BinaryIndex {
+    /// Index a list of `(jar_or_aar_path, optional_sources_jar)` in parallel, using a persistent on-disk cache.
+    pub fn build(
+        jars: &[(PathBuf, Option<PathBuf>)],
+        cache_dir: Option<&Path>,
+        android_sources_dir: Option<PathBuf>,
+    ) -> Self {
+        let jar_cache_dir = cache_dir.map(|d| d.join("jars"));
+        if let Some(ref d) = jar_cache_dir {
+            let _ = std::fs::create_dir_all(d);
+        }
+
+        let mut all_classes: Vec<BinaryClass> = jars
+            .par_iter()
+            .flat_map(|(jar_path, sources_jar)| {
+                load_or_index_jar(jar_path, sources_jar.as_ref(), jar_cache_dir.as_deref())
+            })
+            .collect();
+        all_classes.extend(builtin_kotlin_classes());
+
+        let mut idx = Self {
+            classes: all_classes,
+            by_fqn: FxHashMap::default(),
+            by_simple_name: FxHashMap::default(),
+            facade_members: FxHashMap::default(),
+            facade_by_name: FxHashMap::default(),
+            subtypes: FxHashMap::default(),
+            android_sources_dir,
+        };
+        idx.rebuild_maps();
+        idx
+    }
+
+    fn rebuild_maps(&mut self) {
+        self.by_fqn.clear();
+        self.by_simple_name.clear();
+        self.facade_members.clear();
+        self.facade_by_name.clear();
+        self.subtypes.clear();
+
+        for (ci, cls) in self.classes.iter().enumerate() {
+            // Keep first occurrence if duplicate FQN across jars
+            if self.by_fqn.contains_key(&cls.fqn) {
+                continue;
+            }
+            self.by_fqn.insert(cls.fqn.clone(), ci);
+            self.by_simple_name
+                .entry(cls.simple_name.clone())
+                .or_default()
+                .push(ci);
+
+            if let Some(ref sup) = cls.super_fqn {
+                self.subtypes
+                    .entry(sup.clone())
+                    .or_default()
+                    .push(cls.fqn.clone());
+            }
+            for iface in &cls.interfaces {
+                self.subtypes
+                    .entry(iface.clone())
+                    .or_default()
+                    .push(cls.fqn.clone());
+            }
+
+            if cls.kind == BinaryClassKind::FileFacade {
+                for (mi, mem) in cls.members.iter().enumerate() {
+                    self.facade_members
+                        .entry((cls.package.clone(), mem.name.clone()))
+                        .or_default()
+                        .push((ci, mi));
+                    self.facade_by_name
+                        .entry(mem.name.clone())
+                        .or_default()
+                        .push((ci, mi));
+                }
+            }
+        }
+    }
+
+    pub fn lookup_fqn(&self, fqn: &str) -> Option<&BinaryClass> {
+        self.by_fqn.get(fqn).map(|&i| &self.classes[i])
+    }
+
+    pub fn lookup_simple(&self, name: &str) -> Vec<&BinaryClass> {
+        self.by_simple_name
+            .get(name)
+            .map(|v| v.iter().map(|&i| &self.classes[i]).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn lookup_facade_member(&self, pkg: &str, name: &str) -> Vec<(&BinaryClass, &BinaryMember)> {
+        self.facade_members
+            .get(&(pkg.to_string(), name.to_string()))
+            .map(|v| {
+                v.iter()
+                    .map(|&(ci, mi)| (&self.classes[ci], &self.classes[ci].members[mi]))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn lookup_facade_by_name(&self, name: &str) -> Vec<(&BinaryClass, &BinaryMember)> {
+        self.facade_by_name
+            .get(name)
+            .map(|v| {
+                v.iter()
+                    .map(|&(ci, mi)| (&self.classes[ci], &self.classes[ci].members[mi]))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Resolve a binary class (and optional member) to a real extracted source file from `sources.jar`
+    /// or Android SDK sources, falling back to a generated readable Kotlin stub file on disk.
+    pub fn materialize_definition(
+        &self,
+        cls: &BinaryClass,
+        member_name: Option<&str>,
+        cache_dir: &Path,
+    ) -> Option<(PathBuf, u32)> {
+        // 1. Try real sources JAR
+        if let Some(ref sjar) = cls.sources_jar {
+            if let Some(res) = extract_from_sources_jar(sjar, cls, member_name, cache_dir) {
+                return Some(res);
+            }
+        }
+
+        // 2. Try Android SDK sources directory
+        if let Some(ref sdk_src) = self.android_sources_dir {
+            let rel_java = format!("{}.java", cls.fqn.replace('.', "/"));
+            let p = sdk_src.join(&rel_java);
+            if p.is_file() {
+                let line = find_decl_line_in_file(&p, member_name.unwrap_or(&cls.simple_name));
+                return Some((p, line));
+            }
+        }
+
+        // 3. Fallback: generate clean Kotlin signature stub in `.knav/cache/stubs/`
+        generate_kotlin_stub(cls, member_name, cache_dir)
+    }
+}
+
+fn load_or_index_jar(
+    jar_path: &Path,
+    sources_jar: Option<&PathBuf>,
+    jar_cache_dir: Option<&Path>,
+) -> Vec<BinaryClass> {
+    let Ok(meta) = std::fs::metadata(jar_path) else {
+        return Vec::new();
+    };
+    let size = meta.len();
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let cache_file = jar_cache_dir.map(|d| {
+        let mut h = Sha256::new();
+        h.update(jar_path.to_string_lossy().as_bytes());
+        let hex = format!("{:x}", h.finalize());
+        d.join(format!("{}.bin", &hex[..16]))
+    });
+
+    if let Some(ref cf) = cache_file {
+        if let Ok(raw) = std::fs::read(cf) {
+            if let Ok(cached) = postcard::from_bytes::<CachedJarData>(&raw) {
+                if cached.format_version == CACHE_FORMAT_VERSION
+                    && cached.size == size
+                    && cached.mtime_secs == mtime_secs
+                    && cached.sources_jar.as_ref() == sources_jar
+                {
+                    return cached.classes;
+                }
+            }
+        }
+    }
+
+    let classes = index_jar_or_aar(jar_path, sources_jar);
+
+    if let Some(ref cf) = cache_file {
+        let data = CachedJarData {
+            format_version: CACHE_FORMAT_VERSION,
+            size,
+            mtime_secs,
+            sources_jar: sources_jar.cloned(),
+            classes: classes.clone(),
+        };
+        if let Ok(encoded) = postcard::to_allocvec(&data) {
+            let tmp = cf.with_extension("bin.tmp");
+            if std::fs::write(&tmp, encoded).is_ok() {
+                let _ = std::fs::rename(&tmp, cf);
+            }
+        }
+    }
+
+    classes
+}
+
+fn index_jar_or_aar(path: &Path, sources_jar: Option<&PathBuf>) -> Vec<BinaryClass> {
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(mut archive) = ZipArchive::new(file) else {
+        return Vec::new();
+    };
+
+    if path.extension().and_then(|e| e.to_str()) == Some("aar") {
+        // AAR wraps `classes.jar` (and occasionally bundled `libs/*.jar`) inside the zip archive
+        let mut all = Vec::new();
+        let jar_names: Vec<String> = (0..archive.len())
+            .filter_map(|i| {
+                let n = archive.by_index(i).ok()?.name().to_string();
+                if n == "classes.jar" || (n.starts_with("libs/") && n.ends_with(".jar")) {
+                    Some(n)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for jname in jar_names {
+            let mut inner_bytes = Vec::new();
+            if let Ok(mut entry) = archive.by_name(&jname) {
+                if entry.read_to_end(&mut inner_bytes).is_ok() {
+                    if let Ok(mut inner) = ZipArchive::new(Cursor::new(inner_bytes)) {
+                        all.extend(read_classes_from_zip(&mut inner, path, sources_jar));
+                    }
+                }
+            }
+        }
+        return all;
+    }
+
+    read_classes_from_zip(&mut archive, path, sources_jar)
+}
+
+fn read_classes_from_zip<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    jar_path: &Path,
+    sources_jar: Option<&PathBuf>,
+) -> Vec<BinaryClass> {
+    let mut out = Vec::new();
+    let mut buf = Vec::with_capacity(4096);
+
+    for i in 0..archive.len() {
+        let Ok(mut entry) = archive.by_index(i) else {
+            continue;
+        };
+        let name = entry.name().to_string();
+        if !name.ends_with(".class") || name.ends_with("module-info.class") || name.contains("$$") {
+            continue;
+        }
+        // Skip anonymous / lambda synthetic classes like Foo$1.class
+        if is_anonymous_class_name(&name) {
+            continue;
+        }
+
+        buf.clear();
+        if entry.read_to_end(&mut buf).is_err() {
+            continue;
+        }
+
+        let Some(parsed) = parse_class_file(&buf) else {
+            continue;
+        };
+        // Keep public types AND Kotlin multi-file class parts (k=2, 4, 5) which are often package-private
+        let is_kotlin_facade_part = parsed
+            .kotlin_metadata
+            .as_ref()
+            .map_or(false, |m| matches!(m.kind, 2 | 4 | 5));
+        if (parsed.access_flags & ACC_PUBLIC) == 0 && !is_kotlin_facade_part {
+            continue;
+        }
+
+        // Split package BEFORE converting `$` nested-class separators into `.`
+        // so `androidx/compose/ui/Modifier$Companion` keeps package `androidx.compose.ui`!
+        let (package, class_part) = match parsed.internal_name.rsplit_once('/') {
+            Some((p, c)) => (p.replace('/', "."), c),
+            None => (String::new(), parsed.internal_name.as_str()),
+        };
+        let simple_name = class_part
+            .rsplit('$')
+            .next()
+            .unwrap_or(class_part)
+            .to_string();
+        let fqn = if package.is_empty() {
+            class_part.replace('$', ".")
+        } else {
+            format!("{package}.{}", class_part.replace('$', "."))
+        };
+
+        let kt_meta = parsed
+            .kotlin_metadata
+            .as_ref()
+            .map(kotlin_meta::decode_metadata);
+
+        let kind = if kt_meta.as_ref().map_or(false, |m| m.is_file_facade) || is_kotlin_facade_part {
+            BinaryClassKind::FileFacade
+        } else if kt_meta.as_ref().map_or(false, |m| m.is_object || m.is_companion) {
+            BinaryClassKind::Object
+        } else if (parsed.access_flags & ACC_ANNOTATION) != 0 {
+            BinaryClassKind::Annotation
+        } else if (parsed.access_flags & ACC_INTERFACE) != 0 {
+            BinaryClassKind::Interface
+        } else if (parsed.access_flags & ACC_ENUM) != 0 {
+            BinaryClassKind::Enum
+        } else {
+            BinaryClassKind::Class
+        };
+
+        let super_fqn = parsed
+            .super_name
+            .as_deref()
+            .filter(|&s| s != "java/lang/Object")
+            .map(map_jvm_internal_to_kotlin);
+        let interfaces: Vec<String> = parsed
+            .interfaces
+            .iter()
+            .map(|s| map_jvm_internal_to_kotlin(s))
+            .collect();
+
+        let mut members = Vec::new();
+
+        // Build overload-preserving lookup from Kotlin metadata to enrich receiver types, return types & suspend flags
+        let mut kt_func_map: FxHashMap<String, Vec<&kotlin_meta::DecodedKotlinFunction>> =
+            FxHashMap::default();
+        let mut kt_prop_map: FxHashMap<String, Vec<&kotlin_meta::DecodedKotlinProperty>> =
+            FxHashMap::default();
+        if let Some(ref km) = kt_meta {
+            for f in &km.functions {
+                kt_func_map.entry(f.name.clone()).or_default().push(f);
+            }
+            for p in &km.properties {
+                kt_prop_map.entry(p.name.clone()).or_default().push(p);
+            }
+        }
+
+        // Methods
+        for m in &parsed.methods {
+            if (m.access_flags & ACC_PUBLIC) == 0 {
+                continue;
+            }
+            if m.name == "<init>" || m.name.contains('$') {
+                continue;
+            }
+            let clean_name = strip_kotlin_mangle(&m.name);
+            let (mut params, ret) = parse_method_descriptor(&m.descriptor);
+            let is_static = (m.access_flags & ACC_STATIC) != 0;
+
+            let has_continuation = params
+                .last()
+                .map_or(false, |p| p.ends_with("kotlin.coroutines.Continuation"));
+            if has_continuation {
+                params.pop();
+            }
+
+            // Pick the best matching Kotlin function overload (matching receiver in params[0] when present)
+            let kt_info = kt_func_map.get(clean_name).and_then(|overloads| {
+                let first_simple = params
+                    .first()
+                    .map(|p| p.rsplit('.').next().unwrap_or(p));
+                overloads
+                    .iter()
+                    .copied()
+                    .find(|f| match (&f.receiver_type, first_simple) {
+                        (Some(rt), Some(fs)) if is_static => {
+                            let rs = rt.trim_end_matches('?').rsplit('.').next().unwrap_or(rt);
+                            rs == fs
+                        }
+                        (None, _) => true,
+                        _ => false,
+                    })
+                    .or_else(|| overloads.first().copied())
+            });
+
+            let is_suspend = kt_info.map_or(false, |k| k.is_suspend) || has_continuation;
+            let receiver_type = kt_info.and_then(|k| k.receiver_type.clone());
+            // When Kotlin metadata marks an extension function on a FileFacade, params[0] in JVM bytecode IS the receiver
+            let jvm_first_param = params.first().cloned();
+            if receiver_type.is_some() && is_static && !params.is_empty() {
+                params.remove(0);
+            }
+
+            let return_type = kt_info
+                .and_then(|k| k.return_type.clone())
+                .unwrap_or_else(|| ret.clone());
+
+            members.push(BinaryMember {
+                name: clean_name.to_string(),
+                is_method: true,
+                is_static,
+                is_suspend,
+                receiver_type: receiver_type.clone(),
+                param_types: params,
+                return_type: return_type.clone(),
+            });
+
+            // For Kotlin FileFacades (*Kt), extension/top-level properties like `Int.dp`, `Double.dp`,
+            // `Float.dp`, or `ViewModel.viewModelScope` compile to static `getDp(int)` / `getDp(double)` / etc.
+            if kind == BinaryClassKind::FileFacade && is_static {
+                if let Some(prop_name) = jvm_getter_to_kotlin_prop(clean_name) {
+                    let first_simple = jvm_first_param
+                        .as_deref()
+                        .map(|p| p.rsplit('.').next().unwrap_or(p));
+                    let kt_prop = kt_prop_map.get(&prop_name).and_then(|overloads| {
+                        overloads
+                            .iter()
+                            .copied()
+                            .find(|p| match (&p.receiver_type, first_simple) {
+                                (Some(rt), Some(fs)) => {
+                                    let rs = rt.trim_end_matches('?').rsplit('.').next().unwrap_or(rt);
+                                    rs == fs
+                                }
+                                (None, None) => true,
+                                _ => false,
+                            })
+                            .or_else(|| overloads.first().copied())
+                    });
+                    let prop_recv = kt_prop
+                        .and_then(|p| p.receiver_type.clone())
+                        .or(receiver_type)
+                        .or(jvm_first_param);
+                    let prop_ret = kt_prop
+                        .and_then(|p| p.return_type.clone())
+                        .unwrap_or(return_type);
+                    let already = members.iter().any(|existing| {
+                        existing.name == prop_name
+                            && !existing.is_method
+                            && existing.receiver_type == prop_recv
+                    });
+                    if !already {
+                        members.push(BinaryMember {
+                            name: prop_name,
+                            is_method: false,
+                            is_static: true,
+                            is_suspend: false,
+                            receiver_type: prop_recv,
+                            param_types: Vec::new(),
+                            return_type: prop_ret,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Fields
+        for f in &parsed.fields {
+            if (f.access_flags & ACC_PUBLIC) == 0 || f.name.contains('$') {
+                continue;
+            }
+            members.push(BinaryMember {
+                name: f.name.clone(),
+                is_method: false,
+                is_static: (f.access_flags & ACC_STATIC) != 0,
+                is_suspend: false,
+                receiver_type: None,
+                param_types: Vec::new(),
+                return_type: jvm_descriptor_to_kotlin(&f.descriptor),
+            });
+        }
+
+        // Also include Kotlin metadata properties from FileFacade / Class that might only have getters in bytecode
+        if let Some(ref km) = kt_meta {
+            for p in &km.properties {
+                if !members.iter().any(|m| m.name == p.name && !m.is_method) {
+                    members.push(BinaryMember {
+                        name: p.name.clone(),
+                        is_method: false,
+                        is_static: kind == BinaryClassKind::FileFacade,
+                        is_suspend: false,
+                        receiver_type: p.receiver_type.clone(),
+                        param_types: Vec::new(),
+                        return_type: p.return_type.clone().unwrap_or_else(|| "Any".to_string()),
+                    });
+                }
+            }
+        }
+
+        out.push(BinaryClass {
+            fqn,
+            simple_name,
+            package,
+            kind,
+            super_fqn,
+            interfaces,
+            members,
+            jar_path: jar_path.to_path_buf(),
+            sources_jar: sources_jar.cloned(),
+        });
+    }
+
+    out
+}
+
+fn is_anonymous_class_name(name: &str) -> bool {
+    for part in name.trim_end_matches(".class").split('$').skip(1) {
+        if part.chars().all(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_kotlin_mangle(name: &str) -> &str {
+    // Kotlin mangles value-class params with `-<7-char-base64>` suffix
+    if let Some((base, suffix)) = name.rsplit_once('-') {
+        if !base.is_empty() && suffix.len() == 7 {
+            return base;
+        }
+    }
+    name
+}
+
+fn jvm_getter_to_kotlin_prop(method_name: &str) -> Option<String> {
+    let rest = method_name.strip_prefix("get")?;
+    let mut chars = rest.chars();
+    let first = chars.next()?;
+    if !first.is_ascii_uppercase() {
+        return None;
+    }
+    Some(format!("{}{}", first.to_ascii_lowercase(), chars.as_str()))
+}
+
+fn extract_from_sources_jar(
+    sjar: &Path,
+    cls: &BinaryClass,
+    member_name: Option<&str>,
+    cache_dir: &Path,
+) -> Option<(PathBuf, u32)> {
+    let file = std::fs::File::open(sjar).ok()?;
+    let mut archive = ZipArchive::new(file).ok()?;
+
+    let pkg_path = cls.package.replace('.', "/");
+    let stem = cls
+        .simple_name
+        .strip_suffix("Kt")
+        .unwrap_or(&cls.simple_name);
+
+    // Candidate entry paths inside sources JAR
+    let candidates = [
+        format!("{pkg_path}/{}.kt", cls.simple_name),
+        format!("{pkg_path}/{stem}.kt"),
+        format!("{pkg_path}/{}.java", cls.simple_name),
+    ];
+
+    let mut matched_entry: Option<String> = None;
+    for c in &candidates {
+        if archive.by_name(c).is_ok() {
+            matched_entry = Some(c.clone());
+            break;
+        }
+    }
+
+    // Fallback scan for multi-platform prefixes like `commonMain/kotlin/pkg/Foo.kt`
+    if matched_entry.is_none() {
+        let kt_suffix = format!("/{stem}.kt");
+        let java_suffix = format!("/{}.java", cls.simple_name);
+        for i in 0..archive.len() {
+            if let Ok(e) = archive.by_index(i) {
+                let n = e.name();
+                if n.ends_with(&kt_suffix) || n.ends_with(&java_suffix) {
+                    matched_entry = Some(n.to_string());
+                    break;
+                }
+            }
+        }
+    }
+
+    let entry_name = matched_entry?;
+    // Guard against Zip Slip (`..` or absolute paths inside untrusted JARs)
+    let safe_rel = sanitize_zip_rel_path(&entry_name)?;
+    let mut content = String::new();
+    archive.by_name(&entry_name).ok()?.read_to_string(&mut content).ok()?;
+
+    // Namespace extracted source files by a hash of `sjar` so dependency upgrades never collide
+    let mut h = Sha256::new();
+    h.update(sjar.to_string_lossy().as_bytes());
+    let jar_hash = format!("{:x}", h.finalize());
+    let out_dir = cache_dir.join("sources").join(&jar_hash[..12]);
+    let out_path = out_dir.join(&safe_rel);
+    if let Some(parent) = out_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if !out_path.exists() {
+        let _ = std::fs::write(&out_path, &content);
+    }
+
+    let target = member_name.unwrap_or(&cls.simple_name);
+    let line = find_decl_line_in_str(&content, target);
+    Some((out_path, line))
+}
+
+fn sanitize_zip_rel_path(entry: &str) -> Option<PathBuf> {
+    let mut clean = PathBuf::new();
+    for comp in Path::new(entry).components() {
+        match comp {
+            std::path::Component::Normal(p) => clean.push(p),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn generate_kotlin_stub(
+    cls: &BinaryClass,
+    member_name: Option<&str>,
+    cache_dir: &Path,
+) -> Option<(PathBuf, u32)> {
+    let stub_dir = cache_dir.join("stubs").join(cls.package.replace('.', "/"));
+    let _ = std::fs::create_dir_all(&stub_dir);
+    let stub_path = stub_dir.join(format!("{}.kt", cls.simple_name));
+
+    let mut sb = String::new();
+    sb.push_str("// Generated decompiled signature stub by knav\n");
+    sb.push_str(&format!("// Source JAR: {}\n", cls.jar_path.display()));
+    if !cls.package.is_empty() {
+        sb.push_str(&format!("package {}\n\n", cls.package));
+    }
+
+    let kw = match cls.kind {
+        BinaryClassKind::Interface => "interface",
+        BinaryClassKind::Enum => "enum class",
+        BinaryClassKind::Annotation => "annotation class",
+        BinaryClassKind::Object => "object",
+        BinaryClassKind::FileFacade | BinaryClassKind::Class => "class",
+    };
+
+    if cls.kind != BinaryClassKind::FileFacade {
+        sb.push_str(&format!("{kw} {}", cls.simple_name));
+        let mut supers = Vec::new();
+        if let Some(ref s) = cls.super_fqn {
+            supers.push(s.as_str());
+        }
+        for i in &cls.interfaces {
+            supers.push(i.as_str());
+        }
+        if !supers.is_empty() {
+            sb.push_str(" : ");
+            sb.push_str(&supers.join(", "));
+        }
+        sb.push_str(" {\n");
+    }
+
+    let indent = if cls.kind == BinaryClassKind::FileFacade {
+        ""
+    } else {
+        "    "
+    };
+
+    let mut target_line = 0u32;
+    let mut cur_line = sb.lines().count() as u32;
+
+    for m in &cls.members {
+        if member_name == Some(m.name.as_str()) && target_line == 0 {
+            target_line = cur_line;
+        }
+        if m.is_method {
+            let susp = if m.is_suspend { "suspend " } else { "" };
+            let recv = m
+                .receiver_type
+                .as_deref()
+                .map(|r| format!("{r}."))
+                .unwrap_or_default();
+            let params = m
+                .param_types
+                .iter()
+                .enumerate()
+                .map(|(i, t)| format!("p{i}: {t}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            sb.push_str(&format!(
+                "{indent}{susp}fun {recv}{}({params}): {}\n",
+                m.name, m.return_type
+            ));
+        } else {
+            sb.push_str(&format!("{indent}val {}: {}\n", m.name, m.return_type));
+        }
+        cur_line += 1;
+    }
+
+    if cls.kind != BinaryClassKind::FileFacade {
+        sb.push_str("}\n");
+    }
+
+    let _ = std::fs::write(&stub_path, &sb);
+    let line = if target_line > 0 {
+        target_line
+    } else {
+        find_decl_line_in_str(&sb, member_name.unwrap_or(&cls.simple_name))
+    };
+    Some((stub_path, line))
+}
+
+fn find_decl_line_in_file(path: &Path, symbol: &str) -> u32 {
+    std::fs::read_to_string(path)
+        .map(|s| find_decl_line_in_str(&s, symbol))
+        .unwrap_or(0)
+}
+
+fn find_decl_line_in_str(content: &str, symbol: &str) -> u32 {
+    let patterns = [
+        format!("fun {symbol}"),
+        format!(".{symbol}("),
+        format!(".{symbol}:"),
+        format!(".{symbol} "),
+        format!("class {symbol}"),
+        format!("interface {symbol}"),
+        format!("object {symbol}"),
+        format!("val {symbol}"),
+        format!("var {symbol}"),
+        format!(" {symbol}("),
+    ];
+    for (idx, line) in content.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("//") || trimmed.starts_with('*') || trimmed.starts_with("/*") {
+            continue;
+        }
+        for pat in &patterns {
+            if line.contains(pat) {
+                return idx as u32;
+            }
+        }
+    }
+    0
+}
+
+/// Seed Kotlin compiler built-in types & core stdlib extension/top-level functions
+/// (which live in `.kotlin_builtins` rather than regular `.class` files).
+fn builtin_kotlin_classes() -> Vec<BinaryClass> {
+    let mk_mem = |name: &str, is_method: bool, ret: &str| BinaryMember {
+        name: name.to_string(),
+        is_method,
+        is_static: false,
+        is_suspend: false,
+        receiver_type: None,
+        param_types: Vec::new(),
+        return_type: ret.to_string(),
+    };
+    let mk_class = |pkg: &str, simple: &str, kind: BinaryClassKind, members: Vec<BinaryMember>| {
+        BinaryClass {
+            fqn: format!("{pkg}.{simple}"),
+            simple_name: simple.to_string(),
+            package: pkg.to_string(),
+            kind,
+            super_fqn: if simple == "Any" {
+                None
+            } else {
+                Some("kotlin.Any".to_string())
+            },
+            interfaces: Vec::new(),
+            members,
+            jar_path: PathBuf::from("<kotlin-builtins>"),
+            sources_jar: None,
+        }
+    };
+
+    let any_members = vec![
+        mk_mem("equals", true, "Boolean"),
+        mk_mem("hashCode", true, "Int"),
+        mk_mem("toString", true, "String"),
+        mk_mem("let", true, "Any"),
+        mk_mem("apply", true, "Any"),
+        mk_mem("also", true, "Any"),
+        mk_mem("run", true, "Any"),
+        mk_mem("takeIf", true, "Any?"),
+        mk_mem("takeUnless", true, "Any?"),
+    ];
+
+    let collection_members = vec![
+        mk_mem("size", false, "Int"),
+        mk_mem("isEmpty", true, "Boolean"),
+        mk_mem("isNotEmpty", true, "Boolean"),
+        mk_mem("contains", true, "Boolean"),
+        mk_mem("first", true, "Any"),
+        mk_mem("firstOrNull", true, "Any?"),
+        mk_mem("last", true, "Any"),
+        mk_mem("lastOrNull", true, "Any?"),
+        mk_mem("map", true, "List"),
+        mk_mem("mapNotNull", true, "List"),
+        mk_mem("flatMap", true, "List"),
+        mk_mem("filter", true, "List"),
+        mk_mem("filterNot", true, "List"),
+        mk_mem("forEach", true, "Unit"),
+        mk_mem("forEachIndexed", true, "Unit"),
+        mk_mem("any", true, "Boolean"),
+        mk_mem("all", true, "Boolean"),
+        mk_mem("none", true, "Boolean"),
+        mk_mem("find", true, "Any?"),
+        mk_mem("count", true, "Int"),
+        mk_mem("sortedBy", true, "List"),
+        mk_mem("distinct", true, "List"),
+        mk_mem("toList", true, "List"),
+        mk_mem("toSet", true, "Set"),
+        mk_mem("joinToString", true, "String"),
+        mk_mem("associateBy", true, "Map"),
+        mk_mem("groupBy", true, "Map"),
+    ];
+
+    let string_members = vec![
+        mk_mem("length", false, "Int"),
+        mk_mem("isEmpty", true, "Boolean"),
+        mk_mem("isNotEmpty", true, "Boolean"),
+        mk_mem("isBlank", true, "Boolean"),
+        mk_mem("isNotBlank", true, "Boolean"),
+        mk_mem("trim", true, "String"),
+        mk_mem("lowercase", true, "String"),
+        mk_mem("uppercase", true, "String"),
+        mk_mem("split", true, "List<String>"),
+        mk_mem("contains", true, "Boolean"),
+        mk_mem("startsWith", true, "Boolean"),
+        mk_mem("endsWith", true, "Boolean"),
+        mk_mem("replace", true, "String"),
+        mk_mem("substring", true, "String"),
+        mk_mem("format", true, "String"),
+    ];
+
+    let mut out = vec![
+        mk_class("kotlin", "Any", BinaryClassKind::Class, any_members),
+        mk_class("kotlin", "Unit", BinaryClassKind::Object, vec![]),
+        mk_class("kotlin", "Nothing", BinaryClassKind::Class, vec![]),
+        mk_class("kotlin", "Boolean", BinaryClassKind::Class, vec![]),
+        mk_class("kotlin", "Byte", BinaryClassKind::Class, vec![]),
+        mk_class("kotlin", "Short", BinaryClassKind::Class, vec![]),
+        mk_class("kotlin", "Int", BinaryClassKind::Class, vec![mk_mem("toLong", true, "Long"), mk_mem("toFloat", true, "Float"), mk_mem("toString", true, "String")]),
+        mk_class("kotlin", "Long", BinaryClassKind::Class, vec![mk_mem("toInt", true, "Int"), mk_mem("toString", true, "String")]),
+        mk_class("kotlin", "Float", BinaryClassKind::Class, vec![mk_mem("toInt", true, "Int")]),
+        mk_class("kotlin", "Double", BinaryClassKind::Class, vec![mk_mem("toFloat", true, "Float")]),
+        mk_class("kotlin", "Char", BinaryClassKind::Class, vec![]),
+        mk_class("kotlin", "CharSequence", BinaryClassKind::Interface, string_members.clone()),
+        mk_class("kotlin", "String", BinaryClassKind::Class, string_members),
+        mk_class("kotlin", "Throwable", BinaryClassKind::Class, vec![mk_mem("message", false, "String?"), mk_mem("cause", false, "Throwable?")]),
+        mk_class("kotlin", "Exception", BinaryClassKind::Class, vec![]),
+        mk_class("kotlin", "Array", BinaryClassKind::Class, collection_members.clone()),
+        mk_class("kotlin", "Pair", BinaryClassKind::Class, vec![mk_mem("first", false, "Any"), mk_mem("second", false, "Any")]),
+        mk_class("kotlin", "Triple", BinaryClassKind::Class, vec![mk_mem("first", false, "Any"), mk_mem("second", false, "Any"), mk_mem("third", false, "Any")]),
+        mk_class("kotlin", "Result", BinaryClassKind::Class, vec![mk_mem("isSuccess", false, "Boolean"), mk_mem("isFailure", false, "Boolean"), mk_mem("getOrNull", true, "Any?")]),
+        mk_class("kotlin", "Lazy", BinaryClassKind::Interface, vec![mk_mem("value", false, "Any")]),
+        mk_class("kotlin.collections", "Iterable", BinaryClassKind::Interface, collection_members.clone()),
+        mk_class("kotlin.collections", "Collection", BinaryClassKind::Interface, collection_members.clone()),
+        mk_class("kotlin.collections", "List", BinaryClassKind::Interface, collection_members.clone()),
+        mk_class("kotlin.collections", "MutableList", BinaryClassKind::Interface, collection_members.clone()),
+        mk_class("kotlin.collections", "Set", BinaryClassKind::Interface, collection_members.clone()),
+        mk_class("kotlin.collections", "MutableSet", BinaryClassKind::Interface, collection_members.clone()),
+        mk_class("kotlin.collections", "Map", BinaryClassKind::Interface, vec![mk_mem("size", false, "Int"), mk_mem("keys", false, "Set"), mk_mem("values", false, "Collection"), mk_mem("entries", false, "Set"), mk_mem("get", true, "Any?"), mk_mem("isEmpty", true, "Boolean")]),
+        mk_class("kotlin.collections", "MutableMap", BinaryClassKind::Interface, vec![mk_mem("put", true, "Any?"), mk_mem("remove", true, "Any?"), mk_mem("clear", true, "Unit")]),
+        mk_class("kotlin.sequences", "Sequence", BinaryClassKind::Interface, collection_members),
+    ];
+
+    // Core kotlin.* & kotlin.collections.* top-level facade functions
+    let stdlib_fns = [
+        ("kotlin", "println", "Unit"),
+        ("kotlin", "print", "Unit"),
+        ("kotlin", "require", "Unit"),
+        ("kotlin", "requireNotNull", "Any"),
+        ("kotlin", "check", "Unit"),
+        ("kotlin", "checkNotNull", "Any"),
+        ("kotlin", "error", "Nothing"),
+        ("kotlin", "TODO", "Nothing"),
+        ("kotlin", "lazy", "Lazy"),
+        ("kotlin", "with", "Any"),
+        ("kotlin", "run", "Any"),
+        ("kotlin", "repeat", "Unit"),
+        ("kotlin", "to", "Pair"),
+        ("kotlin.collections", "listOf", "List"),
+        ("kotlin.collections", "mutableListOf", "MutableList"),
+        ("kotlin.collections", "emptyList", "List"),
+        ("kotlin.collections", "setOf", "Set"),
+        ("kotlin.collections", "mutableSetOf", "MutableSet"),
+        ("kotlin.collections", "emptySet", "Set"),
+        ("kotlin.collections", "mapOf", "Map"),
+        ("kotlin.collections", "mutableMapOf", "MutableMap"),
+        ("kotlin.collections", "emptyMap", "Map"),
+        ("kotlin.collections", "buildList", "List"),
+        ("kotlin.collections", "buildSet", "Set"),
+        ("kotlin.collections", "buildMap", "Map"),
+    ];
+    let mut by_pkg: FxHashMap<&str, Vec<BinaryMember>> = FxHashMap::default();
+    for (pkg, name, ret) in stdlib_fns {
+        by_pkg.entry(pkg).or_default().push(BinaryMember {
+            name: name.to_string(),
+            is_method: true,
+            is_static: true,
+            is_suspend: false,
+            receiver_type: None,
+            param_types: Vec::new(),
+            return_type: ret.to_string(),
+        });
+    }
+    for (pkg, mems) in by_pkg {
+        out.push(mk_class(pkg, "BuiltinsKt", BinaryClassKind::FileFacade, mems));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_method_descriptors() {
+        let (params, ret) =
+            parse_method_descriptor("(Ljava/lang/String;I[Ljava/util/List;)Z");
+        assert_eq!(params, vec!["String", "Int", "Array<List>"]);
+        assert_eq!(ret, "Boolean");
+    }
+
+    #[test]
+    fn strips_kotlin_value_class_mangling() {
+        assert_eq!(strip_kotlin_mangle("padding-3ABfNKs"), "padding");
+        assert_eq!(strip_kotlin_mangle("normalMethod"), "normalMethod");
+    }
+
+    #[test]
+    fn indexes_real_android_jar_if_present() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let platforms = PathBuf::from(home).join("Library/Android/sdk/platforms");
+        if let Ok(entries) = std::fs::read_dir(&platforms) {
+            if let Some(jar) = entries
+                .flatten()
+                .map(|e| e.path().join("android.jar"))
+                .find(|p| p.is_file())
+            {
+                let idx = BinaryIndex::build(&[(jar, None)], None, None);
+                assert!(idx.classes.len() > 1000);
+                let act = idx.lookup_fqn("android.app.Activity").expect("Activity");
+                assert!(act.members.iter().any(|m| m.name == "onCreate"));
+            }
+        }
+    }
+}

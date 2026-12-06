@@ -1,0 +1,21 @@
+[package]
+name = "knav-index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+knav-android.workspace = true
+knav-binary.workspace = true
+knav-project.workspace = true
+knav-syntax.workspace = true
+postcard.workspace = true
+rayon.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+sha2.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

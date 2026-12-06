@@ -1,0 +1,225 @@
+pub mod java;
+pub mod kotlin;
+pub mod model;
+
+pub use model::*;
+use std::path::Path;
+
+pub fn parse_file(path: &Path, source: &str) -> Option<ParsedFileSummary> {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("kt" | "kts") => Some(kotlin::parse_kotlin(source)),
+        Some("java") => Some(java::parse_java(source)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_kotlin_compose_decls_extensions_and_occurrences() {
+        let src = r#"
+package com.example.ui
+
+import androidx.compose.runtime.Composable
+import com.example.core.User as AppUser
+
+/** KDoc for repo */
+interface UserRepo {
+    suspend fun getUser(id: String): AppUser
+}
+
+class DefaultUserRepo(private val source: DataSource) : UserRepo {
+    override suspend fun getUser(id: String): AppUser = source.fetch(id)
+}
+
+@Composable
+fun UserCard(repo: UserRepo, modifier: Modifier = Modifier) {
+    val label = stringResource(R.string.user_title)
+    val user = repo.getUser("1")
+    user.name.let { it.length }
+}
+
+fun Modifier.customPad(dp: Int): Modifier = this
+"#;
+        let parsed = kotlin::parse_kotlin(src);
+        assert_eq!(parsed.package, "com.example.ui");
+        assert_eq!(parsed.imports.len(), 2);
+        assert_eq!(parsed.imports[1].alias.as_deref(), Some("AppUser"));
+
+        let repo = parsed.decls.iter().find(|d| d.name == "UserRepo").unwrap();
+        assert_eq!(repo.kind, DeclKind::Interface);
+        assert_eq!(repo.doc.as_deref(), Some("KDoc for repo"));
+
+        let def_repo = parsed
+            .decls
+            .iter()
+            .find(|d| d.name == "DefaultUserRepo")
+            .unwrap();
+        assert_eq!(def_repo.supertypes, vec!["UserRepo"]);
+
+        let card = parsed.decls.iter().find(|d| d.name == "UserCard").unwrap();
+        assert!(card.modifiers.is_composable);
+        assert_eq!(card.params.len(), 2);
+
+        let ext = parsed.decls.iter().find(|d| d.name == "customPad").unwrap();
+        assert!(ext.modifiers.is_extension);
+        assert_eq!(ext.receiver_type.as_deref(), Some("Modifier"));
+
+        // Verify R.string.user_title occurrence has qualifier_chain ["R", "string"]
+        let r_occ = parsed
+            .occurrences
+            .iter()
+            .find(|o| o.name == "user_title")
+            .unwrap();
+        assert_eq!(r_occ.qualifier_chain, vec!["R", "string"]);
+    }
+
+    #[test]
+    fn extracts_java_decls_and_calls() {
+        let src = r#"
+package com.example.java;
+import java.util.List;
+public class Helper extends Base implements Runnable {
+    private final String tag = "x";
+    public void run() { System.out.println(tag); }
+}
+"#;
+        let parsed = java::parse_java(src);
+        assert_eq!(parsed.package, "com.example.java");
+        let cls = parsed.decls.iter().find(|d| d.name == "Helper").unwrap();
+        assert_eq!(cls.supertypes, vec!["Base", "Runnable"]);
+        assert!(parsed.decls.iter().any(|d| d.name == "tag" && d.kind == DeclKind::Field));
+        assert!(parsed.decls.iter().any(|d| d.name == "run" && d.kind == DeclKind::Function));
+        let println = parsed
+            .occurrences
+            .iter()
+            .find(|o| o.name == "println")
+            .unwrap();
+        assert_eq!(println.qualifier_chain, vec!["System", "out"]);
+    }
+
+    #[test]
+    fn round2_kotlin_and_java_syntax_extractors() {
+        let kt = r#"
+package com.test
+
+class Box(val id: String, raw: Int) {
+    var count: Int = 0
+        set(newVal) { field = newVal }
+    constructor(alt: String) : this(alt, 0)
+    init {
+        val initLocal = 42
+    }
+    fun mutate(other: Box) {
+        other.count = 1
+        other.count += 2
+        try {
+            val p = other to id
+        } catch (err: Exception) {
+            err.message
+        }
+        when (other) {
+            is SubBox -> other.extra
+        }
+        if (other is SubBox) {
+            other.extra
+        }
+        this@Box.count
+        super<Any>.toString()
+    }
+}
+
+enum class Mode {
+    FAST {
+        override val speed: Int = 10
+    };
+    abstract val speed: Int
+}
+"#;
+        let p = kotlin::parse_kotlin(kt);
+
+        // C2: directly_assignable_expression preserves qualifier_chain
+        let count_assigns: Vec<_> = p
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "count" && o.qualifier_chain == vec!["other"])
+            .collect();
+        assert_eq!(count_assigns.len(), 2, "expected 2 qualified count assignments, got {count_assigns:?}");
+
+        // C3: no duplicate occurrences at the exact same span for params
+        for name in ["alt", "other", "newVal", "err"] {
+            let decls: Vec<_> = p
+                .occurrences
+                .iter()
+                .filter(|o| o.name == name && o.kind == OccKind::DeclName)
+                .collect();
+            assert_eq!(decls.len(), 1, "expected 1 DeclName for {name}, got {decls:?}");
+            let dup = p
+                .occurrences
+                .iter()
+                .filter(|o| o.span == decls[0].span)
+                .count();
+            assert_eq!(dup, 1, "duplicate occurrence at exact same span for {name}");
+        }
+
+        // C4: primary ctor `val id` is a DeclKind::Property, NOT a LocalBinding
+        assert!(p.decls.iter().any(|d| d.name == "id" && d.kind == DeclKind::Property));
+        assert!(!p.locals.iter().any(|l| l.name == "id"));
+        assert!(p.locals.iter().any(|l| l.name == "raw" && l.is_param));
+
+        // H5: smart casts for both `when` and `if`
+        assert!(
+            p.smart_casts.iter().filter(|sc| sc.var_name == "other" && sc.cast_type == "SubBox").count() >= 2,
+            "expected >= 2 smart casts for `other is SubBox`, got {:?}",
+            p.smart_casts
+        );
+
+        // M1: initLocal is local, not decl; enum entry `speed` is decl, not local
+        assert!(!p.decls.iter().any(|d| d.name == "initLocal"));
+        assert!(p.locals.iter().any(|l| l.name == "initLocal"));
+        assert!(p.decls.iter().filter(|d| d.name == "speed").count() == 2);
+        assert!(!p.locals.iter().any(|l| l.name == "speed"));
+
+        // M3: catch, setter, infix, this@Box, super<Any>
+        assert!(p.locals.iter().any(|l| l.name == "err" && l.declared_type.as_deref() == Some("Exception")));
+        assert!(p.locals.iter().any(|l| l.name == "newVal"));
+        assert!(p.occurrences.iter().any(|o| o.name == "to" && o.kind == OccKind::MemberCall && o.qualifier_chain == vec!["other"]));
+        assert!(p.occurrences.iter().any(|o| o.name == "count" && o.qualifier_chain == vec!["this@Box"]));
+        assert!(p.occurrences.iter().any(|o| o.name == "toString" && o.qualifier_chain == vec!["super<Any>"]));
+
+        // M4 + C3 Java
+        let java_src = r#"
+package com.test;
+import java.util.List;
+public class J {
+    public J(String ctorArg) {}
+    public void run(List<String> items) {
+        for (String item : items) {
+            items.forEach(elem -> System.out.println(elem));
+        }
+        try {
+            Runnable r = J::helper;
+        } catch (Exception ex) {
+            ex.getMessage();
+        }
+    }
+    static void helper() {}
+}
+"#;
+        let jp = java::parse_java(java_src);
+        for name in ["ctorArg", "items", "item", "elem", "ex"] {
+            let decls: Vec<_> = jp
+                .occurrences
+                .iter()
+                .filter(|o| o.name == name && o.kind == OccKind::DeclName)
+                .collect();
+            assert_eq!(decls.len(), 1, "Java expected 1 DeclName for {name}");
+            let dup = jp.occurrences.iter().filter(|o| o.span == decls[0].span).count();
+            assert_eq!(dup, 1, "Java duplicate occurrence at exact span for {name}");
+            assert!(jp.locals.iter().any(|l| l.name == name), "Java missing LocalBinding for {name}");
+        }
+        assert!(jp.occurrences.iter().any(|o| o.name == "helper" && o.qualifier_chain == vec!["J"]));
+    }
+}

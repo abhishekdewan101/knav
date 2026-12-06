@@ -1,0 +1,26 @@
+[package]
+name = "knav-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "knav"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+knav-android.workspace = true
+knav-binary.workspace = true
+knav-index.workspace = true
+knav-lsp.workspace = true
+knav-project.workspace = true
+knav-resolve.workspace = true
+knav-syntax.workspace = true
+lsp-server.workspace = true
+lsp-types.workspace = true
+rayon.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
