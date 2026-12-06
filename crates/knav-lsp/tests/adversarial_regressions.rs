@@ -5123,3 +5123,132 @@ fun demo(items: List<String>) {
     );
     assert!(!fetch_fun.insert_text.as_deref().unwrap_or("").contains("fun fetch"));
 }
+
+#[test]
+fn r13_type_position_filtering_and_expected_type_completion() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("settings.gradle.kts"),
+        "rootProject.name = \"r13\"\ninclude(\":app\")\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    let src_path = root.join("app/src/main/kotlin/com/app/Expected.kt");
+    std::fs::write(
+        &src_path,
+        r#"package com.app
+
+enum class ThemeMode { DARK, LIGHT }
+
+sealed interface FeedState {
+    data object Loading : FeedState
+    data class Success(val count: Int) : FeedState
+}
+
+fun initFoo() {}
+fun applyTheme(mode: ThemeMode, animated: Boolean = true) {}
+
+fun load(state: FeedState, alphaOther: String, zetaMode: ThemeMode): FeedState {
+    val input = 42
+    val status = "ok"
+    val n: In
+    val xs: List<St>
+    if (state is Load) {}
+    val m: ThemeMode = DA
+    applyTheme(mode = LI)
+    val chosen: ThemeMode = 
+    return Load
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&src_path).unwrap();
+
+    let comp = |eng: &mut LspEngine, line: u32, ch: u32| -> Vec<CompletionItem> {
+        match eng
+            .handle_completion(CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(line, ch),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .unwrap()
+        {
+            CompletionResponse::List(l) => l.items,
+            CompletionResponse::Array(a) => a,
+        }
+    };
+
+    // 1. Type annotation `val n: In` -> `Int`, excludes local `input` & function `initFoo`!
+    let ty_int = comp(&mut engine, 15, 13);
+    assert!(ty_int.iter().any(|i| i.label == "Int"));
+    assert!(!ty_int.iter().any(|i| i.label == "input" || i.label == "initFoo"));
+
+    // 2. Generic type arg `val xs: List<St>` -> `String`, excludes local `status`!
+    let ty_str = comp(&mut engine, 16, 19);
+    assert!(ty_str.iter().any(|i| i.label == "String"));
+    assert!(!ty_str.iter().any(|i| i.label == "status"));
+
+    // 3. `if (state is Load)` -> surfaces `FeedState.Loading` at priority 0!
+    let is_items = comp(&mut engine, 17, 21);
+    assert!(
+        is_items.iter().any(|i| i.label == "FeedState.Loading"),
+        "expected FeedState.Loading in {:?}",
+        is_items.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // 4. Typed initializer `val m: ThemeMode = DA` -> surfaces `ThemeMode.DARK`!
+    let init_enum = comp(&mut engine, 18, 25);
+    assert!(
+        init_enum.iter().any(|i| i.label == "ThemeMode.DARK"),
+        "expected ThemeMode.DARK in {:?}",
+        init_enum.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // 5. Named arg value `applyTheme(mode = LI)` -> surfaces `ThemeMode.LIGHT`!
+    let arg_enum = comp(&mut engine, 19, 24);
+    assert!(
+        arg_enum.iter().any(|i| i.label == "ThemeMode.LIGHT"),
+        "expected ThemeMode.LIGHT in {:?}",
+        arg_enum.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // 6. Expected-type local boosting: `val chosen: ThemeMode = ` ranks `zetaMode` (ThemeMode) BEFORE `alphaOther` (String)!
+    let boosted = comp(&mut engine, 20, 28);
+    let zeta_pos = boosted
+        .iter()
+        .position(|i| i.label == "zetaMode")
+        .expect("missing zetaMode");
+    let alpha_pos = boosted
+        .iter()
+        .position(|i| i.label == "alphaOther")
+        .expect("missing alphaOther");
+    assert!(
+        zeta_pos < alpha_pos,
+        "expected ThemeMode local `zetaMode` (pos {zeta_pos}) to rank ahead of String local `alphaOther` (pos {alpha_pos})"
+    );
+
+    // 7. `return Load` inside `fun load(...): FeedState` -> surfaces `FeedState.Loading`!
+    let ret_items = comp(&mut engine, 21, 15);
+    assert!(
+        ret_items.iter().any(|i| i.label == "FeedState.Loading"),
+        "expected FeedState.Loading on return, got {:?}",
+        ret_items.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+}
