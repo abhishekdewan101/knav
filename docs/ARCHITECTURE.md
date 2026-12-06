@@ -43,7 +43,7 @@ Parallel Tree-sitter CST extractors (`brokk-tree-sitter-kotlin` + `tree-sitter-j
 - `has_non_ascii` flag enabling O(1) zero-disk-read LSP position mapping on ASCII files
 
 ### 5. `knav-index`
-In-memory workspace graph + persistent cache (`.knav/cache/workspace_files.bin`, `WORKSPACE_CACHE_VERSION = 10`):
+In-memory workspace graph + persistent cache (`.knav/cache/workspace_files.bin`, `WORKSPACE_CACHE_VERSION = 11`):
 - Fast lookup maps (`fqn_to_decls`, `name_to_decls`, `pkg_to_decls`, `extension_by_name`, `members_by_parent`, `subtypes_by_super` including import-aliased & typealias supertypes)
 - O(1) `FxHashSet<FileId>` inverted posting lists (`ident_to_files`, `alias_to_files`) for sub-millisecond workspace-wide reference pre-filtering
 - Strict `is_external` isolation (extracted library sources/stubs never pollute workspace symbol or rename tables) and `is_deleted` tombstones
@@ -56,6 +56,7 @@ Semantic navigation, type inference, references, hover, semantic tokens, and saf
 - **`resolve.rs`**: Dual-mode (`ResolveMode::Lenient` vs `Strict`) resolver supporting arity-first `pick_best_decl` / `resolve_extension_by_name` / `resolve_fqn_target`, lexical shadowing, primary-ctor `allowed_spans`, visibility enforcement (`private`/`internal`/`protected` with `TypeAlias`-aware `is_subtype_of`), Java bean getters, binary `.Companion` & named companion extensions, `enclosing_binary_dispatch_scopes` for Jetpack Compose member extensions (`RowScope.weight`, `BoxScope.align`, `LazyItemScope.animateItem`), `typealias` expansion with generics, destructuring (`Pair`/`Triple`/`data class`/`componentN`), multi-parameter generic substitution, `SmartCast` narrowing (including `typeDefinition`), unannotated property & expression-bodied function inference (`infer_decl_type`), multi-supertype `super` / `super<T>` / `this@Outer` / `enum entry` overrides, and unified primary-ctor `val`/`var` + `NamedArg` resolution (through `TypeAlias` and `operator fun invoke`).
 - **`references.rs`**: Parallel, strictly verified `find_references`, bidirectional fixed-point BFS `collect_override_family`, override-family aware `find_implementations`, `call_hierarchy_{incoming,outgoing}` (including `CallableRef`), `type_hierarchy_{supertypes,subtypes}` (including typealiases & enum entries), shared `can_rename_at` admissibility check (overload/callable-ref/shared-import/factory/parameter guards), and strictly non-overlapping `plan_rename`.
 - **`hover.rs`**: Markdown hover formatter (inferred member types, smart-cast annotations, KDoc, module path, library coordinates, XML previews) and `inlay_hints`.
+- **`completion.rs`**: Incomplete-code cursor scanner + ranked `complete_at` engine supporting dot/member chains, supertypes, smart casts, Compose dispatch-scoped extensions (`RowScope.weight`, `BoxScope.align`), workspace & binary extensions with auto-import `additionalTextEdits`, Android `R.*` & `R.string.*`, Kotlin named arguments, `@Annotation`, `import`, and O(log N) binary prefix lookups (`sorted_classes`, `sorted_facade_members`).
 - **`semantic_tokens.rs`**: LSP 3.17 `textDocument/semanticTokens/full` emitter using `ResolveMode::Strict` with custom Kotlin/Android/Compose modifiers (`composable`, `extension`, `androidResource`, `mutable`, `smartCast`, `namedArgument`, `async`, `deprecated`, `defaultLibrary`, etc.).
 
 ### 7. `knav-lsp`

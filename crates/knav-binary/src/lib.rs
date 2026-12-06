@@ -74,6 +74,10 @@ pub struct BinaryIndex {
     pub facade_by_name: FxHashMap<String, Vec<(usize, usize)>>,
     /// Subtypes map for go-to-implementation across library interfaces
     pub subtypes: FxHashMap<String, Vec<String>>,
+    /// Sorted `(simple_name_lower, class_idx)` for O(log N) autocomplete prefix lookup
+    pub sorted_classes: Vec<(String, usize)>,
+    /// Sorted `(member_name_lower, class_idx, member_idx)` for O(log N) FileFacade autocomplete
+    pub sorted_facade_members: Vec<(String, usize, usize)>,
     pub android_sources_dir: Option<PathBuf>,
 }
 
@@ -104,18 +108,22 @@ impl BinaryIndex {
             facade_members: FxHashMap::default(),
             facade_by_name: FxHashMap::default(),
             subtypes: FxHashMap::default(),
+            sorted_classes: Vec::new(),
+            sorted_facade_members: Vec::new(),
             android_sources_dir,
         };
         idx.rebuild_maps();
         idx
     }
 
-    fn rebuild_maps(&mut self) {
+    pub fn rebuild_maps(&mut self) {
         self.by_fqn.clear();
         self.by_simple_name.clear();
         self.facade_members.clear();
         self.facade_by_name.clear();
         self.subtypes.clear();
+        self.sorted_classes.clear();
+        self.sorted_facade_members.clear();
 
         for (ci, cls) in self.classes.iter().enumerate() {
             // Keep first occurrence if duplicate FQN across jars
@@ -141,6 +149,9 @@ impl BinaryIndex {
                     .push(cls.fqn.clone());
             }
 
+            if cls.kind != BinaryClassKind::FileFacade {
+                self.sorted_classes.push((cls.simple_name.to_lowercase(), ci));
+            }
             if cls.kind == BinaryClassKind::FileFacade {
                 for (mi, mem) in cls.members.iter().enumerate() {
                     self.facade_members
@@ -151,9 +162,14 @@ impl BinaryIndex {
                         .entry(mem.name.clone())
                         .or_default()
                         .push((ci, mi));
+                    self.sorted_facade_members
+                        .push((mem.name.to_lowercase(), ci, mi));
                 }
             }
         }
+        self.sorted_classes.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        self.sorted_facade_members
+            .sort_unstable_by(|a, b| a.0.cmp(&b.0));
     }
 
     pub fn lookup_fqn(&self, fqn: &str) -> Option<&BinaryClass> {
@@ -217,6 +233,74 @@ impl BinaryIndex {
             }
             for iface in &cls.interfaces {
                 queue.push(iface.clone());
+            }
+        }
+        out
+    }
+
+    /// Collect ALL non-static member extensions (`receiver_type.is_some()`) on `owner_fqn`
+    /// and its binary supertypes/interfaces (used by autocomplete inside Compose scopes like `RowScope`).
+    pub fn lookup_all_member_extensions_on(&self, owner_fqn: &str) -> Vec<(&BinaryClass, &BinaryMember)> {
+        let mut out = Vec::new();
+        let mut visited = rustc_hash::FxHashSet::default();
+        let mut queue = vec![owner_fqn.to_string()];
+        while let Some(fqn) = queue.pop() {
+            if !visited.insert(fqn.clone()) {
+                continue;
+            }
+            let Some(cls) = self.lookup_fqn(&fqn) else {
+                continue;
+            };
+            for mem in &cls.members {
+                if mem.receiver_type.is_some() {
+                    out.push((cls, mem));
+                }
+            }
+            if let Some(ref sup) = cls.super_fqn {
+                queue.push(sup.clone());
+            }
+            for iface in &cls.interfaces {
+                queue.push(iface.clone());
+            }
+        }
+        out
+    }
+
+    /// O(log N + K) prefix lookup over indexed binary classes (excluding synthetic `FileFacade`s).
+    pub fn lookup_classes_by_prefix(&self, prefix_lower: &str, limit: usize) -> Vec<&BinaryClass> {
+        let start = self
+            .sorted_classes
+            .partition_point(|(k, _)| k.as_str() < prefix_lower);
+        let mut out = Vec::new();
+        for (k, ci) in &self.sorted_classes[start..] {
+            if !k.starts_with(prefix_lower) {
+                break;
+            }
+            out.push(&self.classes[*ci]);
+            if out.len() >= limit {
+                break;
+            }
+        }
+        out
+    }
+
+    /// O(log N + K) prefix lookup over indexed Kotlin `FileFacade` top-level/extension functions & properties.
+    pub fn lookup_facade_by_prefix(
+        &self,
+        prefix_lower: &str,
+        limit: usize,
+    ) -> Vec<(&BinaryClass, &BinaryMember)> {
+        let start = self
+            .sorted_facade_members
+            .partition_point(|(k, _, _)| k.as_str() < prefix_lower);
+        let mut out = Vec::new();
+        for (k, ci, mi) in &self.sorted_facade_members[start..] {
+            if !k.starts_with(prefix_lower) {
+                break;
+            }
+            out.push((&self.classes[*ci], &self.classes[*ci].members[*mi]));
+            if out.len() >= limit {
+                break;
             }
         }
         out

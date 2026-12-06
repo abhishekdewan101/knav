@@ -814,7 +814,7 @@ fn resolve_qualified(
     None
 }
 
-fn resolve_qualifier_as_type_decl(
+pub(crate) fn resolve_qualifier_as_type_decl(
     idx: &WorkspaceIndex,
     file_id: FileId,
     chain: &[String],
@@ -861,7 +861,7 @@ fn resolve_qualifier_as_type_decl(
     Some(curr)
 }
 
-fn resolve_qualifier_as_binary_fqn(
+pub(crate) fn resolve_qualifier_as_binary_fqn(
     idx: &WorkspaceIndex,
     file_id: FileId,
     chain: &[String],
@@ -1402,7 +1402,7 @@ pub fn infer_chain_type_with_mode(
     infer_chain_type_ex(idx, file_id, chain, at_byte, enclosing, mode, depth).map(|(t, _)| t)
 }
 
-fn infer_chain_type_ex(
+pub(crate) fn infer_chain_type_ex(
     idx: &WorkspaceIndex,
     file_id: FileId,
     chain: &[String],
@@ -2910,7 +2910,7 @@ fn lookup_member_in_binary_type(
     None
 }
 
-fn ext_receiver_matches(
+pub(crate) fn ext_receiver_matches(
     idx: &WorkspaceIndex,
     ext_file: Option<FileId>,
     ext_recv_raw: &str,
@@ -3213,7 +3213,7 @@ fn resolve_extension_by_name(
 /// 2. Enclosing trailing-lambda receiver scopes (`Row { Modifier.weight(1f) }`, `Box { Modifier.align(...) }`,
 ///    or workspace functions taking `RowScope.() -> Unit`)
 /// 3. Binary supertypes of enclosing workspace classes (`class MyScope : RowScope { ... }`)
-fn enclosing_binary_dispatch_scopes(
+pub(crate) fn enclosing_binary_dispatch_scopes(
     idx: &WorkspaceIndex,
     file_id: FileId,
     from_enclosing: Option<u32>,
@@ -3576,7 +3576,7 @@ pub fn resolve_type_definition(
     }
 }
 
-fn local_allowed_at(lb: &LocalBinding, at_byte: u32) -> bool {
+pub(crate) fn local_allowed_at(lb: &LocalBinding, at_byte: u32) -> bool {
     if lb.decl_span.contains_byte(at_byte) {
         return true;
     }
@@ -3707,7 +3707,7 @@ fn enclosing_labeled_type_decl(
     None
 }
 
-fn enclosing_extension_receiver(
+pub(crate) fn enclosing_extension_receiver(
     idx: &WorkspaceIndex,
     file_id: FileId,
     mut enclosing: Option<u32>,
