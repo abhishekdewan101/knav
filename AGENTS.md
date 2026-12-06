@@ -173,11 +173,17 @@ Double-check field numbers against official `org.jetbrains.kotlin.metadata` (`me
 
 ### Fast inner loop
 ```bash
-cargo test --workspace                                      # All 56 unit, E2E, and adversarial tests
-cargo test -p knav-lsp --test adversarial_regressions       # 41-test adversarial regression suite
+cargo test --workspace                                      # All 57 unit, E2E, and adversarial tests
+cargo test -p knav-lsp --test adversarial_regressions       # 42-test adversarial regression suite
 cargo test -p knav-syntax                                   # Tree-sitter extractors + Zed highlights.scm query compile test
 cargo test -p knav-resolve                                  # Multi-module resolution tests
 cargo test -p knav-binary                                   # Bytecode + Kotlin @Metadata + stdlib/android.jar tests
+```
+
+### Real-world 6-repo corpus suite (Circuit, Metro, CatchUp, Coil, OkHttp, NowInAndroid)
+```bash
+./scripts/bench-corpus.sh                  # Auto-clones into gitignored .bench/corpus/ and enforces benchmarks/corpus/*_gate.json
+./scripts/bench-corpus.sh circuit metro    # Run a subset of repos
 ```
 
 ### Full 5-stage regression gate (REQUIRED before finishing any task)
