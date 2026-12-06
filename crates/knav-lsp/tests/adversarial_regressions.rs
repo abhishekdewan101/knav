@@ -2050,3 +2050,283 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         other => panic!("expected from_didsave, got {other:?}"),
     }
 }
+
+/// R5-C2 + C3 + M12: Inherited same-arity overload & default-param overlap rename guards;
+/// `internal class Impl(override val title: String) : PublicNamed` multi-module rename;
+/// `find_references(..., include_declaration = false)` excludes overriding/overridden declarations.
+#[test]
+fn r5_c2_c3_m12_overload_family_guard_internal_override_and_include_decl() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("settings.gradle.kts"),
+        r#"include(":api", ":impl", ":app")"#,
+    )
+    .unwrap();
+    let api_kt = root.join("api/src/main/kotlin/com/api");
+    let impl_kt = root.join("impl/src/main/kotlin/com/impl");
+    let app_kt = root.join("app/src/main/kotlin/com/app");
+    std::fs::create_dir_all(&api_kt).unwrap();
+    std::fs::create_dir_all(&impl_kt).unwrap();
+    std::fs::create_dir_all(&app_kt).unwrap();
+    std::fs::write(root.join("api/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        root.join("impl/build.gradle.kts"),
+        r#"dependencies { implementation(project(":api")) }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"dependencies { implementation(project(":api")); implementation(project(":impl")) }"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        api_kt.join("Api.kt"),
+        r#"package com.api
+interface Named {
+    val title: String
+}
+interface Repo {
+    fun fetch(id: Int): String
+    fun fetch(id: String): String
+}
+class Calc {
+    fun add(a: Int, b: Int = 0): Int = a + b
+    fun add(a: Int): Int = a
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        impl_kt.join("Impl.kt"),
+        r#"package com.impl
+import com.api.Named
+import com.api.Repo
+internal class NamedImpl(override val title: String) : Named
+class RepoImpl : Repo {
+    override fun fetch(id: Int): String = "int"
+    override fun fetch(id: String): String = "str"
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app_kt.join("App.kt"),
+        r#"package com.app
+import com.api.Named
+fun show(n: Named) = n.title
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let api_fid = engine.index.file_id_for_path(&api_kt.join("Api.kt")).unwrap();
+    let impl_fid = engine.index.file_id_for_path(&impl_kt.join("Impl.kt")).unwrap();
+
+    // C2a: Renaming `RepoImpl.fetch(id: Int)` (line 5, col 18) MUST refuse because inherited
+    // `Repo` has same-arity sibling `fetch(id: String)`!
+    assert!(
+        plan_rename(&engine.index, impl_fid, 5, 18, "loadInt").is_err(),
+        "expected refusal for inherited same-arity overload"
+    );
+
+    // C2b: Renaming `Calc.add(a: Int, b: Int = 0)` (line 9, col 9) MUST refuse because
+    // default-arg arity range [1, 2] overlaps `Calc.add(a: Int)` [1, 1]!
+    assert!(
+        plan_rename(&engine.index, api_fid, 9, 9, "sum").is_err(),
+        "expected refusal for overlapping default-arg overload"
+    );
+
+    // C3: Renaming `internal class NamedImpl(override val title)` (line 3, col 39) MUST rename
+    // across ALL 3 modules (`Api.kt`, `Impl.kt`, `App.kt`)!
+    let title_edits = plan_rename(&engine.index, impl_fid, 3, 39, "heading").unwrap();
+    assert_eq!(title_edits.len(), 3, "expected 3 cross-module edits, got {title_edits:?}");
+    assert!(title_edits.iter().any(|e| e.path.ends_with("Api.kt")));
+    assert!(title_edits.iter().any(|e| e.path.ends_with("Impl.kt")));
+    assert!(title_edits.iter().any(|e| e.path.ends_with("App.kt")));
+
+    // M12: `find_references` on `Named.title` (Api.kt line 2, col 9) with `include_declaration = false`
+    // MUST return ONLY `n.title` in `App.kt` (NOT `NamedImpl.title` declaration in `Impl.kt`)!
+    let refs_no_decl = knav_resolve::find_references(&engine.index, api_fid, 2, 9, false);
+    assert_eq!(
+        refs_no_decl.len(),
+        1,
+        "expected only 1 non-declaration ref (App.kt), got {refs_no_decl:?}"
+    );
+    assert!(refs_no_decl[0].path.ends_with("App.kt"));
+}
+
+/// R5-C4, C5, C6, H7, H10, M13: Member extension `this.member`, Kotlin `::` callable ref LHS,
+/// Java `Outer.Inner` scoped type, Companion extensions (`fun Foo.Companion.create()`),
+/// intermediate & wildcard import renames (`import a.Outer.Inner`, `import a.Outer.*`),
+/// and qualified `Box.T` not misclassified as `typeParameter`.
+#[test]
+fn r5_c4_c5_c6_h7_h10_m13_this_ext_callref_java_scoped_companion_ext_and_imports() {
+    use knav_resolve::semantic_tokens::*;
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let ka = root.join("app/src/main/kotlin/com/a");
+    let kb = root.join("app/src/main/kotlin/com/b");
+    let jv = root.join("app/src/main/java/com/j");
+    std::fs::create_dir_all(&ka).unwrap();
+    std::fs::create_dir_all(&kb).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        ka.join("Defs.kt"),
+        r#"package com.a
+class Target { val label = "t" }
+class Host {
+    val label = "h"
+    fun Target.show(): String = this.label
+    fun Target.showUnqual(): String = label
+}
+class ViewModel { fun onClick() {} }
+fun useRef(vm: ViewModel) {
+    val a = ViewModel::onClick
+    val b = vm::onClick
+}
+class Outer {
+    class Inner
+}
+class Token { companion object }
+fun Token.Companion.create(): Token = Token()
+fun makeToken() = Token.create()
+object Box { class T }
+class Holder<T> {
+    val x: Box.T? = null
+    val y: T? = null
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kb.join("Imports.kt"),
+        r#"package com.b
+import com.a.Outer.Inner
+fun f(i: Inner) {}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kb.join("WildImport.kt"),
+        r#"package com.b
+import com.a.Outer.*
+fun g(i: Inner) {}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        jv.join("Outer.java"),
+        "package com.j;\npublic class Outer { public static class Inner {} }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        jv.join("Inner.java"),
+        "package com.j;\npublic class Inner {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        jv.join("Use.java"),
+        "package com.j;\npublic class Use {\n    Outer.Inner a;\n    Inner b;\n}\n",
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let dfid = engine.index.file_id_for_path(&ka.join("Defs.kt")).unwrap();
+    let j_outer_fid = engine.index.file_id_for_path(&jv.join("Outer.java")).unwrap();
+    let j_inner_fid = engine.index.file_id_for_path(&jv.join("Inner.java")).unwrap();
+    let j_use_fid = engine.index.file_id_for_path(&jv.join("Use.java")).unwrap();
+
+    // C4: `this.label` (line 4, col 38) and unqualified `label` (line 5, col 39) in `fun Target.show()`
+    // MUST resolve to `Target.label`, NOT `Host.label`!
+    match resolve_at_with_mode(&engine.index, dfid, 4, 38, ResolveMode::Strict).expect("this.label") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.Target.label"),
+        other => panic!("expected Target.label, got {other:?}"),
+    }
+    match resolve_at_with_mode(&engine.index, dfid, 5, 39, ResolveMode::Strict).expect("unqual label") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.Target.label"),
+        other => panic!("expected Target.label, got {other:?}"),
+    }
+    // Renaming `Host.label` (line 3, col 9) MUST NOT touch `this.label`!
+    let host_edits = plan_rename(&engine.index, dfid, 3, 9, "hostLabel").unwrap();
+    assert_eq!(host_edits.len(), 1, "Host.label rename corrupted Target.show: {host_edits:?}");
+
+    // C5: `ViewModel::onClick` (line 9, col 14) and `vm::onClick` (line 10, col 13) resolve & rename!
+    match resolve_at_with_mode(&engine.index, dfid, 9, 14, ResolveMode::Strict).expect("ViewModel::onClick LHS") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.ViewModel"),
+        other => panic!("expected ViewModel, got {other:?}"),
+    }
+    match resolve_at_with_mode(&engine.index, dfid, 10, 13, ResolveMode::Strict).expect("vm::onClick LHS") {
+        ResolvedTarget::LocalVar { name, .. } => assert_eq!(name, "vm"),
+        other => panic!("expected LocalVar vm, got {other:?}"),
+    }
+    let vm_edits = plan_rename(&engine.index, dfid, 7, 7, "ScreenVm").unwrap();
+    assert!(vm_edits.iter().any(|e| e.span.start_line == 9), "rename missed ViewModel::onClick: {vm_edits:?}");
+
+    // C6: Java `Outer.Inner a;` (line 2, col 11) resolves to `com.j.Outer.Inner`, NOT `com.j.Inner`!
+    match resolve_at_with_mode(&engine.index, j_use_fid, 2, 11, ResolveMode::Strict).expect("Java Outer.Inner") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.j.Outer.Inner"),
+        other => panic!("expected com.j.Outer.Inner, got {other:?}"),
+    }
+    let top_inner_edits = plan_rename(&engine.index, j_inner_fid, 1, 14, "TopInner").unwrap();
+    assert!(
+        !top_inner_edits.iter().any(|e| e.path.ends_with("Use.java") && e.span.start_line == 2),
+        "top-level Inner rename corrupted Outer.Inner: {top_inner_edits:?}"
+    );
+    let nested_inner_edits = plan_rename(&engine.index, j_outer_fid, 1, 42, "NestedInner").unwrap();
+    assert!(
+        nested_inner_edits.iter().any(|e| e.path.ends_with("Use.java") && e.span.start_line == 2),
+        "Outer.Inner rename missed Use.java line 2: {nested_inner_edits:?}"
+    );
+
+    // H7: `Token.create()` (line 17, col 25) resolves to companion extension `com.a.create`!
+    match resolve_at_with_mode(&engine.index, dfid, 17, 25, ResolveMode::Strict).expect("Token.create") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.create"),
+        other => panic!("expected com.a.create, got {other:?}"),
+    }
+
+    // H10: Renaming `com.a.Outer` (line 12, col 7) updates BOTH `import com.a.Outer.Inner` AND `import com.a.Outer.*`!
+    let outer_edits = plan_rename(&engine.index, dfid, 12, 7, "RenamedOuter").unwrap();
+    assert!(
+        outer_edits.iter().any(|e| e.path.ends_with("Imports.kt") && e.span.start_line == 1),
+        "missed intermediate import Outer.Inner: {outer_edits:?}"
+    );
+    assert!(
+        outer_edits.iter().any(|e| e.path.ends_with("WildImport.kt") && e.span.start_line == 1),
+        "missed wildcard import Outer.*: {outer_edits:?}"
+    );
+
+    // M13: `Box.T` on line 20 MUST emit TOK_CLASS (not TOK_TYPE_PARAM), while `y: T?` on line 21 emits TOK_TYPE_PARAM!
+    let toks = collect_semantic_tokens(&engine.index, dfid);
+    let box_t_tok = toks
+        .iter()
+        .find(|t| t.span.start_line == 20 && t.span.start_col == 15)
+        .expect("Box.T token");
+    assert_eq!(box_t_tok.token_type, TOK_CLASS, "Box.T should be TOK_CLASS, not typeParameter");
+    let tp_y_tok = toks
+        .iter()
+        .find(|t| t.span.start_line == 21 && t.span.start_col == 11)
+        .expect("y: T token");
+    assert_eq!(tp_y_tok.token_type, TOK_TYPE_PARAM, "y: T should be TOK_TYPE_PARAM");
+}

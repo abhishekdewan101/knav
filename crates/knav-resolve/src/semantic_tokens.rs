@@ -108,8 +108,11 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
             continue;
         }
 
-        // 3. Type parameter references (`T`, `R`, `K`, `V` declared on enclosing class/function)
-        if occ.kind == OccKind::TypeRef && is_enclosing_type_param(&file.summary.decls, occ.enclosing_decl, &occ.name) {
+        // 3. Unqualified type parameter references (`T`, `R`, `K`, `V` declared on enclosing class/function)
+        if occ.kind == OccKind::TypeRef
+            && occ.qualifier_chain.is_empty()
+            && is_enclosing_type_param(&file.summary.decls, occ.enclosing_decl, &occ.name)
+        {
             raw.push(SemanticTokenSpan {
                 span: occ.span,
                 token_type: TOK_TYPE_PARAM,

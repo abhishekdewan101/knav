@@ -96,9 +96,6 @@
 (setter
   "set" @keyword)
 
-(primary_constructor
-  "constructor" @keyword)
-
 (secondary_constructor
   "constructor" @keyword)
 
@@ -257,9 +254,12 @@
 ; Target only jump keywords (NOT the entire returned/thrown expression)
 [
   "return"
+  "return@"
   "throw"
   "break"
+  "break@"
   "continue"
+  "continue@"
 ] @keyword.return
 
 ; Annotations (`@Composable`, `@Preview`, `@Inject`, `@file:OptIn(...)`)

@@ -110,6 +110,7 @@ impl<'a> JavaCtx<'a> {
             "method_reference" => self.handle_method_ref(node, enclosing),
             "method_invocation" => self.handle_method_invocation(node, enclosing),
             "field_access" => self.handle_field_access(node, enclosing),
+            "scoped_type_identifier" => self.handle_scoped_type(node, enclosing),
             "type_identifier" => {
                 self.occurrences.push(IdentOccurrence {
                     name: self.text(node).to_string(),
@@ -145,40 +146,113 @@ impl<'a> JavaCtx<'a> {
         }
     }
 
+    fn handle_scoped_type(&mut self, node: Node, enclosing: Option<u32>) {
+        // Flatten left-nested `scoped_type_identifier` (e.g. `com.ex.Outer.Inner`, `Outer<T>.Inner`)
+        // so each segment carries its exact `qualifier_chain` (preventing `Outer.Inner` from
+        // colliding with top-level `Inner`).
+        let mut segments: Vec<(String, TextSpan)> = Vec::new();
+        self.collect_scoped_type_segments(node, enclosing, &mut segments);
+        let mut prefix: Vec<String> = Vec::with_capacity(segments.len());
+        for (name, span) in segments {
+            if !name.is_empty() {
+                self.occurrences.push(IdentOccurrence {
+                    name: name.clone(),
+                    span,
+                    kind: OccKind::TypeRef,
+                    qualifier_chain: prefix.clone(),
+                    enclosing_decl: enclosing,
+                    arg_count: None,
+                    callee_hint: None,
+                });
+                prefix.push(name);
+            }
+        }
+    }
+
+    fn collect_scoped_type_segments(
+        &mut self,
+        node: Node,
+        enclosing: Option<u32>,
+        out: &mut Vec<(String, TextSpan)>,
+    ) {
+        match node.kind() {
+            "scoped_type_identifier" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "." {
+                        continue;
+                    }
+                    self.collect_scoped_type_segments(ch, enclosing, out);
+                }
+            }
+            "generic_type" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "type_arguments" {
+                        self.walk_node(ch, enclosing);
+                    } else {
+                        self.collect_scoped_type_segments(ch, enclosing, out);
+                    }
+                }
+            }
+            "type_identifier" | "identifier" => {
+                out.push((self.text(node).to_string(), self.span(node)));
+            }
+            _ => {
+                self.walk_node(node, enclosing);
+            }
+        }
+    }
+
+    fn collect_scoped_ident_segments<'b>(&self, node: Node<'b>, out: &mut Vec<Node<'b>>) {
+        match node.kind() {
+            "scoped_identifier" => {
+                if let Some(scope) = node.child_by_field_name("scope") {
+                    self.collect_scoped_ident_segments(scope, out);
+                }
+                if let Some(name) = node.child_by_field_name("name") {
+                    out.push(name);
+                }
+            }
+            "identifier" => out.push(node),
+            _ => {}
+        }
+    }
+
     fn handle_import(&mut self, node: Node) {
         let raw = self.text(node);
         let is_wildcard = raw.contains(".*");
         let is_static = raw.contains("import static");
         let mut path = String::new();
-        let mut last_name_node = None;
+        let mut seg_nodes: Vec<Node> = Vec::new();
 
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             if ch.kind() == "scoped_identifier" || ch.kind() == "identifier" {
                 path = self.text(ch).replace(|c: char| c.is_whitespace(), "");
-                if ch.kind() == "scoped_identifier" {
-                    last_name_node = ch.child_by_field_name("name");
-                } else {
-                    last_name_node = Some(ch);
-                }
+                self.collect_scoped_ident_segments(ch, &mut seg_nodes);
             }
         }
         if !path.is_empty() {
-            if !is_wildcard {
-                if let Some(ln) = last_name_node {
-                    let chain: Vec<String> = path
-                        .rsplit_once('.')
-                        .map(|(p, _)| p.split('.').map(|s| s.to_string()).collect())
-                        .unwrap_or_default();
-                    self.occurrences.push(IdentOccurrence {
-                        name: self.text(ln).to_string(),
-                        span: self.span(ln),
-                        kind: OccKind::ImportRef,
-                        qualifier_chain: chain,
-                        enclosing_decl: None,
-                        arg_count: None,
-                        callee_hint: None,
-                    });
+            let last_idx = seg_nodes.len().saturating_sub(1);
+            let mut prefix: Vec<String> = Vec::with_capacity(seg_nodes.len());
+            for (i, seg) in seg_nodes.into_iter().enumerate() {
+                let name = self.text(seg).to_string();
+                if !name.is_empty() {
+                    let is_type_like = name.chars().next().map_or(false, |c| c.is_uppercase());
+                    let emit = (!is_wildcard && i == last_idx) || is_type_like;
+                    if emit {
+                        self.occurrences.push(IdentOccurrence {
+                            name: name.clone(),
+                            span: self.span(seg),
+                            kind: OccKind::ImportRef,
+                            qualifier_chain: prefix.clone(),
+                            enclosing_decl: None,
+                            arg_count: None,
+                            callee_hint: None,
+                        });
+                    }
+                    prefix.push(name);
                 }
             }
             self.imports.push(ImportDecl {
