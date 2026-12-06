@@ -1,3 +1,4 @@
+pub mod code_actions;
 pub mod completion;
 pub mod hover;
 pub mod references;
@@ -6,10 +7,13 @@ pub mod semantic_tokens;
 pub mod signature_help;
 pub mod types;
 
+pub use code_actions::{code_actions_at, CodeActionEdit, CodeActionSuggestion};
 pub use completion::{
     complete_at, AutoImportEdit, CompletionCandidate, CompletionKind, CompletionResult,
 };
-pub use hover::{format_decl_signature, hover_at, inlay_hints, HoverInfo, InlayTypeHint};
+pub use hover::{
+    format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source, HoverInfo, InlayTypeHint,
+};
 pub use signature_help::{
     signature_help_at, SignatureHelpResult, SignatureItem, SignatureParamInfo,
 };

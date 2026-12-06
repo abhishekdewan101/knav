@@ -1,8 +1,9 @@
 use crate::resolve::{
-    active_smart_cast, infer_decl_type, infer_local_binding_type, resolve_at, ResolvedTarget,
+    active_smart_cast, infer_decl_type, infer_local_binding_type, resolve_at, resolve_occurrence,
+    ResolvedTarget,
 };
 use knav_index::{DeclId, FileId, WorkspaceIndex};
-use knav_syntax::{DeclKind, DeclSummary, TextSpan};
+use knav_syntax::{DeclKind, DeclSummary, OccKind, TextSpan};
 
 #[derive(Debug, Clone)]
 pub struct HoverInfo {
@@ -15,6 +16,7 @@ pub struct InlayTypeHint {
     pub line: u32,
     pub col: u32,
     pub label: String,
+    pub is_param_hint: bool,
 }
 
 pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> Option<HoverInfo> {
@@ -349,9 +351,202 @@ pub fn inlay_hints(
                     line: lb.decl_span.end_line,
                     col: lb.decl_span.end_col,
                     label,
+                    is_param_hint: false,
                 });
             }
         }
     }
     hints
+}
+
+/// Compute both inferred-type inlay hints (`: Type`) AND positional call-argument parameter hints
+/// (`param =`) across `[start_line, end_line]`.
+pub fn inlay_hints_with_source(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+    start_line: u32,
+    end_line: u32,
+) -> Vec<InlayTypeHint> {
+    let mut hints = inlay_hints(idx, file_id, start_line, end_line);
+    let f = idx.file(file_id);
+    let bytes = source_text.as_bytes();
+
+    for occ in &f.summary.occurrences {
+        if !matches!(occ.kind, OccKind::Call | OccKind::MemberCall) {
+            continue;
+        }
+        if occ.span.start_line < start_line || occ.span.start_line > end_line {
+            continue;
+        }
+        // Locate `(` immediately after call identifier (skipping optional whitespace & `<...>`)
+        let mut p = (occ.span.end_byte as usize).min(bytes.len());
+        while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        if p < bytes.len() && bytes[p] == b'<' {
+            let mut da = 0i32;
+            while p < bytes.len() {
+                match bytes[p] {
+                    b'<' => da += 1,
+                    b'>' => {
+                        da -= 1;
+                        p += 1;
+                        if da == 0 {
+                            break;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                p += 1;
+            }
+            while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                p += 1;
+            }
+        }
+        if p >= bytes.len() || bytes[p] != b'(' {
+            continue;
+        }
+        let Some(args) = extract_positional_arg_spans(source_text, p) else {
+            continue;
+        };
+        if args.is_empty() {
+            continue;
+        }
+
+        let param_names = match resolve_occurrence(idx, file_id, occ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                let d = idx.decl(did);
+                d.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
+            }
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
+                    continue;
+                };
+                if let Some(mname) = member_name {
+                    // Pick best overload by arg count that has decoded Kotlin `@Metadata` param names
+                    cls.members
+                        .iter()
+                        .filter(|m| m.is_method && m.name == mname && !m.param_names.is_empty())
+                        .min_by_key(|m| m.param_names.len().abs_diff(args.len()))
+                        .map(|m| m.param_names.clone())
+                        .unwrap_or_default()
+                } else {
+                    cls.ctor_params
+                        .iter()
+                        .min_by_key(|c| c.len().abs_diff(args.len()))
+                        .map(|c| c.iter().map(|p| p.name.clone()).collect())
+                        .unwrap_or_default()
+                }
+            }
+            _ => continue,
+        };
+        if param_names.is_empty() {
+            continue;
+        }
+
+        for (arg_idx, (arg_start_byte, arg_text, is_named)) in args.into_iter().enumerate() {
+            if is_named {
+                continue;
+            }
+            let Some(pname) = param_names.get(arg_idx) else {
+                break;
+            };
+            // Skip noisy hints: 1-char generic params or args whose identifier already matches `pname`
+            if pname.len() < 2 || arg_text == pname.as_str() || arg_text.ends_with(&format!(".{pname}")) {
+                continue;
+            }
+            let (l, c) = offset_to_line_col(source_text, arg_start_byte);
+            if l >= start_line && l <= end_line {
+                hints.push(InlayTypeHint {
+                    line: l,
+                    col: c,
+                    label: format!("{pname} ="),
+                    is_param_hint: true,
+                });
+            }
+        }
+    }
+
+    hints
+}
+
+fn extract_positional_arg_spans(text: &str, open_paren: usize) -> Option<Vec<(usize, &str, bool)>> {
+    let bytes = text.as_bytes();
+    let mut i = open_paren + 1;
+    let mut dp = 1i32;
+    let mut db = 0i32;
+    let mut dk = 0i32;
+    let mut in_str = false;
+    let mut seg_start = i;
+    let mut out = Vec::new();
+
+    while i < bytes.len() && dp > 0 {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'(' => dp += 1,
+            b')' => {
+                dp -= 1;
+                if dp == 0 {
+                    push_arg_seg(text, seg_start, i, &mut out);
+                    return Some(out);
+                }
+            }
+            b'{' => db += 1,
+            b'}' => db -= 1,
+            b'[' => dk += 1,
+            b']' => dk -= 1,
+            b',' if dp == 1 && db == 0 && dk == 0 => {
+                push_arg_seg(text, seg_start, i, &mut out);
+                seg_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn push_arg_seg<'a>(text: &'a str, start: usize, end: usize, out: &mut Vec<(usize, &'a str, bool)>) {
+    let raw = &text[start..end];
+    let trimmed_start = raw.len() - raw.trim_start().len();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    // Detect `name = expr` (ignoring `==`, `!=`, `<=`, `>=`)
+    let is_named = trimmed
+        .split_once('=')
+        .map(|(lhs, rhs)| {
+            let l = lhs.trim();
+            !l.is_empty()
+                && !rhs.starts_with('=')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        .unwrap_or(false);
+    out.push((start + trimmed_start, trimmed, is_named));
+}
+
+fn offset_to_line_col(text: &str, byte_offset: usize) -> (u32, u32) {
+    let clamped = byte_offset.min(text.len());
+    let before = &text[..clamped];
+    let line = before.bytes().filter(|&b| b == b'\n').count() as u32;
+    let col = before
+        .rfind('\n')
+        .map(|p| (clamped - p - 1) as u32)
+        .unwrap_or(clamped as u32);
+    (line, col)
 }

@@ -25,31 +25,36 @@ Reviewing code across 100+ module Android/Kotlin repositories in **Zed** or **Ne
 ### What `knav` does
 
 - **Zero-wait multi-module discovery:** Tier-0 static discovery parses `settings.gradle(.kts)`, `includeBuild`, `libs.versions.toml`, `build.gradle(.kts)` (including type-safe `projects.*` accessors), Android namespaces, `build/generated/`, `$ANDROID_HOME/platforms/android-*/android.jar`, and cached AndroidX/Compose/Coroutines `.aar`/`.jar` libraries (plus `kotlin-stdlib`) in milliseconds. Optional Tier-1 Gradle export ([`scripts/knav-export.init.gradle`](scripts/knav-export.init.gradle)) is supported for exact transitive classpaths.
-- **Native `.class` + Kotlin `@Metadata` decoding:** Pure-Rust JVMS Ch. 4 bytecode reader and Kotlin `@Metadata` protobuf decoder — inspect `Modifier.padding`, `RowScope.weight`, `BoxScope.align`, `8.dp`, `WindowInsets.safeDrawing`, `Flow.collectAsState`, `Color.Transparent`, `suspend fun delay`, and `kotlin-stdlib` extensions, jumping straight into extracted `*-sources.jar` files or synthesized Kotlin stubs.
+- **Native `.class` + Kotlin `@Metadata` decoding:** Pure-Rust JVMS Ch. 4 bytecode reader and Kotlin `@Metadata` protobuf decoder (including `ValueParameter` names, default-argument flags, constructor parameters, and inline/value-class types like `Dp`, `Color`, `TextUnit`) — inspect `Modifier.padding(horizontal: Dp = ..., vertical: Dp = ...)`, `RowScope.weight`, `BoxScope.align`, `8.dp`, `WindowInsets.safeDrawing`, `Flow.collectAsState`, `Color.Transparent`, `suspend fun delay`, and `kotlin-stdlib` extensions, jumping straight into extracted `*-sources.jar` files or synthesized Kotlin stubs.
 - **Rich Kotlin / Jetpack Compose / Android Semantic Highlighting (Zed):** Full LSP 3.17 `textDocument/semanticTokens/full` paired with upgraded Tree-sitter `highlights.scm` ([`editors/zed-extension/`](editors/zed-extension/)) — highlights `@Composable` calls/properties, `suspend` functions, extension functions/properties (including Compose scope modifiers like `Modifier.weight(1f)` and `Modifier.align(...)`), Android `R.*` resources, mutable `var` underlines, `@Deprecated` strikethrough, smart casts, and named arguments.
 - **Android resource navigation (`R.*` → XML):** Go to definition, `findReferences`, and hover previews (string/color values, namespaces, resource variants) across `R.string`, `R.drawable`, `R.color`, `R.id`, `R.dimen`, and aliased `R` imports, with live XML re-indexing on save.
 - **Jetpack Compose & Kotlin idioms:** Type inference through `StateFlow` / `collectAsState` / `remember { mutableStateOf(...) }` delegates (`by`), destructuring (`val (a, b) = pair`), `when`/`if`/early-return smart casts, multi-parameter generics (including function-typed args like `Map<(Int) -> Unit, Item>`), generic `typealias`, extension & companion-object extensions, callable references (`::`), `operator fun invoke`, Kotlin↔Java bean getters (`tag.label` → `getLabel()`), and `$ident` string templates.
 - **Semantically verified References, Hierarchies & Safe Rename:** O(1) inverted posting list (`ident_to_files`) paired with strict semantic verification (`ResolveMode::Strict`), diamond override hierarchies, cross-file named arguments, `prepareRename`/`rename` parity, and comprehensive safety guards against ambiguous overloads, callable references, shared imports, external library symbols, import aliases, and implicit `it`.
-- **Fast zero-JVM autocomplete (`textDocument/completion`):** Context-aware Zed & Neovim completions for dot/member chains, supertypes, smart casts, Compose `Modifier` & scope extensions (`Row { Modifier.weight }`, `Box { Modifier.align }`), Android `R.*` & `R.string.*` with XML value previews, Kotlin named arguments (`callee(param = )`), `@Annotation` & `import` completions, and one-keypress auto-import `additionalTextEdits` backed by O(log N) binary prefix indexes.
+- **Fast zero-JVM autocomplete, signature help & quick-fixes:**
+  - **`textDocument/completion`**: Fuzzy / camelCase ranking, type-position filtering (`val x: `, `List<`, `is `), expected-type enum/sealed/local boosting, dot/member/cast chains (`(state as Success).`), Compose `Modifier` & scope extensions (`Row { Modifier.weight }`, `Box { Modifier.align }`), Android `R.*` & `R.string.*` with XML value previews, Kotlin named arguments across workspace & binary Compose/Java-annotation APIs (`Modifier.padding(horizontal = )`, `@Config(application = )`), smart trailing-lambda snippets (`Row { $0 }`, `map { $0 }`), `override ` stub generation, `@Annotation` & package-first `import` completions, and one-keypress auto-import `additionalTextEdits`.
+  - **`textDocument/signatureHelp`**: Live parameter tooltips triggered on `(` and `,` across workspace overloads, constructors, and binary Compose/stdlib `@Metadata` APIs with positional & out-of-order named-argument highlighting.
+  - **`textDocument/codeAction`**: `Cmd+.` quick-fixes for **auto-importing** unresolved symbols (`Import com.foo.Bar` / `Import androidx.compose...`) and **implementing missing interface/abstract members** (`Implement missing members (N)`).
 - **Full inspection & editing LSP surface:**
-  - `textDocument/completion` (dot, extensions, Compose scopes, `R.*`, named args, `@Annotation`, `import`, auto-import)
+  - `textDocument/completion` (fuzzy/camelCase, type-position & expected-type, Compose scopes, `R.*`, workspace & binary `@Metadata` named args, trailing-lambda & `override` snippets, `@Annotation`, `import`, auto-import)
+  - `textDocument/signatureHelp` (multi-overload, positional & named-arg active parameter highlighting)
+  - `textDocument/codeAction` (auto-import quick-fixes & implement missing interface/abstract members)
   - `textDocument/definition` & `textDocument/typeDefinition` (smart-cast & named-param aware)
   - `textDocument/implementation` (interfaces, sealed classes, enum entries, overrides across modules)
   - `textDocument/references` (including KMP `expect`/`actual` unification across source sets)
   - `textDocument/semanticTokens/full`
   - `callHierarchy/incomingCalls` & `callHierarchy/outgoingCalls` (including `::callableRef`)
   - `typeHierarchy/supertypes` & `typeHierarchy/subtypes` (including `typealias` & enum entries)
-  - `textDocument/hover` (inferred types, KDoc, module path, library coordinates, XML previews)
-  - `textDocument/inlayHint` (inferred local variable types)
+  - `textDocument/hover` (inferred types, Kotlin `@Metadata` binary signatures, KDoc, module path, library coordinates, XML previews)
+  - `textDocument/inlayHint` (inferred local variable types + positional call parameter-name hints for workspace & binary `@Metadata` APIs)
   - `textDocument/documentSymbol` & `workspace/symbol`
   - `textDocument/prepareRename` & `textDocument/rename`
 
 ### Explicit trade-offs (what `knav` intentionally skips)
 
-To stay under ~80 ms warm startup and sub-millisecond query latency without running `kotlinc` or a JVM:
+To stay under ~85 ms warm startup and sub-millisecond query latency without running `kotlinc` or a JVM:
 - No full compiler diagnostics / red squiggles or build execution (use Gradle / CI for compilation checks).
 - No heavy compiler refactorings like extract-method / change-signature.
-- Type inference is fast and structural rather than a full Hindley-Milner / Kotlin K2 constraint solver (so expected-type-driven completion ranking and unbuilt KSP/Hilt generated classes are out of scope).
+- Type inference is fast and structural rather than a full Hindley-Milner / Kotlin K2 constraint solver (so unbuilt KSP/Hilt generated classes and full overload constraint solving are out of scope).
 
 ---
 
@@ -57,15 +62,15 @@ To stay under ~80 ms warm startup and sub-millisecond query latency without runn
 
 Measured on Apple Silicon (M-series) across **6 real-world open-source Android / Kotlin / Compose / KMP repositories** (`./scripts/bench-corpus.sh`) plus a generated 250-module Compose + Java + Android monorepo (`./scripts/run-regression.sh`):
 
-| Target Workspace | Ecosystem | Modules | Files | Binary Classes | Resolution | Cold Startup | Warm Startup | Peak RSS | Go-to-Def (p50 / p95) | Hover (p50 / p95) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **[Coil](https://github.com/coil-kt/coil)** | KMP + Compose + Android | 29 | 474 | 30,165 | **92.23%** | 636 ms | **72 ms** | 279 MB | 0.095 ms / 2.02 ms | 0.002 ms / 0.004 ms |
-| **[CatchUp](https://github.com/ZacSweers/CatchUp)** | Android (Circuit + Metro + Compose) | 34 | 210 | 22,371 | **87.46%** | 358 ms | **58 ms** | 186 MB | 0.175 ms / 1.67 ms | 0.002 ms / 0.033 ms |
-| **[OkHttp](https://github.com/square/okhttp)** | Large Kotlin + Java Interop | 35 | 631 | 28,728 | **86.86%** | 750 ms | **107 ms** | 363 MB | 0.065 ms / 2.15 ms | 0.002 ms / 0.007 ms |
-| **[Circuit](https://github.com/slackhq/circuit)** | Compose + KMP Presenter/UI | 45 | 561 | 46,638 | **86.69%** | 1,329 ms | **120 ms** | 439 MB | 0.368 ms / 1.99 ms | 0.002 ms / 0.014 ms |
-| **[NowInAndroid](https://github.com/android/nowinandroid)** | Official Compose + Hilt App | 36 | 309 | 24,348 | **85.09%** | 610 ms | **63 ms** | 228 MB | 0.003 ms / 1.27 ms | 0.001 ms / 0.004 ms |
-| **[Metro](https://github.com/ZacSweers/metro)** | Kotlin DI + Compiler Plugin + KMP | 55 | 976 | 29,405 | **83.61%** | 949 ms | **182 ms** | 515 MB | 0.003 ms / 0.13 ms | 0.002 ms / 0.043 ms |
-| **Synth250** (synthetic) | 250-Module Compose + Java Monorepo | 250 | 1,794 | 13,806 | **100.00%** | 326 ms | **83 ms** | 149 MB | 0.005 ms / 0.28 ms | 0.001 ms / 0.005 ms |
+| Target Workspace | Ecosystem | Modules | Files | Binary Classes | Resolution | Completion Top-5 / Any (p50) | Warm Startup | Peak RSS | Go-to-Def (p50 / p95) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **[Coil](https://github.com/coil-kt/coil)** | KMP + Compose + Android | 29 | 474 | 30,165 | **92.23%** | **75.8%** / 80.8% (0.34 ms) | **84 ms** | 334 MB | 0.093 ms / 2.11 ms |
+| **[CatchUp](https://github.com/ZacSweers/CatchUp)** | Android (Circuit + Metro + Compose) | 34 | 210 | 22,371 | **87.46%** | **88.3%** / 98.3% (0.22 ms) | **63 ms** | 223 MB | 0.178 ms / 1.76 ms |
+| **[OkHttp](https://github.com/square/okhttp)** | Large Kotlin + Java Interop | 35 | 631 | 28,728 | **86.86%** | **84.2%** / 89.2% (0.83 ms) | **115 ms** | 401 MB | 0.062 ms / 1.86 ms |
+| **[Circuit](https://github.com/slackhq/circuit)** | Compose + KMP Presenter/UI | 45 | 561 | 46,638 | **86.69%** | **80.8%** / 90.8% (0.54 ms) | **137 ms** | 526 MB | 0.363 ms / 2.13 ms |
+| **[NowInAndroid](https://github.com/android/nowinandroid)** | Official Compose + Hilt App | 36 | 309 | 24,348 | **85.09%** | **78.3%** / 80.8% (0.22 ms) | **69 ms** | 256 MB | 0.003 ms / 1.30 ms |
+| **[Metro](https://github.com/ZacSweers/metro)** | Kotlin DI + Compiler Plugin + KMP | 55 | 976 | 29,405 | **83.61%** | **75.8%** / 86.7% (1.61 ms) | **182 ms** | 554 MB | 0.003 ms / 0.12 ms |
+| **Synth250** (synthetic) | 250-Module Compose + Java Monorepo | 250 | 1,794 | 13,806 | **100.00%** | **100.0%** / 100.0% (0.27 ms) | **85 ms** | 181 MB | 0.006 ms / 0.12 ms |
 
 ---
 

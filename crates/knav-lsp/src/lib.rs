@@ -4,11 +4,12 @@ pub mod utf16;
 use anyhow::Result;
 use knav_index::{BuildOptions, DeclId, FileId, WorkspaceIndex};
 use knav_resolve::{
-    call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at, collect_semantic_tokens,
-    complete_at, find_implementations, find_references, format_decl_signature, hover_at,
-    inlay_hints, plan_rename, resolve_at, resolve_type_definition, signature_help_at,
-    type_hierarchy_subtypes, type_hierarchy_supertypes, CompletionKind, ResolvedTarget,
-    SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
+    call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at, code_actions_at,
+    collect_semantic_tokens, complete_at, find_implementations, find_references,
+    format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source, plan_rename, resolve_at,
+    resolve_type_definition, signature_help_at, type_hierarchy_subtypes,
+    type_hierarchy_supertypes, CompletionKind, ResolvedTarget, SEMANTIC_TOKEN_MODIFIERS,
+    SEMANTIC_TOKEN_TYPES,
 };
 use knav_syntax::{DeclKind, TextSpan};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
@@ -91,6 +92,11 @@ impl LspEngine {
                 retrigger_characters: Some(vec![",".to_string()]),
                 work_done_progress_options: Default::default(),
             }),
+            code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
+                code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+                work_done_progress_options: Default::default(),
+                resolve_provider: Some(false),
+            })),
             semantic_tokens_provider: Some(
                 SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {
                     legend: SemanticTokensLegend {
@@ -722,6 +728,75 @@ impl LspEngine {
         })
     }
 
+    pub fn handle_code_action(&mut self, params: CodeActionParams) -> Option<CodeActionResponse> {
+        let uri = params.text_document.uri;
+        let fid = self.resolve_file_id(&uri)?;
+        let (line, utf8_col) = self.lsp_pos_to_utf8(fid, params.range.start);
+        let source_text = self.open_docs.get(&fid).cloned().or_else(|| {
+            self.index
+                .get_file(fid)
+                .and_then(|f| std::fs::read_to_string(&f.path).ok())
+        })?;
+
+        let suggestions = code_actions_at(&self.index, fid, &source_text, line, utf8_col);
+        if suggestions.is_empty() {
+            return Some(Vec::new());
+        }
+        let has_non_ascii = self
+            .index
+            .get_file(fid)
+            .map_or(false, |f| f.summary.has_non_ascii);
+        let line_idx = if has_non_ascii {
+            Some(utf16::LineIndex::new(source_text))
+        } else {
+            None
+        };
+
+        let actions: Vec<CodeActionOrCommand> = suggestions
+            .into_iter()
+            .map(|sug| {
+                let edits: Vec<TextEdit> = sug
+                    .edits
+                    .into_iter()
+                    .map(|e| {
+                        let (sc, ec) = match line_idx.as_ref() {
+                            Some(li) => (
+                                li.utf8_to_utf16(e.start_line, e.start_col),
+                                li.utf8_to_utf16(e.end_line, e.end_col),
+                            ),
+                            None => (e.start_col, e.end_col),
+                        };
+                        TextEdit {
+                            range: Range::new(
+                                Position::new(e.start_line, sc),
+                                Position::new(e.end_line, ec),
+                            ),
+                            new_text: e.new_text,
+                        }
+                    })
+                    .collect();
+                let mut changes = HashMap::new();
+                changes.insert(uri.clone(), edits);
+                CodeActionOrCommand::CodeAction(CodeAction {
+                    title: sug.title,
+                    kind: Some(if sug.is_quickfix {
+                        CodeActionKind::QUICKFIX
+                    } else {
+                        CodeActionKind::REFACTOR
+                    }),
+                    edit: Some(WorkspaceEdit {
+                        changes: Some(changes),
+                        ..Default::default()
+                    }),
+                    is_preferred: Some(sug.is_preferred),
+                    ..Default::default()
+                })
+            })
+            .collect();
+
+        Some(actions)
+    }
+
     pub fn handle_semantic_tokens_full(
         &mut self,
         params: SemanticTokensParams,
@@ -788,26 +863,32 @@ impl LspEngine {
 
     pub fn handle_inlay_hints(&mut self, params: InlayHintParams) -> Option<Vec<InlayHint>> {
         let fid = self.resolve_file_id(&params.text_document.uri)?;
-        let hints = inlay_hints(
-            &self.index,
-            fid,
-            params.range.start.line,
-            params.range.end.line,
-        );
+        let source_text = self.open_docs.get(&fid).cloned().or_else(|| {
+            self.index
+                .get_file(fid)
+                .and_then(|f| std::fs::read_to_string(&f.path).ok())
+        });
+        let hints = match source_text.as_deref() {
+            Some(src) => inlay_hints_with_source(
+                &self.index,
+                fid,
+                src,
+                params.range.start.line,
+                params.range.end.line,
+            ),
+            None => inlay_hints(
+                &self.index,
+                fid,
+                params.range.start.line,
+                params.range.end.line,
+            ),
+        };
         let has_non_ascii = self
             .index
             .get_file(fid)
             .map_or(false, |f| f.summary.has_non_ascii);
         let line_idx = if has_non_ascii {
-            self.open_docs
-                .get(&fid)
-                .cloned()
-                .or_else(|| {
-                    self.index
-                        .get_file(fid)
-                        .and_then(|f| std::fs::read_to_string(&f.path).ok())
-                })
-                .map(utf16::LineIndex::new)
+            source_text.map(utf16::LineIndex::new)
         } else {
             None
         };
@@ -822,11 +903,15 @@ impl LspEngine {
                     InlayHint {
                         position: Position::new(h.line, utf16_col),
                         label: InlayHintLabel::String(h.label),
-                        kind: Some(InlayHintKind::TYPE),
+                        kind: Some(if h.is_param_hint {
+                            InlayHintKind::PARAMETER
+                        } else {
+                            InlayHintKind::TYPE
+                        }),
                         text_edits: None,
                         tooltip: None,
                         padding_left: None,
-                        padding_right: None,
+                        padding_right: if h.is_param_hint { Some(true) } else { None },
                         data: None,
                     }
                 })
@@ -1148,6 +1233,10 @@ pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
         "textDocument/signatureHelp" => {
             let p = parse_or_err!(SignatureHelpParams);
             ok_resp(id, engine.handle_signature_help(p))
+        }
+        "textDocument/codeAction" => {
+            let p = parse_or_err!(CodeActionParams);
+            ok_resp(id, engine.handle_code_action(p))
         }
         "textDocument/semanticTokens/full" => {
             let p = parse_or_err!(SemanticTokensParams);
