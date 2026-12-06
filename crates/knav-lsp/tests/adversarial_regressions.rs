@@ -5252,3 +5252,196 @@ fun load(state: FeedState, alphaOther: String, zetaMode: ThemeMode): FeedState {
         ret_items.iter().map(|i| &i.label).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn r14_code_actions_auto_import_implement_members_and_param_inlay_hints() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("settings.gradle.kts"),
+        "rootProject.name = \"r14\"\ninclude(\":app\")\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/com/other")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        root.join("app/src/main/kotlin/com/other/SpecialRepo.kt"),
+        "package com.other\nclass SpecialRepo\n",
+    )
+    .unwrap();
+
+    let src_path = root.join("app/src/main/kotlin/com/app/Main.kt");
+    std::fs::write(
+        &src_path,
+        r#"package com.app
+import androidx.compose.ui.Modifier
+
+interface DataStore {
+    val tag: String
+    suspend fun fetch(id: Int): String
+    fun clear()
+}
+
+class StoreImpl : DataStore {
+    override fun clear() {}
+}
+
+fun render(title: String, count: Int) {}
+
+fun demo(title: String) {
+    val r: SpecialRepo? = null
+    val m = Modifier.padding(16, 8)
+    render("hello", 42)
+    render(title, count = 99)
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    // 1. Verify codeActionProvider capability
+    let caps = LspEngine::server_capabilities_json();
+    assert!(caps.get("codeActionProvider").is_some());
+
+    // Inject binary Modifier + PaddingKt with Kotlin @Metadata param names
+    engine.index.binary.classes.extend([
+        BinaryClass {
+            fqn: "androidx.compose.ui.Modifier".to_string(),
+            simple_name: "Modifier".to_string(),
+            package: "androidx.compose.ui".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            jar_path: std::path::PathBuf::from("compose-ui.jar"),
+            sources_jar: None,
+        },
+        BinaryClass {
+            fqn: "androidx.compose.foundation.layout.PaddingKt".to_string(),
+            simple_name: "PaddingKt".to_string(),
+            package: "androidx.compose.foundation.layout".to_string(),
+            kind: BinaryClassKind::FileFacade,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember {
+                name: "padding".to_string(),
+                is_method: true,
+                is_static: true,
+                is_suspend: false,
+                is_composable: false,
+                is_mutable: false,
+                is_enum_entry: false,
+                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
+                param_types: vec![
+                    "androidx.compose.ui.unit.Dp".to_string(),
+                    "androidx.compose.ui.unit.Dp".to_string(),
+                ],
+                param_names: vec!["horizontal".to_string(), "vertical".to_string()],
+                param_defaults: vec![true, true],
+                return_type: "androidx.compose.ui.Modifier".to_string(),
+            }],
+            ctor_params: Vec::new(),
+            jar_path: std::path::PathBuf::from("compose-layout.jar"),
+            sources_jar: None,
+        },
+    ]);
+    engine.index.binary.rebuild_maps();
+
+    let uri = path_to_uri(&src_path).unwrap();
+    let get_actions = |eng: &mut LspEngine, line: u32, col: u32| -> Vec<CodeAction> {
+        let pos = Position::new(line, col);
+        eng.handle_code_action(CodeActionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(pos, pos),
+            context: CodeActionContext::default(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|c| match c {
+            CodeActionOrCommand::CodeAction(a) => Some(a),
+            _ => None,
+        })
+        .collect()
+    };
+
+    // 2. Auto-import on unresolved workspace class `SpecialRepo`
+    let imp_cls = get_actions(&mut engine, 16, 13);
+    let imp_action = imp_cls
+        .iter()
+        .find(|a| a.title == "Import com.other.SpecialRepo")
+        .expect("expected Import com.other.SpecialRepo quick-fix");
+    let cls_edits = &imp_action.edit.as_ref().unwrap().changes.as_ref().unwrap()[&uri];
+    assert_eq!(cls_edits[0].new_text, "import com.other.SpecialRepo\n");
+
+    // 3. Auto-import on unresolved binary extension `Modifier.padding`
+    let imp_ext = get_actions(&mut engine, 17, 23);
+    assert!(
+        imp_ext
+            .iter()
+            .any(|a| a.title == "Import androidx.compose.foundation.layout.padding"),
+        "expected Import padding quick-fix, got {:?}",
+        imp_ext.iter().map(|a| &a.title).collect::<Vec<_>>()
+    );
+
+    // 4. Implement missing members on `class StoreImpl : DataStore` (only `tag` & `fetch`, skips `clear`!)
+    let impl_acts = get_actions(&mut engine, 9, 8);
+    let impl_action = impl_acts
+        .iter()
+        .find(|a| a.title == "Implement missing members (2)")
+        .expect("expected Implement missing members (2)");
+    let stub_text = &impl_action.edit.as_ref().unwrap().changes.as_ref().unwrap()[&uri][0].new_text;
+    assert!(stub_text.contains("override suspend fun fetch(id: Int): String"));
+    assert!(stub_text.contains("override val tag: String"));
+    assert!(!stub_text.contains("fun clear"));
+
+    // 5. Parameter-name inlay hints on positional calls (workspace + binary @Metadata!), skipping named & same-name args
+    let hints = engine
+        .handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(Position::new(15, 0), Position::new(20, 0)),
+            work_done_progress_params: Default::default(),
+        })
+        .expect("expected inlay hints");
+    let param_hints: Vec<(u32, String)> = hints
+        .iter()
+        .filter(|h| h.kind == Some(InlayHintKind::PARAMETER))
+        .map(|h| {
+            let lbl = match &h.label {
+                InlayHintLabel::String(s) => s.clone(),
+                _ => String::new(),
+            };
+            (h.position.line, lbl)
+        })
+        .collect();
+    assert!(
+        param_hints.contains(&(17, "horizontal =".to_string()))
+            && param_hints.contains(&(17, "vertical =".to_string())),
+        "expected Compose @Metadata param hints on line 17, got {param_hints:?}"
+    );
+    assert!(
+        param_hints.contains(&(18, "title =".to_string()))
+            && param_hints.contains(&(18, "count =".to_string())),
+        "expected workspace param hints on line 18, got {param_hints:?}"
+    );
+    // Line 19 `render(title, count = 99)`: `title` matches param name & `count = 99` is already named -> ZERO param hints!
+    assert!(
+        !param_hints.iter().any(|(l, _)| *l == 19),
+        "expected no redundant param hints on line 19, got {param_hints:?}"
+    );
+}

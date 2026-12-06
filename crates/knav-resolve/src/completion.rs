@@ -316,13 +316,13 @@ impl CandidateCollector {
 }
 
 #[derive(Debug, Clone)]
-struct ImportAnchor {
-    insert_line: u32,
-    leading_blank: bool,
-    is_java: bool,
+pub(crate) struct ImportAnchor {
+    pub(crate) insert_line: u32,
+    pub(crate) leading_blank: bool,
+    pub(crate) is_java: bool,
 }
 
-fn compute_import_anchor(text: &str, lang: SourceLanguage) -> ImportAnchor {
+pub(crate) fn compute_import_anchor(text: &str, lang: SourceLanguage) -> ImportAnchor {
     let mut pkg_line: Option<u32> = None;
     let mut last_import_line: Option<u32> = None;
     for (i, line) in text.lines().enumerate() {
