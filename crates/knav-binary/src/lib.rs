@@ -25,6 +25,16 @@ pub enum BinaryClassKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BinaryParam {
+    pub name: String,
+    pub ty: String,
+    #[serde(default)]
+    pub has_default: bool,
+    #[serde(default)]
+    pub is_vararg: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BinaryMember {
     pub name: String,
     pub is_method: bool,
@@ -35,7 +45,121 @@ pub struct BinaryMember {
     pub is_enum_entry: bool,
     pub receiver_type: Option<String>,
     pub param_types: Vec<String>,
+    #[serde(default)]
+    pub param_names: Vec<String>,
+    #[serde(default)]
+    pub param_defaults: Vec<bool>,
     pub return_type: String,
+}
+
+impl BinaryMember {
+    /// Format method parameters for hover, completion detail, and signature help:
+    /// uses decoded Kotlin `@Metadata` parameter names, short type names, and `= ...` default markers
+    /// when available, falling back to erased JVM parameter types.
+    pub fn format_params(&self) -> String {
+        self.param_types
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| {
+                let short_ty = format_binary_type_display(ty);
+                let def = if self.param_defaults.get(i).copied().unwrap_or(false) {
+                    " = ..."
+                } else {
+                    ""
+                };
+                match self.param_names.get(i).filter(|n| !n.is_empty()) {
+                    Some(name) => format!("{name}: {short_ty}{def}"),
+                    None => format!("{short_ty}{def}"),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Format a single parameter at index `i` (used by signature help & named-arg details).
+    pub fn format_param(&self, i: usize) -> Option<String> {
+        let ty = self.param_types.get(i)?;
+        let short_ty = format_binary_type_display(ty);
+        let def = if self.param_defaults.get(i).copied().unwrap_or(false) {
+            " = ..."
+        } else {
+            ""
+        };
+        Some(match self.param_names.get(i).filter(|n| !n.is_empty()) {
+            Some(name) => format!("{name}: {short_ty}{def}"),
+            None => format!("{short_ty}{def}"),
+        })
+    }
+}
+
+/// Format a binary FQN/generic/FunctionN type cleanly for UI display (hover, completion, signature help).
+pub fn format_binary_type_display(ty: &str) -> String {
+    let trimmed = ty.trim();
+    let (core, nullable) = match trimmed.strip_suffix('?') {
+        Some(c) => (c, true),
+        None => (trimmed, false),
+    };
+    let formatted = if let Some(lt) = core.find('<') {
+        let base = &core[..lt];
+        let args_str = core[lt + 1..].strip_suffix('>').unwrap_or(&core[lt + 1..]);
+        let args = split_top_level_type_args(args_str);
+        let base_simple = base.rsplit('.').next().unwrap_or(base);
+        // Pretty-print Kotlin `FunctionN<A, B, R>` and `SuspendFunctionN<A, R>` as `(A, B) -> R`
+        let is_suspend_fn = base_simple.starts_with("SuspendFunction")
+            && base_simple["SuspendFunction".len()..].chars().all(|c| c.is_ascii_digit());
+        let is_plain_fn = base_simple.starts_with("Function")
+            && base_simple["Function".len()..].chars().all(|c| c.is_ascii_digit());
+        if (is_suspend_fn || is_plain_fn) && !args.is_empty() {
+            let ret = format_binary_type_display(args.last().unwrap());
+            let ps: Vec<String> = args[..args.len() - 1]
+                .iter()
+                .map(|a| format_binary_type_display(a))
+                .collect();
+            let susp = if is_suspend_fn { "suspend " } else { "" };
+            let fn_str = format!("{susp}({}) -> {ret}", ps.join(", "));
+            if nullable {
+                return format!("({fn_str})?");
+            }
+            return fn_str;
+        }
+        let formatted_args: Vec<String> = args
+            .iter()
+            .map(|a| format_binary_type_display(a))
+            .collect();
+        format!("{base_simple}<{}>", formatted_args.join(", "))
+    } else {
+        core.rsplit('.').next().unwrap_or(core).to_string()
+    };
+    if nullable {
+        format!("{formatted}?")
+    } else {
+        formatted
+    }
+}
+
+fn split_top_level_type_args(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'<' | b'(' => depth += 1,
+            b'>' | b')' => depth -= 1,
+            b',' if depth == 0 => {
+                let seg = s[start..i].trim();
+                if !seg.is_empty() {
+                    out.push(seg);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = s[start..].trim();
+    if !last.is_empty() {
+        out.push(last);
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,6 +171,8 @@ pub struct BinaryClass {
     pub super_fqn: Option<String>,
     pub interfaces: Vec<String>,
     pub members: Vec<BinaryMember>,
+    #[serde(default)]
+    pub ctor_params: Vec<Vec<BinaryParam>>,
     pub jar_path: PathBuf,
     pub sources_jar: Option<PathBuf>,
 }
@@ -61,7 +187,7 @@ struct CachedJarData {
     classes: Vec<BinaryClass>,
 }
 
-const CACHE_FORMAT_VERSION: u32 = 11;
+const CACHE_FORMAT_VERSION: u32 = 12;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -605,10 +731,40 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
 
             let is_suspend = kt_info.map_or(false, |k| k.is_suspend) || has_continuation;
             let receiver_type = kt_info.and_then(|k| k.receiver_type.clone());
+            // Strip trailing synthetic Compose `(Composer, Int...)` bytecode params
+            if is_composable {
+                if let Some(comp_idx) = params
+                    .iter()
+                    .position(|p| p == "androidx.compose.runtime.Composer")
+                {
+                    params.truncate(comp_idx);
+                }
+            }
             // When Kotlin metadata marks an extension function (static OR member), params[0] in JVM bytecode IS the receiver
             let jvm_first_param = params.first().cloned();
             if receiver_type.is_some() && !params.is_empty() {
                 params.remove(0);
+            }
+
+            // Prefer decoded Kotlin `@Metadata` ValueParameters (preserves parameter names,
+            // default-arg flags, and inline/value-class types like `Dp`, `Color`, `TextUnit`!)
+            let mut param_names = Vec::new();
+            let mut param_defaults = Vec::new();
+            if let Some(kf) = kt_info {
+                if kf.params.len() == kf.param_count && (!kf.params.is_empty() || params.is_empty()) {
+                    let mut kt_types = Vec::with_capacity(kf.params.len());
+                    for (i, kp) in kf.params.iter().enumerate() {
+                        param_names.push(kp.name.clone());
+                        param_defaults.push(kp.has_default);
+                        let ty = kp
+                            .ty
+                            .clone()
+                            .or_else(|| params.get(i).cloned())
+                            .unwrap_or_else(|| "Any".to_string());
+                        kt_types.push(ty);
+                    }
+                    params = kt_types;
+                }
             }
 
             let return_type = kt_info
@@ -625,6 +781,8 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                 is_enum_entry: false,
                 receiver_type: receiver_type.clone(),
                 param_types: params,
+                param_names,
+                param_defaults,
                 return_type: return_type.clone(),
             });
 
@@ -683,6 +841,8 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                                 is_enum_entry: false,
                                 receiver_type: prop_recv,
                                 param_types: Vec::new(),
+                                param_names: Vec::new(),
+                                param_defaults: Vec::new(),
                                 return_type: prop_ret,
                             });
                         }
@@ -706,6 +866,8 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                 is_enum_entry: (f.access_flags & ACC_ENUM) != 0,
                 receiver_type: None,
                 param_types: Vec::new(),
+                param_names: Vec::new(),
+                param_defaults: Vec::new(),
                 return_type: jvm_descriptor_to_kotlin(&f.descriptor),
             });
         }
@@ -735,11 +897,33 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                         is_enum_entry: false,
                         receiver_type: p.receiver_type.clone(),
                         param_types: Vec::new(),
+                        param_names: Vec::new(),
+                        param_defaults: Vec::new(),
                         return_type: p.return_type.clone().unwrap_or_else(|| "Any".to_string()),
                     });
                 }
             }
         }
+
+        let ctor_params: Vec<Vec<BinaryParam>> = kt_meta
+            .as_ref()
+            .map(|km| {
+                km.constructors
+                    .iter()
+                    .map(|cparams| {
+                        cparams
+                            .iter()
+                            .map(|p| BinaryParam {
+                                name: p.name.clone(),
+                                ty: p.ty.clone().unwrap_or_else(|| "Any".to_string()),
+                                has_default: p.has_default,
+                                is_vararg: p.is_vararg,
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
         out.push(BinaryClass {
             fqn,
@@ -749,6 +933,7 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
             super_fqn,
             interfaces,
             members,
+            ctor_params,
             jar_path: jar_path.to_path_buf(),
             sources_jar: sources_jar.cloned(),
         });
@@ -1073,6 +1258,8 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         is_enum_entry: false,
         receiver_type: None,
         param_types: Vec::new(),
+        param_names: Vec::new(),
+        param_defaults: Vec::new(),
         return_type: ret.to_string(),
     };
     let mk_class = |pkg: &str, simple: &str, kind: BinaryClassKind, members: Vec<BinaryMember>| {
@@ -1088,6 +1275,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             },
             interfaces: Vec::new(),
             members,
+            ctor_params: Vec::new(),
             jar_path: PathBuf::from("<kotlin-builtins>"),
             sources_jar: None,
         }
@@ -1160,6 +1348,8 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             is_enum_entry: false,
             receiver_type: None,
             param_types: Vec::new(),
+            param_names: Vec::new(),
+            param_defaults: Vec::new(),
             return_type: "String".to_string(),
         },
     ];
@@ -1174,6 +1364,8 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         is_enum_entry: false,
         receiver_type: None,
         param_types: Vec::new(),
+        param_names: Vec::new(),
+        param_defaults: Vec::new(),
         return_type: ret.to_string(),
     };
 
@@ -1320,6 +1512,8 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             is_enum_entry: false,
             receiver_type: recv.map(|r| r.to_string()),
             param_types: Vec::new(),
+            param_names: Vec::new(),
+            param_defaults: Vec::new(),
             return_type: ret.to_string(),
         });
     }
@@ -1398,6 +1592,20 @@ mod tests {
                 .iter()
                 .any(|(_, m)| m.receiver_type.as_deref().map_or(false, |r| r.contains("Iterable"))),
             "expected Iterable.chunked in kotlin-stdlib FileFacade"
+        );
+        assert!(
+            chunked
+                .iter()
+                .any(|(_, m)| m.param_names.iter().any(|p| p == "size")),
+            "expected Kotlin @Metadata parameter name `size` on Iterable.chunked"
+        );
+        let join = idx.lookup_facade_member("kotlin.collections", "joinToString");
+        assert!(
+            join.iter().any(|(_, m)| {
+                m.param_names.iter().any(|p| p == "separator")
+                    && m.param_defaults.iter().any(|&d| d)
+            }),
+            "expected Kotlin @Metadata parameter `separator` with default flag on joinToString"
         );
         let for_each = idx.lookup_facade_member("kotlin.collections", "forEach");
         assert!(

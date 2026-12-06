@@ -123,12 +123,16 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                             format!(
                                 "{comp}{susp}fun {recv}{}({}): {}",
                                 m.name,
-                                m.param_types.join(", "),
-                                m.return_type
+                                m.format_params(),
+                                knav_binary::format_binary_type_display(&m.return_type)
                             )
                         } else {
                             let kw = if m.is_mutable { "var" } else { "val" };
-                            format!("{comp}{kw} {recv}{}: {}", m.name, m.return_type)
+                            format!(
+                                "{comp}{kw} {recv}{}: {}",
+                                m.name,
+                                knav_binary::format_binary_type_display(&m.return_type)
+                            )
                         };
                         format!(
                             "```kotlin\n{sig}\n```\nLibrary: `{}` (`{}`)",

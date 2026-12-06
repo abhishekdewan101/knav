@@ -10,8 +10,17 @@ pub struct DecodedKotlinClassMeta {
     pub is_companion: bool,
     pub is_data: bool,
     pub is_sealed: bool,
+    pub constructors: Vec<Vec<DecodedKotlinParam>>,
     pub functions: Vec<DecodedKotlinFunction>,
     pub properties: Vec<DecodedKotlinProperty>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DecodedKotlinParam {
+    pub name: String,
+    pub ty: Option<String>,
+    pub has_default: bool,
+    pub is_vararg: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -20,6 +29,7 @@ pub struct DecodedKotlinFunction {
     pub receiver_type: Option<String>,
     pub return_type: Option<String>,
     pub param_count: usize,
+    pub params: Vec<DecodedKotlinParam>,
     pub is_suspend: bool,
 }
 
@@ -355,6 +365,16 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
                     meta.is_data = ((flags >> 10) & 1) == 1;
                 }
             }
+            (8, 2) => {
+                if let Some(cbytes) = read_len_delim(bytes, &mut pos) {
+                    let cparams = parse_constructor_proto(cbytes, strings, &type_table);
+                    if !cparams.is_empty() {
+                        meta.constructors.push(cparams);
+                    }
+                } else {
+                    break;
+                }
+            }
             (9, 2) => {
                 if let Some(fbytes) = read_len_delim(bytes, &mut pos) {
                     if let Some(f) = parse_function_proto(fbytes, strings, &type_table) {
@@ -451,6 +471,7 @@ fn parse_function_proto(
     let mut ret_type: Option<String> = None;
     let mut recv_type: Option<String> = None;
     let mut param_count = 0usize;
+    let mut params: Vec<DecodedKotlinParam> = Vec::new();
 
     while pos < bytes.len() {
         let (field, wire) = read_tag(bytes, &mut pos)?;
@@ -479,8 +500,11 @@ fn parse_function_proto(
                 }
             }
             (6, 2) => {
-                let _ = read_len_delim(bytes, &mut pos)?;
+                let pb = read_len_delim(bytes, &mut pos)?;
                 param_count += 1;
+                if let Some(vp) = parse_value_parameter_proto(pb, strings, type_table) {
+                    params.push(vp);
+                }
             }
             _ => skip_field(bytes, &mut pos, wire)?,
         }
@@ -496,7 +520,101 @@ fn parse_function_proto(
         receiver_type: recv_type,
         return_type: ret_type,
         param_count,
+        params,
         is_suspend,
+    })
+}
+
+/// Parse `ProtoBuf.Constructor` (Kotlin `metadata.proto`):
+/// - field 2: repeated `ProtoBuf.ValueParameter`
+fn parse_constructor_proto(
+    bytes: &[u8],
+    strings: &[String],
+    type_table: &[Option<String>],
+) -> Vec<DecodedKotlinParam> {
+    let mut pos = 0;
+    let mut params = Vec::new();
+    while pos < bytes.len() {
+        let Some((field, wire)) = read_tag(bytes, &mut pos) else {
+            break;
+        };
+        match (field, wire) {
+            (2, 2) => {
+                if let Some(pb) = read_len_delim(bytes, &mut pos) {
+                    if let Some(vp) = parse_value_parameter_proto(pb, strings, type_table) {
+                        params.push(vp);
+                    }
+                } else {
+                    break;
+                }
+            }
+            _ => {
+                if skip_field(bytes, &mut pos, wire).is_none() {
+                    break;
+                }
+            }
+        }
+    }
+    params
+}
+
+/// Parse `ProtoBuf.ValueParameter` (Kotlin `metadata.proto`):
+/// - field 1: flags (`DECLARES_DEFAULT_VALUE` = bit 1)
+/// - field 2: name (varint string index)
+/// - field 3: type (`ProtoBuf.Type`) / field 4: type_id (index into `TypeTable`)
+/// - field 5: vararg_element_type / field 6: vararg_element_type_id
+fn parse_value_parameter_proto(
+    bytes: &[u8],
+    strings: &[String],
+    type_table: &[Option<String>],
+) -> Option<DecodedKotlinParam> {
+    let mut pos = 0;
+    let mut flags = 0u64;
+    let mut name_idx: Option<usize> = None;
+    let mut ty: Option<String> = None;
+    let mut vararg_ty: Option<String> = None;
+
+    while pos < bytes.len() {
+        let (field, wire) = read_tag(bytes, &mut pos)?;
+        match (field, wire) {
+            (1, 0) => flags = read_varint(bytes, &mut pos)?,
+            (2, 0) => name_idx = Some(read_varint(bytes, &mut pos)? as usize),
+            (3, 2) => {
+                let tb = read_len_delim(bytes, &mut pos)?;
+                ty = parse_type_proto(tb, strings, type_table, 0);
+            }
+            (4, 0) => {
+                let tid = read_varint(bytes, &mut pos)? as usize;
+                if ty.is_none() {
+                    ty = type_table.get(tid).cloned().flatten();
+                }
+            }
+            (5, 2) => {
+                let tb = read_len_delim(bytes, &mut pos)?;
+                vararg_ty = parse_type_proto(tb, strings, type_table, 0);
+            }
+            (6, 0) => {
+                let tid = read_varint(bytes, &mut pos)? as usize;
+                if vararg_ty.is_none() {
+                    vararg_ty = type_table.get(tid).cloned().flatten();
+                }
+            }
+            _ => skip_field(bytes, &mut pos, wire)?,
+        }
+    }
+
+    let name = name_idx
+        .and_then(|i| strings.get(i))
+        .cloned()
+        .unwrap_or_default();
+    let is_vararg = vararg_ty.is_some();
+    let effective_ty = vararg_ty.or(ty);
+    let has_default = ((flags >> 1) & 1) == 1;
+    Some(DecodedKotlinParam {
+        name,
+        ty: effective_ty,
+        has_default,
+        is_vararg,
     })
 }
 
