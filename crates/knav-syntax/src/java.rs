@@ -104,6 +104,7 @@ impl<'a> JavaCtx<'a> {
             "constructor_declaration" => self.handle_constructor(node, enclosing),
             "field_declaration" => self.handle_field(node, enclosing),
             "local_variable_declaration" => self.handle_local_var(node, enclosing),
+            "try_with_resources_statement" => self.handle_try_with_resources(node, enclosing),
             "enhanced_for_statement" => self.handle_enhanced_for(node, enclosing),
             "catch_clause" => self.handle_catch_clause(node, enclosing),
             "lambda_expression" => self.handle_lambda(node, enclosing),
@@ -661,6 +662,70 @@ impl<'a> JavaCtx<'a> {
         }
     }
 
+    fn handle_try_with_resources(&mut self, node: Node, enclosing: Option<u32>) {
+        let scope_span = self.span(node);
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "resource_specification" {
+                let mut rc = ch.walk();
+                for res in ch.children(&mut rc) {
+                    if res.kind() == "resource" {
+                        let (_, _, is_final) = self.extract_mods(res);
+                        let ty = res
+                            .child_by_field_name("type")
+                            .map(|t| self.text(t).trim().to_string())
+                            .filter(|t| t != "var");
+                        let name_node = res.child_by_field_name("name");
+                        let val_node = res.child_by_field_name("value");
+                        let init_hint = val_node
+                            .and_then(|v| self.extract_java_chain(v))
+                            .map(|segments| InitExprHint::Chain {
+                                segments,
+                                last_is_call: false,
+                            });
+                        let visible_from = res.end_byte() as u32;
+                        if let Some(nn) = name_node {
+                            let name = self.text(nn).to_string();
+                            let span = self.span(nn);
+                            self.locals.push(LocalBinding {
+                                name: name.clone(),
+                                decl_span: span,
+                                scope_span,
+                                visible_from_byte: visible_from.max(span.end_byte),
+                                declared_type: ty,
+                                init_hint,
+                                is_param: false,
+                                is_implicit: false,
+                                is_mutable: !is_final,
+                                allowed_spans: Vec::new(),
+                            });
+                            self.occurrences.push(IdentOccurrence {
+                                name,
+                                span,
+                                kind: OccKind::DeclName,
+                                qualifier_chain: Vec::new(),
+                                enclosing_decl: enclosing,
+                                arg_count: None,
+                                callee_hint: None,
+                            });
+                        }
+                        let name_id = name_node.map(|n| n.id());
+                        let mut subc = res.walk();
+                        for sub in res.children(&mut subc) {
+                            if Some(sub.id()) != name_id {
+                                self.walk_node(sub, enclosing);
+                            }
+                        }
+                    } else {
+                        self.walk_node(res, enclosing);
+                    }
+                }
+            } else {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
     fn handle_enhanced_for(&mut self, node: Node, enclosing: Option<u32>) {
         let scope_span = self.span(node);
         let ty = node
@@ -1000,6 +1065,26 @@ impl<'a> JavaCtx<'a> {
                 } else {
                     Some(v)
                 }
+            }
+            "object_creation_expression" => {
+                let ty = node.child_by_field_name("type")?;
+                let mut parts = Vec::new();
+                collect_scoped_java_type_parts(ty, self.bytes, &mut parts);
+                if let Some(last) = parts.last_mut() {
+                    last.push_str("()");
+                    Some(parts)
+                } else {
+                    None
+                }
+            }
+            "parenthesized_expression" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.is_named() && !matches!(ch.kind(), "line_comment" | "block_comment") {
+                        return self.extract_java_chain(ch);
+                    }
+                }
+                None
             }
             _ => None,
         }

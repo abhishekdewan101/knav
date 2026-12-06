@@ -3851,3 +3851,471 @@ fun test(h: Holder, raw: ByteArray, s: String?) {
             if member_name.as_deref() == Some("also")
     ));
 }
+
+/// R9-C1, H1, H5, H6, M1, M3, M4, M5:
+/// - Cyclic destructuring `val (a) = Loop(); operator fun component1() = a` must NOT stack-overflow.
+/// - `.apply`/`.also`/`.takeIf`/`Map.orEmpty()`/`Set.orEmpty()` preserve exact receiver types & generic args.
+/// - Strict `findReferences`/`rename` resolve inside workspace trailing lambdas (`withItem { it.title }`).
+/// - Nullable function-typed params (`(() -> Unit)?`, `((Int, String) -> Unit)?`) work in `function_arity`.
+/// - `NamedArg` works on `object`/`companion object` `operator fun invoke` and chained `getGreeter()(greeting = ...)`.
+/// - `Outer<Alpha>.Inner<Beta>` resolves `Inner`'s generic param `B` -> `Beta`; `suspend`/receiver/nullable fn types work.
+/// - Java `new Request.Builder().url(url).build()` chains & `try (Response r = ...)` locals resolve cleanly.
+/// - Binary `static_only` blocks invalid `import kotlin.String.length`, `String.length`, `Int.toLong()` while keeping `Int.MAX_VALUE`.
+#[test]
+fn r9_c1_h1_h5_h6_m1_m3_m4_m5_cyclic_destructure_builtins_lambdas_fn_types_java_and_static_only() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/demo");
+    let jdir = root.join("app/src/main/java/demo");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jdir).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kt.join("Main.kt"),
+        r#"package demo
+import kotlin.String.length
+
+fun cyclicDestructure() {
+    val (a) = Loop()
+    class Loop {
+        operator fun component1() = a
+    }
+    a.hashCode()
+}
+
+class User(val name: String)
+class Box<V>(val value: V) { fun boxMethod(): Int = 42 }
+fun testBuiltins(u: User, b: Box<User>, m: Map<String, User>?, s: Set<User>?) {
+    val a1 = u.apply { }
+    val n1 = a1.name
+    val n2 = u.apply { }.name
+    val a2 = u.also { }
+    val n3 = a2.name
+    val b1 = b.apply { }
+    val bm = b1.boxMethod()
+    val m1 = m.orEmpty()
+    val mv = m1.values.first().name
+    val s1 = s.orEmpty()
+    val sv = s1.first().name
+}
+
+class Item(val title: String)
+fun withItem(block: (Item) -> Unit) {}
+fun withSuspendItem(block: suspend (Item) -> Unit) {}
+fun testLambdas() {
+    withItem { it.title }
+    withItem { item -> item.title }
+    withSuspendItem { it.title }
+}
+
+fun testNullableFn(onClick: (() -> Unit)?, onPair: ((Int, String) -> Unit)?) {
+    if (onClick != null) { onClick() }
+    if (onPair != null) { onPair(1, "a") }
+}
+
+object GreeterObj { operator fun invoke(greeting: String) = greeting }
+class BuilderCls { companion object { operator fun invoke(label: String) = BuilderCls() } }
+fun getGreeter(): GreeterObj = GreeterObj
+fun testInvokeNamed() {
+    GreeterObj(greeting = "hello")
+    BuilderCls(label = "ok")
+    getGreeter()(greeting = "hi")
+}
+
+class Alpha { fun onlyAlpha() = 1 }
+class Beta { fun onlyBeta() = 2 }
+class Outer<A> { inner class Inner<B>(val value: B) }
+fun testNestedGeneric(x: Outer<Alpha>.Inner<Beta>) {
+    val v = x.value
+    v.onlyBeta()
+}
+
+fun testStaticOnly() {
+    val bad1 = String.length
+    val bad2 = Int.toLong()
+    val good = Int.MAX_VALUE
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        jdir.join("GetExample.java"),
+        r#"package demo;
+public class GetExample {
+    public static class Request {
+        public static class Builder {
+            public Builder url(String u) { return this; }
+            public Request build() { return new Request(); }
+        }
+    }
+    public static class Response implements AutoCloseable {
+        public String body() { return ""; }
+        public void close() {}
+    }
+    public Response execute(Request r) { return new Response(); }
+    public String run(String u) {
+        Request req = new Request.Builder()
+            .url(u)
+            .build();
+        try (Response resp = execute(req)) {
+            return resp.body();
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fkt = engine.index.file_id_for_path(&kt.join("Main.kt")).unwrap();
+    let fjava = engine.index.file_id_for_path(&jdir.join("GetExample.java")).unwrap();
+
+    // C1: Cyclic destructuring must NOT stack-overflow on hover or inlay hints!
+    let _ = knav_resolve::hover_at(&engine.index, fkt, 8, 4);
+    let _ = knav_resolve::inlay_hints(&engine.index, fkt, 0, 10);
+
+    // H1: `.apply`, `.also`, `Box<User>.apply`, `Map.orEmpty()`, `Set.orEmpty()` preserve exact types!
+    let name_refs = find_references(&engine.index, fkt, 11, 16, true);
+    assert_eq!(
+        name_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(),
+        vec![11, 15, 16, 18, 22, 24],
+        "expected User.name refs across apply/also/orEmpty: {name_refs:?}"
+    );
+    let bm_refs = find_references(&engine.index, fkt, 12, 34, true);
+    assert_eq!(bm_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![12, 20]);
+
+    // H5 + M3: Strict references/rename find `it.title` and `item.title` in regular & `suspend` workspace lambdas!
+    let title_refs = find_references(&engine.index, fkt, 27, 16, true);
+    assert_eq!(
+        title_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(),
+        vec![27, 31, 32, 33]
+    );
+
+    // H6: Nullable function-typed params `onClick()` and `onPair(1, "a")` unify in Strict references/rename!
+    let click_refs = find_references(&engine.index, fkt, 36, 20, true);
+    assert_eq!(click_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![36, 37, 37]);
+    let pair_refs = find_references(&engine.index, fkt, 36, 44, true);
+    assert_eq!(pair_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![36, 38, 38]);
+
+    // M1: `NamedArg` through `object` invoke, `companion object` invoke, and `getGreeter()(greeting = ...)`!
+    let greet_refs = find_references(&engine.index, fkt, 41, 41, true);
+    assert_eq!(
+        greet_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(),
+        vec![41, 41, 45, 47]
+    );
+    let label_refs = find_references(&engine.index, fkt, 42, 59, true);
+    assert_eq!(
+        label_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(),
+        vec![42, 46]
+    );
+
+    // M3: `Outer<Alpha>.Inner<Beta>` resolves `v.onlyBeta()` in Strict mode!
+    let beta_refs = find_references(&engine.index, fkt, 51, 18, true);
+    assert_eq!(beta_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![51, 55]);
+
+    // M4: Java `new Request.Builder().url(u).build()` and `try (Response resp = ...)` resolve in Strict mode!
+    let url_refs = find_references(&engine.index, fjava, 4, 28, true);
+    assert_eq!(url_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![4, 15]);
+    let build_refs = find_references(&engine.index, fjava, 5, 28, true);
+    assert_eq!(build_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![5, 16]);
+    let body_refs = find_references(&engine.index, fjava, 9, 23, true);
+    assert_eq!(body_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![9, 18]);
+
+    // M5: `import kotlin.String.length`, `String.length`, `Int.toLong()` return None; `Int.MAX_VALUE` resolves!
+    assert!(resolve_at(&engine.index, fkt, 1, 22).is_none());
+    assert!(resolve_at(&engine.index, fkt, 59, 23).is_none());
+    assert!(resolve_at(&engine.index, fkt, 60, 20).is_none());
+    assert!(matches!(
+        resolve_at(&engine.index, fkt, 61, 20),
+        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+            if fqn == "kotlin.Int" && member_name.as_deref() == Some("MAX_VALUE")
+    ));
+}
+
+/// R9-H2, H3, H4, H7: KMP `expect`/`actual` unification across source sets (classes, members, functions),
+/// aliased-import overload rename guard, class-ctor vs factory-function `NamedArg` param collision guard,
+/// and object member co-scoped with cross-package imported overload inside the object's file.
+#[test]
+fn r9_h2_h3_h4_h7_kmp_expect_actual_aliased_overload_factory_param_and_object_coimport() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let common_kt = root.join("app/src/commonMain/kotlin/demo");
+    let jvm_kt = root.join("app/src/jvmMain/kotlin/demo");
+    let p1_kt = root.join("app/src/main/kotlin/p1");
+    let p2_kt = root.join("app/src/main/kotlin/p2");
+    std::fs::create_dir_all(&common_kt).unwrap();
+    std::fs::create_dir_all(&jvm_kt).unwrap();
+    std::fs::create_dir_all(&p1_kt).unwrap();
+    std::fs::create_dir_all(&p2_kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        common_kt.join("Platform.kt"),
+        r#"package demo
+expect class Platform() {
+    val label: String
+    fun greet(who: String): String
+}
+expect fun platformId(): String
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        jvm_kt.join("PlatformJvm.kt"),
+        r#"package demo
+actual class Platform actual constructor() {
+    actual val label: String = "jvm"
+    actual fun greet(who: String): String = "hi $who"
+}
+actual fun platformId(): String = "jvm-id"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        common_kt.join("UsePlatform.kt"),
+        r#"package demo
+fun usePlatform(): String {
+    val p = Platform()
+    return p.label + p.greet("Ada") + platformId()
+}
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        p1_kt.join("Guards.kt"),
+        r#"package p1
+import p2.process
+
+fun foo(a: Int): Int = a
+fun foo(a: Int, b: Int): Int = a + b
+
+class Person(val name: Int)
+fun Person(name: String): Person = Person(name.length)
+fun usePerson() {
+    val p = Person(name = "Ada")
+}
+
+object Worker {
+    fun process(x: Int): Int = x
+    fun run() {
+        process(1)
+        process("hi")
+    }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        p2_kt.join("Other.kt"),
+        r#"package p2
+import p1.foo as myFoo
+
+fun useAlias(): Int = myFoo(1) + myFoo(1, 2)
+fun process(s: String): Int = s.length
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fcommon = engine.index.file_id_for_path(&common_kt.join("Platform.kt")).unwrap();
+    let fjvm = engine.index.file_id_for_path(&jvm_kt.join("PlatformJvm.kt")).unwrap();
+    let fp1 = engine.index.file_id_for_path(&p1_kt.join("Guards.kt")).unwrap();
+
+    // H2: KMP `expect`/`actual` class, property, method, and top-level function ALL unify across source sets!
+    let plat_edits = plan_rename(&engine.index, fcommon, 1, 14, "HostPlatform").unwrap();
+    assert_eq!(plat_edits.len(), 3, "expect + actual + call site: {plat_edits:?}");
+    let label_edits = plan_rename(&engine.index, fcommon, 2, 9, "title").unwrap();
+    assert_eq!(label_edits.len(), 3, "expect + actual + access: {label_edits:?}");
+    let greet_edits = plan_rename(&engine.index, fcommon, 3, 9, "hello").unwrap();
+    assert_eq!(greet_edits.len(), 3, "expect + actual + call: {greet_edits:?}");
+    let pid_refs = find_references(&engine.index, fjvm, 5, 13, true);
+    assert_eq!(pid_refs.len(), 3, "expect + actual + call: {pid_refs:?}");
+    let pid_edits = plan_rename(&engine.index, fcommon, 5, 13, "hostId").unwrap();
+    assert_eq!(pid_edits.len(), 3, "expect + actual + call: {pid_edits:?}");
+
+    // H3: Aliased import `import p1.foo as myFoo` blocks partial rename of `fun foo(a: Int)`!
+    assert!(plan_rename(&engine.index, fp1, 3, 5, "bar").is_err());
+
+    // H4: Class primary-ctor `val name` AND factory `fun Person(name: String)` BOTH reject ambiguous `NamedArg` rename!
+    assert!(plan_rename(&engine.index, fp1, 6, 18, "id").is_err());
+    assert!(plan_rename(&engine.index, fp1, 7, 13, "fullName").is_err());
+
+    // H7: `Worker.process(Int)` inside file with `import p2.process` rejects rename!
+    assert!(plan_rename(&engine.index, fp1, 13, 9, "handle").is_err());
+}
+
+/// R9-M2: `enclosing_binary_dispatch_scopes` checks workspace functions BEFORE hardcoded Compose names,
+/// uses cursor `byte` span for local receivers (`boxHost.scoped { ... }`) in Strict mode,
+/// and supports nullable `(RowScope.() -> Unit)?` wrappers!
+#[test]
+fn r9_m2_enclosing_binary_dispatch_scopes_workspace_precedence_and_nullable_wrapper() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
+    use knav_resolve::semantic_tokens::*;
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ui");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kt.join("Scopes.kt"),
+        r#"package com.ui
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.ui.Modifier
+
+private fun Row(content: BoxScope.() -> Unit) {}
+private fun NullableRowWrapper(content: (RowScope.() -> Unit)?) {}
+private class BoxHost { fun scoped(content: BoxScope.() -> Unit) {} }
+private class RowHost { fun scoped(content: RowScope.() -> Unit) {} }
+
+fun probe() {
+    Row { val a1 = Modifier.align() }
+    NullableRowWrapper { val a3 = Modifier.weight(1f) }
+    val boxHost = BoxHost()
+    boxHost.scoped { val a4 = Modifier.align() }
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    engine.index.binary.classes.extend([
+        BinaryClass {
+            fqn: "androidx.compose.ui.Modifier".to_string(),
+            simple_name: "Modifier".to_string(),
+            package: "androidx.compose.ui".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            jar_path: std::path::PathBuf::from("compose-ui.jar"),
+            sources_jar: None,
+        },
+        BinaryClass {
+            fqn: "androidx.compose.foundation.layout.RowScope".to_string(),
+            simple_name: "RowScope".to_string(),
+            package: "androidx.compose.foundation.layout".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![
+                BinaryMember {
+                    name: "weight".to_string(),
+                    is_method: true,
+                    is_static: false,
+                    is_suspend: false,
+                    is_composable: false,
+                    is_mutable: false,
+                    is_enum_entry: false,
+                    receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
+                    param_types: vec!["Float".to_string()],
+                    return_type: "androidx.compose.ui.Modifier".to_string(),
+                },
+                BinaryMember {
+                    name: "align".to_string(),
+                    is_method: true,
+                    is_static: false,
+                    is_suspend: false,
+                    is_composable: false,
+                    is_mutable: false,
+                    is_enum_entry: false,
+                    receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
+                    param_types: Vec::new(),
+                    return_type: "androidx.compose.ui.Modifier".to_string(),
+                },
+            ],
+            jar_path: std::path::PathBuf::from("compose-layout.jar"),
+            sources_jar: None,
+        },
+        BinaryClass {
+            fqn: "androidx.compose.foundation.layout.BoxScope".to_string(),
+            simple_name: "BoxScope".to_string(),
+            package: "androidx.compose.foundation.layout".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember {
+                name: "align".to_string(),
+                is_method: true,
+                is_static: false,
+                is_suspend: false,
+                is_composable: false,
+                is_mutable: false,
+                is_enum_entry: false,
+                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
+                param_types: Vec::new(),
+                return_type: "androidx.compose.ui.Modifier".to_string(),
+            }],
+            jar_path: std::path::PathBuf::from("compose-layout.jar"),
+            sources_jar: None,
+        },
+    ]);
+    for (ci, cls) in engine.index.binary.classes.iter().enumerate() {
+        engine.index.binary.by_fqn.entry(cls.fqn.clone()).or_insert(ci);
+        engine
+            .index
+            .binary
+            .by_simple_name
+            .entry(cls.simple_name.clone())
+            .or_default()
+            .push(ci);
+    }
+
+    let fid = engine.index.file_id_for_path(&kt.join("Scopes.kt")).unwrap();
+
+    // Workspace `private fun Row(content: BoxScope.() -> Unit)` beats hardcoded Compose `Row` -> `BoxScope.align`!
+    assert!(matches!(
+        resolve_at(&engine.index, fid, 11, 29),
+        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+            if fqn == "androidx.compose.foundation.layout.BoxScope" && member_name.as_deref() == Some("align")
+    ));
+    // Nullable `(RowScope.() -> Unit)?` resolves `RowScope.weight`!
+    assert!(matches!(
+        resolve_at(&engine.index, fid, 12, 44),
+        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+            if fqn == "androidx.compose.foundation.layout.RowScope" && member_name.as_deref() == Some("weight")
+    ));
+    // Local receiver `boxHost.scoped { ... }` resolves `BoxScope.align` in Strict mode & emits semantic tokens!
+    assert!(matches!(
+        resolve_at_with_mode(&engine.index, fid, 14, 40, ResolveMode::Strict),
+        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+            if fqn == "androidx.compose.foundation.layout.BoxScope" && member_name.as_deref() == Some("align")
+    ));
+    let toks = collect_semantic_tokens(&engine.index, fid);
+    for (line, col) in [(11, 28), (12, 43), (14, 39)] {
+        assert!(
+            toks.iter().any(|t| t.span.start_line == line && t.span.start_col == col),
+            "missing semantic token at {line}:{col}"
+        );
+    }
+}
