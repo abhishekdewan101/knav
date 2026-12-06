@@ -1087,10 +1087,10 @@ fn overrides_binary_supertype_member(
             continue;
         };
         if cls.members.iter().any(|m| {
-            !m.is_static
+            !m.is_static()
                 && m.receiver_type.is_none()
-                && m.is_method == want_method
-                && m.name == d.name
+                && m.is_method() == want_method
+                && &*m.name == d.name
         }) {
             return Some(cls.fqn.clone());
         }

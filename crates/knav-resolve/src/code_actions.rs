@@ -378,38 +378,38 @@ fn collect_implement_members_action(
         };
         if cls.kind == BinaryClassKind::Interface {
             for m in &cls.members {
-                if m.is_static || m.receiver_type.is_some() {
+                if m.is_static() || m.receiver_type.is_some() {
                     continue;
                 }
                 if matches!(
-                    m.name.as_str(),
+                    &*m.name,
                     "equals" | "hashCode" | "toString" | "wait" | "notify" | "notifyAll" | "getClass"
                 ) {
                     continue;
                 }
-                let arity = if m.is_method { m.param_types.len() } else { 0 };
-                let key = (m.name.clone(), m.is_method, arity);
+                let arity = if m.is_method() { m.param_types().len() } else { 0 };
+                let key = (m.name.to_string(), m.is_method(), arity);
                 if implemented.contains(&key) || !seen_stubs.insert(key) {
                     continue;
                 }
-                let comp = if m.is_composable {
+                let comp = if m.is_composable() {
                     "    @Composable\n"
                 } else {
                     ""
                 };
-                if m.is_method {
-                    let susp = if m.is_suspend { "suspend " } else { "" };
+                if m.is_method() {
+                    let susp = if m.is_suspend() { "suspend " } else { "" };
+                    let pnames = m.param_names();
                     let params_str = m
-                        .param_types
+                        .param_types()
                         .iter()
                         .enumerate()
                         .map(|(i, ty)| {
                             let short_ty = format_binary_type_display(ty);
-                            let pname = m
-                                .param_names
+                            let pname = pnames
                                 .get(i)
                                 .filter(|n| !n.is_empty())
-                                .cloned()
+                                .map(|s| s.to_string())
                                 .unwrap_or_else(|| format!("p{i}"));
                             format!("{pname}: {short_ty}")
                         })
@@ -426,7 +426,7 @@ fn collect_implement_members_action(
                         m.name
                     ));
                 } else {
-                    let kw = if m.is_mutable { "var" } else { "val" };
+                    let kw = if m.is_mutable() { "var" } else { "val" };
                     let ty = format_binary_type_display(&m.return_type);
                     stubs.push(format!(
                         "{comp}    override {kw} {}: {ty} = TODO(\"Not yet implemented\")",

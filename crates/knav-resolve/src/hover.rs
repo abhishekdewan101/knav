@@ -119,7 +119,7 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                     let mut cands: Vec<&knav_binary::BinaryMember> = cls
                         .members
                         .iter()
-                        .filter(|m| &m.name == mname)
+                        .filter(|m| &*m.name == mname)
                         .collect();
                     if cls.kind == BinaryClassKind::FileFacade {
                         for (fcls, fmem) in idx.binary.lookup_facade_member(&cls.package, mname) {
@@ -130,41 +130,40 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                     }
                     let picked = cands.into_iter().min_by_key(|m| {
                         let kind_pen: u8 = match want_call {
-                            Some(wc) if m.is_method == wc => 0,
+                            Some(wc) if m.is_method() == wc => 0,
                             Some(_) => 1,
                             None => 0,
                         };
-                        let arity_pen: usize = match (m.is_method, arg_count) {
+                        let arity_pen: usize = match (m.is_method(), arg_count) {
                             (true, Some(ac)) => {
                                 let ac = ac as usize;
-                                let req = m
-                                    .param_types
-                                    .len()
-                                    .saturating_sub(m.param_defaults.iter().filter(|&&d| d).count());
-                                if ac >= req && ac <= m.param_types.len() {
+                                let plen = m.param_types().len();
+                                let req = plen.saturating_sub(m.default_param_count());
+                                if ac >= req && ac <= plen {
                                     0
                                 } else {
-                                    m.param_types.len().abs_diff(ac) + 1
+                                    plen.abs_diff(ac) + 1
                                 }
                             }
                             _ => 0,
                         };
-                        let has_names_pen: u8 = if m.param_names.is_empty() && !m.param_types.is_empty() {
-                            1
-                        } else {
-                            0
-                        };
+                        let has_names_pen: u8 =
+                            if m.param_names().is_empty() && !m.param_types().is_empty() {
+                                1
+                            } else {
+                                0
+                            };
                         (kind_pen, arity_pen, has_names_pen)
                     });
                     if let Some(m) = picked {
-                        let comp = if m.is_composable { "@Composable " } else { "" };
-                        let susp = if m.is_suspend { "suspend " } else { "" };
+                        let comp = if m.is_composable() { "@Composable " } else { "" };
+                        let susp = if m.is_suspend() { "suspend " } else { "" };
                         let recv = m
                             .receiver_type
                             .as_deref()
                             .map(|r| format!("{r}."))
                             .unwrap_or_default();
-                        let sig = if m.is_method {
+                        let sig = if m.is_method() {
                             format!(
                                 "{comp}{susp}fun {recv}{}({}): {}",
                                 m.name,
@@ -172,7 +171,7 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                                 knav_binary::format_binary_type_display(&m.return_type)
                             )
                         } else {
-                            let kw = if m.is_mutable { "var" } else { "val" };
+                            let kw = if m.is_mutable() { "var" } else { "val" };
                             format!(
                                 "{comp}{kw} {recv}{}: {}",
                                 m.name,
@@ -182,10 +181,7 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                         format!(
                             "```kotlin\n{sig}\n```\nLibrary: `{}` (`{}`)",
                             cls.fqn,
-                            cls.jar_path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
+                            idx.binary.jar_display_name(cls)
                         )
                     } else {
                         format!("```kotlin\n{fqn}.{mname}\n```")
@@ -207,10 +203,7 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                         "```kotlin\n{:?} {}{sup_str}\n```\nLibrary: `{}`",
                         cls.kind,
                         cls.fqn,
-                        cls.jar_path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
+                        idx.binary.jar_display_name(cls)
                     )
                 }
             } else {
@@ -480,14 +473,14 @@ pub fn inlay_hints_with_source(
                         let mut cands: Vec<&knav_binary::BinaryMember> = cls
                             .members
                             .iter()
-                            .filter(|m| m.is_method && m.name == mname && !m.param_names.is_empty())
+                            .filter(|m| m.is_method() && &*m.name == mname && !m.param_names().is_empty())
                             .collect();
                         if cls.kind == BinaryClassKind::FileFacade {
                             for (fcls, fmem) in idx.binary.lookup_facade_member(&cls.package, &mname)
                             {
                                 if fcls.fqn != cls.fqn
-                                    && fmem.is_method
-                                    && !fmem.param_names.is_empty()
+                                    && fmem.is_method()
+                                    && !fmem.param_names().is_empty()
                                 {
                                     cands.push(fmem);
                                 }
@@ -495,11 +488,11 @@ pub fn inlay_hints_with_source(
                         }
                         cands
                             .into_iter()
-                            .min_by_key(|m| m.param_names.len().abs_diff(args.len()))
+                            .min_by_key(|m| m.param_names().len().abs_diff(args.len()))
                             .map(|m| {
-                                m.param_names
+                                m.param_names()
                                     .iter()
-                                    .map(|n| (n.clone(), false))
+                                    .map(|n| (n.to_string(), false))
                                     .collect()
                             })
                             .unwrap_or_default()

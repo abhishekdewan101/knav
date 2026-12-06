@@ -3640,8 +3640,7 @@ fun LayoutDemo() {
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-ui.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.RowScope".to_string(),
@@ -3650,23 +3649,9 @@ fun LayoutDemo() {
             kind: BinaryClassKind::Interface,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember {
-                name: "weight".to_string(),
-                is_method: true,
-                is_static: false,
-                is_suspend: false,
-                is_composable: false,
-                is_mutable: false,
-                is_enum_entry: false,
-                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
-                param_types: vec!["Float".to_string(), "Boolean".to_string()],
-                param_names: Vec::new(),
-                param_defaults: Vec::new(),
-                return_type: "androidx.compose.ui.Modifier".to_string(),
-            }],
+            members: vec![BinaryMember::new("weight".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), vec!["Float".to_string(), "Boolean".to_string()], Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-foundation-layout.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.BoxScope".to_string(),
@@ -3675,34 +3660,20 @@ fun LayoutDemo() {
             kind: BinaryClassKind::Interface,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember {
-                name: "align".to_string(),
-                is_method: true,
-                is_static: false,
-                is_suspend: false,
-                is_composable: false,
-                is_mutable: false,
-                is_enum_entry: false,
-                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
-                param_types: Vec::new(),
-                param_names: Vec::new(),
-                param_defaults: Vec::new(),
-                return_type: "androidx.compose.ui.Modifier".to_string(),
-            }],
+            members: vec![BinaryMember::new("align".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-foundation-layout.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
     for (ci, cls) in engine.index.binary.classes.iter().enumerate() {
-        engine.index.binary.by_fqn.entry(cls.fqn.clone()).or_insert(ci);
+        engine.index.binary.by_fqn.entry(cls.fqn.clone()).or_insert(ci as u32);
         engine
             .index
             .binary
             .by_simple_name
             .entry(cls.simple_name.clone())
             .or_default()
-            .push(ci);
+            .push(ci as u32);
     }
 
     let fid = engine.index.file_id_for_path(&kt.join("Screen.kt")).unwrap();
@@ -3793,30 +3764,16 @@ fun test(h: Holder, raw: ByteArray, s: String?) {
         kind: BinaryClassKind::Class,
         super_fqn: None,
         interfaces: Vec::new(),
-        members: vec![BinaryMember {
-            name: "SDK_INT".to_string(),
-            is_method: false,
-            is_static: true,
-            is_suspend: false,
-            is_composable: false,
-            is_mutable: false,
-            is_enum_entry: false,
-            receiver_type: None,
-            param_types: Vec::new(),
-            param_names: Vec::new(),
-            param_defaults: Vec::new(),
-            return_type: "Int".to_string(),
-        }],
+        members: vec![BinaryMember::new("SDK_INT".to_string(), false, true, false, false, false, false, None, Vec::new(), Vec::new(), &[], "Int".to_string())],
         ctor_params: Vec::new(),
-        jar_path: std::path::PathBuf::from("android.jar"),
-        sources_jar: None,
+        jar_id: knav_binary::BUILTIN_JAR_ID,
     });
     let idx_last = engine.index.binary.classes.len() - 1;
     engine
         .index
         .binary
         .by_fqn
-        .insert("android.os.Build.VERSION".to_string(), idx_last);
+        .insert("android.os.Build.VERSION".to_string(), idx_last as u32);
 
     let fid = engine.index.file_id_for_path(&kt.join("Corpus.kt")).unwrap();
 
@@ -4229,8 +4186,7 @@ fun probe() {
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-ui.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.RowScope".to_string(),
@@ -4240,38 +4196,11 @@ fun probe() {
             super_fqn: None,
             interfaces: Vec::new(),
             members: vec![
-                BinaryMember {
-                    name: "weight".to_string(),
-                    is_method: true,
-                    is_static: false,
-                    is_suspend: false,
-                    is_composable: false,
-                    is_mutable: false,
-                    is_enum_entry: false,
-                    receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
-                    param_types: vec!["Float".to_string()],
-                    param_names: Vec::new(),
-                    param_defaults: Vec::new(),
-                    return_type: "androidx.compose.ui.Modifier".to_string(),
-                },
-                BinaryMember {
-                    name: "align".to_string(),
-                    is_method: true,
-                    is_static: false,
-                    is_suspend: false,
-                    is_composable: false,
-                    is_mutable: false,
-                    is_enum_entry: false,
-                    receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
-                    param_types: Vec::new(),
-                    param_names: Vec::new(),
-                    param_defaults: Vec::new(),
-                    return_type: "androidx.compose.ui.Modifier".to_string(),
-                },
+                BinaryMember::new("weight".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), vec!["Float".to_string()], Vec::new(), &[], "androidx.compose.ui.Modifier".to_string()),
+                BinaryMember::new("align".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string()),
             ],
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-layout.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.BoxScope".to_string(),
@@ -4280,34 +4209,20 @@ fun probe() {
             kind: BinaryClassKind::Interface,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember {
-                name: "align".to_string(),
-                is_method: true,
-                is_static: false,
-                is_suspend: false,
-                is_composable: false,
-                is_mutable: false,
-                is_enum_entry: false,
-                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
-                param_types: Vec::new(),
-                param_names: Vec::new(),
-                param_defaults: Vec::new(),
-                return_type: "androidx.compose.ui.Modifier".to_string(),
-            }],
+            members: vec![BinaryMember::new("align".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-layout.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
     for (ci, cls) in engine.index.binary.classes.iter().enumerate() {
-        engine.index.binary.by_fqn.entry(cls.fqn.clone()).or_insert(ci);
+        engine.index.binary.by_fqn.entry(cls.fqn.clone()).or_insert(ci as u32);
         engine
             .index
             .binary
             .by_simple_name
             .entry(cls.simple_name.clone())
             .or_default()
-            .push(ci);
+            .push(ci as u32);
     }
 
     let fid = engine.index.file_id_for_path(&kt.join("Scopes.kt")).unwrap();
@@ -4433,8 +4348,7 @@ import com.other.Spec
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-ui.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.RowScope".to_string(),
@@ -4443,23 +4357,9 @@ import com.other.Spec
             kind: BinaryClassKind::Interface,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember {
-                name: "weight".to_string(),
-                is_method: true,
-                is_static: false,
-                is_suspend: false,
-                is_composable: false,
-                is_mutable: false,
-                is_enum_entry: false,
-                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
-                param_types: vec!["Float".to_string()],
-                param_names: Vec::new(),
-                param_defaults: Vec::new(),
-                return_type: "androidx.compose.ui.Modifier".to_string(),
-            }],
+            members: vec![BinaryMember::new("weight".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), vec!["Float".to_string()], Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-layout.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
     engine.index.binary.rebuild_maps();
@@ -4764,8 +4664,7 @@ fun demo() {
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-ui.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.PaddingKt".to_string(),
@@ -4774,26 +4673,25 @@ fun demo() {
             kind: BinaryClassKind::FileFacade,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember {
-                name: "padding".to_string(),
-                is_method: true,
-                is_static: true,
-                is_suspend: false,
-                is_composable: false,
-                is_mutable: false,
-                is_enum_entry: false,
-                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
-                param_types: vec![
+            members: vec![BinaryMember::new(
+                "padding",
+                true,
+                true,
+                false,
+                false,
+                false,
+                false,
+                Some("androidx.compose.ui.Modifier".to_string()),
+                vec![
                     "androidx.compose.ui.unit.Dp".to_string(),
                     "androidx.compose.ui.unit.Dp".to_string(),
                 ],
-                param_names: vec!["horizontal".to_string(), "vertical".to_string()],
-                param_defaults: vec![true, true],
-                return_type: "androidx.compose.ui.Modifier".to_string(),
-            }],
+                vec!["horizontal".to_string(), "vertical".to_string()],
+                &[true, true],
+                "androidx.compose.ui.Modifier",
+            )],
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-layout.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
             fqn: "androidx.compose.ui.unit.DpOffset".to_string(),
@@ -4817,8 +4715,7 @@ fun demo() {
                     is_vararg: false,
                 },
             ]],
-            jar_path: std::path::PathBuf::from("compose-unit.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
             fqn: "org.robolectric.annotation.Config".to_string(),
@@ -4827,23 +4724,9 @@ fun demo() {
             kind: BinaryClassKind::Annotation,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember {
-                name: "application".to_string(),
-                is_method: true,
-                is_static: false,
-                is_suspend: false,
-                is_composable: false,
-                is_mutable: false,
-                is_enum_entry: false,
-                receiver_type: None,
-                param_types: Vec::new(),
-                param_names: Vec::new(),
-                param_defaults: Vec::new(),
-                return_type: "java.lang.Class".to_string(),
-            }],
+            members: vec![BinaryMember::new("application".to_string(), true, false, false, false, false, false, None, Vec::new(), Vec::new(), &[], "java.lang.Class".to_string())],
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("robolectric.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
     engine.index.binary.rebuild_maps();
@@ -4987,8 +4870,7 @@ fun demo(items: List<String>) {
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-ui.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.PaddingKt".to_string(),
@@ -4997,26 +4879,25 @@ fun demo(items: List<String>) {
             kind: BinaryClassKind::FileFacade,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember {
-                name: "padding".to_string(),
-                is_method: true,
-                is_static: true,
-                is_suspend: false,
-                is_composable: false,
-                is_mutable: false,
-                is_enum_entry: false,
-                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
-                param_types: vec![
+            members: vec![BinaryMember::new(
+                "padding",
+                true,
+                true,
+                false,
+                false,
+                false,
+                false,
+                Some("androidx.compose.ui.Modifier".to_string()),
+                vec![
                     "androidx.compose.ui.unit.Dp".to_string(),
                     "androidx.compose.ui.unit.Dp".to_string(),
                 ],
-                param_names: vec!["horizontal".to_string(), "vertical".to_string()],
-                param_defaults: vec![true, true],
-                return_type: "androidx.compose.ui.Modifier".to_string(),
-            }],
+                vec!["horizontal".to_string(), "vertical".to_string()],
+                &[true, true],
+                "androidx.compose.ui.Modifier",
+            )],
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-layout.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
             fqn: "androidx.compose.ui.draw.ClipKt".to_string(),
@@ -5025,23 +4906,9 @@ fun demo(items: List<String>) {
             kind: BinaryClassKind::FileFacade,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember {
-                name: "clipToBounds".to_string(),
-                is_method: true,
-                is_static: true,
-                is_suspend: false,
-                is_composable: false,
-                is_mutable: false,
-                is_enum_entry: false,
-                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
-                param_types: Vec::new(),
-                param_names: Vec::new(),
-                param_defaults: Vec::new(),
-                return_type: "androidx.compose.ui.Modifier".to_string(),
-            }],
+            members: vec![BinaryMember::new("clipToBounds".to_string(), true, true, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-ui.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
     engine.index.binary.rebuild_maps();
@@ -5354,8 +5221,7 @@ fun demo(title: String) {
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-ui.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.PaddingKt".to_string(),
@@ -5364,26 +5230,25 @@ fun demo(title: String) {
             kind: BinaryClassKind::FileFacade,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember {
-                name: "padding".to_string(),
-                is_method: true,
-                is_static: true,
-                is_suspend: false,
-                is_composable: false,
-                is_mutable: false,
-                is_enum_entry: false,
-                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
-                param_types: vec![
+            members: vec![BinaryMember::new(
+                "padding",
+                true,
+                true,
+                false,
+                false,
+                false,
+                false,
+                Some("androidx.compose.ui.Modifier".to_string()),
+                vec![
                     "androidx.compose.ui.unit.Dp".to_string(),
                     "androidx.compose.ui.unit.Dp".to_string(),
                 ],
-                param_names: vec!["horizontal".to_string(), "vertical".to_string()],
-                param_defaults: vec![true, true],
-                return_type: "androidx.compose.ui.Modifier".to_string(),
-            }],
+                vec!["horizontal".to_string(), "vertical".to_string()],
+                &[true, true],
+                "androidx.compose.ui.Modifier",
+            )],
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-layout.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
             fqn: "androidx.compose.ui.draw.ClipKt".to_string(),
@@ -5392,23 +5257,9 @@ fun demo(title: String) {
             kind: BinaryClassKind::FileFacade,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember {
-                name: "clipToBounds".to_string(),
-                is_method: true,
-                is_static: true,
-                is_suspend: false,
-                is_composable: false,
-                is_mutable: false,
-                is_enum_entry: false,
-                receiver_type: Some("androidx.compose.ui.Modifier".to_string()),
-                param_types: Vec::new(),
-                param_names: Vec::new(),
-                param_defaults: Vec::new(),
-                return_type: "androidx.compose.ui.Modifier".to_string(),
-            }],
+            members: vec![BinaryMember::new("clipToBounds".to_string(), true, true, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
             ctor_params: Vec::new(),
-            jar_path: std::path::PathBuf::from("compose-ui.jar"),
-            sources_jar: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
     engine.index.binary.rebuild_maps();
@@ -5625,23 +5476,9 @@ public class JavaHints {
         kind: BinaryClassKind::Interface,
         super_fqn: None,
         interfaces: Vec::new(),
-        members: vec![BinaryMember {
-            name: "run".to_string(),
-            is_method: true,
-            is_static: false,
-            is_suspend: false,
-            is_composable: false,
-            is_mutable: false,
-            is_enum_entry: false,
-            receiver_type: None,
-            param_types: Vec::new(),
-            param_names: Vec::new(),
-            param_defaults: Vec::new(),
-            return_type: "Unit".to_string(),
-        }],
+        members: vec![BinaryMember::new("run".to_string(), true, false, false, false, false, false, None, Vec::new(), Vec::new(), &[], "Unit".to_string())],
         ctor_params: Vec::new(),
-        jar_path: std::path::PathBuf::from("rt.jar"),
-        sources_jar: None,
+        jar_id: knav_binary::BUILTIN_JAR_ID,
     });
     engine.index.binary.rebuild_maps();
 
@@ -5785,4 +5622,170 @@ public class JavaHints {
         })
         .collect();
     assert!(j_labels.contains(&"width:".to_string()) && j_labels.contains(&"height:".to_string()), "got {j_labels:?}");
+}
+
+#[test]
+fn batch2_perf_o1_binary_completion_and_extension_shadow_guard() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember, BUILTIN_JAR_ID};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let kt_other = root.join("src/main/kotlin/com/other");
+    let kt_app = root.join("src/main/kotlin/com/app");
+    std::fs::create_dir_all(&kt_other).unwrap();
+    std::fs::create_dir_all(&kt_app).unwrap();
+
+    // Unimported generic extension `fun <T> T.check(...)` in another package MUST NOT shadow `kotlin.check(...)` (#24)
+    let other_path = kt_other.join("ShadowExt.kt");
+    std::fs::write(
+        &other_path,
+        r#"package com.other
+fun <T> T.check(flag: Boolean) {}
+"#,
+    )
+    .unwrap();
+
+    let app_path = kt_app.join("Batch2Demo.kt");
+    let app_src = r#"package com.app
+import android.app.*
+import android.app.
+
+class Validator {
+    fun run(ok: Boolean, dlg: AlertDialog) {
+        check(ok)
+        val b = AlertDialog.B
+        val s = dlg.s
+        val x: Alert
+    }
+}
+"#;
+    std::fs::write(&app_path, app_src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        knav_index::BuildOptions {
+            use_disk_cache: true,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    // Inject synthetic binary classes including duplicate FQN (#12) & nested `AlertDialog.Builder` (#25)
+    engine.index.binary.classes.extend([
+        BinaryClass {
+            fqn: "android.app.AlertDialog".to_string(),
+            simple_name: "AlertDialog".to_string(),
+            package: "android.app".to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember::new(
+                "show",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "Unit",
+            )],
+            ctor_params: Vec::new(),
+            jar_id: BUILTIN_JAR_ID,
+        },
+        BinaryClass {
+            fqn: "android.app.AlertDialog".to_string(),
+            simple_name: "AlertDialog".to_string(),
+            package: "android.app".to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            jar_id: BUILTIN_JAR_ID,
+        },
+        BinaryClass {
+            fqn: "android.app.AlertDialog.Builder".to_string(),
+            simple_name: "Builder".to_string(),
+            package: "android.app".to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            jar_id: BUILTIN_JAR_ID,
+        },
+        BinaryClass {
+            fqn: "android.app.admin.DevicePolicyManager".to_string(),
+            simple_name: "DevicePolicyManager".to_string(),
+            package: "android.app.admin".to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            jar_id: BUILTIN_JAR_ID,
+        },
+    ]);
+    let before = engine.index.binary.classes.len();
+    engine.index.binary.rebuild_maps();
+    // #12: duplicate `android.app.AlertDialog` was evicted in-place!
+    assert_eq!(engine.index.binary.classes.len(), before - 1);
+
+    let app_fid = engine.index.file_id_for_path(&app_path).unwrap();
+
+    // #24: `check(ok)` on line 6 MUST resolve to `kotlin.BuiltinsKt.check`, NEVER `com.other.check`!
+    let check_target = resolve_at(&engine.index, app_fid, 6, 10).expect("check target");
+    assert!(
+        matches!(
+            check_target,
+            ResolvedTarget::BinarySymbol { ref fqn, ref member_name }
+                if fqn.starts_with("kotlin.") && member_name.as_deref() == Some("check")
+        ),
+        "unimported com.other.check shadowed kotlin.check! got {check_target:?}"
+    );
+
+    // #25a: `import android.app.` (line 2, col 19) suggests both `AlertDialog` and subpackage `admin` via O(1) maps!
+    let imp_cands = knav_resolve::complete_at(&engine.index, app_fid, app_src, 2, 19);
+    let imp_labels: Vec<&str> = imp_cands.items.iter().map(|c| c.label.as_str()).collect();
+    assert!(imp_labels.contains(&"AlertDialog"), "got {imp_labels:?}");
+    assert!(imp_labels.contains(&"admin"), "got {imp_labels:?}");
+
+    // #25b: `AlertDialog.B` (line 7, col 29) suggests nested class `Builder`!
+    let nested_cands = knav_resolve::complete_at(&engine.index, app_fid, app_src, 7, 29);
+    assert!(
+        nested_cands.items.iter().any(|c| c.label == "Builder"),
+        "expected AlertDialog.Builder, got {:?}",
+        nested_cands.items.iter().map(|c| &c.label).collect::<Vec<_>>()
+    );
+
+    // #25c: instance receiver `dlg.s` (line 8, col 21) suggests `show`, NOT nested `Builder`!
+    let inst_cands = knav_resolve::complete_at(&engine.index, app_fid, app_src, 8, 21);
+    assert!(inst_cands.items.iter().any(|c| c.label == "show"));
+    assert!(!inst_cands.items.iter().any(|c| c.label == "Builder"));
+
+    // #25d: wildcard `import android.app.*` in type position `val x: Alert` (line 9, col 20) suggests `AlertDialog`!
+    let type_cands = knav_resolve::complete_at(&engine.index, app_fid, app_src, 9, 20);
+    assert!(
+        type_cands.items.iter().any(|c| c.label == "AlertDialog"),
+        "expected AlertDialog via wildcard import, got {:?}",
+        type_cands.items.iter().map(|c| &c.label).collect::<Vec<_>>()
+    );
+
+    // #24 warm cache roundtrip: reopening with disk cache hits 100% cache with zero clones
+    let warm = knav_index::WorkspaceIndex::build(
+        root,
+        knav_index::BuildOptions {
+            use_disk_cache: true,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(warm.last_stats.parsed_fresh, 0);
+    assert!(warm.last_stats.cache_hits >= 2);
 }

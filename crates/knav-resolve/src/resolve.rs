@@ -188,7 +188,7 @@ pub fn resolve_occurrence_with_mode(
                 if let Some((bcls, bmem)) = idx.binary.lookup_facade_by_name(callee).first() {
                     return Some(ResolvedTarget::BinarySymbol {
                         fqn: bcls.fqn.clone(),
-                        member_name: Some(bmem.name.clone()),
+                        member_name: Some(bmem.name.to_string()),
                     });
                 }
                 if let Some(bcls) = idx.binary.lookup_simple(callee).first() {
@@ -601,7 +601,7 @@ fn resolve_fqn_target(
         if let Some((bcls, bmem)) = facade_hits.first() {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
-                member_name: Some(bmem.name.clone()),
+                member_name: Some(bmem.name.to_string()),
             });
         }
         if idx.binary.lookup_fqn(owner_or_pkg).is_some() {
@@ -685,52 +685,68 @@ fn resolve_qualified(
         return Some(t);
     }
 
-    // 2. Check if qualifier_chain resolves directly to a workspace Type/Object/Enum (static/companion/nested/enum)
+    // 2 + 2b. Single-pass type-qualifier check (skip if chain[0] is a local variable in expression position)
     let mut step2_fallback: Option<DeclId> = None;
-    if let Some(qual_type_decl) =
-        resolve_qualifier_as_type_decl(idx, file_id, &occ.qualifier_chain, occ.enclosing_decl, mode)
-    {
-        let first_seg = occ.qualifier_chain.first().map(|s| s.as_str()).unwrap_or("");
-        let is_instance_kw = first_seg == "this"
-            || first_seg.starts_with("this@")
-            || first_seg.starts_with("super<");
-        let static_only = !is_instance_kw && occ.kind != OccKind::CallableRef;
-        if let Some(mem) = lookup_member_in_workspace_type_ex(
+    let first_seg = occ.qualifier_chain.first().map(|s| s.as_str()).unwrap_or("");
+    let is_instance_kw = first_seg == "this"
+        || first_seg.starts_with("this@")
+        || first_seg.starts_with("super<");
+    let first_is_local = !is_type_occ
+        && !is_instance_kw
+        && !first_seg.is_empty()
+        && !first_seg.ends_with("()")
+        && find_local_in_scope_for(
+            idx.file(file_id),
+            first_seg,
+            occ.span.start_byte,
+            occ.enclosing_decl,
+        )
+        .is_some();
+
+    if !first_is_local {
+        match resolve_qualifier_as_type_target(
             idx,
             file_id,
+            &occ.qualifier_chain,
             occ.enclosing_decl,
-            qual_type_decl,
-            &occ.name,
-            occ.arg_count,
             mode,
-            !is_instance_kw,
-            static_only,
         ) {
-            if is_type_occ || arg_count_penalty(idx.decl(mem), occ.arg_count) == 0 {
-                return Some(ResolvedTarget::WorkspaceDecl(mem));
+            Some(QualifierTypeTarget::Workspace(qual_type_decl)) => {
+                let static_only = !is_instance_kw && occ.kind != OccKind::CallableRef;
+                if let Some(mem) = lookup_member_in_workspace_type_ex(
+                    idx,
+                    file_id,
+                    occ.enclosing_decl,
+                    qual_type_decl,
+                    &occ.name,
+                    occ.arg_count,
+                    mode,
+                    !is_instance_kw,
+                    static_only,
+                ) {
+                    if is_type_occ || arg_count_penalty(idx.decl(mem), occ.arg_count) == 0 {
+                        return Some(ResolvedTarget::WorkspaceDecl(mem));
+                    }
+                    // Mismatched arity on member/companion/object method: check extensions in Step 3 first!
+                    step2_fallback = Some(mem);
+                }
             }
-            // Mismatched arity on member/companion/object method: check extensions in Steps 3-4 first!
-            step2_fallback = Some(mem);
-        }
-    }
-
-    // 2b. Check if qualifier_chain resolves directly to a binary class (nested classes like `AlertDialog.Builder`,
-    // `Modifier.Element`, `ViewGroup.LayoutParams`, or static/Companion members like `Color.Transparent`)
-    if let Some(bin_fqn) =
-        resolve_qualifier_as_binary_fqn(idx, file_id, &occ.qualifier_chain, occ.enclosing_decl, mode)
-    {
-        if let Some(target) = lookup_member_in_binary_type(
-            idx,
-            &bin_fqn,
-            &occ.name,
-            !is_type_occ,
-            !is_type_occ,
-            occ.kind != OccKind::CallableRef,
-        ) {
-            return Some(target);
-        }
-        if is_type_occ {
-            return None;
+            Some(QualifierTypeTarget::Binary(bin_fqn)) => {
+                if let Some(target) = lookup_member_in_binary_type(
+                    idx,
+                    &bin_fqn,
+                    &occ.name,
+                    !is_type_occ,
+                    !is_type_occ,
+                    occ.kind != OccKind::CallableRef,
+                ) {
+                    return Some(target);
+                }
+                if is_type_occ {
+                    return None;
+                }
+            }
+            None => {}
         }
     }
 
@@ -765,13 +781,14 @@ fn resolve_qualified(
         }
     }
 
-    // 4. Check explicitly imported / same-package extension functions matching `occ.name`
-    if !is_type_occ {
+    // 4 + 5. When receiver type could NOT be inferred, check workspace & binary extensions by name
+    // (When `recv_type.is_some()` and `!is_type_occ`, Step 3 `resolve_member_on_type_ex` ALREADY ran both!)
+    if !is_type_occ && recv_type.is_none() {
         if let Some(ext) = resolve_extension_by_name(
             idx,
             file_id,
             occ.enclosing_decl,
-            recv_type.as_ref(),
+            None,
             &occ.name,
             occ.arg_count,
             mode == ResolveMode::Strict,
@@ -790,7 +807,7 @@ fn resolve_qualified(
                 file_id,
                 occ.enclosing_decl,
                 Some(occ.span.start_byte),
-                recv_type.as_ref(),
+                None,
                 &occ.name,
                 mode,
                 recv_is_type_ref,
@@ -831,6 +848,97 @@ fn resolve_qualified(
     None
 }
 
+enum QualifierTypeTarget {
+    Workspace(DeclId),
+    Binary(String),
+}
+
+fn resolve_qualifier_as_type_target(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    chain: &[String],
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+) -> Option<QualifierTypeTarget> {
+    if chain.is_empty() || chain.iter().any(|s| s.ends_with("()")) {
+        return None;
+    }
+    let first = &chain[0];
+    if first == "this" {
+        if enclosing_extension_receiver(idx, file_id, enclosing).is_some() {
+            return None;
+        }
+        let mut curr = enclosing_type_decl(idx, file_id, enclosing)?;
+        for seg in &chain[1..] {
+            curr = idx
+                .members_of(curr)
+                .iter()
+                .copied()
+                .find(|&m| idx.decl(m).name == *seg)?;
+        }
+        return Some(QualifierTypeTarget::Workspace(curr));
+    }
+    if let Some(label) = first.strip_prefix("this@") {
+        if enclosing_labeled_extension_receiver(idx, file_id, enclosing, label).is_some() {
+            return None;
+        }
+        let mut curr = enclosing_labeled_type_decl(idx, file_id, enclosing, label)?;
+        for seg in &chain[1..] {
+            curr = idx
+                .members_of(curr)
+                .iter()
+                .copied()
+                .find(|&m| idx.decl(m).name == *seg)?;
+        }
+        return Some(QualifierTypeTarget::Workspace(curr));
+    }
+    if let Some(inner) = first.strip_prefix("super<").and_then(|s| s.strip_suffix('>')) {
+        let mut curr = match resolve_type_target_with_mode(idx, file_id, inner, enclosing, mode)? {
+            ResolvedTarget::WorkspaceDecl(d) => d,
+            _ => return None,
+        };
+        for seg in &chain[1..] {
+            curr = idx
+                .members_of(curr)
+                .iter()
+                .copied()
+                .find(|&m| idx.decl(m).name == *seg)?;
+        }
+        return Some(QualifierTypeTarget::Workspace(curr));
+    }
+    if chain.len() > 1 {
+        let full = chain.join(".");
+        if let Some(bcls) = idx.binary.lookup_fqn(&full) {
+            return Some(QualifierTypeTarget::Binary(bcls.fqn.clone()));
+        }
+    }
+    match resolve_type_target_with_mode(idx, file_id, first, enclosing, mode)? {
+        ResolvedTarget::WorkspaceDecl(mut curr) => {
+            for seg in &chain[1..] {
+                curr = idx
+                    .members_of(curr)
+                    .iter()
+                    .copied()
+                    .find(|&m| idx.decl(m).name == *seg)?;
+            }
+            Some(QualifierTypeTarget::Workspace(curr))
+        }
+        ResolvedTarget::BinarySymbol { fqn, .. } => {
+            let mut cur = fqn;
+            for seg in &chain[1..] {
+                let next = format!("{cur}.{seg}");
+                if idx.binary.lookup_fqn(&next).is_some() {
+                    cur = next;
+                } else {
+                    return None;
+                }
+            }
+            Some(QualifierTypeTarget::Binary(cur))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn resolve_qualifier_as_type_decl(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -838,44 +946,10 @@ pub(crate) fn resolve_qualifier_as_type_decl(
     enclosing: Option<u32>,
     mode: ResolveMode,
 ) -> Option<DeclId> {
-    if chain.is_empty() || chain.iter().any(|s| s.ends_with("()")) {
-        return None;
+    match resolve_qualifier_as_type_target(idx, file_id, chain, enclosing, mode) {
+        Some(QualifierTypeTarget::Workspace(d)) => Some(d),
+        _ => None,
     }
-    let first = &chain[0];
-    let mut curr = if first == "this" {
-        // Inside a member extension (`class Host { fun Target.show() = this.label }`), `this` refers to
-        // the extension receiver (`Target`), NOT `Host` — let step 3 (`infer_chain_type_ex`) resolve it
-        // cleanly as an instance receiver (supporting both workspace and binary extension receivers!).
-        if enclosing_extension_receiver(idx, file_id, enclosing).is_some() {
-            return None;
-        }
-        enclosing_type_decl(idx, file_id, enclosing)?
-    } else if let Some(label) = first.strip_prefix("this@") {
-        // If `this@label` refers to a labeled extension function (`this@runExt`), let step 3 resolve it!
-        if enclosing_labeled_extension_receiver(idx, file_id, enclosing, label).is_some() {
-            return None;
-        }
-        enclosing_labeled_type_decl(idx, file_id, enclosing, label)?
-    } else if let Some(inner) = first.strip_prefix("super<").and_then(|s| s.strip_suffix('>')) {
-        match resolve_type_target_with_mode(idx, file_id, inner, enclosing, mode)? {
-            ResolvedTarget::WorkspaceDecl(d) => d,
-            _ => return None,
-        }
-    } else {
-        match resolve_type_target_with_mode(idx, file_id, first, enclosing, mode)? {
-            ResolvedTarget::WorkspaceDecl(d) => d,
-            _ => return None,
-        }
-    };
-    for seg in &chain[1..] {
-        let next = idx
-            .members_of(curr)
-            .iter()
-            .copied()
-            .find(|&m| idx.decl(m).name == *seg)?;
-        curr = next;
-    }
-    Some(curr)
 }
 
 pub(crate) fn resolve_qualifier_as_binary_fqn(
@@ -885,26 +959,10 @@ pub(crate) fn resolve_qualifier_as_binary_fqn(
     enclosing: Option<u32>,
     mode: ResolveMode,
 ) -> Option<String> {
-    if chain.is_empty() || chain.iter().any(|s| s.ends_with("()")) {
-        return None;
+    match resolve_qualifier_as_type_target(idx, file_id, chain, enclosing, mode) {
+        Some(QualifierTypeTarget::Binary(fqn)) => Some(fqn),
+        _ => None,
     }
-    let full = chain.join(".");
-    if let Some(bcls) = idx.binary.lookup_fqn(&full) {
-        return Some(bcls.fqn.clone());
-    }
-    let mut cur = match resolve_type_target_with_mode(idx, file_id, &chain[0], enclosing, mode)? {
-        ResolvedTarget::BinarySymbol { fqn, .. } => fqn,
-        _ => return None,
-    };
-    for seg in &chain[1..] {
-        let next = format!("{cur}.{seg}");
-        if idx.binary.lookup_fqn(&next).is_some() {
-            cur = next;
-        } else {
-            return None;
-        }
-    }
-    Some(cur)
 }
 
 fn resolve_unqualified_expr(
@@ -1080,6 +1138,8 @@ fn resolve_unqualified_expr(
     }
     // Check workspace extensions targeting an enclosing instance type (e.g. `fun Widget.work(a: Int)`
     // called unqualified as `work(1)` inside `Widget` when `Widget.work(a, b)` mismatches arity).
+    // Always enforce `strict_import = true` here so an unimported `fun <T> T.check()` in another
+    // module can NEVER shadow `kotlin.check()` or explicit imports inside a class!
     for &enclosing_type in &inst_chain {
         let enc_ty = TypeExpr::parse(&idx.decl(enclosing_type).fqn);
         if let Some(ext) = resolve_extension_by_name(
@@ -1089,7 +1149,7 @@ fn resolve_unqualified_expr(
             Some(&enc_ty),
             &occ.name,
             occ.arg_count,
-            mode == ResolveMode::Strict,
+            true,
             true,
         ) {
             if enclosing_fallback.is_none() || arg_count_penalty(idx.decl(ext), occ.arg_count) == 0
@@ -1182,7 +1242,7 @@ fn resolve_unqualified_expr(
         if let Some((bcls, bmem)) = facade_hits.first() {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
-                member_name: Some(bmem.name.clone()),
+                member_name: Some(bmem.name.to_string()),
             });
         }
     }
@@ -1207,7 +1267,7 @@ fn resolve_unqualified_expr(
         if let Some((bcls, bmem)) = facade.first() {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
-                member_name: Some(bmem.name.clone()),
+                member_name: Some(bmem.name.to_string()),
             });
         }
     }
@@ -1234,7 +1294,7 @@ fn resolve_unqualified_expr(
         if let Some((bcls, bmem)) = idx.binary.lookup_facade_by_name(&occ.name).first() {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
-                member_name: Some(bmem.name.clone()),
+                member_name: Some(bmem.name.to_string()),
             });
         }
     }
@@ -1483,8 +1543,8 @@ pub(crate) fn infer_chain_type_ex(
                                 if let Some(bmem) = bcls
                                     .members
                                     .iter()
-                                    .find(|m| m.name == mname && !m.is_method)
-                                    .or_else(|| bcls.members.iter().find(|m| m.name == mname))
+                                    .find(|m| &*m.name == mname && !m.is_method())
+                                    .or_else(|| bcls.members.iter().find(|m| &*m.name == mname))
                                 {
                                     resolved_step = Some((
                                         substitute_binary_return_type(
@@ -1613,8 +1673,8 @@ pub(crate) fn infer_chain_type_ex(
                         if let Some(bmem) = bcls
                             .members
                             .iter()
-                            .find(|m| m.name == mname && !m.is_method)
-                            .or_else(|| bcls.members.iter().find(|m| m.name == mname))
+                            .find(|m| &*m.name == mname && !m.is_method())
+                            .or_else(|| bcls.members.iter().find(|m| &*m.name == mname))
                         {
                             let is_t_recv = bmem.receiver_type.as_deref() == Some("T");
                             let subbed = substitute_binary_return_type_ex(
@@ -1822,8 +1882,8 @@ fn infer_root_segment_type(
                     if let Some(bmem) = bcls
                         .members
                         .iter()
-                        .find(|m| m.name == mname && !m.is_method)
-                        .or_else(|| bcls.members.iter().find(|m| m.name == mname))
+                        .find(|m| &*m.name == mname && !m.is_method())
+                        .or_else(|| bcls.members.iter().find(|m| &*m.name == mname))
                     {
                         return Some((
                             substitute_binary_return_type(&ext_ty, &mname, &bmem.return_type),
@@ -1895,8 +1955,8 @@ fn infer_root_segment_type(
                     if let Some(bmem) = bcls
                         .members
                         .iter()
-                        .find(|m| m.name == mname && !m.is_method)
-                        .or_else(|| bcls.members.iter().find(|m| m.name == mname))
+                        .find(|m| &*m.name == mname && !m.is_method())
+                        .or_else(|| bcls.members.iter().find(|m| &*m.name == mname))
                     {
                         return Some((TypeExpr::parse(&bmem.return_type), false));
                     }
@@ -1927,8 +1987,8 @@ fn infer_root_segment_type(
                         if let Some(bmem) = bcls
                             .members
                             .iter()
-                            .find(|m| m.name == mname && !m.is_method)
-                            .or_else(|| bcls.members.iter().find(|m| m.name == mname))
+                            .find(|m| &*m.name == mname && !m.is_method())
+                            .or_else(|| bcls.members.iter().find(|m| &*m.name == mname))
                         {
                             return Some((TypeExpr::parse(&bmem.return_type), false));
                         }
@@ -1972,7 +2032,7 @@ fn infer_root_segment_type(
         let facade_hits = idx.binary.lookup_facade_member(&imp.path, seg);
         if let Some((_, bmem)) = facade_hits
             .iter()
-            .find(|(_, m)| !m.is_method)
+            .find(|(_, m)| !m.is_method())
             .or_else(|| facade_hits.first())
         {
             return Some((TypeExpr::parse(&bmem.return_type), false));
@@ -2537,53 +2597,50 @@ fn resolve_member_on_type_ex(
 ) -> Option<ResolvedTarget> {
     let expanded = expand_typealias(idx, file_id, recv_type, enclosing, mode, 0);
 
-    // 1. Workspace type + full supertype chain + (optional Companion) + synthesized `data class` `.copy(...)`
+    // 1 + 2. Single-pass target lookup for `expanded.base` (workspace OR binary!)
     let mut fallback_ws_member: Option<DeclId> = None;
-    if let Some(ResolvedTarget::WorkspaceDecl(type_decl)) =
-        resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, mode)
-    {
-        if let Some(mem) = lookup_member_in_workspace_type_ex(
-            idx,
-            file_id,
-            enclosing,
-            type_decl,
-            member_name,
-            arg_count,
-            mode,
-            include_companion,
-            static_only,
-        ) {
-            if arg_count_penalty(idx.decl(mem), arg_count) == 0 {
-                return Some(ResolvedTarget::WorkspaceDecl(mem));
+    match resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, mode) {
+        Some(ResolvedTarget::WorkspaceDecl(type_decl)) => {
+            if let Some(mem) = lookup_member_in_workspace_type_ex(
+                idx,
+                file_id,
+                enclosing,
+                type_decl,
+                member_name,
+                arg_count,
+                mode,
+                include_companion,
+                static_only,
+            ) {
+                if arg_count_penalty(idx.decl(mem), arg_count) == 0 {
+                    return Some(ResolvedTarget::WorkspaceDecl(mem));
+                }
+                // Mismatched arity on workspace member (e.g. `Foo.diffArity(x, y)` called as `f.diffArity(1)`):
+                // check extensions first in case an arity-matching extension `fun Foo.diffArity(x)` exists!
+                fallback_ws_member = Some(mem);
             }
-            // Mismatched arity on workspace member (e.g. `Foo.diffArity(x, y)` called as `f.diffArity(1)`):
-            // check extensions first in case an arity-matching extension `fun Foo.diffArity(x)` exists!
-            fallback_ws_member = Some(mem);
+            // Synthesized `data class` `.copy(...)` resolves to the data class so named args unify with its properties!
+            if !static_only
+                && fallback_ws_member.is_none()
+                && member_name == "copy"
+                && idx.decl(type_decl).modifiers.is_data
+            {
+                return Some(ResolvedTarget::WorkspaceDecl(type_decl));
+            }
         }
-        // Synthesized `data class` `.copy(...)` resolves to the data class so named args unify with its properties!
-        if !static_only
-            && fallback_ws_member.is_none()
-            && member_name == "copy"
-            && idx.decl(type_decl).modifiers.is_data
-        {
-            return Some(ResolvedTarget::WorkspaceDecl(type_decl));
+        Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
+            if let Some(target) = lookup_member_in_binary_type(
+                idx,
+                &fqn,
+                member_name,
+                allow_getter_fallback,
+                include_companion,
+                static_only,
+            ) {
+                return Some(target);
+            }
         }
-    }
-
-    // 2. Binary class + nested binary class + supertype chain + (optional Companion) (exact before getter!)
-    if let Some(ResolvedTarget::BinarySymbol { fqn, .. }) =
-        resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, mode)
-    {
-        if let Some(target) = lookup_member_in_binary_type(
-            idx,
-            &fqn,
-            member_name,
-            allow_getter_fallback,
-            include_companion,
-            static_only,
-        ) {
-            return Some(target);
-        }
+        _ => {}
     }
 
     // 3. Workspace extension functions / properties targeting `expanded` (or any supertype / Companion)
@@ -2876,7 +2933,7 @@ fn lookup_member_in_binary_type(
         let is_object_or_comp = cls.kind == knav_binary::BinaryClassKind::Object
             || fqn.ends_with(".Companion");
         let member_allowed = |m: &knav_binary::BinaryMember| -> bool {
-            m.receiver_type.is_none() && (!static_only || is_object_or_comp || m.is_static)
+            m.receiver_type.is_none() && (!static_only || is_object_or_comp || m.is_static())
         };
         // Pass 1: exact non-extension member match (prefer Kotlin @Metadata property over JVM getter `getFoo`!)
         // Binary member extensions (`RowScope.weight(Modifier, Float)`) have `receiver_type.is_some()`
@@ -2885,16 +2942,16 @@ fn lookup_member_in_binary_type(
         if let Some(m) = cls
             .members
             .iter()
-            .find(|m| m.name == member_name && !m.is_method && member_allowed(m))
+            .find(|m| &*m.name == member_name && !m.is_method() && member_allowed(m))
             .or_else(|| {
                 cls.members
                     .iter()
-                    .find(|m| m.name == member_name && member_allowed(m))
+                    .find(|m| &*m.name == member_name && member_allowed(m))
             })
         {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: cls.fqn.clone(),
-                member_name: Some(m.name.clone()),
+                member_name: Some(m.name.to_string()),
             });
         }
         // Pass 2: Java bean getter fallback (disabled on type references like `ViewGroup.LayoutParams`)
@@ -2902,11 +2959,11 @@ fn lookup_member_in_binary_type(
             if let Some(m) = cls
                 .members
                 .iter()
-                .find(|m| (m.name == getter || m.name == is_getter) && member_allowed(m))
+                .find(|m| (&*m.name == getter || &*m.name == is_getter) && member_allowed(m))
             {
                 return Some(ResolvedTarget::BinarySymbol {
                     fqn: cls.fqn.clone(),
-                    member_name: Some(m.name.clone()),
+                    member_name: Some(m.name.to_string()),
                 });
             }
         }
@@ -3443,7 +3500,7 @@ fn resolve_binary_extension(
         {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
-                member_name: Some(bmem.name.clone()),
+                member_name: Some(bmem.name.to_string()),
             });
         }
     }
@@ -3455,7 +3512,7 @@ fn resolve_binary_extension(
             {
                 return Some(ResolvedTarget::BinarySymbol {
                     fqn: bcls.fqn.clone(),
-                    member_name: Some(bmem.name.clone()),
+                    member_name: Some(bmem.name.to_string()),
                 });
             }
         } else if imp.path.rsplit('.').next() == Some(name) {
@@ -3466,7 +3523,7 @@ fn resolve_binary_extension(
                 {
                     return Some(ResolvedTarget::BinarySymbol {
                         fqn: bcls.fqn.clone(),
-                        member_name: Some(bmem.name.clone()),
+                        member_name: Some(bmem.name.to_string()),
                     });
                 }
             }
@@ -3490,7 +3547,7 @@ fn resolve_binary_extension(
             {
                 return Some(ResolvedTarget::BinarySymbol {
                     fqn: bcls.fqn.clone(),
-                    member_name: Some(bmem.name.clone()),
+                    member_name: Some(bmem.name.to_string()),
                 });
             }
         }
@@ -3504,7 +3561,7 @@ fn resolve_binary_extension(
             {
                 return Some(ResolvedTarget::BinarySymbol {
                     fqn: bcls.fqn.clone(),
-                    member_name: Some(bmem.name.clone()),
+                    member_name: Some(bmem.name.to_string()),
                 });
             }
         }
@@ -3538,7 +3595,7 @@ fn pick_binary_ext<'a>(
                 continue;
             };
             // Prefer properties over synthetic `getXxx` when ranks tie
-            let key = (rank, mem.is_method);
+            let key = (rank, mem.is_method());
             if best.as_ref().map_or(true, |b| key < (b.0, b.1)) {
                 best = Some((key.0, key.1, (cls, mem)));
             }
