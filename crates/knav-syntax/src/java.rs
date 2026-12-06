@@ -875,7 +875,7 @@ impl<'a> JavaCtx<'a> {
                     kind: if chain.is_empty() {
                         OccKind::SimpleRef
                     } else {
-                        OccKind::MemberAccess
+                        OccKind::CallableRef
                     },
                     qualifier_chain: chain,
                     enclosing_decl: enclosing,
@@ -930,15 +930,18 @@ impl<'a> JavaCtx<'a> {
             self.walk_node(o, enclosing);
         }
         if let Some(f) = field {
-            self.occurrences.push(IdentOccurrence {
-                name: self.text(f).to_string(),
-                span: self.span(f),
-                kind: OccKind::MemberAccess,
-                qualifier_chain: chain,
-                enclosing_decl: enclosing,
-                arg_count: None,
-                callee_hint: None,
-            });
+            let fname = self.text(f);
+            if !fname.is_empty() && fname != "this" && fname != "super" {
+                self.occurrences.push(IdentOccurrence {
+                    name: fname.to_string(),
+                    span: self.span(f),
+                    kind: OccKind::MemberAccess,
+                    qualifier_chain: chain,
+                    enclosing_decl: enclosing,
+                    arg_count: None,
+                    callee_hint: None,
+                });
+            }
         }
     }
 
@@ -953,7 +956,16 @@ impl<'a> JavaCtx<'a> {
                     .and_then(|o| self.extract_java_chain(o))
                     .unwrap_or_default();
                 if let Some(f) = node.child_by_field_name("field") {
-                    v.push(self.text(f).to_string());
+                    let ft = self.text(f);
+                    // Java qualified outer `this` (`JOuter.this.field`) -> `["this@JOuter"]`
+                    if ft == "this" && !v.is_empty() {
+                        if let Some(owner) = v.pop() {
+                            v.clear();
+                            v.push(format!("this@{owner}"));
+                        }
+                    } else {
+                        v.push(ft.to_string());
+                    }
                 }
                 if v.is_empty() {
                     None
@@ -1004,14 +1016,39 @@ impl<'a> JavaCtx<'a> {
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             if ch.kind() == "formal_parameter" || ch.kind() == "spread_parameter" {
+                let is_vararg = ch.kind() == "spread_parameter";
                 let ty = ch
                     .child_by_field_name("type")
-                    .map(|t| self.text(t).trim().to_string());
-                if let Some(nn) = ch.child_by_field_name("name") {
+                    .map(|t| self.text(t).trim().to_string())
+                    .or_else(|| {
+                        let mut pc = ch.walk();
+                        ch.children(&mut pc)
+                            .find(|sub| {
+                                matches!(
+                                    sub.kind(),
+                                    "type_identifier"
+                                        | "scoped_type_identifier"
+                                        | "generic_type"
+                                        | "array_type"
+                                        | "integral_type"
+                                        | "floating_point_type"
+                                        | "boolean_type"
+                                )
+                            })
+                            .map(|t| self.text(t).trim().to_string())
+                    });
+                let name_node = ch.child_by_field_name("name").or_else(|| {
+                    let mut pc = ch.walk();
+                    ch.children(&mut pc)
+                        .find(|sub| sub.kind() == "variable_declarator")
+                        .and_then(|vd| vd.child_by_field_name("name"))
+                });
+                if let Some(nn) = name_node {
                     out.push(ParamSummary {
                         name: self.text(nn).to_string(),
                         type_ref: ty,
                         has_default: false,
+                        is_vararg,
                         span: self.span(nn),
                     });
                 }

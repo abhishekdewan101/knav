@@ -2330,3 +2330,303 @@ fun g(i: Inner) {}
         .expect("y: T token");
     assert_eq!(tp_y_tok.token_type, TOK_TYPE_PARAM, "y: T should be TOK_TYPE_PARAM");
 }
+
+/// R6-C1, C2, C3: Subclass/superclass non-overriding same-arity overload guard,
+/// generic/erased/nullable extension overload guard, and Kotlin/Java `vararg` overlap guard.
+#[test]
+fn r6_c1_c2_c3_inherited_erased_and_vararg_overload_guards() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kt.join("Overloads.kt"),
+        r#"package com.ex
+open class Base { open fun process(x: Int) {} }
+class Sub : Base() { fun process(x: String) {} }
+fun callSub(s: Sub) { s.process(1); s.process("hi") }
+
+fun List<Int>.sumUp(): Int = 1
+fun List<String>.sumUp(): String = "s"
+fun useExt(ints: List<Int>, strs: List<String>) { ints.sumUp(); strs.sumUp() }
+
+class Logger {
+    fun log(vararg items: String) {}
+    fun log(a: Int, b: Int) {}
+}
+fun useLog(l: Logger) { l.log("x", "y"); l.log(1, 2) }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        jv.join("JLog.java"),
+        r#"package com.ex;
+public class JLog {
+    public void emit(String... items) {}
+    public void emit(int a, int b) {}
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Overloads.kt")).unwrap();
+    let jfid = engine.index.file_id_for_path(&jv.join("JLog.java")).unwrap();
+
+    // C1: Non-overriding subclass/superclass same-arity overloads MUST both refuse rename!
+    assert!(plan_rename(&engine.index, fid, 2, 26, "processStr").is_err(), "Sub.process(String) should refuse");
+    assert!(plan_rename(&engine.index, fid, 1, 28, "processInt").is_err(), "Base.process(Int) should refuse");
+
+    // C2: Generic-erased extension overloads `List<Int>.sumUp` vs `List<String>.sumUp` MUST refuse rename!
+    assert!(plan_rename(&engine.index, fid, 5, 15, "sumInts").is_err(), "List<Int>.sumUp should refuse");
+
+    // C3: Kotlin `vararg` and Java `String...` overloads overlap 2-arg sibling and MUST refuse rename!
+    assert!(plan_rename(&engine.index, fid, 11, 9, "logInts").is_err(), "Logger.log(Int, Int) should refuse");
+    assert!(plan_rename(&engine.index, fid, 10, 9, "logMany").is_err(), "Logger.log(vararg) should refuse");
+    assert!(plan_rename(&engine.index, jfid, 3, 17, "emitInts").is_err(), "Java emit(int, int) should refuse");
+}
+
+/// R6-C4, C5, C6, C7, C8, H13: Type-qualified companion/companion-ext not shadowed by instance members,
+/// member extensions scoped to dispatch receiver, extension receiver chain roots + `this@fn`,
+/// workspace supertype extension matching, anonymous object `this` boundary, and named companion ext.
+#[test]
+fn r6_c4_to_c8_h13_companion_member_ext_receiver_scoping_and_supertypes() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        kt.join("Scoping.kt"),
+        r#"package com.ex
+class Tok {
+    fun reset() {}
+    companion object { fun reset() {} }
+}
+class Tok2 {
+    fun create(): Int = 1
+    companion object
+}
+fun Tok2.Companion.create(): Tok2 = Tok2()
+fun useComp(t: Tok, t2: Tok2) {
+    Tok.reset()
+    t.reset()
+    Tok2.create()
+    t2.create()
+}
+
+class Target2
+class HostA {
+    fun Target2.fmt(): String = "A"
+    fun runA(t: Target2) = t.fmt()
+}
+class HostB {
+    fun Target2.fmt(): String = "B"
+    fun runB(t: Target2) = t.fmt()
+}
+
+class TargetProp { fun fire() {} }
+class HostProp { fun fire() {} }
+class Target { val prop: TargetProp = TargetProp() }
+class Host {
+    val prop: HostProp = HostProp()
+    fun Target.runExt() {
+        prop.fire()
+        this@Host.prop.fire()
+        this@runExt.prop.fire()
+    }
+}
+fun Target.topExt() { prop.fire() }
+
+interface BaseRepo
+class ImplRepo : BaseRepo
+fun BaseRepo.loadAll(): Int = 1
+fun useRepo(b: BaseRepo, i: ImplRepo) {
+    b.loadAll()
+    i.loadAll()
+}
+
+interface Listener { fun go(): String }
+class Recv { val title = "recv" }
+fun Recv.setup(): Listener = object : Listener {
+    val title = "anon"
+    override fun go(): String = this.title
+}
+
+class NamedComp {
+    companion object Factory { fun make(): NamedComp = NamedComp() }
+}
+fun NamedComp.Factory.extBuild(): NamedComp = NamedComp()
+fun useNamed() = NamedComp.extBuild()
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Scoping.kt")).unwrap();
+
+    // C4: `Tok.reset()` -> Companion, `t.reset()` -> instance; `Tok2.create()` -> Companion ext, `t2.create()` -> instance!
+    let inst_reset_edits = plan_rename(&engine.index, fid, 2, 9, "resetInst").unwrap();
+    let inst_reset_lines: Vec<u32> = inst_reset_edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(inst_reset_lines, vec![2, 12], "Tok.reset() leaked into instance reset: {inst_reset_edits:?}");
+
+    let comp_create_edits = plan_rename(&engine.index, fid, 9, 20, "build").unwrap();
+    let comp_create_lines: Vec<u32> = comp_create_edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(comp_create_lines, vec![9, 13], "Tok2.Companion.create missed Tok2.create(): {comp_create_edits:?}");
+
+    let inst_create_edits = plan_rename(&engine.index, fid, 6, 9, "createInt").unwrap();
+    let inst_create_lines: Vec<u32> = inst_create_edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(inst_create_lines, vec![6, 14], "Tok2.create() leaked into instance create: {inst_create_edits:?}");
+
+    // C5: Member extensions `HostA.fmt` and `HostB.fmt` stay strictly isolated!
+    let fmt_a_edits = plan_rename(&engine.index, fid, 19, 17, "fmtA").unwrap();
+    let fmt_a_lines: Vec<u32> = fmt_a_edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(fmt_a_lines, vec![19, 20], "HostA.fmt leaked into HostB: {fmt_a_edits:?}");
+
+    // C6: `TargetProp.fire` edits decl (27) + runExt `prop.fire` (33) + `this@runExt.prop.fire` (35) + topExt `prop.fire` (38) = 4!
+    let target_fire_edits = plan_rename(&engine.index, fid, 27, 24, "targetFire").unwrap();
+    let tf_lines: Vec<u32> = target_fire_edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(tf_lines, vec![27, 33, 35, 38], "TargetProp.fire missed extension sites: {target_fire_edits:?}");
+
+    // C6: `HostProp.fire` edits ONLY decl (28) + `this@Host.prop.fire` (34) = 2!
+    let host_fire_edits = plan_rename(&engine.index, fid, 28, 22, "hostFire").unwrap();
+    let hf_lines: Vec<u32> = host_fire_edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(hf_lines, vec![28, 34], "HostProp.fire corrupted Target.runExt: {host_fire_edits:?}");
+
+    // C7: `BaseRepo.loadAll` finds & renames BOTH `b.loadAll()` AND subtype `i.loadAll()` = 3 edits!
+    let repo_edits = plan_rename(&engine.index, fid, 42, 14, "fetchAll").unwrap();
+    let repo_lines: Vec<u32> = repo_edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(repo_lines, vec![42, 44, 45], "BaseRepo.loadAll missed ImplRepo call: {repo_edits:?}");
+
+    // C8: `this.title` inside anonymous `object : Listener` inside `fun Recv.setup()` binds to `anon.title`, NOT `Recv.title`!
+    let recv_edits = plan_rename(&engine.index, fid, 49, 18, "recvTitle").unwrap();
+    assert_eq!(recv_edits.len(), 1, "Recv.title corrupted anonymous object this.title: {recv_edits:?}");
+
+    // H13: Named companion object extension `NamedComp.extBuild()` resolves to `com.ex.extBuild`!
+    match resolve_at_with_mode(&engine.index, fid, 59, 29, ResolveMode::Strict).expect("NamedComp.extBuild") {
+        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.extBuild"),
+        other => panic!("expected com.ex.extBuild, got {other:?}"),
+    }
+}
+
+/// R6-C9, C10, H11, H12: Enum entry overrides in `collect_override_family`, typealias expansion in
+/// `params_signature_compatible`, import-aliased subtypes in `subtypes_by_super`, and Java `JOuter.this.field`.
+#[test]
+fn r6_c9_c10_h11_h12_enum_override_typealias_param_import_alias_subtype_and_java_outer_this() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let ka = root.join("app/src/main/kotlin/com/a");
+    let kb = root.join("app/src/main/kotlin/com/b");
+    let jv = root.join("app/src/main/java/com/j");
+    std::fs::create_dir_all(&ka).unwrap();
+    std::fs::create_dir_all(&kb).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    std::fs::write(
+        ka.join("Types.kt"),
+        r#"package com.a
+enum class Mode {
+    FAST {
+        override val speed: Int = 10
+        override fun runMode() {}
+    };
+    abstract val speed: Int
+    abstract fun runMode()
+}
+fun useMode(m: Mode) { val s = m.speed; m.runMode() }
+
+typealias UserId = Int
+interface Store { fun get(id: UserId): String }
+class MemStore : Store { override fun get(id: Int): String = "" }
+fun readStore(s: Store, m: MemStore) { s.get(1); m.get(2) }
+
+interface BaseService { fun serve() }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kb.join("AliasSub.kt"),
+        r#"package com.b
+import com.a.BaseService as BS
+class AliasService : BS {
+    override fun serve() {}
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        jv.join("JOuter.java"),
+        r#"package com.j;
+public class JOuter {
+    int count = 1;
+    public class JInner {
+        int count = 2;
+        int getOuter() { return JOuter.this.count; }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let tfid = engine.index.file_id_for_path(&ka.join("Types.kt")).unwrap();
+    let jfid = engine.index.file_id_for_path(&jv.join("JOuter.java")).unwrap();
+
+    // C9: Renaming `Mode.speed` (line 6) and `Mode.runMode` (line 7) includes `FAST`'s overrides (lines 3 & 4)!
+    let speed_edits = plan_rename(&engine.index, tfid, 6, 18, "velocity").unwrap();
+    let speed_lines: Vec<u32> = speed_edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(speed_lines, vec![3, 6, 9], "Mode.speed missed FAST override: {speed_edits:?}");
+
+    let run_edits = plan_rename(&engine.index, tfid, 7, 18, "execMode").unwrap();
+    let run_lines: Vec<u32> = run_edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(run_lines, vec![4, 7, 9], "Mode.runMode missed FAST override: {run_edits:?}");
+
+    // C10: `Store.get(id: UserId)` + `MemStore.get(id: Int)` unify via typealias expansion = 4 edits!
+    let store_edits = plan_rename(&engine.index, tfid, 12, 23, "fetch").unwrap();
+    assert_eq!(store_edits.len(), 4, "Store.get missed MemStore.get via typealias: {store_edits:?}");
+
+    // H11: `AliasService : BS` (import alias for `BaseService`) appears in `find_implementations` AND renames `serve`!
+    let impls = find_implementations(&engine.index, tfid, 16, 11);
+    assert_eq!(impls.len(), 1, "expected AliasService implementation, got {impls:?}");
+    assert_eq!(engine.index.decl(impls[0]).fqn, "com.b.AliasService");
+    let serve_edits = plan_rename(&engine.index, tfid, 16, 29, "handle").unwrap();
+    assert_eq!(serve_edits.len(), 2, "serve rename missed AliasService.serve: {serve_edits:?}");
+
+    // H12: Java `JOuter.this.count` resolves to `JOuter.count` (line 2) and renames both decl + usage = 2 edits!
+    let j_edits = plan_rename(&engine.index, jfid, 2, 9, "outerCount").unwrap();
+    let j_lines: Vec<u32> = j_edits.iter().map(|e| e.span.start_line).collect();
+    assert_eq!(j_lines, vec![2, 5], "JOuter.count rename missed JOuter.this.count: {j_edits:?}");
+}
