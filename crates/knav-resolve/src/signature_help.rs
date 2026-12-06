@@ -115,16 +115,21 @@ pub fn signature_help_at(
             let d = idx.decl(did);
             let mut overload_dids: Vec<DeclId> = Vec::new();
             if d.kind == DeclKind::Class || d.kind == DeclKind::EnumClass || d.kind == DeclKind::AnnotationClass {
-                // Primary constructor (params on class decl itself) + secondary constructors
-                overload_dids.push(did);
+                // Collect explicit secondary constructors; only include the class decl as a primary
+                // constructor when it declares params OR no explicit `DeclKind::Constructor` exists (#32)!
+                let mut secondary_ctors: Vec<DeclId> = Vec::new();
                 for &mid in idx.members_of(did) {
                     let md = idx.decl(mid);
                     if md.kind == DeclKind::Constructor
                         && is_decl_visible_from(idx, file_id, enclosing, mid)
                     {
-                        overload_dids.push(mid);
+                        secondary_ctors.push(mid);
                     }
                 }
+                if !d.params.is_empty() || secondary_ctors.is_empty() {
+                    overload_dids.push(did);
+                }
+                overload_dids.extend(secondary_ctors);
             } else if d.kind == DeclKind::Function {
                 // Gather sibling overloads in same owner/package with same name
                 if let Some(pidx) = d.parent_idx {
@@ -415,92 +420,191 @@ fn build_binary_method_signature(cls: &BinaryClass, m: &BinaryMember) -> Signatu
     }
 }
 
-/// Scan backward from the end of `before` to find the innermost unclosed `(` call, counting
-/// top-level commas and checking whether the current argument is a Kotlin named arg (`name = ...`).
+/// Forward-lex `before` (properly skipping `//`, nested `/* */`, `'...'`, `"..."` with arbitrary
+/// backslash runs like `"bar\\"`, and `"""..."""` raw strings) to find the innermost unclosed `(`
+/// call, count top-level commas, and extract any Kotlin named arg (`name = ...`, excluding `==`/`!=`/`<=`/`>=`).
 fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
-    let bytes = before.as_bytes();
-    let mut i = bytes.len();
-    let mut depth_paren = 0i32;
-    let mut depth_brace = 0i32;
-    let mut depth_bracket = 0i32;
-    let mut comma_count = 0u32;
-    let mut cur_arg_start = bytes.len();
-    let mut found_comma = false;
-    let mut in_string = false;
+    enum Delim {
+        Paren {
+            open_pos: usize,
+            comma_count: u32,
+            cur_arg_start: usize,
+        },
+        Brace,
+        Bracket,
+    }
 
-    while i > 0 {
-        i -= 1;
+    let bytes = before.as_bytes();
+    let mut stack: Vec<Delim> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
         let b = bytes[i];
+        // Line comment `// ... \n`
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment `/* ... */` (supports Kotlin nested block comments)
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            let mut depth = 1i32;
+            i += 2;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Raw triple-quoted string `"""..."""`
+        if b == b'"' && i + 2 < bytes.len() && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
+            i += 3;
+            while i + 2 < bytes.len() {
+                if bytes[i] == b'"' && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
+                    i += 3;
+                    break;
+                }
+                i += 1;
+            }
+            if i + 2 >= bytes.len() {
+                break;
+            }
+            continue;
+        }
+        // Normal string `"..."` (handles `\\` and `\"` accurately!)
         if b == b'"' {
-            // Simple backward string skip (handling `\"`)
-            if i == 0 || bytes[i - 1] != b'\\' {
-                in_string = !in_string;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
             }
             continue;
         }
-        if in_string {
+        // Char literal `'...'`
+        if b == b'\'' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'\'' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
             continue;
         }
+
         match b {
-            b')' => depth_paren += 1,
-            b'}' => depth_brace += 1,
-            b']' => depth_bracket += 1,
-            b'{' => {
-                if depth_brace == 0 {
-                    return None;
-                }
-                depth_brace -= 1;
-            }
-            b'[' => {
-                if depth_bracket == 0 {
-                    return None;
-                }
-                depth_bracket -= 1;
-            }
-            b',' if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 => {
-                if !found_comma {
-                    cur_arg_start = i + 1;
-                    found_comma = true;
-                }
-                comma_count += 1;
-            }
-            b'(' => {
-                if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 {
-                    if !found_comma {
-                        cur_arg_start = i + 1;
+            b'(' => stack.push(Delim::Paren {
+                open_pos: i,
+                comma_count: 0,
+                cur_arg_start: i + 1,
+            }),
+            b'{' => stack.push(Delim::Brace),
+            b'[' => stack.push(Delim::Bracket),
+            b')' => {
+                while let Some(top) = stack.pop() {
+                    if matches!(top, Delim::Paren { .. }) {
+                        break;
                     }
-                    let callee_chain = scan_qualifier_chain_backward(before, i);
-                    if callee_chain.is_empty() {
-                        return None;
-                    }
-                    let last = callee_chain.last().map(|s| s.as_str()).unwrap_or("");
-                    if matches!(
-                        last,
-                        "if" | "while" | "for" | "when" | "catch" | "fun" | "class" | "constructor"
-                    ) {
-                        return None;
-                    }
-                    let active_named_arg = before
-                        .get(cur_arg_start..)
-                        .and_then(|seg| seg.split_once('='))
-                        .and_then(|(lhs, _)| {
-                            let n = lhs.trim();
-                            if !n.is_empty() && n.bytes().all(is_ident_byte) {
-                                Some(n.to_string())
-                            } else {
-                                None
-                            }
-                        });
-                    return Some(ActiveCall {
-                        callee_chain,
-                        active_arg_index: comma_count,
-                        active_named_arg,
-                    });
                 }
-                depth_paren -= 1;
             }
-            b';' if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 => return None,
+            b'}' => {
+                while let Some(top) = stack.pop() {
+                    if matches!(top, Delim::Brace) {
+                        break;
+                    }
+                }
+            }
+            b']' => {
+                while let Some(top) = stack.pop() {
+                    if matches!(top, Delim::Bracket) {
+                        break;
+                    }
+                }
+            }
+            b',' => {
+                if let Some(Delim::Paren {
+                    comma_count,
+                    cur_arg_start,
+                    ..
+                }) = stack.last_mut()
+                {
+                    *comma_count += 1;
+                    *cur_arg_start = i + 1;
+                }
+            }
             _ => {}
+        }
+        i += 1;
+    }
+
+    let (open_pos, comma_count, cur_arg_start) = match stack.last()? {
+        Delim::Paren {
+            open_pos,
+            comma_count,
+            cur_arg_start,
+        } => (*open_pos, *comma_count, *cur_arg_start),
+        _ => return None,
+    };
+
+    let callee_chain = scan_qualifier_chain_backward(before, open_pos);
+    if callee_chain.is_empty() {
+        return None;
+    }
+    let last = callee_chain.last().map(|s| s.as_str()).unwrap_or("");
+    if matches!(
+        last,
+        "if" | "while" | "for" | "when" | "catch" | "fun" | "class" | "constructor"
+    ) {
+        return None;
+    }
+
+    let active_named_arg = before
+        .get(cur_arg_start..)
+        .and_then(extract_named_arg_name);
+
+    Some(ActiveCall {
+        callee_chain,
+        active_arg_index: comma_count,
+        active_named_arg,
+    })
+}
+
+/// Extract `name` from a Kotlin named argument `name = <expr>`, strictly rejecting comparison
+/// operators (`==`, `!=`, `<=`, `>=`, `===`, `!==`)!
+fn extract_named_arg_name(seg: &str) -> Option<String> {
+    let bytes = seg.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'=' {
+            let prev = if idx > 0 { Some(bytes[idx - 1]) } else { None };
+            let next = bytes.get(idx + 1).copied();
+            if matches!(prev, Some(b'=' | b'!' | b'<' | b'>')) || next == Some(b'=') {
+                return None;
+            }
+            let lhs = seg[..idx].trim();
+            if !lhs.is_empty() && lhs.bytes().all(is_ident_byte) {
+                return Some(lhs.to_string());
+            }
+            return None;
         }
     }
     None

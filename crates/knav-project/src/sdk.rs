@@ -126,7 +126,6 @@ pub fn resolve_cached_libraries(
     };
 
     let mut seen_jars = FxHashSet::default();
-    let mut out = Vec::new();
 
     // Always include core Kotlin / Coroutines / Compose / AndroidX / Test artifacts if cached.
     let mut query: Vec<(String, String, Option<String>)> = coordinates.to_vec();
@@ -188,43 +187,49 @@ pub fn resolve_cached_libraries(
         }
     }
 
+    resolve_cached_libraries_in(&by_ga, &cache_root, &mut seen_jars)
+}
+
+fn resolve_cached_libraries_in(
+    by_ga: &FxHashMap<(String, String), Option<String>>,
+    cache_root: &Path,
+    seen_jars: &mut FxHashSet<PathBuf>,
+) -> Vec<LibraryEntry> {
+    let mut out = Vec::new();
     for ((group, artifact), version_opt) in by_ga {
-        // KMP/AndroidX artifacts often publish actual bytecode under `-android` or `-jvm` suffix!
-        let artifact_candidates = [
-            artifact.clone(),
-            format!("{artifact}-android"),
-            format!("{artifact}-jvm"),
-        ];
-        for cand_art in artifact_candidates {
-            let artifact_dir = cache_root.join(&group).join(&cand_art);
+        // KMP/AndroidX artifacts often publish empty compatibility shells or metadata-only JARs at the
+        // bare coordinate while actual JVM/Android bytecode lives in `-android`, `-jvm`, or `-desktop`!
+        let artifact_candidates: Vec<String> = if artifact.ends_with("-android")
+            || artifact.ends_with("-jvm")
+            || artifact.ends_with("-desktop")
+        {
+            vec![artifact.clone()]
+        } else {
+            vec![
+                format!("{artifact}-android"),
+                format!("{artifact}-jvm"),
+                format!("{artifact}-desktop"),
+                artifact.clone(),
+            ]
+        };
+        'cand_loop: for cand_art in artifact_candidates {
+            let artifact_dir = cache_root.join(group).join(&cand_art);
             if !artifact_dir.is_dir() {
                 continue;
             }
 
-            let version_dir = if let Some(ref v) = version_opt {
-                let exact = artifact_dir.join(v);
-                if exact.is_dir() {
-                    Some((v.clone(), exact))
-                } else {
-                    pick_latest_version_dir(&artifact_dir)
+            let candidate_versions = sorted_version_dirs(&artifact_dir, version_opt.as_deref());
+            for (ver, vdir) in candidate_versions {
+                if let Some((bin_path, src_path)) = find_artifact_files(&vdir, &artifact_dir) {
+                    if seen_jars.insert(bin_path.clone()) {
+                        out.push(LibraryEntry {
+                            coordinates: Some(format!("{group}:{cand_art}:{ver}")),
+                            jar_path: bin_path,
+                            sources_jar: src_path,
+                        });
+                    }
+                    break 'cand_loop;
                 }
-            } else {
-                pick_latest_version_dir(&artifact_dir)
-            };
-
-            let Some((ver, vdir)) = version_dir else {
-                continue;
-            };
-
-            if let Some((bin_path, src_path)) = find_artifact_files(&vdir, &artifact_dir) {
-                if seen_jars.insert(bin_path.clone()) {
-                    out.push(LibraryEntry {
-                        coordinates: Some(format!("{group}:{cand_art}:{ver}")),
-                        jar_path: bin_path,
-                        sources_jar: src_path,
-                    });
-                }
-                break;
             }
         }
     }
@@ -233,15 +238,26 @@ pub fn resolve_cached_libraries(
     out
 }
 
-fn pick_latest_version_dir(artifact_dir: &Path) -> Option<(String, PathBuf)> {
-    let mut versions: Vec<(String, PathBuf)> = std::fs::read_dir(artifact_dir)
-        .ok()?
+/// Returns all cached version directories sorted in descending SemVer order,
+/// with an exact match to `preferred_version` prepended first if present.
+fn sorted_version_dirs(artifact_dir: &Path, preferred_version: Option<&str>) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(artifact_dir) else {
+        return Vec::new();
+    };
+    let mut versions: Vec<(String, PathBuf)> = entries
         .flatten()
         .filter(|e| e.path().is_dir())
         .map(|e| (e.file_name().to_string_lossy().to_string(), e.path()))
         .collect();
-    versions.sort_by(|a, b| compare_versions(&a.0, &b.0));
-    versions.pop()
+    // Sort descending (newest first)
+    versions.sort_by(|a, b| compare_versions(&b.0, &a.0));
+    if let Some(pref) = preferred_version {
+        if let Some(idx) = versions.iter().position(|(v, _)| v == pref) {
+            let exact = versions.remove(idx);
+            versions.insert(0, exact);
+        }
+    }
+    versions
 }
 
 /// SemVer-aware version comparison where stable releases (`1.0.0`) sort higher than
@@ -279,9 +295,30 @@ fn is_auxiliary_jar(fname: &str) -> bool {
         || fname.ends_with("-javadoc.jar")
         || fname.ends_with("-lint.jar")
         || fname.ends_with("-api.jar")
-        || fname.ends_with("-kotlin-tooling-metadata.jar")
+        || fname.contains("-kotlin-tooling-metadata")
         || fname.ends_with("-metadata.jar")
+        || fname.contains("-metadata-")
         || fname.ends_with("-all.jar")
+}
+
+/// Lightweight ZIP central-directory check (zero decompression) ensuring an `.aar`
+/// contains `classes.jar` (or `libs/*.jar`) and a `.jar` contains at least one `.class` entry.
+fn archive_has_bytecode(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(archive) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    if path.extension().and_then(|e| e.to_str()) == Some("aar") {
+        archive
+            .file_names()
+            .any(|n| n == "classes.jar" || (n.starts_with("libs/") && n.ends_with(".jar")))
+    } else {
+        archive
+            .file_names()
+            .any(|n| n.ends_with(".class") && !n.ends_with("module-info.class"))
+    }
 }
 
 fn find_artifact_files(
@@ -305,8 +342,13 @@ fn find_artifact_files(
                 } else if is_auxiliary_jar(&fname) {
                     continue;
                 } else if fname.ends_with(".aar") {
-                    bin_aar = Some(path);
+                    if archive_has_bytecode(&path) {
+                        bin_aar = Some(path);
+                    }
                 } else if fname.ends_with(".jar") {
+                    if !archive_has_bytecode(&path) {
+                        continue;
+                    }
                     // Prefer the primary artifact JAR (e.g. `kotlin-stdlib-2.4.21.jar`) or largest JAR
                     // deterministically instead of depending on filesystem iteration order.
                     let replace = match &bin_jar {
@@ -329,24 +371,19 @@ fn find_artifact_files(
     // otherwise use the regular `.jar`.
     let bin = bin_aar.or(bin_jar);
 
-    // If this version doesn't have `-sources.jar`, check sibling cached versions for go-to-source!
+    // If this version doesn't have `-sources.jar`, check sibling cached versions in descending SemVer order!
     if bin.is_some() && sources.is_none() {
-        if let Ok(ver_entries) = std::fs::read_dir(artifact_dir) {
-            'outer: for ve in ver_entries.flatten() {
-                if !ve.path().is_dir() {
-                    continue;
-                }
-                if let Ok(hashes) = std::fs::read_dir(ve.path()) {
-                    for he in hashes.flatten() {
-                        if let Ok(files) = std::fs::read_dir(he.path()) {
-                            for f in files.flatten() {
-                                let fname = f.file_name().to_string_lossy().to_string();
-                                if fname.ends_with("-sources.jar")
-                                    && !fname.contains("-samples-sources.jar")
-                                {
-                                    sources = Some(f.path());
-                                    break 'outer;
-                                }
+        'outer: for (_, vpath) in sorted_version_dirs(artifact_dir, None) {
+            if let Ok(hashes) = std::fs::read_dir(&vpath) {
+                for he in hashes.flatten() {
+                    if let Ok(files) = std::fs::read_dir(he.path()) {
+                        for f in files.flatten() {
+                            let fname = f.file_name().to_string_lossy().to_string();
+                            if fname.ends_with("-sources.jar")
+                                && !fname.contains("-samples-sources.jar")
+                            {
+                                sources = Some(f.path());
+                                break 'outer;
                             }
                         }
                     }
@@ -356,4 +393,93 @@ fn find_artifact_files(
     }
 
     bin.map(|b| (b, sources))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let file = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        for &(name, data) in entries {
+            zip.start_file(name, opts).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn kmp_metadata_jars_and_shell_aars_do_not_shadow_platform_bytecode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        // 1. Empty shell AAR at bare coordinate vs real `-android` AAR with `classes.jar`
+        write_zip(
+            &root.join("androidx.lifecycle/lifecycle-viewmodel/2.11.0/h1/lifecycle-viewmodel-2.11.0.aar"),
+            &[("AndroidManifest.xml", b"<manifest/>")],
+        );
+        write_zip(
+            &root.join("androidx.lifecycle/lifecycle-viewmodel-android/2.11.0/h2/lifecycle-viewmodel-2.11.0.aar"),
+            &[("AndroidManifest.xml", b"<manifest/>"), ("classes.jar", b"PK")],
+        );
+
+        // 2. KMP versioned `-metadata-3.6.1.jar` at bare coordinate vs real `-jvm` JAR with `.class`
+        write_zip(
+            &root.join("io.ktor/ktor-client-core/3.6.1/h1/ktor-client-core-metadata-3.6.1.jar"),
+            &[("META-INF/MANIFEST.MF", b"")],
+        );
+        write_zip(
+            &root.join("io.ktor/ktor-client-core-jvm/3.6.1/h2/ktor-client-core-jvm-3.6.1.jar"),
+            &[("io/ktor/client/HttpClient.class", b"\xCA\xFE\xBA\xBE")],
+        );
+
+        let mut by_ga = FxHashMap::default();
+        by_ga.insert(
+            ("androidx.lifecycle".to_string(), "lifecycle-viewmodel".to_string()),
+            Some("2.11.0".to_string()),
+        );
+        by_ga.insert(
+            ("io.ktor".to_string(), "ktor-client-core".to_string()),
+            Some("3.6.1".to_string()),
+        );
+        let mut seen = FxHashSet::default();
+        let libs = resolve_cached_libraries_in(&by_ga, root, &mut seen);
+        assert_eq!(libs.len(), 2, "expected both KMP artifacts resolved: {libs:?}");
+        assert!(libs.iter().any(|l| l.coordinates.as_deref() == Some("androidx.lifecycle:lifecycle-viewmodel-android:2.11.0")));
+        assert!(libs.iter().any(|l| l.coordinates.as_deref() == Some("io.ktor:ktor-client-core-jvm:3.6.1")));
+    }
+
+    #[test]
+    fn pom_only_exact_or_newest_version_falls_back_to_sibling_binary_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        // 2.0.0 is .pom-only; 1.9.0 has real bytecode JAR
+        let pom_dir = root.join("com.ex/lib/2.0.0/h1");
+        std::fs::create_dir_all(&pom_dir).unwrap();
+        std::fs::write(pom_dir.join("lib-2.0.0.pom"), b"<project/>").unwrap();
+        write_zip(
+            &root.join("com.ex/lib/1.9.0/h2/lib-1.9.0.jar"),
+            &[("com/ex/Lib.class", b"\xCA\xFE\xBA\xBE")],
+        );
+
+        // Case A: version_opt = None (newest 2.0.0 is pom-only -> falls back to 1.9.0)
+        let mut by_ga = FxHashMap::default();
+        by_ga.insert(("com.ex".to_string(), "lib".to_string()), None);
+        let libs_none = resolve_cached_libraries_in(&by_ga, root, &mut FxHashSet::default());
+        assert_eq!(libs_none.len(), 1);
+        assert_eq!(libs_none[0].coordinates.as_deref(), Some("com.ex:lib:1.9.0"));
+
+        // Case B: version_opt = Some("2.0.0") (exact 2.0.0 is pom-only -> falls back to 1.9.0)
+        by_ga.insert(("com.ex".to_string(), "lib".to_string()), Some("2.0.0".to_string()));
+        let libs_exact = resolve_cached_libraries_in(&by_ga, root, &mut FxHashSet::default());
+        assert_eq!(libs_exact.len(), 1);
+        assert_eq!(libs_exact[0].coordinates.as_deref(), Some("com.ex:lib:1.9.0"));
+    }
 }

@@ -3376,36 +3376,83 @@ pub(crate) fn enclosing_binary_dispatch_scopes(
                 arg_count: None,
                 callee_hint: None,
             };
-            if let Some(ResolvedTarget::WorkspaceDecl(did)) =
-                resolve_occurrence_with_mode(idx, file_id, &synth, mode)
-            {
-                let d = idx.decl(did);
-                if let Some(last_p) = d.params.last() {
-                    if let Some(ref pty) = last_p.type_ref {
-                        let expanded_p = expand_typealias(
-                            idx,
-                            did.file,
-                            &TypeExpr::parse(pty),
-                            d.parent_idx,
-                            mode,
-                            0,
-                        );
-                        if let Some(lrecv) = expanded_p.function_receiver_type() {
-                            if let Some(ResolvedTarget::BinarySymbol { fqn, .. }) =
-                                resolve_type_target_with_mode(
-                                    idx,
-                                    did.file,
-                                    &lrecv.base,
-                                    d.parent_idx,
-                                    mode,
-                                )
-                            {
-                                push_fqn(fqn);
+            match resolve_occurrence_with_mode(idx, file_id, &synth, mode) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    let d = idx.decl(did);
+                    if let Some(last_p) = d.params.last() {
+                        if let Some(ref pty) = last_p.type_ref {
+                            let expanded_p = expand_typealias(
+                                idx,
+                                did.file,
+                                &TypeExpr::parse(pty),
+                                d.parent_idx,
+                                mode,
+                                0,
+                            );
+                            if let Some(lrecv) = expanded_p.function_receiver_type() {
+                                if let Some(ResolvedTarget::BinarySymbol { fqn, .. }) =
+                                    resolve_type_target_with_mode(
+                                        idx,
+                                        did.file,
+                                        &lrecv.base,
+                                        d.parent_idx,
+                                        mode,
+                                    )
+                                {
+                                    push_fqn(fqn);
+                                }
                             }
                         }
                     }
+                    continue;
                 }
-                continue;
+                Some(ResolvedTarget::BinarySymbol {
+                    fqn,
+                    member_name: Some(mname),
+                }) => {
+                    // Dynamically inspect decoded `@ExtensionFunctionType` receiver on binary DSL builders
+                    // (works for ALL third-party/custom AAR/JAR DSL builders, not just hardcoded Compose!)
+                    let mut found_dynamic = false;
+                    if let Some(cls) = idx.binary.lookup_fqn(&fqn) {
+                        let mut cands: Vec<&knav_binary::BinaryMember> = cls
+                            .members
+                            .iter()
+                            .filter(|m| m.is_method() && &*m.name == mname)
+                            .collect();
+                        if cls.kind == knav_binary::BinaryClassKind::FileFacade {
+                            for (fcls, fmem) in idx.binary.lookup_facade_member(&cls.package, &mname) {
+                                if fcls.fqn != cls.fqn && fmem.is_method() {
+                                    cands.push(fmem);
+                                }
+                            }
+                        }
+                        for m in cands {
+                            if let Some(last_ty) = m.param_types().last() {
+                                if let Some(lrecv) = TypeExpr::parse(last_ty).function_receiver_type() {
+                                    if idx.binary.lookup_fqn(&lrecv.base).is_some() {
+                                        push_fqn(lrecv.base);
+                                        found_dynamic = true;
+                                    } else if let Some(ResolvedTarget::BinarySymbol { fqn: rfqn, .. }) =
+                                        resolve_type_target_with_mode(
+                                            idx,
+                                            file_id,
+                                            &lrecv.base,
+                                            from_enclosing,
+                                            mode,
+                                        )
+                                    {
+                                        push_fqn(rfqn);
+                                        found_dynamic = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if found_dynamic {
+                        continue;
+                    }
+                }
+                _ => {}
             }
             // 1c. Well-known Jetpack Compose layout / lazy / animation binary scope builders
             let compose_scope = match callee {

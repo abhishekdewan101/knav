@@ -2,6 +2,7 @@
 /// Decodes `d1`/`d2` string tables, `TypeTable`, class/package functions & properties,
 /// extension receivers, and `suspend` / `object` / `sealed` / `data` flags without a JVM.
 use crate::classfile::RawKotlinMetadata;
+use rustc_hash::FxHashMap;
 
 #[derive(Debug, Clone, Default)]
 pub struct DecodedKotlinClassMeta {
@@ -10,9 +11,11 @@ pub struct DecodedKotlinClassMeta {
     pub is_companion: bool,
     pub is_data: bool,
     pub is_sealed: bool,
+    pub type_params: Vec<String>,
     pub constructors: Vec<Vec<DecodedKotlinParam>>,
     pub functions: Vec<DecodedKotlinFunction>,
     pub properties: Vec<DecodedKotlinProperty>,
+    pub typealiases: Vec<DecodedKotlinTypeAlias>,
 }
 
 #[derive(Debug, Clone)]
@@ -26,6 +29,8 @@ pub struct DecodedKotlinParam {
 #[derive(Debug, Clone)]
 pub struct DecodedKotlinFunction {
     pub name: String,
+    pub jvm_name: Option<String>,
+    pub jvm_desc: Option<String>,
     pub receiver_type: Option<String>,
     pub return_type: Option<String>,
     pub param_count: usize,
@@ -39,6 +44,15 @@ pub struct DecodedKotlinProperty {
     pub receiver_type: Option<String>,
     pub return_type: Option<String>,
     pub is_var: bool,
+    pub is_public: bool,
+    pub is_protected: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct DecodedKotlinTypeAlias {
+    pub name: String,
+    pub expanded_type: String,
+    pub is_public: bool,
 }
 
 /// Decode Kotlin `BitEncoding` from `d1` strings into raw protobuf bytes.
@@ -289,10 +303,31 @@ fn parse_string_record(rec: &[u8]) -> Option<StringRecord> {
     })
 }
 
-/// Extract `ProtoBuf.TypeTable` (field 1: repeated Type) in two passes so nested `Argument.type_id`
-/// references to other entries in the same table resolve cleanly.
-fn parse_type_table(bytes: &[u8], strings: &[String]) -> Vec<Option<String>> {
-    let mut raw_slices = Vec::new();
+/// Raw `ProtoBuf.TypeTable` slices retained so `type_id` lookups parse on demand with the
+/// active `(class + declaration)` `TypeParameter` ID -> name map!
+struct RawTypeTable<'a> {
+    slices: Vec<&'a [u8]>,
+}
+
+impl<'a> RawTypeTable<'a> {
+    fn empty() -> Self {
+        Self { slices: Vec::new() }
+    }
+
+    fn resolve(
+        &self,
+        tid: usize,
+        strings: &[String],
+        type_params: &FxHashMap<u32, String>,
+        depth: u8,
+    ) -> Option<String> {
+        let tb = self.slices.get(tid)?;
+        parse_type_proto(tb, strings, self, type_params, depth)
+    }
+}
+
+fn parse_raw_type_table<'a>(bytes: &'a [u8]) -> RawTypeTable<'a> {
+    let mut slices = Vec::new();
     let mut pos = 0;
     while pos < bytes.len() {
         let Some((field, wire)) = read_tag(bytes, &mut pos) else {
@@ -301,7 +336,7 @@ fn parse_type_table(bytes: &[u8], strings: &[String]) -> Vec<Option<String>> {
         match (field, wire) {
             (1, 2) => {
                 if let Some(tb) = read_len_delim(bytes, &mut pos) {
-                    raw_slices.push(tb);
+                    slices.push(tb);
                 } else {
                     break;
                 }
@@ -313,28 +348,117 @@ fn parse_type_table(bytes: &[u8], strings: &[String]) -> Vec<Option<String>> {
             }
         }
     }
-    let mut table: Vec<Option<String>> = vec![None; raw_slices.len()];
-    for _ in 0..6 {
-        let next: Vec<Option<String>> = raw_slices
-            .iter()
-            .map(|tb| parse_type_proto(tb, strings, &table, 0))
-            .collect();
-        if next == table {
+    RawTypeTable { slices }
+}
+
+/// Parse `ProtoBuf.TypeParameter` (field 1: id, field 2: name).
+fn parse_type_parameter_proto(bytes: &[u8], strings: &[String]) -> Option<(u32, String)> {
+    let mut pos = 0;
+    let mut id: Option<u32> = None;
+    let mut name_idx: Option<usize> = None;
+    while pos < bytes.len() {
+        let (field, wire) = read_tag(bytes, &mut pos)?;
+        match (field, wire) {
+            (1, 0) => id = Some(read_varint(bytes, &mut pos)? as u32),
+            (2, 0) => name_idx = Some(read_varint(bytes, &mut pos)? as usize),
+            _ => skip_field(bytes, &mut pos, wire)?,
+        }
+    }
+    let name = name_idx.and_then(|i| strings.get(i)).cloned()?;
+    if name.is_empty() {
+        return None;
+    }
+    Some((id?, name))
+}
+
+/// Collect `repeated TypeParameter` at field `tp_field` from a protobuf message before parsing its types.
+fn collect_type_params(
+    bytes: &[u8],
+    tp_field: u32,
+    strings: &[String],
+    base: &FxHashMap<u32, String>,
+) -> (FxHashMap<u32, String>, Vec<String>) {
+    let mut map = base.clone();
+    let mut names = Vec::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let Some((field, wire)) = read_tag(bytes, &mut pos) else {
+            break;
+        };
+        if field == tp_field && wire == 2 {
+            if let Some(tpb) = read_len_delim(bytes, &mut pos) {
+                if let Some((id, name)) = parse_type_parameter_proto(tpb, strings) {
+                    map.insert(id, name.clone());
+                    names.push(name);
+                }
+            } else {
+                break;
+            }
+        } else if skip_field(bytes, &mut pos, wire).is_none() {
             break;
         }
-        table = next;
     }
-    table
+    (map, names)
+}
+
+/// Parse `JvmProtoBuf.JvmMethodSignature` (field 1: name, field 2: desc).
+fn parse_jvm_method_signature(bytes: &[u8], strings: &[String]) -> (Option<String>, Option<String>) {
+    let mut pos = 0;
+    let mut name = None;
+    let mut desc = None;
+    while pos < bytes.len() {
+        let Some((field, wire)) = read_tag(bytes, &mut pos) else {
+            break;
+        };
+        match (field, wire) {
+            (1, 0) => {
+                if let Some(idx) = read_varint(bytes, &mut pos) {
+                    name = strings.get(idx as usize).cloned().filter(|s| !s.is_empty());
+                }
+            }
+            (2, 0) => {
+                if let Some(idx) = read_varint(bytes, &mut pos) {
+                    desc = strings.get(idx as usize).cloned().filter(|s| !s.is_empty());
+                }
+            }
+            _ => {
+                if skip_field(bytes, &mut pos, wire).is_none() {
+                    break;
+                }
+            }
+        }
+    }
+    (name, desc)
+}
+
+/// Parse `ProtoBuf.Annotation` (field 1: id) to extract annotation class name.
+fn parse_annotation_id(bytes: &[u8], strings: &[String]) -> Option<String> {
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let (field, wire) = read_tag(bytes, &mut pos)?;
+        match (field, wire) {
+            (1, 0) => {
+                let idx = read_varint(bytes, &mut pos)? as usize;
+                return strings.get(idx).cloned();
+            }
+            _ => skip_field(bytes, &mut pos, wire)?,
+        }
+    }
+    None
 }
 
 /// Parse `ProtoBuf.Class` (metadata.proto):
 /// - field 1: flags
+/// - field 4: repeated TypeParameter
+/// - field 8: repeated Constructor
 /// - field 9: repeated Function
 /// - field 10: repeated Property
+/// - field 11: repeated TypeAlias
 /// - field 30: TypeTable
 fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinClassMeta) {
-    // First pass: extract TypeTable (field 30) so function/property type_ids resolve cleanly
-    let mut type_table: Vec<Option<String>> = Vec::new();
+    // First pass: extract TypeTable (field 30) and class TypeParameters (field 4)
+    let mut type_table = RawTypeTable::empty();
+    let mut class_tps: FxHashMap<u32, String> = FxHashMap::default();
     let mut pos = 0;
     while pos < bytes.len() {
         let Some((field, wire)) = read_tag(bytes, &mut pos) else {
@@ -342,7 +466,14 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
         };
         if field == 30 && wire == 2 {
             if let Some(tt) = read_len_delim(bytes, &mut pos) {
-                type_table = parse_type_table(tt, strings);
+                type_table = parse_raw_type_table(tt);
+            }
+        } else if field == 4 && wire == 2 {
+            if let Some(tpb) = read_len_delim(bytes, &mut pos) {
+                if let Some((id, name)) = parse_type_parameter_proto(tpb, strings) {
+                    class_tps.insert(id, name.clone());
+                    meta.type_params.push(name);
+                }
             }
         } else if skip_field(bytes, &mut pos, wire).is_none() {
             break;
@@ -367,7 +498,7 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
             }
             (8, 2) => {
                 if let Some(cbytes) = read_len_delim(bytes, &mut pos) {
-                    let cparams = parse_constructor_proto(cbytes, strings, &type_table);
+                    let cparams = parse_constructor_proto(cbytes, strings, &type_table, &class_tps);
                     if !cparams.is_empty() {
                         meta.constructors.push(cparams);
                     }
@@ -377,7 +508,8 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
             }
             (9, 2) => {
                 if let Some(fbytes) = read_len_delim(bytes, &mut pos) {
-                    if let Some(f) = parse_function_proto(fbytes, strings, &type_table) {
+                    if let Some(f) = parse_function_proto(fbytes, strings, &type_table, &class_tps)
+                    {
                         meta.functions.push(f);
                     }
                 } else {
@@ -386,8 +518,20 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
             }
             (10, 2) => {
                 if let Some(pbytes) = read_len_delim(bytes, &mut pos) {
-                    if let Some(p) = parse_property_proto(pbytes, strings, &type_table) {
+                    if let Some(p) = parse_property_proto(pbytes, strings, &type_table, &class_tps)
+                    {
                         meta.properties.push(p);
+                    }
+                } else {
+                    break;
+                }
+            }
+            (11, 2) => {
+                if let Some(tbytes) = read_len_delim(bytes, &mut pos) {
+                    if let Some(ta) =
+                        parse_type_alias_proto(tbytes, strings, &type_table, &class_tps)
+                    {
+                        meta.typealiases.push(ta);
                     }
                 } else {
                     break;
@@ -405,9 +549,11 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
 /// Parse `ProtoBuf.Package` (metadata.proto):
 /// - field 3: repeated Function
 /// - field 4: repeated Property
+/// - field 5: repeated TypeAlias
 /// - field 7: TypeTable
 fn parse_package_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinClassMeta) {
-    let mut type_table: Vec<Option<String>> = Vec::new();
+    let mut type_table = RawTypeTable::empty();
+    let empty_tps: FxHashMap<u32, String> = FxHashMap::default();
     let mut pos = 0;
     while pos < bytes.len() {
         let Some((field, wire)) = read_tag(bytes, &mut pos) else {
@@ -415,7 +561,7 @@ fn parse_package_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotli
         };
         if field == 7 && wire == 2 {
             if let Some(tt) = read_len_delim(bytes, &mut pos) {
-                type_table = parse_type_table(tt, strings);
+                type_table = parse_raw_type_table(tt);
             }
         } else if skip_field(bytes, &mut pos, wire).is_none() {
             break;
@@ -430,7 +576,8 @@ fn parse_package_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotli
         match (field, wire) {
             (3, 2) => {
                 if let Some(fbytes) = read_len_delim(bytes, &mut pos) {
-                    if let Some(f) = parse_function_proto(fbytes, strings, &type_table) {
+                    if let Some(f) = parse_function_proto(fbytes, strings, &type_table, &empty_tps)
+                    {
                         meta.functions.push(f);
                     }
                 } else {
@@ -439,8 +586,20 @@ fn parse_package_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotli
             }
             (4, 2) => {
                 if let Some(pbytes) = read_len_delim(bytes, &mut pos) {
-                    if let Some(p) = parse_property_proto(pbytes, strings, &type_table) {
+                    if let Some(p) = parse_property_proto(pbytes, strings, &type_table, &empty_tps)
+                    {
                         meta.properties.push(p);
+                    }
+                } else {
+                    break;
+                }
+            }
+            (5, 2) => {
+                if let Some(tbytes) = read_len_delim(bytes, &mut pos) {
+                    if let Some(ta) =
+                        parse_type_alias_proto(tbytes, strings, &type_table, &empty_tps)
+                    {
+                        meta.typealiases.push(ta);
                     }
                 } else {
                     break;
@@ -458,16 +617,23 @@ fn parse_package_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotli
 /// Parse `ProtoBuf.Function` (Kotlin `metadata.proto`):
 /// - field 1: old_flags / field 9: flags (varint; IS_SUSPEND = bit 13)
 /// - field 2: name (varint string index)
-/// - field 3: return_type (Type) / field 7: return_type_id (index into TypeTable)
-/// - field 5: receiver_type (Type) / field 8: receiver_type_id (index into TypeTable)
+/// - field 3: return_type (Type) / field 7: return_type_id
+/// - field 4: repeated TypeParameter
+/// - field 5: receiver_type (Type) / field 8: receiver_type_id
+/// - field 6: repeated ValueParameter
+/// - field 100: JvmProtoBuf.methodSignature
 fn parse_function_proto(
     bytes: &[u8],
     strings: &[String],
-    type_table: &[Option<String>],
+    type_table: &RawTypeTable<'_>,
+    outer_tps: &FxHashMap<u32, String>,
 ) -> Option<DecodedKotlinFunction> {
+    let (tps, _) = collect_type_params(bytes, 4, strings, outer_tps);
     let mut pos = 0;
     let mut flags = 0u64;
     let mut name_idx: Option<usize> = None;
+    let mut jvm_name: Option<String> = None;
+    let mut jvm_desc: Option<String> = None;
     let mut ret_type: Option<String> = None;
     let mut recv_type: Option<String> = None;
     let mut param_count = 0usize;
@@ -481,29 +647,39 @@ fn parse_function_proto(
             (2, 0) => name_idx = Some(read_varint(bytes, &mut pos)? as usize),
             (3, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
-                ret_type = parse_type_proto(tb, strings, type_table, 0);
+                ret_type = parse_type_proto(tb, strings, type_table, &tps, 0);
             }
             (7, 0) => {
                 let tid = read_varint(bytes, &mut pos)? as usize;
                 if ret_type.is_none() {
-                    ret_type = type_table.get(tid).cloned().flatten();
+                    ret_type = type_table.resolve(tid, strings, &tps, 0);
                 }
             }
             (5, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
-                recv_type = parse_type_proto(tb, strings, type_table, 0);
+                recv_type = parse_type_proto(tb, strings, type_table, &tps, 0);
             }
             (8, 0) => {
                 let tid = read_varint(bytes, &mut pos)? as usize;
                 if recv_type.is_none() {
-                    recv_type = type_table.get(tid).cloned().flatten();
+                    recv_type = type_table.resolve(tid, strings, &tps, 0);
                 }
             }
             (6, 2) => {
                 let pb = read_len_delim(bytes, &mut pos)?;
                 param_count += 1;
-                if let Some(vp) = parse_value_parameter_proto(pb, strings, type_table) {
+                if let Some(vp) = parse_value_parameter_proto(pb, strings, type_table, &tps) {
                     params.push(vp);
+                }
+            }
+            (100, 2) => {
+                let sb = read_len_delim(bytes, &mut pos)?;
+                let (jn, jd) = parse_jvm_method_signature(sb, strings);
+                if jn.is_some() {
+                    jvm_name = jn;
+                }
+                if jd.is_some() {
+                    jvm_desc = jd;
                 }
             }
             _ => skip_field(bytes, &mut pos, wire)?,
@@ -517,6 +693,8 @@ fn parse_function_proto(
     let is_suspend = ((flags >> 13) & 1) == 1;
     Some(DecodedKotlinFunction {
         name,
+        jvm_name,
+        jvm_desc,
         receiver_type: recv_type,
         return_type: ret_type,
         param_count,
@@ -530,7 +708,8 @@ fn parse_function_proto(
 fn parse_constructor_proto(
     bytes: &[u8],
     strings: &[String],
-    type_table: &[Option<String>],
+    type_table: &RawTypeTable<'_>,
+    outer_tps: &FxHashMap<u32, String>,
 ) -> Vec<DecodedKotlinParam> {
     let mut pos = 0;
     let mut params = Vec::new();
@@ -541,7 +720,8 @@ fn parse_constructor_proto(
         match (field, wire) {
             (2, 2) => {
                 if let Some(pb) = read_len_delim(bytes, &mut pos) {
-                    if let Some(vp) = parse_value_parameter_proto(pb, strings, type_table) {
+                    if let Some(vp) = parse_value_parameter_proto(pb, strings, type_table, outer_tps)
+                    {
                         params.push(vp);
                     }
                 } else {
@@ -566,7 +746,8 @@ fn parse_constructor_proto(
 fn parse_value_parameter_proto(
     bytes: &[u8],
     strings: &[String],
-    type_table: &[Option<String>],
+    type_table: &RawTypeTable<'_>,
+    type_params: &FxHashMap<u32, String>,
 ) -> Option<DecodedKotlinParam> {
     let mut pos = 0;
     let mut flags = 0u64;
@@ -581,22 +762,22 @@ fn parse_value_parameter_proto(
             (2, 0) => name_idx = Some(read_varint(bytes, &mut pos)? as usize),
             (3, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
-                ty = parse_type_proto(tb, strings, type_table, 0);
+                ty = parse_type_proto(tb, strings, type_table, type_params, 0);
             }
             (4, 0) => {
                 let tid = read_varint(bytes, &mut pos)? as usize;
                 if ty.is_none() {
-                    ty = type_table.get(tid).cloned().flatten();
+                    ty = type_table.resolve(tid, strings, type_params, 0);
                 }
             }
             (5, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
-                vararg_ty = parse_type_proto(tb, strings, type_table, 0);
+                vararg_ty = parse_type_proto(tb, strings, type_table, type_params, 0);
             }
             (6, 0) => {
                 let tid = read_varint(bytes, &mut pos)? as usize;
                 if vararg_ty.is_none() {
-                    vararg_ty = type_table.get(tid).cloned().flatten();
+                    vararg_ty = type_table.resolve(tid, strings, type_params, 0);
                 }
             }
             _ => skip_field(bytes, &mut pos, wire)?,
@@ -619,17 +800,22 @@ fn parse_value_parameter_proto(
 }
 
 /// Parse `ProtoBuf.Property` (Kotlin `metadata.proto`):
-/// - field 1: old_flags / field 11: flags (`IS_VAR` = bit 8)
+/// - field 1: old_flags / field 11: flags (`VISIBILITY` = bits 1..=3, `IS_VAR` = bit 8; default 2054 = PUBLIC)
 /// - field 2: name (varint string index)
 /// - field 3: return_type (Type) / field 9: return_type_id
+/// - field 4: repeated TypeParameter
 /// - field 5: receiver_type (Type) / field 10: receiver_type_id
+/// - field 14: setter_flags (visibility of setter for `var ... private set`)
 fn parse_property_proto(
     bytes: &[u8],
     strings: &[String],
-    type_table: &[Option<String>],
+    type_table: &RawTypeTable<'_>,
+    outer_tps: &FxHashMap<u32, String>,
 ) -> Option<DecodedKotlinProperty> {
+    let (tps, _) = collect_type_params(bytes, 4, strings, outer_tps);
     let mut pos = 0;
-    let mut flags = 0u64;
+    let mut flags: Option<u64> = None;
+    let mut setter_flags: Option<u64> = None;
     let mut name_idx: Option<usize> = None;
     let mut ret_type: Option<String> = None;
     let mut recv_type: Option<String> = None;
@@ -637,27 +823,28 @@ fn parse_property_proto(
     while pos < bytes.len() {
         let (field, wire) = read_tag(bytes, &mut pos)?;
         match (field, wire) {
-            (1, 0) if flags == 0 => flags = read_varint(bytes, &mut pos)?,
-            (11, 0) => flags = read_varint(bytes, &mut pos)?,
+            (1, 0) if flags.is_none() => flags = Some(read_varint(bytes, &mut pos)?),
+            (11, 0) => flags = Some(read_varint(bytes, &mut pos)?),
+            (14, 0) => setter_flags = Some(read_varint(bytes, &mut pos)?),
             (2, 0) => name_idx = Some(read_varint(bytes, &mut pos)? as usize),
             (3, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
-                ret_type = parse_type_proto(tb, strings, type_table, 0);
+                ret_type = parse_type_proto(tb, strings, type_table, &tps, 0);
             }
             (9, 0) => {
                 let tid = read_varint(bytes, &mut pos)? as usize;
                 if ret_type.is_none() {
-                    ret_type = type_table.get(tid).cloned().flatten();
+                    ret_type = type_table.resolve(tid, strings, &tps, 0);
                 }
             }
             (5, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
-                recv_type = parse_type_proto(tb, strings, type_table, 0);
+                recv_type = parse_type_proto(tb, strings, type_table, &tps, 0);
             }
             (10, 0) => {
                 let tid = read_varint(bytes, &mut pos)? as usize;
                 if recv_type.is_none() {
-                    recv_type = type_table.get(tid).cloned().flatten();
+                    recv_type = type_table.resolve(tid, strings, &tps, 0);
                 }
             }
             _ => skip_field(bytes, &mut pos, wire)?,
@@ -668,12 +855,89 @@ fn parse_property_proto(
     if name.is_empty() {
         return None;
     }
-    let is_var = ((flags >> 8) & 1) == 1;
+    let eff_flags = flags.unwrap_or(2054); // metadata.proto default = 2054 (PUBLIC, val)
+    let vis = (eff_flags >> 1) & 0x7;
+    let is_public = vis == 3;
+    let is_protected = vis == 2;
+    let mut is_var = ((eff_flags >> 8) & 1) == 1;
+    if is_var {
+        if let Some(sf) = setter_flags {
+            let svis = (sf >> 1) & 0x7;
+            // `private set` (1), `internal set` (0), `private_to_this` (4), `local` (5) are not publicly mutable!
+            if !matches!(svis, 2 | 3) {
+                is_var = false;
+            }
+        }
+    }
     Some(DecodedKotlinProperty {
         name,
         receiver_type: recv_type,
         return_type: ret_type,
         is_var,
+        is_public,
+        is_protected,
+    })
+}
+
+/// Parse `ProtoBuf.TypeAlias` (Kotlin `metadata.proto`):
+/// - field 1: flags (default 6 = PUBLIC)
+/// - field 2: name (varint string index)
+/// - field 3: repeated TypeParameter
+/// - field 4/5: underlying_type / underlying_type_id
+/// - field 6/7: expanded_type / expanded_type_id
+fn parse_type_alias_proto(
+    bytes: &[u8],
+    strings: &[String],
+    type_table: &RawTypeTable<'_>,
+    outer_tps: &FxHashMap<u32, String>,
+) -> Option<DecodedKotlinTypeAlias> {
+    let (tps, _) = collect_type_params(bytes, 3, strings, outer_tps);
+    let mut pos = 0;
+    let mut flags: Option<u64> = None;
+    let mut name_idx: Option<usize> = None;
+    let mut underlying: Option<String> = None;
+    let mut expanded: Option<String> = None;
+
+    while pos < bytes.len() {
+        let (field, wire) = read_tag(bytes, &mut pos)?;
+        match (field, wire) {
+            (1, 0) => flags = Some(read_varint(bytes, &mut pos)?),
+            (2, 0) => name_idx = Some(read_varint(bytes, &mut pos)? as usize),
+            (4, 2) => {
+                let tb = read_len_delim(bytes, &mut pos)?;
+                underlying = parse_type_proto(tb, strings, type_table, &tps, 0);
+            }
+            (5, 0) => {
+                let tid = read_varint(bytes, &mut pos)? as usize;
+                if underlying.is_none() {
+                    underlying = type_table.resolve(tid, strings, &tps, 0);
+                }
+            }
+            (6, 2) => {
+                let tb = read_len_delim(bytes, &mut pos)?;
+                expanded = parse_type_proto(tb, strings, type_table, &tps, 0);
+            }
+            (7, 0) => {
+                let tid = read_varint(bytes, &mut pos)? as usize;
+                if expanded.is_none() {
+                    expanded = type_table.resolve(tid, strings, &tps, 0);
+                }
+            }
+            _ => skip_field(bytes, &mut pos, wire)?,
+        }
+    }
+
+    let name = name_idx.and_then(|i| strings.get(i)).cloned()?;
+    let target = expanded.or(underlying)?;
+    if name.is_empty() || target.is_empty() {
+        return None;
+    }
+    let eff_flags = flags.unwrap_or(6); // metadata.proto default = 6 (PUBLIC)
+    let is_public = ((eff_flags >> 1) & 0x7) == 3;
+    Some(DecodedKotlinTypeAlias {
+        name,
+        expanded_type: target,
+        is_public,
     })
 }
 
@@ -683,10 +947,12 @@ fn parse_property_proto(
 /// - field 6: class_name (varint string index)
 /// - field 7: type_parameter (varint ID)
 /// - field 9: type_parameter_name (varint string index)
+/// - field 100: JvmProtoBuf.typeAnnotation (detects `@kotlin.ExtensionFunctionType`)
 fn parse_type_proto(
     bytes: &[u8],
     strings: &[String],
-    type_table: &[Option<String>],
+    type_table: &RawTypeTable<'_>,
+    type_params: &FxHashMap<u32, String>,
     depth: u8,
 ) -> Option<String> {
     if depth > 6 {
@@ -695,15 +961,17 @@ fn parse_type_proto(
     let mut pos = 0;
     let mut nullable = false;
     let mut class_name: Option<String> = None;
-    let mut type_param_id: Option<u64> = None;
+    let mut type_param_id: Option<u32> = None;
     let mut args: Vec<String> = Vec::new();
+    let mut is_extension_fn = false;
 
     while pos < bytes.len() {
         let (field, wire) = read_tag(bytes, &mut pos)?;
         match (field, wire) {
             (2, 2) => {
                 let ab = read_len_delim(bytes, &mut pos)?;
-                if let Some(arg_str) = parse_type_argument_proto(ab, strings, type_table, depth + 1)
+                if let Some(arg_str) =
+                    parse_type_argument_proto(ab, strings, type_table, type_params, depth + 1)
                 {
                     args.push(arg_str);
                 }
@@ -718,7 +986,17 @@ fn parse_type_proto(
                 }
             }
             (7, 0) => {
-                type_param_id = Some(read_varint(bytes, &mut pos)?);
+                type_param_id = Some(read_varint(bytes, &mut pos)? as u32);
+            }
+            (100, 2) => {
+                let ab = read_len_delim(bytes, &mut pos)?;
+                if let Some(ann_name) = parse_annotation_id(ab, strings) {
+                    if ann_name == "kotlin/ExtensionFunctionType"
+                        || ann_name == "kotlin.ExtensionFunctionType"
+                    {
+                        is_extension_fn = true;
+                    }
+                }
             }
             _ => skip_field(bytes, &mut pos, wire)?,
         }
@@ -728,7 +1006,9 @@ fn parse_type_proto(
         Some(cn) => cn,
         None => {
             if let Some(id) = type_param_id {
-                if id == 0 {
+                if let Some(tp_name) = type_params.get(&id) {
+                    tp_name.clone()
+                } else if id == 0 {
                     "T".to_string()
                 } else {
                     format!("T{id}")
@@ -738,6 +1018,33 @@ fn parse_type_proto(
             }
         }
     };
+
+    // Format `@ExtensionFunctionType FunctionN<Recv, A, B, Ret>` as `Recv.(A, B) -> Ret`
+    // (and `SuspendFunctionN` as `suspend Recv.(A, B) -> Ret`) so downstream DSL receiver
+    // resolution (`TypeExpr::function_receiver_type()`) works automatically for ALL AAR/JAR DSLs!
+    if is_extension_fn && args.len() >= 2 {
+        let simple = base.rsplit('.').next().unwrap_or(&base);
+        let is_suspend_fn = simple.starts_with("SuspendFunction")
+            && simple["SuspendFunction".len()..].chars().all(|c| c.is_ascii_digit());
+        let is_plain_fn = simple.starts_with("Function")
+            && simple["Function".len()..].chars().all(|c| c.is_ascii_digit());
+        if is_suspend_fn || is_plain_fn {
+            let recv = &args[0];
+            let ret = args.last().unwrap();
+            let params = if args.len() > 2 {
+                args[1..args.len() - 1].join(", ")
+            } else {
+                String::new()
+            };
+            let susp = if is_suspend_fn { "suspend " } else { "" };
+            let fn_str = format!("{susp}{recv}.({params}) -> {ret}");
+            return Some(if nullable {
+                format!("({fn_str})?")
+            } else {
+                fn_str
+            });
+        }
+    }
 
     if !args.is_empty() {
         base.push('<');
@@ -753,7 +1060,8 @@ fn parse_type_proto(
 fn parse_type_argument_proto(
     bytes: &[u8],
     strings: &[String],
-    type_table: &[Option<String>],
+    type_table: &RawTypeTable<'_>,
+    type_params: &FxHashMap<u32, String>,
     depth: u8,
 ) -> Option<String> {
     let mut pos = 0;
@@ -765,12 +1073,12 @@ fn parse_type_argument_proto(
             (1, 0) => projection = Some(read_varint(bytes, &mut pos)?),
             (2, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
-                ty = parse_type_proto(tb, strings, type_table, depth);
+                ty = parse_type_proto(tb, strings, type_table, type_params, depth);
             }
             (3, 0) => {
                 let tid = read_varint(bytes, &mut pos)? as usize;
                 if ty.is_none() {
-                    ty = type_table.get(tid).cloned().flatten();
+                    ty = type_table.resolve(tid, strings, type_params, depth);
                 }
             }
             _ => skip_field(bytes, &mut pos, wire)?,
@@ -889,3 +1197,114 @@ const PREDEFINED_STRINGS: &[&str] = &[
     "kotlin/collections/MutableListIterator",
     "kotlin/Function",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push_varint(buf: &mut Vec<u8>, mut v: u64) {
+        loop {
+            let mut b = (v & 0x7F) as u8;
+            v >>= 7;
+            if v != 0 {
+                b |= 0x80;
+            }
+            buf.push(b);
+            if v == 0 {
+                break;
+            }
+        }
+    }
+
+    fn push_tag(buf: &mut Vec<u8>, field: u32, wire: u8) {
+        push_varint(buf, ((field as u64) << 3) | (wire as u64));
+    }
+
+    fn push_len_delim(buf: &mut Vec<u8>, field: u32, data: &[u8]) {
+        push_tag(buf, field, 2);
+        push_varint(buf, data.len() as u64);
+        buf.extend_from_slice(data);
+    }
+
+    #[test]
+    fn decodes_extension_function_type_annotation_and_private_property_visibility() {
+        let strings = vec![
+            "kotlin/Function1".to_string(),
+            "androidx/compose/foundation/layout/RowScope".to_string(),
+            "kotlin/Unit".to_string(),
+            "kotlin/ExtensionFunctionType".to_string(),
+            "secretVal".to_string(),
+            "readOnlyVar".to_string(),
+        ];
+
+        // Build ProtoBuf.Type for `@ExtensionFunctionType Function1<RowScope, Unit>`
+        let mut recv_ty = Vec::new();
+        push_tag(&mut recv_ty, 6, 0);
+        push_varint(&mut recv_ty, 1); // RowScope
+        let mut arg0 = Vec::new();
+        push_len_delim(&mut arg0, 2, &recv_ty);
+
+        let mut ret_ty = Vec::new();
+        push_tag(&mut ret_ty, 6, 0);
+        push_varint(&mut ret_ty, 2); // Unit
+        let mut arg1 = Vec::new();
+        push_len_delim(&mut arg1, 2, &ret_ty);
+
+        let mut ann = Vec::new();
+        push_tag(&mut ann, 1, 0);
+        push_varint(&mut ann, 3); // kotlin/ExtensionFunctionType
+
+        let mut fn_ty = Vec::new();
+        push_tag(&mut fn_ty, 6, 0);
+        push_varint(&mut fn_ty, 0); // kotlin/Function1
+        push_len_delim(&mut fn_ty, 2, &arg0);
+        push_len_delim(&mut fn_ty, 2, &arg1);
+        push_len_delim(&mut fn_ty, 100, &ann);
+
+        let decoded_ty = parse_type_proto(
+            &fn_ty,
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+            0,
+        )
+        .expect("decoded type");
+        assert_eq!(
+            decoded_ty,
+            "androidx.compose.foundation.layout.RowScope.() -> kotlin.Unit"
+        );
+
+        // Build ProtoBuf.Property with PRIVATE visibility ((1 << 1) = 2)
+        let mut priv_prop = Vec::new();
+        push_tag(&mut priv_prop, 11, 0);
+        push_varint(&mut priv_prop, 1 << 1); // PRIVATE
+        push_tag(&mut priv_prop, 2, 0);
+        push_varint(&mut priv_prop, 4); // secretVal
+        let p1 = parse_property_proto(
+            &priv_prop,
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+        )
+        .expect("decoded prop");
+        assert!(!p1.is_public && !p1.is_protected);
+
+        // Build ProtoBuf.Property with PUBLIC `var` ((3 << 1) | (1 << 8)) + `private set` (setter_flags = 1 << 1)
+        let mut priv_set_prop = Vec::new();
+        push_tag(&mut priv_set_prop, 11, 0);
+        push_varint(&mut priv_set_prop, (3 << 1) | (1 << 8));
+        push_tag(&mut priv_set_prop, 14, 0);
+        push_varint(&mut priv_set_prop, 1 << 1); // private set
+        push_tag(&mut priv_set_prop, 2, 0);
+        push_varint(&mut priv_set_prop, 5); // readOnlyVar
+        let p2 = parse_property_proto(
+            &priv_set_prop,
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+        )
+        .expect("decoded prop");
+        assert!(p2.is_public);
+        assert!(!p2.is_var, "var with private set must not be marked publicly mutable");
+    }
+}

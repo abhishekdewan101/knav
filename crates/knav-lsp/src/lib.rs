@@ -700,24 +700,41 @@ impl LspEngine {
         let signatures = result
             .signatures
             .into_iter()
-            .map(|sig| SignatureInformation {
-                label: sig.label,
-                documentation: sig.documentation.map(|d| {
-                    Documentation::MarkupContent(MarkupContent {
-                        kind: MarkupKind::Markdown,
-                        value: d,
-                    })
-                }),
-                parameters: Some(
-                    sig.parameters
-                        .into_iter()
-                        .map(|p| ParameterInformation {
-                            label: ParameterLabel::Simple(p.label),
+            .map(|sig| {
+                // Emit exact UTF-16 `ParameterLabel::LabelOffsets([start, end])` so identical
+                // parameter labels like `(Int, Int)` highlight the active parameter unambiguously (#32)!
+                let mut search_from = sig.label.find('(').map(|p| p + 1).unwrap_or(0);
+                let params: Vec<ParameterInformation> = sig
+                    .parameters
+                    .into_iter()
+                    .map(|p| {
+                        let label = if let Some(rel) = sig.label[search_from..].find(&p.label) {
+                            let bstart = search_from + rel;
+                            let bend = bstart + p.label.len();
+                            search_from = bend;
+                            let u16_start = sig.label[..bstart].encode_utf16().count() as u32;
+                            let u16_end = u16_start + p.label.encode_utf16().count() as u32;
+                            ParameterLabel::LabelOffsets([u16_start, u16_end])
+                        } else {
+                            ParameterLabel::Simple(p.label)
+                        };
+                        ParameterInformation {
+                            label,
                             documentation: None,
+                        }
+                    })
+                    .collect();
+                SignatureInformation {
+                    label: sig.label,
+                    documentation: sig.documentation.map(|d| {
+                        Documentation::MarkupContent(MarkupContent {
+                            kind: MarkupKind::Markdown,
+                            value: d,
                         })
-                        .collect(),
-                ),
-                active_parameter: sig.active_parameter,
+                    }),
+                    parameters: Some(params),
+                    active_parameter: sig.active_parameter,
+                }
             })
             .collect();
 
