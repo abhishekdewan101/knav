@@ -98,7 +98,9 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
                             ty_t += 1
                         }
                         OccKind::Call => call_t += 1,
-                        OccKind::MemberCall | OccKind::MemberAccess => mem_t += 1,
+                        OccKind::MemberCall | OccKind::MemberAccess | OccKind::CallableRef => {
+                            mem_t += 1
+                        }
                         _ => {}
                     }
 
@@ -109,7 +111,9 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
                                 ty_r += 1
                             }
                             OccKind::Call => call_r += 1,
-                            OccKind::MemberCall | OccKind::MemberAccess => mem_r += 1,
+                            OccKind::MemberCall | OccKind::MemberAccess | OccKind::CallableRef => {
+                                mem_r += 1
+                            }
                             _ => {}
                         }
                         match target {

@@ -99,6 +99,7 @@ pub struct ParamSummary {
     pub name: String,
     pub type_ref: Option<String>,
     pub has_default: bool,
+    pub is_vararg: bool,
     pub span: TextSpan,
 }
 
@@ -147,6 +148,7 @@ pub enum OccKind {
     Call,
     MemberCall,
     MemberAccess,
+    CallableRef,
     SimpleRef,
     NamedArg,
 }

@@ -1620,7 +1620,7 @@ impl<'a> KtCtx<'a> {
                     kind: if chain.is_empty() {
                         OccKind::SimpleRef
                     } else {
-                        OccKind::MemberAccess
+                        OccKind::CallableRef
                     },
                     qualifier_chain: chain,
                     enclosing_decl: enclosing,
@@ -2148,6 +2148,7 @@ impl<'a> KtCtx<'a> {
         for ch in node.children(&mut c) {
             if ch.kind() == "class_parameter" {
                 let (vis, mut pmods) = self.extract_modifiers(ch);
+                let is_vararg = self.has_vararg_modifier(ch);
                 let mut is_prop = false;
                 let mut pname_node = None;
                 let mut ptype = None;
@@ -2176,6 +2177,7 @@ impl<'a> KtCtx<'a> {
                         name: pname.clone(),
                         type_ref: ptype.clone(),
                         has_default,
+                        is_vararg,
                         span: self.span(pn),
                     });
                     if is_prop {
@@ -2220,6 +2222,10 @@ impl<'a> KtCtx<'a> {
                 let mut pname_node = None;
                 let mut ptype = None;
                 let mut has_default = false;
+                let mut is_vararg = self.has_vararg_modifier(ch);
+                if !is_vararg && i > 0 && children[i - 1].kind() == "parameter_modifiers" {
+                    is_vararg = self.has_vararg_modifier(children[i - 1]);
+                }
                 self.collect_param_fields(ch, &mut pname_node, &mut ptype, &mut has_default);
                 // In brokk-tree-sitter-kotlin, default value sometimes sits as next sibling after `=`
                 if i + 1 < children.len() && children[i + 1].kind() == "=" {
@@ -2230,11 +2236,32 @@ impl<'a> KtCtx<'a> {
                         name: self.text(pn).to_string(),
                         type_ref: ptype,
                         has_default,
+                        is_vararg,
                         span: self.span(pn),
                     });
                 }
             }
             i += 1;
+        }
+    }
+
+    fn has_vararg_modifier(&self, node: Node) -> bool {
+        match node.kind() {
+            "parameter_modifier" => self.text(node).trim() == "vararg",
+            "parameter_modifiers"
+            | "modifiers"
+            | "function_value_parameter"
+            | "class_parameter"
+            | "parameter" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() != "annotation" && self.has_vararg_modifier(ch) {
+                        return true;
+                    }
+                }
+                false
+            }
+            _ => false,
         }
     }
 

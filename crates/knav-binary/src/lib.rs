@@ -61,7 +61,7 @@ struct CachedJarData {
     classes: Vec<BinaryClass>,
 }
 
-const CACHE_FORMAT_VERSION: u32 = 9;
+const CACHE_FORMAT_VERSION: u32 = 10;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -444,28 +444,47 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                 params.pop();
             }
 
-            // Pick the best matching Kotlin function overload (matching erased receiver in params[0] when present)
+            // Score Kotlin metadata overloads by arity + erased receiver match so a non-extension
+            // `fun foo(x: Bar)` never hijacks `fun Bar.foo()`, and primitive array / bounded generic
+            // receivers (`IntArray` <-> `Array<Int>`, `<T : Comparable<T>> T.foo`) match cleanly!
+            let is_composable = m.descriptor.contains("Landroidx/compose/runtime/Composer;");
+            // Count user-visible JVM params (excluding synthetic Compose `(Composer, int...)` tail)
+            let user_jvm_params = if is_composable {
+                params
+                    .iter()
+                    .position(|p| p == "androidx.compose.runtime.Composer")
+                    .unwrap_or(params.len())
+            } else {
+                params.len()
+            };
             let kt_info = kt_func_map.get(clean_name).and_then(|overloads| {
-                let first_simple = params.first().map(|p| erased_simple_name(p));
+                let first_raw = params.first().map(|p| p.as_str());
                 overloads
                     .iter()
                     .copied()
-                    .find(|f| match (&f.receiver_type, first_simple) {
-                        (Some(rt), Some(fs)) if is_static => {
-                            let rs = erased_simple_name(rt);
-                            rs == fs
-                                || (rs.len() == 1
-                                    && rs.chars().all(|c| c.is_ascii_uppercase())
-                                    && matches!(fs, "Object" | "Any"))
-                        }
-                        (None, _) => true,
-                        _ => false,
+                    .min_by_key(|f| {
+                        let expected_jvm =
+                            f.param_count + usize::from(is_static && f.receiver_type.is_some());
+                        let arity_diff = expected_jvm.abs_diff(user_jvm_params);
+                        let recv_rank: u8 = match (&f.receiver_type, first_raw) {
+                            (Some(rt), Some(fp)) if is_static => {
+                                if kotlin_recv_matches_jvm_param(rt, fp) {
+                                    0
+                                } else if is_single_type_param(erased_simple_name(rt)) {
+                                    // Bounded generic receiver (`<T : Comparable<T>> T.foo`)
+                                    1
+                                } else {
+                                    3
+                                }
+                            }
+                            (None, _) => 2,
+                            _ => 4,
+                        };
+                        (arity_diff, recv_rank)
                     })
-                    .or_else(|| overloads.first().copied())
             });
 
             let is_suspend = kt_info.map_or(false, |k| k.is_suspend) || has_continuation;
-            let is_composable = m.descriptor.contains("Landroidx/compose/runtime/Composer;");
             let receiver_type = kt_info.and_then(|k| k.receiver_type.clone());
             // When Kotlin metadata marks an extension function on a FileFacade, params[0] in JVM bytecode IS the receiver
             let jvm_first_param = params.first().cloned();
@@ -623,6 +642,32 @@ fn erased_simple_name(ty: &str) -> &str {
     let no_generic = ty.split('<').next().unwrap_or(ty);
     let clean = no_generic.trim().trim_end_matches('?');
     clean.rsplit('.').next().unwrap_or(clean)
+}
+
+fn is_single_type_param(s: &str) -> bool {
+    s.len() == 1 && s.chars().all(|c| c.is_ascii_uppercase())
+}
+
+fn kotlin_recv_matches_jvm_param(kt_recv: &str, jvm_param: &str) -> bool {
+    let rs = erased_simple_name(kt_recv);
+    let fs = erased_simple_name(jvm_param);
+    if rs == fs {
+        return true;
+    }
+    if is_single_type_param(rs) && matches!(fs, "Object" | "Any") {
+        return true;
+    }
+    matches!(
+        (rs, jvm_param),
+        ("IntArray", "Array<Int>")
+            | ("LongArray", "Array<Long>")
+            | ("ShortArray", "Array<Short>")
+            | ("ByteArray", "Array<Byte>")
+            | ("FloatArray", "Array<Float>")
+            | ("DoubleArray", "Array<Double>")
+            | ("BooleanArray", "Array<Boolean>")
+            | ("CharArray", "Array<Char>")
+    )
 }
 
 fn is_anonymous_class_name(name: &str) -> bool {

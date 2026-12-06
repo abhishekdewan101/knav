@@ -47,7 +47,7 @@ struct WorkspaceFileCache {
     entries: Vec<CachedFileEntry>,
 }
 
-const WORKSPACE_CACHE_VERSION: u32 = 7;
+const WORKSPACE_CACHE_VERSION: u32 = 8;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -331,6 +331,19 @@ impl WorkspaceIndex {
                             .entry(simple.to_string())
                             .or_default()
                             .push(did);
+                        // Also index under the real imported simple name when inheriting via an import alias
+                        // (`import com.a.BaseRepo as BR; class Impl : BR`)!
+                        for imp in &f.summary.imports {
+                            if imp.alias.as_deref() == Some(simple) {
+                                let target_simple = imp.path.rsplit('.').next().unwrap_or(&imp.path);
+                                if target_simple != simple {
+                                    self.subtypes_by_super
+                                        .entry(target_simple.to_string())
+                                        .or_default()
+                                        .push(did);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -547,6 +560,17 @@ impl WorkspaceIndex {
                         .entry(simple.to_string())
                         .or_default()
                         .push(did);
+                    for imp in &f.summary.imports {
+                        if imp.alias.as_deref() == Some(simple) {
+                            let target_simple = imp.path.rsplit('.').next().unwrap_or(&imp.path);
+                            if target_simple != simple {
+                                self.subtypes_by_super
+                                    .entry(target_simple.to_string())
+                                    .or_default()
+                                    .push(did);
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -19,6 +19,7 @@ pub struct DecodedKotlinFunction {
     pub name: String,
     pub receiver_type: Option<String>,
     pub return_type: Option<String>,
+    pub param_count: usize,
     pub is_suspend: bool,
 }
 
@@ -449,6 +450,7 @@ fn parse_function_proto(
     let mut name_idx: Option<usize> = None;
     let mut ret_type: Option<String> = None;
     let mut recv_type: Option<String> = None;
+    let mut param_count = 0usize;
 
     while pos < bytes.len() {
         let (field, wire) = read_tag(bytes, &mut pos)?;
@@ -476,6 +478,10 @@ fn parse_function_proto(
                     recv_type = type_table.get(tid).cloned().flatten();
                 }
             }
+            (6, 2) => {
+                let _ = read_len_delim(bytes, &mut pos)?;
+                param_count += 1;
+            }
             _ => skip_field(bytes, &mut pos, wire)?,
         }
     }
@@ -489,6 +495,7 @@ fn parse_function_proto(
         name,
         receiver_type: recv_type,
         return_type: ret_type,
+        param_count,
         is_suspend,
     })
 }

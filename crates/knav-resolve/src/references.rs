@@ -1,6 +1,6 @@
 use crate::resolve::{
-    resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode, resolve_type_target_with_mode,
-    ResolveMode, ResolvedTarget, TargetIdentity,
+    expand_typealias, resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode,
+    resolve_type_target_with_mode, ResolveMode, ResolvedTarget, TargetIdentity,
 };
 use crate::types::TypeExpr;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
@@ -417,7 +417,15 @@ pub fn find_implementations_for_decl(idx: &WorkspaceIndex, target_decl: DeclId) 
                 if md.name == d.name
                     && md.kind == d.kind
                     && md.visibility != Visibility::Private
-                    && params_signature_compatible(&md.params, &d.params)
+                    && params_signature_compatible(
+                        idx,
+                        m.file,
+                        md.parent_idx,
+                        &md.params,
+                        target_decl.file,
+                        d.parent_idx,
+                        &d.params,
+                    )
                 {
                     impls.push(m);
                 }
@@ -442,6 +450,18 @@ fn type_hierarchy_supertypes_with_mode(
 ) -> Vec<DeclId> {
     let d = idx.decl(type_decl);
     let mut out = Vec::new();
+    // Enum entries with overriding member bodies (`FAST { override fun run() {} }`) implicitly extend their EnumClass!
+    if d.kind == DeclKind::EnumEntry {
+        if let Some(pidx) = d.parent_idx {
+            let parent = DeclId {
+                file: type_decl.file,
+                idx: pidx,
+            };
+            if idx.decl(parent).kind == DeclKind::EnumClass {
+                out.push(parent);
+            }
+        }
+    }
     for sup in &d.supertypes {
         if let Some(ResolvedTarget::WorkspaceDecl(sid)) =
             resolve_type_target_with_mode(idx, type_decl.file, sup, d.parent_idx, mode)
@@ -462,13 +482,24 @@ fn type_hierarchy_subtypes_with_mode(
     mode: ResolveMode,
 ) -> Vec<DeclId> {
     let d = idx.decl(type_decl);
-    idx.direct_subtypes_of(&d.name)
+    let mut subs: Vec<DeclId> = idx
+        .direct_subtypes_of(&d.name)
         .iter()
         .copied()
         .filter(|&sub| {
-            sub != type_decl && type_hierarchy_supertypes_with_mode(idx, sub, mode).contains(&type_decl)
+            sub != type_decl
+                && type_hierarchy_supertypes_with_mode(idx, sub, mode).contains(&type_decl)
         })
-        .collect()
+        .collect();
+    // Include enum entries that declare overriding member bodies as subtypes of their EnumClass
+    if d.kind == DeclKind::EnumClass {
+        for &m in idx.members_of(type_decl) {
+            if idx.decl(m).kind == DeclKind::EnumEntry && !idx.members_of(m).is_empty() {
+                subs.push(m);
+            }
+        }
+    }
+    subs
 }
 
 fn collect_all_subtypes(idx: &WorkspaceIndex, root_type: DeclId) -> Vec<DeclId> {
@@ -511,14 +542,23 @@ fn normalize_param_simple_type(simple: &str) -> &str {
     }
 }
 
-fn params_signature_compatible(a: &[ParamSummary], b: &[ParamSummary]) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn params_signature_compatible(
+    idx: &WorkspaceIndex,
+    file_a: FileId,
+    enc_a: Option<u32>,
+    a: &[ParamSummary],
+    file_b: FileId,
+    enc_b: Option<u32>,
+    b: &[ParamSummary],
+) -> bool {
     if a.len() != b.len() {
         return false;
     }
     for (pa, pb) in a.iter().zip(b.iter()) {
         if let (Some(ta), Some(tb)) = (pa.type_ref.as_deref(), pb.type_ref.as_deref()) {
-            let ea = TypeExpr::parse(ta);
-            let eb = TypeExpr::parse(tb);
+            let ea = expand_typealias(idx, file_a, &TypeExpr::parse(ta), enc_a, ResolveMode::Strict, 0);
+            let eb = expand_typealias(idx, file_b, &TypeExpr::parse(tb), enc_b, ResolveMode::Strict, 0);
             let sa = normalize_param_simple_type(ea.simple_base());
             let sb = normalize_param_simple_type(eb.simple_base());
             let a_is_tp = sa.len() == 1 && sa.chars().all(|c| c.is_ascii_uppercase());
@@ -553,7 +593,15 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
         md.name == d.name
             && md.kind == d.kind
             && md.visibility != Visibility::Private
-            && params_signature_compatible(&md.params, &d.params)
+            && params_signature_compatible(
+                idx,
+                m.file,
+                md.parent_idx,
+                &md.params,
+                target.file,
+                d.parent_idx,
+                &d.params,
+            )
     };
 
     // Walk up ONLY strict supertypes (never merge sibling overloads on `parent_id` itself!)
@@ -616,7 +664,14 @@ pub fn call_hierarchy_incoming(idx: &WorkspaceIndex, target_decl: DeclId) -> Vec
             .enumerate()
             .find(|(_, o)| o.span == r.span)
         {
-            if !matches!(occ.kind, OccKind::Call | OccKind::MemberCall | OccKind::SimpleRef | OccKind::MemberAccess) {
+            if !matches!(
+                occ.kind,
+                OccKind::Call
+                    | OccKind::MemberCall
+                    | OccKind::SimpleRef
+                    | OccKind::MemberAccess
+                    | OccKind::CallableRef
+            ) {
                 continue;
             }
             if let Some(enc_idx) = occ.enclosing_decl {
@@ -882,18 +937,53 @@ pub fn plan_rename(
 }
 
 fn arity_range(params: &[ParamSummary]) -> (usize, usize) {
-    let min_req = params.iter().filter(|p| !p.has_default).count();
-    (min_req, params.len())
+    let min_req = params.iter().filter(|p| !p.has_default && !p.is_vararg).count();
+    let max_p = if params.iter().any(|p| p.is_vararg) {
+        usize::MAX
+    } else {
+        params.len()
+    };
+    (min_req, max_p)
 }
 
 fn arity_ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
     a.0 <= b.1 && b.0 <= a.1
 }
 
-/// Checks whether ANY member in `did`'s override family shares its owner (or package) with another
-/// distinct overload whose accepted `[min_required, max_params]` arity range overlaps `did`'s.
-/// Because arity-only overload disambiguation cannot separate overlapping call sites by argument type,
-/// refusing rename here prevents silently corrupting calls to sibling or inherited overloads!
+/// Checks whether two receiver annotations could match the same erased call site
+/// (e.g. `List<Int>` vs `List<String>`, `String` vs `String?`, `com.a.Foo` vs `Foo`, `T` vs `Any`).
+fn receivers_may_collide(
+    idx: &WorkspaceIndex,
+    file_a: FileId,
+    enc_a: Option<u32>,
+    recv_a: Option<&str>,
+    file_b: FileId,
+    enc_b: Option<u32>,
+    recv_b: Option<&str>,
+) -> bool {
+    match (recv_a, recv_b) {
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+        (Some(ra), Some(rb)) => {
+            let ea = expand_typealias(idx, file_a, &TypeExpr::parse(ra), enc_a, ResolveMode::Strict, 0);
+            let eb = expand_typealias(idx, file_b, &TypeExpr::parse(rb), enc_b, ResolveMode::Strict, 0);
+            let sa = normalize_param_simple_type(ea.simple_base());
+            let sb = normalize_param_simple_type(eb.simple_base());
+            if sa == sb {
+                return true;
+            }
+            let is_wild = |s: &str| {
+                s == "Any" || (s.len() == 1 && s.chars().all(|c| c.is_ascii_uppercase()))
+            };
+            is_wild(sa) || is_wild(sb)
+        }
+    }
+}
+
+/// Checks whether ANY member in `did`'s override family shares its owner, supertype/subtype
+/// hierarchy, or package with another distinct overload whose erased receiver and accepted
+/// `[min_required, max_params]` arity range (accounting for default args & `vararg`) overlap `did`'s.
+/// Refusing rename here prevents silently corrupting calls to sibling, inherited, or generic-erased overloads!
 fn has_same_arity_sibling_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
     let d = idx.decl(did);
     if d.kind != DeclKind::Function {
@@ -903,27 +993,55 @@ fn has_same_arity_sibling_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
     for &member_id in &family {
         let md = idx.decl(member_id);
         let range = arity_range(&md.params);
-        let siblings: Vec<DeclId> = if let Some(pidx) = md.parent_idx {
-            idx.members_of(DeclId {
+        let mut candidates: Vec<DeclId> = Vec::new();
+        if let Some(pidx) = md.parent_idx {
+            let owner = DeclId {
                 file: member_id.file,
                 idx: pidx,
-            })
-            .to_vec()
+            };
+            // Check owner itself, ALL supertypes, AND ALL subtypes so non-overriding inherited
+            // overloads (`Base.process(Int)` vs `Sub.process(String)`) are caught symmetrically!
+            let mut hierarchy_types = FxHashSet::default();
+            hierarchy_types.insert(owner);
+            let mut up_q = type_hierarchy_supertypes_with_mode(idx, owner, ResolveMode::Strict);
+            while let Some(sup) = up_q.pop() {
+                if hierarchy_types.insert(sup) {
+                    up_q.extend(type_hierarchy_supertypes_with_mode(idx, sup, ResolveMode::Strict));
+                }
+            }
+            for sub in collect_all_subtypes_with_mode(idx, owner, ResolveMode::Strict) {
+                hierarchy_types.insert(sub);
+            }
+            for htype in hierarchy_types {
+                for &m in idx.members_of(htype) {
+                    if htype != owner && idx.decl(m).visibility == Visibility::Private {
+                        continue;
+                    }
+                    candidates.push(m);
+                }
+            }
         } else {
             let pkg = idx.file(member_id.file).summary.package.clone();
-            idx.pkg_to_decls
-                .get(&(pkg, md.name.clone()))
-                .cloned()
-                .unwrap_or_default()
-        };
-        for sib in siblings {
+            if let Some(decls) = idx.pkg_to_decls.get(&(pkg, md.name.clone())) {
+                candidates.extend(decls.iter().copied());
+            }
+        }
+        for sib in candidates {
             if sib == member_id || family.contains(&sib) {
                 continue;
             }
             let sd = idx.decl(sib);
             if sd.kind == DeclKind::Function
                 && sd.name == md.name
-                && sd.receiver_type == md.receiver_type
+                && receivers_may_collide(
+                    idx,
+                    member_id.file,
+                    md.parent_idx,
+                    md.receiver_type.as_deref(),
+                    sib.file,
+                    sd.parent_idx,
+                    sd.receiver_type.as_deref(),
+                )
                 && arity_ranges_overlap(range, arity_range(&sd.params))
             {
                 return true;
