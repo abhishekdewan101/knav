@@ -1,0 +1,12 @@
+id = "kotlin"
+name = "Kotlin (knav enhanced)"
+version = "0.4.0"
+schema_version = 1
+description = "Upgraded Kotlin, Jetpack Compose, and Android highlighting & knav semantic token rules for Zed."
+repository = "https://github.com/abhishekdewan101/knav"
+authors = ["Abhishek Dewan"]
+languages = ["languages/kotlin"]
+
+[grammars.kotlin]
+repository = "https://github.com/fwcd/tree-sitter-kotlin"
+rev = "1852ea17b7f60fb3f9d84e0b1555d56b46b39fb1"

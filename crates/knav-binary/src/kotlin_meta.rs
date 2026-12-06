@@ -27,6 +27,7 @@ pub struct DecodedKotlinProperty {
     pub name: String,
     pub receiver_type: Option<String>,
     pub return_type: Option<String>,
+    pub is_var: bool,
 }
 
 /// Decode Kotlin `BitEncoding` from `d1` strings into raw protobuf bytes.
@@ -301,20 +302,18 @@ fn parse_type_table(bytes: &[u8], strings: &[String]) -> Vec<Option<String>> {
             }
         }
     }
-    let mut pass1: Vec<Option<String>> = raw_slices
-        .iter()
-        .map(|tb| parse_type_proto(tb, strings, &[], 0))
-        .collect();
-    let pass2: Vec<Option<String>> = raw_slices
-        .iter()
-        .map(|tb| parse_type_proto(tb, strings, &pass1, 0))
-        .collect();
-    for (p1, p2) in pass1.iter_mut().zip(pass2.into_iter()) {
-        if p2.is_some() {
-            *p1 = p2;
+    let mut table: Vec<Option<String>> = vec![None; raw_slices.len()];
+    for _ in 0..6 {
+        let next: Vec<Option<String>> = raw_slices
+            .iter()
+            .map(|tb| parse_type_proto(tb, strings, &table, 0))
+            .collect();
+        if next == table {
+            break;
         }
+        table = next;
     }
-    pass1
+    table
 }
 
 /// Parse `ProtoBuf.Class` (metadata.proto):
@@ -495,6 +494,7 @@ fn parse_function_proto(
 }
 
 /// Parse `ProtoBuf.Property` (Kotlin `metadata.proto`):
+/// - field 1: old_flags / field 11: flags (`IS_VAR` = bit 8)
 /// - field 2: name (varint string index)
 /// - field 3: return_type (Type) / field 9: return_type_id
 /// - field 5: receiver_type (Type) / field 10: receiver_type_id
@@ -504,6 +504,7 @@ fn parse_property_proto(
     type_table: &[Option<String>],
 ) -> Option<DecodedKotlinProperty> {
     let mut pos = 0;
+    let mut flags = 0u64;
     let mut name_idx: Option<usize> = None;
     let mut ret_type: Option<String> = None;
     let mut recv_type: Option<String> = None;
@@ -511,6 +512,8 @@ fn parse_property_proto(
     while pos < bytes.len() {
         let (field, wire) = read_tag(bytes, &mut pos)?;
         match (field, wire) {
+            (1, 0) if flags == 0 => flags = read_varint(bytes, &mut pos)?,
+            (11, 0) => flags = read_varint(bytes, &mut pos)?,
             (2, 0) => name_idx = Some(read_varint(bytes, &mut pos)? as usize),
             (3, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
@@ -540,10 +543,12 @@ fn parse_property_proto(
     if name.is_empty() {
         return None;
     }
+    let is_var = ((flags >> 8) & 1) == 1;
     Some(DecodedKotlinProperty {
         name,
         receiver_type: recv_type,
         return_type: ret_type,
+        is_var,
     })
 }
 

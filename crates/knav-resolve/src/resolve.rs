@@ -475,6 +475,7 @@ fn resolve_qualified(
                     occ.enclosing_decl,
                     mode,
                     !is_type_occ,
+                    false,
                 ) {
                     return Some(target);
                 }
@@ -498,6 +499,8 @@ fn resolve_qualified(
             qual_type_decl,
             &occ.name,
             occ.arg_count,
+            mode,
+            true,
         ) {
             return Some(ResolvedTarget::WorkspaceDecl(mem));
         }
@@ -508,7 +511,9 @@ fn resolve_qualified(
     if let Some(bin_fqn) =
         resolve_qualifier_as_binary_fqn(idx, file_id, &occ.qualifier_chain, occ.enclosing_decl, mode)
     {
-        if let Some(target) = lookup_member_in_binary_type(idx, &bin_fqn, &occ.name, !is_type_occ) {
+        if let Some(target) =
+            lookup_member_in_binary_type(idx, &bin_fqn, &occ.name, !is_type_occ, !is_type_occ)
+        {
             return Some(target);
         }
         if is_type_occ {
@@ -536,6 +541,7 @@ fn resolve_qualified(
             occ.enclosing_decl,
             mode,
             !is_type_occ,
+            false,
         ) {
             return Some(target);
         }
@@ -696,7 +702,17 @@ fn resolve_unqualified_expr(
                     }
                 } else {
                     let te = TypeExpr::parse(ty_str);
-                    if let Some(inv) = resolve_member_on_type(idx, file_id, &te, "invoke", occ.arg_count, occ.enclosing_decl) {
+                    if let Some(inv) = resolve_member_on_type_with_mode(
+                        idx,
+                        file_id,
+                        &te,
+                        "invoke",
+                        occ.arg_count,
+                        occ.enclosing_decl,
+                        mode,
+                        true,
+                        false,
+                    ) {
                         return Some(inv);
                     }
                 }
@@ -704,8 +720,10 @@ fn resolve_unqualified_expr(
         }
     }
 
-    // 2. Member of enclosing class / object / outer classes / supertypes (or enclosing extension receiver type)
-    for enclosing_type in enclosing_type_chain(idx, file_id, occ.enclosing_decl) {
+    // 2. Member of enclosing class / inner outer classes / supertypes (never leak outer instance members
+    // into static nested classes or `companion object`s!)
+    let inst_chain = enclosing_instance_type_chain(idx, file_id, occ.enclosing_decl);
+    for &enclosing_type in &inst_chain {
         if let Some(mem) = lookup_member_in_workspace_type(
             idx,
             file_id,
@@ -713,6 +731,8 @@ fn resolve_unqualified_expr(
             enclosing_type,
             &occ.name,
             occ.arg_count,
+            mode,
+            true,
         ) {
             let md = idx.decl(mem);
             if occ.kind == OccKind::Call && md.kind == DeclKind::Property {
@@ -728,12 +748,30 @@ fn resolve_unqualified_expr(
                             occ.enclosing_decl,
                             mode,
                             true,
+                            false,
                         ) {
                             return Some(inv);
                         }
                     }
                 }
             }
+            return Some(ResolvedTarget::WorkspaceDecl(mem));
+        }
+    }
+    // For outer classes beyond a static boundary (`class Nested` or `companion object`),
+    // only outer companion members & outer nested types are lexically accessible!
+    for outer_type in enclosing_type_chain(idx, file_id, occ.enclosing_decl) {
+        if inst_chain.contains(&outer_type) {
+            continue;
+        }
+        if let Some(mem) = lookup_static_or_nested_member_in_workspace_type(
+            idx,
+            file_id,
+            occ.enclosing_decl,
+            outer_type,
+            &occ.name,
+            occ.arg_count,
+        ) {
             return Some(ResolvedTarget::WorkspaceDecl(mem));
         }
     }
@@ -748,6 +786,7 @@ fn resolve_unqualified_expr(
             occ.enclosing_decl,
             mode,
             true,
+            false,
         ) {
             return Some(target);
         }
@@ -911,9 +950,16 @@ pub fn resolve_type_target_with_mode(
     }
 
     for enc_type in enclosing_type_chain(idx, file_id, enclosing) {
-        if let Some(nested) =
-            lookup_member_in_workspace_type(idx, file_id, enclosing, enc_type, simple, None)
-        {
+        if let Some(nested) = lookup_member_in_workspace_type(
+            idx,
+            file_id,
+            enclosing,
+            enc_type,
+            simple,
+            None,
+            mode,
+            false,
+        ) {
             if idx.decl(nested).kind.is_type() {
                 return Some(ResolvedTarget::WorkspaceDecl(nested));
             }
@@ -1038,35 +1084,51 @@ pub fn infer_chain_type_with_mode(
         return None;
     }
 
-    let mut current_type =
+    let (mut current_type, mut is_type_ref) =
         infer_root_segment_type(idx, file_id, &chain[0], at_byte, enclosing, mode, depth + 1)?;
 
     for seg in &chain[1..] {
         current_type = expand_typealias(idx, file_id, &current_type, enclosing, mode, 0);
         // Apply stdlib/reactive shortcuts FIRST only for standard container/reactive types so custom
         // workspace classes with methods like `.filter()` / `.take()` / `.size` are never shadowed!
-        if is_stdlib_container_type(current_type.simple_base()) {
+        if !is_type_ref && is_stdlib_container_type(current_type.simple_base()) {
             if let Some(next) = infer_stdlib_step(&current_type, seg) {
                 current_type = next;
+                is_type_ref = false;
                 continue;
             }
         }
         // Resolve member on `current_type` and take its return type
-        match resolve_member_on_type_with_mode(idx, file_id, &current_type, seg, None, enclosing, mode, true) {
+        match resolve_member_on_type_with_mode(
+            idx,
+            file_id,
+            &current_type,
+            seg,
+            None,
+            enclosing,
+            mode,
+            true,
+            is_type_ref,
+        ) {
             Some(ResolvedTarget::WorkspaceDecl(did)) => {
                 let d = idx.decl(did);
                 if d.kind.is_type() {
                     if seg == "copy" && d.modifiers.is_data {
                         // Synthesized `data class` `.copy(...)` returns the same parameterized type!
+                        is_type_ref = false;
                         continue;
                     }
                     current_type = TypeExpr::parse(&d.fqn);
+                    is_type_ref = true;
                 } else if let Some(ref rt) = d.return_type {
                     current_type = substitute_type_params(idx, &current_type, did, rt);
+                    is_type_ref = false;
                 } else if let Some(inferred) = infer_decl_type_with_mode(idx, did, mode, depth + 1) {
                     current_type = inferred;
+                    is_type_ref = false;
                 } else if let Some(next) = infer_stdlib_step(&current_type, seg) {
                     current_type = next;
+                    is_type_ref = false;
                 } else {
                     return None;
                 }
@@ -1080,22 +1142,27 @@ pub fn infer_chain_type_with_mode(
                             .find(|m| m.name == mname && !m.is_method)
                             .or_else(|| bcls.members.iter().find(|m| m.name == mname))
                         {
-                            current_type = TypeExpr::parse(&bmem.return_type);
+                            current_type =
+                                substitute_binary_return_type(&current_type, &mname, &bmem.return_type);
+                            is_type_ref = false;
                             continue;
                         }
                     }
                     if let Some(next) = infer_stdlib_step(&current_type, seg) {
                         current_type = next;
+                        is_type_ref = false;
                         continue;
                     }
                     return None;
                 } else {
                     current_type = TypeExpr::parse(&fqn);
+                    is_type_ref = true;
                 }
             }
             _ => {
                 if let Some(next) = infer_stdlib_step(&current_type, seg) {
                     current_type = next;
+                    is_type_ref = false;
                     continue;
                 }
                 return None;
@@ -1104,6 +1171,23 @@ pub fn infer_chain_type_with_mode(
     }
 
     Some(expand_typealias(idx, file_id, &current_type, enclosing, mode, 0))
+}
+
+fn substitute_binary_return_type(recv: &TypeExpr, member_name: &str, raw_ret: &str) -> TypeExpr {
+    let parsed = TypeExpr::parse(raw_ret);
+    if recv.args.len() == 1 {
+        let sb = parsed.simple_base();
+        let is_single_type_param =
+            sb.len() == 1 && sb.chars().all(|c| c.is_ascii_uppercase());
+        if is_single_type_param
+            || (member_name == "current"
+                && recv.simple_base().contains("CompositionLocal")
+                && matches!(sb, "Object" | "Any"))
+        {
+            return TypeExpr::parse(&recv.args[0]);
+        }
+    }
+    parsed
 }
 
 fn is_stdlib_container_type(simple: &str) -> bool {
@@ -1146,7 +1230,7 @@ fn infer_root_segment_type(
     enclosing: Option<u32>,
     mode: ResolveMode,
     depth: u8,
-) -> Option<TypeExpr> {
+) -> Option<(TypeExpr, bool)> {
     if depth > 16 {
         return None;
     }
@@ -1154,67 +1238,139 @@ fn infer_root_segment_type(
 
     if seg == "this" {
         if let Some(ext_recv) = enclosing_extension_receiver(idx, file_id, enclosing) {
-            return Some(TypeExpr::parse(&ext_recv));
+            return Some((TypeExpr::parse(&ext_recv), false));
         }
         let enc = enclosing_type_decl(idx, file_id, enclosing)?;
-        return Some(TypeExpr::parse(&idx.decl(enc).fqn));
+        return Some((TypeExpr::parse(&idx.decl(enc).fqn), false));
     }
     if let Some(label) = seg.strip_prefix("this@") {
         if let Some(enc) = enclosing_labeled_type_decl(idx, file_id, enclosing, label) {
-            return Some(TypeExpr::parse(&idx.decl(enc).fqn));
+            return Some((TypeExpr::parse(&idx.decl(enc).fqn), false));
         }
         return None;
     }
     if seg == "super" {
         let enc = enclosing_type_decl(idx, file_id, enclosing)?;
         let sup = idx.decl(enc).supertypes.first()?;
-        return Some(TypeExpr::parse(sup));
+        return Some((TypeExpr::parse(sup), false));
     }
     if let Some(inner) = seg.strip_prefix("super<").and_then(|s| s.strip_suffix('>')) {
-        return Some(TypeExpr::parse(inner));
+        return Some((TypeExpr::parse(inner), false));
     }
 
-    // 0. Smart-cast narrowing from `when (x) { is Sub -> ... }` or `if (x is Sub) { ... }`
+    // 0 & 1. Local variable / parameter / smart-cast narrowing (respecting inner shadowing!)
+    let local_in_scope = find_local_in_scope(&file.summary.locals, seg, at_byte);
     if let Some(sc) = find_smart_cast(&file.summary.smart_casts, seg, at_byte) {
-        return Some(TypeExpr::parse(&sc.cast_type));
+        let shadowed =
+            local_in_scope.map_or(false, |(_, lb)| lb.decl_span.start_byte >= sc.scope_span.start_byte);
+        if !shadowed {
+            return Some((TypeExpr::parse(&sc.cast_type), false));
+        }
+    }
+    if let Some((_, lb)) = local_in_scope {
+        return infer_local_binding_type_with_mode(idx, file_id, lb, enclosing, mode, depth + 1)
+            .map(|t| (t, false));
     }
 
-    // 1. Local variable / parameter / lambda parameter
-    if let Some((_, lb)) = find_local_in_scope(&file.summary.locals, seg, at_byte) {
-        return infer_local_binding_type_with_mode(idx, file_id, lb, enclosing, mode, depth + 1);
-    }
-
-    // 2. Member of enclosing class / outer classes / companion / supertypes
-    for enc_type in enclosing_type_chain(idx, file_id, enclosing) {
-        if let Some(mem) = lookup_member_in_workspace_type(idx, file_id, enclosing, enc_type, seg, None) {
+    // 2. Member of enclosing class / inner outer classes / companion / supertypes
+    let inst_chain = enclosing_instance_type_chain(idx, file_id, enclosing);
+    for &enc_type in &inst_chain {
+        if let Some(mem) = lookup_member_in_workspace_type(
+            idx,
+            file_id,
+            enclosing,
+            enc_type,
+            seg,
+            None,
+            mode,
+            true,
+        ) {
             if let Some(ty) = infer_decl_type_with_mode(idx, mem, mode, depth + 1) {
-                return Some(ty);
+                return Some((ty, idx.decl(mem).kind.is_type()));
+            }
+        }
+    }
+    for outer_type in enclosing_type_chain(idx, file_id, enclosing) {
+        if inst_chain.contains(&outer_type) {
+            continue;
+        }
+        if let Some(mem) = lookup_static_or_nested_member_in_workspace_type(
+            idx,
+            file_id,
+            enclosing,
+            outer_type,
+            seg,
+            None,
+        ) {
+            if let Some(ty) = infer_decl_type_with_mode(idx, mem, mode, depth + 1) {
+                return Some((ty, idx.decl(mem).kind.is_type()));
             }
         }
     }
 
-    // 3. Imported or same-package type / object
+    // 3. Imported or same-package type / object / binary facade member (e.g. `LocalContext`, `Color`)
     if let Some(target) = resolve_type_target_with_mode(idx, file_id, seg, enclosing, mode) {
         match target {
-            ResolvedTarget::WorkspaceDecl(did) => return Some(TypeExpr::parse(&idx.decl(did).fqn)),
-            ResolvedTarget::BinarySymbol { fqn, .. } => return Some(TypeExpr::parse(&fqn)),
+            ResolvedTarget::WorkspaceDecl(did) => {
+                let d = idx.decl(did);
+                if d.kind.is_type() {
+                    return Some((TypeExpr::parse(&d.fqn), true));
+                }
+                if let Some(ty) = infer_decl_type_with_mode(idx, did, mode, depth + 1) {
+                    return Some((ty, false));
+                }
+            }
+            ResolvedTarget::BinarySymbol { fqn, member_name: None } => {
+                return Some((TypeExpr::parse(&fqn), true));
+            }
+            ResolvedTarget::BinarySymbol {
+                fqn,
+                member_name: Some(mname),
+            } => {
+                if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
+                    if let Some(bmem) = bcls
+                        .members
+                        .iter()
+                        .find(|m| m.name == mname && !m.is_method)
+                        .or_else(|| bcls.members.iter().find(|m| m.name == mname))
+                    {
+                        return Some((TypeExpr::parse(&bmem.return_type), false));
+                    }
+                }
+            }
             _ => {}
         }
     }
 
-    // 4. Scoped top-level function/property (explicit import, same-package, wildcard import)
+    // 4. Scoped top-level function/property (explicit import, same-package, wildcard import — workspace + binary!)
     for imp in &file.summary.imports {
         if imp.is_wildcard {
             continue;
         }
         let local_name = imp.alias.as_deref().or_else(|| imp.path.rsplit('.').next());
         if local_name == Some(seg) {
-            if let Some(ResolvedTarget::WorkspaceDecl(did)) =
-                resolve_fqn_target(idx, file_id, enclosing, &imp.path)
-            {
-                if let Some(ty) = infer_decl_type_with_mode(idx, did, mode, depth + 1) {
-                    return Some(ty);
+            match resolve_fqn_target(idx, file_id, enclosing, &imp.path) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    if let Some(ty) = infer_decl_type_with_mode(idx, did, mode, depth + 1) {
+                        return Some((ty, idx.decl(did).kind.is_type()));
+                    }
                 }
+                Some(ResolvedTarget::BinarySymbol {
+                    fqn,
+                    member_name: Some(mname),
+                }) => {
+                    if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
+                        if let Some(bmem) = bcls
+                            .members
+                            .iter()
+                            .find(|m| m.name == mname && !m.is_method)
+                            .or_else(|| bcls.members.iter().find(|m| m.name == mname))
+                        {
+                            return Some((TypeExpr::parse(&bmem.return_type), false));
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -1229,7 +1385,7 @@ fn infer_root_segment_type(
             .collect();
         if let Some(best) = pick_best_decl(idx, file.module_id, &visible, None) {
             if let Some(ty) = infer_decl_type_with_mode(idx, best, mode, depth + 1) {
-                return Some(ty);
+                return Some((ty, idx.decl(best).kind.is_type()));
             }
         }
     }
@@ -1245,9 +1401,17 @@ fn infer_root_segment_type(
                 .collect();
             if let Some(best) = pick_best_decl(idx, file.module_id, &visible, None) {
                 if let Some(ty) = infer_decl_type_with_mode(idx, best, mode, depth + 1) {
-                    return Some(ty);
+                    return Some((ty, idx.decl(best).kind.is_type()));
                 }
             }
+        }
+        let facade_hits = idx.binary.lookup_facade_member(&imp.path, seg);
+        if let Some((_, bmem)) = facade_hits
+            .iter()
+            .find(|(_, m)| !m.is_method)
+            .or_else(|| facade_hits.first())
+        {
+            return Some((TypeExpr::parse(&bmem.return_type), false));
         }
     }
 
@@ -1257,7 +1421,7 @@ fn infer_root_segment_type(
             resolve_unqualified_workspace_decl(idx, file_id, seg, enclosing, None, false)
         {
             if let Some(ty) = infer_decl_type_with_mode(idx, did, mode, depth + 1) {
-                return Some(ty);
+                return Some((ty, idx.decl(did).kind.is_type()));
             }
         }
     }
@@ -1315,6 +1479,48 @@ pub fn find_smart_cast<'a>(
         }
     }
     best
+}
+
+/// Returns the active smart cast for an occurrence ONLY when it is an unqualified simple reference
+/// to the actually smart-casted local variable or property (never member accesses `holder.state`,
+/// declarations, or inner shadowing bindings declared inside the smart-cast branch).
+pub fn active_smart_cast<'a>(
+    idx: &'a WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+    target: &ResolvedTarget,
+) -> Option<&'a SmartCast> {
+    if !occ.qualifier_chain.is_empty() || occ.kind != OccKind::SimpleRef {
+        return None;
+    }
+    let file = idx.get_file(file_id)?;
+    let sc = find_smart_cast(&file.summary.smart_casts, &occ.name, occ.span.start_byte)?;
+    match target {
+        ResolvedTarget::LocalVar {
+            file: lf,
+            binding_idx,
+            ..
+        } => {
+            if *lf != file_id {
+                return None;
+            }
+            let lb = file.summary.locals.get(*binding_idx)?;
+            if lb.decl_span.start_byte < sc.scope_span.start_byte {
+                Some(sc)
+            } else {
+                None
+            }
+        }
+        ResolvedTarget::WorkspaceDecl(did) => {
+            let d = idx.decl(*did);
+            if matches!(d.kind, DeclKind::Property | DeclKind::Field) {
+                Some(sc)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 fn expand_typealias(
@@ -1536,6 +1742,7 @@ pub fn resolve_member_on_type(
         enclosing,
         ResolveMode::Lenient,
         true,
+        false,
     )
 }
 
@@ -1548,10 +1755,11 @@ pub fn resolve_member_on_type_with_mode(
     enclosing: Option<u32>,
     mode: ResolveMode,
     allow_getter_fallback: bool,
+    include_companion: bool,
 ) -> Option<ResolvedTarget> {
     let expanded = expand_typealias(idx, file_id, recv_type, enclosing, mode, 0);
 
-    // 1. Workspace type + full supertype chain + Companion + synthesized `data class` `.copy(...)`
+    // 1. Workspace type + full supertype chain + (optional Companion) + synthesized `data class` `.copy(...)`
     if let Some(ResolvedTarget::WorkspaceDecl(type_decl)) =
         resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, mode)
     {
@@ -1562,6 +1770,8 @@ pub fn resolve_member_on_type_with_mode(
             type_decl,
             member_name,
             arg_count,
+            mode,
+            include_companion,
         ) {
             return Some(ResolvedTarget::WorkspaceDecl(mem));
         }
@@ -1571,13 +1781,17 @@ pub fn resolve_member_on_type_with_mode(
         }
     }
 
-    // 2. Binary class + nested binary class + supertype chain + Companion object (exact before getter!)
+    // 2. Binary class + nested binary class + supertype chain + (optional Companion) (exact before getter!)
     if let Some(ResolvedTarget::BinarySymbol { fqn, .. }) =
         resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, mode)
     {
-        if let Some(target) =
-            lookup_member_in_binary_type(idx, &fqn, member_name, allow_getter_fallback)
-        {
+        if let Some(target) = lookup_member_in_binary_type(
+            idx,
+            &fqn,
+            member_name,
+            allow_getter_fallback,
+            include_companion,
+        ) {
             return Some(target);
         }
     }
@@ -1614,6 +1828,8 @@ fn lookup_member_in_workspace_type(
     type_decl: DeclId,
     member_name: &str,
     arg_count: Option<u16>,
+    mode: ResolveMode,
+    include_companion: bool,
 ) -> Option<DeclId> {
     let from_mod = idx.file(from_file).module_id;
     let mut visited = FxHashSet::default();
@@ -1632,7 +1848,7 @@ fn lookup_member_in_workspace_type(
         if cdecl.kind == DeclKind::TypeAlias {
             if let Some(ref target) = cdecl.return_type {
                 if let Some(ResolvedTarget::WorkspaceDecl(td)) =
-                    resolve_type_target(idx, curr.file, target, None)
+                    resolve_type_target_with_mode(idx, curr.file, target, cdecl.parent_idx, mode)
                 {
                     queue.push(td);
                 }
@@ -1664,38 +1880,87 @@ fn lookup_member_in_workspace_type(
             return pick_best_decl(idx, from_mod, &getter_matches, arg_count);
         }
 
-        // Check members of any `companion object` inside `curr` (e.g. `Token.create()`, unqualified `TAG` inside `Token`)
-        for comp in companions {
-            let mut comp_exact = Vec::new();
-            let mut comp_getter = Vec::new();
-            for &cm in idx.members_of(comp) {
-                if !is_decl_visible_from(idx, from_file, from_enclosing, cm) {
-                    continue;
+        // Check members of any `companion object` inside `curr` ONLY when called on a type
+        // qualifier (`Token.create()`) or inside the enclosing class (unqualified `TAG` inside `Token`),
+        // NEVER on an instance receiver (`w.render()`), so extensions on `Widget` beat `Widget.Companion`!
+        if include_companion {
+            for comp in companions {
+                let mut comp_exact = Vec::new();
+                let mut comp_getter = Vec::new();
+                for &cm in idx.members_of(comp) {
+                    if !is_decl_visible_from(idx, from_file, from_enclosing, cm) {
+                        continue;
+                    }
+                    let cmd = idx.decl(cm);
+                    if cmd.name == member_name {
+                        comp_exact.push(cm);
+                    } else if arg_count.is_none()
+                        && (cmd.name == getter_name || cmd.name == is_getter_name)
+                    {
+                        comp_getter.push(cm);
+                    }
                 }
-                let cmd = idx.decl(cm);
-                if cmd.name == member_name {
-                    comp_exact.push(cm);
-                } else if arg_count.is_none()
-                    && (cmd.name == getter_name || cmd.name == is_getter_name)
-                {
-                    comp_getter.push(cm);
+                if !comp_exact.is_empty() {
+                    return pick_best_decl(idx, from_mod, &comp_exact, arg_count);
                 }
-            }
-            if !comp_exact.is_empty() {
-                return pick_best_decl(idx, from_mod, &comp_exact, arg_count);
-            }
-            if !comp_getter.is_empty() {
-                return pick_best_decl(idx, from_mod, &comp_getter, arg_count);
+                if !comp_getter.is_empty() {
+                    return pick_best_decl(idx, from_mod, &comp_getter, arg_count);
+                }
             }
         }
 
-        // Enqueue supertypes
+        // Enqueue supertypes using the caller's resolution mode (no cross-package leaks in Strict mode!)
         for sup in &cdecl.supertypes {
             if let Some(ResolvedTarget::WorkspaceDecl(sup_id)) =
-                resolve_type_target(idx, curr.file, sup, None)
+                resolve_type_target_with_mode(idx, curr.file, sup, cdecl.parent_idx, mode)
             {
                 queue.push(sup_id);
             }
+        }
+    }
+    None
+}
+
+/// Look up only companion-object members, static members, or nested types on an outer workspace class
+/// (used when crossing a non-`inner` nested class or `companion object` boundary).
+fn lookup_static_or_nested_member_in_workspace_type(
+    idx: &WorkspaceIndex,
+    from_file: FileId,
+    from_enclosing: Option<u32>,
+    outer_type: DeclId,
+    member_name: &str,
+    arg_count: Option<u16>,
+) -> Option<DeclId> {
+    let from_mod = idx.file(from_file).module_id;
+    let mut matches = Vec::new();
+    let mut companions = Vec::new();
+    for &m in idx.members_of(outer_type) {
+        let md = idx.decl(m);
+        if md.kind == DeclKind::CompanionObject {
+            companions.push(m);
+        }
+        if !is_decl_visible_from(idx, from_file, from_enclosing, m) {
+            continue;
+        }
+        if md.name == member_name && (md.kind.is_type() || md.modifiers.is_static) {
+            matches.push(m);
+        }
+    }
+    if !matches.is_empty() {
+        return pick_best_decl(idx, from_mod, &matches, arg_count);
+    }
+    for comp in companions {
+        let mut comp_matches = Vec::new();
+        for &cm in idx.members_of(comp) {
+            if !is_decl_visible_from(idx, from_file, from_enclosing, cm) {
+                continue;
+            }
+            if idx.decl(cm).name == member_name {
+                comp_matches.push(cm);
+            }
+        }
+        if !comp_matches.is_empty() {
+            return pick_best_decl(idx, from_mod, &comp_matches, arg_count);
         }
     }
     None
@@ -1706,6 +1971,7 @@ fn lookup_member_in_binary_type(
     start_fqn: &str,
     member_name: &str,
     allow_getters: bool,
+    include_companion: bool,
 ) -> Option<ResolvedTarget> {
     let getter = to_java_getter(member_name);
     let is_getter = to_java_is_getter(member_name);
@@ -1753,7 +2019,7 @@ fn lookup_member_in_binary_type(
             }
         }
         // Check Kotlin binary Companion object (`Color.Transparent` -> `Color.Companion.Transparent`)
-        if allow_getters && !fqn.ends_with(".Companion") {
+        if include_companion && !fqn.ends_with(".Companion") {
             let comp_fqn = format!("{fqn}.Companion");
             if idx.binary.lookup_fqn(&comp_fqn).is_some() {
                 queue.push(comp_fqn);
@@ -1882,9 +2148,18 @@ fn pick_binary_ext<'a>(
     hits: &[(&'a knav_binary::BinaryClass, &'a knav_binary::BinaryMember)],
     recv_type: Option<&TypeExpr>,
 ) -> Option<(&'a knav_binary::BinaryClass, &'a knav_binary::BinaryMember)> {
+    // Only true extension functions/properties (with a non-None `receiver_type`) are eligible!
+    let exts: Vec<_> = hits
+        .iter()
+        .copied()
+        .filter(|(_, m)| m.receiver_type.is_some())
+        .collect();
+    if exts.is_empty() {
+        return None;
+    }
     if let Some(rt) = recv_type {
         let rs = rt.simple_base();
-        if let Some(exact) = hits.iter().find(|(_, m)| {
+        if let Some(exact) = exts.iter().find(|(_, m)| {
             m.receiver_type
                 .as_deref()
                 .map(|r| TypeExpr::parse(r).simple_base() == rs)
@@ -1892,8 +2167,21 @@ fn pick_binary_ext<'a>(
         }) {
             return Some(*exact);
         }
+        if let Some(generic) = exts.iter().find(|(_, m)| {
+            m.receiver_type
+                .as_deref()
+                .map(|r| {
+                    let te = TypeExpr::parse(r);
+                    let er = te.simple_base();
+                    er == "Any" || (er.len() == 1 && er.chars().all(|c| c.is_ascii_uppercase()))
+                })
+                .unwrap_or(false)
+        }) {
+            return Some(*generic);
+        }
+        return None;
     }
-    hits.first().copied()
+    exts.first().copied()
 }
 
 /// Resolve the **type definition** of the symbol under `(line, col)` (for `textDocument/typeDefinition`).
@@ -1962,8 +2250,34 @@ pub fn enclosing_type_decl(
     None
 }
 
-/// Return all enclosing type declarations from innermost to outermost (supporting `inner class`
-/// and anonymous `object : Listener { ... }` lexical access to outer class members!).
+/// Return enclosing types whose instance (`this`) is lexically in scope:
+/// starts at the innermost enclosing type and walks outward ONLY while the current type is
+/// `inner` (Kotlin `inner class` / anonymous `object : ...` or Java non-static inner class).
+pub fn enclosing_instance_type_chain(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    mut enclosing: Option<u32>,
+) -> Vec<DeclId> {
+    let file = idx.file(file_id);
+    let mut out = Vec::new();
+    while let Some(didx) = enclosing {
+        let d = &file.summary.decls[didx as usize];
+        if d.kind.is_type() {
+            out.push(DeclId {
+                file: file_id,
+                idx: didx,
+            });
+            if !d.modifiers.is_inner {
+                break;
+            }
+        }
+        enclosing = d.parent_idx;
+    }
+    out
+}
+
+/// Return all enclosing type declarations from innermost to outermost (for nested type lookup,
+/// outer companion members, and static outer members).
 pub fn enclosing_type_chain(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -2095,7 +2409,7 @@ fn is_subtype_of(idx: &WorkspaceIndex, sub: DeclId, ancestor: DeclId) -> bool {
         let d = idx.decl(cur);
         for sup in &d.supertypes {
             if let Some(ResolvedTarget::WorkspaceDecl(sid)) =
-                resolve_type_target(idx, cur.file, sup, d.parent_idx)
+                resolve_type_target_with_mode(idx, cur.file, sup, d.parent_idx, ResolveMode::Strict)
             {
                 if sid == ancestor {
                     return true;

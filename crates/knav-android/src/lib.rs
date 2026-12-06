@@ -211,8 +211,9 @@ impl AndroidResourceIndex {
 
     /// Incrementally remove all resource entries coming from `path` (e.g. deleted XML/drawable).
     pub fn remove_file(&mut self, path: &Path) {
+        let canon = canon_best_effort(path);
         let before = self.entries.len();
-        self.entries.retain(|e| e.file != path);
+        self.entries.retain(|e| e.file != path && e.file != canon);
         if self.entries.len() != before {
             self.rebuild_maps();
         }
@@ -220,35 +221,74 @@ impl AndroidResourceIndex {
 
     /// Incrementally re-index a single Android resource file (`values/*.xml`, `layout/*.xml`, `drawable/*`, etc.).
     pub fn update_file(&mut self, module_id: u32, namespace: Option<&str>, path: &Path) {
-        self.entries.retain(|e| e.file != path);
-        if path.is_file() {
-            index_single_res_file(module_id, namespace, path, &mut self.entries);
+        self.update_file_with_text(module_id, namespace, path, None);
+    }
+
+    /// Incrementally re-index a single Android resource file, optionally using in-memory `text_override`
+    /// (e.g. from `textDocument/didSave` `params.text` before disk flush).
+    pub fn update_file_with_text(
+        &mut self,
+        module_id: u32,
+        namespace: Option<&str>,
+        path: &Path,
+        text_override: Option<&str>,
+    ) {
+        let canon = canon_best_effort(path);
+        self.entries.retain(|e| e.file != path && e.file != canon);
+        if text_override.is_some() || canon.is_file() {
+            index_single_res_file(module_id, namespace, &canon, text_override, &mut self.entries);
         }
         self.rebuild_maps();
     }
+}
+
+fn canon_best_effort(path: &Path) -> PathBuf {
+    if let Ok(c) = std::fs::canonicalize(path) {
+        return c;
+    }
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = path;
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            tail.push(name.to_os_string());
+        }
+        if parent.exists() {
+            if let Ok(mut canon) = std::fs::canonicalize(parent) {
+                for comp in tail.into_iter().rev() {
+                    canon.push(comp);
+                }
+                return canon;
+            }
+            break;
+        }
+        cur = parent;
+    }
+    path.to_path_buf()
 }
 
 fn index_single_res_file(
     module_id: u32,
     namespace: Option<&str>,
     path: &Path,
+    text_override: Option<&str>,
     out: &mut Vec<ResourceEntry>,
 ) {
-    let Some(parent_name) = path.parent().and_then(|p| p.file_name()) else {
+    let canon = canon_best_effort(path);
+    let Some(parent_name) = canon.parent().and_then(|p| p.file_name()) else {
         return;
     };
     let folder = parent_name.to_string_lossy();
     let base_folder = folder.split('-').next().unwrap_or(&folder);
 
     if base_folder == "values" {
-        if path.extension().and_then(|e| e.to_str()) == Some("xml") {
-            parse_values_xml(module_id, namespace, path, out);
+        if canon.extension().and_then(|e| e.to_str()) == Some("xml") {
+            parse_values_xml(module_id, namespace, &canon, text_override, out);
         }
         return;
     }
 
     if let Some(kind) = ResourceKind::from_r_class_name(base_folder) {
-        if let Some(fname) = path.file_name().and_then(|f| f.to_str()) {
+        if let Some(fname) = canon.file_name().and_then(|f| f.to_str()) {
             let res_name = fname
                 .strip_suffix(".9.png")
                 .or_else(|| fname.rsplit_once('.').map(|(stem, _)| stem))
@@ -259,15 +299,15 @@ fn index_single_res_file(
                     namespace: namespace.map(|s| s.to_string()),
                     kind,
                     name: res_name.to_string(),
-                    file: path.to_path_buf(),
+                    file: canon.clone(),
                     line: 0,
                     col: 0,
                     value_preview: None,
                 });
             }
         }
-        if base_folder == "layout" && path.extension().and_then(|e| e.to_str()) == Some("xml") {
-            parse_layout_ids(module_id, namespace, path, out);
+        if base_folder == "layout" && canon.extension().and_then(|e| e.to_str()) == Some("xml") {
+            parse_layout_ids(module_id, namespace, &canon, text_override, out);
         }
     }
 }
@@ -282,6 +322,7 @@ fn index_res_dir(
         return;
     }
     for entry in WalkDir::new(res_dir)
+        .follow_links(true)
         .min_depth(2)
         .max_depth(2)
         .into_iter()
@@ -290,7 +331,7 @@ fn index_res_dir(
         if !entry.file_type().is_file() {
             continue;
         }
-        index_single_res_file(module_id, namespace, entry.path(), out);
+        index_single_res_file(module_id, namespace, entry.path(), None, out);
     }
 }
 
@@ -298,10 +339,19 @@ fn parse_values_xml(
     module_id: u32,
     namespace: Option<&str>,
     path: &Path,
+    text_override: Option<&str>,
     out: &mut Vec<ResourceEntry>,
 ) {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return;
+    let owned;
+    let text = match text_override {
+        Some(t) => t,
+        None => {
+            let Ok(s) = std::fs::read_to_string(path) else {
+                return;
+            };
+            owned = s;
+            &owned
+        }
     };
     let Ok(doc) = roxmltree::Document::parse(&text) else {
         return;
@@ -368,10 +418,19 @@ fn parse_layout_ids(
     module_id: u32,
     namespace: Option<&str>,
     path: &Path,
+    text_override: Option<&str>,
     out: &mut Vec<ResourceEntry>,
 ) {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return;
+    let owned;
+    let text = match text_override {
+        Some(t) => t,
+        None => {
+            let Ok(s) = std::fs::read_to_string(path) else {
+                return;
+            };
+            owned = s;
+            &owned
+        }
     };
     let Ok(doc) = roxmltree::Document::parse(&text) else {
         return;

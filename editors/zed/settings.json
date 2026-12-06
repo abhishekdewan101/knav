@@ -48,6 +48,12 @@
         "foreground_color": "#57B9A5"
       },
       {
+        "token_type": "property",
+        "token_modifiers": ["composable"],
+        "style": ["function.composable", "property"],
+        "foreground_color": "#57B9A5"
+      },
+      {
         "token_modifiers": ["extension"],
         "font_style": "italic"
       },

@@ -177,9 +177,9 @@ impl<'a> KtCtx<'a> {
     fn walk_node(&mut self, node: Node, enclosing: Option<u32>) {
         match node.kind() {
             "class_declaration" => self.handle_class(node, enclosing),
-            "object_declaration" => self.handle_object(node, enclosing, false),
-            "object_literal" => self.handle_object(node, enclosing, false),
-            "companion_object" => self.handle_object(node, enclosing, true),
+            "object_declaration" => self.handle_object(node, enclosing, false, false),
+            "object_literal" => self.handle_object(node, enclosing, false, true),
+            "companion_object" => self.handle_object(node, enclosing, true, false),
             "type_alias" => self.handle_type_alias(node, enclosing),
             "function_declaration" => self.handle_function(node, enclosing),
             "property_declaration" => self.handle_property(node, enclosing),
@@ -253,6 +253,7 @@ impl<'a> KtCtx<'a> {
                         "class_modifier" => match self.text(m).trim() {
                             "sealed" => mods.is_sealed = true,
                             "data" => mods.is_data = true,
+                            "inner" => mods.is_inner = true,
                             _ => {}
                         },
                         "inheritance_modifier" => match self.text(m).trim() {
@@ -265,6 +266,11 @@ impl<'a> KtCtx<'a> {
                                 mods.is_override = true;
                             }
                         }
+                        "property_modifier" => {
+                            if self.text(m).trim() == "const" {
+                                mods.is_static = true;
+                            }
+                        }
                         "function_modifier" => {
                             if self.text(m).trim() == "suspend" {
                                 mods.is_suspend = true;
@@ -274,6 +280,9 @@ impl<'a> KtCtx<'a> {
                             let ann = self.text(m).trim();
                             if ann == "@Composable" || ann.starts_with("@Composable(") || ann.ends_with(".Composable") {
                                 mods.is_composable = true;
+                            }
+                            if ann == "@Deprecated" || ann.starts_with("@Deprecated(") || ann.contains(".Deprecated") {
+                                mods.is_deprecated = true;
                             }
                         }
                         _ => {}
@@ -328,7 +337,7 @@ impl<'a> KtCtx<'a> {
         let mut name_node = None;
         let mut supertypes = Vec::new();
         let mut params = Vec::new();
-        let mut ctor_props: Vec<(Node, String, Option<String>, Visibility, bool)> = Vec::new();
+        let mut ctor_props: Vec<(Node, String, Option<String>, Visibility, DeclModifiers)> = Vec::new();
 
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
@@ -399,7 +408,7 @@ impl<'a> KtCtx<'a> {
         // Register primary constructor `val`/`var` properties as member declarations ONLY
         // (not as duplicate LocalBindings, so internal & external uses share one DeclId identity).
         let mut ctor_prop_names: Vec<String> = Vec::with_capacity(ctor_props.len());
-        for (pnode, pname, ptype, pvis, is_mut) in ctor_props {
+        for (pnode, pname, ptype, pvis, pmods) in ctor_props {
             let pfqn = self.make_fqn(Some(decl_idx), &pname);
             let pspan = self.span(pnode);
             let pidx = self.decls.len() as u32;
@@ -409,10 +418,7 @@ impl<'a> KtCtx<'a> {
                 fqn: pfqn,
                 kind: DeclKind::Property,
                 visibility: pvis,
-                modifiers: DeclModifiers {
-                    is_mutable: is_mut,
-                    ..Default::default()
-                },
+                modifiers: pmods,
                 parent_idx: Some(decl_idx),
                 receiver_type: None,
                 type_params: Vec::new(),
@@ -488,8 +494,17 @@ impl<'a> KtCtx<'a> {
         }
     }
 
-    fn handle_object(&mut self, node: Node, enclosing: Option<u32>, is_companion: bool) {
-        let (vis, mods) = self.extract_modifiers(node);
+    fn handle_object(
+        &mut self,
+        node: Node,
+        enclosing: Option<u32>,
+        is_companion: bool,
+        is_anonymous: bool,
+    ) {
+        let (vis, mut mods) = self.extract_modifiers(node);
+        if is_anonymous {
+            mods.is_inner = true;
+        }
         let doc = self.extract_kdoc(node);
         let mut name_node = None;
         let mut supertypes = Vec::new();
@@ -1298,10 +1313,18 @@ impl<'a> KtCtx<'a> {
             return true;
         }
         let txt = self.text(stmt).trim_start();
-        txt.starts_with("return")
-            || txt.starts_with("throw")
-            || txt.starts_with("break")
-            || txt.starts_with("continue")
+        for kw in ["return", "throw", "break", "continue"] {
+            if let Some(rest) = txt.strip_prefix(kw) {
+                let next_is_ident = rest
+                    .chars()
+                    .next()
+                    .map_or(false, |c| c.is_alphanumeric() || c == '_');
+                if !next_is_ident {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn collect_positive_type_checks(&mut self, node: Node, body_span: TextSpan) {
@@ -1899,12 +1922,19 @@ impl<'a> KtCtx<'a> {
         }
 
         let mut prefix = Vec::new();
-        for seg in segs {
+        let last_idx = segs.len().saturating_sub(1);
+        for (i, seg) in segs.into_iter().enumerate() {
             let name = self.text(seg).to_string();
+            // For qualified annotations `@com.ex.MyAnn`, only mark the final segment as AnnotationRef!
+            let seg_kind = if kind == OccKind::AnnotationRef && i < last_idx {
+                OccKind::TypeRef
+            } else {
+                kind
+            };
             self.occurrences.push(IdentOccurrence {
                 name: name.clone(),
                 span: self.span(seg),
-                kind,
+                kind: seg_kind,
                 qualifier_chain: prefix.clone(),
                 enclosing_decl: enclosing,
                 arg_count: None,
@@ -1946,11 +1976,20 @@ impl<'a> KtCtx<'a> {
             match ch.kind() {
                 "type_parameter" | "type_constraint" => {
                     let mut pc = ch.walk();
-                    let mut skipped_name = false;
+                    let mut seen_name = false;
                     for sub in ch.children(&mut pc) {
                         match sub.kind() {
-                            "type_identifier" | "simple_identifier" if !skipped_name => {
-                                skipped_name = true;
+                            "type_identifier" | "simple_identifier" if !seen_name => {
+                                seen_name = true;
+                                self.occurrences.push(IdentOccurrence {
+                                    name: self.text(sub).to_string(),
+                                    span: self.span(sub),
+                                    kind: OccKind::TypeRef,
+                                    qualifier_chain: Vec::new(),
+                                    enclosing_decl: enclosing,
+                                    arg_count: None,
+                                    callee_hint: None,
+                                });
                             }
                             "user_type" | "nullable_type" | "function_type" => {
                                 self.walk_node(sub, enclosing);
@@ -2065,14 +2104,13 @@ impl<'a> KtCtx<'a> {
         &self,
         node: Node<'b>,
         params: &mut Vec<ParamSummary>,
-        ctor_props: &mut Vec<(Node<'b>, String, Option<String>, Visibility, bool)>,
+        ctor_props: &mut Vec<(Node<'b>, String, Option<String>, Visibility, DeclModifiers)>,
     ) {
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             if ch.kind() == "class_parameter" {
+                let (vis, mut pmods) = self.extract_modifiers(ch);
                 let mut is_prop = false;
-                let mut is_mut = false;
-                let mut vis = Visibility::Public;
                 let mut pname_node = None;
                 let mut ptype = None;
                 let mut has_default = false;
@@ -2083,17 +2121,7 @@ impl<'a> KtCtx<'a> {
                         "binding_pattern_kind" => {
                             is_prop = true;
                             if self.text(sub).trim() == "var" {
-                                is_mut = true;
-                            }
-                        }
-                        "modifiers" => {
-                            let t = self.text(sub);
-                            if t.contains("private") {
-                                vis = Visibility::Private;
-                            } else if t.contains("internal") {
-                                vis = Visibility::Internal;
-                            } else if t.contains("protected") {
-                                vis = Visibility::Protected;
+                                pmods.is_mutable = true;
                             }
                         }
                         "simple_identifier" if pname_node.is_none() => pname_node = Some(sub),
@@ -2113,7 +2141,7 @@ impl<'a> KtCtx<'a> {
                         span: self.span(pn),
                     });
                     if is_prop {
-                        ctor_props.push((pn, pname, ptype, vis, is_mut));
+                        ctor_props.push((pn, pname, ptype, vis, pmods));
                     }
                 }
             }
