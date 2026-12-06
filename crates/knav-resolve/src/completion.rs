@@ -1178,11 +1178,12 @@ fn is_trailing_lambda_workspace_fn(d: &DeclSummary) -> bool {
 }
 
 fn is_trailing_lambda_binary_fn(m: &BinaryMember) -> bool {
-    if !m.is_method {
+    if !m.is_method() {
         return false;
     }
+    let ptypes = m.param_types();
     if matches!(
-        m.name.as_str(),
+        &*m.name,
         "let"
             | "apply"
             | "also"
@@ -1208,24 +1209,24 @@ fn is_trailing_lambda_binary_fn(m: &BinaryMember) -> bool {
             | "buildMap"
             | "with"
             | "repeat"
-    ) && m.param_types.len() <= 1
+    ) && ptypes.len() <= 1
     {
         return true;
     }
-    if m.param_types.is_empty() {
+    if ptypes.is_empty() {
         return false;
     }
-    let last = m.param_types.last().unwrap();
+    let last = ptypes.last().unwrap();
     let last_is_lambda = last.contains("->")
         || last.contains("kotlin.Function")
         || last.contains("SuspendFunction");
     if !last_is_lambda {
         return false;
     }
-    if m.param_types.len() == 1 {
+    if ptypes.len() == 1 {
         return true;
     }
-    (0..m.param_types.len() - 1).all(|i| m.param_defaults.get(i).copied().unwrap_or(false))
+    (0..ptypes.len() - 1).all(|i| m.param_has_default(i))
 }
 
 fn make_workspace_decl_candidate(
@@ -1267,10 +1268,10 @@ fn make_binary_member_candidate(
     auto_import: Option<AutoImportEdit>,
     is_callable_ref: bool,
 ) -> CompletionCandidate {
-    let kind = if !m.is_method {
-        if m.is_enum_entry {
+    let kind = if !m.is_method() {
+        if m.is_enum_entry() {
             CompletionKind::EnumMember
-        } else if m.is_static {
+        } else if m.is_static() {
             CompletionKind::Constant
         } else {
             CompletionKind::Property
@@ -1280,15 +1281,15 @@ fn make_binary_member_candidate(
     } else {
         CompletionKind::Method
     };
-    let detail = if m.is_method {
+    let detail = if m.is_method() {
         let params_str = m.format_params();
         let recv_prefix = m
             .receiver_type
             .as_deref()
             .map(|r| format!("{}.", knav_binary::format_binary_type_display(r)))
             .unwrap_or_default();
-        let comp = if m.is_composable { "@Composable " } else { "" };
-        let susp = if m.is_suspend { "suspend " } else { "" };
+        let comp = if m.is_composable() { "@Composable " } else { "" };
+        let susp = if m.is_suspend() { "suspend " } else { "" };
         let ret = knav_binary::format_binary_type_display(&m.return_type);
         Some(format!("{comp}{susp}fun {recv_prefix}{}({params_str}): {ret}", m.name))
     } else {
@@ -1298,10 +1299,10 @@ fn make_binary_member_candidate(
             knav_binary::format_binary_type_display(&m.return_type)
         ))
     };
-    let (insert_text, is_snippet) = if !is_callable_ref && m.is_method {
+    let (insert_text, is_snippet) = if !is_callable_ref && m.is_method() {
         if is_trailing_lambda_binary_fn(m) {
             (Some(format!("{} {{ $0 }}", m.name)), true)
-        } else if m.param_types.is_empty() {
+        } else if m.param_types().is_empty() {
             (Some(format!("{}()", m.name)), false)
         } else {
             (Some(format!("{}($0)", m.name)), true)
@@ -1310,7 +1311,7 @@ fn make_binary_member_candidate(
         (None, false)
     };
     CompletionCandidate {
-        label: m.name.clone(),
+        label: m.name.to_string(),
         kind,
         detail,
         documentation: Some(format!("Declared in `{}`", cls.fqn)),
@@ -1402,56 +1403,37 @@ fn complete_import(
         }
     }
 
-    // 2. Binary classes & FileFacade members in `pkg_prefix` (or top-level binary packages)
-    if pkg_prefix.is_empty() {
-        for cls in &idx.binary.classes {
-            if let Some(top_pkg) = cls.package.split('.').next().filter(|s| !s.is_empty()) {
-                if matches_query(top_pkg, member_prefix, &member_lower)
-                    && sub_pkgs.insert(top_pkg.to_string())
-                {
-                    out.push(CompletionCandidate {
-                        label: top_pkg.to_string(),
-                        kind: CompletionKind::Module,
-                        detail: Some(top_pkg.to_string()),
-                        documentation: None,
-                        sort_priority: 0,
-                        insert_text: None,
-                        is_snippet: false,
-                        is_deprecated: false,
-                        auto_import: None,
-                    });
-                }
+    // 2. Binary classes, FileFacade members & subpackages in `pkg_prefix` via O(1) maps
+    for next_pkg in idx.binary.lookup_subpackages(pkg_prefix) {
+        if matches_query(next_pkg, member_prefix, &member_lower)
+            && sub_pkgs.insert(next_pkg.to_string())
+        {
+            out.push(CompletionCandidate {
+                label: next_pkg.to_string(),
+                kind: CompletionKind::Module,
+                detail: Some(if pkg_prefix.is_empty() {
+                    next_pkg.to_string()
+                } else {
+                    format!("{pkg_prefix}.{next_pkg}")
+                }),
+                documentation: None,
+                sort_priority: if pkg_prefix.is_empty() { 0 } else { 1 },
+                insert_text: None,
+                is_snippet: false,
+                is_deprecated: false,
+                auto_import: None,
+            });
+        }
+    }
+    if !pkg_prefix.is_empty() {
+        for cls in idx.binary.lookup_package_classes(pkg_prefix) {
+            if matches_query(&cls.simple_name, member_prefix, &member_lower) {
+                out.push(make_binary_class_candidate(cls, 1, None));
             }
         }
-    } else {
-        for cls in &idx.binary.classes {
-            if cls.package == pkg_prefix {
-                if cls.kind == BinaryClassKind::FileFacade {
-                    for m in &cls.members {
-                        if matches_query(&m.name, member_prefix, &member_lower) {
-                            out.push(make_binary_member_candidate(cls, m, 2, None, true));
-                        }
-                    }
-                } else if matches_query(&cls.simple_name, member_prefix, &member_lower) {
-                    out.push(make_binary_class_candidate(cls, 1, None));
-                }
-            } else if let Some(rest) = cls.package.strip_prefix(pkg_prefix).and_then(|s| s.strip_prefix('.')) {
-                let next_pkg = rest.split('.').next().unwrap_or(rest);
-                if matches_query(next_pkg, member_prefix, &member_lower)
-                    && sub_pkgs.insert(next_pkg.to_string())
-                {
-                    out.push(CompletionCandidate {
-                        label: next_pkg.to_string(),
-                        kind: CompletionKind::Module,
-                        detail: Some(format!("{pkg_prefix}.{next_pkg}")),
-                        documentation: None,
-                        sort_priority: 1,
-                        insert_text: None,
-                        is_snippet: false,
-                        is_deprecated: false,
-                        auto_import: None,
-                    });
-                }
+        for (cls, m) in idx.binary.lookup_package_facade_members(pkg_prefix) {
+            if matches_query(&m.name, member_prefix, &member_lower) {
+                out.push(make_binary_member_candidate(cls, m, 2, None, true));
             }
         }
     }
@@ -2004,14 +1986,10 @@ fn collect_binary_type_members(
         steps += 1;
 
         // Suggest nested binary classes (`AlertDialog.Builder`, `Modifier.Element`, `Build.VERSION`)
-        let nested_prefix = format!("{fqn}.");
-        for cls in &idx.binary.classes {
-            if let Some(rest) = cls.fqn.strip_prefix(&nested_prefix) {
-                if !rest.contains('.')
-                    && rest != "Companion"
-                    && cls.kind != BinaryClassKind::FileFacade
-                    && matches_prefix(rest, prefix_lower)
-                {
+        // via O(1) `nested_by_outer` lookup, ONLY on static/type qualifiers or callable references!
+        if static_only || is_callable_ref {
+            for cls in idx.binary.lookup_nested_classes(&fqn) {
+                if matches_prefix(&cls.simple_name, prefix_lower) {
                     out.push(make_binary_class_candidate(cls, base_prio, None));
                 }
             }
@@ -2026,7 +2004,7 @@ fn collect_binary_type_members(
             if m.receiver_type.is_some() {
                 continue;
             }
-            if static_only && !is_obj_or_comp && !m.is_static {
+            if static_only && !is_obj_or_comp && !m.is_static() {
                 continue;
             }
             if matches_prefix(&m.name, prefix_lower) {
@@ -2185,27 +2163,32 @@ fn collect_extensions_for_type(
     let facade_cands: Vec<(&BinaryClass, &BinaryMember)> = if !prefix_lower.is_empty() {
         idx.binary.lookup_facade_by_prefix(prefix_lower, 400)
     } else {
-        // When prefix is empty (`Modifier.`), scan imported + stdlib + core Compose packages
+        // O(recv_supertypes) lookup by receiver simple name + core generic scope extensions!
         let mut hits = Vec::new();
-        for ((pkg, _), list) in &idx.binary.facade_members {
-            if imported_pkgs.contains(pkg.as_str())
-                || pkg.starts_with("androidx.compose.")
-                || pkg.starts_with("kotlinx.coroutines.")
-            {
-                for &(ci, mi) in list {
-                    let cls = &idx.binary.classes[ci];
-                    let mem = &cls.members[mi];
-                    if mem.receiver_type.is_some() {
-                        hits.push((cls, mem));
-                    }
+        for rname in &recv_names {
+            for (cls, mem) in idx.binary.lookup_facade_extensions_for_receiver(rname) {
+                if imported_pkgs.contains(cls.package.as_str())
+                    || imported_fqns.contains(format!("{}.{}", cls.package, mem.name).as_str())
+                    || cls.package.starts_with("androidx.compose.")
+                    || cls.package.starts_with("kotlinx.coroutines.")
+                {
+                    hits.push((cls, mem));
                 }
+            }
+        }
+        for (cls, mem) in idx.binary.generic_facade_extensions() {
+            if matches!(
+                &*mem.name,
+                "let" | "apply" | "also" | "run" | "takeIf" | "takeUnless"
+            ) {
+                hits.push((cls, mem));
             }
         }
         hits
     };
 
     for (bcls, bmem) in facade_cands {
-        let Some(ref rt) = bmem.receiver_type else {
+        let Some(rt) = bmem.receiver_type.as_deref() else {
             continue;
         };
         let Some(rank) = ext_receiver_matches(idx, None, rt, &recv_names, allow_companion_ext) else {
@@ -2215,7 +2198,7 @@ fn collect_extensions_for_type(
         if rank >= 2
             && prefix_lower.is_empty()
             && !matches!(
-                bmem.name.as_str(),
+                &*bmem.name,
                 "let" | "apply" | "also" | "run" | "takeIf" | "takeUnless"
             )
         {
@@ -2270,9 +2253,8 @@ fn complete_annotation(
                     }
                 }
             }
-            for cls in &idx.binary.classes {
-                if cls.package == imp.path
-                    && cls.kind == BinaryClassKind::Annotation
+            for cls in idx.binary.lookup_package_classes(&imp.path) {
+                if cls.kind == BinaryClassKind::Annotation
                     && matches_query(&cls.simple_name, prefix, &prefix_lower)
                 {
                     out.push(make_binary_class_candidate(cls, 0, None));
@@ -2368,12 +2350,12 @@ fn complete_annotation(
     let start = idx
         .binary
         .sorted_classes
-        .partition_point(|(k, _)| k.as_str() < prefix_lower.as_str());
+        .partition_point(|(k, _)| k.as_ref() < prefix_lower.as_str());
     for (k, ci) in &idx.binary.sorted_classes[start..] {
         if !k.starts_with(&prefix_lower) {
             break;
         }
-        let cls = &idx.binary.classes[*ci];
+        let cls = &idx.binary.classes[*ci as usize];
         if cls.kind == BinaryClassKind::Annotation {
             let auto_imp = make_auto_import_if_needed(idx, file_id, &cls.fqn, import_anchor);
             out.push(make_binary_class_candidate(cls, 2, auto_imp));
@@ -2481,30 +2463,30 @@ fn complete_named_args(
                 let mut members_to_check: Vec<(&BinaryClass, &BinaryMember)> = cls
                     .members
                     .iter()
-                    .filter(|m| m.is_method && m.name == mname)
+                    .filter(|m| m.is_method() && &*m.name == mname)
                     .map(|m| (cls, m))
                     .collect();
                 if cls.kind == BinaryClassKind::FileFacade {
                     for (fcls, fmem) in idx.binary.lookup_facade_member(&cls.package, &mname) {
-                        if fcls.fqn != cls.fqn && fmem.is_method {
+                        if fcls.fqn != cls.fqn && fmem.is_method() {
                             members_to_check.push((fcls, fmem));
                         }
                     }
                 }
                 for (owner_cls, m) in members_to_check {
-                    for (i, pname) in m.param_names.iter().enumerate() {
+                    for (i, pname) in m.param_names().iter().enumerate() {
                         if pname.is_empty()
-                            || call_ctx.used_named_args.contains(pname)
+                            || call_ctx.used_named_args.contains(&**pname)
                             || !matches_query(pname, prefix, &prefix_lower)
                         {
                             continue;
                         }
                         let ty = m
-                            .param_types
+                            .param_types()
                             .get(i)
                             .map(|t| knav_binary::format_binary_type_display(t))
                             .unwrap_or_else(|| "Any".to_string());
-                        let def_suffix = if m.param_defaults.get(i).copied().unwrap_or(false) {
+                        let def_suffix = if m.param_has_default(i) {
                             " = ..."
                         } else {
                             ""
@@ -2553,14 +2535,14 @@ fn complete_named_args(
                 // Java `@interface` annotation attributes are zero-arg non-static methods!
                 if cls.kind == BinaryClassKind::Annotation {
                     for m in &cls.members {
-                        if m.is_method
-                            && !m.is_static
-                            && m.param_types.is_empty()
+                        if m.is_method()
+                            && !m.is_static()
+                            && m.param_types().is_empty()
                             && !matches!(
-                                m.name.as_str(),
+                                &*m.name,
                                 "annotationType" | "equals" | "hashCode" | "toString"
                             )
-                            && !call_ctx.used_named_args.contains(&m.name)
+                            && !call_ctx.used_named_args.contains(&*m.name)
                             && matches_query(&m.name, prefix, &prefix_lower)
                         {
                             let ty = knav_binary::format_binary_type_display(&m.return_type);
@@ -2721,17 +2703,15 @@ fn complete_identifier(
                     }
                 }
             }
-            // Binary symbols in wildcard-imported package
-            for cls in idx.binary.classes.iter().filter(|c| c.package == imp.path) {
-                if cls.kind == BinaryClassKind::FileFacade {
-                    for m in &cls.members {
-                        if m.receiver_type.is_none() && matches_query(&m.name, prefix, &prefix_lower)
-                        {
-                            out.push(make_binary_member_candidate(cls, m, 2, None, false));
-                        }
-                    }
-                } else if matches_query(&cls.simple_name, prefix, &prefix_lower) {
+            // Binary symbols in wildcard-imported package (O(1) map lookup)
+            for cls in idx.binary.lookup_package_classes(&imp.path) {
+                if matches_query(&cls.simple_name, prefix, &prefix_lower) {
                     out.push(make_binary_class_candidate(cls, 2, None));
+                }
+            }
+            for (cls, m) in idx.binary.lookup_package_facade_members(&imp.path) {
+                if m.receiver_type.is_none() && matches_query(&m.name, prefix, &prefix_lower) {
+                    out.push(make_binary_member_candidate(cls, m, 2, None, false));
                 }
             }
             continue;
@@ -2767,7 +2747,7 @@ fn complete_identifier(
                 if let Some(bmem) = owner_cls
                     .members
                     .iter()
-                    .find(|m| m.name == mname && (m.is_static || m.is_enum_entry))
+                    .find(|m| &*m.name == mname && (m.is_static() || m.is_enum_entry()))
                 {
                     let mut cand = make_binary_member_candidate(owner_cls, bmem, 2, None, false);
                     cand.label = local_name.to_string();
@@ -3291,30 +3271,30 @@ fn complete_override(
             continue;
         };
         for m in &cls.members {
-            if m.is_static || m.receiver_type.is_some() {
+            if m.is_static() || m.receiver_type.is_some() {
                 continue;
             }
             if matches!(
-                m.name.as_str(),
+                &*m.name,
                 "wait" | "notify" | "notifyAll" | "getClass" | "finalize" | "clone"
             ) {
                 continue;
             }
-            let is_fn = m.is_method;
-            if already_declared.contains(&(m.name.clone(), is_fn)) {
+            let is_fn = m.is_method();
+            if already_declared.contains(&(m.name.to_string(), is_fn)) {
                 continue;
             }
             match filter {
                 OverrideFilter::FunOnly if !is_fn => continue,
-                OverrideFilter::ValOnly if is_fn || m.is_mutable => continue,
-                OverrideFilter::VarOnly if is_fn || !m.is_mutable => continue,
+                OverrideFilter::ValOnly if is_fn || m.is_mutable() => continue,
+                OverrideFilter::VarOnly if is_fn || !m.is_mutable() => continue,
                 _ => {}
             }
             if !matches_query(&m.name, prefix, &prefix_lower) {
                 continue;
             }
             let snippet = if is_fn {
-                let susp = if m.is_suspend && !has_suspend {
+                let susp = if m.is_suspend() && !has_suspend {
                     "suspend "
                 } else {
                     ""
@@ -3324,17 +3304,17 @@ fn complete_override(
                 } else {
                     "fun "
                 };
+                let pnames = m.param_names();
                 let params_str = m
-                    .param_types
+                    .param_types()
                     .iter()
                     .enumerate()
                     .map(|(i, ty)| {
                         let short_ty = knav_binary::format_binary_type_display(ty);
-                        let pname = m
-                            .param_names
+                        let pname = pnames
                             .get(i)
                             .filter(|n| !n.is_empty())
-                            .cloned()
+                            .map(|s| s.to_string())
                             .unwrap_or_else(|| format!("p{i}"));
                         format!("{pname}: {short_ty}")
                     })
@@ -3350,14 +3330,14 @@ fn complete_override(
             } else {
                 let kw = match filter {
                     OverrideFilter::ValOnly | OverrideFilter::VarOnly => "",
-                    _ => if m.is_mutable { "var " } else { "val " },
+                    _ => if m.is_mutable() { "var " } else { "val " },
                 };
                 let ty = knav_binary::format_binary_type_display(&m.return_type);
                 format!("{kw}{}: {ty} = $0", m.name)
             };
             let prio = if cls.kind == BinaryClassKind::Interface { 1 } else { 2 };
             out.push(CompletionCandidate {
-                label: m.name.clone(),
+                label: m.name.to_string(),
                 kind: if is_fn {
                     CompletionKind::Method
                 } else {
@@ -3677,9 +3657,8 @@ fn complete_type_position(
                     }
                 }
             }
-            for cls in idx.binary.classes.iter().filter(|c| c.package == imp.path) {
-                if cls.kind != BinaryClassKind::FileFacade
-                    && !cls.simple_name.contains('$')
+            for cls in idx.binary.lookup_package_classes(&imp.path) {
+                if !cls.simple_name.contains('$')
                     && matches_query(&cls.simple_name, prefix, &prefix_lower)
                 {
                     out.push(make_binary_class_candidate(cls, 1, None));
@@ -4005,14 +3984,14 @@ fn infer_expected_call_arg_type(
                         ResolvedTarget::BinarySymbol { fqn, member_name } => {
                             let cls = idx.binary.lookup_fqn(&fqn)?;
                             if let Some(mname) = member_name {
-                                for m in cls.members.iter().filter(|m| m.is_method && m.name == mname) {
+                                for m in cls.members.iter().filter(|m| m.is_method() && &*m.name == mname) {
                                     let p_idx = if let Some(pname) = named_param {
-                                        m.param_names.iter().position(|n| n == pname)
+                                        m.param_names().iter().position(|n| &**n == pname)
                                     } else {
                                         Some(comma_count)
                                     };
                                     if let Some(pi) = p_idx {
-                                        if let Some(ty) = m.param_types.get(pi) {
+                                        if let Some(ty) = m.param_types().get(pi) {
                                             return Some(TypeExpr::parse(ty));
                                         }
                                     }
@@ -4178,9 +4157,9 @@ fn complete_expected_type_values(
         Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
             if let Some(cls) = idx.binary.lookup_fqn(&fqn) {
                 for m in &cls.members {
-                    if m.is_enum_entry
-                        || (m.is_static
-                            && !m.is_method
+                    if m.is_enum_entry()
+                        || (m.is_static()
+                            && !m.is_method()
                             && TypeExpr::parse(&m.return_type).simple_base() == exp_simple)
                     {
                         let qual = format!("{}.{}", cls.simple_name, m.name);
@@ -4189,7 +4168,7 @@ fn complete_expected_type_values(
                         {
                             out.push(CompletionCandidate {
                                 label: qual,
-                                kind: if m.is_enum_entry {
+                                kind: if m.is_enum_entry() {
                                     CompletionKind::EnumMember
                                 } else {
                                     CompletionKind::Constant

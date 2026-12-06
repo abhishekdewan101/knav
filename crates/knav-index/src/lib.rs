@@ -33,7 +33,7 @@ pub struct IndexedFile {
     pub summary: ParsedFileSummary,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct CachedFileEntry {
     path: PathBuf,
     size: u64,
@@ -41,10 +41,25 @@ struct CachedFileEntry {
     summary: ParsedFileSummary,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct WorkspaceFileCache {
     format_version: u32,
     entries: Vec<CachedFileEntry>,
+}
+
+/// Zero-copy borrowing serializer matching `CachedFileEntry`'s exact postcard wire layout.
+#[derive(Serialize)]
+struct CachedFileEntryRef<'a> {
+    path: &'a Path,
+    size: u64,
+    mtime_secs: u64,
+    summary: &'a ParsedFileSummary,
+}
+
+#[derive(Serialize)]
+struct WorkspaceFileCacheRef<'a> {
+    format_version: u32,
+    entries: Vec<CachedFileEntryRef<'a>>,
 }
 
 const WORKSPACE_CACHE_VERSION: u32 = 11;
@@ -156,7 +171,7 @@ impl WorkspaceIndex {
         let ((parsed_files, android_res), binary) = rayon::join(
             || {
                 rayon::join(
-                    || parse_all_files(&raw_files, &cached_map),
+                    || parse_all_files(&raw_files, cached_map),
                     || AndroidResourceIndex::build(&res_inputs),
                 )
             },
@@ -176,7 +191,11 @@ impl WorkspaceIndex {
         let mut cache_hits = 0usize;
         let mut parsed_fresh = 0usize;
         let mut files = Vec::with_capacity(parsed_files.len());
-        let mut new_cache_entries = Vec::new();
+        let mut file_meta: Vec<(u64, u64)> = if opts.use_disk_cache {
+            Vec::with_capacity(parsed_files.len())
+        } else {
+            Vec::new()
+        };
 
         for (i, item) in parsed_files.into_iter().enumerate() {
             let id = FileId(i as u32);
@@ -186,12 +205,7 @@ impl WorkspaceIndex {
                 parsed_fresh += 1;
             }
             if opts.use_disk_cache {
-                new_cache_entries.push(CachedFileEntry {
-                    path: item.path.clone(),
-                    size: item.size,
-                    mtime_secs: item.mtime_secs,
-                    summary: item.summary.clone(),
-                });
+                file_meta.push((item.size, item.mtime_secs));
             }
             files.push(IndexedFile {
                 id,
@@ -206,7 +220,7 @@ impl WorkspaceIndex {
         }
 
         if opts.use_disk_cache && parsed_fresh > 0 {
-            save_file_cache(&cache_dir, new_cache_entries);
+            save_file_cache(&cache_dir, &files, &file_meta);
         }
 
         let mut index = Self {
@@ -846,10 +860,12 @@ struct ParsedWorkItem {
 
 fn parse_all_files(
     raw: &[RawSourceFile],
-    cached: &FxHashMap<PathBuf, CachedFileEntry>,
+    mut cached: FxHashMap<PathBuf, CachedFileEntry>,
 ) -> Vec<ParsedWorkItem> {
-    raw.par_iter()
-        .filter_map(|rf| {
+    // 1. Stat files in parallel
+    let stats: Vec<Option<(u64, u64)>> = raw
+        .par_iter()
+        .map(|rf| {
             let meta = std::fs::metadata(&rf.path).ok()?;
             let size = meta.len();
             let mtime_secs = meta
@@ -858,36 +874,66 @@ fn parse_all_files(
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-
-            if let Some(hit) = cached.get(&rf.path) {
-                if hit.size == size && hit.mtime_secs == mtime_secs {
-                    return Some(ParsedWorkItem {
-                        path: rf.path.clone(),
-                        module_id: rf.module_id,
-                        source_set: rf.source_set,
-                        is_generated: rf.is_generated,
-                        size,
-                        mtime_secs,
-                        summary: hit.summary.clone(),
-                        from_cache: true,
-                    });
-                }
-            }
-
-            let content = std::fs::read_to_string(&rf.path).ok()?;
-            let summary = parse_file(&rf.path, &content)?;
-            Some(ParsedWorkItem {
-                path: rf.path.clone(),
-                module_id: rf.module_id,
-                source_set: rf.source_set,
-                is_generated: rf.is_generated,
-                size,
-                mtime_secs,
-                summary,
-                from_cache: false,
-            })
+            Some((size, mtime_secs))
         })
-        .collect()
+        .collect();
+
+    // 2. Move cache hits out of `cached` without cloning `ParsedFileSummary`, then drop `cached` immediately
+    let mut results: Vec<Option<ParsedWorkItem>> = (0..raw.len()).map(|_| None).collect();
+    let mut misses: Vec<(usize, u64, u64)> = Vec::new();
+    for (idx, (rf, st)) in raw.iter().zip(stats.into_iter()).enumerate() {
+        let Some((size, mtime_secs)) = st else {
+            continue;
+        };
+        let is_hit = cached
+            .get(&rf.path)
+            .map_or(false, |h| h.size == size && h.mtime_secs == mtime_secs);
+        if is_hit {
+            if let Some(hit) = cached.remove(&rf.path) {
+                results[idx] = Some(ParsedWorkItem {
+                    path: hit.path,
+                    module_id: rf.module_id,
+                    source_set: rf.source_set,
+                    is_generated: rf.is_generated,
+                    size,
+                    mtime_secs,
+                    summary: hit.summary,
+                    from_cache: true,
+                });
+                continue;
+            }
+        }
+        misses.push((idx, size, mtime_secs));
+    }
+    drop(cached);
+
+    // 3. Parse only cache misses in parallel
+    let parsed_misses: Vec<(usize, Option<ParsedWorkItem>)> = misses
+        .into_par_iter()
+        .map(|(idx, size, mtime_secs)| {
+            let rf = &raw[idx];
+            let item = std::fs::read_to_string(&rf.path)
+                .ok()
+                .and_then(|content| parse_file(&rf.path, &content))
+                .map(|summary| ParsedWorkItem {
+                    path: rf.path.clone(),
+                    module_id: rf.module_id,
+                    source_set: rf.source_set,
+                    is_generated: rf.is_generated,
+                    size,
+                    mtime_secs,
+                    summary,
+                    from_cache: false,
+                });
+            (idx, item)
+        })
+        .collect();
+
+    for (idx, item) in parsed_misses {
+        results[idx] = item;
+    }
+
+    results.into_iter().flatten().collect()
 }
 
 fn load_file_cache(cache_dir: &Path) -> Vec<CachedFileEntry> {
@@ -904,10 +950,20 @@ fn load_file_cache(cache_dir: &Path) -> Vec<CachedFileEntry> {
     cache.entries
 }
 
-fn save_file_cache(cache_dir: &Path, entries: Vec<CachedFileEntry>) {
+fn save_file_cache(cache_dir: &Path, files: &[IndexedFile], file_meta: &[(u64, u64)]) {
     let p = cache_dir.join("workspace_files.bin");
     let tmp = cache_dir.join("workspace_files.bin.tmp");
-    let cache = WorkspaceFileCache {
+    let entries: Vec<CachedFileEntryRef<'_>> = files
+        .iter()
+        .zip(file_meta.iter())
+        .map(|(f, &(size, mtime_secs))| CachedFileEntryRef {
+            path: f.path.as_path(),
+            size,
+            mtime_secs,
+            summary: &f.summary,
+        })
+        .collect();
+    let cache = WorkspaceFileCacheRef {
         format_version: WORKSPACE_CACHE_VERSION,
         entries,
     };

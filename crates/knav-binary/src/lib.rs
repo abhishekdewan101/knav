@@ -34,40 +34,164 @@ pub struct BinaryParam {
     pub is_vararg: bool,
 }
 
+pub const MEMBER_IS_METHOD: u8 = 1 << 0;
+pub const MEMBER_IS_STATIC: u8 = 1 << 1;
+pub const MEMBER_IS_SUSPEND: u8 = 1 << 2;
+pub const MEMBER_IS_COMPOSABLE: u8 = 1 << 3;
+pub const MEMBER_IS_MUTABLE: u8 = 1 << 4;
+pub const MEMBER_IS_ENUM_ENTRY: u8 = 1 << 5;
+
+pub const BUILTIN_JAR_ID: u32 = u32::MAX;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BinaryMemberParams {
+    pub types: Box<[Box<str>]>,
+    pub names: Box<[Box<str>]>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BinaryMember {
-    pub name: String,
-    pub is_method: bool,
-    pub is_static: bool,
-    pub is_suspend: bool,
-    pub is_composable: bool,
-    pub is_mutable: bool,
-    pub is_enum_entry: bool,
-    pub receiver_type: Option<String>,
-    pub param_types: Vec<String>,
+    pub name: Box<str>,
+    pub return_type: Box<str>,
+    pub receiver_type: Option<Box<str>>,
+    pub params: Option<Box<BinaryMemberParams>>,
     #[serde(default)]
-    pub param_names: Vec<String>,
-    #[serde(default)]
-    pub param_defaults: Vec<bool>,
-    pub return_type: String,
+    pub param_defaults_mask: u64,
+    pub flags: u8,
 }
 
 impl BinaryMember {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        name: impl Into<Box<str>>,
+        is_method: bool,
+        is_static: bool,
+        is_suspend: bool,
+        is_composable: bool,
+        is_mutable: bool,
+        is_enum_entry: bool,
+        receiver_type: Option<String>,
+        param_types: Vec<String>,
+        param_names: Vec<String>,
+        param_defaults: &[bool],
+        return_type: impl Into<Box<str>>,
+    ) -> Self {
+        let mut flags = 0u8;
+        if is_method {
+            flags |= MEMBER_IS_METHOD;
+        }
+        if is_static {
+            flags |= MEMBER_IS_STATIC;
+        }
+        if is_suspend {
+            flags |= MEMBER_IS_SUSPEND;
+        }
+        if is_composable {
+            flags |= MEMBER_IS_COMPOSABLE;
+        }
+        if is_mutable {
+            flags |= MEMBER_IS_MUTABLE;
+        }
+        if is_enum_entry {
+            flags |= MEMBER_IS_ENUM_ENTRY;
+        }
+        let mut mask = 0u64;
+        for (i, &d) in param_defaults.iter().enumerate() {
+            if d && i < 64 {
+                mask |= 1u64 << i;
+            }
+        }
+        let params = if param_types.is_empty() && param_names.is_empty() {
+            None
+        } else {
+            Some(Box::new(BinaryMemberParams {
+                types: param_types.into_iter().map(String::into_boxed_str).collect(),
+                names: param_names.into_iter().map(String::into_boxed_str).collect(),
+            }))
+        };
+        Self {
+            name: name.into(),
+            return_type: return_type.into(),
+            receiver_type: receiver_type.map(String::into_boxed_str),
+            params,
+            param_defaults_mask: mask,
+            flags,
+        }
+    }
+
+    #[inline]
+    pub fn is_method(&self) -> bool {
+        (self.flags & MEMBER_IS_METHOD) != 0
+    }
+
+    #[inline]
+    pub fn is_static(&self) -> bool {
+        (self.flags & MEMBER_IS_STATIC) != 0
+    }
+
+    #[inline]
+    pub fn is_suspend(&self) -> bool {
+        (self.flags & MEMBER_IS_SUSPEND) != 0
+    }
+
+    #[inline]
+    pub fn is_composable(&self) -> bool {
+        (self.flags & MEMBER_IS_COMPOSABLE) != 0
+    }
+
+    #[inline]
+    pub fn is_mutable(&self) -> bool {
+        (self.flags & MEMBER_IS_MUTABLE) != 0
+    }
+
+    #[inline]
+    pub fn is_enum_entry(&self) -> bool {
+        (self.flags & MEMBER_IS_ENUM_ENTRY) != 0
+    }
+
+    #[inline]
+    pub fn param_types(&self) -> &[Box<str>] {
+        self.params.as_deref().map_or(&[], |p| &p.types)
+    }
+
+    #[inline]
+    pub fn param_names(&self) -> &[Box<str>] {
+        self.params.as_deref().map_or(&[], |p| &p.names)
+    }
+
+    #[inline]
+    pub fn param_has_default(&self, i: usize) -> bool {
+        i < 64 && (self.param_defaults_mask & (1u64 << i)) != 0
+    }
+
+    #[inline]
+    pub fn default_param_count(&self) -> usize {
+        let n = self.param_types().len().min(64);
+        let valid_mask = if n == 64 { u64::MAX } else { (1u64 << n) - 1 };
+        (self.param_defaults_mask & valid_mask).count_ones() as usize
+    }
+
+    #[inline]
+    pub fn has_any_default(&self) -> bool {
+        self.param_defaults_mask != 0
+    }
+
     /// Format method parameters for hover, completion detail, and signature help:
     /// uses decoded Kotlin `@Metadata` parameter names, short type names, and `= ...` default markers
     /// when available, falling back to erased JVM parameter types.
     pub fn format_params(&self) -> String {
-        self.param_types
+        let pnames = self.param_names();
+        self.param_types()
             .iter()
             .enumerate()
             .map(|(i, ty)| {
                 let short_ty = format_binary_type_display(ty);
-                let def = if self.param_defaults.get(i).copied().unwrap_or(false) {
+                let def = if self.param_has_default(i) {
                     " = ..."
                 } else {
                     ""
                 };
-                match self.param_names.get(i).filter(|n| !n.is_empty()) {
+                match pnames.get(i).filter(|n| !n.is_empty()) {
                     Some(name) => format!("{name}: {short_ty}{def}"),
                     None => format!("{short_ty}{def}"),
                 }
@@ -78,14 +202,14 @@ impl BinaryMember {
 
     /// Format a single parameter at index `i` (used by signature help & named-arg details).
     pub fn format_param(&self, i: usize) -> Option<String> {
-        let ty = self.param_types.get(i)?;
+        let ty = self.param_types().get(i)?;
         let short_ty = format_binary_type_display(ty);
-        let def = if self.param_defaults.get(i).copied().unwrap_or(false) {
+        let def = if self.param_has_default(i) {
             " = ..."
         } else {
             ""
         };
-        Some(match self.param_names.get(i).filter(|n| !n.is_empty()) {
+        Some(match self.param_names().get(i).filter(|n| !n.is_empty()) {
             Some(name) => format!("{name}: {short_ty}{def}"),
             None => format!("{short_ty}{def}"),
         })
@@ -173,12 +297,13 @@ pub struct BinaryClass {
     pub members: Vec<BinaryMember>,
     #[serde(default)]
     pub ctor_params: Vec<Vec<BinaryParam>>,
-    pub jar_path: PathBuf,
-    pub sources_jar: Option<PathBuf>,
+    /// Index into `BinaryIndex.jars`, or `BUILTIN_JAR_ID` for synthetic Kotlin stdlib builtins.
+    #[serde(skip)]
+    pub jar_id: u32,
 }
 
 /// Serialized per-JAR summary cached on disk under `.knav/cache/jars/`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 struct CachedJarData {
     format_version: u32,
     size: u64,
@@ -187,23 +312,49 @@ struct CachedJarData {
     classes: Vec<BinaryClass>,
 }
 
-const CACHE_FORMAT_VERSION: u32 = 12;
+/// Zero-copy borrowing wrapper for serializing per-JAR summaries without cloning `Vec<BinaryClass>`.
+#[derive(Serialize)]
+struct CachedJarDataRef<'a> {
+    format_version: u32,
+    size: u64,
+    mtime_secs: u64,
+    sources_jar: Option<&'a PathBuf>,
+    classes: &'a [BinaryClass],
+}
+
+const CACHE_FORMAT_VERSION: u32 = 13;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
+    /// Interned `(jar_or_aar_path, optional_sources_jar)` referenced by `BinaryClass.jar_id`.
+    pub jars: Vec<(PathBuf, Option<PathBuf>)>,
     pub classes: Vec<BinaryClass>,
-    pub by_fqn: FxHashMap<String, usize>,
-    pub by_simple_name: FxHashMap<String, Vec<usize>>,
+    pub by_fqn: FxHashMap<String, u32>,
+    pub by_simple_name: FxHashMap<String, Vec<u32>>,
     /// Package-level Kotlin facade functions/properties: (package, member_name) -> (class_idx, member_idx)
-    pub facade_members: FxHashMap<(String, String), Vec<(usize, usize)>>,
+    pub facade_members: FxHashMap<(String, String), Vec<(u32, u32)>>,
     /// Top-level facade members by simple name (for wildcard/extension resolution)
-    pub facade_by_name: FxHashMap<String, Vec<(usize, usize)>>,
-    /// Subtypes map for go-to-implementation across library interfaces
-    pub subtypes: FxHashMap<String, Vec<String>>,
+    pub facade_by_name: FxHashMap<String, Vec<(u32, u32)>>,
+    /// Subtypes map for go-to-implementation across library interfaces (super_fqn -> subtype class indices)
+    pub subtypes: FxHashMap<String, Vec<u32>>,
+    /// Derived O(1) map: outer class FQN -> direct nested binary class indices (`AlertDialog` -> `AlertDialog.Builder`)
+    pub nested_by_outer: FxHashMap<String, Vec<u32>>,
+    /// Derived O(1) map: package -> non-FileFacade binary class indices
+    pub by_package: FxHashMap<String, Vec<u32>>,
+    /// Derived O(1) map: package -> FileFacade `(class_idx, member_idx)` pairs
+    pub facade_by_package: FxHashMap<String, Vec<(u32, u32)>>,
+    /// Derived O(1) map: receiver simple base name -> FileFacade extension `(class_idx, member_idx)` pairs
+    pub facade_ext_by_receiver: FxHashMap<String, Vec<(u32, u32)>>,
+    /// Derived O(1) list: generic/Any FileFacade extensions (`T.let`, `T.apply`, ...)
+    pub facade_generic_extensions: Vec<(u32, u32)>,
+    /// Derived O(1) sorted top-level package names (`android`, `androidx`, `java`, `kotlin`, ...)
+    pub top_level_packages: Vec<Box<str>>,
+    /// Derived O(1) map: package prefix -> sorted direct child subpackage names
+    pub subpackages: FxHashMap<String, Vec<Box<str>>>,
     /// Sorted `(simple_name_lower, class_idx)` for O(log N) autocomplete prefix lookup
-    pub sorted_classes: Vec<(String, usize)>,
+    pub sorted_classes: Vec<(Box<str>, u32)>,
     /// Sorted `(member_name_lower, class_idx, member_idx)` for O(log N) FileFacade autocomplete
-    pub sorted_facade_members: Vec<(String, usize, usize)>,
+    pub sorted_facade_members: Vec<(Box<str>, u32, u32)>,
     pub android_sources_dir: Option<PathBuf>,
 }
 
@@ -219,27 +370,54 @@ impl BinaryIndex {
             let _ = std::fs::create_dir_all(d);
         }
 
-        let mut all_classes: Vec<BinaryClass> = jars
+        let per_jar: Vec<(u32, Vec<BinaryClass>)> = jars
             .par_iter()
-            .flat_map(|(jar_path, sources_jar)| {
-                load_or_index_jar(jar_path, sources_jar.as_ref(), jar_cache_dir.as_deref())
+            .enumerate()
+            .map(|(jid, (jar_path, sources_jar))| {
+                let classes = load_or_index_jar(
+                    jar_path,
+                    sources_jar.as_ref(),
+                    jar_cache_dir.as_deref(),
+                );
+                (jid as u32, classes)
             })
             .collect();
+
+        let total_est: usize = per_jar.iter().map(|(_, v)| v.len()).sum::<usize>() + 64;
+        let mut all_classes: Vec<BinaryClass> = Vec::with_capacity(total_est);
+        for (jid, mut classes) in per_jar {
+            for cls in &mut classes {
+                cls.jar_id = jid;
+            }
+            all_classes.extend(classes);
+        }
         all_classes.extend(builtin_kotlin_classes());
 
         let mut idx = Self {
+            jars: jars.to_vec(),
             classes: all_classes,
-            by_fqn: FxHashMap::default(),
-            by_simple_name: FxHashMap::default(),
-            facade_members: FxHashMap::default(),
-            facade_by_name: FxHashMap::default(),
-            subtypes: FxHashMap::default(),
-            sorted_classes: Vec::new(),
-            sorted_facade_members: Vec::new(),
             android_sources_dir,
+            ..Self::default()
         };
         idx.rebuild_maps();
         idx
+    }
+
+    pub fn jar_path_for(&self, cls: &BinaryClass) -> Option<&Path> {
+        self.jars.get(cls.jar_id as usize).map(|(p, _)| p.as_path())
+    }
+
+    pub fn sources_jar_for(&self, cls: &BinaryClass) -> Option<&Path> {
+        self.jars
+            .get(cls.jar_id as usize)
+            .and_then(|(_, s)| s.as_deref())
+    }
+
+    pub fn jar_display_name(&self, cls: &BinaryClass) -> &str {
+        self.jar_path_for(cls)
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("<kotlin-builtins>")
     }
 
     pub fn rebuild_maps(&mut self) {
@@ -248,14 +426,29 @@ impl BinaryIndex {
         self.facade_members.clear();
         self.facade_by_name.clear();
         self.subtypes.clear();
+        self.nested_by_outer.clear();
+        self.by_package.clear();
+        self.facade_by_package.clear();
+        self.facade_ext_by_receiver.clear();
+        self.facade_generic_extensions.clear();
+        self.top_level_packages.clear();
+        self.subpackages.clear();
         self.sorted_classes.clear();
         self.sorted_facade_members.clear();
 
-        for (ci, cls) in self.classes.iter().enumerate() {
-            // Keep first occurrence if duplicate FQN across jars
-            if self.by_fqn.contains_key(&cls.fqn) {
-                continue;
-            }
+        // Deduplicate duplicate FQNs across JARs in-place so dead BinaryClass trees are freed from RAM!
+        let mut seen_fqns: rustc_hash::FxHashSet<String> =
+            rustc_hash::FxHashSet::with_capacity_and_hasher(self.classes.len(), Default::default());
+        self.classes.retain(|cls| seen_fqns.insert(cls.fqn.clone()));
+        drop(seen_fqns);
+        self.classes.shrink_to_fit();
+
+        let mut top_pkgs: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+        let mut sub_pkgs_set: FxHashMap<String, rustc_hash::FxHashSet<String>> =
+            FxHashMap::default();
+
+        for (ci_usize, cls) in self.classes.iter().enumerate() {
+            let ci = ci_usize as u32;
             self.by_fqn.insert(cls.fqn.clone(), ci);
             self.by_simple_name
                 .entry(cls.simple_name.clone())
@@ -263,50 +456,173 @@ impl BinaryIndex {
                 .push(ci);
 
             if let Some(ref sup) = cls.super_fqn {
-                self.subtypes
-                    .entry(sup.clone())
-                    .or_default()
-                    .push(cls.fqn.clone());
+                self.subtypes.entry(sup.clone()).or_default().push(ci);
             }
             for iface in &cls.interfaces {
-                self.subtypes
-                    .entry(iface.clone())
-                    .or_default()
-                    .push(cls.fqn.clone());
+                self.subtypes.entry(iface.clone()).or_default().push(ci);
+            }
+
+            // Record package hierarchy (`a`, `a.b`, `a.b.c`) for O(1) import completion
+            if !cls.package.is_empty() {
+                let mut segs = cls.package.split('.');
+                if let Some(first) = segs.next() {
+                    if !first.is_empty() {
+                        top_pkgs.insert(first.to_string());
+                        let mut acc = first.to_string();
+                        for next in segs {
+                            if !next.is_empty() {
+                                sub_pkgs_set
+                                    .entry(acc.clone())
+                                    .or_default()
+                                    .insert(next.to_string());
+                                acc.push('.');
+                                acc.push_str(next);
+                            }
+                        }
+                    }
+                }
             }
 
             if cls.kind != BinaryClassKind::FileFacade {
-                self.sorted_classes.push((cls.simple_name.to_lowercase(), ci));
-            }
-            if cls.kind == BinaryClassKind::FileFacade {
-                for (mi, mem) in cls.members.iter().enumerate() {
+                self.sorted_classes
+                    .push((cls.simple_name.to_lowercase().into_boxed_str(), ci));
+                self.by_package
+                    .entry(cls.package.clone())
+                    .or_default()
+                    .push(ci);
+                // Direct nested class (`android.app.AlertDialog.Builder` -> outer `android.app.AlertDialog`)
+                if let Some((outer, rest)) = cls.fqn.rsplit_once('.') {
+                    if outer != cls.package && rest != "Companion" {
+                        self.nested_by_outer
+                            .entry(outer.to_string())
+                            .or_default()
+                            .push(ci);
+                    }
+                }
+            } else {
+                let pkg_facades = self
+                    .facade_by_package
+                    .entry(cls.package.clone())
+                    .or_default();
+                for (mi_usize, mem) in cls.members.iter().enumerate() {
+                    let mi = mi_usize as u32;
+                    pkg_facades.push((ci, mi));
                     self.facade_members
-                        .entry((cls.package.clone(), mem.name.clone()))
+                        .entry((cls.package.clone(), mem.name.to_string()))
                         .or_default()
                         .push((ci, mi));
                     self.facade_by_name
-                        .entry(mem.name.clone())
+                        .entry(mem.name.to_string())
                         .or_default()
                         .push((ci, mi));
                     self.sorted_facade_members
-                        .push((mem.name.to_lowercase(), ci, mi));
+                        .push((mem.name.to_lowercase().into_boxed_str(), ci, mi));
+                    if let Some(rt) = mem.receiver_type.as_deref() {
+                        let clean = rt.split('<').next().unwrap_or(rt).trim().trim_end_matches('?');
+                        let base_no_comp = clean.strip_suffix(".Companion").unwrap_or(clean);
+                        let simple = base_no_comp.rsplit('.').next().unwrap_or(base_no_comp);
+                        if is_single_type_param(simple) || matches!(simple, "Any" | "Object") {
+                            self.facade_generic_extensions.push((ci, mi));
+                        } else {
+                            self.facade_ext_by_receiver
+                                .entry(simple.to_string())
+                                .or_default()
+                                .push((ci, mi));
+                        }
+                    }
                 }
             }
         }
         self.sorted_classes.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         self.sorted_facade_members
             .sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        self.top_level_packages = top_pkgs
+            .into_iter()
+            .map(String::into_boxed_str)
+            .collect();
+        self.top_level_packages.sort_unstable();
+        for (k, set) in sub_pkgs_set {
+            let mut v: Vec<Box<str>> = set.into_iter().map(String::into_boxed_str).collect();
+            v.sort_unstable();
+            self.subpackages.insert(k, v);
+        }
     }
 
     pub fn lookup_fqn(&self, fqn: &str) -> Option<&BinaryClass> {
-        self.by_fqn.get(fqn).map(|&i| &self.classes[i])
+        self.by_fqn.get(fqn).map(|&i| &self.classes[i as usize])
     }
 
     pub fn lookup_simple(&self, name: &str) -> Vec<&BinaryClass> {
         self.by_simple_name
             .get(name)
-            .map(|v| v.iter().map(|&i| &self.classes[i]).collect())
+            .map(|v| v.iter().map(|&i| &self.classes[i as usize]).collect())
             .unwrap_or_default()
+    }
+
+    pub fn lookup_nested_classes(&self, outer_fqn: &str) -> Vec<&BinaryClass> {
+        self.nested_by_outer
+            .get(outer_fqn)
+            .map(|v| v.iter().map(|&i| &self.classes[i as usize]).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn lookup_package_classes(&self, pkg: &str) -> Vec<&BinaryClass> {
+        self.by_package
+            .get(pkg)
+            .map(|v| v.iter().map(|&i| &self.classes[i as usize]).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn lookup_package_facade_members(&self, pkg: &str) -> Vec<(&BinaryClass, &BinaryMember)> {
+        self.facade_by_package
+            .get(pkg)
+            .map(|v| {
+                v.iter()
+                    .map(|&(ci, mi)| {
+                        let cls = &self.classes[ci as usize];
+                        (cls, &cls.members[mi as usize])
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn lookup_subpackages(&self, pkg_prefix: &str) -> &[Box<str>] {
+        if pkg_prefix.is_empty() {
+            &self.top_level_packages
+        } else {
+            self.subpackages
+                .get(pkg_prefix)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[])
+        }
+    }
+
+    pub fn lookup_facade_extensions_for_receiver(
+        &self,
+        recv_simple: &str,
+    ) -> Vec<(&BinaryClass, &BinaryMember)> {
+        self.facade_ext_by_receiver
+            .get(recv_simple)
+            .map(|v| {
+                v.iter()
+                    .map(|&(ci, mi)| {
+                        let cls = &self.classes[ci as usize];
+                        (cls, &cls.members[mi as usize])
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn generic_facade_extensions(&self) -> Vec<(&BinaryClass, &BinaryMember)> {
+        self.facade_generic_extensions
+            .iter()
+            .map(|&(ci, mi)| {
+                let cls = &self.classes[ci as usize];
+                (cls, &cls.members[mi as usize])
+            })
+            .collect()
     }
 
     pub fn lookup_facade_member(&self, pkg: &str, name: &str) -> Vec<(&BinaryClass, &BinaryMember)> {
@@ -314,7 +630,10 @@ impl BinaryIndex {
             .get(&(pkg.to_string(), name.to_string()))
             .map(|v| {
                 v.iter()
-                    .map(|&(ci, mi)| (&self.classes[ci], &self.classes[ci].members[mi]))
+                    .map(|&(ci, mi)| {
+                        let cls = &self.classes[ci as usize];
+                        (cls, &cls.members[mi as usize])
+                    })
                     .collect()
             })
             .unwrap_or_default()
@@ -325,7 +644,10 @@ impl BinaryIndex {
             .get(name)
             .map(|v| {
                 v.iter()
-                    .map(|&(ci, mi)| (&self.classes[ci], &self.classes[ci].members[mi]))
+                    .map(|&(ci, mi)| {
+                        let cls = &self.classes[ci as usize];
+                        (cls, &cls.members[mi as usize])
+                    })
                     .collect()
             })
             .unwrap_or_default()
@@ -350,7 +672,7 @@ impl BinaryIndex {
                 continue;
             };
             for mem in &cls.members {
-                if mem.name == name && mem.receiver_type.is_some() {
+                if &*mem.name == name && mem.receiver_type.is_some() {
                     out.push((cls, mem));
                 }
             }
@@ -396,13 +718,13 @@ impl BinaryIndex {
     pub fn lookup_classes_by_prefix(&self, prefix_lower: &str, limit: usize) -> Vec<&BinaryClass> {
         let start = self
             .sorted_classes
-            .partition_point(|(k, _)| k.as_str() < prefix_lower);
+            .partition_point(|(k, _)| k.as_ref() < prefix_lower);
         let mut out = Vec::new();
         for (k, ci) in &self.sorted_classes[start..] {
             if !k.starts_with(prefix_lower) {
                 break;
             }
-            out.push(&self.classes[*ci]);
+            out.push(&self.classes[*ci as usize]);
             if out.len() >= limit {
                 break;
             }
@@ -418,13 +740,14 @@ impl BinaryIndex {
     ) -> Vec<(&BinaryClass, &BinaryMember)> {
         let start = self
             .sorted_facade_members
-            .partition_point(|(k, _, _)| k.as_str() < prefix_lower);
+            .partition_point(|(k, _, _)| k.as_ref() < prefix_lower);
         let mut out = Vec::new();
         for (k, ci, mi) in &self.sorted_facade_members[start..] {
             if !k.starts_with(prefix_lower) {
                 break;
             }
-            out.push((&self.classes[*ci], &self.classes[*ci].members[*mi]));
+            let cls = &self.classes[*ci as usize];
+            out.push((cls, &cls.members[*mi as usize]));
             if out.len() >= limit {
                 break;
             }
@@ -441,7 +764,7 @@ impl BinaryIndex {
         cache_dir: &Path,
     ) -> Option<(PathBuf, u32)> {
         // 1. Try real sources JAR
-        if let Some(ref sjar) = cls.sources_jar {
+        if let Some(sjar) = self.sources_jar_for(cls) {
             if let Some(res) = extract_from_sources_jar(sjar, cls, member_name, cache_dir) {
                 return Some(res);
             }
@@ -464,7 +787,11 @@ impl BinaryIndex {
         }
 
         // 3. Fallback: generate clean Kotlin signature stub in `.knav/cache/stubs/`
-        generate_kotlin_stub(cls, member_name, cache_dir)
+        let jar_disp = self
+            .jar_path_for(cls)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "<kotlin-builtins>".to_string());
+        generate_kotlin_stub(cls, &jar_disp, member_name, cache_dir)
     }
 }
 
@@ -505,15 +832,15 @@ fn load_or_index_jar(
         }
     }
 
-    let classes = index_jar_or_aar(jar_path, sources_jar);
+    let classes = index_jar_or_aar(jar_path);
 
     if let Some(ref cf) = cache_file {
-        let data = CachedJarData {
+        let data = CachedJarDataRef {
             format_version: CACHE_FORMAT_VERSION,
             size,
             mtime_secs,
-            sources_jar: sources_jar.cloned(),
-            classes: classes.clone(),
+            sources_jar,
+            classes: &classes,
         };
         if let Ok(encoded) = postcard::to_allocvec(&data) {
             let tmp = cf.with_extension("bin.tmp");
@@ -526,7 +853,7 @@ fn load_or_index_jar(
     classes
 }
 
-fn index_jar_or_aar(path: &Path, sources_jar: Option<&PathBuf>) -> Vec<BinaryClass> {
+fn index_jar_or_aar(path: &Path) -> Vec<BinaryClass> {
     let Ok(file) = std::fs::File::open(path) else {
         return Vec::new();
     };
@@ -552,7 +879,7 @@ fn index_jar_or_aar(path: &Path, sources_jar: Option<&PathBuf>) -> Vec<BinaryCla
             if let Ok(mut entry) = archive.by_name(&jname) {
                 if entry.read_to_end(&mut inner_bytes).is_ok() {
                     if let Ok(mut inner) = ZipArchive::new(Cursor::new(inner_bytes)) {
-                        all.extend(read_classes_from_zip(&mut inner, path, sources_jar));
+                        all.extend(read_classes_from_zip(&mut inner));
                     }
                 }
             }
@@ -560,14 +887,10 @@ fn index_jar_or_aar(path: &Path, sources_jar: Option<&PathBuf>) -> Vec<BinaryCla
         return all;
     }
 
-    read_classes_from_zip(&mut archive, path, sources_jar)
+    read_classes_from_zip(&mut archive)
 }
 
-fn read_classes_from_zip<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
-    jar_path: &Path,
-    sources_jar: Option<&PathBuf>,
-) -> Vec<BinaryClass> {
+fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> Vec<BinaryClass> {
     let mut out = Vec::new();
     let mut buf = Vec::with_capacity(4096);
 
@@ -771,20 +1094,20 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                 .and_then(|k| k.return_type.clone())
                 .unwrap_or_else(|| ret.clone());
 
-            members.push(BinaryMember {
-                name: clean_name.to_string(),
-                is_method: true,
+            members.push(BinaryMember::new(
+                clean_name,
+                true,
                 is_static,
                 is_suspend,
                 is_composable,
-                is_mutable: false,
-                is_enum_entry: false,
-                receiver_type: receiver_type.clone(),
-                param_types: params,
+                false,
+                false,
+                receiver_type.clone(),
+                params,
                 param_names,
-                param_defaults,
-                return_type: return_type.clone(),
-            });
+                &param_defaults,
+                return_type.clone(),
+            ));
 
             // For Kotlin FileFacades (*Kt), extension/top-level properties like `Int.dp`, `Double.dp`,
             // `Float.dp`, `WindowInsets.safeDrawing`, or `ViewModel.viewModelScope` compile to static
@@ -826,25 +1149,25 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
                             .and_then(|p| p.return_type.clone())
                             .unwrap_or(return_type);
                         let already = members.iter().any(|existing| {
-                            existing.name == prop_name
-                                && !existing.is_method
-                                && existing.receiver_type == prop_recv
+                            &*existing.name == prop_name
+                                && !existing.is_method()
+                                && existing.receiver_type.as_deref() == prop_recv.as_deref()
                         });
                         if !already {
-                            members.push(BinaryMember {
-                                name: prop_name,
-                                is_method: false,
-                                is_static: true,
-                                is_suspend: false,
+                            members.push(BinaryMember::new(
+                                prop_name,
+                                false,
+                                true,
+                                false,
                                 is_composable,
-                                is_mutable: kt_prop.map_or(false, |p| p.is_var),
-                                is_enum_entry: false,
-                                receiver_type: prop_recv,
-                                param_types: Vec::new(),
-                                param_names: Vec::new(),
-                                param_defaults: Vec::new(),
-                                return_type: prop_ret,
-                            });
+                                kt_prop.map_or(false, |p| p.is_var),
+                                false,
+                                prop_recv,
+                                Vec::new(),
+                                Vec::new(),
+                                &[],
+                                prop_ret,
+                            ));
                         }
                     }
                 }
@@ -856,51 +1179,56 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
             if (f.access_flags & ACC_PUBLIC) == 0 || f.name.contains('$') {
                 continue;
             }
-            members.push(BinaryMember {
-                name: f.name.clone(),
-                is_method: false,
-                is_static: (f.access_flags & ACC_STATIC) != 0,
-                is_suspend: false,
-                is_composable: false,
-                is_mutable: (f.access_flags & ACC_FINAL) == 0,
-                is_enum_entry: (f.access_flags & ACC_ENUM) != 0,
-                receiver_type: None,
-                param_types: Vec::new(),
-                param_names: Vec::new(),
-                param_defaults: Vec::new(),
-                return_type: jvm_descriptor_to_kotlin(&f.descriptor),
-            });
+            members.push(BinaryMember::new(
+                f.name.clone(),
+                false,
+                (f.access_flags & ACC_STATIC) != 0,
+                false,
+                false,
+                (f.access_flags & ACC_FINAL) == 0,
+                (f.access_flags & ACC_ENUM) != 0,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                jvm_descriptor_to_kotlin(&f.descriptor),
+            ));
         }
 
         // Also include Kotlin metadata properties from FileFacade / Class / Object that only have getters in bytecode
         // (propagating `@Composable` from `getXxx(Composer, int)` and mutability from `IS_VAR` or `setXxx`!)
         if let Some(ref km) = kt_meta {
             for p in &km.properties {
-                if !members
-                    .iter()
-                    .any(|m| m.name == p.name && !m.is_method && m.receiver_type == p.receiver_type)
-                {
+                if !members.iter().any(|m| {
+                    &*m.name == p.name
+                        && !m.is_method()
+                        && m.receiver_type.as_deref() == p.receiver_type.as_deref()
+                }) {
                     let cap = capitalize_first(&p.name);
                     let getter = format!("get{cap}");
                     let setter = format!("set{cap}");
-                    let is_composable_prop = members
-                        .iter()
-                        .any(|m| m.is_method && m.is_composable && (m.name == getter || m.name == p.name));
-                    let has_setter = members.iter().any(|m| m.is_method && m.name == setter);
-                    members.push(BinaryMember {
-                        name: p.name.clone(),
-                        is_method: false,
-                        is_static: kind == BinaryClassKind::FileFacade,
-                        is_suspend: false,
-                        is_composable: is_composable_prop,
-                        is_mutable: p.is_var || has_setter,
-                        is_enum_entry: false,
-                        receiver_type: p.receiver_type.clone(),
-                        param_types: Vec::new(),
-                        param_names: Vec::new(),
-                        param_defaults: Vec::new(),
-                        return_type: p.return_type.clone().unwrap_or_else(|| "Any".to_string()),
+                    let is_composable_prop = members.iter().any(|m| {
+                        m.is_method()
+                            && m.is_composable()
+                            && (&*m.name == getter || &*m.name == p.name)
                     });
+                    let has_setter = members
+                        .iter()
+                        .any(|m| m.is_method() && &*m.name == setter);
+                    members.push(BinaryMember::new(
+                        p.name.clone(),
+                        false,
+                        kind == BinaryClassKind::FileFacade,
+                        false,
+                        is_composable_prop,
+                        p.is_var || has_setter,
+                        false,
+                        p.receiver_type.clone(),
+                        Vec::new(),
+                        Vec::new(),
+                        &[],
+                        p.return_type.clone().unwrap_or_else(|| "Any".to_string()),
+                    ));
                 }
             }
         }
@@ -934,8 +1262,7 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(
             interfaces,
             members,
             ctor_params,
-            jar_path: jar_path.to_path_buf(),
-            sources_jar: sources_jar.cloned(),
+            jar_id: BUILTIN_JAR_ID,
         });
     }
 
@@ -1123,6 +1450,7 @@ fn sanitize_zip_rel_path(entry: &str) -> Option<PathBuf> {
 
 fn generate_kotlin_stub(
     cls: &BinaryClass,
+    jar_display: &str,
     member_name: Option<&str>,
     cache_dir: &Path,
 ) -> Option<(PathBuf, u32)> {
@@ -1133,7 +1461,7 @@ fn generate_kotlin_stub(
 
     let mut sb = String::new();
     sb.push_str("// Generated decompiled signature stub by knav\n");
-    sb.push_str(&format!("// Source JAR: {}\n", cls.jar_path.display()));
+    sb.push_str(&format!("// Source JAR: {jar_display}\n"));
     if !cls.package.is_empty() {
         sb.push_str(&format!("package {}\n\n", cls.package));
     }
@@ -1172,18 +1500,18 @@ fn generate_kotlin_stub(
     let mut cur_line = sb.lines().count() as u32;
 
     for m in &cls.members {
-        if member_name == Some(m.name.as_str()) && target_line == 0 {
+        if member_name == Some(&*m.name) && target_line == 0 {
             target_line = cur_line;
         }
-        if m.is_method {
-            let susp = if m.is_suspend { "suspend " } else { "" };
+        if m.is_method() {
+            let susp = if m.is_suspend() { "suspend " } else { "" };
             let recv = m
                 .receiver_type
                 .as_deref()
                 .map(|r| format!("{r}."))
                 .unwrap_or_default();
             let params = m
-                .param_types
+                .param_types()
                 .iter()
                 .enumerate()
                 .map(|(i, t)| format!("p{i}: {t}"))
@@ -1248,19 +1576,11 @@ fn find_decl_line_in_str(content: &str, symbol: &str) -> u32 {
 /// Seed Kotlin compiler built-in types & core stdlib extension/top-level functions
 /// (which live in `.kotlin_builtins` rather than regular `.class` files).
 fn builtin_kotlin_classes() -> Vec<BinaryClass> {
-    let mk_mem = |name: &str, is_method: bool, ret: &str| BinaryMember {
-        name: name.to_string(),
-        is_method,
-        is_static: false,
-        is_suspend: false,
-        is_composable: false,
-        is_mutable: false,
-        is_enum_entry: false,
-        receiver_type: None,
-        param_types: Vec::new(),
-        param_names: Vec::new(),
-        param_defaults: Vec::new(),
-        return_type: ret.to_string(),
+    let mk_mem = |name: &str, is_method: bool, ret: &str| {
+        BinaryMember::new(
+            name, is_method, false, false, false, false, false, None, Vec::new(), Vec::new(), &[],
+            ret,
+        )
     };
     let mk_class = |pkg: &str, simple: &str, kind: BinaryClassKind, members: Vec<BinaryMember>| {
         BinaryClass {
@@ -1276,8 +1596,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             interfaces: Vec::new(),
             members,
             ctor_params: Vec::new(),
-            jar_path: PathBuf::from("<kotlin-builtins>"),
-            sources_jar: None,
+            jar_id: BUILTIN_JAR_ID,
         }
     };
 
@@ -1338,35 +1657,17 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         mk_mem("endsWith", true, "Boolean"),
         mk_mem("replace", true, "String"),
         mk_mem("substring", true, "String"),
-        BinaryMember {
-            name: "format".to_string(),
-            is_method: true,
-            is_static: true,
-            is_suspend: false,
-            is_composable: false,
-            is_mutable: false,
-            is_enum_entry: false,
-            receiver_type: None,
-            param_types: Vec::new(),
-            param_names: Vec::new(),
-            param_defaults: Vec::new(),
-            return_type: "String".to_string(),
-        },
+        BinaryMember::new(
+            "format", true, true, false, false, false, false, None, Vec::new(), Vec::new(), &[],
+            "String",
+        ),
     ];
 
-    let mk_static_mem = |name: &str, is_method: bool, ret: &str| BinaryMember {
-        name: name.to_string(),
-        is_method,
-        is_static: true,
-        is_suspend: false,
-        is_composable: false,
-        is_mutable: false,
-        is_enum_entry: false,
-        receiver_type: None,
-        param_types: Vec::new(),
-        param_names: Vec::new(),
-        param_defaults: Vec::new(),
-        return_type: ret.to_string(),
+    let mk_static_mem = |name: &str, is_method: bool, ret: &str| {
+        BinaryMember::new(
+            name, is_method, true, false, false, false, false, None, Vec::new(), Vec::new(), &[],
+            ret,
+        )
     };
 
     let numeric_consts = |ty: &str| {
@@ -1502,20 +1803,20 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
     ];
     let mut by_pkg: FxHashMap<&str, Vec<BinaryMember>> = FxHashMap::default();
     for &(pkg, name, recv, ret) in stdlib_fns {
-        by_pkg.entry(pkg).or_default().push(BinaryMember {
-            name: name.to_string(),
-            is_method: true,
-            is_static: true,
-            is_suspend: false,
-            is_composable: false,
-            is_mutable: false,
-            is_enum_entry: false,
-            receiver_type: recv.map(|r| r.to_string()),
-            param_types: Vec::new(),
-            param_names: Vec::new(),
-            param_defaults: Vec::new(),
-            return_type: ret.to_string(),
-        });
+        by_pkg.entry(pkg).or_default().push(BinaryMember::new(
+            name,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            recv.map(|r| r.to_string()),
+            Vec::new(),
+            Vec::new(),
+            &[],
+            ret,
+        ));
     }
     for (pkg, mems) in by_pkg {
         out.push(mk_class(pkg, "BuiltinsKt", BinaryClassKind::FileFacade, mems));
@@ -1544,6 +1845,40 @@ mod tests {
     }
 
     #[test]
+    fn binary_member_is_compact_and_dedups_classes() {
+        assert!(
+            std::mem::size_of::<BinaryMember>() <= 96,
+            "BinaryMember size {} exceeded 96 bytes",
+            std::mem::size_of::<BinaryMember>()
+        );
+        let mk = |pkg: &str, fqn: &str| BinaryClass {
+            fqn: fqn.to_string(),
+            simple_name: fqn.rsplit('.').next().unwrap_or(fqn).to_string(),
+            package: pkg.to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            jar_id: BUILTIN_JAR_ID,
+        };
+        let mut idx = BinaryIndex {
+            classes: vec![
+                mk("com.example", "com.example.Dup"),
+                mk("com.example", "com.example.Dup"),
+                mk("android.app", "android.app.AlertDialog"),
+                mk("android.app", "android.app.AlertDialog.Builder"),
+            ],
+            ..BinaryIndex::default()
+        };
+        idx.rebuild_maps();
+        assert_eq!(idx.classes.len(), 3, "duplicate FQN should be evicted in-place");
+        assert_eq!(idx.lookup_nested_classes("android.app.AlertDialog").len(), 1);
+        assert!(idx.lookup_subpackages("").iter().any(|p| &**p == "android"));
+        assert!(idx.lookup_subpackages("android").iter().any(|p| &**p == "app"));
+    }
+
+    #[test]
     fn indexes_real_android_jar_if_present() {
         let home = std::env::var("HOME").unwrap_or_default();
         let platforms = PathBuf::from(home).join("Library/Android/sdk/platforms");
@@ -1556,7 +1891,7 @@ mod tests {
                 let idx = BinaryIndex::build(&[(jar, None)], None, None);
                 assert!(idx.classes.len() > 1000);
                 let act = idx.lookup_fqn("android.app.Activity").expect("Activity");
-                assert!(act.members.iter().any(|m| m.name == "onCreate"));
+                assert!(act.members.iter().any(|m| &*m.name == "onCreate"));
             }
         }
     }
@@ -1596,14 +1931,13 @@ mod tests {
         assert!(
             chunked
                 .iter()
-                .any(|(_, m)| m.param_names.iter().any(|p| p == "size")),
+                .any(|(_, m)| m.param_names().iter().any(|p| &**p == "size")),
             "expected Kotlin @Metadata parameter name `size` on Iterable.chunked"
         );
         let join = idx.lookup_facade_member("kotlin.collections", "joinToString");
         assert!(
             join.iter().any(|(_, m)| {
-                m.param_names.iter().any(|p| p == "separator")
-                    && m.param_defaults.iter().any(|&d| d)
+                m.param_names().iter().any(|p| &**p == "separator") && m.has_any_default()
             }),
             "expected Kotlin @Metadata parameter `separator` with default flag on joinToString"
         );

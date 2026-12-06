@@ -228,34 +228,34 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
                         let bmem = if prefer_prop {
                             cls.members
                                 .iter()
-                                .find(|m| &m.name == mname && !m.is_method)
-                                .or_else(|| cls.members.iter().find(|m| &m.name == mname))
+                                .find(|m| &*m.name == mname && !m.is_method())
+                                .or_else(|| cls.members.iter().find(|m| &*m.name == mname))
                         } else {
                             cls.members
                                 .iter()
-                                .find(|m| &m.name == mname && m.is_method)
-                                .or_else(|| cls.members.iter().find(|m| &m.name == mname))
+                                .find(|m| &*m.name == mname && m.is_method())
+                                .or_else(|| cls.members.iter().find(|m| &*m.name == mname))
                         };
                         if let Some(m) = bmem {
-                            if m.is_composable {
+                            if m.is_composable() {
                                 mods |= MOD_COMPOSABLE;
                             }
-                            if m.is_suspend {
+                            if m.is_suspend() {
                                 mods |= MOD_ASYNC;
                             }
                             if m.receiver_type.is_some() {
                                 mods |= MOD_EXTENSION;
                             }
-                            if m.is_static {
+                            if m.is_static() {
                                 mods |= MOD_STATIC;
                             }
-                            if !m.is_method {
-                                if m.is_mutable {
+                            if !m.is_method() {
+                                if m.is_mutable() {
                                     mods |= MOD_MUTABLE;
                                 } else {
                                     mods |= MOD_READONLY;
                                 }
-                                if m.is_enum_entry {
+                                if m.is_enum_entry() {
                                     mods |= MOD_STATIC;
                                     TOK_ENUM_MEMBER
                                 } else {

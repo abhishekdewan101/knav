@@ -188,12 +188,12 @@ pub fn signature_help_at(
                 let mut pairs: Vec<(&BinaryClass, &BinaryMember)> = cls
                     .members
                     .iter()
-                    .filter(|m| m.is_method && m.name == mname)
+                    .filter(|m| m.is_method() && &*m.name == mname)
                     .map(|m| (cls, m))
                     .collect();
                 if cls.kind == BinaryClassKind::FileFacade {
                     for (fcls, fmem) in idx.binary.lookup_facade_member(&cls.package, &mname) {
-                        if fcls.fqn != cls.fqn && fmem.is_method {
+                        if fcls.fqn != cls.fqn && fmem.is_method() {
                             pairs.push((fcls, fmem));
                         }
                     }
@@ -249,11 +249,11 @@ pub fn signature_help_at(
                         .members
                         .iter()
                         .filter(|m| {
-                            m.is_method
-                                && !m.is_static
-                                && m.param_types.is_empty()
+                            m.is_method()
+                                && !m.is_static()
+                                && m.param_types().is_empty()
                                 && !matches!(
-                                    m.name.as_str(),
+                                    &*m.name,
                                     "annotationType" | "equals" | "hashCode" | "toString"
                                 )
                         })
@@ -261,7 +261,7 @@ pub fn signature_help_at(
                             let ty = format_binary_type_display(&m.return_type);
                             SignatureParamInfo {
                                 label: format!("{}: {ty}", m.name),
-                                name: Some(m.name.clone()),
+                                name: Some(m.name.to_string()),
                             }
                         })
                         .collect();
@@ -386,10 +386,11 @@ fn build_workspace_signature(d: &DeclSummary) -> SignatureItem {
 }
 
 fn build_binary_method_signature(cls: &BinaryClass, m: &BinaryMember) -> SignatureItem {
-    let parameters: Vec<SignatureParamInfo> = (0..m.param_types.len())
+    let pnames = m.param_names();
+    let parameters: Vec<SignatureParamInfo> = (0..m.param_types().len())
         .filter_map(|i| {
             let label = m.format_param(i)?;
-            let name = m.param_names.get(i).filter(|n| !n.is_empty()).cloned();
+            let name = pnames.get(i).filter(|n| !n.is_empty()).map(|s| s.to_string());
             Some(SignatureParamInfo { label, name })
         })
         .collect();
@@ -398,8 +399,8 @@ fn build_binary_method_signature(cls: &BinaryClass, m: &BinaryMember) -> Signatu
         .map(|p| p.label.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let comp = if m.is_composable { "@Composable " } else { "" };
-    let susp = if m.is_suspend { "suspend " } else { "" };
+    let comp = if m.is_composable() { "@Composable " } else { "" };
+    let susp = if m.is_suspend() { "suspend " } else { "" };
     let recv = m
         .receiver_type
         .as_deref()
