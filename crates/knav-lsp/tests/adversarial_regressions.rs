@@ -6062,3 +6062,170 @@ fun demo(a: Int) {
         assert!(s1 > e0, "second param offset must follow first param");
     }
 }
+
+/// Batch 4 #22 + #23: imported binary `object`/`Companion` member extensions resolve, and
+/// workspace subclasses of binary classes resolve inherited binary members (Strict mode).
+#[test]
+fn batch4_binary_companion_member_extensions_and_workspace_subclasses_of_binary() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        kt.join("Ext.kt"),
+        r#"package com.ex
+import okio.ByteString.Companion.encodeUtf8
+fun test(s: String) {
+    val a = "hello".encodeUtf8()
+    val b = s.encodeUtf8()
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kt.join("Sub.kt"),
+        r#"package com.ex
+import com.ex.Base
+class MyEx(msg: String) : RuntimeException(msg) {
+    fun info() = message
+}
+fun use(e: MyEx) { e.printStackTrace() }
+class Sub : Base()
+fun useBase() { Base.make() }
+fun useSub() { Sub.make() }
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let bm = |name: &str, is_method: bool, recv: Option<&str>, ret: &str, params: Vec<&str>| {
+        BinaryMember::new(
+            name.to_string(),
+            is_method,
+            false,
+            false,
+            false,
+            false,
+            false,
+            recv.map(|r| r.to_string()),
+            params.into_iter().map(|p| p.to_string()).collect(),
+            Vec::new(),
+            &[],
+            ret.to_string(),
+        )
+    };
+    let mk = |fqn: &str, kind: BinaryClassKind, super_fqn: Option<&str>, members: Vec<BinaryMember>| BinaryClass {
+        fqn: fqn.to_string(),
+        simple_name: fqn.rsplit('.').next().unwrap().to_string(),
+        package: fqn.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default(),
+        kind,
+        super_fqn: super_fqn.map(|s| s.to_string()),
+        interfaces: Vec::new(),
+        members,
+        ctor_params: Vec::new(),
+        type_params: Vec::new(),
+        typealiases: Vec::new(),
+        jar_id: knav_binary::BUILTIN_JAR_ID,
+    };
+
+    engine.index.binary.classes.extend([
+        mk("okio.ByteString", BinaryClassKind::Class, None, Vec::new()),
+        mk(
+            "okio.ByteString.Companion",
+            BinaryClassKind::Object,
+            None,
+            vec![bm("encodeUtf8", true, Some("String"), "okio.ByteString", vec![])],
+        ),
+        mk(
+            "java.lang.Throwable",
+            BinaryClassKind::Class,
+            None,
+            vec![
+                bm("message", false, None, "String", vec![]),
+                bm("printStackTrace", true, None, "Unit", vec![]),
+            ],
+        ),
+        mk(
+            "java.lang.RuntimeException",
+            BinaryClassKind::Class,
+            Some("java.lang.Throwable"),
+            Vec::new(),
+        ),
+        mk("com.ex.Base", BinaryClassKind::Class, None, Vec::new()),
+        mk(
+            "com.ex.Base.Companion",
+            BinaryClassKind::Object,
+            None,
+            vec![bm("make", true, None, "com.ex.Base", vec![])],
+        ),
+    ]);
+    for (ci, cls) in engine.index.binary.classes.iter().enumerate() {
+        engine.index.binary.by_fqn.entry(cls.fqn.clone()).or_insert(ci as u32);
+        engine
+            .index
+            .binary
+            .by_simple_name
+            .entry(cls.simple_name.clone())
+            .or_default()
+            .push(ci as u32);
+    }
+
+    let ext_fid = engine.index.file_id_for_path(&kt.join("Ext.kt")).unwrap();
+    // #22: literal receiver and typed-variable receiver of an imported Companion member extension.
+    for (line, col) in [(3u32, 20u32), (4, 14)] {
+        let got = resolve_at_with_mode(&engine.index, ext_fid, line, col, ResolveMode::Strict);
+        assert!(
+            matches!(
+                got,
+                Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+                    if fqn == "okio.ByteString.Companion" && member_name.as_deref() == Some("encodeUtf8")
+            ),
+            "expected encodeUtf8 at {line}:{col}, got {got:?}"
+        );
+    }
+
+    let sub_fid = engine.index.file_id_for_path(&kt.join("Sub.kt")).unwrap();
+    // #23: unqualified inherited binary member (`message` from Throwable).
+    let got = resolve_at_with_mode(&engine.index, sub_fid, 3, 17, ResolveMode::Strict);
+    assert!(
+        matches!(
+            got,
+            Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+                if fqn == "java.lang.Throwable" && member_name.as_deref() == Some("message")
+        ),
+        "expected Throwable.message, got {got:?}"
+    );
+    // #23: qualified inherited binary member (`e.printStackTrace()`).
+    let got = resolve_at_with_mode(&engine.index, sub_fid, 5, 21, ResolveMode::Strict);
+    assert!(
+        matches!(
+            got,
+            Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+                if fqn == "java.lang.Throwable" && member_name.as_deref() == Some("printStackTrace")
+        ),
+        "expected Throwable.printStackTrace, got {got:?}"
+    );
+
+    // #23 / AGENTS §3.4: `Base.Companion` is NOT inherited on the type-qualified `Sub.make()`.
+    assert!(
+        resolve_at_with_mode(&engine.index, sub_fid, 7, 21, ResolveMode::Strict).is_some(),
+        "Base.make() should resolve through its own Companion"
+    );
+    assert!(
+        resolve_at_with_mode(&engine.index, sub_fid, 8, 19, ResolveMode::Strict).is_none(),
+        "Sub.make() must NOT inherit Base.Companion"
+    );
+}
