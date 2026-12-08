@@ -501,6 +501,12 @@ fn try_resolve_android_resource(
             {
                 continue;
             }
+            // `import com.other.R` where R is a REAL class is not an Android namespace alias.
+            let is_real_class = idx.binary.lookup_fqn(&imp.path).is_some()
+                || idx.fqn_to_decls.contains_key(&imp.path);
+            if is_real_class {
+                continue;
+            }
             let ns = imp.path.trim_end_matches(".R").to_string();
             if idx.android_res.has_namespace(&ns) {
                 alias_ns = Some(ns);
