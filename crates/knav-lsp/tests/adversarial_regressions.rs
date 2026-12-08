@@ -6089,10 +6089,14 @@ fun test(s: String) {
     std::fs::write(
         kt.join("Sub.kt"),
         r#"package com.ex
+import com.ex.Base
 class MyEx(msg: String) : RuntimeException(msg) {
     fun info() = message
 }
 fun use(e: MyEx) { e.printStackTrace() }
+class Sub : Base()
+fun useBase() { Base.make() }
+fun useSub() { Sub.make() }
 "#,
     )
     .unwrap();
@@ -6160,6 +6164,13 @@ fun use(e: MyEx) { e.printStackTrace() }
             Some("java.lang.Throwable"),
             Vec::new(),
         ),
+        mk("com.ex.Base", BinaryClassKind::Class, None, Vec::new()),
+        mk(
+            "com.ex.Base.Companion",
+            BinaryClassKind::Object,
+            None,
+            vec![bm("make", true, None, "com.ex.Base", vec![])],
+        ),
     ]);
     for (ci, cls) in engine.index.binary.classes.iter().enumerate() {
         engine.index.binary.by_fqn.entry(cls.fqn.clone()).or_insert(ci as u32);
@@ -6188,7 +6199,7 @@ fun use(e: MyEx) { e.printStackTrace() }
 
     let sub_fid = engine.index.file_id_for_path(&kt.join("Sub.kt")).unwrap();
     // #23: unqualified inherited binary member (`message` from Throwable).
-    let got = resolve_at_with_mode(&engine.index, sub_fid, 2, 17, ResolveMode::Strict);
+    let got = resolve_at_with_mode(&engine.index, sub_fid, 3, 17, ResolveMode::Strict);
     assert!(
         matches!(
             got,
@@ -6198,7 +6209,7 @@ fun use(e: MyEx) { e.printStackTrace() }
         "expected Throwable.message, got {got:?}"
     );
     // #23: qualified inherited binary member (`e.printStackTrace()`).
-    let got = resolve_at_with_mode(&engine.index, sub_fid, 4, 21, ResolveMode::Strict);
+    let got = resolve_at_with_mode(&engine.index, sub_fid, 5, 21, ResolveMode::Strict);
     assert!(
         matches!(
             got,
@@ -6206,5 +6217,15 @@ fun use(e: MyEx) { e.printStackTrace() }
                 if fqn == "java.lang.Throwable" && member_name.as_deref() == Some("printStackTrace")
         ),
         "expected Throwable.printStackTrace, got {got:?}"
+    );
+
+    // #23 / AGENTS §3.4: `Base.Companion` is NOT inherited on the type-qualified `Sub.make()`.
+    assert!(
+        resolve_at_with_mode(&engine.index, sub_fid, 7, 21, ResolveMode::Strict).is_some(),
+        "Base.make() should resolve through its own Companion"
+    );
+    assert!(
+        resolve_at_with_mode(&engine.index, sub_fid, 8, 19, ResolveMode::Strict).is_none(),
+        "Sub.make() must NOT inherit Base.Companion"
     );
 }

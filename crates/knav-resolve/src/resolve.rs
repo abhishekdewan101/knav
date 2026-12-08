@@ -653,13 +653,21 @@ fn resolve_fqn_target(
                 return Some(target);
             }
         }
-        // Binary `object`/`Companion` member extension (`okio.ByteString.Companion.encodeUtf8`)
-        let ext_hits = idx.binary.lookup_member_extensions_on(owner_or_pkg, member);
-        if let Some((bcls, bmem)) = ext_hits.first() {
-            return Some(ResolvedTarget::BinarySymbol {
-                fqn: bcls.fqn.clone(),
-                member_name: Some(bmem.name.to_string()),
-            });
+        // Binary `object`/`Companion` member extension (`okio.ByteString.Companion.encodeUtf8`).
+        // Only for object/Companion owners, and preferring members declared on the owner itself.
+        if let Some(owner_cls) = idx.binary.lookup_fqn(owner_or_pkg) {
+            if owner_cls.kind == knav_binary::BinaryClassKind::Object
+                || owner_or_pkg.ends_with(".Companion")
+            {
+                let mut ext_hits = idx.binary.lookup_member_extensions_on(owner_or_pkg, member);
+                ext_hits.sort_by_key(|(c, _)| if c.fqn == owner_or_pkg { 0 } else { 1 });
+                if let Some((bcls, bmem)) = ext_hits.first() {
+                    return Some(ResolvedTarget::BinarySymbol {
+                        fqn: bcls.fqn.clone(),
+                        member_name: Some(bmem.name.to_string()),
+                    });
+                }
+            }
         }
     }
     None
@@ -1186,13 +1194,28 @@ fn resolve_unqualified_expr(
             }
         }
     }
-    // 2b-bis. Inherited binary members through workspace supertypes (`MyActivity : ComponentActivity`)
+    // 2b-bis. Inherited binary members through workspace supertypes (`MyActivity : ComponentActivity`).
+    // Arity-mismatched hits stay as a fallback so exact-arity extensions still win.
     for &enclosing_type in &inst_chain {
         for bfqn in collect_binary_supertypes(idx, enclosing_type, mode) {
             if let Some(target) =
                 lookup_member_in_binary_type(idx, &bfqn, &occ.name, true, true, false)
             {
-                return Some(target);
+                let penalty = match &target {
+                    ResolvedTarget::BinarySymbol { fqn, member_name: Some(mn) } => idx
+                        .binary
+                        .lookup_fqn(fqn)
+                        .and_then(|c| c.members.iter().find(|m| m.name.as_ref() == mn.as_str()))
+                        .map(|m| binary_arity_penalty(m, occ.arg_count))
+                        .unwrap_or(0),
+                    _ => 0,
+                };
+                if penalty == 0 {
+                    return Some(target);
+                }
+                if enclosing_fallback.is_none() {
+                    enclosing_fallback = Some(target);
+                }
             }
         }
     }
@@ -1943,23 +1966,6 @@ fn infer_root_segment_type(
             .map(|t| (t, false));
     }
 
-    // 1b. Unqualified receiver-preserving stdlib scope functions (`= apply { }`, `= also { }`,
-    //     `= takeIf { }`, `= takeUnless { }`) operate on the implicit dispatch receiver.
-    if matches!(seg, "apply" | "also" | "takeIf" | "takeUnless") {
-        let recv = if let Some(ext_recv) = enclosing_extension_receiver(idx, file_id, enclosing) {
-            Some(TypeExpr::parse(&ext_recv))
-        } else {
-            enclosing_type_decl(idx, file_id, enclosing)
-                .map(|enc| TypeExpr::parse(&idx.decl(enc).fqn))
-        };
-        if let Some(mut ty) = recv {
-            if matches!(seg, "takeIf" | "takeUnless") {
-                ty.nullable = true;
-            }
-            return Some((ty, false));
-        }
-    }
-
     // 2a. Member of enclosing extension receiver (`fun Target.ext() { prop.fire() }`) takes
     // precedence over enclosing host class members (`Host.prop`), matching Kotlin scoping!
     if let Some(ext_recv) = enclosing_extension_receiver(idx, file_id, enclosing) {
@@ -2030,7 +2036,14 @@ fn infer_root_segment_type(
             {
                 if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
                     if let Some(bmem) = bcls.members.iter().find(|m| &*m.name == mname) {
-                        return Some((TypeExpr::parse(&bmem.return_type), false));
+                        return Some((
+                            substitute_binary_return_type(
+                                &TypeExpr::parse(&idx.decl(enc_type).fqn),
+                                &mname,
+                                &bmem.return_type,
+                            ),
+                            false,
+                        ));
                     }
                 }
             }
@@ -2051,6 +2064,24 @@ fn infer_root_segment_type(
             if let Some(ty) = infer_decl_type_with_mode(idx, mem, mode, depth + 1) {
                 return Some((ty, idx.decl(mem).kind.is_type()));
             }
+        }
+    }
+
+    // 2c. Unqualified receiver-preserving stdlib scope functions (`= apply { }`, `= also { }`,
+    //     `= takeIf { }`, `= takeUnless { }`) operate on the implicit dispatch receiver. Checked
+    //     AFTER real members so a member named `apply` is never shadowed by stdlib semantics.
+    if matches!(seg, "apply" | "also" | "takeIf" | "takeUnless") {
+        let recv = if let Some(ext_recv) = enclosing_extension_receiver(idx, file_id, enclosing) {
+            Some(TypeExpr::parse(&ext_recv))
+        } else {
+            enclosing_type_decl(idx, file_id, enclosing)
+                .map(|enc| TypeExpr::parse(&idx.decl(enc).fqn))
+        };
+        if let Some(mut ty) = recv {
+            if matches!(seg, "takeIf" | "takeUnless") {
+                ty.nullable = true;
+            }
+            return Some((ty, false));
         }
     }
 
@@ -2721,6 +2752,7 @@ fn resolve_member_on_type_ex(
 
     // 1 + 2. Single-pass target lookup for `expanded.base` (workspace OR binary!)
     let mut fallback_ws_member: Option<DeclId> = None;
+    let mut fallback_bin_member: Option<ResolvedTarget> = None;
     match resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, mode) {
         Some(ResolvedTarget::WorkspaceDecl(type_decl)) => {
             if let Some(mem) = lookup_member_in_workspace_type_ex(
@@ -2749,7 +2781,8 @@ fn resolve_member_on_type_ex(
             {
                 return Some(ResolvedTarget::WorkspaceDecl(type_decl));
             }
-            // Inherited binary members through workspace supertypes (`MyEx : RuntimeException`)
+            // Inherited binary members through workspace supertypes (`MyEx : RuntimeException`).
+            // Arity-mismatched hits are kept as a fallback so an exact-arity extension still wins.
             if fallback_ws_member.is_none() {
                 for bfqn in collect_binary_supertypes(idx, type_decl, mode) {
                     if let Some(target) = lookup_member_in_binary_type(
@@ -2757,10 +2790,24 @@ fn resolve_member_on_type_ex(
                         &bfqn,
                         member_name,
                         allow_getter_fallback,
-                        include_companion,
+                        include_companion && !static_only,
                         static_only,
                     ) {
-                        return Some(target);
+                        let penalty = match &target {
+                            ResolvedTarget::BinarySymbol { fqn, member_name: Some(mn) } => idx
+                                .binary
+                                .lookup_fqn(fqn)
+                                .and_then(|c| c.members.iter().find(|m| m.name.as_ref() == mn.as_str()))
+                                .map(|m| binary_arity_penalty(m, arg_count))
+                                .unwrap_or(0),
+                            _ => 0,
+                        };
+                        if penalty == 0 {
+                            return Some(target);
+                        }
+                        if fallback_bin_member.is_none() {
+                            fallback_bin_member = Some(target);
+                        }
                     }
                 }
             }
@@ -2814,7 +2861,9 @@ fn resolve_member_on_type_ex(
         }
     }
 
-    fallback_ws_member.map(ResolvedTarget::WorkspaceDecl)
+    fallback_ws_member
+        .map(ResolvedTarget::WorkspaceDecl)
+        .or(fallback_bin_member)
 }
 
 fn lookup_member_in_workspace_type(
@@ -2996,6 +3045,19 @@ fn lookup_member_in_workspace_type_ex(
 
 /// Collect the FQNs of binary classes/interfaces reachable through the supertype graph of a
 /// workspace declaration (`class MyEx : RuntimeException()`, `class MainActivity : ComponentActivity()`).
+fn binary_arity_penalty(m: &knav_binary::BinaryMember, arg_count: Option<u16>) -> u32 {
+    let Some(ac) = arg_count else {
+        return 0;
+    };
+    let total = m.param_types().len() as u16;
+    let min = total.saturating_sub(m.default_param_count() as u16);
+    if ac < min || ac > total {
+        1
+    } else {
+        0
+    }
+}
+
 fn collect_binary_supertypes(
     idx: &WorkspaceIndex,
     type_decl: DeclId,
