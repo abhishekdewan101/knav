@@ -41,7 +41,9 @@ pub enum ResolvedTarget {
         fqn: String,
         member_name: Option<String>,
     },
-    /// A generic type parameter (`<T>`, `<K, V>`) declared on an enclosing declaration.
+    AndroidNamespace {
+        namespace: String,
+    },
     TypeParam {
         decl: DeclId,
         name: String,
@@ -55,6 +57,7 @@ pub enum TargetIdentity {
     LocalVar(FileId, TextSpan),
     AndroidResource(Option<String>, ResourceKind, String),
     BinarySymbol(String, Option<String>),
+    AndroidNamespace(String),
     TypeParam(FileId, TextSpan),
 }
 
@@ -75,6 +78,9 @@ impl ResolvedTarget {
             )),
             Self::BinarySymbol { fqn, member_name } => {
                 Some(TargetIdentity::BinarySymbol(fqn.clone(), member_name.clone()))
+            }
+            Self::AndroidNamespace { namespace } => {
+                Some(TargetIdentity::AndroidNamespace(namespace.clone()))
             }
             Self::TypeParam { decl, span, .. } => {
                 Some(TargetIdentity::TypeParam(decl.file, *span))
@@ -473,6 +479,39 @@ fn try_resolve_android_resource(
 ) -> Option<ResolvedTarget> {
     let file = idx.file(file_id);
     let chain = &occ.qualifier_chain;
+
+    // Case 0: root `R` or an aliased `AppR` / `AppScaffoldR` with no qualifier chain.
+    if chain.is_empty() {
+        // Prefer an imported `*.R` namespace that actually has indexed resources.
+        let mut alias_ns: Option<String> = None;
+        for imp in &file.summary.imports {
+            if !imp.path.ends_with(".R")
+                || !(imp.alias.as_deref() == Some(occ.name.as_str())
+                    || imp.path.rsplit('.').next() == Some(occ.name.as_str()))
+            {
+                continue;
+            }
+            let ns = imp.path.trim_end_matches(".R").to_string();
+            if idx.android_res.has_namespace(&ns) {
+                alias_ns = Some(ns);
+                break;
+            }
+            if alias_ns.is_none() {
+                alias_ns = Some(ns);
+            }
+        }
+        if occ.name == "R" || alias_ns.is_some() {
+            let ns = alias_ns.or_else(|| {
+                idx.project
+                    .module(file.module_id)
+                    .and_then(|m| m.namespace.clone())
+            });
+            if let Some(ns) = ns {
+                return Some(ResolvedTarget::AndroidNamespace { namespace: ns });
+            }
+        }
+        return None;
+    }
 
     // Case A: `R.<kind>` itself (e.g. hovering on `string` in `R.string.app_name`)
     if chain.len() >= 1 && ResourceKind::from_r_class_name(&occ.name).is_some() {
@@ -1483,6 +1522,17 @@ pub fn resolve_type_target_with_mode(
             return Some(ResolvedTarget::WorkspaceDecl(best));
         }
     }
+
+    // Same-package binary class (e.g. synthesized `BuildConfig`, `MainViewBinding`) as a fallback
+    // so a workspace declaration of the same FQN always wins!
+    let same_pkg_binary = format!("{}.{simple}", file.summary.package);
+    if let Some(bcls) = idx.binary.lookup_fqn(&same_pkg_binary) {
+        return Some(ResolvedTarget::BinarySymbol {
+            fqn: bcls.fqn.clone(),
+            member_name: None,
+        });
+    }
+
 
     for imp in &file.summary.imports {
         if !imp.is_wildcard {

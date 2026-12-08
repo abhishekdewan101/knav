@@ -6230,6 +6230,97 @@ fun useSub() { Sub.make() }
     );
 }
 
+/// Batch 5 #7: zero-Gradle Android projects resolve root/aliased R, resValue(), BuildConfig
+/// fields and ViewBinding classes without any prior Gradle build artifacts.
+#[test]
+fn batch5_zero_gradle_android_root_r_resvalue_buildconfig_and_viewbinding() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex/app");
+    let res = root.join("app/src/main/res");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(res.join("values")).unwrap();
+    std::fs::create_dir_all(res.join("layout")).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android {
+    namespace = "com.ex.app"
+    buildFeatures { buildConfig = true; viewBinding = true }
+    resValue("string", "gen_str", "hi")
+    buildConfigField("String", "API_URL", "\"https://x\"")
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        res.join("values/strings.xml"),
+        r#"<resources><string name="app_name">App</string></resources>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        res.join("layout/main_view.xml"),
+        r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/main_root"/>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kt.join("Main.kt"),
+        r#"package com.ex.app
+import com.ex.app.databinding.MainViewBinding
+
+fun test() {
+    val s = R.string.app_name
+    val g = R.string.gen_str
+    val r = R
+    val u = BuildConfig.API_URL
+    val b = MainViewBinding
+}
+"#,
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Main.kt")).unwrap();
+
+    assert!(
+        matches!(resolve_at(&engine.index, fid, 4, 12), Some(ResolvedTarget::AndroidNamespace { ref namespace }) if namespace == "com.ex.app"),
+        "root R: {:?}",
+        resolve_at(&engine.index, fid, 4, 12)
+    );
+    for (line, name) in [(4u32, "app_name"), (5, "gen_str")] {
+        match resolve_at(&engine.index, fid, line, 21).expect("R.string.*") {
+            ResolvedTarget::AndroidResource { entries, name: n, .. } => {
+                assert_eq!(n, name);
+                assert!(!entries.is_empty());
+            }
+            other => panic!("expected AndroidResource for {name}, got {other:?}"),
+        }
+    }
+    assert!(matches!(
+        resolve_at(&engine.index, fid, 6, 12),
+        Some(ResolvedTarget::AndroidNamespace { .. })
+    ));
+    assert!(matches!(
+        resolve_at(&engine.index, fid, 7, 12),
+        Some(ResolvedTarget::BinarySymbol { ref fqn, .. }) if fqn == "com.ex.app.BuildConfig"
+    ));
+    assert!(matches!(
+        resolve_at(&engine.index, fid, 7, 24),
+        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name }) if fqn == "com.ex.app.BuildConfig" && member_name.as_deref() == Some("API_URL")
+    ));
+    assert!(matches!(
+        resolve_at(&engine.index, fid, 8, 12),
+        Some(ResolvedTarget::BinarySymbol { ref fqn, .. }) if fqn == "com.ex.app.databinding.MainViewBinding"
+    ));
+}
 /// Batch 5 #31: no auto-import inside comments/strings, `@file:` header placement, and
 /// LSP 3.17 `context.only` filtering.
 #[test]

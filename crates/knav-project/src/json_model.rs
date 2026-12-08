@@ -197,6 +197,9 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
             source_sets,
             deps,
             libraries: mod_libs,
+            res_values: Vec::new(),
+            build_config_fields: Vec::new(),
+            view_binding: false,
         });
     }
 
