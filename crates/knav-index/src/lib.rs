@@ -62,7 +62,7 @@ struct WorkspaceFileCacheRef<'a> {
     entries: Vec<CachedFileEntryRef<'a>>,
 }
 
-const WORKSPACE_CACHE_VERSION: u32 = 11;
+const WORKSPACE_CACHE_VERSION: u32 = 12;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
