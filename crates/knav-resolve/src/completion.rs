@@ -423,30 +423,43 @@ pub(crate) fn compute_import_anchor(text: &str, lang: SourceLanguage) -> ImportA
 fn code_before_line_comment(t: &str) -> &str {
     let b = t.as_bytes();
     let mut i = 0usize;
-    let mut quote: Option<u8> = None;
     while i < b.len() {
-        let c = b[i];
-        match quote {
-            Some(q) => {
-                if c == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if c == q {
-                    quote = None;
-                }
-                i += 1;
-            }
-            None => {
-                if c == b'"' || c == b'\'' {
-                    quote = Some(c);
+        match b[i] {
+            b'/' if i + 1 < b.len() && b[i + 1] == b'/' => return t[..i].trim_end(),
+            b'/' if i + 1 < b.len() && b[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
                     i += 1;
-                } else if c == b'/' && i + 1 < b.len() && b[i + 1] == b'/' {
-                    return t[..i].trim_end();
+                }
+                i = (i + 2).min(b.len());
+            }
+            q @ (b'"' | b'\'') => {
+                let triple =
+                    q == b'"' && i + 2 < b.len() && b[i + 1] == b'"' && b[i + 2] == b'"';
+                if triple {
+                    i += 3;
+                    while i + 2 < b.len()
+                        && !(b[i] == b'"' && b[i + 1] == b'"' && b[i + 2] == b'"')
+                    {
+                        i += 1;
+                    }
+                    i = (i + 3).min(b.len());
                 } else {
                     i += 1;
+                    while i < b.len() {
+                        if b[i] == b'\\' {
+                            i += 2;
+                            continue;
+                        }
+                        let c = b[i];
+                        i += 1;
+                        if c == q {
+                            break;
+                        }
+                    }
                 }
             }
+            _ => i += 1,
         }
     }
     t.trim_end()

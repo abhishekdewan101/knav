@@ -494,6 +494,8 @@ const GRADLE_API_PREFIXES: &[&str] = &[
     "org/gradle/model/",
     "org/gradle/plugin/use/",
     "org/gradle/plugin/management/",
+    "org/gradle/process/",
+    "org/gradle/util/",
 ];
 
 /// Internal implementation packages add thousands of classes with no user-facing API value.
@@ -510,7 +512,7 @@ fn materialize_gradle_api_subset(root: &Path, src: &Path) -> Option<PathBuf> {
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
     let cache = root.join(".knav/cache");
     let dest = cache.join(format!("{stem}-{}-{mtime}-subset.jar", meta.len()));
@@ -523,8 +525,8 @@ fn materialize_gradle_api_subset(root: &Path, src: &Path) -> Option<PathBuf> {
     if let Ok(entries) = std::fs::read_dir(&cache) {
         for e in entries.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
-            let is_stale = n.starts_with(&format!("{stem}-"))
-                && (n.ends_with("-subset.jar") || n.ends_with(".tmp"));
+            // Only reclaim old finalized subsets; never another process's live temp file.
+            let is_stale = n.starts_with(&format!("{stem}-")) && n.ends_with("-subset.jar");
             if is_stale && e.path() != dest {
                 let _ = std::fs::remove_file(e.path());
             }
@@ -557,7 +559,13 @@ fn materialize_gradle_api_subset(root: &Path, src: &Path) -> Option<PathBuf> {
         std::io::copy(&mut e, &mut zout).ok()?;
     }
     zout.finish().ok()?;
-    std::fs::rename(&tmp, &dest).ok()?;
+    if std::fs::rename(&tmp, &dest).is_err() {
+        // Another process may have won the race: use its artifact if it is complete.
+        let _ = std::fs::remove_file(&tmp);
+        if !dest.is_file() {
+            return None;
+        }
+    }
     Some(dest)
 }
 
