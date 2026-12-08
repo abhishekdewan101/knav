@@ -17,6 +17,8 @@ struct VersionCatalog {
     libraries: FxHashMap<String, (String, String, Option<String>)>,
     /// bundle alias -> list of library aliases
     bundles: FxHashMap<String, Vec<String>>,
+    /// plugin alias -> plugin id (`[plugins] foo = { id = "com.x.foo" }`)
+    plugins: FxHashMap<String, String>,
 }
 
 /// Instant Tier-0 static multi-module Gradle + Android discovery.
@@ -40,6 +42,9 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         normalized_to_id.insert(norm, id);
     }
 
+    // Convention plugins (`build-logic`) inject project dependencies statically.
+    let convention_plugins = discover_convention_plugins(root);
+
     // Parse every module's build.gradle(.kts), AndroidManifest.xml, and source roots in parallel.
     let parsed: Vec<(ModuleInfo, Option<u32>, Vec<(String, String, Option<String>)>)> = raw_modules
         .par_iter()
@@ -56,6 +61,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
                 &accessor_to_id,
                 &normalized_to_id,
                 &catalog,
+                &convention_plugins,
             )
         })
         .collect();
@@ -88,6 +94,24 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     let (android_jar, android_sources_dir) = crate::sdk::discover_android_sdk(root, preferred_sdk);
     let jdk_home = crate::sdk::discover_jdk_home();
     let mut global_libraries = crate::sdk::resolve_cached_libraries(&all_coords);
+    // Gradle's own API JARs for `build-logic` / `java-gradle-plugin` / `kotlin-dsl` modules.
+    let gradle_home = std::env::var("GRADLE_USER_HOME")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".gradle")));
+    if let Some(gh) = gradle_home {
+        for jar in crate::sdk::discover_gradle_api_jars(root, &gh) {
+            let fname = jar
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            global_libraries.push(LibraryEntry {
+                coordinates: Some(format!("org.gradle:gradle-api:{fname}")),
+                jar_path: jar,
+                sources_jar: None,
+            });
+        }
+    }
     if let Some(ref ajar) = android_jar {
         global_libraries.insert(
             0,
@@ -143,6 +167,30 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                 custom_dirs.insert(p, dir);
             }
 
+            // Capture `project(":old").name = "new"` renames (OkHttp renames `:mockwebserver`
+            // to `:mockwebserver3`), preserving the original directory.
+            let mut rename_map: FxHashMap<String, String> = FxHashMap::default();
+            for cap in regex_project_name().captures_iter(&cleaned) {
+                rename_map.insert(normalize_gradle_path(&cap[1]), cap[2].to_string());
+            }
+            let apply_renames = |p: &str| -> String {
+                // Deterministic longest-prefix match (hash-map order must never decide).
+                let mut best: Option<(&String, &String)> = None;
+                for (old, new) in &rename_map {
+                    let matches = p == old || p.starts_with(&format!("{old}:"));
+                    if matches && best.map_or(true, |(bo, _)| old.len() > bo.len()) {
+                        best = Some((old, new));
+                    }
+                }
+                if let Some((old, new)) = best {
+                    if p == old {
+                        return format!(":{new}");
+                    }
+                    return format!(":{new}:{}", &p[old.len() + 1..]);
+                }
+                p.to_string()
+            };
+
             // Capture include(...) blocks (Kotlin DSL) AND Groovy `include ':a', ':b'` statements
             let re_inc = regex_include();
             let re_str = regex_quoted_str();
@@ -155,7 +203,7 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                         root.join(rel)
                     });
                     if dir.is_dir() {
-                        modules.insert(gpath, dir);
+                        modules.insert(apply_renames(&gpath), dir);
                     }
                 }
             }
@@ -169,7 +217,7 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                         root.join(rel)
                     });
                     if dir.is_dir() {
-                        modules.insert(gpath, dir);
+                        modules.insert(apply_renames(&gpath), dir);
                     }
                 }
             }
@@ -244,6 +292,116 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
     result
 }
 
+/// Statically resolve `build-logic` convention plugins to the project dependencies they inject.
+/// Maps plugin id (`nowinandroid.android.feature`) -> `[(gradle_path, is_api)]`.
+fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bool)>> {
+    let mut map: FxHashMap<String, Vec<(String, bool)>> = FxHashMap::default();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for entry in WalkDir::new(root)
+        .max_depth(4)
+        .into_iter()
+        .filter_entry(|e| {
+            let n = e.file_name().to_string_lossy();
+            !matches!(
+                n.as_ref(),
+                ".git" | ".gradle" | "build" | "src" | "node_modules" | ".bench" | "target" | ".idea"
+            )
+        })
+        .flatten()
+    {
+        if entry.file_type().is_dir() {
+            let n = entry.file_name().to_string_lossy();
+            if matches!(n.as_ref(), "build-logic" | "buildSrc" | "convention-plugins") {
+                dirs.push(entry.path().to_path_buf());
+            }
+        }
+    }
+
+    // class simple name -> injected project deps
+    let mut class_deps: FxHashMap<String, Vec<(String, bool)>> = FxHashMap::default();
+    // plugin id -> implementation class
+    let mut registrations: Vec<(String, String)> = Vec::new();
+    // plugin id -> deps when both live in the same file
+    let mut direct: FxHashMap<String, Vec<(String, bool)>> = FxHashMap::default();
+
+    for d in dirs {
+        for entry in WalkDir::new(&d)
+            .into_iter()
+            .filter_entry(|e| {
+                let n = e.file_name().to_string_lossy();
+                !matches!(n.as_ref(), "build" | ".gradle" | ".git" | "target")
+            })
+            .flatten()
+        {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !matches!(ext, "kt" | "kts" | "gradle") {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(p) else {
+                continue;
+            };
+            let text = strip_comments(&raw);
+
+            let mut deps: Vec<(String, bool)> = Vec::new();
+            for cap in regex_dep_project().captures_iter(&text) {
+                let cfg = cap[1].trim_matches(|c| c == '\'' || c == '"');
+                deps.push((
+                    normalize_gradle_path(&cap[2]),
+                    cfg == "api" || cfg.ends_with("Api"),
+                ));
+            }
+            for cap in regex_dep_accessor().captures_iter(&text) {
+                let cfg = cap[1].trim_matches(|c| c == '\'' || c == '"');
+                deps.push((
+                    format!(":{}", cap[2].replace('.', ":")),
+                    cfg == "api" || cfg.ends_with("Api"),
+                ));
+            }
+
+            // Registrations may pair `id =` with `implementationClass =` in any order.
+            for cap in regex_impl_then_id().captures_iter(&text) {
+                registrations.push((cap[2].to_string(), cap[1].to_string()));
+            }
+            for cap in regex_id_then_impl().captures_iter(&text) {
+                registrations.push((cap[1].to_string(), cap[2].to_string()));
+            }
+
+            if text.contains("Plugin<") {
+                let ids: Vec<String> = regex_declared_id()
+                    .captures_iter(&text)
+                    .map(|c| c[1].to_string())
+                    .filter(|i| i.contains('.'))
+                    .collect();
+                for cap in Regex::new(r"\bclass\s+([A-Za-z0-9_]+)").unwrap().captures_iter(&text)
+                {
+                    class_deps
+                        .entry(cap[1].to_string())
+                        .or_default()
+                        .extend(deps.iter().cloned());
+                }
+                for id in ids {
+                    direct.entry(id).or_default().extend(deps.iter().cloned());
+                }
+            }
+        }
+    }
+
+    for (id, deps) in direct {
+        map.entry(id).or_default().extend(deps);
+    }
+    for (id, impl_class) in registrations {
+        let simple = impl_class.rsplit('.').next().unwrap_or(&impl_class);
+        if let Some(deps) = class_deps.get(simple) {
+            map.entry(id).or_default().extend(deps.iter().cloned());
+        }
+    }
+    map
+}
+
 fn discover_subbuild_modules(sub_root: &Path, prefix: &str) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
     for entry in WalkDir::new(sub_root)
@@ -288,6 +446,7 @@ fn parse_module(
     accessor_to_id: &FxHashMap<String, ModuleId>,
     normalized_to_id: &FxHashMap<String, ModuleId>,
     catalog: &VersionCatalog,
+    convention_plugins: &FxHashMap<String, Vec<(String, bool)>>,
 ) -> (ModuleInfo, Option<u32>, Vec<(String, String, Option<String>)>) {
     let build_file = ["build.gradle.kts", "build.gradle"]
         .iter()
@@ -299,6 +458,9 @@ fn parse_module(
     let mut compile_sdk = None;
     let mut deps_set: FxHashMap<(ModuleId, bool), bool> = FxHashMap::default();
     let mut coords: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut res_values: Vec<crate::ResValue> = Vec::new();
+    let mut build_config_fields: Vec<String> = Vec::new();
+    let mut view_binding = false;
 
     if let Some(bf) = build_file {
         if let Ok(raw) = std::fs::read_to_string(&bf) {
@@ -324,14 +486,39 @@ fn parse_module(
                 compile_sdk = cap[1].parse::<u32>().ok();
             }
 
+            // Generated Android artifacts declared in build scripts (no prior Gradle build).
+            for cap in regex_res_value().captures_iter(&text) {
+                let off = cap.get(0).map(|m| m.start()).unwrap_or(0);
+                let line = text[..off].bytes().filter(|&b| b == b'\n').count() as u32;
+                res_values.push(crate::ResValue {
+                    kind: cap[1].to_string(),
+                    name: cap[2].to_string(),
+                    line,
+                });
+            }
+            for cap in regex_build_config_field().captures_iter(&text) {
+                build_config_fields.push(cap[2].to_string());
+            }
+            if regex_view_binding().is_match(&text) {
+                view_binding = true;
+            }
+            build_config_fields.sort();
+            build_config_fields.dedup();
+
             // Project dependencies via project(":foo:bar")
+            let test_ranges = test_source_set_ranges(&text);
+            let in_test_source_set = |pos: usize| {
+                test_ranges.iter().any(|&(s, e)| pos > s && pos < e)
+            };
             for cap in regex_dep_project().captures_iter(&text) {
-                let cfg = &cap[1];
+                let cfg = cap[1].trim_matches(|c| c == '\'' || c == '"');
                 let target_path = normalize_gradle_path(&cap[2]);
                 if let Some(&target_id) = path_to_id.get(&target_path) {
                     if target_id != id {
                         let is_api = cfg == "api" || cfg.ends_with("Api");
-                        let is_test = cfg.contains("test") || cfg.contains("Test");
+                        let is_test = cfg.contains("test")
+                            || cfg.contains("Test")
+                            || in_test_source_set(cap.get(0).unwrap().start());
                         let entry = deps_set.entry((target_id, is_test)).or_insert(false);
                         *entry = *entry || is_api;
                     }
@@ -340,7 +527,7 @@ fn parse_module(
 
             // Type-safe project accessors: implementation(projects.core.data)
             for cap in regex_dep_accessor().captures_iter(&text) {
-                let cfg = &cap[1];
+                let cfg = cap[1].trim_matches(|c| c == '\'' || c == '"');
                 let acc = &cap[2];
                 let target = accessor_to_id
                     .get(acc)
@@ -348,9 +535,34 @@ fn parse_module(
                 if let Some(&target_id) = target {
                     if target_id != id {
                         let is_api = cfg == "api" || cfg.ends_with("Api");
-                        let is_test = cfg.contains("test") || cfg.contains("Test");
+                        let is_test = cfg.contains("test")
+                            || cfg.contains("Test")
+                            || in_test_source_set(cap.get(0).unwrap().start());
                         let entry = deps_set.entry((target_id, is_test)).or_insert(false);
                         *entry = *entry || is_api;
+                    }
+                }
+            }
+
+            // Convention plugins applied by id or version-catalog alias inject project deps.
+            let mut applied_ids: Vec<String> = regex_plugin_apply()
+                .captures_iter(&text)
+                .map(|c| c[1].to_string())
+                .collect();
+            for cap in regex_plugin_alias().captures_iter(&text) {
+                if let Some(id) = catalog.plugins.get(&cap[1].replace(['-', '_'], ".")) {
+                    applied_ids.push(id.clone());
+                }
+            }
+            for pid in applied_ids {
+                if let Some(cdeps) = convention_plugins.get(&pid) {
+                    for (ppath, is_api) in cdeps {
+                        if let Some(&target_id) = path_to_id.get(ppath) {
+                            if target_id != id {
+                                let entry = deps_set.entry((target_id, false)).or_insert(false);
+                                *entry = *entry || *is_api;
+                            }
+                        }
                     }
                 }
             }
@@ -415,6 +627,9 @@ fn parse_module(
             source_sets,
             deps,
             libraries: Vec::new(),
+            res_values,
+            build_config_fields,
+            view_binding,
         },
         compile_sdk,
         coords,
@@ -515,19 +730,97 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
 
 fn classify_source_set(name: &str) -> SourceSetKind {
     let lower = name.to_ascii_lowercase();
-    if lower.starts_with("androidtest") || lower.contains("androidtest") {
-        SourceSetKind::AndroidTest
-    } else if lower == "testfixtures" {
+    if lower.starts_with("testfixtures") {
         SourceSetKind::TestFixtures
-    } else if lower == "test"
-        || lower.starts_with("test")
-        || lower.ends_with("test")
-        || lower.contains("unittest")
+    } else if lower.contains("androidtest")
+        || lower.contains("androiddevicetest")
+        || lower.contains("androidinstrumentedtest")
     {
+        SourceSetKind::AndroidTest
+    } else if lower.contains("test") {
         SourceSetKind::Test
     } else {
         SourceSetKind::Main
     }
+}
+
+/// Byte ranges of brace blocks that represent test-ish source sets
+/// (`commonTest { ... }`, `androidTest { ... }`, `screenshotTest { ... }`) so dependencies
+/// declared inside them are classified as `is_test` even when the configuration name
+/// (`implementation`, `api`) carries no test marker.
+fn test_source_set_ranges(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut ranges = Vec::new();
+    let mut stack: Vec<(String, usize)> = Vec::new();
+    let mut last_ident: Option<String> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i] as char;
+        if c.is_alphanumeric() || c == '_' || c == '-' {
+            let start = i;
+            while i < bytes.len() {
+                let ch = bytes[i] as char;
+                if ch.is_alphanumeric() || ch == '_' || ch == '-' {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            last_ident = Some(text[start..i].to_string());
+            continue;
+        }
+        match c {
+            '"' | '\'' => {
+                let quote = bytes[i];
+                let triple = quote == b'"'
+                    && i + 2 < bytes.len()
+                    && bytes[i + 1] == b'"'
+                    && bytes[i + 2] == b'"';
+                if triple {
+                    i += 3;
+                    while i + 2 < bytes.len() {
+                        if bytes[i] == b'"' && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
+                            i += 3;
+                            break;
+                        }
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' {
+                            i += 2;
+                            continue;
+                        }
+                        if bytes[i] == quote || bytes[i] == b'\n' {
+                            i += 1;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                last_ident = None;
+                continue;
+            }
+            '{' => stack.push((last_ident.take().unwrap_or_default(), i)),
+            '}' => {
+                if let Some((name, open)) = stack.pop() {
+                    if matches!(
+                        classify_source_set(&name),
+                        SourceSetKind::Test
+                            | SourceSetKind::AndroidTest
+                            | SourceSetKind::TestFixtures
+                    ) {
+                        ranges.push((open, i));
+                    }
+                }
+            }
+            ')' | '(' | ',' | ';' => last_ident = None,
+            _ => {}
+        }
+        i += 1;
+    }
+    ranges
 }
 
 fn parse_version_catalogs(root: &Path) -> VersionCatalog {
@@ -548,14 +841,16 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
     }
     toml_files.sort();
 
-    let re_kv = Regex::new(r#"^([A-Za-z0-9_.\-]+)\s*=\s*"([^"]+)""#).unwrap();
-    let re_inline_group = Regex::new(r#"group\s*=\s*"([^"]+)""#).unwrap();
-    let re_inline_name = Regex::new(r#"name\s*=\s*"([^"]+)""#).unwrap();
-    let re_inline_module = Regex::new(r#"module\s*=\s*"([^:"]+):([^"]+)""#).unwrap();
-    let re_inline_ver = Regex::new(r#"\bversion\s*=\s*"([^"]+)""#).unwrap();
-    let re_inline_vref = Regex::new(r#"version\.ref\s*=\s*"([^"]+)""#).unwrap();
-    let re_req_ver = Regex::new(r#"require\s*=\s*"([^"]+)""#).unwrap();
-    let re_str = Regex::new(r#""([^"]+)""#).unwrap();
+    let re_kv = Regex::new(r#"^([A-Za-z0-9_.\-]+)\s*=\s*["']([^"']+)["']"#).unwrap();
+    let re_inline_group = Regex::new(r#"group\s*=\s*["']([^"']+)["']"#).unwrap();
+    let re_inline_name = Regex::new(r#"name\s*=\s*["']([^"']+)["']"#).unwrap();
+    let re_inline_module = Regex::new(r#"module\s*=\s*["']([^:"']+):([^"']+)["']"#).unwrap();
+    let re_inline_ver = Regex::new(r#"\bversion\s*=\s*["']([^"']+)["']"#).unwrap();
+    let re_inline_pref = Regex::new(r#"\b(?:strictly|prefer|require)\s*=\s*["']([^"']+)["']"#).unwrap();
+    let re_inline_vref = Regex::new(r#"\bref\s*=\s*["']([^"']+)["']"#).unwrap();
+    let re_inline_id = Regex::new(r#"\bid\s*=\s*["']([^"']+)["']"#).unwrap();
+    let re_req_ver = Regex::new(r#"require\s*=\s*["']([^"']+)["']"#).unwrap();
+    let re_str = Regex::new(r#"["']([^"']+)["']"#).unwrap();
 
     #[derive(PartialEq, Clone, Copy)]
     enum Section {
@@ -563,6 +858,7 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
         Versions,
         Libraries,
         Bundles,
+        Plugins,
         Other,
     }
 
@@ -583,8 +879,22 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
                     "[versions]" => Section::Versions,
                     "[libraries]" => Section::Libraries,
                     "[bundles]" => Section::Bundles,
+                    "[plugins]" => Section::Plugins,
                     _ => Section::Other,
                 };
+                continue;
+            }
+            if section == Section::Plugins {
+                if let Some((lhs, rhs)) = trimmed.split_once('=') {
+                    let alias = lhs.trim().replace(['-', '_'], ".");
+                    let id = re_inline_id
+                        .captures(rhs)
+                        .map(|c| c[1].to_string())
+                        .or_else(|| re_str.captures(rhs).map(|c| c[1].to_string()));
+                    if let Some(id) = id {
+                        cat.plugins.insert(alias, id);
+                    }
+                }
                 continue;
             }
             if section == Section::Versions {
@@ -615,7 +925,11 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
             let rhs = rhs.trim();
             match sec {
                 Section::Libraries => {
-                    if let Some(inner) = rhs.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                    if let Some(inner) = rhs
+                        .strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                        .or_else(|| rhs.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                    {
                         let parts: Vec<&str> = inner.split(':').collect();
                         if parts.len() >= 2 {
                             let ver = parts.get(2).map(|s| s.to_string());
@@ -642,6 +956,9 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
                                     re_inline_vref
                                         .captures(rhs)
                                         .and_then(|c| cat.versions.get(&c[1]).cloned())
+                                })
+                                .or_else(|| {
+                                    re_inline_pref.captures(rhs).map(|c| c[1].to_string())
                                 });
                             cat.libraries.insert(alias, (g, a, ver));
                         }
@@ -887,6 +1204,14 @@ fn regex_project_dir_new_file() -> &'static Regex {
     })
 }
 
+fn regex_project_name() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r#"project\s*\(\s*["']([^"']+)["']\s*\)\s*\.name\s*=\s*["']([^"']+)["']"#)
+            .unwrap()
+    })
+}
+
 fn regex_quoted_str() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r#"["']([^"']+)["']"#).unwrap())
@@ -905,15 +1230,20 @@ fn regex_compile_sdk() -> &'static Regex {
 fn regex_dep_project() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r#"\b([A-Za-z0-9_]+)\s*(?:\(\s*|\s+)project\s*\(\s*(?:path\s*[:=]\s*)?["']([^"']+)["']\s*\)"#)
-            .unwrap()
+        Regex::new(
+            r#"(?:\badd\s*\(\s*)?["']?([A-Za-z0-9_.\-]+)["']?\s*(?:\(\s*|,\s*|\s+)project\s*\(\s*(?:path\s*[:=]\s*)?["']([^"']+)["']\s*\)"#,
+        )
+        .unwrap()
     })
 }
 
 fn regex_dep_accessor() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r#"\b([A-Za-z0-9_]+)\s*(?:\(\s*|\s+)projects\.([A-Za-z0-9_.]+)"#).unwrap()
+        Regex::new(
+            r#"(?:\badd\s*\(\s*)?["']?([A-Za-z0-9_.\-]+)["']?\s*(?:\(\s*|,\s*|\s+)projects\.([A-Za-z0-9_.]+)"#,
+        )
+        .unwrap()
     })
 }
 
@@ -926,6 +1256,58 @@ fn regex_dep_maven() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(r#"["']([A-Za-z0-9_.\-]+):([A-Za-z0-9_.\-]+):([A-Za-z0-9_.\-+]+)["']"#).unwrap()
+    })
+}
+
+fn regex_res_value() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r#"resValue\s*\(\s*["']([A-Za-z0-9_]+)["']\s*,\s*["']([^"']+)["']"#).unwrap()
+    })
+}
+
+fn regex_build_config_field() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r#"buildConfigField\s*\(\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']"#).unwrap()
+    })
+}
+
+fn regex_view_binding() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"viewBinding\s*=\s*true"#).unwrap())
+}
+
+fn regex_plugin_apply() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r#"(?:\bid\s*\(\s*|apply\s+plugin\s*:\s*)["']([^"']+)["']"#).unwrap()
+    })
+}
+
+fn regex_plugin_alias() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"alias\s*\(\s*libs\.plugins\.([A-Za-z0-9_.\-]+)\s*\)"#).unwrap())
+}
+
+fn regex_declared_id() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"\bid\s*=\s*["']([^"']+)["']"#).unwrap())
+}
+
+fn regex_id_then_impl() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r#"(?s)\bid\s*=\s*["']([^"']+)["'].{0,400}?implementationClass\s*=\s*["']([^"']+)["']"#)
+            .unwrap()
+    })
+}
+
+fn regex_impl_then_id() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r#"(?s)implementationClass\s*=\s*["']([^"']+)["'].{0,400}?\bid\s*=\s*["']([^"']+)["']"#)
+            .unwrap()
     })
 }
 
@@ -998,6 +1380,214 @@ mod tests {
             model.module(fy_id).unwrap().namespace.as_deref(),
             Some("com.example.feature.foryou")
         );
+    }
+
+    #[test]
+    fn kmp_test_source_sets_are_isolated_from_main_visibility() {
+        assert_eq!(classify_source_set("androidDeviceTest"), SourceSetKind::AndroidTest);
+        assert_eq!(classify_source_set("androidInstrumentedTest"), SourceSetKind::AndroidTest);
+        assert_eq!(classify_source_set("screenshotTestDefaultDebug"), SourceSetKind::Test);
+        assert_eq!(classify_source_set("androidHostTest"), SourceSetKind::Test);
+        assert_eq!(classify_source_set("functionalTest"), SourceSetKind::Test);
+        assert_eq!(classify_source_set("testFixtures"), SourceSetKind::TestFixtures);
+        assert_eq!(classify_source_set("commonTest"), SourceSetKind::Test);
+        assert_eq!(classify_source_set("commonMain"), SourceSetKind::Main);
+
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":app", ":lib", ":core", ":test-utils")"#,
+        )
+        .unwrap();
+        for p in ["app", "lib", "core", "test-utils"] {
+            std::fs::create_dir_all(root.join(p).join("src/main/kotlin")).unwrap();
+        }
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"dependencies {
+    implementation(projects.lib)
+    testImplementation(projects.core)
+}
+sourceSets {
+    commonTest {
+        dependencies { implementation(projects.testUtils) }
+    }
+}"#,
+        )
+        .unwrap();
+        for p in ["lib", "core", "test-utils"] {
+            std::fs::write(root.join(p).join("build.gradle.kts"), "").unwrap();
+        }
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let app = model.path_to_id[":app"];
+        let lib = model.path_to_id[":lib"];
+        let core = model.path_to_id[":core"];
+        let tu = model.path_to_id[":test-utils"];
+
+        // Main visibility keeps production deps and drops test deps.
+        assert!(model.is_visible(app, lib));
+        assert!(!model.is_visible(app, core), "testImplementation leaked into main");
+        assert!(!model.is_visible(app, tu), "KMP commonTest dep leaked into main");
+
+        let deps = &model.module(app).unwrap().deps;
+        assert!(deps.iter().any(|d| d.target == core && d.is_test));
+        assert!(deps.iter().any(|d| d.target == tu && d.is_test));
+        assert!(deps.iter().any(|d| d.target == lib && !d.is_test));
+    }
+
+    #[test]
+    fn project_renames_quoted_configs_add_calls_and_convention_plugins() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"
+            include(":app", ":lib", ":core", ":mockwebserver")
+            project(":mockwebserver").name = "mockwebserver3"
+            "#,
+        )
+        .unwrap();
+        for p in ["app", "lib", "core", "mockwebserver", "core/ui"] {
+            std::fs::create_dir_all(root.join(p).join("src/main/kotlin")).unwrap();
+            std::fs::write(root.join(p).join("build.gradle.kts"), "").unwrap();
+        }
+        let cb = root.join("build-logic/convention");
+        std::fs::create_dir_all(cb.join("src/main/kotlin")).unwrap();
+        std::fs::write(
+            cb.join("build.gradle.kts"),
+            r#"
+            gradlePlugin { plugins { register("feature") {
+                id = "com.ex.feature"
+                implementationClass = "FeatureConventionPlugin"
+            } } }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            cb.join("src/main/kotlin/FeatureConventionPlugin.kt"),
+            r#"
+            import org.gradle.api.Plugin
+            import org.gradle.api.Project
+            class FeatureConventionPlugin : Plugin<Project> {
+                override fun apply(target: Project) {
+                    with(target) {
+                        dependencies { "api"(project(":core:ui")) }
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"
+            plugins { id("com.ex.feature") }
+            dependencies {
+                "friendsApi"(projects.lib)
+                add("ksp", project(":core"))
+                implementation(projects.mockwebserver3)
+            }
+            "#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let app = model.path_to_id[":app"];
+        let lib = model.path_to_id[":lib"];
+        let core = model.path_to_id[":core"];
+        let mws = model.path_to_id[":mockwebserver3"];
+        let ui = model.path_to_id[":core:ui"];
+
+        let deps = &model.module(app).unwrap().deps;
+        assert!(deps.iter().any(|d| d.target == lib && d.is_api), "\"friendsApi\" must be api: {deps:?}");
+        assert!(deps.iter().any(|d| d.target == core && !d.is_api), "add(\"ksp\", ...) must be non-api");
+        assert!(deps.iter().any(|d| d.target == mws), "renamed project accessor must resolve");
+        assert!(deps.iter().any(|d| d.target == ui && d.is_api), "convention plugin api dep: {deps:?}");
+        assert!(model.is_visible(app, ui));
+    }
+
+    #[test]
+    fn version_catalog_supports_ref_strictly_prefer_and_single_quotes() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::write(
+            root.join("gradle/libs.versions.toml"),
+            r#"[versions]
+kotlin = '2.1.0'
+
+[libraries]
+a = { module = 'com.ex:a', version = { ref = "kotlin" } }
+b = { module = 'com.ex:b', version = { strictly = "1.5" } }
+c = { module = 'com.ex:c', version = { prefer = "2.0" } }
+d = { module = 'com.ex:d', version.ref = "kotlin" }
+
+[plugins]
+feature = { id = 'com.ex.feature' }
+"#,
+        )
+        .unwrap();
+
+        let cat = parse_version_catalogs(root);
+        assert_eq!(cat.libraries.get("a").unwrap().2.as_deref(), Some("2.1.0"));
+        assert_eq!(cat.libraries.get("b").unwrap().2.as_deref(), Some("1.5"));
+        assert_eq!(cat.libraries.get("c").unwrap().2.as_deref(), Some("2.0"));
+        assert_eq!(cat.libraries.get("d").unwrap().2.as_deref(), Some("2.1.0"));
+        assert_eq!(cat.plugins.get("feature").map(|s| s.as_str()), Some("com.ex.feature"));
+    }
+
+    #[test]
+    fn tier1_export_multi_source_set_and_isapi_load() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        for p in [
+            "app/src/main/kotlin",
+            "app/src/main/res",
+            "app/src/commonTest/kotlin",
+            "core/src/main/kotlin",
+            "test-utils/src/main/kotlin",
+        ] {
+            std::fs::create_dir_all(root.join(p)).unwrap();
+        }
+        std::fs::create_dir_all(root.join(".knav")).unwrap();
+        let json = root.join(".knav/project.json");
+        std::fs::write(
+            &json,
+            r#"{
+  "version": 1,
+  "modules": [
+    {
+      "path": ":app",
+      "directory": "app",
+      "namespace": "com.ex.app",
+      "isAndroid": true,
+      "sourceSets": [
+        {"name":"main","kind":"main","sourceDirectories":["app/src/main/kotlin"],"resourceDirectories":["app/src/main/res"],
+         "moduleDependencies":[{"module":":core","isApi":true}],"libraries":[]},
+        {"name":"commonTest","kind":"test","sourceDirectories":["app/src/commonTest/kotlin"],
+         "moduleDependencies":[{"module":":test-utils","isApi":false}]}
+      ]
+    },
+    {"path":":core","directory":"core","sourceSets":[{"name":"main","kind":"main","sourceDirectories":["core/src/main/kotlin"]}]},
+    {"path":":test-utils","directory":"test-utils","sourceSets":[{"name":"main","kind":"main","sourceDirectories":["test-utils/src/main/kotlin"]}]}
+  ]
+}"#,
+        )
+        .unwrap();
+
+        let mut model = crate::json_model::load_model_json(root, &json).unwrap();
+        model.finalize_graphs();
+        let app = model.path_to_id[":app"];
+        let core = model.path_to_id[":core"];
+        let tu = model.path_to_id[":test-utils"];
+        let app_mod = model.module(app).unwrap();
+        assert_eq!(app_mod.source_sets.len(), 2, "main + commonTest");
+        assert!(app_mod.deps.iter().any(|d| d.target == core && d.is_api));
+        assert!(app_mod.deps.iter().any(|d| d.target == tu && d.is_test));
+        assert!(model.is_visible(app, core));
+        assert!(!model.is_visible(app, tu), "test dep must not leak into main visibility");
     }
 
     #[test]

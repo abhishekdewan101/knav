@@ -978,6 +978,7 @@ impl LspEngine {
                     range: self.span_to_lsp_range(decl.file, span),
                 }))
             }
+            ResolvedTarget::AndroidNamespace { .. } => None,
             ResolvedTarget::TypeParam { decl, span, .. } => {
                 Some(GotoDefinitionResponse::Scalar(Location {
                     uri: path_to_uri(&self.index.get_file(decl.file)?.path)?,
