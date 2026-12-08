@@ -259,7 +259,13 @@ impl AndroidResourceIndex {
         let canon = canon_best_effort(path);
         self.entries.retain(|e| e.file != path && e.file != canon);
         if text_override.is_some() || canon.is_file() {
-            index_single_res_file(module_id, namespace, &canon, text_override, &mut self.entries);
+            index_single_res_file(
+                module_id,
+                namespace,
+                &canon,
+                text_override,
+                &mut self.entries,
+            );
         }
         self.rebuild_maps();
     }
@@ -497,6 +503,10 @@ fn parse_xml_ids(
             &owned
         }
     };
+    // Avoid a full XML parse when the file cannot declare any id.
+    if !text.contains("@+id/") {
+        return;
+    }
     let Ok(doc) = roxmltree::Document::parse(&text) else {
         return;
     };
@@ -579,7 +589,12 @@ mod tests {
             vec![res.clone()],
         )]);
 
-        let app_name = idx.lookup(Some("com.example.app"), ResourceKind::String, "app_name", &[0]);
+        let app_name = idx.lookup(
+            Some("com.example.app"),
+            ResourceKind::String,
+            "app_name",
+            &[0],
+        );
         assert_eq!(app_name.len(), 1);
         assert_eq!(app_name[0].line, 1);
         assert_eq!(app_name[0].value_preview.as_deref(), Some("Now in Android"));
@@ -595,7 +610,15 @@ mod tests {
     fn indexes_styleables_menu_ids_namespaces_and_animator_distinctly() {
         let tmp = tempdir().unwrap();
         let res = tmp.path().join("res");
-        for d in ["values", "menu", "layout", "anim", "animator"] {
+        for d in [
+            "values",
+            "menu",
+            "layout",
+            "anim",
+            "animator",
+            "navigation",
+            "drawable",
+        ] {
             std::fs::create_dir_all(res.join(d)).unwrap();
         }
         std::fs::write(
@@ -624,6 +647,16 @@ mod tests {
     tools:id="@+id/fake_tools_id"/>"#,
         )
         .unwrap();
+        std::fs::write(
+            res.join("navigation/nav.xml"),
+            r#"<navigation xmlns:android="http://schemas.android.com/apk/res/android"><fragment android:id="@+id/nav_fragment"/></navigation>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("drawable/sel.xml"),
+            r#"<selector xmlns:android="http://schemas.android.com/apk/res/android"><item android:id="@+id/drawable_state"/></selector>"#,
+        )
+        .unwrap();
         std::fs::write(res.join("anim/fade.xml"), "<alpha/>").unwrap();
         std::fs::write(res.join("animator/flip.xml"), "<objectAnimator/>").unwrap();
 
@@ -634,15 +667,48 @@ mod tests {
                 .len(),
             1
         );
-        assert_eq!(idx.lookup(None, ResourceKind::Attr, "badgeColor", &[0]).len(), 1);
-        assert!(idx.lookup(None, ResourceKind::Attr, "android_textColor", &[0]).is_empty());
-        assert_eq!(idx.lookup(None, ResourceKind::Id, "action_search", &[0]).len(), 1);
-        assert_eq!(idx.lookup(None, ResourceKind::Id, "real_root", &[0]).len(), 1);
+        assert_eq!(
+            idx.lookup(None, ResourceKind::Attr, "badgeColor", &[0])
+                .len(),
+            1
+        );
+        assert!(
+            idx.lookup(None, ResourceKind::Attr, "android_textColor", &[0])
+                .is_empty()
+        );
+        assert_eq!(
+            idx.lookup(None, ResourceKind::Id, "action_search", &[0])
+                .len(),
+            1
+        );
+        assert_eq!(
+            idx.lookup(None, ResourceKind::Id, "real_root", &[0]).len(),
+            1
+        );
         assert_eq!(idx.lookup(None, ResourceKind::Id, "header", &[0]).len(), 1);
-        assert!(idx.lookup(None, ResourceKind::Id, "fake_tools_id", &[0]).is_empty());
+        assert!(
+            idx.lookup(None, ResourceKind::Id, "fake_tools_id", &[0])
+                .is_empty()
+        );
+        assert_eq!(
+            idx.lookup(None, ResourceKind::Id, "nav_fragment", &[0])
+                .len(),
+            1
+        );
+        assert_eq!(
+            idx.lookup(None, ResourceKind::Id, "drawable_state", &[0])
+                .len(),
+            1
+        );
 
-        assert!(idx.lookup(None, ResourceKind::Anim, "flip", &[0]).is_empty());
-        assert_eq!(idx.lookup(None, ResourceKind::Animator, "flip", &[0]).len(), 1);
+        assert!(
+            idx.lookup(None, ResourceKind::Anim, "flip", &[0])
+                .is_empty()
+        );
+        assert_eq!(
+            idx.lookup(None, ResourceKind::Animator, "flip", &[0]).len(),
+            1
+        );
         assert_eq!(idx.lookup(None, ResourceKind::Anim, "fade", &[0]).len(), 1);
     }
 }

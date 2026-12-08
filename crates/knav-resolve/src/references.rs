@@ -1,7 +1,7 @@
 use crate::resolve::{
-    collect_receiver_simple_names, enclosing_instance_type_chain, expand_typealias, is_subtype_of,
-    resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode, resolve_type_target_with_mode,
-    ResolveMode, ResolvedTarget, TargetIdentity,
+    ResolveMode, ResolvedTarget, TargetIdentity, collect_receiver_simple_names,
+    enclosing_instance_type_chain, expand_typealias, is_subtype_of, resolve_at,
+    resolve_at_with_mode, resolve_occurrence_with_mode, resolve_type_target_with_mode,
 };
 use crate::types::TypeExpr;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
@@ -47,15 +47,22 @@ pub fn find_references(
     };
 
     match target {
-        ResolvedTarget::TypeParam {
-            decl, name, span,
-        } => find_references_for_type_param(idx, decl.file, &name, span, include_declaration),
+        ResolvedTarget::TypeParam { decl, name, span } => {
+            find_references_for_type_param(idx, decl.file, &name, span, include_declaration)
+        }
         ResolvedTarget::LocalVar {
             file,
             binding_idx,
             name,
             span: decl_span,
-        } => find_references_for_local(idx, file, binding_idx, &name, decl_span, include_declaration),
+        } => find_references_for_local(
+            idx,
+            file,
+            binding_idx,
+            &name,
+            decl_span,
+            include_declaration,
+        ),
 
         ResolvedTarget::AndroidNamespace { .. } => Vec::new(),
 
@@ -102,7 +109,11 @@ pub fn find_references(
                     local
                 })
                 .collect();
-            out.sort_by(|a, b| a.path.cmp(&b.path).then(a.span.start_byte.cmp(&b.span.start_byte)));
+            out.sort_by(|a, b| {
+                a.path
+                    .cmp(&b.path)
+                    .then(a.span.start_byte.cmp(&b.span.start_byte))
+            });
             out
         }
 
@@ -147,7 +158,11 @@ pub fn find_references(
                     local
                 })
                 .collect();
-            out.sort_by(|a, b| a.path.cmp(&b.path).then(a.span.start_byte.cmp(&b.span.start_byte)));
+            out.sort_by(|a, b| {
+                a.path
+                    .cmp(&b.path)
+                    .then(a.span.start_byte.cmp(&b.span.start_byte))
+            });
             out
         }
 
@@ -164,7 +179,14 @@ pub fn find_references(
                 .enumerate()
                 .find(|(_, l)| l.decl_span == span)
             {
-                find_references_for_local(idx, decl.file, bi, &param_name, span, include_declaration)
+                find_references_for_local(
+                    idx,
+                    decl.file,
+                    bi,
+                    &param_name,
+                    span,
+                    include_declaration,
+                )
             } else {
                 Vec::new()
             }
@@ -272,7 +294,8 @@ fn find_references_for_local(
                     let ff = idx.file(fam_did.file);
                     if let Some(flb) = ff.summary.locals.iter().find(|l| l.decl_span == mp.span) {
                         for occ in &ff.summary.occurrences {
-                            if occ.name != name || !flb.scope_span.contains_byte(occ.span.start_byte)
+                            if occ.name != name
+                                || !flb.scope_span.contains_byte(occ.span.start_byte)
                             {
                                 continue;
                             }
@@ -330,7 +353,11 @@ fn find_references_for_local(
         }
     }
 
-    out.sort_by(|a, b| a.path.cmp(&b.path).then(a.span.start_byte.cmp(&b.span.start_byte)));
+    out.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then(a.span.start_byte.cmp(&b.span.start_byte))
+    });
     out.dedup_by(|a, b| a.file_id == b.file_id && a.span == b.span);
     out
 }
@@ -459,7 +486,11 @@ pub fn find_references_for_decl(
         })
         .collect();
 
-    out.sort_by(|a, b| a.path.cmp(&b.path).then(a.span.start_byte.cmp(&b.span.start_byte)));
+    out.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then(a.span.start_byte.cmp(&b.span.start_byte))
+    });
     out.dedup_by(|a, b| a.file_id == b.file_id && a.span == b.span);
     out
 }
@@ -538,8 +569,9 @@ pub fn type_hierarchy_supertypes(idx: &WorkspaceIndex, type_decl: DeclId) -> Vec
 }
 
 fn is_valid_decl_id(idx: &WorkspaceIndex, did: DeclId) -> bool {
-    idx.get_file(did.file)
-        .map_or(false, |f| !f.is_deleted && (did.idx as usize) < f.summary.decls.len())
+    idx.get_file(did.file).map_or(false, |f| {
+        !f.is_deleted && (did.idx as usize) < f.summary.decls.len()
+    })
 }
 
 fn type_hierarchy_supertypes_with_mode(
@@ -578,9 +610,13 @@ fn type_hierarchy_supertypes_with_mode(
                     mode,
                     0,
                 );
-                if let Some(ResolvedTarget::WorkspaceDecl(real_sid)) =
-                    resolve_type_target_with_mode(idx, sid.file, &expanded.base, idx.decl(sid).parent_idx, mode)
-                {
+                if let Some(ResolvedTarget::WorkspaceDecl(real_sid)) = resolve_type_target_with_mode(
+                    idx,
+                    sid.file,
+                    &expanded.base,
+                    idx.decl(sid).parent_idx,
+                    mode,
+                ) {
                     sid = real_sid;
                 }
             }
@@ -619,8 +655,14 @@ fn type_hierarchy_subtypes_with_mode(
                 // Follow typealias chains (`typealias BaseAlias = RealBase; class Impl : BaseAlias`)
                 if visited_aliases.insert(cand) {
                     if let Some(ref rhs) = cd.return_type {
-                        let expanded =
-                            expand_typealias(idx, cand.file, &TypeExpr::parse(rhs), cd.parent_idx, mode, 0);
+                        let expanded = expand_typealias(
+                            idx,
+                            cand.file,
+                            &TypeExpr::parse(rhs),
+                            cd.parent_idx,
+                            mode,
+                            0,
+                        );
                         if matches!(
                             resolve_type_target_with_mode(idx, cand.file, &expanded.base, cd.parent_idx, mode),
                             Some(ResolvedTarget::WorkspaceDecl(tid)) if tid == type_decl
@@ -707,8 +749,22 @@ fn receiver_types_override_compatible(
         (None, None) => true,
         (Some(_), None) | (None, Some(_)) => false,
         (Some(ra), Some(rb)) => {
-            let ea = expand_typealias(idx, file_a, &TypeExpr::parse(ra), enc_a, ResolveMode::Strict, 0);
-            let eb = expand_typealias(idx, file_b, &TypeExpr::parse(rb), enc_b, ResolveMode::Strict, 0);
+            let ea = expand_typealias(
+                idx,
+                file_a,
+                &TypeExpr::parse(ra),
+                enc_a,
+                ResolveMode::Strict,
+                0,
+            );
+            let eb = expand_typealias(
+                idx,
+                file_b,
+                &TypeExpr::parse(rb),
+                enc_b,
+                ResolveMode::Strict,
+                0,
+            );
             if let (
                 Some(ResolvedTarget::WorkspaceDecl(da)),
                 Some(ResolvedTarget::WorkspaceDecl(db)),
@@ -756,8 +812,22 @@ fn params_signature_compatible(
             return false;
         }
         if let (Some(ta), Some(tb)) = (pa.type_ref.as_deref(), pb.type_ref.as_deref()) {
-            let ea = expand_typealias(idx, file_a, &TypeExpr::parse(ta), enc_a, ResolveMode::Strict, 0);
-            let eb = expand_typealias(idx, file_b, &TypeExpr::parse(tb), enc_b, ResolveMode::Strict, 0);
+            let ea = expand_typealias(
+                idx,
+                file_a,
+                &TypeExpr::parse(ta),
+                enc_a,
+                ResolveMode::Strict,
+                0,
+            );
+            let eb = expand_typealias(
+                idx,
+                file_b,
+                &TypeExpr::parse(tb),
+                enc_b,
+                ResolveMode::Strict,
+                0,
+            );
             // Kotlin function types erase to `FunctionN` (ignoring optional parameter labels like
             // `(value: Int) -> Unit` vs `(Int) -> Unit`)!
             if ea.base.contains("->") && eb.base.contains("->") {
@@ -787,6 +857,23 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
     family.insert(target);
 
     let d = idx.decl(target);
+
+    // Constructors share their owner's FQN/name: unify them with the type so class rename and
+    // references treat constructor call sites as part of the same symbol.
+    if d.kind.is_type() {
+        for &m in idx.members_of(target) {
+            if idx.decl(m).kind == DeclKind::Constructor {
+                family.insert(m);
+            }
+        }
+    } else if d.kind == DeclKind::Constructor {
+        if let Some(pidx) = d.parent_idx {
+            family.insert(DeclId {
+                file: target.file,
+                idx: pidx,
+            });
+        }
+    }
 
     // KMP `expect` / `actual` unification: link same-FQN `expect`/`actual` peers across source sets
     // (`commonMain`, `jvmMain`, `androidMain`, `iosMain`, etc.) for types, top-level functions/properties,
@@ -854,64 +941,67 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
         idx: parent_idx,
     };
 
-    let matches_override_sig_with_subst =
-        |m: DeclId, ref_m: DeclId, subst: Option<&[(String, String)]>, require_kt_override: bool| -> bool {
-            let md = idx.decl(m);
-            let rd = idx.decl(ref_m);
-            if md.name != rd.name || md.kind != rd.kind || md.visibility == Visibility::Private {
-                return false;
-            }
-            if require_kt_override
-                && idx.file(m.file).summary.language == knav_syntax::SourceLanguage::Kotlin
-                && matches!(md.kind, DeclKind::Function | DeclKind::Property)
-                && !md.modifiers.is_override
-            {
-                return false;
-            }
-            if !receiver_types_override_compatible(
+    let matches_override_sig_with_subst = |m: DeclId,
+                                           ref_m: DeclId,
+                                           subst: Option<&[(String, String)]>,
+                                           require_kt_override: bool|
+     -> bool {
+        let md = idx.decl(m);
+        let rd = idx.decl(ref_m);
+        if md.name != rd.name || md.kind != rd.kind || md.visibility == Visibility::Private {
+            return false;
+        }
+        if require_kt_override
+            && idx.file(m.file).summary.language == knav_syntax::SourceLanguage::Kotlin
+            && matches!(md.kind, DeclKind::Function | DeclKind::Property)
+            && !md.modifiers.is_override
+        {
+            return false;
+        }
+        if !receiver_types_override_compatible(
+            idx,
+            m.file,
+            md.parent_idx,
+            md.receiver_type.as_deref(),
+            ref_m.file,
+            rd.parent_idx,
+            rd.receiver_type.as_deref(),
+        ) {
+            return false;
+        }
+        if let Some(map) = subst.filter(|s| !s.is_empty()) {
+            let substituted_ref_params: Vec<knav_syntax::ParamSummary> = rd
+                .params
+                .iter()
+                .map(|p| {
+                    let mut cloned = p.clone();
+                    if let Some(ref tr) = cloned.type_ref {
+                        cloned.type_ref = Some(TypeExpr::parse(tr).substitute(map).format());
+                    }
+                    cloned
+                })
+                .collect();
+            params_signature_compatible(
                 idx,
                 m.file,
                 md.parent_idx,
-                md.receiver_type.as_deref(),
+                &md.params,
                 ref_m.file,
                 rd.parent_idx,
-                rd.receiver_type.as_deref(),
-            ) {
-                return false;
-            }
-            if let Some(map) = subst.filter(|s| !s.is_empty()) {
-                let substituted_ref_params: Vec<knav_syntax::ParamSummary> = rd
-                    .params
-                    .iter()
-                    .map(|p| {
-                        let mut cloned = p.clone();
-                        if let Some(ref tr) = cloned.type_ref {
-                            cloned.type_ref = Some(TypeExpr::parse(tr).substitute(map).format());
-                        }
-                        cloned
-                    })
-                    .collect();
-                params_signature_compatible(
-                    idx,
-                    m.file,
-                    md.parent_idx,
-                    &md.params,
-                    ref_m.file,
-                    rd.parent_idx,
-                    &substituted_ref_params,
-                )
-            } else {
-                params_signature_compatible(
-                    idx,
-                    m.file,
-                    md.parent_idx,
-                    &md.params,
-                    ref_m.file,
-                    rd.parent_idx,
-                    &rd.params,
-                )
-            }
-        };
+                &substituted_ref_params,
+            )
+        } else {
+            params_signature_compatible(
+                idx,
+                m.file,
+                md.parent_idx,
+                &md.params,
+                ref_m.file,
+                rd.parent_idx,
+                &rd.params,
+            )
+        }
+    };
 
     // Track which member in `family` represents each visited type so supertype/subtype generic
     // substitution always compares against the actual member on `origin`!
@@ -940,10 +1030,10 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
     while let Some(origin) = type_queue.pop() {
         let origin_member = member_on_type.get(&origin).copied().unwrap_or(target);
         let origin_md = idx.decl(origin_member);
-        let origin_is_kt_non_override =
-            idx.file(origin.file).summary.language == knav_syntax::SourceLanguage::Kotlin
-                && matches!(origin_md.kind, DeclKind::Function | DeclKind::Property)
-                && !origin_md.modifiers.is_override;
+        let origin_is_kt_non_override = idx.file(origin.file).summary.language
+            == knav_syntax::SourceLanguage::Kotlin
+            && matches!(origin_md.kind, DeclKind::Function | DeclKind::Property)
+            && !origin_md.modifiers.is_override;
 
         // Walk up transitive supertypes of `origin` (skip when `origin_member` is a Kotlin member
         // without `override`, which can never override a supertype member!).
@@ -1144,7 +1234,10 @@ fn overrides_binary_supertype_member(
 }
 
 /// Call hierarchy: find all functions/classes that call `target_decl` across all modules.
-pub fn call_hierarchy_incoming(idx: &WorkspaceIndex, target_decl: DeclId) -> Vec<CallHierarchyEdge> {
+pub fn call_hierarchy_incoming(
+    idx: &WorkspaceIndex,
+    target_decl: DeclId,
+) -> Vec<CallHierarchyEdge> {
     let refs = find_references_for_decl(idx, target_decl, false);
     let mut grouped: FxHashMap<DeclId, Vec<TextSpan>> = FxHashMap::default();
 
@@ -1191,7 +1284,10 @@ pub fn call_hierarchy_incoming(idx: &WorkspaceIndex, target_decl: DeclId) -> Vec
 }
 
 /// Call hierarchy: find all workspace functions/constructors called from inside `source_decl`.
-pub fn call_hierarchy_outgoing(idx: &WorkspaceIndex, source_decl: DeclId) -> Vec<CallHierarchyEdge> {
+pub fn call_hierarchy_outgoing(
+    idx: &WorkspaceIndex,
+    source_decl: DeclId,
+) -> Vec<CallHierarchyEdge> {
     let f = idx.file(source_decl.file);
     let mut grouped: FxHashMap<DeclId, Vec<TextSpan>> = FxHashMap::default();
 
@@ -1251,6 +1347,19 @@ pub fn can_rename_at(
         .ok_or_else(|| "No renameable symbol at cursor".to_string())?;
     let target = resolve_at_with_mode(idx, file_id, line, col, ResolveMode::Strict)
         .ok_or_else(|| "No renameable symbol at cursor".to_string())?;
+    // A constructor shares its owner's name; renaming at a constructor call must rename the type.
+    let target = match target {
+        ResolvedTarget::WorkspaceDecl(did) if idx.decl(did).kind == DeclKind::Constructor => {
+            match idx.decl(did).parent_idx {
+                Some(pidx) => ResolvedTarget::WorkspaceDecl(DeclId {
+                    file: did.file,
+                    idx: pidx,
+                }),
+                None => ResolvedTarget::WorkspaceDecl(did),
+            }
+        }
+        other => other,
+    };
 
     let target_orig_name = match &target {
         ResolvedTarget::BinarySymbol { fqn, .. } => {
@@ -1298,8 +1407,10 @@ pub fn can_rename_at(
                         .copied()
                         .filter(|&other| {
                             other != *did
-                                && ((d.kind.is_type() && idx.decl(other).kind == DeclKind::Function)
-                                    || (d.kind == DeclKind::Function && idx.decl(other).kind.is_type()))
+                                && ((d.kind.is_type()
+                                    && idx.decl(other).kind == DeclKind::Function)
+                                    || (d.kind == DeclKind::Function
+                                        && idx.decl(other).kind.is_type()))
                         })
                         .collect();
                     if !opposing.is_empty() {
@@ -1376,10 +1487,9 @@ pub fn can_rename_at(
             } else {
                 FxHashSet::default()
             };
-            let has_non_family_same_fqn = idx
-                .fqn_to_decls
-                .get(&d.fqn)
-                .map_or(false, |v| v.iter().any(|sib| !family_for_overload.contains(sib)));
+            let has_non_family_same_fqn = idx.fqn_to_decls.get(&d.fqn).map_or(false, |v| {
+                v.iter().any(|sib| !family_for_overload.contains(sib))
+            });
             let has_any_overload = d.kind == DeclKind::Function
                 && (has_non_family_same_fqn || !potential_overloads.is_empty());
             if has_any_overload {
@@ -1499,14 +1609,14 @@ pub fn can_rename_at(
             check_param_overload_collision(idx, *decl, param_name)?;
             param_name.clone()
         }
-        ResolvedTarget::TypeParam {
-            decl, name, span,
-        } => {
+        ResolvedTarget::TypeParam { decl, name, span } => {
             if idx.file(decl.file).is_external {
                 return Err("Cannot rename type parameter inside external library file".to_string());
             }
             if is_hard_keyword(name) {
-                return Err(format!("Cannot rename type parameter `{name}`: it is a hard keyword"));
+                return Err(format!(
+                    "Cannot rename type parameter `{name}`: it is a hard keyword"
+                ));
             }
             let _ = span;
             name.clone()
@@ -1534,35 +1644,12 @@ pub fn plan_rename(
     new_name: &str,
 ) -> Result<Vec<RenameEdit>, String> {
     if !is_valid_identifier(new_name) {
-        return Err(format!("`{new_name}` is not a valid Kotlin/Java identifier"));
+        return Err(format!(
+            "`{new_name}` is not a valid Kotlin/Java identifier"
+        ));
     }
 
     let (target, _occ_span, target_orig_name) = can_rename_at(idx, file_id, line, col)?;
-
-    // Renaming a type parameter must not capture an existing type in scope (e.g. `T` -> `State`
-    // while `State` is imported), which would silently re-bind existing references.
-    if let ResolvedTarget::TypeParam { name, .. } = &target {
-        if new_name != name {
-            let enclosing = idx
-                .file(file_id)
-                .summary
-                .occurrence_at(line, col)
-                .and_then(|(_, o)| o.enclosing_decl);
-            if let Some(t) = resolve_type_target_with_mode(
-                idx,
-                file_id,
-                new_name,
-                enclosing,
-                ResolveMode::Strict,
-            ) {
-                if !matches!(&t, ResolvedTarget::TypeParam { name: n, .. } if n == name) {
-                    return Err(format!(
-                        "Cannot rename type parameter `{name}` to `{new_name}`: the name is already in scope"
-                    ));
-                }
-            }
-        }
-    }
 
     let refs = match &target {
         ResolvedTarget::WorkspaceDecl(did) => find_references_for_decl(idx, *did, true),
@@ -1590,14 +1677,49 @@ pub fn plan_rename(
                 Vec::new()
             }
         }
-        ResolvedTarget::TypeParam {
-            decl, name, span,
-        } => find_references_for_type_param(idx, decl.file, name, *span, true),
+        ResolvedTarget::TypeParam { decl, name, span } => {
+            find_references_for_type_param(idx, decl.file, name, *span, true)
+        }
         _ => Vec::new(),
     };
 
     if refs.is_empty() {
         return Err("No references found to rename".to_string());
+    }
+
+    // Renaming a type parameter must not capture an existing type in scope at the cursor OR at
+    // any reference site (e.g. `T` -> `State` while `State` is imported, or an inner `<State>`).
+    if let ResolvedTarget::TypeParam { name, .. } = &target {
+        if new_name != name {
+            let cursor_enclosing = idx
+                .file(file_id)
+                .summary
+                .occurrence_at(line, col)
+                .and_then(|(_, o)| o.enclosing_decl);
+            let mut scopes: Vec<Option<u32>> = vec![cursor_enclosing];
+            for r in &refs {
+                if let Some(o) = idx
+                    .file(r.file_id)
+                    .summary
+                    .occurrences
+                    .iter()
+                    .find(|o| o.span == r.span)
+                {
+                    scopes.push(o.enclosing_decl);
+                }
+            }
+            for enc in scopes {
+                if let Some(t) =
+                    resolve_type_target_with_mode(idx, file_id, new_name, enc, ResolveMode::Strict)
+                {
+                    if !matches!(&t, ResolvedTarget::TypeParam { name: n, .. } if n == name) {
+                        return Err(format!(
+                            "Cannot rename type parameter `{name}` to `{new_name}`: the name is already in scope"
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     // Check if renaming a declaration that shares its FQN with other NON-family declarations
@@ -1606,10 +1728,9 @@ pub fn plan_rename(
         ResolvedTarget::WorkspaceDecl(did) => {
             let d = idx.decl(*did);
             let family = collect_override_family(idx, *did);
-            idx.fqn_to_decls.get(&d.fqn).map_or(false, |v| {
-                v.iter()
-                    .any(|sib| !family.contains(sib) && idx.decl(*sib).kind != DeclKind::Constructor)
-            })
+            idx.fqn_to_decls
+                .get(&d.fqn)
+                .map_or(false, |v| v.iter().any(|sib| !family.contains(sib)))
         }
         _ => false,
     };
@@ -1664,7 +1785,10 @@ pub fn plan_rename(
 }
 
 fn arity_range(params: &[ParamSummary]) -> (usize, usize) {
-    let min_req = params.iter().filter(|p| !p.has_default && !p.is_vararg).count();
+    let min_req = params
+        .iter()
+        .filter(|p| !p.has_default && !p.is_vararg)
+        .count();
     let max_p = if params.iter().any(|p| p.is_vararg) {
         usize::MAX
     } else {
@@ -1694,8 +1818,22 @@ fn receivers_may_collide(
         (None, None) => true,
         (Some(_), None) | (None, Some(_)) => false,
         (Some(ra), Some(rb)) => {
-            let ea = expand_typealias(idx, file_a, &TypeExpr::parse(ra), enc_a, ResolveMode::Strict, 0);
-            let eb = expand_typealias(idx, file_b, &TypeExpr::parse(rb), enc_b, ResolveMode::Strict, 0);
+            let ea = expand_typealias(
+                idx,
+                file_a,
+                &TypeExpr::parse(ra),
+                enc_a,
+                ResolveMode::Strict,
+                0,
+            );
+            let eb = expand_typealias(
+                idx,
+                file_b,
+                &TypeExpr::parse(rb),
+                enc_b,
+                ResolveMode::Strict,
+                0,
+            );
             // Resolve workspace receiver types by DeclId first so distinct named companion objects
             // (`Alpha.Factory` vs `Beta.Factory`) or same-named unrelated classes never falsely collide!
             if let (
@@ -1724,18 +1862,22 @@ fn receivers_may_collide(
             if sa == sb {
                 return true;
             }
-            let is_wild = |s: &str| {
-                s == "Any" || (s.len() == 1 && s.chars().all(|c| c.is_ascii_uppercase()))
-            };
+            let is_wild =
+                |s: &str| s == "Any" || (s.len() == 1 && s.chars().all(|c| c.is_ascii_uppercase()));
             if is_wild(sa) || is_wild(sb) {
                 return true;
             }
             let a_supers = collect_receiver_simple_names(idx, file_a, enc_a, &ea);
-            if a_supers.iter().any(|s| normalize_param_simple_type(s) == sb) {
+            if a_supers
+                .iter()
+                .any(|s| normalize_param_simple_type(s) == sb)
+            {
                 return true;
             }
             let b_supers = collect_receiver_simple_names(idx, file_b, enc_b, &eb);
-            b_supers.iter().any(|s| normalize_param_simple_type(s) == sa)
+            b_supers
+                .iter()
+                .any(|s| normalize_param_simple_type(s) == sa)
         }
     }
 }
@@ -1780,7 +1922,11 @@ fn collect_potential_overloads(idx: &WorkspaceIndex, did: DeclId) -> Vec<(DeclId
             let mut up_q = type_hierarchy_supertypes_with_mode(idx, owner, ResolveMode::Strict);
             while let Some(sup) = up_q.pop() {
                 if hierarchy_types.insert(sup) {
-                    up_q.extend(type_hierarchy_supertypes_with_mode(idx, sup, ResolveMode::Strict));
+                    up_q.extend(type_hierarchy_supertypes_with_mode(
+                        idx,
+                        sup,
+                        ResolveMode::Strict,
+                    ));
                 }
             }
             for sub in collect_all_subtypes_with_mode(idx, owner, ResolveMode::Strict) {
@@ -1889,9 +2035,15 @@ fn collect_potential_overloads(idx: &WorkspaceIndex, did: DeclId) -> Vec<(DeclId
                                 file_brings_decl_in_unqualified_scope(idx, fid, member_id)
                                     && file_brings_decl_in_unqualified_scope(idx, fid, other)
                             }) || (md.parent_idx.is_some()
-                                && file_brings_decl_in_unqualified_scope(idx, member_id.file, other))
+                                && file_brings_decl_in_unqualified_scope(
+                                    idx,
+                                    member_id.file,
+                                    other,
+                                ))
                                 || (od.parent_idx.is_some()
-                                    && file_brings_decl_in_unqualified_scope(idx, other.file, member_id));
+                                    && file_brings_decl_in_unqualified_scope(
+                                        idx, other.file, member_id,
+                                    ));
                             if co_in_scope {
                                 candidates.push(other);
                             }
@@ -1955,15 +2107,24 @@ fn collect_potential_overloads(idx: &WorkspaceIndex, did: DeclId) -> Vec<(DeclId
                 ResolveMode::Strict,
                 0,
             );
-            if let Some(ResolvedTarget::WorkspaceDecl(recv_type_id)) =
-                resolve_type_target_with_mode(idx, member_id.file, &r_exp.base, md.parent_idx, ResolveMode::Strict)
-            {
+            if let Some(ResolvedTarget::WorkspaceDecl(recv_type_id)) = resolve_type_target_with_mode(
+                idx,
+                member_id.file,
+                &r_exp.base,
+                md.parent_idx,
+                ResolveMode::Strict,
+            ) {
                 let mut rtypes = FxHashSet::default();
                 rtypes.insert(recv_type_id);
-                let mut up_q = type_hierarchy_supertypes_with_mode(idx, recv_type_id, ResolveMode::Strict);
+                let mut up_q =
+                    type_hierarchy_supertypes_with_mode(idx, recv_type_id, ResolveMode::Strict);
                 while let Some(sup) = up_q.pop() {
                     if rtypes.insert(sup) {
-                        up_q.extend(type_hierarchy_supertypes_with_mode(idx, sup, ResolveMode::Strict));
+                        up_q.extend(type_hierarchy_supertypes_with_mode(
+                            idx,
+                            sup,
+                            ResolveMode::Strict,
+                        ));
                     }
                 }
                 for sub in collect_all_subtypes_with_mode(idx, recv_type_id, ResolveMode::Strict) {
@@ -1992,11 +2153,12 @@ fn collect_potential_overloads(idx: &WorkspaceIndex, did: DeclId) -> Vec<(DeclId
                 continue;
             }
             // Member vs Extension pair is already receiver-filtered above; for same-side pairs check receivers
-            let is_member_vs_ext =
-                (md.parent_idx.is_some() && md.receiver_type.is_none() && sd.receiver_type.is_some())
-                    || (sd.parent_idx.is_some()
-                        && sd.receiver_type.is_none()
-                        && md.receiver_type.is_some());
+            let is_member_vs_ext = (md.parent_idx.is_some()
+                && md.receiver_type.is_none()
+                && sd.receiver_type.is_some())
+                || (sd.parent_idx.is_some()
+                    && sd.receiver_type.is_none()
+                    && md.receiver_type.is_some());
             if !is_member_vs_ext
                 && !receivers_may_collide(
                     idx,
@@ -2034,11 +2196,7 @@ fn hosts_can_share_dispatch_scope(idx: &WorkspaceIndex, ha: DeclId, hb: DeclId) 
     false
 }
 
-fn file_brings_decl_in_unqualified_scope(
-    idx: &WorkspaceIndex,
-    fid: FileId,
-    did: DeclId,
-) -> bool {
+fn file_brings_decl_in_unqualified_scope(idx: &WorkspaceIndex, fid: FileId, did: DeclId) -> bool {
     let rf = idx.file(fid);
     let df = idx.file(did.file);
     let d = idx.decl(did);
@@ -2111,23 +2269,21 @@ fn check_param_overload_collision(
             let cf = idx.file(cfid);
             for co in &cf.summary.occurrences {
                 if co.name == param_name && co.kind == OccKind::NamedArg {
-                    let hits_watch = match resolve_occurrence_with_mode(
-                        idx,
-                        cfid,
-                        co,
-                        ResolveMode::Strict,
-                    ) {
-                        Some(ResolvedTarget::NamedParam { decl, .. }) => watch_set.contains(&decl),
-                        Some(ResolvedTarget::WorkspaceDecl(prop_did)) => {
-                            idx.decl(prop_did).parent_idx.map_or(false, |pi| {
-                                watch_set.contains(&DeclId {
-                                    file: prop_did.file,
-                                    idx: pi,
+                    let hits_watch =
+                        match resolve_occurrence_with_mode(idx, cfid, co, ResolveMode::Strict) {
+                            Some(ResolvedTarget::NamedParam { decl, .. }) => {
+                                watch_set.contains(&decl)
+                            }
+                            Some(ResolvedTarget::WorkspaceDecl(prop_did)) => {
+                                idx.decl(prop_did).parent_idx.map_or(false, |pi| {
+                                    watch_set.contains(&DeclId {
+                                        file: prop_did.file,
+                                        idx: pi,
+                                    })
                                 })
-                            })
-                        }
-                        _ => false,
-                    };
+                            }
+                            _ => false,
+                        };
                     if hits_watch {
                         return Err(format!(
                             "Cannot safely rename parameter `{param_name}` of overloaded `{}` while ambiguous named-argument call sites exist",

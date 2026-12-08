@@ -160,7 +160,7 @@ Before and after any change, run the 5-stage automated regression gate:
 ```
 
 This verifies:
-1. All 61 unit, E2E LSP, Zed query compile, autocomplete, and adversarial regression tests (`cargo test --workspace`)
+1. All 100 unit, E2E LSP, Zed query compile, autocomplete, and adversarial regression tests (`cargo test --workspace`)
 2. Clean release build (`cargo build --release`)
 3. Real `android/nowinandroid` ground-truth navigation assertions (9/9) + performance/memory/accuracy gate ([`benchmarks/nowinandroid_gate.json`](benchmarks/nowinandroid_gate.json))
 4. Generation of a 250-module Compose + Java + Android synthetic monorepo
@@ -179,7 +179,7 @@ Run `knav` against all 6 open-source Android / Kotlin / KMP repos (**NowInAndroi
 
 ## Documentation for Contributors & AI Agents
 
-- **[`AGENTS.md`](AGENTS.md)** — Authoritative engineering & handoff guide for AI coding agents and contributors: crate map, semantic/rename invariants, autocomplete engine, cache versioning (`WORKSPACE_CACHE_VERSION = 11`, `CACHE_FORMAT_VERSION = 11`), Tree-sitter CST & Kotlin `@Metadata` quirks, macOS ARM64 reinstall rule, known boundaries / future roadmap, and test/gate workflows.
+- **[`AGENTS.md`](AGENTS.md)** — Authoritative engineering & handoff guide for AI coding agents and contributors: crate map, semantic/rename invariants, autocomplete engine, cache versioning (`WORKSPACE_CACHE_VERSION = 12`, `CACHE_FORMAT_VERSION = 14`), Tree-sitter CST & Kotlin `@Metadata` quirks, macOS ARM64 reinstall rule, known boundaries / future roadmap, and test/gate workflows.
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Deep-dive architecture and data flow across all 8 crates and editor integrations.
 
 ## License
