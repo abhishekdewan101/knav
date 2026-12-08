@@ -308,7 +308,10 @@ impl<'a> JavaCtx<'a> {
                         if ann == "@Override" || ann.ends_with(".Override") {
                             mods.is_override = true;
                         }
-                        if ann == "@Deprecated" || ann.starts_with("@Deprecated(") || ann.contains(".Deprecated") {
+                        if ann == "@Deprecated"
+                            || ann.starts_with("@Deprecated(")
+                            || ann.contains(".Deprecated")
+                        {
                             mods.is_deprecated = true;
                         }
                     } else {
@@ -615,12 +618,9 @@ impl<'a> JavaCtx<'a> {
                             let mut cc = comp.walk();
                             for sub in comp.children(&mut cc) {
                                 match sub.kind() {
-                                    "identifier" => self.push_pattern_binding(
-                                        sub,
-                                        ty.clone(),
-                                        scope,
-                                        enclosing,
-                                    ),
+                                    "identifier" => {
+                                        self.push_pattern_binding(sub, ty.clone(), scope, enclosing)
+                                    }
                                     "underscore_pattern" => {}
                                     "record_pattern" => self.walk_node(sub, enclosing),
                                     _ => {
@@ -780,7 +780,11 @@ impl<'a> JavaCtx<'a> {
         let nn = node.child_by_field_name("name");
         let name = nn
             .map(|n| self.text(n).to_string())
-            .or_else(|| enclosing.and_then(|p| self.decls.get(p as usize)).map(|d| d.name.clone()))
+            .or_else(|| {
+                enclosing
+                    .and_then(|p| self.decls.get(p as usize))
+                    .map(|d| d.name.clone())
+            })
             .unwrap_or_else(|| "constructor".to_string());
         let name_span = nn.map(|n| self.span(n)).unwrap_or(full_span);
         let fqn = enclosing
@@ -953,12 +957,13 @@ impl<'a> JavaCtx<'a> {
                             | "array_creation_expression"
                     )
                 });
-                let init_hint = value_node
-                    .and_then(|v| self.extract_java_chain(v))
-                    .map(|segments| InitExprHint::Chain {
-                        segments,
-                        last_is_call,
-                    });
+                let init_hint =
+                    value_node
+                        .and_then(|v| self.extract_java_chain(v))
+                        .map(|segments| InitExprHint::Chain {
+                            segments,
+                            last_is_call,
+                        });
                 if let Some(nn) = ch.child_by_field_name("name") {
                     let name = self.text(nn).to_string();
                     let span = self.span(nn);
@@ -1008,12 +1013,13 @@ impl<'a> JavaCtx<'a> {
                             .filter(|t| t != "var");
                         let name_node = res.child_by_field_name("name");
                         let val_node = res.child_by_field_name("value");
-                        let init_hint = val_node
-                            .and_then(|v| self.extract_java_chain(v))
-                            .map(|segments| InitExprHint::Chain {
-                                segments,
-                                last_is_call: false,
-                            });
+                        let init_hint =
+                            val_node
+                                .and_then(|v| self.extract_java_chain(v))
+                                .map(|segments| InitExprHint::Chain {
+                                    segments,
+                                    last_is_call: false,
+                                });
                         let visible_from = res.end_byte() as u32;
                         if let Some(nn) = name_node {
                             let name = self.text(nn).to_string();
@@ -1377,11 +1383,7 @@ impl<'a> JavaCtx<'a> {
                         v.push(ft.to_string());
                     }
                 }
-                if v.is_empty() {
-                    None
-                } else {
-                    Some(v)
-                }
+                if v.is_empty() { None } else { Some(v) }
             }
             "method_invocation" => {
                 let mut v = node
@@ -1391,11 +1393,7 @@ impl<'a> JavaCtx<'a> {
                 if let Some(n) = node.child_by_field_name("name") {
                     v.push(self.text(n).to_string());
                 }
-                if v.is_empty() {
-                    None
-                } else {
-                    Some(v)
-                }
+                if v.is_empty() { None } else { Some(v) }
             }
             "object_creation_expression" => {
                 let ty = node.child_by_field_name("type")?;

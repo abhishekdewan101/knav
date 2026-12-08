@@ -353,7 +353,8 @@ impl<'a> KtCtx<'a> {
         let mut name_node = None;
         let mut supertypes = Vec::new();
         let mut params = Vec::new();
-        let mut ctor_props: Vec<(Node, String, Option<String>, Visibility, DeclModifiers)> = Vec::new();
+        let mut ctor_props: Vec<(Node, String, Option<String>, Visibility, DeclModifiers)> =
+            Vec::new();
 
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
@@ -813,7 +814,9 @@ impl<'a> KtCtx<'a> {
                     seen_params = true;
                     self.extract_fn_params(child, &mut params);
                 }
-                "user_type" | "nullable_type" | "function_type" if seen_params && return_type.is_none() => {
+                "user_type" | "nullable_type" | "function_type"
+                    if seen_params && return_type.is_none() =>
+                {
                     return_type = Some(clean_type_text(self.text(child)));
                 }
                 "function_body" => body_node = Some(child),
@@ -943,6 +946,7 @@ impl<'a> KtCtx<'a> {
         }
         let full_span = self.span(node);
         let name_span = kw_node.map(|n| self.span(n)).unwrap_or(full_span);
+        let (type_params, type_param_spans) = self.extract_type_params(node);
         let parent_name = enclosing
             .and_then(|p| self.decls.get(p as usize))
             .map(|d| d.name.clone())
@@ -963,8 +967,8 @@ impl<'a> KtCtx<'a> {
             modifiers: mods,
             parent_idx: enclosing,
             receiver_type: None,
-            type_params: Vec::new(),
-            type_param_spans: Vec::new(),
+            type_params,
+            type_param_spans,
             params: params.clone(),
             return_type: Some(parent_name.clone()),
             init_hint: None,
@@ -1002,6 +1006,7 @@ impl<'a> KtCtx<'a> {
             match ch.kind() {
                 "modifiers" => self.walk_modifiers_annotations(ch, Some(decl_idx), full_span),
                 "function_value_parameters" => self.walk_fn_params_refs(ch, Some(decl_idx)),
+                "type_parameters" => self.walk_type_params_bounds(ch, Some(decl_idx)),
                 "constructor_delegation_call" => {
                     // `: this(name = x)` or `: super(name = x)` -> emit NamedArg with parent/super callee hint!
                     let mut is_super = false;
@@ -1136,7 +1141,10 @@ impl<'a> KtCtx<'a> {
                         }),
                     )
                 } else {
-                    (vtype.clone().or_else(|| inferred_type.clone()), init_hint.clone())
+                    (
+                        vtype.clone().or_else(|| inferred_type.clone()),
+                        init_hint.clone(),
+                    )
                 };
                 self.locals.push(LocalBinding {
                     name: vname.clone(),
@@ -1447,7 +1455,11 @@ impl<'a> KtCtx<'a> {
                 "control_structure_body" if seen_else && else_body.is_none() => {
                     else_body = Some(ch);
                 }
-                _ if !seen_else && then_body.is_none() && cond_node.is_none() && is_code_node(ch) => {
+                _ if !seen_else
+                    && then_body.is_none()
+                    && cond_node.is_none()
+                    && is_code_node(ch) =>
+                {
                     cond_node = Some(ch);
                 }
                 _ => {}
@@ -1966,7 +1978,12 @@ impl<'a> KtCtx<'a> {
         }
     }
 
-    fn handle_lambda(&mut self, node: Node, enclosing: Option<u32>, callee_chain: Option<&[String]>) {
+    fn handle_lambda(
+        &mut self,
+        node: Node,
+        enclosing: Option<u32>,
+        callee_chain: Option<&[String]>,
+    ) {
         let scope_span = self.span(node);
         let mut explicit_params = false;
         let mut c = node.walk();
@@ -2074,7 +2091,9 @@ impl<'a> KtCtx<'a> {
             if ch.kind() == "lambda_parameters" {
                 let mut pc = ch.walk();
                 for p in ch.children(&mut pc) {
-                    if p.kind() == "variable_declaration" || p.kind() == "multi_variable_declaration" {
+                    if p.kind() == "variable_declaration"
+                        || p.kind() == "multi_variable_declaration"
+                    {
                         self.walk_var_decl_types(p, enclosing);
                     }
                 }
@@ -2270,12 +2289,7 @@ impl<'a> KtCtx<'a> {
     }
 
     /// Extract Kotlin 2.2 `context(name: Type, _: Type)` parameters and legacy `context(Type)` receivers (#13).
-    fn extract_context_params(
-        &mut self,
-        node: Node,
-        enclosing: Option<u32>,
-        owner_span: TextSpan,
-    ) {
+    fn extract_context_params(&mut self, node: Node, enclosing: Option<u32>, owner_span: TextSpan) {
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             match ch.kind() {
@@ -2537,7 +2551,9 @@ impl<'a> KtCtx<'a> {
                 let mut pc = ch.walk();
                 for sub in ch.children(&mut pc) {
                     match sub.kind() {
-                        "modifiers" => self.walk_modifiers_annotations(sub, enclosing, self.span(ch)),
+                        "modifiers" => {
+                            self.walk_modifiers_annotations(sub, enclosing, self.span(ch))
+                        }
                         "user_type" | "nullable_type" | "function_type" => {
                             self.walk_node(sub, enclosing);
                         }
@@ -2637,7 +2653,9 @@ impl<'a> KtCtx<'a> {
                         match sub.kind() {
                             "simple_identifier" => {}
                             "parameter" => self.walk_fn_params_refs(sub, enclosing),
-                            "modifiers" => self.walk_modifiers_annotations(sub, enclosing, self.span(ch)),
+                            "modifiers" => {
+                                self.walk_modifiers_annotations(sub, enclosing, self.span(ch))
+                            }
                             _ => self.walk_node(sub, enclosing),
                         }
                     }
@@ -2736,14 +2754,11 @@ impl<'a> KtCtx<'a> {
                 let mut segs = if reset_to_kclass {
                     vec!["KClass()".to_string()]
                 } else {
-                    lhs.and_then(|l| self.extract_chain_segments(l)).unwrap_or_default()
+                    lhs.and_then(|l| self.extract_chain_segments(l))
+                        .unwrap_or_default()
                 };
                 segs.extend(suffixes);
-                if segs.is_empty() {
-                    None
-                } else {
-                    Some(segs)
-                }
+                if segs.is_empty() { None } else { Some(segs) }
             }
             "call_expression" => {
                 let mut c = node.walk();
@@ -2751,7 +2766,10 @@ impl<'a> KtCtx<'a> {
                     if ch.kind() != "call_suffix" && is_code_node(ch) {
                         let mut segs = self.extract_chain_segments(ch)?;
                         if let Some(last) = segs.last_mut() {
-                            if last.chars().next().map_or(false, |c| c.is_ascii_uppercase())
+                            if last
+                                .chars()
+                                .next()
+                                .map_or(false, |c| c.is_ascii_uppercase())
                                 && !last.ends_with("()")
                             {
                                 last.push_str("()");
@@ -2877,9 +2895,16 @@ impl<'a> KtCtx<'a> {
                                         if let Some(segs) = self.extract_chain_segments(expr) {
                                             if matches!(
                                                 segs.last().map(|s| s.as_str()),
-                                                Some("mutableStateOf" | "mutableIntStateOf" | "mutableFloatStateOf" | "derivedStateOf")
+                                                Some(
+                                                    "mutableStateOf"
+                                                        | "mutableIntStateOf"
+                                                        | "mutableFloatStateOf"
+                                                        | "derivedStateOf"
+                                                )
                                             ) {
-                                                if let Some(arg_ty) = self.first_arg_simple_type(expr) {
+                                                if let Some(arg_ty) =
+                                                    self.first_arg_simple_type(expr)
+                                                {
                                                     return Some(InitExprHint::KnownType(format!(
                                                         "State<{arg_ty}>"
                                                     )));

@@ -2,7 +2,7 @@ use anyhow::Result;
 use knav_android::AndroidResourceIndex;
 use knav_binary::BinaryIndex;
 use knav_project::{ModuleId, SourceSetKind, WorkspaceModel};
-use knav_syntax::{parse_file, DeclKind, DeclSummary, ParsedFileSummary, SourceLanguage};
+use knav_syntax::{DeclKind, DeclSummary, ParsedFileSummary, SourceLanguage, parse_file};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -225,7 +225,9 @@ impl WorkspaceIndex {
 
         // Index `resValue(...)` declarations as synthetic Android resources (no Gradle build needed).
         for m in &project.modules {
-            let Some(ns) = m.namespace.as_deref() else { continue };
+            let Some(ns) = m.namespace.as_deref() else {
+                continue;
+            };
             for rv in &m.res_values {
                 let Some(kind) = knav_android::ResourceKind::from_r_class_name(&rv.kind) else {
                     continue;
@@ -253,7 +255,9 @@ impl WorkspaceIndex {
         // when `build/generated/` does not exist yet.
         let mut synthesized = false;
         for m in &project.modules {
-            let Some(ns) = m.namespace.as_deref() else { continue };
+            let Some(ns) = m.namespace.as_deref() else {
+                continue;
+            };
             if !m.build_config_fields.is_empty() {
                 let members = m
                     .build_config_fields
@@ -290,51 +294,72 @@ impl WorkspaceIndex {
                 });
                 synthesized = true;
             }
-            // Skip synthesis when AGP-generated binding sources are already indexed.
+            // Skip synthesis when AGP-generated binding sources for THIS module are already indexed.
             let has_generated_bindings = files.iter().any(|f| {
-                f.is_generated
+                f.module_id == m.id
+                    && f.is_generated
                     && f.path
                         .file_stem()
                         .map_or(false, |st| st.to_string_lossy().ends_with("Binding"))
             });
             if m.view_binding && !has_generated_bindings {
-                let mut seen_bindings: FxHashSet<String> = FxHashSet::default();
-                for layout_entry in android_res
+                // Pre-group ids by layout file once (avoids O(layouts x entries)).
+                let mut ids_by_file: FxHashMap<&std::path::Path, Vec<String>> =
+                    FxHashMap::default();
+                for e in android_res
                     .entries
                     .iter()
-                    .filter(|e| e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Layout)
+                    .filter(|e| e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Id)
                 {
+                    let v = ids_by_file.entry(e.file.as_path()).or_default();
+                    let c = camel_case(&e.name);
+                    if !v.contains(&c) {
+                        v.push(c);
+                    }
+                }
+                let mut seen_bindings: FxHashSet<String> = FxHashSet::default();
+                for layout_entry in android_res.entries.iter().filter(|e| {
+                    e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Layout
+                }) {
                     let binding = format!("{}Binding", pascal_case(&layout_entry.name));
                     if !seen_bindings.insert(binding.clone()) {
                         continue;
                     }
-                    let mut seen_ids: FxHashSet<String> = FxHashSet::default();
-                    let id_names: Vec<String> = android_res
-                        .entries
-                        .iter()
-                        .filter(|e| {
-                            e.module_id == m.id.0
-                                && e.kind == knav_android::ResourceKind::Id
-                                && e.file == layout_entry.file
-                        })
-                        .map(|e| camel_case(&e.name))
-                        .filter(|n| seen_ids.insert(n.clone()))
-                        .collect();
-                    let mut members = vec![knav_binary::BinaryMember::new(
-                        "rootView",
-                        false,
-                        false,
-                        false,
-                        false,
-                        false,
-                        false,
-                        None,
-                        Vec::new(),
-                        Vec::new(),
-                        &[],
-                        "android.view.View",
-                    )];
-                    for idn in &id_names {
+                    let id_names: &[String] = ids_by_file
+                        .get(layout_entry.file.as_path())
+                        .map(|v| v.as_slice())
+                        .unwrap_or(&[]);
+                    let mut members = vec![
+                        knav_binary::BinaryMember::new(
+                            "root",
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            None,
+                            Vec::new(),
+                            Vec::new(),
+                            &[],
+                            "android.view.View",
+                        ),
+                        knav_binary::BinaryMember::new(
+                            "rootView",
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            None,
+                            Vec::new(),
+                            Vec::new(),
+                            &[],
+                            "android.view.View",
+                        ),
+                    ];
+                    for idn in id_names {
                         members.push(knav_binary::BinaryMember::new(
                             idn.clone(),
                             false,
@@ -489,7 +514,12 @@ impl WorkspaceIndex {
                 if decl.kind.is_type() {
                     if decl.kind == DeclKind::TypeAlias {
                         if let Some(ref rhs) = decl.return_type {
-                            let rhs_base = rhs.split('<').next().unwrap_or(rhs).trim().trim_end_matches('?');
+                            let rhs_base = rhs
+                                .split('<')
+                                .next()
+                                .unwrap_or(rhs)
+                                .trim()
+                                .trim_end_matches('?');
                             let rhs_simple = rhs_base.rsplit('.').next().unwrap_or(rhs_base);
                             if !rhs_simple.is_empty() {
                                 self.subtypes_by_super
@@ -521,7 +551,8 @@ impl WorkspaceIndex {
                         // (`import com.a.BaseRepo as BR; class Impl : BR`)!
                         for imp in &f.summary.imports {
                             if imp.alias.as_deref() == Some(simple) {
-                                let target_simple = imp.path.rsplit('.').next().unwrap_or(&imp.path);
+                                let target_simple =
+                                    imp.path.rsplit('.').next().unwrap_or(&imp.path);
                                 if target_simple != simple {
                                     self.subtypes_by_super
                                         .entry(target_simple.to_string())
@@ -581,10 +612,7 @@ impl WorkspaceIndex {
             fid
         } else {
             let fid = FileId(self.files.len() as u32);
-            let module_id = self
-                .project
-                .module_for_path(&canon)
-                .unwrap_or(ModuleId(0));
+            let module_id = self.project.module_for_path(&canon).unwrap_or(ModuleId(0));
             let source_set = infer_source_set_kind(&canon);
             self.files.push(IndexedFile {
                 id: fid,
@@ -609,7 +637,11 @@ impl WorkspaceIndex {
     /// Remove a deleted file's declarations and occurrences from all lookup tables.
     pub fn remove_file(&mut self, path: &Path) {
         let canon = canonicalize_best_effort(path);
-        let Some(&fid) = self.path_to_file.get(&canon).or_else(|| self.path_to_file.get(path)) else {
+        let Some(&fid) = self
+            .path_to_file
+            .get(&canon)
+            .or_else(|| self.path_to_file.get(path))
+        else {
             return;
         };
         if !self.files[fid.0 as usize].is_external && !self.files[fid.0 as usize].is_deleted {
@@ -675,7 +707,12 @@ impl WorkspaceIndex {
                 let mut keys_to_remove: Vec<String> = Vec::new();
                 if decl.kind == DeclKind::TypeAlias {
                     if let Some(ref rhs) = decl.return_type {
-                        let rhs_base = rhs.split('<').next().unwrap_or(rhs).trim().trim_end_matches('?');
+                        let rhs_base = rhs
+                            .split('<')
+                            .next()
+                            .unwrap_or(rhs)
+                            .trim()
+                            .trim_end_matches('?');
                         let rhs_simple = rhs_base.rsplit('.').next().unwrap_or(rhs_base);
                         if !rhs_simple.is_empty() {
                             keys_to_remove.push(rhs_simple.to_string());
@@ -768,7 +805,12 @@ impl WorkspaceIndex {
             if decl.kind.is_type() {
                 if decl.kind == DeclKind::TypeAlias {
                     if let Some(ref rhs) = decl.return_type {
-                        let rhs_base = rhs.split('<').next().unwrap_or(rhs).trim().trim_end_matches('?');
+                        let rhs_base = rhs
+                            .split('<')
+                            .next()
+                            .unwrap_or(rhs)
+                            .trim()
+                            .trim_end_matches('?');
                         let rhs_simple = rhs_base.rsplit('.').next().unwrap_or(rhs_base);
                         if !rhs_simple.is_empty() {
                             self.subtypes_by_super

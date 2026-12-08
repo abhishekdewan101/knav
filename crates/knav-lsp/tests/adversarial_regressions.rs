@@ -1,12 +1,12 @@
 use knav_android::{AndroidResourceIndex, ResourceKind};
 use knav_index::{BuildOptions, DeclId};
-use knav_lsp::{dispatch_request, path_to_uri, LspEngine};
+use knav_lsp::{LspEngine, dispatch_request, path_to_uri};
 use knav_project::WorkspaceModel;
 use knav_resolve::{
-    find_implementations, find_references, plan_rename, resolve_at, resolve_at_with_mode,
-    ResolveMode, ResolvedTarget,
+    ResolveMode, ResolvedTarget, find_implementations, find_references, plan_rename, resolve_at,
+    resolve_at_with_mode,
 };
-use knav_syntax::{kotlin::parse_kotlin, DeclKind, Visibility};
+use knav_syntax::{DeclKind, Visibility, kotlin::parse_kotlin};
 use lsp_server::{ErrorCode, Request, RequestId};
 use lsp_types::*;
 use tempfile::tempdir;
@@ -19,7 +19,11 @@ fn c1_rename_never_corrupts_unrelated_or_opaque_receivers() {
     std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
     let kt = root.join("app/src/main/kotlin/com/ex");
     std::fs::create_dir_all(&kt).unwrap();
-    std::fs::write(root.join("app/build.gradle.kts"), r#"android { namespace = "com.ex" }"#).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex" }"#,
+    )
+    .unwrap();
     std::fs::write(
         kt.join("Models.kt"),
         r#"package com.ex
@@ -43,12 +47,19 @@ fun test(n: NewsItem, t: Topic, mystery: UnresolvedExternal) {
         },
     )
     .unwrap();
-    let fid = engine.index.file_id_for_path(&kt.join("Models.kt")).unwrap();
+    let fid = engine
+        .index
+        .file_id_for_path(&kt.join("Models.kt"))
+        .unwrap();
 
     // Rename `NewsItem.id` (line 1, col 24)
     let edits = plan_rename(&engine.index, fid, 1, 24, "newsId").unwrap();
     let lines: Vec<u32> = edits.iter().map(|e| e.span.start_line).collect();
-    assert_eq!(lines, vec![1, 4], "must only rename decl(1) and n.id(4), NOT t.id(5) or mystery.id(6): {edits:?}");
+    assert_eq!(
+        lines,
+        vec![1, 4],
+        "must only rename decl(1) and n.id(4), NOT t.id(5) or mystery.id(6): {edits:?}"
+    );
 }
 
 /// C2: Function parameter declaration can be hovered/renamed AND `onClick: () -> Unit` never hijacks 2-arg DSL call.
@@ -59,7 +70,11 @@ fn c2_param_rename_includes_decl_and_respects_lambda_arity() {
     std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
     let kt = root.join("app/src/main/kotlin/com/ex");
     std::fs::create_dir_all(&kt).unwrap();
-    std::fs::write(root.join("app/build.gradle.kts"), r#"android { namespace = "com.ex" }"#).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex" }"#,
+    )
+    .unwrap();
     std::fs::write(
         kt.join("Card.kt"),
         r#"package com.ex
@@ -97,7 +112,11 @@ fun Card(onClick: () -> Unit) {
 fn c3_cross_package_same_interface_name_isolated() {
     let tmp = tempdir().unwrap();
     let root = tmp.path();
-    std::fs::write(root.join("settings.gradle.kts"), r#"include(":modA", ":modB")"#).unwrap();
+    std::fs::write(
+        root.join("settings.gradle.kts"),
+        r#"include(":modA", ":modB")"#,
+    )
+    .unwrap();
 
     let a_kt = root.join("modA/src/main/kotlin/com/a");
     let b_kt = root.join("modB/src/main/kotlin/com/b");
@@ -134,10 +153,16 @@ fun useB(r: Repo) = r.load()
         },
     )
     .unwrap();
-    let fid_a = engine.index.file_id_for_path(&a_kt.join("RepoA.kt")).unwrap();
+    let fid_a = engine
+        .index
+        .file_id_for_path(&a_kt.join("RepoA.kt"))
+        .unwrap();
 
     let impls = find_implementations(&engine.index, fid_a, 1, 12);
-    let impl_names: Vec<&str> = impls.iter().map(|d| engine.index.decl(*d).name.as_str()).collect();
+    let impl_names: Vec<&str> = impls
+        .iter()
+        .map(|d| engine.index.decl(*d).name.as_str())
+        .collect();
     assert_eq!(impl_names, vec!["RepoImplA"]);
 
     let edits = plan_rename(&engine.index, fid_a, 1, 22, "fetch").unwrap();
@@ -183,7 +208,10 @@ fn c4_utf16_columns_for_emoji_and_cjk() {
         },
         work_done_progress_params: Default::default(),
     });
-    assert!(hover.is_some(), "hover at UTF-16 col {target_utf16} must succeed");
+    assert!(
+        hover.is_some(),
+        "hover at UTF-16 col {target_utf16} must succeed"
+    );
 
     let edit = engine
         .handle_rename(RenameParams {
@@ -232,7 +260,11 @@ fn c6_stale_hierarchy_data_does_not_panic() {
     let kt = root.join("app/src/main/kotlin/com/ex");
     std::fs::create_dir_all(&kt).unwrap();
     std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
-    std::fs::write(kt.join("A.kt"), "package com.ex\nfun a() { b() }\nfun b() {}\n").unwrap();
+    std::fs::write(
+        kt.join("A.kt"),
+        "package com.ex\nfun a() { b() }\nfun b() {}\n",
+    )
+    .unwrap();
 
     let mut engine = LspEngine::open_workspace(
         root,
@@ -323,7 +355,10 @@ fn c8_external_library_file_is_isolated_from_workspace_and_rename() {
         })
         .unwrap();
     if let WorkspaceSymbolResponse::Flat(list) = syms {
-        assert!(list.is_empty(), "external library file leaked into workspace/symbol: {list:?}");
+        assert!(
+            list.is_empty(),
+            "external library file leaked into workspace/symbol: {list:?}"
+        );
     }
 
     // Must refuse rename on external file
@@ -349,7 +384,11 @@ fn h1_compose_delegates_callable_refs_invoke_imported_r_and_modifiers() {
     let res = root.join("app/src/main/res/drawable");
     std::fs::create_dir_all(&kt).unwrap();
     std::fs::create_dir_all(&res).unwrap();
-    std::fs::write(root.join("app/build.gradle.kts"), r#"android { namespace = "com.ex" }"#).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex" }"#,
+    )
+    .unwrap();
     std::fs::write(res.join("ic_star.xml"), "<vector/>").unwrap();
     std::fs::write(
         kt.join("Screen.kt"),
@@ -396,11 +435,16 @@ fun Screen(vm: VM, uc: UseCase, pairs: Map<String, UiState>) {
         },
     )
     .unwrap();
-    let fid = engine.index.file_id_for_path(&kt.join("Screen.kt")).unwrap();
+    let fid = engine
+        .index
+        .file_id_for_path(&kt.join("Screen.kt"))
+        .unwrap();
 
     // 1. `by`-delegated `state.count` -> UiState.count (line 17, col 19)
     match resolve_at(&engine.index, fid, 17, 19).expect("state.count") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.UiState.count"),
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.UiState.count")
+        }
         other => panic!("expected UiState.count, got {other:?}"),
     }
 
@@ -412,7 +456,9 @@ fun Screen(vm: VM, uc: UseCase, pairs: Map<String, UiState>) {
 
     // 3. `uc()` -> UseCase.invoke (line 19, col 15)
     match resolve_at(&engine.index, fid, 19, 15).expect("uc()") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.UseCase.invoke"),
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.UseCase.invoke")
+        }
         other => panic!("expected UseCase.invoke, got {other:?}"),
     }
 
@@ -424,7 +470,9 @@ fun Screen(vm: VM, uc: UseCase, pairs: Map<String, UiState>) {
 
     // 5. Destructured lambda `(k, v) -> v.count` -> UiState.count (line 21, col 41)
     match resolve_at(&engine.index, fid, 21, 41).expect("v.count") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.UiState.count"),
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.UiState.count")
+        }
         other => panic!("expected UiState.count, got {other:?}"),
     }
 }
@@ -464,7 +512,10 @@ fn h2_protocol_compliance_did_close_and_keyword_rejection() {
         },
     );
     assert_eq!(bad_resp.id, RequestId::from(777));
-    assert_eq!(bad_resp.response_result.unwrap_err().code, ErrorCode::InvalidParams as i32);
+    assert_eq!(
+        bad_resp.response_result.unwrap_err().code,
+        ErrorCode::InvalidParams as i32
+    );
 
     // Unknown method returns MethodNotFound (-32601)
     let unk_resp = dispatch_request(
@@ -476,7 +527,10 @@ fn h2_protocol_compliance_did_close_and_keyword_rejection() {
         },
     );
     assert_eq!(unk_resp.id, RequestId::from(888));
-    assert_eq!(unk_resp.response_result.unwrap_err().code, ErrorCode::MethodNotFound as i32);
+    assert_eq!(
+        unk_resp.response_result.unwrap_err().code,
+        ErrorCode::MethodNotFound as i32
+    );
 
     // Unsaved ghost edit is discarded on didClose
     let canon = std::fs::canonicalize(kt.join("K.kt")).unwrap();
@@ -580,16 +634,23 @@ fun bump(c: Counter, o: Other) {
         },
     )
     .unwrap();
-    let fid = engine.index.file_id_for_path(&kt.join("Counter.kt")).unwrap();
+    let fid = engine
+        .index
+        .file_id_for_path(&kt.join("Counter.kt"))
+        .unwrap();
 
     // `c.count = 1` (line 4, col 7) -> Counter.count
     match resolve_at(&engine.index, fid, 4, 7).expect("c.count = 1") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Counter.count"),
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.Counter.count")
+        }
         other => panic!("expected Counter.count, got {other:?}"),
     }
     // `c.count += 2` (line 5, col 7) -> Counter.count
     match resolve_at(&engine.index, fid, 5, 7).expect("c.count += 2") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Counter.count"),
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.Counter.count")
+        }
         other => panic!("expected Counter.count, got {other:?}"),
     }
     // Rename Counter.count -> hits decl (line 1), write (line 4), += (line 5), read (line 7), NOT o.count (line 6)!
@@ -647,14 +708,23 @@ public class JParams {
         },
     )
     .unwrap();
-    let kfid = engine.index.file_id_for_path(&kt.join("Params.kt")).unwrap();
-    let jfid = engine.index.file_id_for_path(&jv.join("JParams.java")).unwrap();
+    let kfid = engine
+        .index
+        .file_id_for_path(&kt.join("Params.kt"))
+        .unwrap();
+    let jfid = engine
+        .index
+        .file_id_for_path(&jv.join("JParams.java"))
+        .unwrap();
 
     // Kotlin secondary ctor param `alt`: decl + this(alt) + alt.length = 3 non-overlapping edits
     let alt_edits = plan_rename(&engine.index, kfid, 2, 17, "altName").unwrap();
     assert_eq!(alt_edits.len(), 3, "alt_edits: {alt_edits:?}");
     for w in alt_edits.windows(2) {
-        assert!(w[0].span.end_byte <= w[1].span.start_byte, "overlapping edits: {w:?}");
+        assert!(
+            w[0].span.end_byte <= w[1].span.start_byte,
+            "overlapping edits: {w:?}"
+        );
     }
 
     // Kotlin function param `arg`: decl + arg.length = 2 edits
@@ -714,12 +784,19 @@ fun useUser() {
     )
     .unwrap();
     let ufid = engine.index.file_id_for_path(&kt.join("User.kt")).unwrap();
-    let cfid = engine.index.file_id_for_path(&kt.join("Caller.kt")).unwrap();
+    let cfid = engine
+        .index
+        .file_id_for_path(&kt.join("Caller.kt"))
+        .unwrap();
 
     // Rename `User.name` from its declaration -> touches:
     // User.kt decl (line 1), User.kt `$name` (line 2), Caller.kt `User(name = ...)` (line 2), Caller.kt `u.name` (line 3)!
     let user_edits = plan_rename(&engine.index, ufid, 1, 21, "fullName").unwrap();
-    assert_eq!(user_edits.len(), 4, "expected 4 edits for User.name, got {user_edits:?}");
+    assert_eq!(
+        user_edits.len(),
+        4,
+        "expected 4 edits for User.name, got {user_edits:?}"
+    );
 
     // Renaming from INSIDE the class body (`$name` on line 2, col 38) produces the EXACT same 4 edits!
     let body_edits = plan_rename(&engine.index, ufid, 2, 38, "fullName").unwrap();
@@ -727,8 +804,16 @@ fun useUser() {
 
     // Rename function param `msg` in `fun greet(msg: String)` -> touches decl, body, AND `greet(msg = "hi")` in Caller.kt!
     let msg_edits = plan_rename(&engine.index, ufid, 4, 11, "message").unwrap();
-    assert_eq!(msg_edits.len(), 3, "expected 3 edits for greet(msg), got {msg_edits:?}");
-    assert!(msg_edits.iter().any(|e| e.path.ends_with("Caller.kt") && e.span.start_line == 4));
+    assert_eq!(
+        msg_edits.len(),
+        3,
+        "expected 3 edits for greet(msg), got {msg_edits:?}"
+    );
+    assert!(
+        msg_edits
+            .iter()
+            .any(|e| e.path.ends_with("Caller.kt") && e.span.start_line == 4)
+    );
 
     // Renaming starting at the NamedArg `msg =` in Caller.kt (line 4, col 19) also works!
     let named_edits = plan_rename(&engine.index, cfid, 4, 19, "message").unwrap();
@@ -779,7 +864,10 @@ fun run(items: List<String>) {
         text_document: TextDocumentIdentifier { uri: uri.clone() },
         position: Position::new(3, 14),
     });
-    assert!(prep_alias.is_none(), "prepareRename must reject import alias usage");
+    assert!(
+        prep_alias.is_none(),
+        "prepareRename must reject import alias usage"
+    );
     assert!(plan_rename(&engine.index, fid, 3, 14, "Renamed").is_err());
 
     // Implicit lambda `it` (line 4, col 17) must be rejected by BOTH prepareRename and plan_rename!
@@ -829,21 +917,30 @@ fun test(pair: PairBox<Alpha, Beta>, box: BetaBox, flow: StateFlow<List<Beta>>) 
         },
     )
     .unwrap();
-    let fid = engine.index.file_id_for_path(&kt.join("Generics.kt")).unwrap();
+    let fid = engine
+        .index
+        .file_id_for_path(&kt.join("Generics.kt"))
+        .unwrap();
 
     // `pair.second.bVal` -> Beta.bVal (NOT Alpha!)
     match resolve_at(&engine.index, fid, 7, 25).expect("pair.second.bVal") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Beta.bVal"),
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.Beta.bVal")
+        }
         other => panic!("expected Beta.bVal, got {other:?}"),
     }
     // `box.items.first().bVal` (through `typealias BetaBox = ListBox<Beta>` + `List<T>` substitution!) -> Beta.bVal
     match resolve_at(&engine.index, fid, 8, 31).expect("box.items.first().bVal") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Beta.bVal"),
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.Beta.bVal")
+        }
         other => panic!("expected Beta.bVal, got {other:?}"),
     }
     // `state.value.first().bVal` (through `StateFlow<List<Beta>>.collectAsState()` preserving `List<Beta>`!) -> Beta.bVal
     match resolve_at(&engine.index, fid, 10, 33).expect("state.value.first().bVal") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Beta.bVal"),
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.Beta.bVal")
+        }
         other => panic!("expected Beta.bVal, got {other:?}"),
     }
 }
@@ -951,7 +1048,12 @@ fn r2_h6_l2_symlink_unsaved_deleted_and_lifecycle() {
         !engine.index.file(unsaved_fid).is_external,
         "unsaved new workspace file must NOT be marked external"
     );
-    assert!(!engine.index.search_symbols("BrandNewUnsaved", 10).is_empty());
+    assert!(
+        !engine
+            .index
+            .search_symbols("BrandNewUnsaved", 10)
+            .is_empty()
+    );
 
     // 2. Delete Doomed.kt from disk BEFORE sending watched-files DELETED using non-canonical path
     let doomed_path = kt.join("Doomed.kt");
@@ -970,8 +1072,14 @@ fn r2_h6_l2_symlink_unsaved_deleted_and_lifecycle() {
 
     // 3. New test file gets SourceSetKind::Test
     let test_file = root.join("app/src/test/kotlin/com/ex/MyTest.kt");
-    let test_fid = engine.index.update_file(&test_file, "package com.ex\nclass MyTest\n").unwrap();
-    assert_eq!(engine.index.file(test_fid).source_set, knav_project::SourceSetKind::Test);
+    let test_fid = engine
+        .index
+        .update_file(&test_file, "package com.ex\nclass MyTest\n")
+        .unwrap();
+    assert_eq!(
+        engine.index.file(test_fid).source_set,
+        knav_project::SourceSetKind::Test
+    );
 
     // 4. didSave on a non-open file does NOT leak into open_docs
     let keep_uri = path_to_uri(&kt.join("Keep.kt")).unwrap();
@@ -1038,7 +1146,10 @@ class Child(private val repo: Repo) : First, Second {
         },
     )
     .unwrap();
-    let fid = engine.index.file_id_for_path(&kt.join("Advanced.kt")).unwrap();
+    let fid = engine
+        .index
+        .file_id_for_path(&kt.join("Advanced.kt"))
+        .unwrap();
 
     // M2 + L1: `derivedPeer.title` infers `derivedPeer: JavaPeer` (unannotated member prop!)
     // AND skips `private String title` to resolve to `public String getTitle()`!
@@ -1059,19 +1170,25 @@ class Child(private val repo: Repo) : First, Second {
 
     // M3: `this@Secret.hidden` resolves to Secret.hidden (visible inside inner class!)
     match resolve_at(&engine.index, fid, 6, 44).expect("this@Secret.hidden") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Secret.hidden"),
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.Secret.hidden")
+        }
         other => panic!("expected Secret.hidden, got {other:?}"),
     }
 
     // M3: `super<Second>.ping()` resolves to Second.ping (NOT First.ping!)
     match resolve_at(&engine.index, fid, 12, 46).expect("super<Second>.ping") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Second.ping"),
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.Second.ping")
+        }
         other => panic!("expected Second.ping, got {other:?}"),
     }
 
     // M3: `super.pong()` resolves to Second.pong (2nd supertype!)
     match resolve_at(&engine.index, fid, 13, 36).expect("super.pong") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Second.pong"),
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.Second.pong")
+        }
         other => panic!("expected Second.pong, got {other:?}"),
     }
 }
@@ -1160,7 +1277,10 @@ class Child : Base() {
         },
     )
     .unwrap();
-    let sfid = engine.index.file_id_for_path(&kt.join("Service.kt")).unwrap();
+    let sfid = engine
+        .index
+        .file_id_for_path(&kt.join("Service.kt"))
+        .unwrap();
     let cfid = engine.index.file_id_for_path(&kt.join("Child.kt")).unwrap();
 
     // Renaming `fetch(id: Int)` (line 3, col 9) must touch ONLY line 3 and line 7 (`s.fetch(42)`), NOT line 2 or line 6!
@@ -1218,19 +1338,26 @@ fun unrelated() {
         },
     )
     .unwrap();
-    let afid = engine.index.file_id_for_path(&ka.join("AlphaConfig.kt")).unwrap();
+    let afid = engine
+        .index
+        .file_id_for_path(&ka.join("AlphaConfig.kt"))
+        .unwrap();
 
     // Renaming AlphaConfig.SECRET must NOT touch unimported BetaNoImport.kt!
     let secret_edits = plan_rename(&engine.index, afid, 1, 44, "NEW_SECRET").unwrap();
     assert!(
-        secret_edits.iter().all(|e| e.path.ends_with("AlphaConfig.kt")),
+        secret_edits
+            .iter()
+            .all(|e| e.path.ends_with("AlphaConfig.kt")),
         "BetaNoImport.kt leaked into SECRET rename: {secret_edits:?}"
     );
 
     // Renaming AlphaUser.username must NOT touch unimported BetaNoImport.kt!
     let user_edits = plan_rename(&engine.index, afid, 2, 23, "loginName").unwrap();
     assert!(
-        user_edits.iter().all(|e| e.path.ends_with("AlphaConfig.kt")),
+        user_edits
+            .iter()
+            .all(|e| e.path.ends_with("AlphaConfig.kt")),
         "BetaNoImport.kt leaked into username rename: {user_edits:?}"
     );
 }
@@ -1284,20 +1411,39 @@ fun testVm() {
     )
     .unwrap();
     let mfid = engine.index.file_id_for_path(&ka.join("Model.kt")).unwrap();
-    let tfid = engine.index.file_id_for_path(&kb.join("VmTest.kt")).unwrap();
+    let tfid = engine
+        .index
+        .file_id_for_path(&kb.join("VmTest.kt"))
+        .unwrap();
 
     // C4: Renaming top-level `val tag` (line 1, col 5) must NOT touch `@MyAnn(tag = "annVal")` (line 5)!
     let tag_edits = plan_rename(&engine.index, mfid, 1, 5, "globalTag2").unwrap();
-    assert_eq!(tag_edits.len(), 1, "tag_edits corrupted annotation: {tag_edits:?}");
+    assert_eq!(
+        tag_edits.len(),
+        1,
+        "tag_edits corrupted annotation: {tag_edits:?}"
+    );
 
     // C4: Renaming top-level `val heading` (line 2, col 5) must NOT touch `: Base(heading = "sub")` (line 6)!
     let heading_edits = plan_rename(&engine.index, mfid, 2, 5, "globalHeading2").unwrap();
-    assert_eq!(heading_edits.len(), 1, "heading_edits corrupted super-ctor: {heading_edits:?}");
+    assert_eq!(
+        heading_edits.len(),
+        1,
+        "heading_edits corrupted super-ctor: {heading_edits:?}"
+    );
 
     // C5: Renaming `private val repo` in `MyVm` (line 7, col 24) MUST edit Model.kt decl + body AND VmTest.kt `MyVm(repo = "fake")`!
     let repo_edits = plan_rename(&engine.index, mfid, 7, 24, "repository").unwrap();
-    assert_eq!(repo_edits.len(), 3, "expected 3 edits for private val repo, got {repo_edits:?}");
-    assert!(repo_edits.iter().any(|e| e.path.ends_with("VmTest.kt") && e.span.start_line == 3));
+    assert_eq!(
+        repo_edits.len(),
+        3,
+        "expected 3 edits for private val repo, got {repo_edits:?}"
+    );
+    assert!(
+        repo_edits
+            .iter()
+            .any(|e| e.path.ends_with("VmTest.kt") && e.span.start_line == 3)
+    );
 
     // C5: Renaming starting from `VmTest.kt` `repo =` (line 3, col 19) edits the exact same 3 sites!
     let from_test = plan_rename(&engine.index, tfid, 3, 19, "repository").unwrap();
@@ -1409,31 +1555,54 @@ fun exercise(p: Person, s: LoadState, q: QueryBuilder, jb: JBox<Alpha, Beta>) {
         },
     )
     .unwrap();
-    let fid = engine.index.file_id_for_path(&kt.join("Features.kt")).unwrap();
+    let fid = engine
+        .index
+        .file_id_for_path(&kt.join("Features.kt"))
+        .unwrap();
 
     // H5: unqualified `TAG` inside `selfTag()` (line 3, col 29) + `Token.DEFAULT.raw` + `Token.create().raw`
     match resolve_at(&engine.index, fid, 3, 29).expect("selfTag TAG") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Token.Companion.TAG"),
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.Token.Companion.TAG")
+        }
         other => panic!("expected Token.Companion.TAG, got {other:?}"),
     }
     let raw_refs = knav_resolve::find_references(&engine.index, fid, 2, 17, true);
-    assert_eq!(raw_refs.len(), 3, "expected 3 refs for Token.raw (decl + DEFAULT.raw + create().raw), got {raw_refs:?}");
+    assert_eq!(
+        raw_refs.len(),
+        3,
+        "expected 3 refs for Token.raw (decl + DEFAULT.raw + create().raw), got {raw_refs:?}"
+    );
 
     // H6: `Screen.state` accessed from `Inner` and anonymous `object : ClickListener`
     let state_refs = knav_resolve::find_references(&engine.index, fid, 13, 9, true);
-    assert_eq!(state_refs.len(), 3, "expected 3 refs for Screen.state, got {state_refs:?}");
+    assert_eq!(
+        state_refs.len(),
+        3,
+        "expected 3 refs for Screen.state, got {state_refs:?}"
+    );
 
     // H7: `Marker` refs include decl + `<T : Marker>` (class + fun) + `List<Marker>` + `for (item: Marker)` + `{ elem: Marker -> }` = 6
     let marker_refs = knav_resolve::find_references(&engine.index, fid, 20, 11, true);
-    assert_eq!(marker_refs.len(), 6, "expected 6 refs for Marker, got {marker_refs:?}");
+    assert_eq!(
+        marker_refs.len(),
+        6,
+        "expected 6 refs for Marker, got {marker_refs:?}"
+    );
 
     // H8: `p.copy(fullName = "Bob")` resolves & renames `Person.fullName`!
     let fn_edits = plan_rename(&engine.index, fid, 28, 23, "displayName").unwrap();
-    assert_eq!(fn_edits.len(), 2, "expected 2 edits for Person.fullName (decl + copy named arg), got {fn_edits:?}");
+    assert_eq!(
+        fn_edits.len(),
+        2,
+        "expected 2 edits for Person.fullName (decl + copy named arg), got {fn_edits:?}"
+    );
 
     // M1: comment before initializer (`val x = /* comment */ Loaded("ok")`) -> `x.payload` resolves!
     match resolve_at(&engine.index, fid, 43, 16).expect("x.payload") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Loaded.payload"),
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.Loaded.payload")
+        }
         other => panic!("expected Loaded.payload, got {other:?}"),
     }
 
@@ -1444,7 +1613,9 @@ fun exercise(p: Person, s: LoadState, q: QueryBuilder, jb: JBox<Alpha, Beta>) {
         (51, 26, "post-guard s.payload"),
     ] {
         match resolve_at(&engine.index, fid, line, col).expect(label) {
-            ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Loaded.payload"),
+            ResolvedTarget::WorkspaceDecl(d) => {
+                assert_eq!(engine.index.decl(d).fqn, "com.ex.Loaded.payload")
+            }
             other => panic!("expected Loaded.payload for {label}, got {other:?}"),
         }
     }
@@ -1452,14 +1623,19 @@ fun exercise(p: Person, s: LoadState, q: QueryBuilder, jb: JBox<Alpha, Beta>) {
     // M3: `q.filter().customField` resolves to `FilteredResult.customField` (NOT shadowed by stdlib `.filter()`!)
     match resolve_at(&engine.index, fid, 47, 25).expect("q.filter().customField") {
         ResolvedTarget::WorkspaceDecl(d) => {
-            assert_eq!(engine.index.decl(d).fqn, "com.ex.FilteredResult.customField");
+            assert_eq!(
+                engine.index.decl(d).fqn,
+                "com.ex.FilteredResult.customField"
+            );
         }
         other => panic!("expected FilteredResult.customField, got {other:?}"),
     }
 
     // M4: Java generic `JBox<Alpha, Beta>.second.betaProp` resolves to `Beta.betaProp`!
     match resolve_at(&engine.index, fid, 48, 25).expect("jb.second.betaProp") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.Beta.betaProp"),
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.ex.Beta.betaProp")
+        }
         other => panic!("expected Beta.betaProp, got {other:?}"),
     }
 
@@ -1483,7 +1659,10 @@ fun exercise(p: Person, s: LoadState, q: QueryBuilder, jb: JBox<Alpha, Beta>) {
     match resolve_at(&engine.index, fid, 49, 24).expect("R.string.added_later after watch update") {
         ResolvedTarget::AndroidResource { name, entries, .. } => {
             assert_eq!(name, "added_later");
-            assert_eq!(entries[0].value_preview.as_deref(), Some("Added Dynamically"));
+            assert_eq!(
+                entries[0].value_preview.as_deref(),
+                Some("Added Dynamically")
+            );
         }
         other => panic!("expected AndroidResource added_later, got {other:?}"),
     }
@@ -1502,8 +1681,16 @@ fn semantic_tokens_composable_suspend_extension_smartcast_and_utf16() {
     let res = root.join("app/src/main/res/values");
     std::fs::create_dir_all(&kt).unwrap();
     std::fs::create_dir_all(&res).unwrap();
-    std::fs::write(root.join("app/build.gradle.kts"), r#"android { namespace = "com.ex" }"#).unwrap();
-    std::fs::write(res.join("strings.xml"), r#"<resources><string name="hi">Hi</string></resources>"#).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        res.join("strings.xml"),
+        r#"<resources><string name="hi">Hi</string></resources>"#,
+    )
+    .unwrap();
 
     std::fs::write(
         kt.join("Screen.kt"),
@@ -1542,19 +1729,39 @@ fun Screen(state: UiState) {
 
     let raw = collect_semantic_tokens(&engine.index, fid);
     // `@Composable` call `Card(title = label)` has COMPOSABLE modifier
-    assert!(raw.iter().any(|t| t.span.start_line == 14 && (t.modifiers & MOD_COMPOSABLE) != 0));
+    assert!(
+        raw.iter()
+            .any(|t| t.span.start_line == 14 && (t.modifiers & MOD_COMPOSABLE) != 0)
+    );
     // Named argument `title =` has PARAMETER + MOD_NAMED_ARG
-    assert!(raw.iter().any(|t| t.span.start_line == 14 && t.token_type == TOK_PARAMETER && (t.modifiers & MOD_NAMED_ARG) != 0));
+    assert!(raw.iter().any(|t| t.span.start_line == 14
+        && t.token_type == TOK_PARAMETER
+        && (t.modifiers & MOD_NAMED_ARG) != 0));
     // Extension `.fancy()` has MOD_EXTENSION
-    assert!(raw.iter().any(|t| t.span.start_line == 13 && (t.modifiers & MOD_EXTENSION) != 0));
+    assert!(
+        raw.iter()
+            .any(|t| t.span.start_line == 13 && (t.modifiers & MOD_EXTENSION) != 0)
+    );
     // `suspend fun loadData` has MOD_ASYNC
-    assert!(raw.iter().any(|t| t.span.start_line == 5 && (t.modifiers & MOD_ASYNC) != 0));
+    assert!(
+        raw.iter()
+            .any(|t| t.span.start_line == 5 && (t.modifiers & MOD_ASYNC) != 0)
+    );
     // `var count` has MOD_MUTABLE
-    assert!(raw.iter().any(|t| t.span.start_line == 10 && (t.modifiers & MOD_MUTABLE) != 0));
+    assert!(
+        raw.iter()
+            .any(|t| t.span.start_line == 10 && (t.modifiers & MOD_MUTABLE) != 0)
+    );
     // `R.string.hi` has MOD_ANDROID_RESOURCE
-    assert!(raw.iter().any(|t| t.span.start_line == 11 && (t.modifiers & MOD_ANDROID_RESOURCE) != 0));
+    assert!(
+        raw.iter()
+            .any(|t| t.span.start_line == 11 && (t.modifiers & MOD_ANDROID_RESOURCE) != 0)
+    );
     // `state` inside `if (state is Ready)` has MOD_SMART_CAST
-    assert!(raw.iter().any(|t| t.span.start_line == 13 && (t.modifiers & MOD_SMART_CAST) != 0));
+    assert!(
+        raw.iter()
+            .any(|t| t.span.start_line == 13 && (t.modifiers & MOD_SMART_CAST) != 0)
+    );
 
     // Full LSP handler produces valid UTF-16 delta-encoded tokens
     let resp = engine
@@ -1738,11 +1945,17 @@ public class JOuter {
     .unwrap();
     let afid = engine.index.file_id_for_path(&ka.join("Alpha.kt")).unwrap();
     let bfid = engine.index.file_id_for_path(&kb.join("Beta.kt")).unwrap();
-    let jfid = engine.index.file_id_for_path(&jv.join("JOuter.java")).unwrap();
+    let jfid = engine
+        .index
+        .file_id_for_path(&jv.join("JOuter.java"))
+        .unwrap();
 
     // H3: `com.b.SubWithoutImport : Base` MUST NOT link to unimported `com.a.Base`!
     let impls = knav_resolve::find_implementations(&engine.index, afid, 1, 11);
-    assert!(impls.is_empty(), "cross-package leak in find_implementations: {impls:?}");
+    assert!(
+        impls.is_empty(),
+        "cross-package leak in find_implementations: {impls:?}"
+    );
     let sub_decl = DeclId { file: bfid, idx: 0 };
     assert!(
         knav_resolve::type_hierarchy_supertypes(&engine.index, sub_decl).is_empty(),
@@ -1756,12 +1969,19 @@ public class JOuter {
         resolve_at_with_mode(&engine.index, afid, 6, 21, ResolveMode::Strict).is_none(),
         "static Nested leaked Outer.secret!"
     );
-    match resolve_at_with_mode(&engine.index, afid, 7, 20, ResolveMode::Strict).expect("Nested TAG") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.Outer.Companion.TAG"),
+    match resolve_at_with_mode(&engine.index, afid, 7, 20, ResolveMode::Strict).expect("Nested TAG")
+    {
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.a.Outer.Companion.TAG")
+        }
         other => panic!("expected Outer.Companion.TAG, got {other:?}"),
     }
-    match resolve_at_with_mode(&engine.index, afid, 10, 20, ResolveMode::Strict).expect("Inner secret") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.Outer.secret"),
+    match resolve_at_with_mode(&engine.index, afid, 10, 20, ResolveMode::Strict)
+        .expect("Inner secret")
+    {
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.a.Outer.secret")
+        }
         other => panic!("expected Outer.secret, got {other:?}"),
     }
 
@@ -1771,25 +1991,36 @@ public class JOuter {
         resolve_at_with_mode(&engine.index, jfid, 5, 29, ResolveMode::Strict).is_none(),
         "Java StaticNested leaked instField!"
     );
-    match resolve_at_with_mode(&engine.index, jfid, 6, 28, ResolveMode::Strict).expect("Java STATIC_VAL") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.JOuter.STATIC_VAL"),
+    match resolve_at_with_mode(&engine.index, jfid, 6, 28, ResolveMode::Strict)
+        .expect("Java STATIC_VAL")
+    {
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.a.JOuter.STATIC_VAL")
+        }
         other => panic!("expected JOuter.STATIC_VAL, got {other:?}"),
     }
-    match resolve_at_with_mode(&engine.index, jfid, 9, 28, ResolveMode::Strict).expect("Java Inner instField") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.JOuter.instField"),
+    match resolve_at_with_mode(&engine.index, jfid, 9, 28, ResolveMode::Strict)
+        .expect("Java Inner instField")
+    {
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.a.JOuter.instField")
+        }
         other => panic!("expected JOuter.instField, got {other:?}"),
     }
 
     // H10: `w.render()` (line 20, col 15) MUST resolve to extension `com.a.render`,
     // whereas `Widget.render()` (line 21, col 20) MUST resolve to `com.a.Widget.Companion.render`!
-    match resolve_at_with_mode(&engine.index, afid, 20, 15, ResolveMode::Strict).expect("w.render") {
+    match resolve_at_with_mode(&engine.index, afid, 20, 15, ResolveMode::Strict).expect("w.render")
+    {
         ResolvedTarget::WorkspaceDecl(d) => {
             assert_eq!(engine.index.decl(d).fqn, "com.a.render");
             assert!(engine.index.decl(d).modifiers.is_extension);
         }
         other => panic!("expected extension com.a.render, got {other:?}"),
     }
-    match resolve_at_with_mode(&engine.index, afid, 21, 20, ResolveMode::Strict).expect("Widget.render") {
+    match resolve_at_with_mode(&engine.index, afid, 21, 20, ResolveMode::Strict)
+        .expect("Widget.render")
+    {
         ResolvedTarget::WorkspaceDecl(d) => {
             assert_eq!(engine.index.decl(d).fqn, "com.a.Widget.Companion.render");
         }
@@ -1881,38 +2112,69 @@ fun testAll(state: Ui, holder: Holder, item: Item) {
     )
     .unwrap();
     let fid = engine.index.file_id_for_path(&ka.join("Check.kt")).unwrap();
-    let jfid = engine.index.file_id_for_path(&jv.join("JMut.java")).unwrap();
+    let jfid = engine
+        .index
+        .file_id_for_path(&jv.join("JMut.java"))
+        .unwrap();
     let f = engine.index.file(fid);
 
     // H11: `@Suppress("internal_api") val api` is Public (not Internal!), `override val tag` has is_override = true
-    let api_decl = f.summary.decls.iter().find(|d| d.name == "api").expect("api decl");
-    assert_eq!(api_decl.visibility, Visibility::Public, "api visibility corrupted by @Suppress");
-    let tag_decl = f.summary.decls.iter().find(|d| d.name == "tag" && d.parent_idx.is_some() && d.modifiers.is_override);
-    assert!(tag_decl.is_some(), "override val tag missing is_override modifier");
+    let api_decl = f
+        .summary
+        .decls
+        .iter()
+        .find(|d| d.name == "api")
+        .expect("api decl");
+    assert_eq!(
+        api_decl.visibility,
+        Visibility::Public,
+        "api visibility corrupted by @Suppress"
+    );
+    let tag_decl = f
+        .summary
+        .decls
+        .iter()
+        .find(|d| d.name == "tag" && d.parent_idx.is_some() && d.modifiers.is_override);
+    assert!(
+        tag_decl.is_some(),
+        "override val tag missing is_override modifier"
+    );
 
     let toks = collect_semantic_tokens(&engine.index, fid);
 
     // H6: `holder.state` (line 18) and shadowed `state` (line 20) MUST NOT have MOD_SMART_CAST!
     assert!(
-        !toks.iter().any(|t| t.span.start_line == 18 && (t.modifiers & MOD_SMART_CAST) != 0),
+        !toks
+            .iter()
+            .any(|t| t.span.start_line == 18 && (t.modifiers & MOD_SMART_CAST) != 0),
         "holder.state got bogus MOD_SMART_CAST!"
     );
     assert!(
-        !toks.iter().any(|t| t.span.start_line == 20 && (t.modifiers & MOD_SMART_CAST) != 0),
+        !toks
+            .iter()
+            .any(|t| t.span.start_line == 20 && (t.modifiers & MOD_SMART_CAST) != 0),
         "shadowed local `state` got bogus MOD_SMART_CAST!"
     );
-    let hover_holder_state = knav_resolve::hover_at(&engine.index, fid, 18, 24).expect("hover holder.state");
-    assert!(!hover_holder_state.markdown.contains("smart cast"), "holder.state hover had bogus smart cast");
+    let hover_holder_state =
+        knav_resolve::hover_at(&engine.index, fid, 18, 24).expect("hover holder.state");
+    assert!(
+        !hover_holder_state.markdown.contains("smart cast"),
+        "holder.state hover had bogus smart cast"
+    );
 
     // H7: `if (state !is Ready) returnEarly()` MUST NOT smart-cast `state` on line 23!
     assert!(
-        !toks.iter().any(|t| t.span.start_line == 23 && (t.modifiers & MOD_SMART_CAST) != 0),
+        !toks
+            .iter()
+            .any(|t| t.span.start_line == 23 && (t.modifiers & MOD_SMART_CAST) != 0),
         "returnEarly() triggered bogus smart cast!"
     );
 
     // H8: Unimported `secretGlobal` on line 26 MUST NOT emit any semantic token!
     assert!(
-        !toks.iter().any(|t| t.span.start_line == 26 && t.span.start_col >= 12),
+        !toks
+            .iter()
+            .any(|t| t.span.start_line == 26 && t.span.start_col >= 12),
         "unimported secretGlobal leaked semantic token!"
     );
 
@@ -1921,18 +2183,48 @@ fun testAll(state: Ui, holder: Holder, item: Item) {
         .iter()
         .find(|t| t.span.start_line == 24 && t.span.start_col == 17)
         .expect("copy token");
-    assert_eq!(copy_tok.token_type, TOK_METHOD, "data class copy should be TOK_METHOD");
+    assert_eq!(
+        copy_tok.token_type, TOK_METHOD,
+        "data class copy should be TOK_METHOD"
+    );
     let rename_err = knav_resolve::can_rename_at(&engine.index, fid, 24, 18).unwrap_err();
-    assert!(rename_err.contains("copy"), "unexpected rename err: {rename_err}");
+    assert!(
+        rename_err.contains("copy"),
+        "unexpected rename err: {rename_err}"
+    );
 
     // H15: Kotlin `var counter` hover displays `var` (not `val`), and Java mutability works!
     let hover_var = knav_resolve::hover_at(&engine.index, fid, 16, 6).expect("hover counter");
-    assert!(hover_var.markdown.contains("var counter"), "expected `var counter` in hover: {}", hover_var.markdown);
+    assert!(
+        hover_var.markdown.contains("var counter"),
+        "expected `var counter` in hover: {}",
+        hover_var.markdown
+    );
     let jtoks = collect_semantic_tokens(&engine.index, jfid);
-    assert!(jtoks.iter().any(|t| t.span.start_line == 2 && (t.modifiers & MOD_MUTABLE) != 0), "Java mutField should be MOD_MUTABLE");
-    assert!(jtoks.iter().any(|t| t.span.start_line == 3 && (t.modifiers & MOD_READONLY) != 0), "Java roField should be MOD_READONLY");
-    assert!(jtoks.iter().any(|t| t.span.start_line == 5 && (t.modifiers & MOD_MUTABLE) != 0), "Java mutLocal should be MOD_MUTABLE");
-    assert!(jtoks.iter().any(|t| t.span.start_line == 6 && (t.modifiers & MOD_READONLY) != 0), "Java roLocal should be MOD_READONLY");
+    assert!(
+        jtoks
+            .iter()
+            .any(|t| t.span.start_line == 2 && (t.modifiers & MOD_MUTABLE) != 0),
+        "Java mutField should be MOD_MUTABLE"
+    );
+    assert!(
+        jtoks
+            .iter()
+            .any(|t| t.span.start_line == 3 && (t.modifiers & MOD_READONLY) != 0),
+        "Java roField should be MOD_READONLY"
+    );
+    assert!(
+        jtoks
+            .iter()
+            .any(|t| t.span.start_line == 5 && (t.modifiers & MOD_MUTABLE) != 0),
+        "Java mutLocal should be MOD_MUTABLE"
+    );
+    assert!(
+        jtoks
+            .iter()
+            .any(|t| t.span.start_line == 6 && (t.modifiers & MOD_READONLY) != 0),
+        "Java roLocal should be MOD_READONLY"
+    );
 
     // H17: `@com.a.MyAnn` (line 12): ONLY `MyAnn` is TOK_DECORATOR (not `com` or `a`);
     // `<T>` decl + `x: T` + `where T` on line 13 all emit TOK_TYPE_PARAM!
@@ -1940,18 +2232,40 @@ fun testAll(state: Ui, holder: Holder, item: Item) {
         .iter()
         .filter(|t| t.span.start_line == 12 && t.token_type == TOK_DECORATOR)
         .collect();
-    assert_eq!(line12_decs.len(), 1, "only final segment of @com.a.MyAnn should be decorator: {line12_decs:?}");
+    assert_eq!(
+        line12_decs.len(),
+        1,
+        "only final segment of @com.a.MyAnn should be decorator: {line12_decs:?}"
+    );
     let line13_tps: Vec<_> = toks
         .iter()
         .filter(|t| t.span.start_line == 13 && t.token_type == TOK_TYPE_PARAM)
         .collect();
-    assert_eq!(line13_tps.len(), 3, "expected 3 TOK_TYPE_PARAM spans (<T>, : T, where T), got {line13_tps:?}");
+    assert_eq!(
+        line13_tps.len(),
+        3,
+        "expected 3 TOK_TYPE_PARAM spans (<T>, : T, where T), got {line13_tps:?}"
+    );
 
     // H18: `const val LIMIT` (line 8) has MOD_STATIC | MOD_READONLY; `legacy()` (line 25) has MOD_DEPRECATED!
-    let limit_tok = toks.iter().find(|t| t.span.start_line == 8 && t.token_type == TOK_PROPERTY).expect("LIMIT tok");
-    assert_ne!(limit_tok.modifiers & MOD_STATIC, 0, "const val LIMIT should have MOD_STATIC");
-    let legacy_tok = toks.iter().find(|t| t.span.start_line == 25).expect("legacy() tok");
-    assert_ne!(legacy_tok.modifiers & MOD_DEPRECATED, 0, "@Deprecated legacy() should have MOD_DEPRECATED");
+    let limit_tok = toks
+        .iter()
+        .find(|t| t.span.start_line == 8 && t.token_type == TOK_PROPERTY)
+        .expect("LIMIT tok");
+    assert_ne!(
+        limit_tok.modifiers & MOD_STATIC,
+        0,
+        "const val LIMIT should have MOD_STATIC"
+    );
+    let legacy_tok = toks
+        .iter()
+        .find(|t| t.span.start_line == 25)
+        .expect("legacy() tok");
+    assert_ne!(
+        legacy_tok.modifiers & MOD_DEPRECATED,
+        0,
+        "@Deprecated legacy() should have MOD_DEPRECATED"
+    );
 }
 
 /// R4-H12 + H16: TOML version ranges like `"[1.0,2.0)"` do not swallow the rest of `libs.versions.toml`;
@@ -2017,7 +2331,10 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         },
     )
     .unwrap();
-    let fid = engine.index.file_id_for_path(&kt.join("ResUse.kt")).unwrap();
+    let fid = engine
+        .index
+        .file_id_for_path(&kt.join("ResUse.kt"))
+        .unwrap();
 
     // H16a: Symlinked res/ directory is indexed cleanly at startup
     #[cfg(unix)]
@@ -2129,8 +2446,14 @@ fun show(n: Named) = n.title
         },
     )
     .unwrap();
-    let api_fid = engine.index.file_id_for_path(&api_kt.join("Api.kt")).unwrap();
-    let impl_fid = engine.index.file_id_for_path(&impl_kt.join("Impl.kt")).unwrap();
+    let api_fid = engine
+        .index
+        .file_id_for_path(&api_kt.join("Api.kt"))
+        .unwrap();
+    let impl_fid = engine
+        .index
+        .file_id_for_path(&impl_kt.join("Impl.kt"))
+        .unwrap();
 
     // C2a: Renaming `RepoImpl.fetch(id: Int)` (line 5, col 18) MUST refuse because inherited
     // `Repo` has same-arity sibling `fetch(id: String)`!
@@ -2149,7 +2472,11 @@ fun show(n: Named) = n.title
     // C3: Renaming `internal class NamedImpl(override val title)` (line 3, col 39) MUST rename
     // across ALL 3 modules (`Api.kt`, `Impl.kt`, `App.kt`)!
     let title_edits = plan_rename(&engine.index, impl_fid, 3, 39, "heading").unwrap();
-    assert_eq!(title_edits.len(), 3, "expected 3 cross-module edits, got {title_edits:?}");
+    assert_eq!(
+        title_edits.len(),
+        3,
+        "expected 3 cross-module edits, got {title_edits:?}"
+    );
     assert!(title_edits.iter().any(|e| e.path.ends_with("Api.kt")));
     assert!(title_edits.iter().any(|e| e.path.ends_with("Impl.kt")));
     assert!(title_edits.iter().any(|e| e.path.ends_with("App.kt")));
@@ -2254,54 +2581,88 @@ fun g(i: Inner) {}
     )
     .unwrap();
     let dfid = engine.index.file_id_for_path(&ka.join("Defs.kt")).unwrap();
-    let j_outer_fid = engine.index.file_id_for_path(&jv.join("Outer.java")).unwrap();
-    let j_inner_fid = engine.index.file_id_for_path(&jv.join("Inner.java")).unwrap();
+    let j_outer_fid = engine
+        .index
+        .file_id_for_path(&jv.join("Outer.java"))
+        .unwrap();
+    let j_inner_fid = engine
+        .index
+        .file_id_for_path(&jv.join("Inner.java"))
+        .unwrap();
     let j_use_fid = engine.index.file_id_for_path(&jv.join("Use.java")).unwrap();
 
     // C4: `this.label` (line 4, col 38) and unqualified `label` (line 5, col 39) in `fun Target.show()`
     // MUST resolve to `Target.label`, NOT `Host.label`!
-    match resolve_at_with_mode(&engine.index, dfid, 4, 38, ResolveMode::Strict).expect("this.label") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.Target.label"),
+    match resolve_at_with_mode(&engine.index, dfid, 4, 38, ResolveMode::Strict).expect("this.label")
+    {
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.a.Target.label")
+        }
         other => panic!("expected Target.label, got {other:?}"),
     }
-    match resolve_at_with_mode(&engine.index, dfid, 5, 39, ResolveMode::Strict).expect("unqual label") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.Target.label"),
+    match resolve_at_with_mode(&engine.index, dfid, 5, 39, ResolveMode::Strict)
+        .expect("unqual label")
+    {
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.a.Target.label")
+        }
         other => panic!("expected Target.label, got {other:?}"),
     }
     // Renaming `Host.label` (line 3, col 9) MUST NOT touch `this.label`!
     let host_edits = plan_rename(&engine.index, dfid, 3, 9, "hostLabel").unwrap();
-    assert_eq!(host_edits.len(), 1, "Host.label rename corrupted Target.show: {host_edits:?}");
+    assert_eq!(
+        host_edits.len(),
+        1,
+        "Host.label rename corrupted Target.show: {host_edits:?}"
+    );
 
     // C5: `ViewModel::onClick` (line 9, col 14) and `vm::onClick` (line 10, col 13) resolve & rename!
-    match resolve_at_with_mode(&engine.index, dfid, 9, 14, ResolveMode::Strict).expect("ViewModel::onClick LHS") {
+    match resolve_at_with_mode(&engine.index, dfid, 9, 14, ResolveMode::Strict)
+        .expect("ViewModel::onClick LHS")
+    {
         ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.ViewModel"),
         other => panic!("expected ViewModel, got {other:?}"),
     }
-    match resolve_at_with_mode(&engine.index, dfid, 10, 13, ResolveMode::Strict).expect("vm::onClick LHS") {
+    match resolve_at_with_mode(&engine.index, dfid, 10, 13, ResolveMode::Strict)
+        .expect("vm::onClick LHS")
+    {
         ResolvedTarget::LocalVar { name, .. } => assert_eq!(name, "vm"),
         other => panic!("expected LocalVar vm, got {other:?}"),
     }
     let vm_edits = plan_rename(&engine.index, dfid, 7, 7, "ScreenVm").unwrap();
-    assert!(vm_edits.iter().any(|e| e.span.start_line == 9), "rename missed ViewModel::onClick: {vm_edits:?}");
+    assert!(
+        vm_edits.iter().any(|e| e.span.start_line == 9),
+        "rename missed ViewModel::onClick: {vm_edits:?}"
+    );
 
     // C6: Java `Outer.Inner a;` (line 2, col 11) resolves to `com.j.Outer.Inner`, NOT `com.j.Inner`!
-    match resolve_at_with_mode(&engine.index, j_use_fid, 2, 11, ResolveMode::Strict).expect("Java Outer.Inner") {
-        ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.j.Outer.Inner"),
+    match resolve_at_with_mode(&engine.index, j_use_fid, 2, 11, ResolveMode::Strict)
+        .expect("Java Outer.Inner")
+    {
+        ResolvedTarget::WorkspaceDecl(d) => {
+            assert_eq!(engine.index.decl(d).fqn, "com.j.Outer.Inner")
+        }
         other => panic!("expected com.j.Outer.Inner, got {other:?}"),
     }
     let top_inner_edits = plan_rename(&engine.index, j_inner_fid, 1, 14, "TopInner").unwrap();
     assert!(
-        !top_inner_edits.iter().any(|e| e.path.ends_with("Use.java") && e.span.start_line == 2),
+        !top_inner_edits
+            .iter()
+            .any(|e| e.path.ends_with("Use.java") && e.span.start_line == 2),
         "top-level Inner rename corrupted Outer.Inner: {top_inner_edits:?}"
     );
     let nested_inner_edits = plan_rename(&engine.index, j_outer_fid, 1, 42, "NestedInner").unwrap();
     assert!(
-        nested_inner_edits.iter().any(|e| e.path.ends_with("Use.java") && e.span.start_line == 2),
+        nested_inner_edits
+            .iter()
+            .any(|e| e.path.ends_with("Use.java") && e.span.start_line == 2),
         "Outer.Inner rename missed Use.java line 2: {nested_inner_edits:?}"
     );
 
     // H7: `Token.create()` (line 17, col 25) resolves to companion extension `com.a.create`!
-    match resolve_at_with_mode(&engine.index, dfid, 17, 25, ResolveMode::Strict).expect("Token.create") {
+    match resolve_at_with_mode(&engine.index, dfid, 17, 25, ResolveMode::Strict)
+        .expect("Token.create")
+    {
         ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.a.create"),
         other => panic!("expected com.a.create, got {other:?}"),
     }
@@ -2309,11 +2670,15 @@ fun g(i: Inner) {}
     // H10: Renaming `com.a.Outer` (line 12, col 7) updates BOTH `import com.a.Outer.Inner` AND `import com.a.Outer.*`!
     let outer_edits = plan_rename(&engine.index, dfid, 12, 7, "RenamedOuter").unwrap();
     assert!(
-        outer_edits.iter().any(|e| e.path.ends_with("Imports.kt") && e.span.start_line == 1),
+        outer_edits
+            .iter()
+            .any(|e| e.path.ends_with("Imports.kt") && e.span.start_line == 1),
         "missed intermediate import Outer.Inner: {outer_edits:?}"
     );
     assert!(
-        outer_edits.iter().any(|e| e.path.ends_with("WildImport.kt") && e.span.start_line == 1),
+        outer_edits
+            .iter()
+            .any(|e| e.path.ends_with("WildImport.kt") && e.span.start_line == 1),
         "missed wildcard import Outer.*: {outer_edits:?}"
     );
 
@@ -2323,12 +2688,18 @@ fun g(i: Inner) {}
         .iter()
         .find(|t| t.span.start_line == 20 && t.span.start_col == 15)
         .expect("Box.T token");
-    assert_eq!(box_t_tok.token_type, TOK_CLASS, "Box.T should be TOK_CLASS, not typeParameter");
+    assert_eq!(
+        box_t_tok.token_type, TOK_CLASS,
+        "Box.T should be TOK_CLASS, not typeParameter"
+    );
     let tp_y_tok = toks
         .iter()
         .find(|t| t.span.start_line == 21 && t.span.start_col == 11)
         .expect("y: T token");
-    assert_eq!(tp_y_tok.token_type, TOK_TYPE_PARAM, "y: T should be TOK_TYPE_PARAM");
+    assert_eq!(
+        tp_y_tok.token_type, TOK_TYPE_PARAM,
+        "y: T should be TOK_TYPE_PARAM"
+    );
 }
 
 /// R6-C1, C2, C3: Subclass/superclass non-overriding same-arity overload guard,
@@ -2383,20 +2754,44 @@ public class JLog {
         },
     )
     .unwrap();
-    let fid = engine.index.file_id_for_path(&kt.join("Overloads.kt")).unwrap();
-    let jfid = engine.index.file_id_for_path(&jv.join("JLog.java")).unwrap();
+    let fid = engine
+        .index
+        .file_id_for_path(&kt.join("Overloads.kt"))
+        .unwrap();
+    let jfid = engine
+        .index
+        .file_id_for_path(&jv.join("JLog.java"))
+        .unwrap();
 
     // C1: Non-overriding subclass/superclass same-arity overloads MUST both refuse rename!
-    assert!(plan_rename(&engine.index, fid, 2, 26, "processStr").is_err(), "Sub.process(String) should refuse");
-    assert!(plan_rename(&engine.index, fid, 1, 28, "processInt").is_err(), "Base.process(Int) should refuse");
+    assert!(
+        plan_rename(&engine.index, fid, 2, 26, "processStr").is_err(),
+        "Sub.process(String) should refuse"
+    );
+    assert!(
+        plan_rename(&engine.index, fid, 1, 28, "processInt").is_err(),
+        "Base.process(Int) should refuse"
+    );
 
     // C2: Generic-erased extension overloads `List<Int>.sumUp` vs `List<String>.sumUp` MUST refuse rename!
-    assert!(plan_rename(&engine.index, fid, 5, 15, "sumInts").is_err(), "List<Int>.sumUp should refuse");
+    assert!(
+        plan_rename(&engine.index, fid, 5, 15, "sumInts").is_err(),
+        "List<Int>.sumUp should refuse"
+    );
 
     // C3: Kotlin `vararg` and Java `String...` overloads overlap 2-arg sibling and MUST refuse rename!
-    assert!(plan_rename(&engine.index, fid, 11, 9, "logInts").is_err(), "Logger.log(Int, Int) should refuse");
-    assert!(plan_rename(&engine.index, fid, 10, 9, "logMany").is_err(), "Logger.log(vararg) should refuse");
-    assert!(plan_rename(&engine.index, jfid, 3, 17, "emitInts").is_err(), "Java emit(int, int) should refuse");
+    assert!(
+        plan_rename(&engine.index, fid, 11, 9, "logInts").is_err(),
+        "Logger.log(Int, Int) should refuse"
+    );
+    assert!(
+        plan_rename(&engine.index, fid, 10, 9, "logMany").is_err(),
+        "Logger.log(vararg) should refuse"
+    );
+    assert!(
+        plan_rename(&engine.index, jfid, 3, 17, "emitInts").is_err(),
+        "Java emit(int, int) should refuse"
+    );
 }
 
 /// R6-C4, C5, C6, C7, C8, H13: Type-qualified companion/companion-ext not shadowed by instance members,
@@ -2486,47 +2881,93 @@ fun useNamed() = NamedComp.extBuild()
         },
     )
     .unwrap();
-    let fid = engine.index.file_id_for_path(&kt.join("Scoping.kt")).unwrap();
+    let fid = engine
+        .index
+        .file_id_for_path(&kt.join("Scoping.kt"))
+        .unwrap();
 
     // C4: `Tok.reset()` -> Companion, `t.reset()` -> instance; `Tok2.create()` -> Companion ext, `t2.create()` -> instance!
     let inst_reset_edits = plan_rename(&engine.index, fid, 2, 9, "resetInst").unwrap();
     let inst_reset_lines: Vec<u32> = inst_reset_edits.iter().map(|e| e.span.start_line).collect();
-    assert_eq!(inst_reset_lines, vec![2, 12], "Tok.reset() leaked into instance reset: {inst_reset_edits:?}");
+    assert_eq!(
+        inst_reset_lines,
+        vec![2, 12],
+        "Tok.reset() leaked into instance reset: {inst_reset_edits:?}"
+    );
 
     let comp_create_edits = plan_rename(&engine.index, fid, 9, 20, "build").unwrap();
-    let comp_create_lines: Vec<u32> = comp_create_edits.iter().map(|e| e.span.start_line).collect();
-    assert_eq!(comp_create_lines, vec![9, 13], "Tok2.Companion.create missed Tok2.create(): {comp_create_edits:?}");
+    let comp_create_lines: Vec<u32> = comp_create_edits
+        .iter()
+        .map(|e| e.span.start_line)
+        .collect();
+    assert_eq!(
+        comp_create_lines,
+        vec![9, 13],
+        "Tok2.Companion.create missed Tok2.create(): {comp_create_edits:?}"
+    );
 
     let inst_create_edits = plan_rename(&engine.index, fid, 6, 9, "createInt").unwrap();
-    let inst_create_lines: Vec<u32> = inst_create_edits.iter().map(|e| e.span.start_line).collect();
-    assert_eq!(inst_create_lines, vec![6, 14], "Tok2.create() leaked into instance create: {inst_create_edits:?}");
+    let inst_create_lines: Vec<u32> = inst_create_edits
+        .iter()
+        .map(|e| e.span.start_line)
+        .collect();
+    assert_eq!(
+        inst_create_lines,
+        vec![6, 14],
+        "Tok2.create() leaked into instance create: {inst_create_edits:?}"
+    );
 
     // C5: Member extensions `HostA.fmt` and `HostB.fmt` stay strictly isolated!
     let fmt_a_edits = plan_rename(&engine.index, fid, 19, 17, "fmtA").unwrap();
     let fmt_a_lines: Vec<u32> = fmt_a_edits.iter().map(|e| e.span.start_line).collect();
-    assert_eq!(fmt_a_lines, vec![19, 20], "HostA.fmt leaked into HostB: {fmt_a_edits:?}");
+    assert_eq!(
+        fmt_a_lines,
+        vec![19, 20],
+        "HostA.fmt leaked into HostB: {fmt_a_edits:?}"
+    );
 
     // C6: `TargetProp.fire` edits decl (27) + runExt `prop.fire` (33) + `this@runExt.prop.fire` (35) + topExt `prop.fire` (38) = 4!
     let target_fire_edits = plan_rename(&engine.index, fid, 27, 24, "targetFire").unwrap();
-    let tf_lines: Vec<u32> = target_fire_edits.iter().map(|e| e.span.start_line).collect();
-    assert_eq!(tf_lines, vec![27, 33, 35, 38], "TargetProp.fire missed extension sites: {target_fire_edits:?}");
+    let tf_lines: Vec<u32> = target_fire_edits
+        .iter()
+        .map(|e| e.span.start_line)
+        .collect();
+    assert_eq!(
+        tf_lines,
+        vec![27, 33, 35, 38],
+        "TargetProp.fire missed extension sites: {target_fire_edits:?}"
+    );
 
     // C6: `HostProp.fire` edits ONLY decl (28) + `this@Host.prop.fire` (34) = 2!
     let host_fire_edits = plan_rename(&engine.index, fid, 28, 22, "hostFire").unwrap();
     let hf_lines: Vec<u32> = host_fire_edits.iter().map(|e| e.span.start_line).collect();
-    assert_eq!(hf_lines, vec![28, 34], "HostProp.fire corrupted Target.runExt: {host_fire_edits:?}");
+    assert_eq!(
+        hf_lines,
+        vec![28, 34],
+        "HostProp.fire corrupted Target.runExt: {host_fire_edits:?}"
+    );
 
     // C7: `BaseRepo.loadAll` finds & renames BOTH `b.loadAll()` AND subtype `i.loadAll()` = 3 edits!
     let repo_edits = plan_rename(&engine.index, fid, 42, 14, "fetchAll").unwrap();
     let repo_lines: Vec<u32> = repo_edits.iter().map(|e| e.span.start_line).collect();
-    assert_eq!(repo_lines, vec![42, 44, 45], "BaseRepo.loadAll missed ImplRepo call: {repo_edits:?}");
+    assert_eq!(
+        repo_lines,
+        vec![42, 44, 45],
+        "BaseRepo.loadAll missed ImplRepo call: {repo_edits:?}"
+    );
 
     // C8: `this.title` inside anonymous `object : Listener` inside `fun Recv.setup()` binds to `anon.title`, NOT `Recv.title`!
     let recv_edits = plan_rename(&engine.index, fid, 49, 18, "recvTitle").unwrap();
-    assert_eq!(recv_edits.len(), 1, "Recv.title corrupted anonymous object this.title: {recv_edits:?}");
+    assert_eq!(
+        recv_edits.len(),
+        1,
+        "Recv.title corrupted anonymous object this.title: {recv_edits:?}"
+    );
 
     // H13: Named companion object extension `NamedComp.extBuild()` resolves to `com.ex.extBuild`!
-    match resolve_at_with_mode(&engine.index, fid, 59, 29, ResolveMode::Strict).expect("NamedComp.extBuild") {
+    match resolve_at_with_mode(&engine.index, fid, 59, 29, ResolveMode::Strict)
+        .expect("NamedComp.extBuild")
+    {
         ResolvedTarget::WorkspaceDecl(d) => assert_eq!(engine.index.decl(d).fqn, "com.ex.extBuild"),
         other => panic!("expected com.ex.extBuild, got {other:?}"),
     }
@@ -2603,32 +3044,59 @@ public class JOuter {
     )
     .unwrap();
     let tfid = engine.index.file_id_for_path(&ka.join("Types.kt")).unwrap();
-    let jfid = engine.index.file_id_for_path(&jv.join("JOuter.java")).unwrap();
+    let jfid = engine
+        .index
+        .file_id_for_path(&jv.join("JOuter.java"))
+        .unwrap();
 
     // C9: Renaming `Mode.speed` (line 6) and `Mode.runMode` (line 7) includes `FAST`'s overrides (lines 3 & 4)!
     let speed_edits = plan_rename(&engine.index, tfid, 6, 18, "velocity").unwrap();
     let speed_lines: Vec<u32> = speed_edits.iter().map(|e| e.span.start_line).collect();
-    assert_eq!(speed_lines, vec![3, 6, 9], "Mode.speed missed FAST override: {speed_edits:?}");
+    assert_eq!(
+        speed_lines,
+        vec![3, 6, 9],
+        "Mode.speed missed FAST override: {speed_edits:?}"
+    );
 
     let run_edits = plan_rename(&engine.index, tfid, 7, 18, "execMode").unwrap();
     let run_lines: Vec<u32> = run_edits.iter().map(|e| e.span.start_line).collect();
-    assert_eq!(run_lines, vec![4, 7, 9], "Mode.runMode missed FAST override: {run_edits:?}");
+    assert_eq!(
+        run_lines,
+        vec![4, 7, 9],
+        "Mode.runMode missed FAST override: {run_edits:?}"
+    );
 
     // C10: `Store.get(id: UserId)` + `MemStore.get(id: Int)` unify via typealias expansion = 4 edits!
     let store_edits = plan_rename(&engine.index, tfid, 12, 23, "fetch").unwrap();
-    assert_eq!(store_edits.len(), 4, "Store.get missed MemStore.get via typealias: {store_edits:?}");
+    assert_eq!(
+        store_edits.len(),
+        4,
+        "Store.get missed MemStore.get via typealias: {store_edits:?}"
+    );
 
     // H11: `AliasService : BS` (import alias for `BaseService`) appears in `find_implementations` AND renames `serve`!
     let impls = find_implementations(&engine.index, tfid, 16, 11);
-    assert_eq!(impls.len(), 1, "expected AliasService implementation, got {impls:?}");
+    assert_eq!(
+        impls.len(),
+        1,
+        "expected AliasService implementation, got {impls:?}"
+    );
     assert_eq!(engine.index.decl(impls[0]).fqn, "com.b.AliasService");
     let serve_edits = plan_rename(&engine.index, tfid, 16, 29, "handle").unwrap();
-    assert_eq!(serve_edits.len(), 2, "serve rename missed AliasService.serve: {serve_edits:?}");
+    assert_eq!(
+        serve_edits.len(),
+        2,
+        "serve rename missed AliasService.serve: {serve_edits:?}"
+    );
 
     // H12: Java `JOuter.this.count` resolves to `JOuter.count` (line 2) and renames both decl + usage = 2 edits!
     let j_edits = plan_rename(&engine.index, jfid, 2, 9, "outerCount").unwrap();
     let j_lines: Vec<u32> = j_edits.iter().map(|e| e.span.start_line).collect();
-    assert_eq!(j_lines, vec![2, 5], "JOuter.count rename missed JOuter.this.count: {j_edits:?}");
+    assert_eq!(
+        j_lines,
+        vec![2, 5],
+        "JOuter.count rename missed JOuter.this.count: {j_edits:?}"
+    );
 }
 
 /// R7-C1, C11, H14: No panic when editing/deleting import-aliased subtype file;
@@ -2709,7 +3177,10 @@ class JSubNested extends com.a.JBase.Nested {
     )
     .unwrap();
     let base_fid = engine.index.file_id_for_path(&ka.join("Base.kt")).unwrap();
-    let jbase_fid = engine.index.file_id_for_path(&ja.join("JBase.java")).unwrap();
+    let jbase_fid = engine
+        .index
+        .file_id_for_path(&ja.join("JBase.java"))
+        .unwrap();
 
     // C1: Shrink AliasSub.kt via didChange (removing decl index 1), then delete it — MUST NOT panic!
     let alias_canon = std::fs::canonicalize(&alias_sub_path).unwrap();
@@ -2743,18 +3214,30 @@ class JSubNested extends com.a.JBase.Nested {
     // C11a: Kotlin typealias supertype `class AliasImpl : BaseAlias` -> renaming `RealBase.work` edits BOTH!
     let work_edits = plan_rename(&engine.index, base_fid, 2, 26, "execute").unwrap();
     let work_lines: Vec<u32> = work_edits.iter().map(|e| e.span.start_line).collect();
-    assert_eq!(work_lines, vec![2, 4], "RealBase.work missed typealias AliasImpl.work: {work_edits:?}");
+    assert_eq!(
+        work_lines,
+        vec![2, 4],
+        "RealBase.work missed typealias AliasImpl.work: {work_edits:?}"
+    );
 
     // C11b: Java qualified supertypes `extends com.a.JBase` and `extends com.a.JBase.Nested`!
     let go_edits = plan_rename(&engine.index, jbase_fid, 2, 17, "runGo").unwrap();
     assert_eq!(go_edits.len(), 2, "JBase.go missed JSub.go: {go_edits:?}");
     let inner_edits = plan_rename(&engine.index, jbase_fid, 4, 21, "runInnerGo").unwrap();
-    assert_eq!(inner_edits.len(), 2, "JBase.Nested.innerGo missed JSubNested.innerGo: {inner_edits:?}");
+    assert_eq!(
+        inner_edits.len(),
+        2,
+        "JBase.Nested.innerGo missed JSubNested.innerGo: {inner_edits:?}"
+    );
 
     // H14: Diamond override family `IA` <- `Both` -> `IB` <- `OnlyB` unifies ALL 4 declarations!
     let ping_edits = plan_rename(&engine.index, base_fid, 6, 20, "pong").unwrap();
     let ping_lines: Vec<u32> = ping_edits.iter().map(|e| e.span.start_line).collect();
-    assert_eq!(ping_lines, vec![6, 7, 8, 9], "diamond IA.ping missed IB/OnlyB: {ping_edits:?}");
+    assert_eq!(
+        ping_lines,
+        vec![6, 7, 8, 9],
+        "diamond IA.ping missed IB/OnlyB: {ping_edits:?}"
+    );
 }
 
 /// R7-C2, C3, C4, C5, C6: Inherited different-arity overloads, member extensions isolated from
@@ -2842,27 +3325,67 @@ fun externalUse(t: Target) = t.fmt()
 
     // C2: `AritySub.compute(a, b)` renames ONLY lines 2 & 5; `ArityBase.compute(a)` renames lines 1 & 4!
     let sub_edits = plan_rename(&engine.index, fid, 2, 36, "compute2").unwrap();
-    assert_eq!(sub_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![2, 5]);
+    assert_eq!(
+        sub_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![2, 5]
+    );
     let base_edits = plan_rename(&engine.index, fid, 1, 33, "compute1").unwrap();
-    assert_eq!(base_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![1, 4]);
+    assert_eq!(
+        base_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![1, 4]
+    );
 
     // C3: `RenderHost.(Target.render)` (line 11) is isolated from `RenderBase.render` (line 9, 12, 14)!
     let ext_edits = plan_rename(&engine.index, fid, 11, 16, "renderExt").unwrap();
-    assert_eq!(ext_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![11]);
+    assert_eq!(
+        ext_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![11]
+    );
     let rb_edits = plan_rename(&engine.index, fid, 9, 34, "renderBase").unwrap();
-    assert_eq!(rb_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![9, 12, 14]);
+    assert_eq!(
+        rb_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![9, 12, 14]
+    );
 
     // C4: `Helpers.(Target.fmt)` edits Cases.kt:17,18 AND ExtUser.kt:3 = 3 edits!
     // `Box.Companion.(Target.tag)` edits Cases.kt:22,23,25 = 3 edits!
     let fmt_edits = plan_rename(&engine.index, fid, 17, 16, "format").unwrap();
-    assert_eq!(fmt_edits.len(), 3, "Helpers.fmt missed calls: {fmt_edits:?}");
+    assert_eq!(
+        fmt_edits.len(),
+        3,
+        "Helpers.fmt missed calls: {fmt_edits:?}"
+    );
     let tag_edits = plan_rename(&engine.index, fid, 22, 20, "labelTag").unwrap();
-    assert_eq!(tag_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![22, 23, 25]);
+    assert_eq!(
+        tag_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![22, 23, 25]
+    );
 
     // C5: `BaseId.id` (line 28) renames decl (28) AND `fun show() = id` (31);
     // `SubId(id: Int)` (line 29, col 12) renames ctor param + `: BaseId(id)` + `val copyId = id`, NOT line 31!
     let base_id_edits = plan_rename(&engine.index, fid, 28, 23, "baseId").unwrap();
-    assert_eq!(base_id_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![28, 31]);
+    assert_eq!(
+        base_id_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![28, 31]
+    );
     let ctor_id_edits = plan_rename(&engine.index, fid, 29, 12, "rawId").unwrap();
     assert!(
         !ctor_id_edits.iter().any(|e| e.span.start_line == 31),
@@ -2873,9 +3396,21 @@ fun externalUse(t: Target) = t.fmt()
     // C6: Renaming `Holder.greeter` (line 36) renames `greeter()` (line 37);
     // renaming `localGreeter` (line 40) renames `localGreeter()` (line 41)!
     let prop_inv_edits = plan_rename(&engine.index, fid, 36, 9, "welcomer").unwrap();
-    assert_eq!(prop_inv_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![36, 37]);
+    assert_eq!(
+        prop_inv_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![36, 37]
+    );
     let local_inv_edits = plan_rename(&engine.index, fid, 40, 9, "localWelcomer").unwrap();
-    assert_eq!(local_inv_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![40, 41]);
+    assert_eq!(
+        local_inv_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![40, 41]
+    );
 }
 
 /// R7-C7, C8, C9, C10, C12: Member-vs-extension overloads (same & diff arity), callable refs on
@@ -2974,9 +3509,21 @@ fun useShared() { sharedHelper(1) }
     assert!(plan_rename(&engine.index, p1, 7, 9, "same2").is_err());
     // C7b: Different-arity member vs extension cleanly separates `f.diffArity(1, 2)` vs `f.diffArity(1)`!
     let mem_diff = plan_rename(&engine.index, p1, 8, 9, "diff2").unwrap();
-    assert_eq!(mem_diff.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![8, 25]);
+    assert_eq!(
+        mem_diff
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![8, 25]
+    );
     let ext_diff = plan_rename(&engine.index, p1, 23, 9, "diff1").unwrap();
-    assert_eq!(ext_diff.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![23, 26]);
+    assert_eq!(
+        ext_diff
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![23, 26]
+    );
 
     // C8: Overloaded `Foo.bar` with ambiguous `Foo::bar` callable reference refuses rename!
     assert!(plan_rename(&engine.index, p1, 9, 9, "bar1").is_err());
@@ -2989,17 +3536,38 @@ fun useShared() { sharedHelper(1) }
     // different-arity `build(Int, Int)` vs `Companion.build(Int)` separates `build(1)` and `build(1, 2)`!
     assert!(plan_rename(&engine.index, p1, 11, 9, "make2").is_err());
     let build2 = plan_rename(&engine.index, p1, 12, 9, "build2").unwrap();
-    assert_eq!(build2.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![12, 19]);
+    assert_eq!(
+        build2.iter().map(|e| e.span.start_line).collect::<Vec<_>>(),
+        vec![12, 19]
+    );
     // C9d: `LogBase.log(msg: String)` vs `LogSub.log(vararg msgs: String)` refuses (not merged into family)!
     assert!(plan_rename(&engine.index, p1, 35, 31, "logOne").is_err());
 
     // C10: Unannotated local lambda `cb` and function typealias param `act` stay isolated from top-level fns!
     let cb_edits = plan_rename(&engine.index, p1, 39, 5, "topCb").unwrap();
-    assert_eq!(cb_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![39]);
+    assert_eq!(
+        cb_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![39]
+    );
     let act_top_edits = plan_rename(&engine.index, p1, 40, 5, "topAct").unwrap();
-    assert_eq!(act_top_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![40]);
+    assert_eq!(
+        act_top_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![40]
+    );
     let act_param_edits = plan_rename(&engine.index, p1, 41, 19, "myAction").unwrap();
-    assert_eq!(act_param_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![41, 44]);
+    assert_eq!(
+        act_param_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![41, 44]
+    );
 
     // C12: Cross-package explicitly imported overloaded top-level `sharedHelper(Int)` refuses instead of breaking P3.kt!
     assert!(plan_rename(&engine.index, p1, 3, 5, "assist").is_err());
@@ -3010,7 +3578,8 @@ fun useShared() { sharedHelper(1) }
 /// multi-supertype `super.helper.ping()`, overridden method parameter rename,
 /// and expression-bodied function `fun Target.getH() = this.helper` chained resolution.
 #[test]
-fn r7_h13_h15_h16_h17_h18_enum_super_companion_inheritance_multi_super_param_override_and_expr_body() {
+fn r7_h13_h15_h16_h17_h18_enum_super_companion_inheritance_multi_super_param_override_and_expr_body()
+ {
     let tmp = tempdir().unwrap();
     let root = tmp.path();
     std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
@@ -3074,31 +3643,70 @@ fun useExtH(t: TargetH) { t.getH().fire() }
 
     // H13: `Mode.run` renames decl (9), override (4), AND `super.run()` (5); `FAST.helper` renames (3) & (6)!
     let run_edits = plan_rename(&engine.index, fid, 9, 14, "exec").unwrap();
-    assert_eq!(run_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![4, 5, 9]);
+    assert_eq!(
+        run_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![4, 5, 9]
+    );
     let helper_edits = plan_rename(&engine.index, fid, 3, 13, "assist").unwrap();
-    assert_eq!(helper_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![3, 6]);
+    assert_eq!(
+        helper_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![3, 6]
+    );
 
     // H15: `SubComp.make()` resolves to `SubComp.Companion.make` (line 14), NOT `BaseComp.Companion.make` (line 12)!
     let sub_comp_edits = plan_rename(&engine.index, fid, 14, 23, "buildSub").unwrap();
-    assert_eq!(sub_comp_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![14, 15]);
+    assert_eq!(
+        sub_comp_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![14, 15]
+    );
     let base_comp_edits = plan_rename(&engine.index, fid, 12, 46, "buildBase").unwrap();
-    assert_eq!(base_comp_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![12]);
+    assert_eq!(
+        base_comp_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![12]
+    );
 
     // H16: Multi-supertype `super.helper.ping()` resolves to `Helper.ping`!
     let ping_edits = plan_rename(&engine.index, fid, 17, 20, "ring").unwrap();
-    assert_eq!(ping_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![17, 21]);
+    assert_eq!(
+        ping_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![17, 21]
+    );
 
     // H17: Renaming `Repo.fetch`'s `query` parameter renames Repo (24), RepoImpl param (26), body (26), AND both named-arg calls (29, 30)!
     let q_edits = plan_rename(&engine.index, fid, 24, 28, "term").unwrap();
     assert_eq!(
-        q_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(),
+        q_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
         vec![24, 26, 26, 29, 30],
         "overridden param rename missed override/body/named-args: {q_edits:?}"
     );
 
     // H18: Expression-bodied `fun TargetH.getH() = this.helper` enables `t.getH().fire()`!
     let fire_edits = plan_rename(&engine.index, fid, 33, 24, "launch").unwrap();
-    assert_eq!(fire_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![33, 36]);
+    assert_eq!(
+        fire_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![33, 36]
+    );
 }
 
 /// R8-H1..H5: `resolve_fqn_target` arity threading (explicit imports, FQN calls, `Obj.*`),
@@ -3183,20 +3791,30 @@ fun go(): Person {
 
     // H1: Imported, FQN-qualified, and `Ops.*`-imported 2-arg calls resolve to the 2-arg overloads!
     let c2_target = knav_resolve::resolve_at(&engine.index, f3, 9, 14).unwrap();
-    let knav_resolve::ResolvedTarget::WorkspaceDecl(c2_did) = c2_target else { panic!() };
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(c2_did) = c2_target else {
+        panic!()
+    };
     assert_eq!(engine.index.decl(c2_did).name_span.start_line, 2);
 
     let c2q_target = knav_resolve::resolve_at(&engine.index, f3, 10, 18).unwrap();
-    let knav_resolve::ResolvedTarget::WorkspaceDecl(c2q_did) = c2q_target else { panic!() };
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(c2q_did) = c2q_target else {
+        panic!()
+    };
     assert_eq!(engine.index.decl(c2q_did).name_span.start_line, 2);
 
     let r2_target = knav_resolve::resolve_at(&engine.index, f3, 12, 14).unwrap();
-    let knav_resolve::ResolvedTarget::WorkspaceDecl(r2_did) = r2_target else { panic!() };
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(r2_did) = r2_target else {
+        panic!()
+    };
     assert_eq!(engine.index.decl(r2_did).name_span.start_line, 5);
 
     // H1: References on 2-arg `calc` include BOTH `Use.kt` call sites, and rename refuses shared import!
     let calc2_refs = find_references(&engine.index, f1, 2, 5, true);
-    assert_eq!(calc2_refs.len(), 3, "expected decl + 2 calls, got {calc2_refs:?}");
+    assert_eq!(
+        calc2_refs.len(),
+        3,
+        "expected decl + 2 calls, got {calc2_refs:?}"
+    );
     assert!(plan_rename(&engine.index, f1, 2, 5, "calcTwo").is_err());
 
     // H2: Renaming the 2nd overload `bar(x: Int, y: Int)` refuses due to `::bar`!
@@ -3211,7 +3829,9 @@ fun go(): Person {
     // H5: `Person("Ada", "Lovelace")` resolves to `fun Person(first, last)` (line 16), and renaming
     // `class Person` refuses because `Use.kt` shares `import p1.Person`!
     let p2_target = knav_resolve::resolve_at(&engine.index, f3, 16, 17).unwrap();
-    let knav_resolve::ResolvedTarget::WorkspaceDecl(p2_did) = p2_target else { panic!() };
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(p2_did) = p2_target else {
+        panic!()
+    };
     assert_eq!(engine.index.decl(p2_did).name_span.start_line, 16);
     assert!(plan_rename(&engine.index, f1, 15, 7, "User").is_err());
 }
@@ -3225,7 +3845,11 @@ fun go(): Person {
 fn r8_h6_to_h10_strict_refs_ext_arity_sort_override_param_swap_and_inner_ext() {
     let tmp = tempdir().unwrap();
     let root = tmp.path();
-    std::fs::write(root.join("settings.gradle.kts"), r#"include(":core", ":app")"#).unwrap();
+    std::fs::write(
+        root.join("settings.gradle.kts"),
+        r#"include(":core", ":app")"#,
+    )
+    .unwrap();
     let core_kt = root.join("core/src/main/kotlin/shared");
     let app_kt = root.join("app/src/main/kotlin/shared");
     std::fs::create_dir_all(&core_kt).unwrap();
@@ -3237,7 +3861,11 @@ fn r8_h6_to_h10_strict_refs_ext_arity_sort_override_param_swap_and_inner_ext() {
     )
     .unwrap();
 
-    std::fs::write(core_kt.join("Core.kt"), "package shared\nfun compute(a: Int): Int = a\n").unwrap();
+    std::fs::write(
+        core_kt.join("Core.kt"),
+        "package shared\nfun compute(a: Int): Int = a\n",
+    )
+    .unwrap();
     std::fs::write(
         app_kt.join("App.kt"),
         r#"package shared
@@ -3313,40 +3941,79 @@ class OuterIn {
         },
     )
     .unwrap();
-    let fcore = engine.index.file_id_for_path(&core_kt.join("Core.kt")).unwrap();
-    let fapp = engine.index.file_id_for_path(&app_kt.join("App.kt")).unwrap();
+    let fcore = engine
+        .index
+        .file_id_for_path(&core_kt.join("Core.kt"))
+        .unwrap();
+    let fapp = engine
+        .index
+        .file_id_for_path(&app_kt.join("App.kt"))
+        .unwrap();
 
     // H8 (multi-module): `compute(1)` in `:app` resolves to `:core`'s 1-arg `compute(a: Int)`!
     let comp_t = knav_resolve::resolve_at(&engine.index, fapp, 2, 21).unwrap();
-    let knav_resolve::ResolvedTarget::WorkspaceDecl(comp_did) = comp_t else { panic!() };
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(comp_did) = comp_t else {
+        panic!()
+    };
     assert_eq!(comp_did.file, fcore);
 
     // H6: `references` on `localGreeter("a")`, `propGreeter("b")`, and `unknownThing.ghost()`!
     let lg_refs = find_references(&engine.index, fapp, 8, 10, true);
-    assert_eq!(lg_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![7, 8, 8]);
+    assert_eq!(
+        lg_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![7, 8, 8]
+    );
     let pg_refs = find_references(&engine.index, fapp, 9, 10, true);
-    assert_eq!(pg_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![6, 9, 9]);
+    assert_eq!(
+        pg_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![6, 9, 9]
+    );
     let ghost_refs = find_references(&engine.index, fapp, 10, 22, true);
-    assert!(ghost_refs.is_empty(), "unknownThing.ghost() must not leak Unrelated.ghost: {ghost_refs:?}");
+    assert!(
+        ghost_refs.is_empty(),
+        "unknownThing.ghost() must not leak Unrelated.ghost: {ghost_refs:?}"
+    );
 
     // H7: `this.work(1)`, `work(1)`, `Utils.fmt(1)`, `Widget.make(1)` resolve to 1-arg extensions!
     for (line, col, expected_line) in [(19, 14, 24), (20, 9, 24), (27, 11, 15), (28, 12, 25)] {
         let t = knav_resolve::resolve_at(&engine.index, fapp, line, col).unwrap();
-        let knav_resolve::ResolvedTarget::WorkspaceDecl(did) = t else { panic!("line {line}") };
-        assert_eq!(engine.index.decl(did).name_span.start_line, expected_line, "at {line}:{col}");
+        let knav_resolve::ResolvedTarget::WorkspaceDecl(did) = t else {
+            panic!("line {line}")
+        };
+        assert_eq!(
+            engine.index.decl(did).name_span.start_line,
+            expected_line,
+            "at {line}:{col}"
+        );
     }
 
     // H8 (extensions): `s.runExt(1)` -> `BaseR.runExt(a)` (line 33); `b.tag(1)` -> top-level `BaseR.tag(a)` (line 42)!
     let re_t = knav_resolve::resolve_at(&engine.index, fapp, 38, 11).unwrap();
-    let knav_resolve::ResolvedTarget::WorkspaceDecl(re_did) = re_t else { panic!() };
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(re_did) = re_t else {
+        panic!()
+    };
     assert_eq!(engine.index.decl(re_did).name_span.start_line, 33);
     let tag_t = knav_resolve::resolve_at(&engine.index, fapp, 39, 11).unwrap();
-    let knav_resolve::ResolvedTarget::WorkspaceDecl(tag_did) = tag_t else { panic!() };
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(tag_did) = tag_t else {
+        panic!()
+    };
     assert_eq!(engine.index.decl(tag_did).name_span.start_line, 42);
 
     // H9: Swapped override param `Swapper.f`'s 1st param `x` must NOT edit `SwapperImpl.f`'s 2nd param `x`!
     let swap_edits = plan_rename(&engine.index, fapp, 44, 26, "first").unwrap();
-    assert_eq!(swap_edits.iter().map(|e| e.span.start_line).collect::<Vec<_>>(), vec![44]);
+    assert_eq!(
+        swap_edits
+            .iter()
+            .map(|e| e.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![44]
+    );
     // H9: Overloaded `send(msg = "hi")` refuses parameter rename on `msg`!
     assert!(plan_rename(&engine.index, fapp, 48, 10, "text").is_err());
 
@@ -3362,7 +4029,8 @@ class OuterIn {
 /// Java enum constant bodies & comment-free arg counting, and `CallableRef` outgoing calls +
 /// `typeDefinition` on `NamedParam` & smart casts.
 #[test]
-fn r8_m1_to_m10_ctor_scope_arrow_types_typealias_destructuring_named_comp_annotations_java_and_hierarchies() {
+fn r8_m1_to_m10_ctor_scope_arrow_types_typealias_destructuring_named_comp_annotations_java_and_hierarchies()
+ {
     use knav_resolve::semantic_tokens::*;
     let tmp = tempdir().unwrap();
     let root = tmp.path();
@@ -3493,22 +4161,39 @@ public class JTest {
     .unwrap();
     let fhost = engine.index.file_id_for_path(&kp1.join("Host.kt")).unwrap();
     let fall = engine.index.file_id_for_path(&kp2.join("All.kt")).unwrap();
-    let fjava = engine.index.file_id_for_path(&jdir.join("JTest.java")).unwrap();
+    let fjava = engine
+        .index
+        .file_id_for_path(&jdir.join("JTest.java"))
+        .unwrap();
 
     // M1: getter `seed` (line 7) & secondary ctor `seed` (line 11) -> top-level `val seed` (line 4);
     // anon object inside prop initializer `seed` (line 9) -> ctor param `seed` (line 6)!
     let getter_t = knav_resolve::resolve_at(&engine.index, fall, 7, 31).unwrap();
-    assert!(matches!(getter_t, knav_resolve::ResolvedTarget::WorkspaceDecl(d) if engine.index.decl(d).name_span.start_line == 4));
+    assert!(
+        matches!(getter_t, knav_resolve::ResolvedTarget::WorkspaceDecl(d) if engine.index.decl(d).name_span.start_line == 4)
+    );
     let anon_t = knav_resolve::resolve_at(&engine.index, fall, 9, 49).unwrap();
-    assert!(matches!(anon_t, knav_resolve::ResolvedTarget::LocalVar { span, .. } if span.start_line == 6));
+    assert!(
+        matches!(anon_t, knav_resolve::ResolvedTarget::LocalVar { span, .. } if span.start_line == 6)
+    );
     let sec1_t = knav_resolve::resolve_at(&engine.index, fall, 11, 26).unwrap();
-    assert!(matches!(sec1_t, knav_resolve::ResolvedTarget::WorkspaceDecl(d) if engine.index.decl(d).name_span.start_line == 4));
+    assert!(
+        matches!(sec1_t, knav_resolve::ResolvedTarget::WorkspaceDecl(d) if engine.index.decl(d).name_span.start_line == 4)
+    );
     let sec2_t = knav_resolve::resolve_at(&engine.index, fall, 11, 50).unwrap();
-    assert!(matches!(sec2_t, knav_resolve::ResolvedTarget::WorkspaceDecl(d) if engine.index.decl(d).name_span.start_line == 4));
+    assert!(
+        matches!(sec2_t, knav_resolve::ResolvedTarget::WorkspaceDecl(d) if engine.index.decl(d).name_span.start_line == 4)
+    );
 
     // M2: `Map<(Int) -> Unit, Item>` resolves BOTH `v.ping()` and `vals.first().ping()` in Strict mode!
     let ping_refs = find_references(&engine.index, fall, 14, 18, true);
-    assert_eq!(ping_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![14, 16, 18]);
+    assert_eq!(
+        ping_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![14, 16, 18]
+    );
 
     // M3: `SubHost : HostAlias()` accesses cross-package `protected fun secret()` and `Host`'s `Target.ext()`!
     let sec_refs = find_references(&engine.index, fhost, 3, 19, true);
@@ -3518,15 +4203,39 @@ public class JTest {
 
     // M4: `NamedArg` through `UserAlias(title = "Ada")` and `g(greeting = "hello")` in Strict mode!
     let title_refs = find_references(&engine.index, fall, 26, 25, true);
-    assert_eq!(title_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![26, 30]);
+    assert_eq!(
+        title_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![26, 30]
+    );
     let greet_refs = find_references(&engine.index, fall, 28, 37, true);
-    assert_eq!(greet_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![28, 31]);
+    assert_eq!(
+        greet_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![28, 31]
+    );
 
     // M5: `val (a, b) = p` (Pair2<Alpha, Beta>) resolves `a.pingA()` and `b.pingB()`!
     let pa_refs = find_references(&engine.index, fall, 34, 19, true);
-    assert_eq!(pa_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![34, 39]);
+    assert_eq!(
+        pa_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![34, 39]
+    );
     let pb_refs = find_references(&engine.index, fall, 35, 18, true);
-    assert_eq!(pb_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![35, 40]);
+    assert_eq!(
+        pb_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![35, 40]
+    );
 
     // M6: Distinct named companion extensions `Alpha.Factory.build` vs `Beta.Factory.build` do NOT collide!
     assert!(plan_rename(&engine.index, fall, 44, 19, "createAlpha").is_ok());
@@ -3539,9 +4248,21 @@ public class JTest {
             .map(|t| t.modifiers)
             .unwrap_or(0)
     };
-    assert_ne!(tok_mods(48, 24) & MOD_COMPOSABLE, 0, "@get:Composable missing");
-    assert_ne!(tok_mods(49, 8) & MOD_COMPOSABLE, 0, "@Composable get() missing");
-    assert_ne!(tok_mods(50, 31) & MOD_DEPRECATED, 0, "@get:Deprecated missing");
+    assert_ne!(
+        tok_mods(48, 24) & MOD_COMPOSABLE,
+        0,
+        "@get:Composable missing"
+    );
+    assert_ne!(
+        tok_mods(49, 8) & MOD_COMPOSABLE,
+        0,
+        "@Composable get() missing"
+    );
+    assert_ne!(
+        tok_mods(50, 31) & MOD_DEPRECATED,
+        0,
+        "@get:Deprecated missing"
+    );
 
     // M8: `OuterG<Int>.InnerG()` and named function-type parameter `(value: Int) -> Unit` vs `(Int) -> Unit`!
     let inner_impls = find_implementations(&engine.index, fall, 53, 35);
@@ -3554,31 +4275,52 @@ public class JTest {
     // M9: Java `foo(/* comment */ 1)` resolves to 1-arg `foo(int a)` (line 2), and enum constant body
     // `FAST.exec()` overrides `Mode.exec()` & calls `helper()`!
     let jfoo_t = knav_resolve::resolve_at(&engine.index, fjava, 5, 9).unwrap();
-    let knav_resolve::ResolvedTarget::WorkspaceDecl(jfoo_did) = jfoo_t else { panic!() };
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(jfoo_did) = jfoo_t else {
+        panic!()
+    };
     assert_eq!(engine.index.decl(jfoo_did).name_span.start_line, 2);
     let jhelper_refs = find_references(&engine.index, fjava, 13, 21, true);
-    assert_eq!(jhelper_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![10, 13]);
+    assert_eq!(
+        jhelper_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![10, 13]
+    );
     let jexec_impls = find_implementations(&engine.index, fjava, 12, 29);
     assert_eq!(jexec_impls.len(), 1);
 
     // M10: `outgoingCalls(callerFn)` includes `::helperFn`; `typeDefinition` handles `NamedParam` & smart cast!
     let caller_did = DeclId {
         file: fall,
-        idx: engine.index.file(fall).summary.decl_at_name(63, 5).unwrap().0,
+        idx: engine
+            .index
+            .file(fall)
+            .summary
+            .decl_at_name(63, 5)
+            .unwrap()
+            .0,
     };
     let out = knav_resolve::call_hierarchy_outgoing(&engine.index, caller_did);
     let out_names: Vec<&str> = out
         .iter()
         .map(|e| engine.index.decl(e.caller_or_callee).name.as_str())
         .collect();
-    assert!(out_names.contains(&"helperFn"), "expected helperFn in outgoing calls: {out_names:?}");
+    assert!(
+        out_names.contains(&"helperFn"),
+        "expected helperFn in outgoing calls: {out_names:?}"
+    );
 
     let named_td = knav_resolve::resolve_type_definition(&engine.index, fall, 65, 15).unwrap();
-    let knav_resolve::ResolvedTarget::WorkspaceDecl(named_td_did) = named_td else { panic!() };
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(named_td_did) = named_td else {
+        panic!()
+    };
     assert_eq!(engine.index.decl(named_td_did).name, "RealUser");
 
     let sc_td = knav_resolve::resolve_type_definition(&engine.index, fall, 66, 32).unwrap();
-    let knav_resolve::ResolvedTarget::WorkspaceDecl(sc_td_did) = sc_td else { panic!() };
+    let knav_resolve::ResolvedTarget::WorkspaceDecl(sc_td_did) = sc_td else {
+        panic!()
+    };
     assert_eq!(engine.index.decl(sc_td_did).name, "LoadedS");
 }
 
@@ -3651,7 +4393,20 @@ fun LayoutDemo() {
             kind: BinaryClassKind::Interface,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember::new("weight".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), vec!["Float".to_string(), "Boolean".to_string()], Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
+            members: vec![BinaryMember::new(
+                "weight".to_string(),
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                Some("androidx.compose.ui.Modifier".to_string()),
+                vec!["Float".to_string(), "Boolean".to_string()],
+                Vec::new(),
+                &[],
+                "androidx.compose.ui.Modifier".to_string(),
+            )],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
@@ -3664,7 +4419,20 @@ fun LayoutDemo() {
             kind: BinaryClassKind::Interface,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember::new("align".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
+            members: vec![BinaryMember::new(
+                "align".to_string(),
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                Some("androidx.compose.ui.Modifier".to_string()),
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "androidx.compose.ui.Modifier".to_string(),
+            )],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
@@ -3672,7 +4440,12 @@ fun LayoutDemo() {
         },
     ]);
     for (ci, cls) in engine.index.binary.classes.iter().enumerate() {
-        engine.index.binary.by_fqn.entry(cls.fqn.clone()).or_insert(ci as u32);
+        engine
+            .index
+            .binary
+            .by_fqn
+            .entry(cls.fqn.clone())
+            .or_insert(ci as u32);
         engine
             .index
             .binary
@@ -3682,7 +4455,10 @@ fun LayoutDemo() {
             .push(ci as u32);
     }
 
-    let fid = engine.index.file_id_for_path(&kt.join("Screen.kt")).unwrap();
+    let fid = engine
+        .index
+        .file_id_for_path(&kt.join("Screen.kt"))
+        .unwrap();
 
     // Inside `fun RowScope.Demo()`
     assert!(matches!(
@@ -3770,11 +4546,24 @@ fun test(h: Holder, raw: ByteArray, s: String?) {
         kind: BinaryClassKind::Class,
         super_fqn: None,
         interfaces: Vec::new(),
-        members: vec![BinaryMember::new("SDK_INT".to_string(), false, true, false, false, false, false, None, Vec::new(), Vec::new(), &[], "Int".to_string())],
+        members: vec![BinaryMember::new(
+            "SDK_INT".to_string(),
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            None,
+            Vec::new(),
+            Vec::new(),
+            &[],
+            "Int".to_string(),
+        )],
         ctor_params: Vec::new(),
         type_params: Vec::new(),
-            typealiases: Vec::new(),
-            jar_id: knav_binary::BUILTIN_JAR_ID,
+        typealiases: Vec::new(),
+        jar_id: knav_binary::BUILTIN_JAR_ID,
     });
     let idx_last = engine.index.binary.classes.len() - 1;
     engine
@@ -3783,7 +4572,10 @@ fun test(h: Holder, raw: ByteArray, s: String?) {
         .by_fqn
         .insert("android.os.Build.VERSION".to_string(), idx_last as u32);
 
-    let fid = engine.index.file_id_for_path(&kt.join("Corpus.kt")).unwrap();
+    let fid = engine
+        .index
+        .file_id_for_path(&kt.join("Corpus.kt"))
+        .unwrap();
 
     // 1. Nested `h.apply { h.build { unknownObj.unknownExt() } }` must NOT stack-overflow!
     let _ = knav_resolve::resolve_at(&engine.index, fid, 13, 25);
@@ -3953,7 +4745,10 @@ public class GetExample {
     )
     .unwrap();
     let fkt = engine.index.file_id_for_path(&kt.join("Main.kt")).unwrap();
-    let fjava = engine.index.file_id_for_path(&jdir.join("GetExample.java")).unwrap();
+    let fjava = engine
+        .index
+        .file_id_for_path(&jdir.join("GetExample.java"))
+        .unwrap();
 
     // C1: Cyclic destructuring must NOT stack-overflow on hover or inlay hints!
     let _ = knav_resolve::hover_at(&engine.index, fkt, 8, 4);
@@ -3962,49 +4757,103 @@ public class GetExample {
     // H1: `.apply`, `.also`, `Box<User>.apply`, `Map.orEmpty()`, `Set.orEmpty()` preserve exact types!
     let name_refs = find_references(&engine.index, fkt, 11, 16, true);
     assert_eq!(
-        name_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(),
+        name_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
         vec![11, 15, 16, 18, 22, 24],
         "expected User.name refs across apply/also/orEmpty: {name_refs:?}"
     );
     let bm_refs = find_references(&engine.index, fkt, 12, 34, true);
-    assert_eq!(bm_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![12, 20]);
+    assert_eq!(
+        bm_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![12, 20]
+    );
 
     // H5 + M3: Strict references/rename find `it.title` and `item.title` in regular & `suspend` workspace lambdas!
     let title_refs = find_references(&engine.index, fkt, 27, 16, true);
     assert_eq!(
-        title_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(),
+        title_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
         vec![27, 31, 32, 33]
     );
 
     // H6: Nullable function-typed params `onClick()` and `onPair(1, "a")` unify in Strict references/rename!
     let click_refs = find_references(&engine.index, fkt, 36, 20, true);
-    assert_eq!(click_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![36, 37, 37]);
+    assert_eq!(
+        click_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![36, 37, 37]
+    );
     let pair_refs = find_references(&engine.index, fkt, 36, 44, true);
-    assert_eq!(pair_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![36, 38, 38]);
+    assert_eq!(
+        pair_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![36, 38, 38]
+    );
 
     // M1: `NamedArg` through `object` invoke, `companion object` invoke, and `getGreeter()(greeting = ...)`!
     let greet_refs = find_references(&engine.index, fkt, 41, 41, true);
     assert_eq!(
-        greet_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(),
+        greet_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
         vec![41, 41, 45, 47]
     );
     let label_refs = find_references(&engine.index, fkt, 42, 59, true);
     assert_eq!(
-        label_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(),
+        label_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
         vec![42, 46]
     );
 
     // M3: `Outer<Alpha>.Inner<Beta>` resolves `v.onlyBeta()` in Strict mode!
     let beta_refs = find_references(&engine.index, fkt, 51, 18, true);
-    assert_eq!(beta_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![51, 55]);
+    assert_eq!(
+        beta_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![51, 55]
+    );
 
     // M4: Java `new Request.Builder().url(u).build()` and `try (Response resp = ...)` resolve in Strict mode!
     let url_refs = find_references(&engine.index, fjava, 4, 28, true);
-    assert_eq!(url_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![4, 15]);
+    assert_eq!(
+        url_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![4, 15]
+    );
     let build_refs = find_references(&engine.index, fjava, 5, 28, true);
-    assert_eq!(build_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![5, 16]);
+    assert_eq!(
+        build_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![5, 16]
+    );
     let body_refs = find_references(&engine.index, fjava, 9, 23, true);
-    assert_eq!(body_refs.iter().map(|r| r.span.start_line).collect::<Vec<_>>(), vec![9, 18]);
+    assert_eq!(
+        body_refs
+            .iter()
+            .map(|r| r.span.start_line)
+            .collect::<Vec<_>>(),
+        vec![9, 18]
+    );
 
     // M5: `import kotlin.String.length`, `String.length`, `Int.toLong()` return None; `Int.MAX_VALUE` resolves!
     assert!(resolve_at(&engine.index, fkt, 1, 22).is_none());
@@ -4112,17 +4961,38 @@ fun process(s: String): Int = s.length
         },
     )
     .unwrap();
-    let fcommon = engine.index.file_id_for_path(&common_kt.join("Platform.kt")).unwrap();
-    let fjvm = engine.index.file_id_for_path(&jvm_kt.join("PlatformJvm.kt")).unwrap();
-    let fp1 = engine.index.file_id_for_path(&p1_kt.join("Guards.kt")).unwrap();
+    let fcommon = engine
+        .index
+        .file_id_for_path(&common_kt.join("Platform.kt"))
+        .unwrap();
+    let fjvm = engine
+        .index
+        .file_id_for_path(&jvm_kt.join("PlatformJvm.kt"))
+        .unwrap();
+    let fp1 = engine
+        .index
+        .file_id_for_path(&p1_kt.join("Guards.kt"))
+        .unwrap();
 
     // H2: KMP `expect`/`actual` class, property, method, and top-level function ALL unify across source sets!
     let plat_edits = plan_rename(&engine.index, fcommon, 1, 14, "HostPlatform").unwrap();
-    assert_eq!(plat_edits.len(), 3, "expect + actual + call site: {plat_edits:?}");
+    assert_eq!(
+        plat_edits.len(),
+        3,
+        "expect + actual + call site: {plat_edits:?}"
+    );
     let label_edits = plan_rename(&engine.index, fcommon, 2, 9, "title").unwrap();
-    assert_eq!(label_edits.len(), 3, "expect + actual + access: {label_edits:?}");
+    assert_eq!(
+        label_edits.len(),
+        3,
+        "expect + actual + access: {label_edits:?}"
+    );
     let greet_edits = plan_rename(&engine.index, fcommon, 3, 9, "hello").unwrap();
-    assert_eq!(greet_edits.len(), 3, "expect + actual + call: {greet_edits:?}");
+    assert_eq!(
+        greet_edits.len(),
+        3,
+        "expect + actual + call: {greet_edits:?}"
+    );
     let pid_refs = find_references(&engine.index, fjvm, 5, 13, true);
     assert_eq!(pid_refs.len(), 3, "expect + actual + call: {pid_refs:?}");
     let pid_edits = plan_rename(&engine.index, fcommon, 5, 13, "hostId").unwrap();
@@ -4206,8 +5076,34 @@ fun probe() {
             super_fqn: None,
             interfaces: Vec::new(),
             members: vec![
-                BinaryMember::new("weight".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), vec!["Float".to_string()], Vec::new(), &[], "androidx.compose.ui.Modifier".to_string()),
-                BinaryMember::new("align".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string()),
+                BinaryMember::new(
+                    "weight".to_string(),
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    Some("androidx.compose.ui.Modifier".to_string()),
+                    vec!["Float".to_string()],
+                    Vec::new(),
+                    &[],
+                    "androidx.compose.ui.Modifier".to_string(),
+                ),
+                BinaryMember::new(
+                    "align".to_string(),
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    Some("androidx.compose.ui.Modifier".to_string()),
+                    Vec::new(),
+                    Vec::new(),
+                    &[],
+                    "androidx.compose.ui.Modifier".to_string(),
+                ),
             ],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
@@ -4221,7 +5117,20 @@ fun probe() {
             kind: BinaryClassKind::Interface,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember::new("align".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
+            members: vec![BinaryMember::new(
+                "align".to_string(),
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                Some("androidx.compose.ui.Modifier".to_string()),
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "androidx.compose.ui.Modifier".to_string(),
+            )],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
@@ -4229,7 +5138,12 @@ fun probe() {
         },
     ]);
     for (ci, cls) in engine.index.binary.classes.iter().enumerate() {
-        engine.index.binary.by_fqn.entry(cls.fqn.clone()).or_insert(ci as u32);
+        engine
+            .index
+            .binary
+            .by_fqn
+            .entry(cls.fqn.clone())
+            .or_insert(ci as u32);
         engine
             .index
             .binary
@@ -4239,7 +5153,10 @@ fun probe() {
             .push(ci as u32);
     }
 
-    let fid = engine.index.file_id_for_path(&kt.join("Scopes.kt")).unwrap();
+    let fid = engine
+        .index
+        .file_id_for_path(&kt.join("Scopes.kt"))
+        .unwrap();
 
     // Workspace `private fun Row(content: BoxScope.() -> Unit)` beats hardcoded Compose `Row` -> `BoxScope.align`!
     assert!(matches!(
@@ -4262,7 +5179,8 @@ fun probe() {
     let toks = collect_semantic_tokens(&engine.index, fid);
     for (line, col) in [(11, 28), (12, 43), (14, 39)] {
         assert!(
-            toks.iter().any(|t| t.span.start_line == line && t.span.start_col == col),
+            toks.iter()
+                .any(|t| t.span.start_line == line && t.span.start_col == col),
             "missing semantic token at {line}:{col}"
         );
     }
@@ -4274,7 +5192,8 @@ fun probe() {
 /// Kotlin named-argument completion (skipping already-used args), `@Annotation` completion,
 /// `import` completion, unqualified auto-import completion, and comment/string suppression.
 #[test]
-fn lsp_autocomplete_dot_extensions_compose_resources_named_args_annotations_imports_and_auto_import() {
+fn lsp_autocomplete_dot_extensions_compose_resources_named_args_annotations_imports_and_auto_import()
+ {
     use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
     let tmp = tempdir().unwrap();
     let root = tmp.path();
@@ -4373,7 +5292,20 @@ import com.other.Spec
             kind: BinaryClassKind::Interface,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember::new("weight".to_string(), true, false, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), vec!["Float".to_string()], Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
+            members: vec![BinaryMember::new(
+                "weight".to_string(),
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                Some("androidx.compose.ui.Modifier".to_string()),
+                vec!["Float".to_string()],
+                Vec::new(),
+                &[],
+                "androidx.compose.ui.Modifier".to_string(),
+            )],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
@@ -4416,9 +5348,18 @@ import com.other.Spec
     // 1. `user.` -> own properties, inherited `entityId`, data class `copy`!
     let user_items = complete_at_pos(&mut engine, 12, 17);
     let user_labels: Vec<&str> = user_items.iter().map(|i| i.label.as_str()).collect();
-    assert!(user_labels.contains(&"displayName"), "missing displayName: {user_labels:?}");
-    assert!(user_labels.contains(&"entityId"), "missing inherited entityId: {user_labels:?}");
-    assert!(user_labels.contains(&"copy"), "missing data class copy: {user_labels:?}");
+    assert!(
+        user_labels.contains(&"displayName"),
+        "missing displayName: {user_labels:?}"
+    );
+    assert!(
+        user_labels.contains(&"entityId"),
+        "missing inherited entityId: {user_labels:?}"
+    );
+    assert!(
+        user_labels.contains(&"copy"),
+        "missing data class copy: {user_labels:?}"
+    );
 
     // 2. `user.pretty` -> unimported cross-package extension `prettyLabel` WITH auto-import edit!
     let ext_items = complete_at_pos(&mut engine, 13, 23);
@@ -4426,7 +5367,10 @@ import com.other.Spec
         .iter()
         .find(|i| i.label == "prettyLabel")
         .expect("missing prettyLabel extension");
-    let edits = pretty.additional_text_edits.as_ref().expect("missing auto-import");
+    let edits = pretty
+        .additional_text_edits
+        .as_ref()
+        .expect("missing auto-import");
     assert!(edits[0].new_text.contains("import com.other.prettyLabel"));
 
     // 3. Smart-casted `state.` inside `if (state is Loaded)` -> `itemsCount`!
@@ -4445,7 +5389,10 @@ import com.other.Spec
     let r_kinds = complete_at_pos(&mut engine, 20, 15);
     assert!(r_kinds.iter().any(|i| i.label == "string"));
     let r_strs = complete_at_pos(&mut engine, 21, 22);
-    let app_title = r_strs.iter().find(|i| i.label == "app_title").expect("missing app_title");
+    let app_title = r_strs
+        .iter()
+        .find(|i| i.label == "app_title")
+        .expect("missing app_title");
     assert_eq!(app_title.detail.as_deref(), Some("Knav App"));
 
     // 6. Named arg `renderCard(title = "hi", isS)` -> suggests `isSyncing =` (NOT already-used `title`)!
@@ -4459,8 +5406,15 @@ import com.other.Spec
         .iter()
         .find(|i| i.label == "SpecialRepository")
         .expect("missing SpecialRepository");
-    let repo_edits = spec_repo.additional_text_edits.as_ref().expect("missing auto-import");
-    assert!(repo_edits[0].new_text.contains("import com.other.SpecialRepository"));
+    let repo_edits = spec_repo
+        .additional_text_edits
+        .as_ref()
+        .expect("missing auto-import");
+    assert!(
+        repo_edits[0]
+            .new_text
+            .contains("import com.other.SpecialRepository")
+    );
 
     // 8. Comment & plain string suppressed; Kotlin `$us` template allowed!
     assert!(complete_at_pos(&mut engine, 24, 12).is_empty());
@@ -4470,13 +5424,15 @@ import com.other.Spec
 
     // 9. `@Comp` -> `Composable` with auto-import!
     let ann_items = complete_at_pos(&mut engine, 28, 5);
-    let comp_ann = ann_items.iter().find(|i| i.label == "Composable").expect("missing Composable");
-    assert!(comp_ann
-        .additional_text_edits
-        .as_ref()
-        .unwrap()[0]
-        .new_text
-        .contains("import androidx.compose.runtime.Composable"));
+    let comp_ann = ann_items
+        .iter()
+        .find(|i| i.label == "Composable")
+        .expect("missing Composable");
+    assert!(
+        comp_ann.additional_text_edits.as_ref().unwrap()[0]
+            .new_text
+            .contains("import androidx.compose.runtime.Composable")
+    );
 
     // 10. `import com.other.Spec` -> `SpecialRepository` (with NO duplicate auto-import)!
     let imp_items = complete_at_pos(&mut engine, 29, 21);
@@ -4600,7 +5556,11 @@ import com
 
     // 4. Instance `state.` excludes nested non-inner `Loading`/`Success`, while type `FeedState.` includes them!
     let inst = complete_at_pos(&mut engine, 9, 18);
-    assert!(!inst.iter().any(|i| i.label == "Loading" || i.label == "Success"));
+    assert!(
+        !inst
+            .iter()
+            .any(|i| i.label == "Loading" || i.label == "Success")
+    );
     let typ = complete_at_pos(&mut engine, 10, 22);
     assert!(typ.iter().any(|i| i.label == "Loading"));
     assert!(typ.iter().any(|i| i.label == "Success"));
@@ -4748,7 +5708,20 @@ fun demo() {
             kind: BinaryClassKind::Annotation,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember::new("application".to_string(), true, false, false, false, false, false, None, Vec::new(), Vec::new(), &[], "java.lang.Class".to_string())],
+            members: vec![BinaryMember::new(
+                "application".to_string(),
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "java.lang.Class".to_string(),
+            )],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
@@ -4936,7 +5909,20 @@ fun demo(items: List<String>) {
             kind: BinaryClassKind::FileFacade,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember::new("clipToBounds".to_string(), true, true, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
+            members: vec![BinaryMember::new(
+                "clipToBounds".to_string(),
+                true,
+                true,
+                false,
+                false,
+                false,
+                false,
+                Some("androidx.compose.ui.Modifier".to_string()),
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "androidx.compose.ui.Modifier".to_string(),
+            )],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
@@ -5009,18 +5995,27 @@ fun demo(items: List<String>) {
         }
     };
     let box_items = comp(&mut engine, 27, 16);
-    let box_cand = box_items.iter().find(|i| i.label == "BoxWrap").expect("missing BoxWrap");
+    let box_cand = box_items
+        .iter()
+        .find(|i| i.label == "BoxWrap")
+        .expect("missing BoxWrap");
     assert_eq!(box_cand.insert_text.as_deref(), Some("BoxWrap { $0 }"));
     assert_eq!(box_cand.insert_text_format, Some(InsertTextFormat::SNIPPET));
 
     let map_items = comp(&mut engine, 28, 12);
-    let map_cand = map_items.iter().find(|i| i.label == "map").expect("missing map");
+    let map_cand = map_items
+        .iter()
+        .find(|i| i.label == "map")
+        .expect("missing map");
     assert_eq!(map_cand.insert_text.as_deref(), Some("map { $0 }"));
 
     // 6. `override ` inside `RepoImpl` offers unimplemented `fetch` & `tag`, skipping already-overridden `clear`!
     let ovr_any = comp(&mut engine, 16, 13);
     assert!(!ovr_any.iter().any(|i| i.label == "clear"));
-    let fetch_any = ovr_any.iter().find(|i| i.label == "fetch").expect("missing fetch override");
+    let fetch_any = ovr_any
+        .iter()
+        .find(|i| i.label == "fetch")
+        .expect("missing fetch override");
     assert!(
         fetch_any
             .insert_text
@@ -5030,12 +6025,18 @@ fun demo(items: List<String>) {
         "unexpected override stub: {:?}",
         fetch_any.insert_text
     );
-    let tag_any = ovr_any.iter().find(|i| i.label == "tag").expect("missing tag override");
+    let tag_any = ovr_any
+        .iter()
+        .find(|i| i.label == "tag")
+        .expect("missing tag override");
     assert_eq!(tag_any.insert_text.as_deref(), Some("val tag: String = $0"));
 
     // 7. `override fun fe` inside `RepoImpl2` inserts `fetch(id: Int): String { ... }` without duplicating `fun`!
     let ovr_fun = comp(&mut engine, 20, 19);
-    let fetch_fun = ovr_fun.iter().find(|i| i.label == "fetch").expect("missing fetch in override fun");
+    let fetch_fun = ovr_fun
+        .iter()
+        .find(|i| i.label == "fetch")
+        .expect("missing fetch in override fun");
     assert!(
         fetch_fun
             .insert_text
@@ -5045,7 +6046,13 @@ fun demo(items: List<String>) {
         "unexpected override fun stub: {:?}",
         fetch_fun.insert_text
     );
-    assert!(!fetch_fun.insert_text.as_deref().unwrap_or("").contains("fun fetch"));
+    assert!(
+        !fetch_fun
+            .insert_text
+            .as_deref()
+            .unwrap_or("")
+            .contains("fun fetch")
+    );
 }
 
 #[test]
@@ -5122,7 +6129,11 @@ fun load(state: FeedState, alphaOther: String, zetaMode: ThemeMode): FeedState {
     // 1. Type annotation `val n: In` -> `Int`, excludes local `input` & function `initFoo`!
     let ty_int = comp(&mut engine, 15, 13);
     assert!(ty_int.iter().any(|i| i.label == "Int"));
-    assert!(!ty_int.iter().any(|i| i.label == "input" || i.label == "initFoo"));
+    assert!(
+        !ty_int
+            .iter()
+            .any(|i| i.label == "input" || i.label == "initFoo")
+    );
 
     // 2. Generic type arg `val xs: List<St>` -> `String`, excludes local `status`!
     let ty_str = comp(&mut engine, 16, 19);
@@ -5293,7 +6304,20 @@ fun demo(title: String) {
             kind: BinaryClassKind::FileFacade,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember::new("clipToBounds".to_string(), true, true, false, false, false, false, Some("androidx.compose.ui.Modifier".to_string()), Vec::new(), Vec::new(), &[], "androidx.compose.ui.Modifier".to_string())],
+            members: vec![BinaryMember::new(
+                "clipToBounds".to_string(),
+                true,
+                true,
+                false,
+                false,
+                false,
+                false,
+                Some("androidx.compose.ui.Modifier".to_string()),
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "androidx.compose.ui.Modifier".to_string(),
+            )],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
@@ -5514,11 +6538,24 @@ public class JavaHints {
         kind: BinaryClassKind::Interface,
         super_fqn: None,
         interfaces: Vec::new(),
-        members: vec![BinaryMember::new("run".to_string(), true, false, false, false, false, false, None, Vec::new(), Vec::new(), &[], "Unit".to_string())],
+        members: vec![BinaryMember::new(
+            "run".to_string(),
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            Vec::new(),
+            Vec::new(),
+            &[],
+            "Unit".to_string(),
+        )],
         ctor_params: Vec::new(),
         type_params: Vec::new(),
-            typealiases: Vec::new(),
-            jar_id: knav_binary::BUILTIN_JAR_ID,
+        typealiases: Vec::new(),
+        jar_id: knav_binary::BUILTIN_JAR_ID,
     });
     engine.index.binary.rebuild_maps();
 
@@ -5545,7 +6582,9 @@ public class JavaHints {
     // `StringHandler.handle(Int)` (line 8, col 9) must NOT pull `Handler.handle(T)` (line 4) into its references!
     let int_refs = find_references(&engine.index, ovr_fid, 8, 9, true);
     assert!(
-        int_refs.iter().all(|r| r.span.start_line != 4 && r.span.start_line != 7),
+        int_refs
+            .iter()
+            .all(|r| r.span.start_line != 4 && r.span.start_line != 7),
         "non-override StringHandler.handle(Int) leaked into override family: {int_refs:?}"
     );
     // Renaming `Handler.handle` (line 4, col 9) must be REJECTED because `StringHandler` has same-arity sibling `handle(Int)`!
@@ -5564,7 +6603,9 @@ public class JavaHints {
     // Line 12: `class BodylessGreeter(val onDone: () -> Unit = {}) : Greeter<String>`
     let bodyless_acts = engine
         .handle_code_action(CodeActionParams {
-            text_document: TextDocumentIdentifier { uri: act_uri.clone() },
+            text_document: TextDocumentIdentifier {
+                uri: act_uri.clone(),
+            },
             range: Range::new(Position::new(12, 8), Position::new(12, 8)),
             context: CodeActionContext::default(),
             work_done_progress_params: Default::default(),
@@ -5589,7 +6630,8 @@ public class JavaHints {
     );
     assert!(edit.new_text.contains("@Composable"));
     assert!(
-        edit.new_text.contains("override fun greet(value: String): String"),
+        edit.new_text
+            .contains("override fun greet(value: String): String"),
         "expected generic substitution T -> String, got:\n{}",
         edit.new_text
     );
@@ -5598,7 +6640,9 @@ public class JavaHints {
     // Line 13: `class SubGreeter : BaseGreeter()` already inherits `greet` -> ZERO implement-member actions!
     let sub_acts = engine
         .handle_code_action(CodeActionParams {
-            text_document: TextDocumentIdentifier { uri: act_uri.clone() },
+            text_document: TextDocumentIdentifier {
+                uri: act_uri.clone(),
+            },
             range: Range::new(Position::new(13, 8), Position::new(13, 8)),
             context: CodeActionContext::default(),
             work_done_progress_params: Default::default(),
@@ -5631,18 +6675,42 @@ public class JavaHints {
         })
         .collect();
     // `draw(/* comment */ 100, 200)` -> hints land on lines 7 (`100`) and 8 (`200`), NEVER line 6 (`// w, h`)!
-    assert!(p_hints.iter().any(|(l, _, s)| *l == 7 && s == "width ="), "got {p_hints:?}");
-    assert!(p_hints.iter().any(|(l, _, s)| *l == 8 && s == "height ="), "got {p_hints:?}");
-    assert!(!p_hints.iter().any(|(l, _, _)| *l == 6), "comment line got hint: {p_hints:?}");
+    assert!(
+        p_hints.iter().any(|(l, _, s)| *l == 7 && s == "width ="),
+        "got {p_hints:?}"
+    );
+    assert!(
+        p_hints.iter().any(|(l, _, s)| *l == 8 && s == "height ="),
+        "got {p_hints:?}"
+    );
+    assert!(
+        !p_hints.iter().any(|(l, _, _)| *l == 6),
+        "comment line got hint: {p_hints:?}"
+    );
     // `split(',', 2)` -> char literal `','` doesn't corrupt arg split!
-    assert!(p_hints.iter().any(|(l, _, s)| *l == 10 && s == "sep ="), "got {p_hints:?}");
-    assert!(p_hints.iter().any(|(l, _, s)| *l == 10 && s == "limit ="), "got {p_hints:?}");
+    assert!(
+        p_hints.iter().any(|(l, _, s)| *l == 10 && s == "sep ="),
+        "got {p_hints:?}"
+    );
+    assert!(
+        p_hints.iter().any(|(l, _, s)| *l == 10 && s == "limit ="),
+        "got {p_hints:?}"
+    );
     // `join("""a, "b", c""", "x", "y")` -> raw string intact & vararg stops after first vararg item!
-    assert!(p_hints.iter().any(|(l, _, s)| *l == 11 && s == "prefix ="), "got {p_hints:?}");
-    assert!(p_hints.iter().any(|(l, _, s)| *l == 11 && s == "items ="), "got {p_hints:?}");
+    assert!(
+        p_hints.iter().any(|(l, _, s)| *l == 11 && s == "prefix ="),
+        "got {p_hints:?}"
+    );
+    assert!(
+        p_hints.iter().any(|(l, _, s)| *l == 11 && s == "items ="),
+        "got {p_hints:?}"
+    );
     assert_eq!(p_hints.iter().filter(|(l, _, _)| *l == 11).count(), 2);
     // `opaque.draw(1, 2)` (line 12) -> Strict mode emits ZERO bogus hints!
-    assert!(!p_hints.iter().any(|(l, _, _)| *l == 12), "unresolved receiver got bogus hints: {p_hints:?}");
+    assert!(
+        !p_hints.iter().any(|(l, _, _)| *l == 12),
+        "unresolved receiver got bogus hints: {p_hints:?}"
+    );
 
     // Java calls render `width:` / `height:` (not Kotlin `=`)!
     let java_uri = path_to_uri(&hint_java).unwrap();
@@ -5661,12 +6729,15 @@ public class JavaHints {
             _ => String::new(),
         })
         .collect();
-    assert!(j_labels.contains(&"width:".to_string()) && j_labels.contains(&"height:".to_string()), "got {j_labels:?}");
+    assert!(
+        j_labels.contains(&"width:".to_string()) && j_labels.contains(&"height:".to_string()),
+        "got {j_labels:?}"
+    );
 }
 
 #[test]
 fn batch2_perf_o1_binary_completion_and_extension_shadow_guard() {
-    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember, BUILTIN_JAR_ID};
+    use knav_binary::{BUILTIN_JAR_ID, BinaryClass, BinaryClassKind, BinaryMember};
 
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -5808,7 +6879,11 @@ class Validator {
     assert!(
         nested_cands.items.iter().any(|c| c.label == "Builder"),
         "expected AlertDialog.Builder, got {:?}",
-        nested_cands.items.iter().map(|c| &c.label).collect::<Vec<_>>()
+        nested_cands
+            .items
+            .iter()
+            .map(|c| &c.label)
+            .collect::<Vec<_>>()
     );
 
     // #25c: instance receiver `dlg.s` (line 8, col 21) suggests `show`, NOT nested `Builder`!
@@ -5821,7 +6896,11 @@ class Validator {
     assert!(
         type_cands.items.iter().any(|c| c.label == "AlertDialog"),
         "expected AlertDialog via wildcard import, got {:?}",
-        type_cands.items.iter().map(|c| &c.label).collect::<Vec<_>>()
+        type_cands
+            .items
+            .iter()
+            .map(|c| &c.label)
+            .collect::<Vec<_>>()
     );
 
     // #24 warm cache roundtrip: reopening with disk cache hits 100% cache with zero clones
@@ -5840,7 +6919,7 @@ class Validator {
 
 #[test]
 fn batch3_binary_extension_dsl_and_signature_help_fixes() {
-    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember, BinaryParam, BUILTIN_JAR_ID};
+    use knav_binary::{BUILTIN_JAR_ID, BinaryClass, BinaryClassKind, BinaryMember, BinaryParam};
 
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -6087,6 +7166,16 @@ fun test(s: String) {
     )
     .unwrap();
     std::fs::write(
+        kt.join("ExtWild.kt"),
+        r#"package com.ex
+import okio.ByteString.Companion.*
+fun testWild(s: String) {
+    val c = s.encodeUtf8()
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
         kt.join("Sub.kt"),
         r#"package com.ex
 import com.ex.Base
@@ -6127,10 +7216,16 @@ fun useSub() { Sub.make() }
             ret.to_string(),
         )
     };
-    let mk = |fqn: &str, kind: BinaryClassKind, super_fqn: Option<&str>, members: Vec<BinaryMember>| BinaryClass {
+    let mk = |fqn: &str,
+              kind: BinaryClassKind,
+              super_fqn: Option<&str>,
+              members: Vec<BinaryMember>| BinaryClass {
         fqn: fqn.to_string(),
         simple_name: fqn.rsplit('.').next().unwrap().to_string(),
-        package: fqn.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default(),
+        package: fqn
+            .rsplit_once('.')
+            .map(|(p, _)| p.to_string())
+            .unwrap_or_default(),
         kind,
         super_fqn: super_fqn.map(|s| s.to_string()),
         interfaces: Vec::new(),
@@ -6147,7 +7242,13 @@ fun useSub() { Sub.make() }
             "okio.ByteString.Companion",
             BinaryClassKind::Object,
             None,
-            vec![bm("encodeUtf8", true, Some("String"), "okio.ByteString", vec![])],
+            vec![bm(
+                "encodeUtf8",
+                true,
+                Some("String"),
+                "okio.ByteString",
+                vec![],
+            )],
         ),
         mk(
             "java.lang.Throwable",
@@ -6173,7 +7274,12 @@ fun useSub() { Sub.make() }
         ),
     ]);
     for (ci, cls) in engine.index.binary.classes.iter().enumerate() {
-        engine.index.binary.by_fqn.entry(cls.fqn.clone()).or_insert(ci as u32);
+        engine
+            .index
+            .binary
+            .by_fqn
+            .entry(cls.fqn.clone())
+            .or_insert(ci as u32);
         engine
             .index
             .binary
@@ -6196,6 +7302,21 @@ fun useSub() { Sub.make() }
             "expected encodeUtf8 at {line}:{col}, got {got:?}"
         );
     }
+
+    // #22: wildcard-imported Companion member extension.
+    let wild_fid = engine
+        .index
+        .file_id_for_path(&kt.join("ExtWild.kt"))
+        .unwrap();
+    let got = resolve_at_with_mode(&engine.index, wild_fid, 3, 14, ResolveMode::Strict);
+    assert!(
+        matches!(
+            got,
+            Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+                if fqn == "okio.ByteString.Companion" && member_name.as_deref() == Some("encodeUtf8")
+        ),
+        "expected wildcard encodeUtf8, got {got:?}"
+    );
 
     let sub_fid = engine.index.file_id_for_path(&kt.join("Sub.kt")).unwrap();
     // #23: unqualified inherited binary member (`message` from Throwable).
@@ -6221,7 +7342,11 @@ fun useSub() { Sub.make() }
 
     // #23 / AGENTS §3.4: `Base.Companion` is NOT inherited on the type-qualified `Sub.make()`.
     assert!(
-        resolve_at_with_mode(&engine.index, sub_fid, 7, 21, ResolveMode::Strict).is_some(),
+        matches!(
+            resolve_at_with_mode(&engine.index, sub_fid, 7, 21, ResolveMode::Strict),
+            Some(ResolvedTarget::BinarySymbol { ref member_name, .. })
+                if member_name.as_deref() == Some("make")
+        ),
         "Base.make() should resolve through its own Companion"
     );
     assert!(
@@ -6297,7 +7422,9 @@ fun test() {
     );
     for (line, name) in [(4u32, "app_name"), (5, "gen_str")] {
         match resolve_at(&engine.index, fid, line, 21).expect("R.string.*") {
-            ResolvedTarget::AndroidResource { entries, name: n, .. } => {
+            ResolvedTarget::AndroidResource {
+                entries, name: n, ..
+            } => {
                 assert_eq!(n, name);
                 assert!(!entries.is_empty());
             }
@@ -6332,7 +7459,11 @@ fn batch5_code_action_comment_string_guard_file_annotation_anchor_and_context_on
     std::fs::create_dir_all(kt.join("com/ex")).unwrap();
     std::fs::create_dir_all(kt.join("com/lib")).unwrap();
     std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
-    std::fs::write(kt.join("com/lib/Types.kt"), "package com.lib\nclass Foo\nclass Bar\n").unwrap();
+    std::fs::write(
+        kt.join("com/lib/Types.kt"),
+        "package com.lib\nclass Foo\nclass Bar\n",
+    )
+    .unwrap();
     std::fs::write(
         kt.join("com/ex/Main.kt"),
         "package com.ex\n// See Foo\nfun f(x: Foo) {}\n",
@@ -6354,7 +7485,11 @@ fn batch5_code_action_comment_string_guard_file_annotation_anchor_and_context_on
     )
     .unwrap();
 
-    let actions_at = |engine: &mut LspEngine, path: &std::path::Path, line: u32, col: u32, only: Option<Vec<CodeActionKind>>| {
+    let actions_at = |engine: &mut LspEngine,
+                      path: &std::path::Path,
+                      line: u32,
+                      col: u32,
+                      only: Option<Vec<CodeActionKind>>| {
         let uri = path_to_uri(path).unwrap();
         engine
             .handle_code_action(CodeActionParams {
@@ -6374,7 +7509,9 @@ fn batch5_code_action_comment_string_guard_file_annotation_anchor_and_context_on
     let main_kt = kt.join("com/ex/Main.kt");
     let comment_actions = actions_at(&mut engine, &main_kt, 1, 9, None);
     assert!(
-        !comment_actions.iter().any(|a| matches!(a, CodeActionOrCommand::CodeAction(ca) if ca.title.starts_with("Import"))),
+        !comment_actions.iter().any(
+            |a| matches!(a, CodeActionOrCommand::CodeAction(ca) if ca.title.starts_with("Import"))
+        ),
         "offered import inside comment: {comment_actions:?}"
     );
 
@@ -6424,7 +7561,9 @@ fn batch5_code_action_comment_string_guard_file_annotation_anchor_and_context_on
         Some(vec![CodeActionKind::QUICKFIX]),
     );
     assert!(
-        quickfix_only.iter().any(|a| matches!(a, CodeActionOrCommand::CodeAction(ca) if ca.title == "Import com.lib.Bar")),
+        quickfix_only.iter().any(
+            |a| matches!(a, CodeActionOrCommand::CodeAction(ca) if ca.title == "Import com.lib.Bar")
+        ),
         "quickfix missing under context.only = quickfix: {quickfix_only:?}"
     );
 }
@@ -6468,7 +7607,10 @@ fun f() {
     let mk = |fqn: &str, kind: BinaryClassKind| BinaryClass {
         fqn: fqn.to_string(),
         simple_name: fqn.rsplit('.').next().unwrap().to_string(),
-        package: fqn.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default(),
+        package: fqn
+            .rsplit_once('.')
+            .map(|(p, _)| p.to_string())
+            .unwrap_or_default(),
         kind,
         super_fqn: None,
         interfaces: Vec::new(),
@@ -6480,7 +7622,10 @@ fun f() {
     };
     let mut classes = vec![
         mk("java.lang.InterruptedException", BinaryClassKind::Class),
-        mk("kotlin.annotation.AnnotationTarget", BinaryClassKind::Annotation),
+        mk(
+            "kotlin.annotation.AnnotationTarget",
+            BinaryClassKind::Annotation,
+        ),
     ];
     // Enough `Int*` classes to push `InterruptedException` past the 60-item global cap.
     for i in 0..80 {
@@ -6488,7 +7633,12 @@ fun f() {
     }
     engine.index.binary.classes.extend(classes);
     for (ci, cls) in engine.index.binary.classes.iter().enumerate() {
-        engine.index.binary.by_fqn.entry(cls.fqn.clone()).or_insert(ci as u32);
+        engine
+            .index
+            .binary
+            .by_fqn
+            .entry(cls.fqn.clone())
+            .or_insert(ci as u32);
         engine
             .index
             .binary
@@ -6550,7 +7700,10 @@ fun f() {
         .find(|i| i.label == "AnnotationTarget")
         .expect("kotlin.annotation.AnnotationTarget missing");
     assert!(
-        target.additional_text_edits.as_ref().map_or(true, |e| e.is_empty()),
+        target
+            .additional_text_edits
+            .as_ref()
+            .map_or(true, |e| e.is_empty()),
         "default-import package must not add an auto-import edit: {:?}",
         target.additional_text_edits
     );
@@ -6592,7 +7745,10 @@ fun f() {
     let mk = |fqn: &str, kind: BinaryClassKind| BinaryClass {
         fqn: fqn.to_string(),
         simple_name: fqn.rsplit('.').next().unwrap().to_string(),
-        package: fqn.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default(),
+        package: fqn
+            .rsplit_once('.')
+            .map(|(p, _)| p.to_string())
+            .unwrap_or_default(),
         kind,
         super_fqn: None,
         interfaces: Vec::new(),
@@ -6602,7 +7758,10 @@ fun f() {
         typealiases: Vec::new(),
         jar_id: knav_binary::BUILTIN_JAR_ID,
     };
-    let mut companion = mk("androidx.compose.ui.Modifier.Companion", BinaryClassKind::Object);
+    let mut companion = mk(
+        "androidx.compose.ui.Modifier.Companion",
+        BinaryClassKind::Object,
+    );
     companion.package = "androidx.compose.ui".to_string();
     engine.index.binary.classes.extend([
         mk("dagger.Lazy", BinaryClassKind::Interface),
@@ -6642,9 +7801,14 @@ fun f() {
 
     let kclass = complete(&mut engine, 3, 28);
     let klabels: Vec<&str> = kclass.iter().map(|i| i.label.as_str()).collect();
-    assert!(klabels.contains(&"java"), "String::class.ja missed java: {klabels:?}");
-    assert!(klabels.contains(&"javaObjectType"), "String::class.ja missed javaObjectType: {klabels:?}");
-
+    assert!(
+        klabels.contains(&"java"),
+        "String::class.ja missed java: {klabels:?}"
+    );
+    assert!(
+        klabels.contains(&"javaObjectType"),
+        "String::class.ja missed javaObjectType: {klabels:?}"
+    );
 
     let comp = complete(&mut engine, 4, 24);
     assert!(
@@ -6726,6 +7890,12 @@ fun test() {
 
     let invoke = complete(&mut engine, 8, 12);
     let ilabels: Vec<&str> = invoke.iter().map(|i| i.label.as_str()).collect();
-    assert!(ilabels.contains(&"fx ="), "invoke named arg missed: {ilabels:?}");
-    assert!(ilabels.contains(&"fy ="), "invoke named arg missed: {ilabels:?}");
+    assert!(
+        ilabels.contains(&"fx ="),
+        "invoke named arg missed: {ilabels:?}"
+    );
+    assert!(
+        ilabels.contains(&"fy ="),
+        "invoke named arg missed: {ilabels:?}"
+    );
 }
