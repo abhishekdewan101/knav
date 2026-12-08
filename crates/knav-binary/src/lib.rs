@@ -1717,7 +1717,9 @@ fn extract_from_sources_jar(
         for i in 0..archive.len() {
             if let Ok(e) = archive.by_index(i) {
                 let n = e.name();
-                let pkg_ok = pkg_path.is_empty() || n.contains(&pkg_guard);
+                let pkg_ok = pkg_path.is_empty()
+                    || n.contains(&pkg_guard)
+                    || n.starts_with(&format!("{pkg_path}/"));
                 if pkg_ok
                     && (n.ends_with(&kt_suffix)
                         || n.ends_with(&outer_kt_suffix)

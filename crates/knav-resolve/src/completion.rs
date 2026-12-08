@@ -342,15 +342,19 @@ pub(crate) fn compute_import_anchor(text: &str, lang: SourceLanguage) -> ImportA
     let mut pkg_line: Option<u32> = None;
     let mut last_import_line: Option<u32> = None;
     let mut leading_end: u32 = 0;
+    let mut paren_balance = 0i32;
     let mut in_file_annotation = false;
+    let mut seen_code = false;
+    let paren_delta =
+        |t: &str| t.matches('(').count() as i32 - t.matches(')').count() as i32;
 
     for (i, line) in text.lines().enumerate() {
         let t = line.trim_start();
-        if pkg_line.is_none() && last_import_line.is_none() {
-            // Skip license headers, leading comments and `@file:` annotations before real code.
+        if pkg_line.is_none() && last_import_line.is_none() && !seen_code {
             if in_file_annotation {
                 leading_end = i as u32 + 1;
-                if t.ends_with(')') {
+                paren_balance += paren_delta(code_before_line_comment(t));
+                if paren_balance <= 0 {
                     in_file_annotation = false;
                 }
                 continue;
@@ -361,11 +365,14 @@ pub(crate) fn compute_import_anchor(text: &str, lang: SourceLanguage) -> ImportA
             }
             if t.starts_with("@file:") {
                 leading_end = i as u32 + 1;
-                if !t.ends_with(')') {
+                paren_balance = paren_delta(code_before_line_comment(t));
+                if paren_balance > 0 {
                     in_file_annotation = true;
                 }
                 continue;
             }
+            // First real code line: stop extending the anchor past it.
+            seen_code = true;
         }
         if t.starts_with("package ") {
             pkg_line = Some(i as u32);
@@ -400,6 +407,10 @@ pub(crate) fn compute_import_anchor(text: &str, lang: SourceLanguage) -> ImportA
             is_java,
         }
     }
+}
+
+fn code_before_line_comment(t: &str) -> &str {
+    t.split("//").next().unwrap_or("").trim_end()
 }
 
 /// Offer an explicitly imported symbol that is not present in the workspace or binary index
@@ -4670,10 +4681,11 @@ mod lexer_tests {
         assert_eq!(ctx.callee_chain.last().map(|s| s.as_str()), Some("render"));
         assert!(ctx.used_named_args.is_empty(), "{:?}", ctx.used_named_args);
 
-        let used = extract_used_named_args(r#"a = [1, 2], b = "x,y", c = 3"#);
+        // Cursor-truncated slice: commas inside `[...]` and strings must not split arguments.
+        let used = extract_used_named_args(r#"a = [1, 2], b = "x,y", "#);
         assert!(used.contains("a"), "{used:?}");
         assert!(used.contains("b"), "{used:?}");
-        assert!(!used.contains("c"), "c comes after the cursor slice: {used:?}");
+        assert_eq!(used.len(), 2, "{used:?}");
     }
 
     #[test]

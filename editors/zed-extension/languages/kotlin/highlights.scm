@@ -20,6 +20,8 @@
 (super_expression) @variable.special
 
 ; Properties (primary ctor `val`/`var`, class body, top-level, and `const val`)
+; NOTE: order matters - the `binding_pattern_kind` rule must come AFTER the plain
+; parameter rule so `val`/`var` constructor params are captured as @property.
 (class_parameter
   (simple_identifier) @variable.parameter)
 
