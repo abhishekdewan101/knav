@@ -6321,3 +6321,411 @@ fun test() {
         Some(ResolvedTarget::BinarySymbol { ref fqn, .. }) if fqn == "com.ex.app.databinding.MainViewBinding"
     ));
 }
+/// Batch 5 #31: no auto-import inside comments/strings, `@file:` header placement, and
+/// LSP 3.17 `context.only` filtering.
+#[test]
+fn batch5_code_action_comment_string_guard_file_annotation_anchor_and_context_only() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin");
+    std::fs::create_dir_all(kt.join("com/ex")).unwrap();
+    std::fs::create_dir_all(kt.join("com/lib")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(kt.join("com/lib/Types.kt"), "package com.lib\nclass Foo\nclass Bar\n").unwrap();
+    std::fs::write(
+        kt.join("com/ex/Main.kt"),
+        "package com.ex\n// See Foo\nfun f(x: Foo) {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        kt.join("Default.kt"),
+        "@file:Suppress(\"UNUSED\")\nfun g(x: Bar) {}\n",
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let actions_at = |engine: &mut LspEngine, path: &std::path::Path, line: u32, col: u32, only: Option<Vec<CodeActionKind>>| {
+        let uri = path_to_uri(path).unwrap();
+        engine
+            .handle_code_action(CodeActionParams {
+                text_document: TextDocumentIdentifier { uri },
+                range: Range::new(Position::new(line, col), Position::new(line, col)),
+                context: CodeActionContext {
+                    only,
+                    ..Default::default()
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .unwrap_or_default()
+    };
+
+    // 1. Cursor on `Foo` inside a comment -> ZERO import actions.
+    let main_kt = kt.join("com/ex/Main.kt");
+    let comment_actions = actions_at(&mut engine, &main_kt, 1, 9, None);
+    assert!(
+        !comment_actions.iter().any(|a| matches!(a, CodeActionOrCommand::CodeAction(ca) if ca.title.starts_with("Import"))),
+        "offered import inside comment: {comment_actions:?}"
+    );
+
+    // 2. Default-package file with `@file:` annotation -> import inserted AFTER line 0.
+    let default_kt = kt.join("Default.kt");
+    let acts = actions_at(&mut engine, &default_kt, 1, 9, None);
+    let import_action = acts
+        .iter()
+        .find_map(|a| match a {
+            CodeActionOrCommand::CodeAction(ca) if ca.title == "Import com.lib.Bar" => Some(ca),
+            _ => None,
+        })
+        .expect("expected Import com.lib.Bar action");
+    let edits = import_action
+        .edit
+        .as_ref()
+        .unwrap()
+        .changes
+        .as_ref()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(
+        edits[0].range.start.line, 1,
+        "@file: annotation must stay above imports, got edit at {:?}",
+        edits[0].range
+    );
+
+    // 3. `context.only` filtering: no quickfixes when only source.organizeImports is requested.
+    let source_only = actions_at(
+        &mut engine,
+        &default_kt,
+        1,
+        9,
+        Some(vec![CodeActionKind::SOURCE_ORGANIZE_IMPORTS]),
+    );
+    assert!(
+        source_only.is_empty(),
+        "quickfix leaked under source.organizeImports: {source_only:?}"
+    );
+    let quickfix_only = actions_at(
+        &mut engine,
+        &default_kt,
+        1,
+        9,
+        Some(vec![CodeActionKind::QUICKFIX]),
+    );
+    assert!(
+        quickfix_only.iter().any(|a| matches!(a, CodeActionOrCommand::CodeAction(ca) if ca.title == "Import com.lib.Bar")),
+        "quickfix missing under context.only = quickfix: {quickfix_only:?}"
+    );
+}
+
+/// Batch 5 #27: uncached explicit imports and Kotlin/JVM default-import packages are not dropped
+/// by the capped global prefix search, and default packages need no auto-import.
+#[test]
+fn batch5_completion_default_imports_and_uncached_explicit_imports() {
+    use knav_binary::{BinaryClass, BinaryClassKind};
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        kt.join("Main.kt"),
+        r#"package com.ex
+import com.uncached.Config
+
+@Con
+fun f() {
+    val x: Int
+    val y: Ann
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let mk = |fqn: &str, kind: BinaryClassKind| BinaryClass {
+        fqn: fqn.to_string(),
+        simple_name: fqn.rsplit('.').next().unwrap().to_string(),
+        package: fqn.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default(),
+        kind,
+        super_fqn: None,
+        interfaces: Vec::new(),
+        members: Vec::new(),
+        ctor_params: Vec::new(),
+        type_params: Vec::new(),
+        typealiases: Vec::new(),
+        jar_id: knav_binary::BUILTIN_JAR_ID,
+    };
+    let mut classes = vec![
+        mk("java.lang.InterruptedException", BinaryClassKind::Class),
+        mk("kotlin.annotation.AnnotationTarget", BinaryClassKind::Annotation),
+    ];
+    // Enough `Int*` classes to push `InterruptedException` past the 60-item global cap.
+    for i in 0..80 {
+        classes.push(mk(&format!("com.big.Int{i:02}"), BinaryClassKind::Class));
+    }
+    engine.index.binary.classes.extend(classes);
+    for (ci, cls) in engine.index.binary.classes.iter().enumerate() {
+        engine.index.binary.by_fqn.entry(cls.fqn.clone()).or_insert(ci as u32);
+        engine
+            .index
+            .binary
+            .by_simple_name
+            .entry(cls.simple_name.clone())
+            .or_default()
+            .push(ci as u32);
+        engine
+            .index
+            .binary
+            .by_package
+            .entry(cls.package.clone())
+            .or_default()
+            .push(ci as u32);
+    }
+    engine.index.binary.rebuild_maps();
+
+    let uri = path_to_uri(&kt.join("Main.kt")).unwrap();
+    let complete = |eng: &mut LspEngine, line: u32, col: u32| -> Vec<CompletionItem> {
+        let req = Request {
+            id: RequestId::from(1),
+            method: "textDocument/completion".to_string(),
+            params: serde_json::to_value(CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(line, col),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .unwrap(),
+        };
+        let resp = dispatch_request(eng, req);
+        let val = resp.response_result.expect("completion ok");
+        let list: CompletionList = serde_json::from_value(val).unwrap();
+        list.items
+    };
+
+    // 1. `@Con` with `import com.uncached.Config` (not indexed anywhere).
+    let ann = complete(&mut engine, 3, 4);
+    assert!(
+        ann.iter().any(|i| i.label == "Config"),
+        "uncached explicit annotation import dropped: {:?}",
+        ann.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // 2. `val x: Int` -> InterruptedException from java.lang despite 80 Int* classes.
+    let ints = complete(&mut engine, 5, 15);
+    assert!(
+        ints.iter().any(|i| i.label == "InterruptedException"),
+        "java.lang.InterruptedException truncated out by global cap"
+    );
+
+    // 3. `val y: Ann` -> AnnotationTarget from kotlin.annotation, with NO redundant auto-import.
+    let anns = complete(&mut engine, 6, 15);
+    let target = anns
+        .iter()
+        .find(|i| i.label == "AnnotationTarget")
+        .expect("kotlin.annotation.AnnotationTarget missing");
+    assert!(
+        target.additional_text_edits.as_ref().map_or(true, |e| e.is_empty()),
+        "default-import package must not add an auto-import edit: {:?}",
+        target.additional_text_edits
+    );
+}
+
+/// Batch 5 #26: package-qualified member completion, `::class` receivers and binary `Companion`.
+#[test]
+fn batch5_complete_member_package_qualified_kclass_and_binary_companion() {
+    use knav_binary::{BinaryClass, BinaryClassKind};
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        kt.join("Main.kt"),
+        r#"package com.ex
+fun f() {
+    val x: dagger.La
+    val c = String::class.ja
+    val p = Modifier.Com
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let mk = |fqn: &str, kind: BinaryClassKind| BinaryClass {
+        fqn: fqn.to_string(),
+        simple_name: fqn.rsplit('.').next().unwrap().to_string(),
+        package: fqn.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default(),
+        kind,
+        super_fqn: None,
+        interfaces: Vec::new(),
+        members: Vec::new(),
+        ctor_params: Vec::new(),
+        type_params: Vec::new(),
+        typealiases: Vec::new(),
+        jar_id: knav_binary::BUILTIN_JAR_ID,
+    };
+    let mut companion = mk("androidx.compose.ui.Modifier.Companion", BinaryClassKind::Object);
+    companion.package = "androidx.compose.ui".to_string();
+    engine.index.binary.classes.extend([
+        mk("dagger.Lazy", BinaryClassKind::Interface),
+        mk("androidx.compose.ui.Modifier", BinaryClassKind::Interface),
+        companion,
+    ]);
+    engine.index.binary.rebuild_maps();
+
+    let uri = path_to_uri(&kt.join("Main.kt")).unwrap();
+    let complete = |eng: &mut LspEngine, line: u32, col: u32| -> Vec<CompletionItem> {
+        let req = Request {
+            id: RequestId::from(1),
+            method: "textDocument/completion".to_string(),
+            params: serde_json::to_value(CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(line, col),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .unwrap(),
+        };
+        let resp = dispatch_request(eng, req);
+        let val = resp.response_result.expect("completion ok");
+        let list: CompletionList = serde_json::from_value(val).unwrap();
+        list.items
+    };
+
+    let pkg = complete(&mut engine, 2, 20);
+    assert!(
+        pkg.iter().any(|i| i.label == "Lazy"),
+        "package-qualified dagger.La missed: {:?}",
+        pkg.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    let kclass = complete(&mut engine, 3, 28);
+    let klabels: Vec<&str> = kclass.iter().map(|i| i.label.as_str()).collect();
+    assert!(klabels.contains(&"java"), "String::class.ja missed java: {klabels:?}");
+    assert!(klabels.contains(&"javaObjectType"), "String::class.ja missed javaObjectType: {klabels:?}");
+
+
+    let comp = complete(&mut engine, 4, 24);
+    assert!(
+        comp.iter().any(|i| i.label == "Companion"),
+        "Modifier.Com missed Companion: {:?}",
+        comp.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+}
+
+/// Batch 5 #28: named-arg completion spans function overloads, constructors and `operator fun invoke`.
+#[test]
+fn batch5_complete_named_args_overloads_ctors_and_invoke() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        kt.join("Main.kt"),
+        r#"package com.ex
+class Foo(val a: Int, val second: String = "")
+object Factory { operator fun invoke(fx: Int, fy: String = "") }
+fun render(id: Int) {}
+fun render(id: Int, animated: Boolean = false) {}
+fun test() {
+    render(1, ani)
+    Foo(1, sec)
+    Factory(
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&kt.join("Main.kt")).unwrap();
+    let complete = |eng: &mut LspEngine, line: u32, col: u32| -> Vec<CompletionItem> {
+        let req = Request {
+            id: RequestId::from(1),
+            method: "textDocument/completion".to_string(),
+            params: serde_json::to_value(CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(line, col),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .unwrap(),
+        };
+        let resp = dispatch_request(eng, req);
+        let val = resp.response_result.expect("completion ok");
+        let list: CompletionList = serde_json::from_value(val).unwrap();
+        list.items
+    };
+
+    let overload = complete(&mut engine, 6, 17);
+    assert!(
+        overload.iter().any(|i| i.label == "animated ="),
+        "overload named arg missed: {:?}",
+        overload.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    let ctor = complete(&mut engine, 7, 14);
+    assert!(
+        ctor.iter().any(|i| i.label == "second ="),
+        "constructor named arg missed: {:?}",
+        ctor.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    let invoke = complete(&mut engine, 8, 12);
+    let ilabels: Vec<&str> = invoke.iter().map(|i| i.label.as_str()).collect();
+    assert!(ilabels.contains(&"fx ="), "invoke named arg missed: {ilabels:?}");
+    assert!(ilabels.contains(&"fy ="), "invoke named arg missed: {ilabels:?}");
+}
