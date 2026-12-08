@@ -1534,6 +1534,31 @@ pub fn plan_rename(
 
     let (target, _occ_span, target_orig_name) = can_rename_at(idx, file_id, line, col)?;
 
+    // Renaming a type parameter must not capture an existing type in scope (e.g. `T` -> `State`
+    // while `State` is imported), which would silently re-bind existing references.
+    if let ResolvedTarget::TypeParam { name, .. } = &target {
+        if new_name != name {
+            let enclosing = idx
+                .file(file_id)
+                .summary
+                .occurrence_at(line, col)
+                .and_then(|(_, o)| o.enclosing_decl);
+            if let Some(t) = resolve_type_target_with_mode(
+                idx,
+                file_id,
+                new_name,
+                enclosing,
+                ResolveMode::Strict,
+            ) {
+                if !matches!(&t, ResolvedTarget::TypeParam { name: n, .. } if n == name) {
+                    return Err(format!(
+                        "Cannot rename type parameter `{name}` to `{new_name}`: the name is already in scope"
+                    ));
+                }
+            }
+        }
+    }
+
     let refs = match &target {
         ResolvedTarget::WorkspaceDecl(did) => find_references_for_decl(idx, *did, true),
         ResolvedTarget::LocalVar {
@@ -1576,9 +1601,10 @@ pub fn plan_rename(
         ResolvedTarget::WorkspaceDecl(did) => {
             let d = idx.decl(*did);
             let family = collect_override_family(idx, *did);
-            idx.fqn_to_decls
-                .get(&d.fqn)
-                .map_or(false, |v| v.iter().any(|sib| !family.contains(sib)))
+            idx.fqn_to_decls.get(&d.fqn).map_or(false, |v| {
+                v.iter()
+                    .any(|sib| !family.contains(sib) && idx.decl(*sib).kind != DeclKind::Constructor)
+            })
         }
         _ => false,
     };

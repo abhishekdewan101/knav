@@ -361,4 +361,53 @@ fun test(req: Request) {
             other => panic!("expected secondOrNull decl, got {other:?}"),
         }
     }
+
+    /// Review follow-up: #13 context parameter member resolution and #15 safe type-param rename.
+    #[test]
+    fn batch4_context_param_members_and_type_param_rename_guard() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(kt.join("other")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        std::fs::write(kt.join("other/State.kt"), "package com.other\nclass State\n").unwrap();
+        std::fs::write(
+            kt.join("Ctx.kt"),
+            r#"package com.ex
+
+import com.other.State
+
+class IrMetroContext(val name: String)
+
+context(context: IrMetroContext)
+fun convert(): String = context.name
+
+class Box<State>(val v: State)
+"#,
+        )
+        .unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&kt.join("Ctx.kt")).unwrap();
+
+        // #13: `context.name` resolves through the context parameter to the real member.
+        match resolve_at(&idx, fid, 7, 32).expect("context.name") {
+            ResolvedTarget::WorkspaceDecl(did) => assert_eq!(idx.decl(did).name, "name"),
+            other => panic!("expected IrMetroContext.name, got {other:?}"),
+        }
+
+        // #15: renaming `<State>` to an in-scope type is rejected (would capture references).
+        assert!(plan_rename(&idx, fid, 9, 10, "IrMetroContext").is_err());
+        // A fresh name is fine.
+        assert!(plan_rename(&idx, fid, 9, 10, "Element").is_ok());
+    }
 }
