@@ -561,8 +561,8 @@ impl BinaryIndex {
                     .or_default()
                     .push(ci);
                 // Direct nested class (`android.app.AlertDialog.Builder` -> outer `android.app.AlertDialog`)
-                if let Some((outer, rest)) = cls.fqn.rsplit_once('.') {
-                    if outer != cls.package && rest != "Companion" {
+                if let Some((outer, _rest)) = cls.fqn.rsplit_once('.') {
+                    if outer != cls.package {
                         self.nested_by_outer
                             .entry(outer.to_string())
                             .or_default()
@@ -1677,17 +1677,28 @@ fn extract_from_sources_jar(
     let mut archive = ZipArchive::new(file).ok()?;
 
     let pkg_path = cls.package.replace('.', "/");
+    let pkg_prefix = if pkg_path.is_empty() {
+        String::new()
+    } else {
+        format!("{pkg_path}/")
+    };
     let outer = outer_class_name(cls);
     let stem = outer.strip_suffix("Kt").unwrap_or(outer);
 
     // Candidate entry paths inside sources JAR (preferring outer class file for nested/Companion classes!)
-    let candidates = [
-        format!("{pkg_path}/{outer}.kt"),
-        format!("{pkg_path}/{stem}.kt"),
-        format!("{pkg_path}/{outer}.java"),
-        format!("{pkg_path}/{}.kt", cls.simple_name),
-        format!("{pkg_path}/{}.java", cls.simple_name),
+    let mut candidates = vec![
+        format!("{pkg_prefix}{outer}.kt"),
+        format!("{pkg_prefix}{stem}.kt"),
+        format!("{pkg_prefix}{outer}.java"),
+        format!("{pkg_prefix}{}.kt", cls.simple_name),
+        format!("{pkg_prefix}{}.java", cls.simple_name),
     ];
+    // k=5 multi-file facade part: `CollectionsKt___CollectionsKt` lives in `_Collections.kt`.
+    if let Some((_, part)) = outer.split_once("__") {
+        let part_stem = part.strip_suffix("Kt").unwrap_or(part);
+        candidates.push(format!("{pkg_prefix}{part_stem}.kt"));
+        candidates.push(format!("{pkg_prefix}{}.kt", part_stem.trim_start_matches('_')));
+    }
 
     let mut matched_entry: Option<String> = None;
     for c in &candidates {
@@ -1702,10 +1713,18 @@ fn extract_from_sources_jar(
         let kt_suffix = format!("/{stem}.kt");
         let outer_kt_suffix = format!("/{outer}.kt");
         let java_suffix = format!("/{outer}.java");
+        let pkg_guard = format!("/{pkg_path}/");
         for i in 0..archive.len() {
             if let Ok(e) = archive.by_index(i) {
                 let n = e.name();
-                if n.ends_with(&kt_suffix) || n.ends_with(&outer_kt_suffix) || n.ends_with(&java_suffix) {
+                let pkg_ok = pkg_path.is_empty()
+                    || n.contains(&pkg_guard)
+                    || n.starts_with(&format!("{pkg_path}/"));
+                if pkg_ok
+                    && (n.ends_with(&kt_suffix)
+                        || n.ends_with(&outer_kt_suffix)
+                        || n.ends_with(&java_suffix))
+                {
                     matched_entry = Some(n.to_string());
                     break;
                 }
@@ -1781,6 +1800,19 @@ fn generate_kotlin_stub(
 
     if cls.kind != BinaryClassKind::FileFacade {
         sb.push_str(&format!("{kw} {}", cls.simple_name));
+        if let Some(ctor) = cls.ctor_params.iter().find(|c| !c.is_empty()) {
+            let ps = ctor
+                .iter()
+                .map(|p| {
+                    let ty = format_binary_type_display(&p.ty);
+                    let def = if p.has_default { " = ..." } else { "" };
+                    let va = if p.is_vararg { "vararg " } else { "" };
+                    format!("{va}{}: {ty}{def}", p.name)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            sb.push_str(&format!("({ps})"));
+        }
         let mut supers = Vec::new();
         if let Some(ref s) = cls.super_fqn {
             supers.push(s.as_str());
@@ -1815,19 +1847,23 @@ fn generate_kotlin_stub(
                 .as_deref()
                 .map(|r| format!("{r}."))
                 .unwrap_or_default();
-            let params = m
-                .param_types()
-                .iter()
-                .enumerate()
-                .map(|(i, t)| format!("p{i}: {t}"))
-                .collect::<Vec<_>>()
-                .join(", ");
             sb.push_str(&format!(
-                "{indent}{susp}fun {recv}{}({params}): {}\n",
-                m.name, m.return_type
+                "{indent}{susp}fun {recv}{}({}): {}\n",
+                m.name,
+                m.format_params(),
+                m.return_type
             ));
         } else {
-            sb.push_str(&format!("{indent}val {}: {}\n", m.name, m.return_type));
+            let recv = m
+                .receiver_type
+                .as_deref()
+                .map(|r| format!("{r}."))
+                .unwrap_or_default();
+            let mutkw = if m.is_mutable() { "var" } else { "val" };
+            sb.push_str(&format!(
+                "{indent}{mutkw} {recv}{}: {}\n",
+                m.name, m.return_type
+            ));
         }
         cur_line += 1;
     }
@@ -2303,5 +2339,103 @@ mod tests {
             format_binary_type_display("androidx.compose.foundation.layout.RowScope.() -> kotlin.Unit"),
             "RowScope.() -> Unit"
         );
+    }
+}
+
+#[cfg(test)]
+mod source_and_stub_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write_zip(path: &Path, entries: &[(&str, &str)]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let file = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, data) in entries {
+            zip.start_file(*name, opts).unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    fn facade(fqn: &str, members: Vec<BinaryMember>) -> BinaryClass {
+        BinaryClass {
+            fqn: fqn.to_string(),
+            simple_name: fqn.rsplit('.').next().unwrap().to_string(),
+            package: fqn.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default(),
+            kind: BinaryClassKind::FileFacade,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members,
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: BUILTIN_JAR_ID,
+        }
+    }
+
+    #[test]
+    fn k5_multifile_part_finds_its_source_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let sjar = root.join("collections-sources.jar");
+        write_zip(
+            &sjar,
+            &[(
+                "kotlin/collections/_Collections.kt",
+                "public fun <T> Iterable<T>.chunked(size: Int): List<List<T>> = TODO()\n",
+            )],
+        );
+        let cls = facade(
+            "kotlin.collections.CollectionsKt___CollectionsKt",
+            vec![BinaryMember::new("chunked", true, false, false, false, false, false, None, vec!["Int".to_string()], vec!["size".to_string()], &[], "List<List<T>>")],
+        );
+        let (path, _line) = extract_from_sources_jar(&sjar, &cls, Some("chunked"), root)
+            .expect("k=5 multi-file part source");
+        assert!(
+            path.ends_with("kotlin/collections/_Collections.kt"),
+            "got {}",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn stub_uses_metadata_param_names_defaults_ctor_and_mutability() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cls = facade(
+            "com.ex.WidgetKt",
+            vec![
+                BinaryMember::new(
+                    "ext",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    Some("String".to_string()),
+                    vec!["String".to_string()],
+                    vec!["suffix".to_string()],
+                    &[true],
+                    "Int",
+                ),
+                BinaryMember::new("count", false, false, false, false, true, false, None, Vec::new(), Vec::new(), &[], "Int"),
+            ],
+        );
+        cls.kind = BinaryClassKind::Class;
+        cls.ctor_params = vec![vec![BinaryParam {
+            name: "id".to_string(),
+            ty: "Int".to_string(),
+            has_default: false,
+            is_vararg: false,
+        }]];
+        let (path, _) = generate_kotlin_stub(&cls, "test.jar", Some("ext"), tmp.path()).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains("class WidgetKt(id: Int)"), "{text}");
+        assert!(text.contains("fun String.ext(suffix: String = ...): Int"), "{text}");
+        assert!(text.contains("var count: Int"), "{text}");
     }
 }
