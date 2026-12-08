@@ -458,6 +458,11 @@ impl<'a> JavaCtx<'a> {
     fn pattern_scope_span(&self, node: Node) -> TextSpan {
         let mut cur = node.parent();
         while let Some(p) = cur {
+            if p.kind() == "if_statement" {
+                if let Some(cons) = p.child_by_field_name("consequence") {
+                    return self.span(cons);
+                }
+            }
             if matches!(
                 p.kind(),
                 "if_statement"
@@ -546,7 +551,8 @@ impl<'a> JavaCtx<'a> {
                 "identifier" => self.push_pattern_binding(ch, ty.clone(), scope, enclosing),
                 _ => {
                     if ty.is_none() && ch.is_named() {
-                        ty = Some(self.text(ch).trim().to_string());
+                        let t = self.text(ch).trim().to_string();
+                        ty = if t == "var" { None } else { Some(t) };
                     }
                     self.walk_node(ch, enclosing);
                 }
@@ -555,23 +561,62 @@ impl<'a> JavaCtx<'a> {
     }
 
     /// `x instanceof User(String name, int age)` / `case User(var name) ->`
+    /// The FIRST child of `record_pattern` is the record type; bindings live in `record_pattern_body`.
     fn handle_record_pattern(&mut self, node: Node, enclosing: Option<u32>) {
         let scope = self.pattern_scope_span(node);
-        let mut record_ty: Option<String> = None;
+        let mut seen_type = false;
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             match ch.kind() {
-                "generic_type" | "scoped_type_identifier" | "type_identifier" => {
-                    if record_ty.is_none() {
-                        record_ty = Some(self.text(ch).trim().to_string());
-                    }
+                "generic_type" | "scoped_type_identifier" => {
+                    seen_type = true;
                     self.walk_node(ch, enclosing);
                 }
-                "identifier" => self.push_pattern_binding(ch, None, scope, enclosing),
+                "identifier" if !seen_type => {
+                    seen_type = true;
+                    self.occurrences.push(IdentOccurrence {
+                        name: self.text(ch).to_string(),
+                        span: self.span(ch),
+                        kind: OccKind::TypeRef,
+                        qualifier_chain: Vec::new(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                }
+                "record_pattern_body" => {
+                    let mut bc = ch.walk();
+                    for comp in ch.children(&mut bc) {
+                        if comp.kind() == "record_pattern_component" {
+                            let mut ty: Option<String> = None;
+                            let mut cc = comp.walk();
+                            for sub in comp.children(&mut cc) {
+                                match sub.kind() {
+                                    "identifier" => self.push_pattern_binding(
+                                        sub,
+                                        ty.clone(),
+                                        scope,
+                                        enclosing,
+                                    ),
+                                    "underscore_pattern" => {}
+                                    "record_pattern" => self.walk_node(sub, enclosing),
+                                    _ => {
+                                        if ty.is_none() && sub.is_named() {
+                                            let t = self.text(sub).trim().to_string();
+                                            ty = if t == "var" { None } else { Some(t) };
+                                        }
+                                        self.walk_node(sub, enclosing);
+                                    }
+                                }
+                            }
+                        } else {
+                            self.walk_node(comp, enclosing);
+                        }
+                    }
+                }
                 _ => self.walk_node(ch, enclosing),
             }
         }
-        let _ = record_ty;
     }
 
     fn handle_enum_constant(&mut self, node: Node, enclosing: Option<u32>) {

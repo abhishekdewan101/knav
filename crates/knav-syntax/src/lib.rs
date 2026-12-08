@@ -308,4 +308,30 @@ class Demo {
             .expect("instanceof pattern binding");
         assert_eq!(casted.declared_type.as_deref(), Some("User"));
     }
+
+    #[test]
+    fn java_record_pattern_binds_components_not_the_type() {
+        let src = r#"package com.demo;
+record User(String name, int age) {}
+class Demo {
+    void run(Object o) {
+        switch (o) {
+            case User(String n, int a) -> n.length();
+            default -> {}
+        }
+    }
+}
+"#;
+        let p = parse_java(src);
+        let locals: Vec<&str> = p.locals.iter().map(|l| l.name.as_str()).collect();
+        assert!(locals.contains(&"n"), "{locals:?}");
+        assert!(locals.contains(&"a"), "{locals:?}");
+        assert!(!locals.contains(&"User"), "record type bound as a variable: {locals:?}");
+        assert!(
+            p.occurrences.iter().any(|o| o.name == "User" && o.kind == OccKind::TypeRef),
+            "record type should be a TypeRef"
+        );
+        let n = p.locals.iter().find(|l| l.name == "n").unwrap();
+        assert_eq!(n.declared_type.as_deref(), Some("String"));
+    }
 }
