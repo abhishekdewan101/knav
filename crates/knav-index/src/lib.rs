@@ -294,41 +294,49 @@ impl WorkspaceIndex {
                 });
                 synthesized = true;
             }
-            // Skip synthesis when AGP-generated binding sources for THIS module are already indexed.
-            let has_generated_bindings = files.iter().any(|f| {
-                f.module_id == m.id
-                    && f.is_generated
-                    && f.path
-                        .file_stem()
-                        .map_or(false, |st| st.to_string_lossy().ends_with("Binding"))
-            });
-            if m.view_binding && !has_generated_bindings {
+            if m.view_binding {
+                // Generated binding stems for THIS module (partial AGP output must only suppress itself).
+                let generated_stems: FxHashSet<String> = files
+                    .iter()
+                    .filter(|f| f.module_id == m.id && f.is_generated)
+                    .filter_map(|f| f.path.file_stem().map(|st| st.to_string_lossy().to_string()))
+                    .collect();
                 // Pre-group ids by layout file once (avoids O(layouts x entries)).
                 let mut ids_by_file: FxHashMap<&std::path::Path, Vec<String>> =
                     FxHashMap::default();
-                for e in android_res
-                    .entries
-                    .iter()
-                    .filter(|e| e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Id)
-                {
+                for e in android_res.entries.iter().filter(|e| {
+                    e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Id
+                }) {
                     let v = ids_by_file.entry(e.file.as_path()).or_default();
                     let c = camel_case(&e.name);
                     if !v.contains(&c) {
                         v.push(c);
                     }
                 }
-                let mut seen_bindings: FxHashSet<String> = FxHashSet::default();
+                // Merge ids across qualifier variants of the same layout (`layout/`, `layout-land/`).
+                let mut bindings: FxHashMap<String, Vec<String>> = FxHashMap::default();
+                let mut binding_order: Vec<String> = Vec::new();
                 for layout_entry in android_res.entries.iter().filter(|e| {
                     e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Layout
                 }) {
                     let binding = format!("{}Binding", pascal_case(&layout_entry.name));
-                    if !seen_bindings.insert(binding.clone()) {
+                    if generated_stems.contains(&binding) {
                         continue;
                     }
-                    let id_names: &[String] = ids_by_file
-                        .get(layout_entry.file.as_path())
-                        .map(|v| v.as_slice())
-                        .unwrap_or(&[]);
+                    if !bindings.contains_key(&binding) {
+                        binding_order.push(binding.clone());
+                    }
+                    let slot = bindings.entry(binding).or_default();
+                    if let Some(ids) = ids_by_file.get(layout_entry.file.as_path()) {
+                        for id in ids {
+                            if !slot.contains(id) {
+                                slot.push(id.clone());
+                            }
+                        }
+                    }
+                }
+                for binding in binding_order {
+                    let id_names = bindings.remove(&binding).unwrap_or_default();
                     let mut members = vec![
                         knav_binary::BinaryMember::new(
                             "root",
@@ -361,7 +369,7 @@ impl WorkspaceIndex {
                     ];
                     for idn in id_names {
                         members.push(knav_binary::BinaryMember::new(
-                            idn.clone(),
+                            idn,
                             false,
                             false,
                             false,
