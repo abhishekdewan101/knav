@@ -214,6 +214,10 @@ fn resolve_cached_libraries_in(
     seen_jars: &mut FxHashSet<PathBuf>,
 ) -> Vec<LibraryEntry> {
     let mut out = Vec::new();
+    // Bound total transitive expansion so a large monorepo can never inflate the binary index
+    // (and the startup/RSS gates) without limit.
+    const MAX_POM_EXPANSIONS: usize = 64;
+    let mut pom_expansions = 0usize;
     let mut seen: FxHashSet<((String, String), Option<String>)> = FxHashSet::default();
     let mut queue: std::collections::VecDeque<((String, String), Option<String>, u8, bool)> =
         std::collections::VecDeque::new();
@@ -262,7 +266,8 @@ fn resolve_cached_libraries_in(
                                 continue;
                             }
                             let key = (cga.clone(), cver.clone());
-                            if cver.is_some() && seen.insert(key) {
+                            if cver.is_some() && seen.insert(key) && pom_expansions < MAX_POM_EXPANSIONS {
+                                pom_expansions += 1;
                                 queue.push_back((cga, cver, hop + 1, true));
                             }
                         }
