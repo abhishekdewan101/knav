@@ -979,6 +979,12 @@ impl LspEngine {
                 }))
             }
             ResolvedTarget::AndroidNamespace { .. } => None,
+            ResolvedTarget::TypeParam { decl, span, .. } => {
+                Some(GotoDefinitionResponse::Scalar(Location {
+                    uri: path_to_uri(&self.index.get_file(decl.file)?.path)?,
+                    range: self.span_to_lsp_range(decl.file, span),
+                }))
+            }
             ResolvedTarget::AndroidResource { entries, .. } => {
                 let locs: Vec<Location> = entries
                     .into_iter()

@@ -317,8 +317,9 @@ impl<'a> KtCtx<'a> {
         None
     }
 
-    fn extract_type_params(&self, node: Node) -> Vec<String> {
-        let mut out = Vec::new();
+    fn extract_type_params(&self, node: Node) -> (Vec<String>, Vec<(String, TextSpan)>) {
+        let mut names = Vec::new();
+        let mut spans = Vec::new();
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             if ch.kind() == "type_parameters" {
@@ -329,7 +330,9 @@ impl<'a> KtCtx<'a> {
                         for sub in tp.children(&mut pc) {
                             if sub.kind() == "type_identifier" || sub.kind() == "simple_identifier"
                             {
-                                out.push(self.text(sub).to_string());
+                                let n = self.text(sub).to_string();
+                                spans.push((n.clone(), self.span(sub)));
+                                names.push(n);
                                 break;
                             }
                         }
@@ -337,13 +340,13 @@ impl<'a> KtCtx<'a> {
                 }
             }
         }
-        out
+        (names, spans)
     }
 
     fn handle_class(&mut self, node: Node, enclosing: Option<u32>) {
         let (vis, mods) = self.extract_modifiers(node);
         let doc = self.extract_kdoc(node);
-        let type_params = self.extract_type_params(node);
+        let (type_params, type_param_spans) = self.extract_type_params(node);
 
         let raw_head = self.text(node);
         let mut kind = DeclKind::Class;
@@ -399,6 +402,7 @@ impl<'a> KtCtx<'a> {
             parent_idx: enclosing,
             receiver_type: None,
             type_params,
+            type_param_spans,
             params,
             return_type: None,
             init_hint: None,
@@ -435,6 +439,7 @@ impl<'a> KtCtx<'a> {
                 parent_idx: Some(decl_idx),
                 receiver_type: None,
                 type_params: Vec::new(),
+                type_param_spans: Vec::new(),
                 params: Vec::new(),
                 return_type: ptype,
                 init_hint: None,
@@ -542,7 +547,9 @@ impl<'a> KtCtx<'a> {
         for child in node.children(&mut cursor) {
             match child.kind() {
                 "type_identifier" => {}
-                "modifiers" => self.walk_modifiers_annotations(child, Some(decl_idx)),
+                "modifiers" => {
+                    self.walk_modifiers_annotations(child, Some(decl_idx), self.span(node))
+                }
                 "type_parameters" | "type_constraints" => {
                     self.walk_type_params_bounds(child, Some(decl_idx));
                 }
@@ -596,7 +603,16 @@ impl<'a> KtCtx<'a> {
                     "AnonymousObject".to_string()
                 }
             });
-        let name_span = name_node.map(|n| self.span(n)).unwrap_or_else(|| self.span(node));
+        let kw_span = {
+            let mut kc = node.walk();
+            node.children(&mut kc)
+                .find(|ch| matches!(ch.kind(), "object" | "companion"))
+                .map(|n| self.span(n))
+        };
+        let name_span = name_node
+            .map(|n| self.span(n))
+            .or(kw_span)
+            .unwrap_or_else(|| self.span(node));
         let fqn = self.make_fqn(enclosing, &name);
         let decl_idx = self.decls.len() as u32;
 
@@ -613,6 +629,7 @@ impl<'a> KtCtx<'a> {
             parent_idx: enclosing,
             receiver_type: None,
             type_params: Vec::new(),
+            type_param_spans: Vec::new(),
             params: Vec::new(),
             return_type: None,
             init_hint: None,
@@ -637,7 +654,9 @@ impl<'a> KtCtx<'a> {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             match child.kind() {
-                "modifiers" => self.walk_modifiers_annotations(child, Some(decl_idx)),
+                "modifiers" => {
+                    self.walk_modifiers_annotations(child, Some(decl_idx), self.span(node))
+                }
                 "delegation_specifier" => self.walk_delegation_specifier(child, Some(decl_idx)),
                 "class_body" => {
                     let mut bc = child.walk();
@@ -673,6 +692,7 @@ impl<'a> KtCtx<'a> {
         let fqn = self.make_fqn(enclosing, &name);
         let decl_idx = self.decls.len() as u32;
 
+        let (ta_tps, ta_tp_spans) = self.extract_type_params(node);
         self.decls.push(DeclSummary {
             name: name.clone(),
             fqn,
@@ -681,7 +701,8 @@ impl<'a> KtCtx<'a> {
             modifiers: mods,
             parent_idx: enclosing,
             receiver_type: None,
-            type_params: self.extract_type_params(node),
+            type_params: ta_tps,
+            type_param_spans: ta_tp_spans,
             params: Vec::new(),
             return_type: rhs_type,
             init_hint: None,
@@ -739,6 +760,7 @@ impl<'a> KtCtx<'a> {
             parent_idx: enclosing,
             receiver_type: None,
             type_params: Vec::new(),
+            type_param_spans: Vec::new(),
             params: Vec::new(),
             return_type: parent_type,
             init_hint: None,
@@ -768,7 +790,7 @@ impl<'a> KtCtx<'a> {
     fn handle_function(&mut self, node: Node, enclosing: Option<u32>) {
         let (vis, mut mods) = self.extract_modifiers(node);
         let doc = self.extract_kdoc(node);
-        let type_params = self.extract_type_params(node);
+        let (type_params, type_param_spans) = self.extract_type_params(node);
 
         let mut name_node = None;
         let mut receiver_type = None;
@@ -836,6 +858,7 @@ impl<'a> KtCtx<'a> {
             parent_idx: enclosing,
             receiver_type,
             type_params,
+            type_param_spans,
             params: params.clone(),
             return_type,
             init_hint,
@@ -885,7 +908,9 @@ impl<'a> KtCtx<'a> {
         for child in node.children(&mut cursor) {
             match child.kind() {
                 "simple_identifier" => {}
-                "modifiers" => self.walk_modifiers_annotations(child, Some(decl_idx)),
+                "modifiers" => {
+                    self.walk_modifiers_annotations(child, Some(decl_idx), self.span(node))
+                }
                 "type_parameters" | "type_constraints" => {
                     self.walk_type_params_bounds(child, Some(decl_idx));
                 }
@@ -904,21 +929,58 @@ impl<'a> KtCtx<'a> {
     }
 
     fn handle_secondary_ctor(&mut self, node: Node, enclosing: Option<u32>) {
+        let (vis, mods) = self.extract_modifiers(node);
+        let doc = self.extract_kdoc(node);
         let mut params = Vec::new();
+        let mut kw_node = None;
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             if ch.kind() == "function_value_parameters" {
                 self.extract_fn_params(ch, &mut params);
+            } else if ch.kind() == "constructor" && kw_node.is_none() {
+                kw_node = Some(ch);
             }
         }
         let full_span = self.span(node);
+        let name_span = kw_node.map(|n| self.span(n)).unwrap_or(full_span);
+        let parent_name = enclosing
+            .and_then(|p| self.decls.get(p as usize))
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| "constructor".to_string());
+        let parent_super = enclosing
+            .and_then(|p| self.decls.get(p as usize))
+            .and_then(|d| d.supertypes.first().cloned());
+        let fqn = enclosing
+            .and_then(|p| self.decls.get(p as usize))
+            .map(|d| d.fqn.clone())
+            .unwrap_or_else(|| self.make_fqn(enclosing, &parent_name));
+        let decl_idx = self.decls.len() as u32;
+        self.decls.push(DeclSummary {
+            name: parent_name.clone(),
+            fqn,
+            kind: DeclKind::Constructor,
+            visibility: vis,
+            modifiers: mods,
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params: Vec::new(),
+            type_param_spans: Vec::new(),
+            params: params.clone(),
+            return_type: Some(parent_name.clone()),
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc,
+            name_span,
+            full_span,
+        });
+
         for p in &params {
             self.occurrences.push(IdentOccurrence {
                 name: p.name.clone(),
                 span: p.span,
                 kind: OccKind::DeclName,
                 qualifier_chain: Vec::new(),
-                enclosing_decl: enclosing,
+                enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
             });
@@ -937,10 +999,41 @@ impl<'a> KtCtx<'a> {
         }
         let mut c = node.walk();
         for ch in node.children(&mut c) {
-            if ch.kind() == "function_value_parameters" {
-                self.walk_fn_params_refs(ch, enclosing);
-            } else {
-                self.walk_node(ch, enclosing);
+            match ch.kind() {
+                "modifiers" => self.walk_modifiers_annotations(ch, Some(decl_idx), full_span),
+                "function_value_parameters" => self.walk_fn_params_refs(ch, Some(decl_idx)),
+                "constructor_delegation_call" => {
+                    // `: this(name = x)` or `: super(name = x)` -> emit NamedArg with parent/super callee hint!
+                    let mut is_super = false;
+                    let mut val_args = None;
+                    let mut dc = ch.walk();
+                    for sub in ch.children(&mut dc) {
+                        if sub.kind() == "super" {
+                            is_super = true;
+                        } else if sub.kind() == "value_arguments" {
+                            val_args = Some(sub);
+                        }
+                    }
+                    let target_name = if is_super {
+                        parent_super.as_deref()
+                    } else {
+                        Some(parent_name.as_str())
+                    };
+                    if let Some(va) = val_args {
+                        let mut ac = va.walk();
+                        let args: Vec<Node> = va
+                            .children(&mut ac)
+                            .filter(|a| a.kind() == "value_argument")
+                            .collect();
+                        let argc = Some(args.len() as u16);
+                        for a in args {
+                            self.walk_value_argument(a, Some(decl_idx), target_name, &[], argc);
+                        }
+                    } else {
+                        self.walk_node(ch, Some(decl_idx));
+                    }
+                }
+                _ => self.walk_node(ch, Some(decl_idx)),
             }
         }
     }
@@ -1074,7 +1167,7 @@ impl<'a> KtCtx<'a> {
                     "variable_declaration" | "multi_variable_declaration" => {
                         self.walk_var_decl_types(ch, enclosing);
                     }
-                    "modifiers" => self.walk_modifiers_annotations(ch, enclosing),
+                    "modifiers" => self.walk_modifiers_annotations(ch, enclosing, self.span(node)),
                     _ => self.walk_node(ch, enclosing),
                 }
             }
@@ -1082,6 +1175,8 @@ impl<'a> KtCtx<'a> {
         }
 
         // Top-level or class/object member property
+        let (prop_tps, prop_tp_spans) = self.extract_type_params(node);
+        let prop_full_span = self.span(node);
         let mut primary_decl = enclosing;
         for (vnode, vtype) in var_decls {
             let vname = self.text(vnode).to_string();
@@ -1099,7 +1194,8 @@ impl<'a> KtCtx<'a> {
                 modifiers: mods.clone(),
                 parent_idx: enclosing,
                 receiver_type: receiver_type.clone(),
-                type_params: Vec::new(),
+                type_params: prop_tps.clone(),
+                type_param_spans: prop_tp_spans.clone(),
                 params: Vec::new(),
                 return_type: ret_ty.clone(),
                 init_hint: if ret_ty.is_none() {
@@ -1110,7 +1206,7 @@ impl<'a> KtCtx<'a> {
                 supertypes: Vec::new(),
                 doc: doc.clone(),
                 name_span,
-                full_span: self.span(node),
+                full_span: prop_full_span,
             });
             self.occurrences.push(IdentOccurrence {
                 name: vname,
@@ -1129,7 +1225,10 @@ impl<'a> KtCtx<'a> {
                 "variable_declaration" | "multi_variable_declaration" => {
                     self.walk_var_decl_types(ch, primary_decl);
                 }
-                "modifiers" => self.walk_modifiers_annotations(ch, primary_decl),
+                "type_parameters" | "type_constraints" => {
+                    self.walk_type_params_bounds(ch, primary_decl);
+                }
+                "modifiers" => self.walk_modifiers_annotations(ch, primary_decl, prop_full_span),
                 _ => self.walk_node(ch, primary_decl),
             }
         }
@@ -1987,18 +2086,46 @@ impl<'a> KtCtx<'a> {
 
     fn handle_nav_expr(&mut self, node: Node, enclosing: Option<u32>, call_arg_count: Option<u16>) {
         // Flatten both left-nested navigation_expression chains AND flat sequences of navigation_suffixes
-        // (such as `directly_assignable_expression` on `a.b.c = 1`).
+        // (including `::class`, qualified callable refs `a.b::c`, and `type_arguments` like `List<String>::class`!).
         let mut lhs = None;
-        let mut suffixes = Vec::new();
+        struct NavSuffix<'a> {
+            ident: Option<Node<'a>>,
+            is_callable_ref: bool,
+            is_class_ref: bool,
+            type_args: Vec<Node<'a>>,
+        }
+        let mut suffixes: Vec<NavSuffix> = Vec::new();
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             if ch.kind() == "navigation_suffix" {
+                let mut ident = None;
+                let mut is_callable_ref = false;
+                let mut is_class_ref = false;
+                let mut type_args = Vec::new();
                 let mut sc = ch.walk();
                 for sub in ch.children(&mut sc) {
-                    if sub.kind() == "simple_identifier" {
-                        suffixes.push(sub);
+                    match sub.kind() {
+                        "::" => is_callable_ref = true,
+                        "class" => is_class_ref = true,
+                        "simple_identifier" => ident = Some(sub),
+                        "type_arguments" => type_args.push(sub),
+                        _ => {
+                            if self.text(sub).trim() == "::" {
+                                is_callable_ref = true;
+                            } else if self.text(sub).trim() == "class" {
+                                is_class_ref = true;
+                            }
+                        }
                     }
                 }
+                suffixes.push(NavSuffix {
+                    ident,
+                    is_callable_ref,
+                    is_class_ref,
+                    type_args,
+                });
+            } else if ch.kind() == "type_arguments" {
+                self.walk_node(ch, enclosing);
             } else if lhs.is_none() && is_code_node(ch) {
                 lhs = Some(ch);
             }
@@ -2028,18 +2155,33 @@ impl<'a> KtCtx<'a> {
         }
 
         let last_idx = suffixes.len().saturating_sub(1);
-        for (i, si) in suffixes.into_iter().enumerate() {
+        for (i, suf) in suffixes.into_iter().enumerate() {
+            for ta in suf.type_args {
+                self.walk_node(ta, enclosing);
+            }
+            if suf.is_class_ref {
+                qual_chain = vec!["KClass()".to_string()];
+                continue;
+            }
+            let Some(si) = suf.ident else { continue };
             let name = self.text(si).to_string();
             let is_last = i == last_idx;
-            let argc = if is_last { call_arg_count } else { None };
+            let argc = if is_last && !suf.is_callable_ref {
+                call_arg_count
+            } else {
+                None
+            };
+            let kind = if suf.is_callable_ref {
+                OccKind::CallableRef
+            } else if argc.is_some() {
+                OccKind::MemberCall
+            } else {
+                OccKind::MemberAccess
+            };
             self.occurrences.push(IdentOccurrence {
                 name: name.clone(),
                 span: self.span(si),
-                kind: if argc.is_some() {
-                    OccKind::MemberCall
-                } else {
-                    OccKind::MemberAccess
-                },
+                kind,
                 qualifier_chain: qual_chain.clone(),
                 enclosing_decl: enclosing,
                 arg_count: argc,
@@ -2111,11 +2253,90 @@ impl<'a> KtCtx<'a> {
         }
     }
 
-    fn walk_modifiers_annotations(&mut self, modifiers: Node, enclosing: Option<u32>) {
+    fn walk_modifiers_annotations(
+        &mut self,
+        modifiers: Node,
+        enclosing: Option<u32>,
+        owner_span: TextSpan,
+    ) {
         let mut c = modifiers.walk();
         for ch in modifiers.children(&mut c) {
             if ch.kind() == "annotation" {
                 self.handle_annotation(ch, enclosing);
+            } else if ch.kind().starts_with("context_") {
+                self.extract_context_params(ch, enclosing, owner_span);
+            }
+        }
+    }
+
+    /// Extract Kotlin 2.2 `context(name: Type, _: Type)` parameters and legacy `context(Type)` receivers (#13).
+    fn extract_context_params(
+        &mut self,
+        node: Node,
+        enclosing: Option<u32>,
+        owner_span: TextSpan,
+    ) {
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "parameter" | "class_parameter" => {
+                    let mut pname_node = None;
+                    let mut ptype = None;
+                    let mut pc = ch.walk();
+                    for sub in ch.children(&mut pc) {
+                        match sub.kind() {
+                            "simple_identifier" if pname_node.is_none() => pname_node = Some(sub),
+                            "user_type" | "nullable_type" | "function_type" | "type_reference" => {
+                                if ptype.is_none() {
+                                    ptype = Some(clean_type_text(self.text(sub)));
+                                }
+                                self.walk_node(sub, enclosing);
+                            }
+                            "annotation" => self.handle_annotation(sub, enclosing),
+                            "modifiers" => {
+                                self.walk_modifiers_annotations(sub, enclosing, owner_span)
+                            }
+                            _ => self.walk_node(sub, enclosing),
+                        }
+                    }
+                    if let Some(pn) = pname_node {
+                        let name = self.text(pn).to_string();
+                        if !name.is_empty() && name != "_" {
+                            let pspan = self.span(pn);
+                            self.occurrences.push(IdentOccurrence {
+                                name: name.clone(),
+                                span: pspan,
+                                kind: OccKind::DeclName,
+                                qualifier_chain: Vec::new(),
+                                enclosing_decl: enclosing,
+                                arg_count: None,
+                                callee_hint: None,
+                            });
+                            self.locals.push(LocalBinding {
+                                name,
+                                decl_span: pspan,
+                                scope_span: owner_span,
+                                visible_from_byte: pspan.end_byte,
+                                declared_type: ptype,
+                                init_hint: None,
+                                is_param: true,
+                                is_implicit: false,
+                                is_mutable: false,
+                                allowed_spans: Vec::new(),
+                            });
+                        }
+                    }
+                }
+                "user_type" | "nullable_type" | "function_type" | "type_reference" => {
+                    // Legacy `context(MyScope)` bare receiver type
+                    self.walk_node(ch, enclosing);
+                }
+                "annotation" => self.handle_annotation(ch, enclosing),
+                _ => {
+                    if ch.named_child_count() > 0 {
+                        self.extract_context_params(ch, enclosing, owner_span);
+                    }
+                }
             }
         }
     }
@@ -2125,16 +2346,24 @@ impl<'a> KtCtx<'a> {
         for ch in node.children(&mut c) {
             match ch.kind() {
                 "type_parameter" | "type_constraint" => {
+                    let is_decl = ch.kind() == "type_parameter";
                     let mut pc = ch.walk();
                     let mut seen_name = false;
                     for sub in ch.children(&mut pc) {
                         match sub.kind() {
+                            "type_parameter_modifiers" | "modifiers" => {
+                                self.walk_modifiers_annotations(sub, enclosing, self.span(ch));
+                            }
                             "type_identifier" | "simple_identifier" if !seen_name => {
                                 seen_name = true;
                                 self.occurrences.push(IdentOccurrence {
                                     name: self.text(sub).to_string(),
                                     span: self.span(sub),
-                                    kind: OccKind::TypeRef,
+                                    kind: if is_decl {
+                                        OccKind::DeclName
+                                    } else {
+                                        OccKind::TypeRef
+                                    },
                                     qualifier_chain: Vec::new(),
                                     enclosing_decl: enclosing,
                                     arg_count: None,
@@ -2308,7 +2537,7 @@ impl<'a> KtCtx<'a> {
                 let mut pc = ch.walk();
                 for sub in ch.children(&mut pc) {
                     match sub.kind() {
-                        "modifiers" => self.walk_modifiers_annotations(sub, enclosing),
+                        "modifiers" => self.walk_modifiers_annotations(sub, enclosing, self.span(ch)),
                         "user_type" | "nullable_type" | "function_type" => {
                             self.walk_node(sub, enclosing);
                         }
@@ -2408,14 +2637,14 @@ impl<'a> KtCtx<'a> {
                         match sub.kind() {
                             "simple_identifier" => {}
                             "parameter" => self.walk_fn_params_refs(sub, enclosing),
-                            "modifiers" => self.walk_modifiers_annotations(sub, enclosing),
+                            "modifiers" => self.walk_modifiers_annotations(sub, enclosing, self.span(ch)),
                             _ => self.walk_node(sub, enclosing),
                         }
                     }
                 }
                 "simple_identifier" if node.kind() == "parameter" => {}
                 "modifiers" if node.kind() == "parameter" => {
-                    self.walk_modifiers_annotations(ch, enclosing);
+                    self.walk_modifiers_annotations(ch, enclosing, self.span(node));
                 }
                 _ => self.walk_node(ch, enclosing),
             }
@@ -2468,15 +2697,35 @@ impl<'a> KtCtx<'a> {
                     Some(vec!["super".to_string()])
                 }
             }
+            "callable_reference" => {
+                // `Foo::class` -> `KClass()` receiver so `Foo::class.java` / `.simpleName` resolve on `KClass` (#14)!
+                let mut is_class_ref = false;
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "class" || self.text(ch).trim() == "class" {
+                        is_class_ref = true;
+                        break;
+                    }
+                }
+                if is_class_ref {
+                    Some(vec!["KClass()".to_string()])
+                } else {
+                    None
+                }
+            }
             "navigation_expression" | "directly_assignable_expression" => {
                 let mut lhs = None;
                 let mut suffixes = Vec::new();
+                let mut reset_to_kclass = false;
                 let mut c = node.walk();
                 for ch in node.children(&mut c) {
                     if ch.kind() == "navigation_suffix" {
                         let mut sc = ch.walk();
                         for sub in ch.children(&mut sc) {
-                            if sub.kind() == "simple_identifier" {
+                            if sub.kind() == "class" || self.text(sub).trim() == "class" {
+                                reset_to_kclass = true;
+                                suffixes.clear();
+                            } else if sub.kind() == "simple_identifier" {
                                 suffixes.push(self.text(sub).to_string());
                             }
                         }
@@ -2484,7 +2733,11 @@ impl<'a> KtCtx<'a> {
                         lhs = Some(ch);
                     }
                 }
-                let mut segs = lhs.and_then(|l| self.extract_chain_segments(l)).unwrap_or_default();
+                let mut segs = if reset_to_kclass {
+                    vec!["KClass()".to_string()]
+                } else {
+                    lhs.and_then(|l| self.extract_chain_segments(l)).unwrap_or_default()
+                };
                 segs.extend(suffixes);
                 if segs.is_empty() {
                     None
@@ -2537,10 +2790,32 @@ impl<'a> KtCtx<'a> {
             let mut c = node.walk();
             for ch in node.children(&mut c) {
                 if is_code_node(ch) {
+                    // `val repo by lazy { UserRepo() }` -> unwrap lambda body directly (do NOT double-unwrap!) (#16)
+                    if ch.kind() == "call_expression" {
+                        if let Some(segs) = self.extract_chain_segments(ch) {
+                            if segs.last().map(|s| s.as_str()) == Some("lazy") {
+                                if let Some(body_hint) = self.extract_remember_body_hint(ch) {
+                                    return Some(body_hint);
+                                }
+                            }
+                        }
+                    }
                     if let Some(inner) = self.extract_init_hint(ch) {
                         return Some(InitExprHint::Delegated {
                             inner: Box::new(inner),
                         });
+                    }
+                }
+            }
+            return None;
+        }
+        if node.kind() == "object_literal" {
+            // `val listener = object : OnClickListener { ... }` -> infer first supertype (#16)
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if ch.kind() == "delegation_specifier" {
+                    if let Some(st) = self.extract_delegation_type(ch) {
+                        return Some(InitExprHint::KnownType(st));
                     }
                 }
             }
@@ -2554,7 +2829,7 @@ impl<'a> KtCtx<'a> {
         }
         if node.kind() == "call_expression" {
             if let Some(segs) = self.extract_chain_segments(node) {
-                if segs.last().map(|s| s.as_str()) == Some("remember") {
+                if matches!(segs.last().map(|s| s.as_str()), Some("remember" | "lazy")) {
                     if let Some(inner_hint) = self.extract_remember_body_hint(node) {
                         return Some(inner_hint);
                     }
