@@ -168,7 +168,7 @@ impl WorkspaceIndex {
             Vec::new()
         };
 
-        let ((parsed_files, android_res), binary) = rayon::join(
+        let ((parsed_files, mut android_res), mut binary) = rayon::join(
             || {
                 rayon::join(
                     || parse_all_files(&raw_files, cached_map),
@@ -221,6 +221,134 @@ impl WorkspaceIndex {
 
         if opts.use_disk_cache && parsed_fresh > 0 {
             save_file_cache(&cache_dir, &files, &file_meta);
+        }
+
+        // Index `resValue(...)` declarations as synthetic Android resources (no Gradle build needed).
+        for m in &project.modules {
+            let Some(ns) = m.namespace.as_deref() else { continue };
+            for rv in &m.res_values {
+                let Some(kind) = knav_android::ResourceKind::from_r_class_name(&rv.kind) else {
+                    continue;
+                };
+                android_res.entries.push(knav_android::ResourceEntry {
+                    module_id: m.id.0,
+                    namespace: Some(ns.to_string()),
+                    kind,
+                    name: rv.name.clone(),
+                    file: m.dir.join("build.gradle.kts"),
+                    line: rv.line,
+                    col: 0,
+                    value_preview: None,
+                });
+            }
+        }
+        android_res.rebuild_maps();
+
+        // Synthesize `BuildConfig` and ViewBinding `*Binding` classes from static build-script info
+        // when `build/generated/` does not exist yet.
+        let mut synthesized = false;
+        for m in &project.modules {
+            let Some(ns) = m.namespace.as_deref() else { continue };
+            if !m.build_config_fields.is_empty() {
+                let members = m
+                    .build_config_fields
+                    .iter()
+                    .map(|f| {
+                        knav_binary::BinaryMember::new(
+                            f.clone(),
+                            false,
+                            true,
+                            false,
+                            false,
+                            false,
+                            false,
+                            None,
+                            Vec::new(),
+                            Vec::new(),
+                            &[],
+                            "String",
+                        )
+                    })
+                    .collect();
+                binary.classes.push(knav_binary::BinaryClass {
+                    fqn: format!("{ns}.BuildConfig"),
+                    simple_name: "BuildConfig".to_string(),
+                    package: ns.to_string(),
+                    kind: knav_binary::BinaryClassKind::Object,
+                    super_fqn: None,
+                    interfaces: Vec::new(),
+                    members,
+                    ctor_params: Vec::new(),
+                    type_params: Vec::new(),
+                    typealiases: Vec::new(),
+                    jar_id: knav_binary::BUILTIN_JAR_ID,
+                });
+                synthesized = true;
+            }
+            if m.view_binding {
+                let layout_names: Vec<String> = android_res
+                    .entries
+                    .iter()
+                    .filter(|e| e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Layout)
+                    .map(|e| e.name.clone())
+                    .collect();
+                let id_names: Vec<String> = android_res
+                    .entries
+                    .iter()
+                    .filter(|e| e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Id)
+                    .map(|e| e.name.clone())
+                    .collect();
+                for layout in layout_names {
+                    let binding = format!("{}Binding", pascal_case(&layout));
+                    let mut members = vec![knav_binary::BinaryMember::new(
+                        "rootView",
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        None,
+                        Vec::new(),
+                        Vec::new(),
+                        &[],
+                        "android.view.View",
+                    )];
+                    for idn in &id_names {
+                        members.push(knav_binary::BinaryMember::new(
+                            camel_case(idn),
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            None,
+                            Vec::new(),
+                            Vec::new(),
+                            &[],
+                            "android.view.View",
+                        ));
+                    }
+                    binary.classes.push(knav_binary::BinaryClass {
+                        fqn: format!("{ns}.databinding.{binding}"),
+                        simple_name: binding,
+                        package: format!("{ns}.databinding"),
+                        kind: knav_binary::BinaryClassKind::Class,
+                        super_fqn: None,
+                        interfaces: Vec::new(),
+                        members,
+                        ctor_params: Vec::new(),
+                        type_params: Vec::new(),
+                        typealiases: Vec::new(),
+                        jar_id: knav_binary::BUILTIN_JAR_ID,
+                    });
+                    synthesized = true;
+                }
+            }
+        }
+        if synthesized {
+            binary.rebuild_maps();
         }
 
         let mut index = Self {
@@ -1008,5 +1136,27 @@ fn infer_source_set_kind(path: &Path) -> SourceSetKind {
         SourceSetKind::Test
     } else {
         SourceSetKind::Main
+    }
+}
+
+fn pascal_case(name: &str) -> String {
+    name.split(|c: char| c == '_' || c == '-' || c == '.')
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let mut ch = s.chars();
+            match ch.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + ch.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+fn camel_case(name: &str) -> String {
+    let p = pascal_case(name);
+    let mut ch = p.chars();
+    match ch.next() {
+        Some(f) => f.to_lowercase().collect::<String>() + ch.as_str(),
+        None => String::new(),
     }
 }

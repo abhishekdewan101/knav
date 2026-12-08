@@ -8,6 +8,7 @@
 import groovy.json.JsonOutput
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.artifacts.ProjectDependency
 import org.gradle.api.attributes.Attribute
 
 def artifactType = Attribute.of("artifactType", String)
@@ -25,6 +26,15 @@ def findSourcesJar = { project, ModuleComponentIdentifier comp, File jar ->
     }
 }
 
+// Classify a Gradle source-set name into the model's SourceSetKind.
+def classifySourceSet = { String name ->
+    def lower = name.toLowerCase()
+    if (lower.contains("testfixtures")) return "testFixtures"
+    if (lower.contains("androidtest") || lower.contains("androiddevicetest") || lower.contains("androidinstrumentedtest")) return "androidTest"
+    if (lower.contains("test")) return "test"
+    return "main"
+}
+
 gradle.projectsEvaluated {
     rootProject.tasks.register("knavExportModel") {
         doLast {
@@ -32,87 +42,138 @@ gradle.projectsEvaluated {
             rootProject.allprojects.each { proj ->
                 def isAndroid = proj.extensions.findByName("android") != null
                 def namespace = null
-                def sourceDirs = new LinkedHashSet<String>()
-                def resDirs = new LinkedHashSet<String>()
-                def genDirs = new LinkedHashSet<String>()
-                def modDeps = new LinkedHashMap<String, Boolean>()
-                def libs = new LinkedHashMap<String, Map>()
-
                 if (isAndroid) {
-                    def android = proj.extensions.findByName("android")
-                    try { namespace = android.namespace } catch (ignored) {}
-                    try {
-                        android.sourceSets.each { ss ->
-                            if (ss.name in ["main", "debug", "demo", "demoDebug"]) {
-                                ss.java.srcDirs.each { if (it.isDirectory()) sourceDirs.add(it.absolutePath) }
-                                try { ss.kotlin.srcDirs.each { if (it.isDirectory()) sourceDirs.add(it.absolutePath) } } catch (ignored) {}
-                                ss.res.srcDirs.each { if (it.isDirectory()) resDirs.add(it.absolutePath) }
-                            }
-                        }
-                    } catch (ignored) {}
-                } else {
-                    ["src/main/kotlin", "src/main/java"].each { rel ->
-                        def f = proj.file(rel)
-                        if (f.isDirectory()) sourceDirs.add(f.absolutePath)
-                    }
+                    try { namespace = proj.extensions.findByName("android").namespace } catch (ignored) {}
                 }
 
-                // Collect existing generated sources under build/generated
+                // kind -> [src: LinkedHashSet, res: LinkedHashSet]
+                def byKind = [:].withDefault {
+                    [src: new LinkedHashSet<String>(), res: new LinkedHashSet<String>()]
+                }
+
+                if (isAndroid) {
+                    try {
+                        proj.extensions.findByName("android").sourceSets.each { ss ->
+                            def k = classifySourceSet(ss.name)
+                            ss.java.srcDirs.each { if (it.isDirectory()) byKind[k].src.add(it.absolutePath) }
+                            try { ss.kotlin.srcDirs.each { if (it.isDirectory()) byKind[k].src.add(it.absolutePath) } } catch (ignored) {}
+                            try { ss.res.srcDirs.each { if (it.isDirectory()) byKind[k].res.add(it.absolutePath) } } catch (ignored) {}
+                        }
+                    } catch (ignored) {}
+                }
+
+                // KMP / JVM Kotlin source sets (commonMain, jvmMain, commonTest, androidDeviceTest, ...)
+                def kotlinExt = proj.extensions.findByName("kotlin")
+                if (kotlinExt != null && kotlinExt.hasProperty("sourceSets")) {
+                    try {
+                        kotlinExt.sourceSets.each { ss ->
+                            def k = classifySourceSet(ss.name)
+                            try { ss.kotlin.srcDirs.each { if (it.isDirectory()) byKind[k].src.add(it.absolutePath) } } catch (ignored) {}
+                            try { ss.resources.srcDirs.each { if (it.isDirectory()) byKind[k].src.add(it.absolutePath) } } catch (ignored) {}
+                        }
+                    } catch (ignored) {}
+                }
+
+                // Plain src/<set>/<lang> fallback (also covers KMP androidMain jvm dirs)
+                ["main", "test", "androidTest", "testFixtures"].each { n ->
+                    ["kotlin", "java"].each { lang ->
+                        def f = proj.file("src/${n}/${lang}")
+                        if (f.isDirectory()) byKind[classifySourceSet(n)].src.add(f.absolutePath)
+                    }
+                    def r = proj.file("src/${n}/res")
+                    if (r.isDirectory()) byKind[classifySourceSet(n)].res.add(r.absolutePath)
+                }
+
+                // Existing generated sources under build/generated
+                def genDirs = new LinkedHashSet<String>()
                 def buildGen = new File(proj.layout.buildDirectory.get().asFile, "generated")
                 if (buildGen.isDirectory()) {
                     buildGen.eachDirRecurse { d ->
-                        if (d.name == "kotlin" || d.name == "java") {
-                            genDirs.add(d.absolutePath)
-                        }
+                        if (d.name == "kotlin" || d.name == "java") genDirs.add(d.absolutePath)
                     }
                 }
 
-                // Resolve compile classpath leniently
-                def cfgNames = isAndroid
-                    ? ["demoDebugCompileClasspath", "debugCompileClasspath", "compileClasspath"]
-                    : ["compileClasspath"]
-                def cfg = cfgNames.findResult { proj.configurations.findByName(it) }
-                if (cfg != null && cfg.canBeResolved) {
-                    def views = [cfg.incoming.artifactView { lenient(true) }]
-                    if (isAndroid) {
-                        views << cfg.incoming.artifactView {
-                            lenient(true)
-                            attributes { it.attribute(artifactType, "android-classes-jar") }
-                        }
-                    }
-                    views.each { view ->
+                // Project dependencies declared on `api` / `*Api` configurations.
+                def apiPaths = new LinkedHashSet<String>()
+                proj.configurations.each { c ->
+                    def ln = c.name.toLowerCase()
+                    if (ln == "api" || ln.endsWith("api")) {
                         try {
-                            view.artifacts.each { art ->
-                                def cid = art.id.componentIdentifier
-                                if (cid instanceof ProjectComponentIdentifier) {
-                                    modDeps.putIfAbsent(cid.projectPath, false)
-                                } else if (cid instanceof ModuleComponentIdentifier && art.file.name.endsWith(".jar")) {
-                                    libs.putIfAbsent(art.file.absolutePath, [
-                                        coordinates: "${cid.group}:${cid.module}:${cid.version}".toString(),
-                                        jar: art.file.absolutePath,
-                                        sourcesJar: findSourcesJar(proj, cid, art.file)
-                                    ])
-                                }
-                            }
+                            c.dependencies.withType(ProjectDependency).each { pd -> apiPaths.add(pd.path) }
                         } catch (ignored) {}
                     }
                 }
 
-                if (!sourceDirs.isEmpty() || !resDirs.isEmpty()) {
+                def resolvable = proj.configurations.findAll { it.canBeResolved }
+                def classpathFor = { String kind ->
+                    def suffixes
+                    switch (kind) {
+                        case "test": suffixes = ["UnitTestCompileClasspath", "TestCompileClasspath"]; break
+                        case "androidTest": suffixes = ["AndroidTestCompileClasspath"]; break
+                        case "testFixtures": suffixes = ["TestFixturesCompileClasspath"]; break
+                        default: suffixes = ["DebugCompileClasspath", "CompileClasspath"]; break
+                    }
+                    for (suf in suffixes) {
+                        def matches = resolvable.findAll { it.name.endsWith(suf) }
+                        if (!matches.isEmpty()) {
+                            return matches.sort { a, b ->
+                                (a.name.length() <=> b.name.length()) ?: (a.name <=> b.name)
+                            }.first()
+                        }
+                    }
+                    return null
+                }
+
+                def sourceSets = []
+                byKind.each { kind, dirs ->
+                    if (dirs.src.isEmpty() && dirs.res.isEmpty()) return
+                    def modDeps = new LinkedHashMap<String, Boolean>()
+                    def libs = new LinkedHashMap<String, Map>()
+                    def cfg = classpathFor(kind)
+                    if (cfg != null) {
+                        def views = [cfg.incoming.artifactView { lenient(true) }]
+                        if (isAndroid) {
+                            views << cfg.incoming.artifactView {
+                                lenient(true)
+                                attributes { it.attribute(artifactType, "android-classes-jar") }
+                            }
+                        }
+                        views.each { view ->
+                            try {
+                                view.artifacts.each { art ->
+                                    def cid = art.id.componentIdentifier
+                                    if (cid instanceof ProjectComponentIdentifier) {
+                                        def isApi = apiPaths.contains(cid.projectPath) || modDeps.getOrDefault(cid.projectPath, false)
+                                        modDeps[cid.projectPath] = isApi
+                                    } else if (cid instanceof ModuleComponentIdentifier && art.file.name.endsWith(".jar")) {
+                                        libs.putIfAbsent(art.file.absolutePath, [
+                                            coordinates: "${cid.group}:${cid.module}:${cid.version}".toString(),
+                                            jar: art.file.absolutePath,
+                                            sourcesJar: findSourcesJar(proj, cid, art.file)
+                                        ])
+                                    }
+                                }
+                            } catch (ignored) {}
+                        }
+                    }
+                    sourceSets << [
+                        name: kind,
+                        kind: kind,
+                        sourceDirectories: dirs.src.toList(),
+                        generatedDirectories: kind == "main" ? genDirs.toList() : [],
+                        resourceDirectories: dirs.res.toList(),
+                        moduleDependencies: modDeps.collect { k, v -> [module: k, isApi: v] },
+                        libraries: libs.values().toList()
+                    ]
+                }
+
+                if (!sourceSets.isEmpty()) {
                     modules << [
                         path: proj.path,
                         directory: proj.projectDir.absolutePath,
                         namespace: namespace,
                         isAndroid: isAndroid,
-                        sourceSets: [[
-                            name: "main",
-                            kind: "main",
-                            sourceDirectories: sourceDirs.toList(),
-                            generatedDirectories: genDirs.toList(),
-                            resourceDirectories: resDirs.toList(),
-                            moduleDependencies: modDeps.collect { k, v -> [module: k, isApi: v] },
-                            libraries: libs.values().toList()
-                        ]]
+                        sourceSets: sourceSets
                     ]
                 }
             }

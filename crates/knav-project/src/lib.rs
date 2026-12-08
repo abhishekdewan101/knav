@@ -55,6 +55,22 @@ pub struct ModuleInfo {
     pub source_sets: Vec<SourceSet>,
     pub deps: Vec<ModuleDep>,
     pub libraries: Vec<LibraryEntry>,
+    /// `resValue(...)` declarations from build scripts (kind, name, line).
+    #[serde(default)]
+    pub res_values: Vec<ResValue>,
+    /// `buildConfigField(...)` field names synthesized into `BuildConfig`.
+    #[serde(default)]
+    pub build_config_fields: Vec<String>,
+    /// `buildFeatures { viewBinding = true }` enables `*Binding` synthesis.
+    #[serde(default)]
+    pub view_binding: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResValue {
+    pub kind: String,
+    pub name: String,
+    pub line: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,8 +147,12 @@ impl WorkspaceModel {
             order.push(start);
 
             // Direct deps (both implementation and api) + transitive api deps.
+            // `is_test` dependencies must NEVER leak into main-source visibility!
             let mut queue = Vec::new();
             for dep in &self.modules[i].deps {
+                if dep.is_test {
+                    continue;
+                }
                 if visited.insert(dep.target) {
                     order.push(dep.target);
                     queue.push(dep.target);
