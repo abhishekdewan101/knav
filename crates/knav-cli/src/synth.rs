@@ -355,6 +355,9 @@ pub fn verify_ground_truth(
                         let desc = match target {
                             ResolvedTarget::WorkspaceDecl(did) => idx.decl(did).fqn.clone(),
                             ResolvedTarget::LocalVar { name, .. } => format!("local:{name}"),
+                            ResolvedTarget::TypeParam { name, .. } => {
+                                format!("typeparam:{name}")
+                            }
                             ResolvedTarget::NamedParam { param_name, .. } => {
                                 format!("param:{param_name}")
                             }

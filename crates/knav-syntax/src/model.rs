@@ -132,6 +132,8 @@ pub struct DeclSummary {
     pub parent_idx: Option<u32>,
     pub receiver_type: Option<String>,
     pub type_params: Vec<String>,
+    #[serde(default)]
+    pub type_param_spans: Vec<(String, TextSpan)>,
     pub params: Vec<ParamSummary>,
     pub return_type: Option<String>,
     /// Initializer expression hint for unannotated top-level/member properties (e.g. `val x = repo.flow.stateIn(...)`)
@@ -172,7 +174,7 @@ pub struct IdentOccurrence {
     pub callee_hint: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InitExprHint {
     /// Direct type annotation or literal type
     KnownType(String),

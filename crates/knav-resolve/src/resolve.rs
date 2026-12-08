@@ -41,6 +41,12 @@ pub enum ResolvedTarget {
         fqn: String,
         member_name: Option<String>,
     },
+    /// A generic type parameter (`<T>`, `<K, V>`) declared on an enclosing declaration.
+    TypeParam {
+        decl: DeclId,
+        name: String,
+        span: TextSpan,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +55,7 @@ pub enum TargetIdentity {
     LocalVar(FileId, TextSpan),
     AndroidResource(Option<String>, ResourceKind, String),
     BinarySymbol(String, Option<String>),
+    TypeParam(FileId, TextSpan),
 }
 
 impl ResolvedTarget {
@@ -68,6 +75,9 @@ impl ResolvedTarget {
             )),
             Self::BinarySymbol { fqn, member_name } => {
                 Some(TargetIdentity::BinarySymbol(fqn.clone(), member_name.clone()))
+            }
+            Self::TypeParam { decl, span, .. } => {
+                Some(TargetIdentity::TypeParam(decl.file, *span))
             }
             Self::NamedParam { .. } => None,
         }
@@ -118,6 +128,18 @@ pub fn resolve_occurrence_with_mode(
 
     // 0. If cursor is directly on a declaration name
     if occ.kind == OccKind::DeclName {
+        // Generic type parameter declaration (`<T>`): first-class TypeParam target.
+        if let Some((decl, span)) =
+            find_enclosing_type_param(idx, file_id, occ.enclosing_decl, &occ.name)
+        {
+            if span == occ.span {
+                return Some(ResolvedTarget::TypeParam {
+                    decl,
+                    name: occ.name.clone(),
+                    span,
+                });
+            }
+        }
         if let Some(enclosing) = occ.enclosing_decl {
             if let Some(d) = file.summary.decls.get(enclosing as usize) {
                 if d.name_span == occ.span {
@@ -562,6 +584,26 @@ fn try_resolve_android_resource(
     })
 }
 
+pub(crate) fn find_enclosing_type_param(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    mut enclosing: Option<u32>,
+    name: &str,
+) -> Option<(DeclId, TextSpan)> {
+    while let Some(eidx) = enclosing {
+        let did = DeclId {
+            file: file_id,
+            idx: eidx,
+        };
+        let d = idx.get_decl(did)?;
+        if let Some((_, sp)) = d.type_param_spans.iter().find(|(n, _)| n == name) {
+            return Some((did, *sp));
+        }
+        enclosing = d.parent_idx;
+    }
+    None
+}
+
 fn resolve_fqn_target(
     idx: &WorkspaceIndex,
     from_file: FileId,
@@ -610,6 +652,14 @@ fn resolve_fqn_target(
             {
                 return Some(target);
             }
+        }
+        // Binary `object`/`Companion` member extension (`okio.ByteString.Companion.encodeUtf8`)
+        let ext_hits = idx.binary.lookup_member_extensions_on(owner_or_pkg, member);
+        if let Some((bcls, bmem)) = ext_hits.first() {
+            return Some(ResolvedTarget::BinarySymbol {
+                fqn: bcls.fqn.clone(),
+                member_name: Some(bmem.name.to_string()),
+            });
         }
     }
     None
@@ -1136,6 +1186,16 @@ fn resolve_unqualified_expr(
             }
         }
     }
+    // 2b-bis. Inherited binary members through workspace supertypes (`MyActivity : ComponentActivity`)
+    for &enclosing_type in &inst_chain {
+        for bfqn in collect_binary_supertypes(idx, enclosing_type, mode) {
+            if let Some(target) =
+                lookup_member_in_binary_type(idx, &bfqn, &occ.name, true, true, false)
+            {
+                return Some(target);
+            }
+        }
+    }
     // Check workspace extensions targeting an enclosing instance type (e.g. `fun Widget.work(a: Int)`
     // called unqualified as `work(1)` inside `Widget` when `Widget.work(a, b)` mismatches arity).
     // Always enforce `strict_import = true` here so an unimported `fun <T> T.check()` in another
@@ -1321,6 +1381,17 @@ pub fn resolve_type_target_with_mode(
     let clean = TypeExpr::parse(type_name);
     let simple = clean.simple_base();
     let file = idx.file(file_id);
+
+    // 0. Enclosing generic type parameters (`<T>`, `<K, V>`) shadow imports and global types!
+    if !clean.base.contains('.') && clean.args.is_empty() {
+        if let Some((decl, span)) = find_enclosing_type_param(idx, file_id, enclosing, simple) {
+            return Some(ResolvedTarget::TypeParam {
+                decl,
+                name: simple.to_string(),
+                span,
+            });
+        }
+    }
 
     if clean.base.contains('.') {
         if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &clean.base, None, true) {
@@ -1627,6 +1698,24 @@ pub(crate) fn infer_chain_type_ex(
                     let subbed = substitute_type_params(idx, &current_type, did, rt);
                     current_type = qualify_return_type(idx, did, subbed, mode);
                     is_type_ref = false;
+                } else if let Some(InitExprHint::Chain { segments, .. }) = &d.init_hint {
+                    // Receiver-preserving fluent setters (`fun header(...) = apply { ... }`):
+                    // keep the exact receiver type (subclass & generic args) instead of inferring `T`.
+                    if segments.len() == 1 && matches!(segments[0].as_str(), "apply" | "also") {
+                        is_type_ref = false;
+                    } else if segments.len() == 1
+                        && matches!(segments[0].as_str(), "takeIf" | "takeUnless")
+                    {
+                        current_type.nullable = true;
+                        is_type_ref = false;
+                    } else if let Some(inferred) =
+                        infer_decl_type_with_mode(idx, did, mode, depth + 1)
+                    {
+                        current_type = inferred;
+                        is_type_ref = false;
+                    } else {
+                        return None;
+                    }
                 } else if let Some(inferred) = infer_decl_type_with_mode(idx, did, mode, depth + 1) {
                     current_type = inferred;
                     is_type_ref = false;
@@ -1854,6 +1943,23 @@ fn infer_root_segment_type(
             .map(|t| (t, false));
     }
 
+    // 1b. Unqualified receiver-preserving stdlib scope functions (`= apply { }`, `= also { }`,
+    //     `= takeIf { }`, `= takeUnless { }`) operate on the implicit dispatch receiver.
+    if matches!(seg, "apply" | "also" | "takeIf" | "takeUnless") {
+        let recv = if let Some(ext_recv) = enclosing_extension_receiver(idx, file_id, enclosing) {
+            Some(TypeExpr::parse(&ext_recv))
+        } else {
+            enclosing_type_decl(idx, file_id, enclosing)
+                .map(|enc| TypeExpr::parse(&idx.decl(enc).fqn))
+        };
+        if let Some(mut ty) = recv {
+            if matches!(seg, "takeIf" | "takeUnless") {
+                ty.nullable = true;
+            }
+            return Some((ty, false));
+        }
+    }
+
     // 2a. Member of enclosing extension receiver (`fun Target.ext() { prop.fire() }`) takes
     // precedence over enclosing host class members (`Host.prop`), matching Kotlin scoping!
     if let Some(ext_recv) = enclosing_extension_receiver(idx, file_id, enclosing) {
@@ -1911,6 +2017,22 @@ fn infer_root_segment_type(
         ) {
             if let Some(ty) = infer_decl_type_with_mode(idx, mem, mode, depth + 1) {
                 return Some((ty, idx.decl(mem).kind.is_type()));
+            }
+        }
+    }
+    // 2b-bis. Inherited binary members through workspace supertypes (`MainActivity : ComponentActivity`)
+    for &enc_type in &inst_chain {
+        for bfqn in collect_binary_supertypes(idx, enc_type, mode) {
+            if let Some(ResolvedTarget::BinarySymbol {
+                fqn,
+                member_name: Some(mname),
+            }) = lookup_member_in_binary_type(idx, &bfqn, seg, true, true, false)
+            {
+                if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
+                    if let Some(bmem) = bcls.members.iter().find(|m| &*m.name == mname) {
+                        return Some((TypeExpr::parse(&bmem.return_type), false));
+                    }
+                }
             }
         }
     }
@@ -2627,6 +2749,21 @@ fn resolve_member_on_type_ex(
             {
                 return Some(ResolvedTarget::WorkspaceDecl(type_decl));
             }
+            // Inherited binary members through workspace supertypes (`MyEx : RuntimeException`)
+            if fallback_ws_member.is_none() {
+                for bfqn in collect_binary_supertypes(idx, type_decl, mode) {
+                    if let Some(target) = lookup_member_in_binary_type(
+                        idx,
+                        &bfqn,
+                        member_name,
+                        allow_getter_fallback,
+                        include_companion,
+                        static_only,
+                    ) {
+                        return Some(target);
+                    }
+                }
+            }
         }
         Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
             if let Some(target) = lookup_member_in_binary_type(
@@ -2857,6 +2994,36 @@ fn lookup_member_in_workspace_type_ex(
         .or_else(|| best_getter.map(|(_, d)| d))
 }
 
+/// Collect the FQNs of binary classes/interfaces reachable through the supertype graph of a
+/// workspace declaration (`class MyEx : RuntimeException()`, `class MainActivity : ComponentActivity()`).
+fn collect_binary_supertypes(
+    idx: &WorkspaceIndex,
+    type_decl: DeclId,
+    mode: ResolveMode,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut visited = FxHashSet::default();
+    let mut queue = std::collections::VecDeque::from([type_decl]);
+    while let Some(curr) = queue.pop_front() {
+        if !visited.insert(curr) {
+            continue;
+        }
+        let cdecl = idx.decl(curr);
+        for sup in &cdecl.supertypes {
+            match resolve_type_target_with_mode(idx, curr.file, sup, cdecl.parent_idx, mode) {
+                Some(ResolvedTarget::WorkspaceDecl(sid)) => queue.push_back(sid),
+                Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
+                    if !out.contains(&fqn) {
+                        out.push(fqn);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// Look up only companion-object members, static members, or nested types on an outer workspace class
 /// (used when crossing a non-`inner` nested class or `companion object` boundary).
 fn lookup_static_or_nested_member_in_workspace_type(
@@ -2913,9 +3080,9 @@ fn lookup_member_in_binary_type(
     let getter = to_java_getter(member_name);
     let is_getter = to_java_is_getter(member_name);
     let mut visited = FxHashSet::default();
-    let mut queue = vec![start_fqn.to_string()];
+    let mut queue = std::collections::VecDeque::from([start_fqn.to_string()]);
 
-    while let Some(fqn) = queue.pop() {
+    while let Some(fqn) = queue.pop_front() {
         if !visited.insert(fqn.clone()) {
             continue;
         }
@@ -2967,18 +3134,22 @@ fn lookup_member_in_binary_type(
                 });
             }
         }
-        // Check Kotlin binary Companion object (`Color.Transparent` -> `Color.Companion.Transparent`)
-        if include_companion && !fqn.ends_with(".Companion") {
+        // Check Kotlin binary Companion object (`Color.Transparent` -> `Color.Companion.Transparent`).
+        // On a type qualifier (`Sub.make()`, `static_only == true`) `Base.Companion` is NOT inherited!
+        if include_companion
+            && !fqn.ends_with(".Companion")
+            && (!static_only || fqn == start_fqn)
+        {
             let comp_fqn = format!("{fqn}.Companion");
             if idx.binary.lookup_fqn(&comp_fqn).is_some() {
-                queue.push(comp_fqn);
+                queue.push_back(comp_fqn);
             }
         }
         if let Some(ref s) = cls.super_fqn {
-            queue.push(s.clone());
+            queue.push_back(s.clone());
         }
         for i in &cls.interfaces {
-            queue.push(i.clone());
+            queue.push_back(i.clone());
         }
     }
     None
@@ -3562,16 +3733,41 @@ fn resolve_binary_extension(
                     member_name: Some(bmem.name.to_string()),
                 });
             }
-        } else if imp.path.rsplit('.').next() == Some(name) {
-            if let Some((pkg, _)) = imp.path.rsplit_once('.') {
-                let hits = idx.binary.lookup_facade_member(pkg, name);
-                if let Some((bcls, bmem)) =
-                    pick_binary_ext(idx, &hits, recv_names.as_deref(), allow_companion_ext)
-                {
-                    return Some(ResolvedTarget::BinarySymbol {
-                        fqn: bcls.fqn.clone(),
-                        member_name: Some(bmem.name.to_string()),
-                    });
+            // Wildcard import of a binary `object`/`Companion` (`import okio.ByteString.Companion.*`)
+            let hits = idx.binary.lookup_member_extensions_on(&imp.path, name);
+            if let Some((bcls, bmem)) =
+                pick_binary_ext(idx, &hits, recv_names.as_deref(), allow_companion_ext)
+            {
+                return Some(ResolvedTarget::BinarySymbol {
+                    fqn: bcls.fqn.clone(),
+                    member_name: Some(bmem.name.to_string()),
+                });
+            }
+        } else {
+            let last = imp.path.rsplit('.').next();
+            let local_name = imp.alias.as_deref().or(last);
+            if local_name == Some(name) {
+                if let Some((owner, member)) = imp.path.rsplit_once('.') {
+                    let hits = idx.binary.lookup_facade_member(owner, member);
+                    if let Some((bcls, bmem)) =
+                        pick_binary_ext(idx, &hits, recv_names.as_deref(), allow_companion_ext)
+                    {
+                        return Some(ResolvedTarget::BinarySymbol {
+                            fqn: bcls.fqn.clone(),
+                            member_name: Some(bmem.name.to_string()),
+                        });
+                    }
+                    // Explicitly imported binary `object`/`Companion` member extension
+                    // (`import okio.ByteString.Companion.encodeUtf8`)
+                    let hits = idx.binary.lookup_member_extensions_on(owner, member);
+                    if let Some((bcls, bmem)) =
+                        pick_binary_ext(idx, &hits, recv_names.as_deref(), allow_companion_ext)
+                    {
+                        return Some(ResolvedTarget::BinarySymbol {
+                            fqn: bcls.fqn.clone(),
+                            member_name: Some(bmem.name.to_string()),
+                        });
+                    }
                 }
             }
         }
