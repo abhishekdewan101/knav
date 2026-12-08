@@ -109,9 +109,12 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
         }
 
         // 3. Unqualified type parameter references (`T`, `R`, `K`, `V` declared on enclosing class/function)
-        if occ.kind == OccKind::TypeRef
+        //    and the type parameter declarations themselves (`<T>`).
+        if matches!(occ.kind, OccKind::TypeRef | OccKind::DeclName)
             && occ.qualifier_chain.is_empty()
             && is_enclosing_type_param(&file.summary.decls, occ.enclosing_decl, &occ.name)
+            && (occ.kind == OccKind::TypeRef
+                || is_type_param_decl_span(&file.summary.decls, occ.enclosing_decl, occ))
         {
             raw.push(SemanticTokenSpan {
                 span: occ.span,
@@ -144,6 +147,7 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
                 mods |= MOD_NAMED_ARG;
                 TOK_PARAMETER
             }
+            ResolvedTarget::TypeParam { .. } => TOK_TYPE_PARAM,
             ResolvedTarget::LocalVar {
                 file: lf,
                 binding_idx,
@@ -310,6 +314,28 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
         out.push(tok);
     }
     out
+}
+
+/// True when a `DeclName` occurrence is exactly the declaration span of a type parameter
+/// (`<T>`), as opposed to a value parameter/property that merely shares the name.
+fn is_type_param_decl_span(
+    decls: &[knav_syntax::DeclSummary],
+    mut enclosing: Option<u32>,
+    occ: &knav_syntax::IdentOccurrence,
+) -> bool {
+    while let Some(idx) = enclosing {
+        let Some(d) = decls.get(idx as usize) else {
+            break;
+        };
+        if d.type_param_spans
+            .iter()
+            .any(|(n, sp)| n == &occ.name && sp.start_byte == occ.span.start_byte && sp.end_byte == occ.span.end_byte)
+        {
+            return true;
+        }
+        enclosing = d.parent_idx;
+    }
+    false
 }
 
 fn is_enclosing_type_param(
