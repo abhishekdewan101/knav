@@ -1,6 +1,6 @@
 use crate::{
-    gradle_static::gradle_path_to_accessor, LibraryEntry, ModelTier, ModuleDep, ModuleId,
-    ModuleInfo, SourceSet, SourceSetKind, WorkspaceModel,
+    LibraryEntry, ModelTier, ModuleDep, ModuleId, ModuleInfo, SourceSet, SourceSetKind,
+    WorkspaceModel, gradle_static::gradle_path_to_accessor,
 };
 use anyhow::{Context, Result};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -31,6 +31,20 @@ struct JsonModule {
     is_android: Option<bool>,
     #[serde(default)]
     source_sets: Vec<JsonSourceSet>,
+    #[serde(default)]
+    res_values: Vec<JsonResValue>,
+    #[serde(default)]
+    build_config_fields: Vec<String>,
+    #[serde(default)]
+    view_binding: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JsonResValue {
+    kind: String,
+    name: String,
+    #[serde(default)]
+    line: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,11 +105,7 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
 
     let resolve_path = |s: &str| -> PathBuf {
         let p = PathBuf::from(s);
-        if p.is_absolute() {
-            p
-        } else {
-            root.join(p)
-        }
+        if p.is_absolute() { p } else { root.join(p) }
     };
 
     let mut seen_jars = FxHashSet::default();
@@ -187,6 +197,27 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
             })
             .collect();
 
+        // Fields not exported by older Tier-1 JSON are re-derived statically so behavior matches
+        // the zero-Gradle path (`resValue`, `buildConfigField`, `viewBinding`).
+        let (res_values, build_config_fields, view_binding) = if jm.res_values.is_empty()
+            && jm.build_config_fields.is_empty()
+            && jm.view_binding.is_none()
+        {
+            crate::gradle_static::parse_generated_artifacts(&dir)
+        } else {
+            (
+                jm.res_values
+                    .into_iter()
+                    .map(|r| crate::ResValue {
+                        kind: r.kind,
+                        name: r.name,
+                        line: r.line,
+                    })
+                    .collect(),
+                jm.build_config_fields,
+                jm.view_binding.unwrap_or(false),
+            )
+        };
         modules.push(ModuleInfo {
             id,
             accessor_key: gradle_path_to_accessor(&jm.path),
@@ -197,9 +228,9 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
             source_sets,
             deps,
             libraries: mod_libs,
-            res_values: Vec::new(),
-            build_config_fields: Vec::new(),
-            view_binding: false,
+            res_values,
+            build_config_fields,
+            view_binding,
         });
     }
 

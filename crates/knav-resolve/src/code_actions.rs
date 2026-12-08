@@ -1,13 +1,13 @@
 use crate::completion::{
-    compute_import_anchor, is_ident_byte, is_inside_comment_or_plain_string, line_col_to_byte,
-    KOTLIN_DEFAULT_IMPORT_PACKAGES,
+    KOTLIN_DEFAULT_IMPORT_PACKAGES, compute_import_anchor, is_ident_byte,
+    is_inside_comment_or_plain_string, line_col_to_byte,
 };
 use crate::resolve::{
-    is_decl_visible_from, resolve_occurrence_with_mode, resolve_type_target_with_mode, ResolveMode,
-    ResolvedTarget,
+    ResolveMode, ResolvedTarget, is_decl_visible_from, resolve_occurrence_with_mode,
+    resolve_type_target_with_mode,
 };
 use crate::types::TypeExpr;
-use knav_binary::{format_binary_type_display, BinaryClassKind};
+use knav_binary::{BinaryClassKind, format_binary_type_display};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
 use knav_syntax::{DeclKind, OccKind, SourceLanguage, Visibility};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -73,7 +73,10 @@ fn collect_auto_import_actions(
     // Check occurrence at cursor (skip declarations & import paths)
     let occ_opt = file.summary.occurrence_at(line, utf8_col).map(|(_, o)| o);
     if let Some(occ) = occ_opt {
-        if matches!(occ.kind, OccKind::DeclName | OccKind::ImportRef | OccKind::NamedArg) {
+        if matches!(
+            occ.kind,
+            OccKind::DeclName | OccKind::ImportRef | OccKind::NamedArg
+        ) {
             return;
         }
         // Already strictly resolved -> no import needed!
@@ -124,7 +127,9 @@ fn collect_auto_import_actions(
                 continue;
             }
             if needs_import(idx, file_id, &d.fqn) && seen_fqns.insert(d.fqn.clone()) {
-                let rank = idx.project.module_rank(from_mod, idx.file(did.file).module_id);
+                let rank = idx
+                    .project
+                    .module_rank(from_mod, idx.file(did.file).module_id);
                 candidate_fqns.push((rank, d.fqn.clone()));
             }
         }
@@ -223,9 +228,16 @@ fn collect_implement_members_action(
     let mut implemented: FxHashSet<(String, bool, usize)> = FxHashSet::default();
     for &mid in idx.members_of(cls_did) {
         let md = idx.decl(mid);
-        if matches!(md.kind, DeclKind::Function | DeclKind::Property | DeclKind::Field) {
+        if matches!(
+            md.kind,
+            DeclKind::Function | DeclKind::Property | DeclKind::Field
+        ) {
             let is_fn = md.kind == DeclKind::Function;
-            implemented.insert((md.name.clone(), is_fn, if is_fn { md.params.len() } else { 0 }));
+            implemented.insert((
+                md.name.clone(),
+                is_fn,
+                if is_fn { md.params.len() } else { 0 },
+            ));
         }
     }
 
@@ -240,7 +252,13 @@ fn collect_implement_members_action(
 
     for sup in supertype_exprs_with_args(idx, cls_did, &mut file_text_cache) {
         let ty = TypeExpr::parse(&sup);
-        match resolve_type_target_with_mode(idx, file_id, &ty.base, cls_decl.parent_idx, ResolveMode::Lenient) {
+        match resolve_type_target_with_mode(
+            idx,
+            file_id,
+            &ty.base,
+            cls_decl.parent_idx,
+            ResolveMode::Lenient,
+        ) {
             Some(ResolvedTarget::WorkspaceDecl(sdid)) => {
                 let subst = build_type_subst(idx.decl(sdid), &ty.args);
                 ws_queue.push_back((sdid, subst));
@@ -262,8 +280,10 @@ fn collect_implement_members_action(
         if matches!(cd.kind, DeclKind::Class | DeclKind::Object) {
             for &mid in idx.members_of(curr) {
                 let md = idx.decl(mid);
-                if matches!(md.kind, DeclKind::Function | DeclKind::Property | DeclKind::Field)
-                    && !md.modifiers.is_abstract
+                if matches!(
+                    md.kind,
+                    DeclKind::Function | DeclKind::Property | DeclKind::Field
+                ) && !md.modifiers.is_abstract
                     && !md.modifiers.is_static
                     && md.receiver_type.is_none()
                     && !matches!(md.visibility, Visibility::Private)
@@ -279,7 +299,13 @@ fn collect_implement_members_action(
         }
         for sup in supertype_exprs_with_args(idx, curr, &mut file_text_cache) {
             let ty = TypeExpr::parse(&sup);
-            match resolve_type_target_with_mode(idx, curr.file, &ty.base, cd.parent_idx, ResolveMode::Lenient) {
+            match resolve_type_target_with_mode(
+                idx,
+                curr.file,
+                &ty.base,
+                cd.parent_idx,
+                ResolveMode::Lenient,
+            ) {
                 Some(ResolvedTarget::WorkspaceDecl(sdid)) => {
                     let next_raw = build_type_subst(idx.decl(sdid), &ty.args);
                     let composed = next_raw
@@ -318,7 +344,11 @@ fn collect_implement_members_action(
             if !needs_impl {
                 continue;
             }
-            let key = (md.name.clone(), is_fn, if is_fn { md.params.len() } else { 0 });
+            let key = (
+                md.name.clone(),
+                is_fn,
+                if is_fn { md.params.len() } else { 0 },
+            );
             if implemented.contains(&key) || !seen_stubs.insert(key) {
                 continue;
             }
@@ -328,7 +358,11 @@ fn collect_implement_members_action(
                 ""
             };
             if is_fn {
-                let susp = if md.modifiers.is_suspend { "suspend " } else { "" };
+                let susp = if md.modifiers.is_suspend {
+                    "suspend "
+                } else {
+                    ""
+                };
                 let params_str = md
                     .params
                     .iter()
@@ -361,7 +395,11 @@ fn collect_implement_members_action(
                     md.name
                 ));
             } else {
-                let kw = if md.modifiers.is_mutable { "var" } else { "val" };
+                let kw = if md.modifiers.is_mutable {
+                    "var"
+                } else {
+                    "val"
+                };
                 let raw_ty = md.return_type.as_deref().unwrap_or("Any");
                 let ty = if subst.is_empty() {
                     raw_ty.to_string()
@@ -391,11 +429,21 @@ fn collect_implement_members_action(
                 }
                 if matches!(
                     &*m.name,
-                    "equals" | "hashCode" | "toString" | "wait" | "notify" | "notifyAll" | "getClass"
+                    "equals"
+                        | "hashCode"
+                        | "toString"
+                        | "wait"
+                        | "notify"
+                        | "notifyAll"
+                        | "getClass"
                 ) {
                     continue;
                 }
-                let arity = if m.is_method() { m.param_types().len() } else { 0 };
+                let arity = if m.is_method() {
+                    m.param_types().len()
+                } else {
+                    0
+                };
                 let key = (m.name.to_string(), m.is_method(), arity);
                 if implemented.contains(&key) || !seen_stubs.insert(key) {
                     continue;

@@ -107,13 +107,13 @@ pub fn gradle_cache_modules_dir() -> Option<PathBuf> {
     let base = std::env::var("GRADLE_USER_HOME")
         .ok()
         .map(PathBuf::from)
-        .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".gradle")))?;
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| PathBuf::from(h).join(".gradle"))
+        })?;
     let dir = base.join("caches/modules-2/files-2.1");
-    if dir.is_dir() {
-        Some(dir)
-    } else {
-        None
-    }
+    if dir.is_dir() { Some(dir) } else { None }
 }
 
 /// Resolve declared Maven coordinates (`group:artifact:version` or `group:artifact`)
@@ -153,7 +153,10 @@ pub fn resolve_cached_libraries(
         ("androidx.compose.foundation", "foundation-layout-android"),
         ("androidx.compose.material3", "material3-android"),
         ("androidx.compose.material", "material-icons-core-android"),
-        ("androidx.compose.material", "material-icons-extended-android"),
+        (
+            "androidx.compose.material",
+            "material-icons-extended-android",
+        ),
         ("androidx.compose.animation", "animation-android"),
         ("androidx.compose.animation", "animation-core-android"),
         ("androidx.lifecycle", "lifecycle-viewmodel-android"),
@@ -182,7 +185,9 @@ pub fn resolve_cached_libraries(
     // entries expand cached `.pom` transitive dependencies.
     let mut merged: FxHashMap<(String, String), (Option<String>, bool)> = FxHashMap::default();
     for (g, a, v) in coordinates {
-        let e = merged.entry((g.clone(), a.clone())).or_insert((None, false));
+        let e = merged
+            .entry((g.clone(), a.clone()))
+            .or_insert((None, false));
         e.1 = true;
         if e.0.is_none() && v.is_some() {
             e.0 = v.clone();
@@ -205,7 +210,6 @@ pub fn resolve_cached_libraries(
     let mut out = resolve_cached_libraries_in(&merged, &cache_root, &mut seen_jars);
     out.sort_by(|a, b| a.jar_path.cmp(&b.jar_path));
     out
-
 }
 
 fn resolve_cached_libraries_in(
@@ -266,7 +270,10 @@ fn resolve_cached_libraries_in(
                                 continue;
                             }
                             let key = (cga.clone(), cver.clone());
-                            if cver.is_some() && seen.insert(key) && pom_expansions < MAX_POM_EXPANSIONS {
+                            if cver.is_some()
+                                && seen.insert(key)
+                                && pom_expansions < MAX_POM_EXPANSIONS
+                            {
                                 pom_expansions += 1;
                                 queue.push_back((cga, cver, hop + 1, true));
                             }
@@ -290,7 +297,10 @@ fn skip_pom_expansion(group: &str, artifact: &str) -> bool {
             && (artifact.contains("gradle-plugin")
                 || artifact == "kotlin-compiler"
                 || artifact == "kotlin-compiler-embeddable"))
-        || matches!(artifact, "intellij-core" | "uast" | "lint-api" | "lint-checks")
+        || matches!(
+            artifact,
+            "intellij-core" | "uast" | "lint-api" | "lint-checks"
+        )
 }
 
 /// Read compile-scope `<dependencies>` from the cached `.pom` beside an artifact, resolving
@@ -330,14 +340,22 @@ fn pom_transitive_deps(version_dir: &Path) -> Vec<((String, String), Option<Stri
     };
 
     let mut props: FxHashMap<String, String> = FxHashMap::default();
-    if let Some(proj) = doc.root_element().children().find(|n| n.tag_name().name() == "properties") {
+    if let Some(proj) = doc
+        .root_element()
+        .children()
+        .find(|n| n.tag_name().name() == "properties")
+    {
         for n in proj.children().filter(|n| n.is_element()) {
             if let Some(t) = n.text() {
                 props.insert(n.tag_name().name().to_string(), t.trim().to_string());
             }
         }
     }
-    if let Some(proj) = doc.root_element().children().find(|n| n.tag_name().name() == "version") {
+    if let Some(proj) = doc
+        .root_element()
+        .children()
+        .find(|n| n.tag_name().name() == "version")
+    {
         if let Some(t) = proj.text() {
             props.insert("project.version".to_string(), t.trim().to_string());
         }
@@ -346,7 +364,9 @@ fn pom_transitive_deps(version_dir: &Path) -> Vec<((String, String), Option<Stri
         let mut out = v.to_string();
         for _ in 0..4 {
             let Some(start) = out.find("${") else { break };
-            let Some(end) = out[start..].find('}') else { break };
+            let Some(end) = out[start..].find('}') else {
+                break;
+            };
             let name = &out[start + 2..start + end];
             let Some(val) = props.get(name) else { break };
             out = format!("{}{}{}", &out[..start], val, &out[start + end + 1..]);
@@ -354,7 +374,10 @@ fn pom_transitive_deps(version_dir: &Path) -> Vec<((String, String), Option<Stri
         out
     };
 
-    let in_dep_mgmt = |n: &roxmltree::Node| n.ancestors().any(|a| a.tag_name().name() == "dependencyManagement");
+    let in_dep_mgmt = |n: &roxmltree::Node| {
+        n.ancestors()
+            .any(|a| a.tag_name().name() == "dependencyManagement")
+    };
     let mut managed: FxHashMap<(String, String), String> = FxHashMap::default();
     for n in doc
         .descendants()
@@ -430,12 +453,18 @@ pub fn discover_gradle_api_jars(root: &Path, gradle_home: &Path) -> Vec<PathBuf>
     // Wrapper distribution `lib/gradle-core-api-*.jar` as a last resort.
     if let Ok(entries) = std::fs::read_dir(gradle_home.join("wrapper/dists")) {
         for e in entries.flatten() {
-            let Ok(subs) = std::fs::read_dir(e.path()) else { continue };
+            let Ok(subs) = std::fs::read_dir(e.path()) else {
+                continue;
+            };
             for sub in subs.flatten() {
-                let Ok(dists) = std::fs::read_dir(sub.path()) else { continue };
+                let Ok(dists) = std::fs::read_dir(sub.path()) else {
+                    continue;
+                };
                 for d in dists.flatten() {
                     let lib = d.path().join("lib");
-                    let Ok(files) = std::fs::read_dir(lib) else { continue };
+                    let Ok(files) = std::fs::read_dir(lib) else {
+                        continue;
+                    };
                     for f in files.flatten() {
                         let n = f.file_name().to_string_lossy().to_string();
                         if n.starts_with("gradle-core-api-") && n.ends_with(".jar") {
@@ -461,24 +490,54 @@ pub fn discover_gradle_api_jars(root: &Path, gradle_home: &Path) -> Vec<PathBuf>
 /// Package prefixes of the Gradle API that build scripts and convention plugins actually use.
 const GRADLE_API_PREFIXES: &[&str] = &[
     "org/gradle/api/",
-    "org/gradle/kotlin/",
+    "org/gradle/kotlin/dsl/",
     "org/gradle/model/",
-    "org/gradle/plugin/",
-    "org/gradle/plugins/",
+    "org/gradle/plugin/use/",
+    "org/gradle/plugin/management/",
+];
+
+/// Internal implementation packages add thousands of classes with no user-facing API value.
+const GRADLE_API_EXCLUDE: &[&str] = &[
+    "org/gradle/api/internal/",
+    "org/gradle/model/internal/",
+    "org/gradle/kotlin/dsl/support/",
 ];
 
 fn materialize_gradle_api_subset(root: &Path, src: &Path) -> Option<PathBuf> {
     let stem = src.file_stem()?.to_string_lossy().to_string();
+    let meta = std::fs::metadata(src).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let cache = root.join(".knav/cache");
-    let dest = cache.join(format!("{stem}-subset.jar"));
+    let dest = cache.join(format!("{stem}-{}-{mtime}-subset.jar", meta.len()));
     if dest.is_file() {
         return Some(dest);
     }
     std::fs::create_dir_all(&cache).ok()?;
 
+    // Clean stale subsets/temp files for this Gradle API jar (never the live one).
+    if let Ok(entries) = std::fs::read_dir(&cache) {
+        for e in entries.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            let is_stale = n.starts_with(&format!("{stem}-"))
+                && (n.ends_with("-subset.jar") || n.ends_with(".tmp"));
+            if is_stale && e.path() != dest {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+
     let file = std::fs::File::open(src).ok()?;
     let mut zin = zip::ZipArchive::new(file).ok()?;
-    let tmp = cache.join(format!("{stem}-subset.jar.tmp"));
+    let tmp = cache.join(format!(
+        "{stem}-{}-subset.jar.{}.tmp",
+        meta.len(),
+        std::process::id()
+    ));
     let out = std::fs::File::create(&tmp).ok()?;
     let mut zout = zip::ZipWriter::new(out);
     let opts = zip::write::SimpleFileOptions::default();
@@ -491,6 +550,9 @@ fn materialize_gradle_api_subset(root: &Path, src: &Path) -> Option<PathBuf> {
         if !GRADLE_API_PREFIXES.iter().any(|p| name.starts_with(p)) {
             continue;
         }
+        if GRADLE_API_EXCLUDE.iter().any(|p| name.starts_with(p)) {
+            continue;
+        }
         zout.start_file(name, opts).ok()?;
         std::io::copy(&mut e, &mut zout).ok()?;
     }
@@ -500,6 +562,17 @@ fn materialize_gradle_api_subset(root: &Path, src: &Path) -> Option<PathBuf> {
 }
 
 fn has_plugin_modules(root: &Path) -> bool {
+    // Fast path: the overwhelmingly common layout.
+    for rel in [
+        "build-logic",
+        "buildSrc",
+        "gradle/build-logic",
+        "gradle-plugin",
+    ] {
+        if root.join(rel).is_dir() {
+            return true;
+        }
+    }
     for entry in walkdir::WalkDir::new(root)
         .max_depth(4)
         .into_iter()
@@ -507,7 +580,14 @@ fn has_plugin_modules(root: &Path) -> bool {
             let n = e.file_name().to_string_lossy();
             !matches!(
                 n.as_ref(),
-                ".git" | ".gradle" | "build" | "src" | "node_modules" | ".bench" | "target" | ".idea"
+                ".git"
+                    | ".gradle"
+                    | "build"
+                    | "src"
+                    | "node_modules"
+                    | ".bench"
+                    | "target"
+                    | ".idea"
             )
         })
         .flatten()
@@ -532,7 +612,8 @@ fn has_plugin_modules(root: &Path) -> bool {
 }
 
 fn gradle_wrapper_version(root: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(root.join("gradle/wrapper/gradle-wrapper.properties")).ok()?;
+    let text =
+        std::fs::read_to_string(root.join("gradle/wrapper/gradle-wrapper.properties")).ok()?;
     let cap = regex_lite_dist_version(&text)?;
     Some(cap)
 }
@@ -553,7 +634,10 @@ fn regex_lite_dist_version(text: &str) -> Option<String> {
 
 /// Returns all cached version directories sorted in descending SemVer order,
 /// with an exact match to `preferred_version` prepended first if present.
-fn sorted_version_dirs(artifact_dir: &Path, preferred_version: Option<&str>) -> Vec<(String, PathBuf)> {
+fn sorted_version_dirs(
+    artifact_dir: &Path,
+    preferred_version: Option<&str>,
+) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(artifact_dir) else {
         return Vec::new();
     };
@@ -734,7 +818,9 @@ mod tests {
 
         // 1. Empty shell AAR at bare coordinate vs real `-android` AAR with `classes.jar`
         write_zip(
-            &root.join("androidx.lifecycle/lifecycle-viewmodel/2.11.0/h1/lifecycle-viewmodel-2.11.0.aar"),
+            &root.join(
+                "androidx.lifecycle/lifecycle-viewmodel/2.11.0/h1/lifecycle-viewmodel-2.11.0.aar",
+            ),
             &[("AndroidManifest.xml", b"<manifest/>")],
         );
         write_zip(
@@ -754,7 +840,10 @@ mod tests {
 
         let mut by_ga = FxHashMap::default();
         by_ga.insert(
-            ("androidx.lifecycle".to_string(), "lifecycle-viewmodel".to_string()),
+            (
+                "androidx.lifecycle".to_string(),
+                "lifecycle-viewmodel".to_string(),
+            ),
             (Some("2.11.0".to_string()), false),
         );
         by_ga.insert(
@@ -763,9 +852,17 @@ mod tests {
         );
         let mut seen = FxHashSet::default();
         let libs = resolve_cached_libraries_in(&by_ga, root, &mut seen);
-        assert_eq!(libs.len(), 2, "expected both KMP artifacts resolved: {libs:?}");
-        assert!(libs.iter().any(|l| l.coordinates.as_deref() == Some("androidx.lifecycle:lifecycle-viewmodel-android:2.11.0")));
-        assert!(libs.iter().any(|l| l.coordinates.as_deref() == Some("io.ktor:ktor-client-core-jvm:3.6.1")));
+        assert_eq!(
+            libs.len(),
+            2,
+            "expected both KMP artifacts resolved: {libs:?}"
+        );
+        assert!(libs.iter().any(|l| l.coordinates.as_deref()
+            == Some("androidx.lifecycle:lifecycle-viewmodel-android:2.11.0")));
+        assert!(
+            libs.iter()
+                .any(|l| l.coordinates.as_deref() == Some("io.ktor:ktor-client-core-jvm:3.6.1"))
+        );
     }
 
     #[test]
@@ -811,11 +908,26 @@ mod tests {
         );
         let libs = resolve_cached_libraries_in(&by_ga, root, &mut FxHashSet::default());
         let coords: Vec<_> = libs.iter().filter_map(|l| l.coordinates.clone()).collect();
-        assert!(coords.iter().any(|c| c == "com.ex:parent:1.0"), "{coords:?}");
-        assert!(coords.iter().any(|c| c == "com.ex:child:1.0"), "pom dep + property: {coords:?}");
-        assert!(coords.iter().any(|c| c == "com.ex:managed:3.3"), "dependencyManagement: {coords:?}");
-        assert!(!coords.iter().any(|c| c.starts_with("com.ex:testonly")), "test scope leaked");
-        assert!(!coords.iter().any(|c| c.starts_with("com.ex:optout")), "optional leaked");
+        assert!(
+            coords.iter().any(|c| c == "com.ex:parent:1.0"),
+            "{coords:?}"
+        );
+        assert!(
+            coords.iter().any(|c| c == "com.ex:child:1.0"),
+            "pom dep + property: {coords:?}"
+        );
+        assert!(
+            coords.iter().any(|c| c == "com.ex:managed:3.3"),
+            "dependencyManagement: {coords:?}"
+        );
+        assert!(
+            !coords.iter().any(|c| c.starts_with("com.ex:testonly")),
+            "test scope leaked"
+        );
+        assert!(
+            !coords.iter().any(|c| c.starts_with("com.ex:optout")),
+            "optional leaked"
+        );
     }
 
     #[test]
@@ -843,10 +955,14 @@ mod tests {
         let jars = discover_gradle_api_jars(root, &gh);
         assert_eq!(jars.len(), 1, "{jars:?}");
         assert!(
-            jars[0].ends_with("gradle-api-8.10-subset.jar"),
+            jars[0].to_string_lossy().ends_with("-subset.jar"),
             "expected filtered subset jar, got {jars:?}"
         );
         assert!(jars[0].is_file());
+        // The subset must actually contain the build-script API surface.
+        let file = std::fs::File::open(&jars[0]).unwrap();
+        let mut z = zip::ZipArchive::new(file).unwrap();
+        assert!(z.by_name("org/gradle/api/Project.class").is_ok());
 
         let tmp2 = tempfile::tempdir().unwrap();
         assert!(discover_gradle_api_jars(tmp2.path(), &gh).is_empty());
@@ -871,12 +987,21 @@ mod tests {
         by_ga.insert(("com.ex".to_string(), "lib".to_string()), (None, false));
         let libs_none = resolve_cached_libraries_in(&by_ga, root, &mut FxHashSet::default());
         assert_eq!(libs_none.len(), 1);
-        assert_eq!(libs_none[0].coordinates.as_deref(), Some("com.ex:lib:1.9.0"));
+        assert_eq!(
+            libs_none[0].coordinates.as_deref(),
+            Some("com.ex:lib:1.9.0")
+        );
 
         // Case B: version_opt = Some("2.0.0") (exact 2.0.0 is pom-only -> falls back to 1.9.0)
-        by_ga.insert(("com.ex".to_string(), "lib".to_string()), (Some("2.0.0".to_string()), false));
+        by_ga.insert(
+            ("com.ex".to_string(), "lib".to_string()),
+            (Some("2.0.0".to_string()), false),
+        );
         let libs_exact = resolve_cached_libraries_in(&by_ga, root, &mut FxHashSet::default());
         assert_eq!(libs_exact.len(), 1);
-        assert_eq!(libs_exact[0].coordinates.as_deref(), Some("com.ex:lib:1.9.0"));
+        assert_eq!(
+            libs_exact[0].coordinates.as_deref(),
+            Some("com.ex:lib:1.9.0")
+        );
     }
 }
