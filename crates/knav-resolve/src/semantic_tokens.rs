@@ -144,6 +144,10 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
                 mods |= MOD_NAMED_ARG;
                 TOK_PARAMETER
             }
+            ResolvedTarget::AndroidNamespace { .. } => {
+                mods |= MOD_ANDROID_RESOURCE;
+                TOK_NAMESPACE
+            }
             ResolvedTarget::LocalVar {
                 file: lf,
                 binding_idx,

@@ -365,6 +365,9 @@ pub fn verify_ground_truth(
                                     .map(|e| e.file.display().to_string())
                                     .unwrap_or_default()
                             ),
+                            ResolvedTarget::AndroidNamespace { namespace } => {
+                                format!("res:R@{namespace}")
+                            }
                             ResolvedTarget::BinarySymbol { fqn, member_name } => match member_name {
                                 Some(m) => format!("{fqn}.{m}"),
                                 None => fqn,

@@ -54,6 +54,8 @@ pub fn find_references(
             span: decl_span,
         } => find_references_for_local(idx, file, binding_idx, &name, decl_span, include_declaration),
 
+        ResolvedTarget::AndroidNamespace { .. } => Vec::new(),
+
         ResolvedTarget::AndroidResource {
             namespace,
             kind,
@@ -1441,6 +1443,9 @@ pub fn can_rename_at(
                 }
             }
             name.clone()
+        }
+        ResolvedTarget::AndroidNamespace { namespace } => {
+            return Err(format!("Cannot rename Android R namespace `{namespace}`"));
         }
         ResolvedTarget::AndroidResource { kind, name, .. } => {
             return Err(format!(

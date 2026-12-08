@@ -41,6 +41,10 @@ pub enum ResolvedTarget {
         fqn: String,
         member_name: Option<String>,
     },
+    /// The root `R` (or an aliased `AppR`) Android resource namespace.
+    AndroidNamespace {
+        namespace: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +53,7 @@ pub enum TargetIdentity {
     LocalVar(FileId, TextSpan),
     AndroidResource(Option<String>, ResourceKind, String),
     BinarySymbol(String, Option<String>),
+    AndroidNamespace(String),
 }
 
 impl ResolvedTarget {
@@ -68,6 +73,9 @@ impl ResolvedTarget {
             )),
             Self::BinarySymbol { fqn, member_name } => {
                 Some(TargetIdentity::BinarySymbol(fqn.clone(), member_name.clone()))
+            }
+            Self::AndroidNamespace { namespace } => {
+                Some(TargetIdentity::AndroidNamespace(namespace.clone()))
             }
             Self::NamedParam { .. } => None,
         }
@@ -451,6 +459,31 @@ fn try_resolve_android_resource(
 ) -> Option<ResolvedTarget> {
     let file = idx.file(file_id);
     let chain = &occ.qualifier_chain;
+
+    // Case 0: root `R` or an aliased `AppR` / `AppScaffoldR` with no qualifier chain.
+    if chain.is_empty() {
+        let alias_ns = file.summary.imports.iter().find_map(|imp| {
+            if imp.path.ends_with(".R")
+                && (imp.alias.as_deref() == Some(occ.name.as_str())
+                    || imp.path.rsplit('.').next() == Some(occ.name.as_str()))
+            {
+                Some(imp.path.trim_end_matches(".R").to_string())
+            } else {
+                None
+            }
+        });
+        if occ.name == "R" || alias_ns.is_some() {
+            let ns = alias_ns.or_else(|| {
+                idx.project
+                    .module(file.module_id)
+                    .and_then(|m| m.namespace.clone())
+            });
+            if let Some(ns) = ns {
+                return Some(ResolvedTarget::AndroidNamespace { namespace: ns });
+            }
+        }
+        return None;
+    }
 
     // Case A: `R.<kind>` itself (e.g. hovering on `string` in `R.string.app_name`)
     if chain.len() >= 1 && ResourceKind::from_r_class_name(&occ.name).is_some() {
@@ -1372,6 +1405,14 @@ pub fn resolve_type_target_with_mode(
                 return Some(t);
             }
         }
+    }
+
+    let same_pkg_binary = format!("{}.{simple}", file.summary.package);
+    if let Some(bcls) = idx.binary.lookup_fqn(&same_pkg_binary) {
+        return Some(ResolvedTarget::BinarySymbol {
+            fqn: bcls.fqn.clone(),
+            member_name: None,
+        });
     }
 
     if let Some(decls) = idx

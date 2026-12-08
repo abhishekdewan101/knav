@@ -978,6 +978,7 @@ impl LspEngine {
                     range: self.span_to_lsp_range(decl.file, span),
                 }))
             }
+            ResolvedTarget::AndroidNamespace { .. } => None,
             ResolvedTarget::AndroidResource { entries, .. } => {
                 let locs: Vec<Location> = entries
                     .into_iter()
