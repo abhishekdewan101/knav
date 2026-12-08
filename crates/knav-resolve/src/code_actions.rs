@@ -1,4 +1,7 @@
-use crate::completion::{compute_import_anchor, is_ident_byte, line_col_to_byte};
+use crate::completion::{
+    compute_import_anchor, is_ident_byte, is_inside_comment_or_plain_string, line_col_to_byte,
+    KOTLIN_DEFAULT_IMPORT_PACKAGES,
+};
 use crate::resolve::{
     is_decl_visible_from, resolve_occurrence_with_mode, resolve_type_target_with_mode, ResolveMode,
     ResolvedTarget,
@@ -61,6 +64,11 @@ fn collect_auto_import_actions(
 ) {
     let file = idx.file(file_id);
     let cursor_byte = line_col_to_byte(source_text, line, utf8_col);
+
+    // Never offer import quick-fixes inside comments or plain string literals.
+    if is_inside_comment_or_plain_string(source_text, cursor_byte, file.summary.language) {
+        return;
+    }
 
     // Check occurrence at cursor (skip declarations & import paths)
     let occ_opt = file.summary.occurrence_at(line, utf8_col).map(|(_, o)| o);
@@ -884,16 +892,7 @@ fn needs_import(idx: &WorkspaceIndex, file_id: FileId, fqn: &str) -> bool {
         return false;
     }
     if file.summary.language == SourceLanguage::Kotlin
-        && matches!(
-            pkg,
-            "kotlin"
-                | "kotlin.collections"
-                | "kotlin.text"
-                | "kotlin.io"
-                | "kotlin.ranges"
-                | "kotlin.sequences"
-                | "java.lang"
-        )
+        && KOTLIN_DEFAULT_IMPORT_PACKAGES.contains(&pkg)
     {
         return false;
     }

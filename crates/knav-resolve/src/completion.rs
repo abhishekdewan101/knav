@@ -3,7 +3,8 @@ use crate::resolve::{
     collect_receiver_simple_names, enclosing_binary_dispatch_scopes, enclosing_extension_receiver,
     enclosing_instance_type_chain, enclosing_type_chain, enclosing_type_decl, expand_typealias,
     ext_receiver_matches, find_smart_cast, infer_chain_type_ex, infer_local_binding_type,
-    is_decl_visible_from, is_subtype_of, local_allowed_at, resolve_occurrence_with_mode, resolve_qualifier_as_binary_fqn, resolve_qualifier_as_type_decl,
+    is_decl_visible_from, is_subtype_of, local_allowed_at, resolve_member_on_type_with_mode,
+    resolve_occurrence_with_mode, resolve_qualifier_as_binary_fqn, resolve_qualifier_as_type_decl,
     resolve_type_target_with_mode, ResolveMode, ResolvedTarget,
 };
 use crate::types::TypeExpr;
@@ -315,6 +316,20 @@ impl CandidateCollector {
     }
 }
 
+/// Kotlin/JVM packages that are implicitly imported and never need an explicit import.
+pub(crate) const KOTLIN_DEFAULT_IMPORT_PACKAGES: &[&str] = &[
+    "java.lang",
+    "kotlin",
+    "kotlin.annotation",
+    "kotlin.collections",
+    "kotlin.comparisons",
+    "kotlin.io",
+    "kotlin.ranges",
+    "kotlin.sequences",
+    "kotlin.text",
+    "kotlin.jvm",
+];
+
 #[derive(Debug, Clone)]
 pub(crate) struct ImportAnchor {
     pub(crate) insert_line: u32,
@@ -323,10 +338,35 @@ pub(crate) struct ImportAnchor {
 }
 
 pub(crate) fn compute_import_anchor(text: &str, lang: SourceLanguage) -> ImportAnchor {
+    let is_java = lang == SourceLanguage::Java;
     let mut pkg_line: Option<u32> = None;
     let mut last_import_line: Option<u32> = None;
+    let mut leading_end: u32 = 0;
+    let mut in_file_annotation = false;
+
     for (i, line) in text.lines().enumerate() {
         let t = line.trim_start();
+        if pkg_line.is_none() && last_import_line.is_none() {
+            // Skip license headers, leading comments and `@file:` annotations before real code.
+            if in_file_annotation {
+                leading_end = i as u32 + 1;
+                if t.ends_with(')') {
+                    in_file_annotation = false;
+                }
+                continue;
+            }
+            if t.is_empty() || t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') {
+                leading_end = i as u32 + 1;
+                continue;
+            }
+            if t.starts_with("@file:") {
+                leading_end = i as u32 + 1;
+                if !t.ends_with(')') {
+                    in_file_annotation = true;
+                }
+                continue;
+            }
+        }
         if t.starts_with("package ") {
             pkg_line = Some(i as u32);
         } else if t.starts_with("import ") {
@@ -335,13 +375,12 @@ pub(crate) fn compute_import_anchor(text: &str, lang: SourceLanguage) -> ImportA
             && !t.starts_with("//")
             && !t.starts_with("/*")
             && !t.starts_with('*')
-            && !t.starts_with("@file:")
             && (pkg_line.is_some() || last_import_line.is_some())
         {
             break;
         }
     }
-    let is_java = lang == SourceLanguage::Java;
+
     if let Some(il) = last_import_line {
         ImportAnchor {
             insert_line: il + 1,
@@ -356,11 +395,27 @@ pub(crate) fn compute_import_anchor(text: &str, lang: SourceLanguage) -> ImportA
         }
     } else {
         ImportAnchor {
-            insert_line: 0,
-            leading_blank: false,
+            insert_line: leading_end,
+            leading_blank: leading_end > 0,
             is_java,
         }
     }
+}
+
+/// Offer an explicitly imported symbol that is not present in the workspace or binary index
+/// (e.g. an annotation from a dependency JAR missing from the local Gradle cache).
+fn fallback_import_candidate(local_name: &str, path: &str, out: &mut CandidateCollector) {
+    out.push(CompletionCandidate {
+        label: local_name.to_string(),
+        kind: CompletionKind::Class,
+        detail: Some(path.to_string()),
+        documentation: None,
+        sort_priority: 0,
+        insert_text: None,
+        is_snippet: false,
+        is_deprecated: false,
+        auto_import: None,
+    });
 }
 
 fn make_auto_import_if_needed(
@@ -380,16 +435,7 @@ fn make_auto_import_if_needed(
     }
     // Implicit Kotlin stdlib / java.lang packages don't need explicit imports
     if file.summary.language == SourceLanguage::Kotlin
-        && matches!(
-            pkg,
-            "kotlin"
-                | "kotlin.collections"
-                | "kotlin.text"
-                | "kotlin.io"
-                | "kotlin.ranges"
-                | "kotlin.sequences"
-                | "java.lang"
-        )
+        && KOTLIN_DEFAULT_IMPORT_PACKAGES.contains(&pkg)
     {
         return None;
     }
@@ -461,7 +507,9 @@ pub(crate) fn is_inside_comment_or_plain_string(text: &str, cursor_byte: u32, la
     let mut block_depth = 0u32;
     let mut in_string = false;
     let mut in_triple_string = false;
+    let mut in_char = false;
     let mut interp_brace_depth = 0u32;
+    let mut interp_inner_string = false;
 
     while i < bytes.len() {
         let b = bytes[i];
@@ -486,8 +534,51 @@ pub(crate) fn is_inside_comment_or_plain_string(text: &str, cursor_byte: u32, la
             i += 1;
             continue;
         }
-        if in_triple_string {
+        if in_char {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'\'' {
+                in_char = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_string || in_triple_string {
             if interp_brace_depth > 0 {
+                if interp_inner_string {
+                    if b == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b == b'"' {
+                        interp_inner_string = false;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if b == b'\'' {
+                    // char literal inside interpolation (`'}'`)
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' {
+                            i += 2;
+                            continue;
+                        }
+                        let c = bytes[i];
+                        i += 1;
+                        if c == b'\'' {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                if b == b'"' {
+                    interp_inner_string = true;
+                    i += 1;
+                    continue;
+                }
                 if b == b'{' {
                     interp_brace_depth += 1;
                 } else if b == b'}' {
@@ -496,25 +587,20 @@ pub(crate) fn is_inside_comment_or_plain_string(text: &str, cursor_byte: u32, la
                 i += 1;
                 continue;
             }
-            if lang == SourceLanguage::Kotlin && b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
-                interp_brace_depth = 1;
-                i += 2;
-                continue;
-            }
-            if b == b'"' && i + 2 < bytes.len() && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
-                in_triple_string = false;
-                i += 3;
-                continue;
-            }
-            i += 1;
-            continue;
-        }
-        if in_string {
-            if interp_brace_depth > 0 {
-                if b == b'{' {
-                    interp_brace_depth += 1;
-                } else if b == b'}' {
-                    interp_brace_depth -= 1;
+            if in_triple_string {
+                if lang == SourceLanguage::Kotlin
+                    && b == b'$'
+                    && i + 1 < bytes.len()
+                    && bytes[i + 1] == b'{'
+                {
+                    interp_brace_depth = 1;
+                    i += 2;
+                    continue;
+                }
+                if b == b'"' && i + 2 < bytes.len() && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
+                    in_triple_string = false;
+                    i += 3;
+                    continue;
                 }
                 i += 1;
                 continue;
@@ -561,6 +647,11 @@ pub(crate) fn is_inside_comment_or_plain_string(text: &str, cursor_byte: u32, la
             i += 1;
             continue;
         }
+        if b == b'\'' {
+            in_char = true;
+            i += 1;
+            continue;
+        }
         i += 1;
     }
 
@@ -581,6 +672,109 @@ pub(crate) fn is_inside_comment_or_plain_string(text: &str, cursor_byte: u32, la
         return true;
     }
     false
+}
+
+/// Marks bytes that are executable code (outside comments, strings and char literals).
+fn code_mask(bytes: &[u8]) -> Vec<bool> {
+    let mut mask = vec![true; bytes.len()];
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                mask[i] = false;
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            let mut depth = 1u32;
+            mask[i] = false;
+            mask[i + 1] = false;
+            i += 2;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    mask[i] = false;
+                    mask[i + 1] = false;
+                    i += 2;
+                } else if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    mask[i] = false;
+                    mask[i + 1] = false;
+                    i += 2;
+                } else {
+                    mask[i] = false;
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if b == b'"' {
+            let triple = i + 2 < bytes.len() && bytes[i + 1] == b'"' && bytes[i + 2] == b'"';
+            if triple {
+                mask[i] = false;
+                mask[i + 1] = false;
+                mask[i + 2] = false;
+                i += 3;
+                while i < bytes.len() {
+                    mask[i] = false;
+                    if bytes[i] == b'"'
+                        && i + 2 < bytes.len()
+                        && bytes[i + 1] == b'"'
+                        && bytes[i + 2] == b'"'
+                    {
+                        mask[i + 1] = false;
+                        mask[i + 2] = false;
+                        i += 3;
+                        break;
+                    }
+                    i += 1;
+                }
+            } else {
+                mask[i] = false;
+                i += 1;
+                while i < bytes.len() {
+                    let c = bytes[i];
+                    mask[i] = false;
+                    i += 1;
+                    if c == b'\\' {
+                        if i < bytes.len() {
+                            mask[i] = false;
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    if c == b'"' || c == b'\n' {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if b == b'\'' {
+            mask[i] = false;
+            i += 1;
+            while i < bytes.len() {
+                let c = bytes[i];
+                mask[i] = false;
+                i += 1;
+                if c == b'\\' {
+                    if i < bytes.len() {
+                        mask[i] = false;
+                        i += 1;
+                    }
+                    continue;
+                }
+                if c == b'\'' || c == b'\n' {
+                    break;
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    mask
 }
 
 pub(crate) fn is_ident_byte(b: u8) -> bool {
@@ -814,6 +1008,23 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
         {
             seg.push_str("()");
         }
+        // `Foo::class`, `List<String>::class`, `Outer.Inner::class` -> synthetic KClass receiver.
+        if seg == "class" && pos >= 2 && bytes[pos - 1] == b':' && bytes[pos - 2] == b':' {
+            rev_segments.push("(kclass)".to_string());
+            pos -= 2;
+            while pos > 0 && bytes[pos - 1].is_ascii_whitespace() {
+                pos -= 1;
+            }
+            while pos > 0 {
+                let c = bytes[pos - 1];
+                if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'<' | b'>' | b'?' | b'@') {
+                    pos -= 1;
+                } else {
+                    break;
+                }
+            }
+            continue;
+        }
         rev_segments.push(seg);
 
         // Check if preceded by `.` or `?.` to continue the chain
@@ -837,15 +1048,22 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
 }
 
 fn find_matching_open_backward(bytes: &[u8], close_pos: usize, open: u8, close: u8) -> Option<usize> {
+    if bytes.is_empty() || close_pos >= bytes.len() {
+        return None;
+    }
+    // Ignore brackets that live inside strings, char literals or comments.
+    let mask = code_mask(&bytes[..=close_pos]);
     let mut depth = 0i32;
     let mut i = close_pos;
     loop {
-        if bytes[i] == close {
-            depth += 1;
-        } else if bytes[i] == open {
-            depth -= 1;
-            if depth == 0 {
-                return Some(i);
+        if mask[i] {
+            if bytes[i] == close {
+                depth += 1;
+            } else if bytes[i] == open {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
             }
         }
         if i == 0 {
@@ -858,6 +1076,7 @@ fn find_matching_open_backward(bytes: &[u8], close_pos: usize, open: u8, close: 
 /// Detect whether cursor is in a Kotlin named-argument position: `callee(foo = 1, pre<cursor>)`
 fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgContext> {
     let bytes = before.as_bytes();
+    let mask = code_mask(&bytes[..prefix_start.min(bytes.len())]);
     let mut depth_paren = 0i32;
     let mut depth_brace = 0i32;
     let mut depth_bracket = 0i32;
@@ -867,6 +1086,9 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
 
     while i > 0 {
         i -= 1;
+        if !mask[i] {
+            continue;
+        }
         let b = bytes[i];
         match b {
             b')' => depth_paren += 1,
@@ -913,6 +1135,9 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
                 // Keep scanning backward to find the enclosing `(`
                 while i > 0 {
                     i -= 1;
+                    if !mask[i] {
+                        continue;
+                    }
                     match bytes[i] {
                         b')' => depth_paren += 1,
                         b'}' => depth_brace += 1,
@@ -976,15 +1201,22 @@ fn extract_used_named_args(args_slice: &str) -> FxHashSet<String> {
     let mut used = FxHashSet::default();
     let mut depth_p = 0i32;
     let mut depth_b = 0i32;
+    let mut depth_k = 0i32;
     let mut seg_start = 0usize;
     let bytes = args_slice.as_bytes();
+    let mask = code_mask(bytes);
     for (i, &b) in bytes.iter().enumerate() {
+        if !mask[i] {
+            continue;
+        }
         match b {
             b'(' => depth_p += 1,
             b')' => depth_p -= 1,
             b'{' => depth_b += 1,
             b'}' => depth_b -= 1,
-            b',' if depth_p == 0 && depth_b == 0 => {
+            b'[' => depth_k += 1,
+            b']' => depth_k -= 1,
+            b',' if depth_p == 0 && depth_b == 0 && depth_k == 0 => {
                 if let Some((lhs, _)) = args_slice[seg_start..i].split_once('=') {
                     let name = lhs.trim();
                     if !name.is_empty() && name.bytes().all(is_ident_byte) {
@@ -1609,6 +1841,72 @@ fn complete_member(
         }
     }
 
+    // 0c. `Foo::class.<prefix>` -> KClass members + kotlin.jvm reflection extensions.
+    if chain.len() == 1 && chain[0] == "(kclass)" {
+        if let Some(cls) = idx.binary.lookup_fqn("kotlin.reflect.KClass") {
+            collect_binary_type_members(
+                idx,
+                &cls.fqn,
+                &prefix_lower,
+                true,
+                false,
+                is_callable_ref,
+                1,
+                out,
+            );
+            let ty = TypeExpr::parse(&cls.fqn);
+            collect_extensions_for_type(
+                idx,
+                file_id,
+                enclosing,
+                cursor_byte,
+                &ty,
+                &prefix_lower,
+                true,
+                is_callable_ref,
+                import_anchor,
+                out,
+            );
+        }
+        for (name, fqn, kind) in [
+            ("java", "kotlin.jvm.java", CompletionKind::Function),
+            ("javaObjectType", "kotlin.jvm.javaObjectType", CompletionKind::Function),
+            ("javaPrimitiveType", "kotlin.jvm.javaPrimitiveType", CompletionKind::Function),
+            ("simpleName", "kotlin.reflect.KClass.simpleName", CompletionKind::Property),
+            ("qualifiedName", "kotlin.reflect.KClass.qualifiedName", CompletionKind::Property),
+            ("members", "kotlin.reflect.KClass.members", CompletionKind::Property),
+            ("constructors", "kotlin.reflect.KClass.constructors", CompletionKind::Property),
+            ("isData", "kotlin.reflect.KClass.isData", CompletionKind::Property),
+            ("isAbstract", "kotlin.reflect.KClass.isAbstract", CompletionKind::Property),
+            ("isFinal", "kotlin.reflect.KClass.isFinal", CompletionKind::Property),
+            ("isOpen", "kotlin.reflect.KClass.isOpen", CompletionKind::Property),
+            ("isSealed", "kotlin.reflect.KClass.isSealed", CompletionKind::Property),
+            ("isInner", "kotlin.reflect.KClass.isInner", CompletionKind::Property),
+            ("isCompanion", "kotlin.reflect.KClass.isCompanion", CompletionKind::Property),
+            ("visibility", "kotlin.reflect.KClass.visibility", CompletionKind::Property),
+            ("supertypes", "kotlin.reflect.KClass.supertypes", CompletionKind::Property),
+            ("nestedClasses", "kotlin.reflect.KClass.nestedClasses", CompletionKind::Property),
+            ("objectInstance", "kotlin.reflect.KClass.objectInstance", CompletionKind::Property),
+            ("typeParameters", "kotlin.reflect.KClass.typeParameters", CompletionKind::Property),
+            ("primaryConstructor", "kotlin.reflect.KClass.primaryConstructor", CompletionKind::Property),
+        ] {
+            if matches_query(name, prefix, &prefix_lower) {
+                out.push(CompletionCandidate {
+                    label: name.to_string(),
+                    kind,
+                    detail: Some(fqn.to_string()),
+                    documentation: None,
+                    sort_priority: 2,
+                    insert_text: None,
+                    is_snippet: false,
+                    is_deprecated: false,
+                    auto_import: None,
+                });
+            }
+        }
+        return;
+    }
+
     // 0b. Unqualified `super.<prefix>` -> all supertypes of enclosing class / enum entry
     if chain.len() == 1 && chain[0] == "super" {
         if let Some(enc) = enclosing_type_decl(idx, file_id, enclosing) {
@@ -1749,6 +2047,26 @@ fn complete_member(
             import_anchor,
             out,
         );
+    }
+
+    // 4. Package-qualified reference (`dagger.La`, `androidx.compose.ui.`)
+    if out.items.is_empty() && !chain.is_empty() {
+        let pkg = chain.join(".");
+        for ((p, name), decls) in &idx.pkg_to_decls {
+            if p != &pkg || !matches_query(name, prefix, &prefix_lower) {
+                continue;
+            }
+            for &did in decls {
+                if is_decl_visible_from(idx, file_id, enclosing, did) {
+                    out.push(make_workspace_decl_candidate(idx.decl(did), 2, None, false));
+                }
+            }
+        }
+        for cls in idx.binary.lookup_package_classes(&pkg) {
+            if matches_query(&cls.simple_name, prefix, &prefix_lower) {
+                out.push(make_binary_class_candidate(cls, 2, None));
+            }
+        }
     }
 }
 
@@ -1989,8 +2307,17 @@ fn collect_binary_type_members(
         // via O(1) `nested_by_outer` lookup, ONLY on static/type qualifiers or callable references!
         if static_only || is_callable_ref {
             for cls in idx.binary.lookup_nested_classes(&fqn) {
+                if cls.simple_name == "Companion" && !static_only {
+                    continue;
+                }
                 if matches_prefix(&cls.simple_name, prefix_lower) {
-                    out.push(make_binary_class_candidate(cls, base_prio, None));
+                    // `Companion` is offered last on an empty prefix, normally when typed.
+                    let prio = if cls.simple_name == "Companion" && prefix_lower.is_empty() {
+                        base_prio.saturating_add(3)
+                    } else {
+                        base_prio
+                    };
+                    out.push(make_binary_class_candidate(cls, prio, None));
                 }
             }
         }
@@ -2287,6 +2614,10 @@ fn complete_annotation(
                 cand.label = local_name.to_string();
                 out.push(cand);
             }
+        } else if idx.fqn_to_decls.get(&imp.path).is_none() {
+            // Explicitly imported but uncached (e.g. `org.robolectric.annotation.Config`):
+            // still offer it so completion never silently drops a real import.
+            fallback_import_candidate(local_name, &imp.path, out);
         }
     }
 
@@ -2432,26 +2763,106 @@ fn complete_named_args(
                     did = td;
                 }
             }
-            let d = idx.decl(did);
-            for p in &d.params {
-                if call_ctx.used_named_args.contains(&p.name)
-                    || !matches_query(&p.name, prefix, &prefix_lower)
-                {
-                    continue;
+            // Gather EVERY parameter list that could accept named args: the decl itself,
+            // sibling overloads sharing its FQN, secondary constructors, and `operator fun invoke`.
+            let mut param_sets: Vec<(String, Vec<(String, Option<String>, bool)>)> = Vec::new();
+            let push_decl = |did: DeclId, sets: &mut Vec<(String, Vec<(String, Option<String>, bool)>)>| {
+                let dd = idx.decl(did);
+                sets.push((
+                    dd.name.clone(),
+                    dd.params
+                        .iter()
+                        .map(|p| (p.name.clone(), p.type_ref.clone(), p.has_default))
+                        .collect(),
+                ));
+            };
+            push_decl(did, &mut param_sets);
+            let members: Vec<DeclId> = idx.members_of(did).to_vec();
+            for m in members {
+                let md = idx.decl(m);
+                if md.kind == DeclKind::Constructor || md.name == "invoke" {
+                    push_decl(m, &mut param_sets);
                 }
-                let ty = p.type_ref.as_deref().unwrap_or("Any");
-                let def_suffix = if p.has_default { " = ..." } else { "" };
-                out.push(CompletionCandidate {
-                    label: format!("{} =", p.name),
-                    kind: CompletionKind::Parameter,
-                    detail: Some(format!("{}: {ty}{def_suffix}", p.name)),
-                    documentation: Some(format!("Named parameter of `{}`", d.name)),
-                    sort_priority: 0,
-                    insert_text: Some(format!("{} = $0", p.name)),
-                    is_snippet: true,
-                    is_deprecated: false,
-                    auto_import: None,
-                });
+                if md.kind == DeclKind::CompanionObject {
+                    for cm in idx.members_of(m).to_vec() {
+                        if idx.decl(cm).name == "invoke" {
+                            push_decl(cm, &mut param_sets);
+                        }
+                    }
+                }
+            }
+            if let Some(sibs) = idx.fqn_to_decls.get(&idx.decl(did).fqn).cloned() {
+                for sib in sibs {
+                    if sib != did {
+                        push_decl(sib, &mut param_sets);
+                    }
+                }
+            }
+            for (owner_name, params) in param_sets {
+                for (pname, ptype, pdef) in params {
+                    if call_ctx.used_named_args.contains(&pname)
+                        || !matches_query(&pname, prefix, &prefix_lower)
+                    {
+                        continue;
+                    }
+                    let ty = ptype.as_deref().unwrap_or("Any");
+                    let def_suffix = if pdef { " = ..." } else { "" };
+                    out.push(CompletionCandidate {
+                        label: format!("{pname} ="),
+                        kind: CompletionKind::Parameter,
+                        detail: Some(format!("{pname}: {ty}{def_suffix}")),
+                        documentation: Some(format!("Named parameter of `{owner_name}`")),
+                        sort_priority: 0,
+                        insert_text: Some(format!("{pname} = $0")),
+                        is_snippet: true,
+                        is_deprecated: false,
+                        auto_import: None,
+                    });
+                }
+            }
+        }
+        Some(ResolvedTarget::LocalVar {
+            file,
+            binding_idx,
+            ..
+        }) => {
+            // `operator fun invoke` on the local's type: `val foo = Foo(); foo(x = 1)`
+            let lb = &idx.file(file).summary.locals[binding_idx];
+            let Some(ty) = infer_local_binding_type(idx, file, lb, enclosing, 0) else {
+                return;
+            };
+            if let Some(ResolvedTarget::WorkspaceDecl(inv)) = resolve_member_on_type_with_mode(
+                idx,
+                file_id,
+                &ty,
+                "invoke",
+                None,
+                enclosing,
+                ResolveMode::Lenient,
+                true,
+                true,
+            ) {
+                let d = idx.decl(inv);
+                for p in &d.params {
+                    if call_ctx.used_named_args.contains(&p.name)
+                        || !matches_query(&p.name, prefix, &prefix_lower)
+                    {
+                        continue;
+                    }
+                    let pty = p.type_ref.as_deref().unwrap_or("Any");
+                    let def_suffix = if p.has_default { " = ..." } else { "" };
+                    out.push(CompletionCandidate {
+                        label: format!("{} =", p.name),
+                        kind: CompletionKind::Parameter,
+                        detail: Some(format!("{}: {pty}{def_suffix}", p.name)),
+                        documentation: Some(format!("Named parameter of `{}.invoke`", d.name)),
+                        sort_priority: 0,
+                        insert_text: Some(format!("{} = $0", p.name)),
+                        is_snippet: true,
+                        is_deprecated: false,
+                        auto_import: None,
+                    });
+                }
             }
         }
         Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
@@ -2733,6 +3144,7 @@ fn complete_identifier(
                 continue;
             }
         }
+        let n0 = out.items.len();
         if let Some(bcls) = idx.binary.lookup_fqn(&imp.path) {
             let mut cand = make_binary_class_candidate(bcls, 2, None);
             cand.label = local_name.to_string();
@@ -2754,6 +3166,9 @@ fn complete_identifier(
                     out.push(cand);
                 }
             }
+        }
+        if out.items.len() == n0 {
+            fallback_import_candidate(local_name, &imp.path, out);
         }
     }
 
@@ -2908,6 +3323,19 @@ fn complete_identifier(
             let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
             let prio = if auto_imp.is_some() { 4 } else { 2 };
             out.push(make_workspace_decl_candidate(d, prio, auto_imp, false));
+        }
+
+        // Kotlin/JVM default-import packages BEFORE the capped global prefix search so
+        // `InterruptedException` / `AnnotationTarget` are never truncated out.
+        for pkg in KOTLIN_DEFAULT_IMPORT_PACKAGES {
+            for bcls in idx.binary.lookup_package_classes(pkg) {
+                if bcls.simple_name.contains('$') {
+                    continue;
+                }
+                if matches_query(&bcls.simple_name, prefix, &prefix_lower) {
+                    out.push(make_binary_class_candidate(bcls, 2, None));
+                }
+            }
         }
 
         // Binary classes via O(log N) prefix search (+ camelCase first-word fallback)
@@ -3691,6 +4119,8 @@ fn complete_type_position(
                 cand.label = local_name.to_string();
                 out.push(cand);
             }
+        } else if idx.fqn_to_decls.get(&imp.path).is_none() {
+            fallback_import_candidate(local_name, &imp.path, out);
         }
     }
 
@@ -3815,6 +4245,18 @@ fn complete_type_position(
             let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
             let prio = if auto_imp.is_some() { 3 } else { 1 };
             out.push(make_workspace_decl_candidate(d, prio, auto_imp, true));
+        }
+
+        // Kotlin/JVM default-import packages BEFORE the capped global prefix search.
+        for pkg in KOTLIN_DEFAULT_IMPORT_PACKAGES {
+            for bcls in idx.binary.lookup_package_classes(pkg) {
+                if bcls.simple_name.contains('$') {
+                    continue;
+                }
+                if matches_query(&bcls.simple_name, prefix, &prefix_lower) {
+                    out.push(make_binary_class_candidate(bcls, 2, None));
+                }
+            }
         }
 
         let mut bin_classes = idx.binary.lookup_classes_by_prefix(&prefix_lower, 60);
@@ -4187,5 +4629,60 @@ fn complete_expected_type_values(
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod lexer_tests {
+    use super::*;
+
+    #[test]
+    fn char_literals_and_interpolated_strings_do_not_poison_completion() {
+        let src = "fun f(c: Char, s: String) {\n    if (c == '\"') s.le\n}";
+        let pos = src.find("s.le").unwrap() + 4;
+        assert!(!is_inside_comment_or_plain_string(
+            src,
+            pos as u32,
+            SourceLanguage::Kotlin
+        ));
+
+        let plain = "val x = \"hello\"";
+        assert!(is_inside_comment_or_plain_string(
+            plain,
+            12,
+            SourceLanguage::Kotlin
+        ));
+
+        // A `"}"` inside `${...}` must not close the interpolation early.
+        let interp = "val y = \"${f(\"}\")}\" + z";
+        let after = interp.find(" + z").unwrap();
+        assert!(!is_inside_comment_or_plain_string(
+            interp,
+            after as u32,
+            SourceLanguage::Kotlin
+        ));
+    }
+
+    #[test]
+    fn call_arg_scanners_ignore_strings_and_brackets() {
+        let before = "fun t() { render(\"a(b\", mod";
+        let ctx = detect_call_arg_context(before, before.len() - 3).expect("call ctx");
+        assert_eq!(ctx.callee_chain.last().map(|s| s.as_str()), Some("render"));
+        assert!(ctx.used_named_args.is_empty(), "{:?}", ctx.used_named_args);
+
+        let used = extract_used_named_args(r#"a = [1, 2], b = "x,y", c = 3"#);
+        assert!(used.contains("a"), "{used:?}");
+        assert!(used.contains("b"), "{used:?}");
+        assert!(!used.contains("c"), "c comes after the cursor slice: {used:?}");
+    }
+
+    #[test]
+    fn matching_open_backward_ignores_brackets_inside_strings() {
+        let src = "sb.append(\"(\").ap";
+        let expect = src.find("append(").unwrap() + "append".len();
+        assert_eq!(
+            find_matching_open_backward(src.as_bytes(), src.len() - 1, b'(', b')'),
+            Some(expect)
+        );
     }
 }

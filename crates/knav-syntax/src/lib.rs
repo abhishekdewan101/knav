@@ -256,3 +256,56 @@ public class J {
         );
     }
 }
+
+#[cfg(test)]
+mod java17_tests {
+    use crate::java::parse_java;
+    use crate::model::*;
+
+    #[test]
+    fn java17_records_var_and_instanceof_patterns() {
+        let src = r#"package com.demo;
+public record User(String name, int age) {}
+class Demo {
+    void run(Object o) {
+        var u = new User("Ada", 30);
+        if (o instanceof User casted) { casted.name(); }
+    }
+}
+"#;
+        let p = parse_java(src);
+
+        let rec = p.decls.iter().find(|d| d.name == "User").unwrap();
+        assert_eq!(rec.params.len(), 2, "record components must become ctor params");
+        assert_eq!(rec.params[0].name, "name");
+        assert_eq!(rec.params[1].name, "age");
+        assert!(
+            p.decls.iter().any(|d| d.name == "name" && d.parent_idx == Some(0) && d.return_type.as_deref() == Some("String")),
+            "record accessor User.name missing: {:?}",
+            p.decls.iter().map(|d| (&d.name, d.parent_idx)).collect::<Vec<_>>()
+        );
+
+        // `var` must not emit a spurious TypeRef.
+        assert!(
+            !p.occurrences.iter().any(|o| o.name == "var"),
+            "spurious TypeRef(var): {:?}",
+            p.occurrences.iter().filter(|o| o.name == "var").collect::<Vec<_>>()
+        );
+        let u = p.locals.iter().find(|l| l.name == "u").unwrap();
+        assert_eq!(u.declared_type, None, "var must be inferred");
+        match &u.init_hint {
+            Some(InitExprHint::Chain { segments, last_is_call }) => {
+                assert!(segments.iter().any(|s| s.trim_end_matches("()") == "User"), "{segments:?}");
+                assert!(*last_is_call, "new User(...) must be a call");
+            }
+            other => panic!("expected Chain init hint, got {other:?}"),
+        }
+
+        let casted = p
+            .locals
+            .iter()
+            .find(|l| l.name == "casted")
+            .expect("instanceof pattern binding");
+        assert_eq!(casted.declared_type.as_deref(), Some("User"));
+    }
+}
