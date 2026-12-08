@@ -141,6 +141,7 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
                             ResolvedTarget::TypeParam { .. } => loc += 1,
                             ResolvedTarget::BinarySymbol { .. } => bin += 1,
                             ResolvedTarget::AndroidResource { .. } => ares += 1,
+                            ResolvedTarget::AndroidNamespace { .. } => ares += 1,
                         }
                     } else {
                         *unres.entry(occ.name.clone()).or_insert(0) += 1;

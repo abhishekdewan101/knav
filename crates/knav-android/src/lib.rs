@@ -1,5 +1,5 @@
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -23,6 +23,10 @@ pub enum ResourceKind {
     Font,
     Xml,
     Anim,
+    Animator,
+    Interpolator,
+    Transition,
+    Fraction,
     Menu,
     Navigation,
     Styleable,
@@ -47,7 +51,11 @@ impl ResourceKind {
             "raw" => Self::Raw,
             "font" => Self::Font,
             "xml" => Self::Xml,
-            "anim" | "animator" => Self::Anim,
+            "anim" => Self::Anim,
+            "animator" => Self::Animator,
+            "interpolator" => Self::Interpolator,
+            "transition" => Self::Transition,
+            "fraction" => Self::Fraction,
             "menu" => Self::Menu,
             "navigation" => Self::Navigation,
             "styleable" => Self::Styleable,
@@ -74,6 +82,10 @@ impl ResourceKind {
             Self::Font => "font",
             Self::Xml => "xml",
             Self::Anim => "anim",
+            Self::Animator => "animator",
+            Self::Interpolator => "interpolator",
+            Self::Transition => "transition",
+            Self::Fraction => "fraction",
             Self::Menu => "menu",
             Self::Navigation => "navigation",
             Self::Styleable => "styleable",
@@ -104,6 +116,9 @@ pub struct AndroidResourceIndex {
     /// (namespace, kind, name) -> indices into `entries`
     #[serde(skip)]
     by_ns_kind_name: FxHashMap<(String, ResourceKind, String), Vec<usize>>,
+    /// All indexed namespaces for O(1) `has_namespace`.
+    #[serde(skip)]
+    namespaces: FxHashSet<String>,
 }
 
 impl AndroidResourceIndex {
@@ -123,6 +138,7 @@ impl AndroidResourceIndex {
             entries,
             by_kind_name: FxHashMap::default(),
             by_ns_kind_name: FxHashMap::default(),
+            namespaces: FxHashSet::default(),
         };
         idx.rebuild_maps();
         idx
@@ -131,12 +147,14 @@ impl AndroidResourceIndex {
     pub fn rebuild_maps(&mut self) {
         self.by_kind_name.clear();
         self.by_ns_kind_name.clear();
+        self.namespaces.clear();
         for (i, e) in self.entries.iter().enumerate() {
             self.by_kind_name
                 .entry((e.kind, e.name.clone()))
                 .or_default()
                 .push(i);
             if let Some(ref ns) = e.namespace {
+                self.namespaces.insert(ns.clone());
                 self.by_ns_kind_name
                     .entry((ns.clone(), e.kind, e.name.clone()))
                     .or_default()
@@ -147,6 +165,11 @@ impl AndroidResourceIndex {
 
     /// Look up Android XML resources. When `strict_namespace` is true and `namespace` is Some,
     /// only resources belonging to that exact namespace are returned (enforcing AGP 8+ non-transitive R).
+    /// Whether any indexed resource belongs to `namespace` (used for root/aliased `R`).
+    pub fn has_namespace(&self, namespace: &str) -> bool {
+        self.namespaces.contains(namespace)
+    }
+
     pub fn lookup(
         &self,
         namespace: Option<&str>,
@@ -306,8 +329,10 @@ fn index_single_res_file(
                 });
             }
         }
-        if base_folder == "layout" && canon.extension().and_then(|e| e.to_str()) == Some("xml") {
-            parse_layout_ids(module_id, namespace, &canon, text_override, out);
+        if matches!(base_folder, "layout" | "menu" | "navigation" | "drawable")
+            && canon.extension().and_then(|e| e.to_str()) == Some("xml")
+        {
+            parse_xml_ids(module_id, namespace, &canon, text_override, out);
         }
     }
 }
@@ -411,10 +436,50 @@ fn parse_values_xml(
             col,
             value_preview: preview,
         });
+
+        // `<declare-styleable name="Badge"><attr name="badgeColor" format="color"/></declare-styleable>`
+        // generates BOTH `R.styleable.Badge_badgeColor` and `R.attr.badgeColor`!
+        if tag == "declare-styleable" {
+            for child in node
+                .children()
+                .filter(|c| c.is_element() && c.tag_name().name() == "attr")
+            {
+                let Some(attr_name) = child.attribute("name") else {
+                    continue;
+                };
+                let (cline, ccol) = offset_to_line_col(&line_starts, child.range().start);
+                out.push(ResourceEntry {
+                    module_id,
+                    namespace: namespace.map(|s| s.to_string()),
+                    kind: ResourceKind::Styleable,
+                    name: format!(
+                        "{}_{}",
+                        raw_name.replace('.', "_"),
+                        attr_name.replace(':', "_")
+                    ),
+                    file: path.to_path_buf(),
+                    line: cline,
+                    col: ccol,
+                    value_preview: None,
+                });
+                if child.attribute("format").is_some() && !attr_name.starts_with("android:") {
+                    out.push(ResourceEntry {
+                        module_id,
+                        namespace: namespace.map(|s| s.to_string()),
+                        kind: ResourceKind::Attr,
+                        name: attr_name.replace(':', "_"),
+                        file: path.to_path_buf(),
+                        line: cline,
+                        col: ccol,
+                        value_preview: None,
+                    });
+                }
+            }
+        }
     }
 }
 
-fn parse_layout_ids(
+fn parse_xml_ids(
     module_id: u32,
     namespace: Option<&str>,
     path: &Path,
@@ -439,20 +504,23 @@ fn parse_layout_ids(
 
     for node in doc.descendants().filter(|n| n.is_element()) {
         for attr in node.attributes() {
-            if attr.name() == "id" {
-                if let Some(id_name) = attr.value().strip_prefix("@+id/") {
-                    let (line, col) = offset_to_line_col(&line_starts, node.range().start);
-                    out.push(ResourceEntry {
-                        module_id,
-                        namespace: namespace.map(|s| s.to_string()),
-                        kind: ResourceKind::Id,
-                        name: id_name.to_string(),
-                        file: path.to_path_buf(),
-                        line,
-                        col,
-                        value_preview: None,
-                    });
-                }
+            // Design-time `tools:` namespace attributes are not real resources.
+            if attr.namespace() == Some("http://schemas.android.com/tools") {
+                continue;
+            }
+            // `@+id/` may appear on ANY attribute (`android:id`, `android:layout_below`, ...)
+            if let Some(id_name) = attr.value().strip_prefix("@+id/") {
+                let (line, col) = offset_to_line_col(&line_starts, node.range().start);
+                out.push(ResourceEntry {
+                    module_id,
+                    namespace: namespace.map(|s| s.to_string()),
+                    kind: ResourceKind::Id,
+                    name: id_name.to_string(),
+                    file: path.to_path_buf(),
+                    line,
+                    col,
+                    value_preview: None,
+                });
             }
         }
     }
@@ -521,5 +589,60 @@ mod tests {
 
         let id = idx.lookup(None, ResourceKind::Id, "root_container", &[0]);
         assert_eq!(id.len(), 1);
+    }
+
+    #[test]
+    fn indexes_styleables_menu_ids_namespaces_and_animator_distinctly() {
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        for d in ["values", "menu", "layout", "anim", "animator"] {
+            std::fs::create_dir_all(res.join(d)).unwrap();
+        }
+        std::fs::write(
+            res.join("values/attrs.xml"),
+            r#"<resources>
+    <declare-styleable name="Badge">
+        <attr name="badgeColor" format="color"/>
+        <attr name="android:textColor"/>
+    </declare-styleable>
+</resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("menu/main.xml"),
+            r#"<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/action_search"/>
+</menu>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("layout/main.xml"),
+            r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/real_root"
+    android:layout_below="@+id/header"
+    tools:id="@+id/fake_tools_id"/>"#,
+        )
+        .unwrap();
+        std::fs::write(res.join("anim/fade.xml"), "<alpha/>").unwrap();
+        std::fs::write(res.join("animator/flip.xml"), "<objectAnimator/>").unwrap();
+
+        let idx = AndroidResourceIndex::build(&[(0, None, vec![res.clone()])]);
+
+        assert_eq!(
+            idx.lookup(None, ResourceKind::Styleable, "Badge_badgeColor", &[0])
+                .len(),
+            1
+        );
+        assert_eq!(idx.lookup(None, ResourceKind::Attr, "badgeColor", &[0]).len(), 1);
+        assert!(idx.lookup(None, ResourceKind::Attr, "android_textColor", &[0]).is_empty());
+        assert_eq!(idx.lookup(None, ResourceKind::Id, "action_search", &[0]).len(), 1);
+        assert_eq!(idx.lookup(None, ResourceKind::Id, "real_root", &[0]).len(), 1);
+        assert_eq!(idx.lookup(None, ResourceKind::Id, "header", &[0]).len(), 1);
+        assert!(idx.lookup(None, ResourceKind::Id, "fake_tools_id", &[0]).is_empty());
+
+        assert!(idx.lookup(None, ResourceKind::Anim, "flip", &[0]).is_empty());
+        assert_eq!(idx.lookup(None, ResourceKind::Animator, "flip", &[0]).len(), 1);
+        assert_eq!(idx.lookup(None, ResourceKind::Anim, "fade", &[0]).len(), 1);
     }
 }
