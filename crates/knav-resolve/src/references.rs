@@ -47,6 +47,9 @@ pub fn find_references(
     };
 
     match target {
+        ResolvedTarget::TypeParam {
+            decl, name, span,
+        } => find_references_for_type_param(idx, decl.file, &name, span, include_declaration),
         ResolvedTarget::LocalVar {
             file,
             binding_idx,
@@ -165,6 +168,40 @@ pub fn find_references(
             }
         }
     }
+}
+
+fn find_references_for_type_param(
+    idx: &WorkspaceIndex,
+    file: FileId,
+    name: &str,
+    decl_span: TextSpan,
+    include_declaration: bool,
+) -> Vec<ReferenceLocation> {
+    let f = idx.file(file);
+    let mut out = Vec::new();
+    for occ in &f.summary.occurrences {
+        if occ.name != name {
+            continue;
+        }
+        let is_decl = occ.span == decl_span;
+        if is_decl && !include_declaration {
+            continue;
+        }
+        if is_decl
+            || matches!(
+                resolve_occurrence_with_mode(idx, file, occ, ResolveMode::Strict),
+                Some(ResolvedTarget::TypeParam { span, .. }) if span == decl_span
+            )
+        {
+            out.push(ReferenceLocation {
+                file_id: file,
+                path: f.path.clone(),
+                span: occ.span,
+                is_declaration: is_decl,
+            });
+        }
+    }
+    out
 }
 
 fn find_references_for_local(
@@ -1457,6 +1494,18 @@ pub fn can_rename_at(
             check_param_overload_collision(idx, *decl, param_name)?;
             param_name.clone()
         }
+        ResolvedTarget::TypeParam {
+            decl, name, span,
+        } => {
+            if idx.file(decl.file).is_external {
+                return Err("Cannot rename type parameter inside external library file".to_string());
+            }
+            if is_hard_keyword(name) {
+                return Err(format!("Cannot rename type parameter `{name}`: it is a hard keyword"));
+            }
+            let _ = span;
+            name.clone()
+        }
     };
 
     // Reject import-alias usages (`import pkg.Foo as Bar` when cursor is on `Bar`)
@@ -1511,6 +1560,9 @@ pub fn plan_rename(
                 Vec::new()
             }
         }
+        ResolvedTarget::TypeParam {
+            decl, name, span,
+        } => find_references_for_type_param(idx, decl.file, name, *span, true),
         _ => Vec::new(),
     };
 

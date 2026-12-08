@@ -270,4 +270,95 @@ fun HomeScreen(repo: ArticleRepo, tag: JavaTag, other: OtherItem) {
         let edits = plan_rename(&idx, article_fid, 2, 40, "headline").unwrap();
         assert_eq!(edits.len(), 3, "edits: {edits:?}");
     }
+
+    /// Batch 4 #15 + #21: generic type parameters shadow imports and are first-class targets;
+    /// `= apply { }` fluent setters preserve the receiver type through the chain.
+    #[test]
+    fn batch4_type_params_and_receiver_preserving_scope_functions() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        std::fs::create_dir_all(kt.join("other")).unwrap();
+        std::fs::write(kt.join("other/Other.kt"), "package com.other\nclass State\n").unwrap();
+        std::fs::write(
+            kt.join("Gen.kt"),
+            r#"package com.ex
+
+import com.other.State
+
+class Box<State : Any>(val value: State) {
+    fun <R> map(fn: (State) -> R): Box<R> = Box(fn(value))
+}
+
+val <T> List<T>.secondOrNull: T? get() = getOrNull(1)
+
+class Request(val body: String) {
+    class Builder {
+        fun header(k: String, v: String) = apply { }
+        fun build(): Request = Request("ok")
+    }
+}
+
+fun test(req: Request) {
+    val b = Request.Builder().header("a", "b").build()
+    val body = b.body
+    val second = listOf(1, 2).secondOrNull
+}
+"#,
+        )
+        .unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&kt.join("Gen.kt")).unwrap();
+
+        // #15: `<State>` declaration & uses are TypeParam, NOT the imported `com.other.State`.
+        for (line, col) in [(4u32, 10u32), (4, 35), (5, 21)] {
+            assert!(
+                matches!(
+                    resolve_at(&idx, fid, line, col),
+                    Some(ResolvedTarget::TypeParam { ref name, .. }) if name == "State"
+                ),
+                "expected TypeParam(State) at {line}:{col}, got {:?}",
+                resolve_at(&idx, fid, line, col)
+            );
+        }
+        // `<T>` on a generic extension property: decl, `List<T>` and return `T`.
+        for (line, col) in [(8u32, 5u32), (8, 13), (8, 30)] {
+            assert!(
+                matches!(
+                    resolve_at(&idx, fid, line, col),
+                    Some(ResolvedTarget::TypeParam { ref name, .. }) if name == "T"
+                ),
+                "expected TypeParam(T) at {line}:{col}, got {:?}",
+                resolve_at(&idx, fid, line, col)
+            );
+        }
+
+        // #21: `header(...)` returns `apply { }` -> still Builder, so `.build()` resolves.
+        match resolve_at(&idx, fid, 18, 47).expect("build after apply-chain") {
+            ResolvedTarget::WorkspaceDecl(did) => assert_eq!(idx.decl(did).name, "build"),
+            other => panic!("expected build decl, got {other:?}"),
+        }
+        // `b.body` must resolve to Request.body through the preserved chain.
+        match resolve_at(&idx, fid, 19, 17).expect("body") {
+            ResolvedTarget::WorkspaceDecl(did) => assert_eq!(idx.decl(did).name, "body"),
+            other => panic!("expected body decl, got {other:?}"),
+        }
+        // Generic extension property still resolves on a concrete receiver.
+        match resolve_at(&idx, fid, 20, 30).expect("secondOrNull") {
+            ResolvedTarget::WorkspaceDecl(did) => assert_eq!(idx.decl(did).name, "secondOrNull"),
+            other => panic!("expected secondOrNull decl, got {other:?}"),
+        }
+    }
 }
