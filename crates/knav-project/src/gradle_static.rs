@@ -46,7 +46,11 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     let convention_plugins = discover_convention_plugins(root);
 
     // Parse every module's build.gradle(.kts), AndroidManifest.xml, and source roots in parallel.
-    let parsed: Vec<(ModuleInfo, Option<u32>, Vec<(String, String, Option<String>)>)> = raw_modules
+    let parsed: Vec<(
+        ModuleInfo,
+        Option<u32>,
+        Vec<(String, String, Option<String>)>,
+    )> = raw_modules
         .par_iter()
         .enumerate()
         .map(|(idx, (gradle_path, dir))| {
@@ -98,7 +102,11 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     let gradle_home = std::env::var("GRADLE_USER_HOME")
         .ok()
         .map(PathBuf::from)
-        .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".gradle")));
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| PathBuf::from(h).join(".gradle"))
+        });
     if let Some(gh) = gradle_home {
         for jar in crate::sdk::discover_gradle_api_jars(root, &gh) {
             let fname = jar
@@ -249,7 +257,15 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
             let name = e.file_name().to_string_lossy();
             !matches!(
                 name.as_ref(),
-                ".git" | ".gradle" | ".idea" | ".knav" | "build" | "target" | "node_modules" | "src" | ".bench"
+                ".git"
+                    | ".gradle"
+                    | ".idea"
+                    | ".knav"
+                    | "build"
+                    | "target"
+                    | "node_modules"
+                    | "src"
+                    | ".bench"
             )
         })
         .flatten()
@@ -284,7 +300,9 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
 
     // Include root module if it has src/ directly
     if root.join("src").is_dir() || modules.is_empty() {
-        modules.entry(":".to_string()).or_insert_with(|| root.to_path_buf());
+        modules
+            .entry(":".to_string())
+            .or_insert_with(|| root.to_path_buf());
     }
 
     let mut result: Vec<(String, PathBuf)> = modules.into_iter().collect();
@@ -297,22 +315,45 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
 fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bool)>> {
     let mut map: FxHashMap<String, Vec<(String, bool)>> = FxHashMap::default();
     let mut dirs: Vec<PathBuf> = Vec::new();
-    for entry in WalkDir::new(root)
-        .max_depth(4)
-        .into_iter()
-        .filter_entry(|e| {
-            let n = e.file_name().to_string_lossy();
-            !matches!(
-                n.as_ref(),
-                ".git" | ".gradle" | "build" | "src" | "node_modules" | ".bench" | "target" | ".idea"
-            )
-        })
-        .flatten()
-    {
-        if entry.file_type().is_dir() {
-            let n = entry.file_name().to_string_lossy();
-            if matches!(n.as_ref(), "build-logic" | "buildSrc" | "convention-plugins") {
-                dirs.push(entry.path().to_path_buf());
+    for rel in [
+        "build-logic",
+        "buildSrc",
+        "gradle/build-logic",
+        "convention-plugins",
+    ] {
+        let d = root.join(rel);
+        if d.is_dir() {
+            dirs.push(d);
+        }
+    }
+    if dirs.is_empty() {
+        for entry in WalkDir::new(root)
+            .max_depth(4)
+            .into_iter()
+            .filter_entry(|e| {
+                let n = e.file_name().to_string_lossy();
+                !matches!(
+                    n.as_ref(),
+                    ".git"
+                        | ".gradle"
+                        | "build"
+                        | "src"
+                        | "node_modules"
+                        | ".bench"
+                        | "target"
+                        | ".idea"
+                )
+            })
+            .flatten()
+        {
+            if entry.file_type().is_dir() {
+                let n = entry.file_name().to_string_lossy();
+                if matches!(
+                    n.as_ref(),
+                    "build-logic" | "buildSrc" | "convention-plugins"
+                ) {
+                    dirs.push(entry.path().to_path_buf());
+                }
             }
         }
     }
@@ -376,8 +417,7 @@ fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bo
                     .map(|c| c[1].to_string())
                     .filter(|i| i.contains('.'))
                     .collect();
-                for cap in Regex::new(r"\bclass\s+([A-Za-z0-9_]+)").unwrap().captures_iter(&text)
-                {
+                for cap in regex_java_class_name().captures_iter(&text) {
                     class_deps
                         .entry(cap[1].to_string())
                         .or_default()
@@ -447,7 +487,11 @@ fn parse_module(
     normalized_to_id: &FxHashMap<String, ModuleId>,
     catalog: &VersionCatalog,
     convention_plugins: &FxHashMap<String, Vec<(String, bool)>>,
-) -> (ModuleInfo, Option<u32>, Vec<(String, String, Option<String>)>) {
+) -> (
+    ModuleInfo,
+    Option<u32>,
+    Vec<(String, String, Option<String>)>,
+) {
     let build_file = ["build.gradle.kts", "build.gradle"]
         .iter()
         .map(|f| dir.join(f))
@@ -507,9 +551,8 @@ fn parse_module(
 
             // Project dependencies via project(":foo:bar")
             let test_ranges = test_source_set_ranges(&text);
-            let in_test_source_set = |pos: usize| {
-                test_ranges.iter().any(|&(s, e)| pos > s && pos < e)
-            };
+            let in_test_source_set =
+                |pos: usize| test_ranges.iter().any(|&(s, e)| pos > s && pos < e);
             for cap in regex_dep_project().captures_iter(&text) {
                 let cfg = cap[1].trim_matches(|c| c == '\'' || c == '"');
                 let target_path = normalize_gradle_path(&cap[2]);
@@ -636,6 +679,46 @@ fn parse_module(
     )
 }
 
+/// Re-parse the generated-Android-artifact declarations (`resValue`, `buildConfigField`,
+/// `viewBinding`) from a module's build script. Used by the Tier-1 JSON loader so these
+/// declarations survive `.knav/project.json` round-trips.
+pub(crate) fn parse_generated_artifacts(
+    module_dir: &Path,
+) -> (Vec<crate::ResValue>, Vec<String>, bool) {
+    let mut res_values = Vec::new();
+    let mut build_config_fields = Vec::new();
+    let mut view_binding = false;
+    let build_file = ["build.gradle.kts", "build.gradle"]
+        .iter()
+        .map(|f| module_dir.join(f))
+        .find(|p| p.is_file());
+    let Some(bf) = build_file else {
+        return (res_values, build_config_fields, view_binding);
+    };
+    let Ok(raw) = std::fs::read_to_string(&bf) else {
+        return (res_values, build_config_fields, view_binding);
+    };
+    let text = strip_comments(&raw);
+    for cap in regex_res_value().captures_iter(&text) {
+        let off = cap.get(0).map(|m| m.start()).unwrap_or(0);
+        let line = text[..off].bytes().filter(|&b| b == b'\n').count() as u32;
+        res_values.push(crate::ResValue {
+            kind: cap[1].to_string(),
+            name: cap[2].to_string(),
+            line,
+        });
+    }
+    for cap in regex_build_config_field().captures_iter(&text) {
+        build_config_fields.push(cap[2].to_string());
+    }
+    build_config_fields.sort();
+    build_config_fields.dedup();
+    if regex_view_binding().is_match(&text) {
+        view_binding = true;
+    }
+    (res_values, build_config_fields, view_binding)
+}
+
 fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceSet> {
     let mut by_kind: FxHashMap<SourceSetKind, SourceSet> = FxHashMap::default();
     let src_dir = module_dir.join("src");
@@ -749,19 +832,18 @@ fn classify_source_set(name: &str) -> SourceSetKind {
 /// declared inside them are classified as `is_test` even when the configuration name
 /// (`implementation`, `api`) carries no test marker.
 fn test_source_set_ranges(text: &str) -> Vec<(usize, usize)> {
-    let bytes = text.as_bytes();
     let mut ranges = Vec::new();
     let mut stack: Vec<(String, usize)> = Vec::new();
     let mut last_ident: Option<String> = None;
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i] as char;
+    let mut i = 0usize;
+    while i < text.len() {
+        let c = text[i..].chars().next().unwrap_or(' ');
         if c.is_alphanumeric() || c == '_' || c == '-' {
             let start = i;
-            while i < bytes.len() {
-                let ch = bytes[i] as char;
+            while i < text.len() {
+                let ch = text[i..].chars().next().unwrap_or(' ');
                 if ch.is_alphanumeric() || ch == '_' || ch == '-' {
-                    i += 1;
+                    i += ch.len_utf8();
                 } else {
                     break;
                 }
@@ -771,32 +853,29 @@ fn test_source_set_ranges(text: &str) -> Vec<(usize, usize)> {
         }
         match c {
             '"' | '\'' => {
-                let quote = bytes[i];
-                let triple = quote == b'"'
-                    && i + 2 < bytes.len()
-                    && bytes[i + 1] == b'"'
-                    && bytes[i + 2] == b'"';
+                let quote = c;
+                let triple = quote == '"' && text[i..].starts_with("\"\"\"");
                 if triple {
                     i += 3;
-                    while i + 2 < bytes.len() {
-                        if bytes[i] == b'"' && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
-                            i += 3;
-                            break;
-                        }
-                        i += 1;
+                    while i < text.len() && !text[i..].starts_with("\"\"\"") {
+                        i += text[i..].chars().next().map_or(1, |ch| ch.len_utf8());
                     }
+                    i = (i + 3).min(text.len());
                 } else {
-                    i += 1;
-                    while i < bytes.len() {
-                        if bytes[i] == b'\\' {
-                            i += 2;
+                    i += quote.len_utf8();
+                    while i < text.len() {
+                        let ch = text[i..].chars().next().unwrap_or(' ');
+                        if ch == '\\' {
+                            i += ch.len_utf8();
+                            if i < text.len() {
+                                i += text[i..].chars().next().map_or(1, |x| x.len_utf8());
+                            }
                             continue;
                         }
-                        if bytes[i] == quote || bytes[i] == b'\n' {
-                            i += 1;
+                        i += ch.len_utf8();
+                        if ch == quote || ch == '\n' {
                             break;
                         }
-                        i += 1;
                     }
                 }
                 last_ident = None;
@@ -818,7 +897,7 @@ fn test_source_set_ranges(text: &str) -> Vec<(usize, usize)> {
             ')' | '(' | ',' | ';' => last_ident = None,
             _ => {}
         }
-        i += 1;
+        i += c.len_utf8();
     }
     ranges
 }
@@ -846,7 +925,8 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
     let re_inline_name = Regex::new(r#"name\s*=\s*["']([^"']+)["']"#).unwrap();
     let re_inline_module = Regex::new(r#"module\s*=\s*["']([^:"']+):([^"']+)["']"#).unwrap();
     let re_inline_ver = Regex::new(r#"\bversion\s*=\s*["']([^"']+)["']"#).unwrap();
-    let re_inline_pref = Regex::new(r#"\b(?:strictly|prefer|require)\s*=\s*["']([^"']+)["']"#).unwrap();
+    let re_inline_pref =
+        Regex::new(r#"\b(?:strictly|prefer|require)\s*=\s*["']([^"']+)["']"#).unwrap();
     let re_inline_vref = Regex::new(r#"\bref\s*=\s*["']([^"']+)["']"#).unwrap();
     let re_inline_id = Regex::new(r#"\bid\s*=\s*["']([^"']+)["']"#).unwrap();
     let re_req_ver = Regex::new(r#"require\s*=\s*["']([^"']+)["']"#).unwrap();
@@ -915,9 +995,7 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
         let mut open_braces = 0i32;
         let mut open_brackets = 0i32;
 
-        let flush_entry = |sec: Section,
-                           entry: &str,
-                           cat: &mut VersionCatalog| {
+        let flush_entry = |sec: Section, entry: &str, cat: &mut VersionCatalog| {
             let Some((lhs, rhs)) = entry.split_once('=') else {
                 return;
             };
@@ -933,10 +1011,8 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
                         let parts: Vec<&str> = inner.split(':').collect();
                         if parts.len() >= 2 {
                             let ver = parts.get(2).map(|s| s.to_string());
-                            cat.libraries.insert(
-                                alias,
-                                (parts[0].to_string(), parts[1].to_string(), ver),
-                            );
+                            cat.libraries
+                                .insert(alias, (parts[0].to_string(), parts[1].to_string(), ver));
                         }
                     } else if rhs.starts_with('{') {
                         let ga = if let Some(m) = re_inline_module.captures(rhs) {
@@ -957,9 +1033,7 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
                                         .captures(rhs)
                                         .and_then(|c| cat.versions.get(&c[1]).cloned())
                                 })
-                                .or_else(|| {
-                                    re_inline_pref.captures(rhs).map(|c| c[1].to_string())
-                                });
+                                .or_else(|| re_inline_pref.captures(rhs).map(|c| c[1].to_string()));
                             cat.libraries.insert(alias, (g, a, ver));
                         }
                     }
@@ -1178,9 +1252,7 @@ fn regex_include() -> &'static Regex {
 
 fn regex_include_groovy() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| {
-        Regex::new(r#"(?m)^\s*include\s+((?:["'][^"']+["']\s*,?\s*)+)"#).unwrap()
-    })
+    R.get_or_init(|| Regex::new(r#"(?m)^\s*include\s+((?:["'][^"']+["']\s*,?\s*)+)"#).unwrap())
 }
 
 fn regex_include_build() -> &'static Regex {
@@ -1290,6 +1362,11 @@ fn regex_plugin_alias() -> &'static Regex {
     R.get_or_init(|| Regex::new(r#"alias\s*\(\s*libs\.plugins\.([A-Za-z0-9_.\-]+)\s*\)"#).unwrap())
 }
 
+fn regex_java_class_name() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"\bclass\s+([A-Za-z0-9_]+)").unwrap())
+}
+
 fn regex_declared_id() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r#"\bid\s*=\s*["']([^"']+)["']"#).unwrap())
@@ -1298,16 +1375,20 @@ fn regex_declared_id() -> &'static Regex {
 fn regex_id_then_impl() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r#"(?s)\bid\s*=\s*["']([^"']+)["'].{0,400}?implementationClass\s*=\s*["']([^"']+)["']"#)
-            .unwrap()
+        Regex::new(
+            r#"(?s)\bid\s*=\s*["']([^"']+)["'].{0,400}?implementationClass\s*=\s*["']([^"']+)["']"#,
+        )
+        .unwrap()
     })
 }
 
 fn regex_impl_then_id() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r#"(?s)implementationClass\s*=\s*["']([^"']+)["'].{0,400}?\bid\s*=\s*["']([^"']+)["']"#)
-            .unwrap()
+        Regex::new(
+            r#"(?s)implementationClass\s*=\s*["']([^"']+)["'].{0,400}?\bid\s*=\s*["']([^"']+)["']"#,
+        )
+        .unwrap()
     })
 }
 
@@ -1384,12 +1465,24 @@ mod tests {
 
     #[test]
     fn kmp_test_source_sets_are_isolated_from_main_visibility() {
-        assert_eq!(classify_source_set("androidDeviceTest"), SourceSetKind::AndroidTest);
-        assert_eq!(classify_source_set("androidInstrumentedTest"), SourceSetKind::AndroidTest);
-        assert_eq!(classify_source_set("screenshotTestDefaultDebug"), SourceSetKind::Test);
+        assert_eq!(
+            classify_source_set("androidDeviceTest"),
+            SourceSetKind::AndroidTest
+        );
+        assert_eq!(
+            classify_source_set("androidInstrumentedTest"),
+            SourceSetKind::AndroidTest
+        );
+        assert_eq!(
+            classify_source_set("screenshotTestDefaultDebug"),
+            SourceSetKind::Test
+        );
         assert_eq!(classify_source_set("androidHostTest"), SourceSetKind::Test);
         assert_eq!(classify_source_set("functionalTest"), SourceSetKind::Test);
-        assert_eq!(classify_source_set("testFixtures"), SourceSetKind::TestFixtures);
+        assert_eq!(
+            classify_source_set("testFixtures"),
+            SourceSetKind::TestFixtures
+        );
         assert_eq!(classify_source_set("commonTest"), SourceSetKind::Test);
         assert_eq!(classify_source_set("commonMain"), SourceSetKind::Main);
 
@@ -1428,13 +1521,40 @@ sourceSets {
 
         // Main visibility keeps production deps and drops test deps.
         assert!(model.is_visible(app, lib));
-        assert!(!model.is_visible(app, core), "testImplementation leaked into main");
-        assert!(!model.is_visible(app, tu), "KMP commonTest dep leaked into main");
+        assert!(
+            !model.is_visible(app, core),
+            "testImplementation leaked into main"
+        );
+        assert!(
+            !model.is_visible(app, tu),
+            "KMP commonTest dep leaked into main"
+        );
 
         let deps = &model.module(app).unwrap().deps;
         assert!(deps.iter().any(|d| d.target == core && d.is_test));
         assert!(deps.iter().any(|d| d.target == tu && d.is_test));
         assert!(deps.iter().any(|d| d.target == lib && !d.is_test));
+    }
+
+    #[test]
+    fn non_ascii_build_scripts_do_not_panic_the_source_set_scanner() {
+        // Multi-byte UTF-8 outside and inside strings must never be sliced mid-char.
+        let text = "val café = \"日本語 { }\"\nsourceSets { commonTest { dependencies { } } }\n";
+        let ranges = test_source_set_ranges(text);
+        assert_eq!(ranges.len(), 1, "commonTest block should be detected");
+        assert!(ranges[0].1 > ranges[0].0);
+
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            "val café = 1\nsourceSets {\n  commonTest { dependencies { implementation(projects.x) } }\n}\n",
+        )
+        .unwrap();
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        assert_eq!(model.modules.len(), 1);
     }
 
     #[test]
@@ -1501,10 +1621,22 @@ sourceSets {
         let ui = model.path_to_id[":core:ui"];
 
         let deps = &model.module(app).unwrap().deps;
-        assert!(deps.iter().any(|d| d.target == lib && d.is_api), "\"friendsApi\" must be api: {deps:?}");
-        assert!(deps.iter().any(|d| d.target == core && !d.is_api), "add(\"ksp\", ...) must be non-api");
-        assert!(deps.iter().any(|d| d.target == mws), "renamed project accessor must resolve");
-        assert!(deps.iter().any(|d| d.target == ui && d.is_api), "convention plugin api dep: {deps:?}");
+        assert!(
+            deps.iter().any(|d| d.target == lib && d.is_api),
+            "\"friendsApi\" must be api: {deps:?}"
+        );
+        assert!(
+            deps.iter().any(|d| d.target == core && !d.is_api),
+            "add(\"ksp\", ...) must be non-api"
+        );
+        assert!(
+            deps.iter().any(|d| d.target == mws),
+            "renamed project accessor must resolve"
+        );
+        assert!(
+            deps.iter().any(|d| d.target == ui && d.is_api),
+            "convention plugin api dep: {deps:?}"
+        );
         assert!(model.is_visible(app, ui));
     }
 
@@ -1535,7 +1667,10 @@ feature = { id = 'com.ex.feature' }
         assert_eq!(cat.libraries.get("b").unwrap().2.as_deref(), Some("1.5"));
         assert_eq!(cat.libraries.get("c").unwrap().2.as_deref(), Some("2.0"));
         assert_eq!(cat.libraries.get("d").unwrap().2.as_deref(), Some("2.1.0"));
-        assert_eq!(cat.plugins.get("feature").map(|s| s.as_str()), Some("com.ex.feature"));
+        assert_eq!(
+            cat.plugins.get("feature").map(|s| s.as_str()),
+            Some("com.ex.feature")
+        );
     }
 
     #[test]
@@ -1587,7 +1722,10 @@ feature = { id = 'com.ex.feature' }
         assert!(app_mod.deps.iter().any(|d| d.target == core && d.is_api));
         assert!(app_mod.deps.iter().any(|d| d.target == tu && d.is_test));
         assert!(model.is_visible(app, core));
-        assert!(!model.is_visible(app, tu), "test dep must not leak into main visibility");
+        assert!(
+            !model.is_visible(app, tu),
+            "test dep must not leak into main visibility"
+        );
     }
 
     #[test]

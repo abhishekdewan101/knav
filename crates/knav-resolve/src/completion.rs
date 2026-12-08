@@ -1,11 +1,11 @@
 use crate::hover::format_decl_signature;
 use crate::resolve::{
-    collect_receiver_simple_names, enclosing_binary_dispatch_scopes, enclosing_extension_receiver,
-    enclosing_instance_type_chain, enclosing_type_chain, enclosing_type_decl, expand_typealias,
-    ext_receiver_matches, find_smart_cast, infer_chain_type_ex, infer_local_binding_type,
-    is_decl_visible_from, is_subtype_of, local_allowed_at, resolve_member_on_type_with_mode,
-    resolve_occurrence_with_mode, resolve_qualifier_as_binary_fqn, resolve_qualifier_as_type_decl,
-    resolve_type_target_with_mode, ResolveMode, ResolvedTarget,
+    ResolveMode, ResolvedTarget, collect_receiver_simple_names, enclosing_binary_dispatch_scopes,
+    enclosing_extension_receiver, enclosing_instance_type_chain, enclosing_type_chain,
+    enclosing_type_decl, expand_typealias, ext_receiver_matches, find_smart_cast,
+    infer_chain_type_ex, infer_local_binding_type, is_decl_visible_from, is_subtype_of,
+    local_allowed_at, resolve_member_on_type_with_mode, resolve_occurrence_with_mode,
+    resolve_qualifier_as_binary_fqn, resolve_qualifier_as_type_decl, resolve_type_target_with_mode,
 };
 use crate::types::TypeExpr;
 use knav_android::ResourceKind;
@@ -151,7 +151,14 @@ pub fn complete_at(
             complete_import(idx, file_id, &typed_path, &mut collector);
         }
         CursorContext::Annotation { prefix } => {
-            complete_annotation(idx, file_id, enclosing, &prefix, &import_anchor, &mut collector);
+            complete_annotation(
+                idx,
+                file_id,
+                enclosing,
+                &prefix,
+                &import_anchor,
+                &mut collector,
+            );
         }
         CursorContext::Override {
             filter,
@@ -175,8 +182,13 @@ pub fn complete_at(
             prefix,
             is_callable_ref,
         } => {
-            if !try_complete_android_resource(idx, file_id, &qualifier_chain, &prefix, &mut collector)
-            {
+            if !try_complete_android_resource(
+                idx,
+                file_id,
+                &qualifier_chain,
+                &prefix,
+                &mut collector,
+            ) {
                 complete_member(
                     idx,
                     file_id,
@@ -345,8 +357,7 @@ pub(crate) fn compute_import_anchor(text: &str, lang: SourceLanguage) -> ImportA
     let mut paren_balance = 0i32;
     let mut in_file_annotation = false;
     let mut seen_code = false;
-    let paren_delta =
-        |t: &str| t.matches('(').count() as i32 - t.matches(')').count() as i32;
+    let paren_delta = |t: &str| t.matches('(').count() as i32 - t.matches(')').count() as i32;
 
     for (i, line) in text.lines().enumerate() {
         let t = line.trim_start();
@@ -410,7 +421,35 @@ pub(crate) fn compute_import_anchor(text: &str, lang: SourceLanguage) -> ImportA
 }
 
 fn code_before_line_comment(t: &str) -> &str {
-    t.split("//").next().unwrap_or("").trim_end()
+    let b = t.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    while i < b.len() {
+        let c = b[i];
+        match quote {
+            Some(q) => {
+                if c == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if c == q {
+                    quote = None;
+                }
+                i += 1;
+            }
+            None => {
+                if c == b'"' || c == b'\'' {
+                    quote = Some(c);
+                    i += 1;
+                } else if c == b'/' && i + 1 < b.len() && b[i + 1] == b'/' {
+                    return t[..i].trim_end();
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    t.trim_end()
 }
 
 /// Offer an explicitly imported symbol that is not present in the workspace or binary index
@@ -485,9 +524,7 @@ pub(crate) fn line_col_to_byte(text: &str, line: u32, utf8_col: u32) -> u32 {
         return text.len() as u32;
     }
     let rest = &text[line_start..];
-    let line_len = rest
-        .find('\n')
-        .unwrap_or(rest.len());
+    let line_len = rest.find('\n').unwrap_or(rest.len());
     let mut col = (utf8_col as usize).min(line_len);
     while col > 0 && !rest.is_char_boundary(col) {
         col -= 1;
@@ -495,7 +532,10 @@ pub(crate) fn line_col_to_byte(text: &str, line: u32, utf8_col: u32) -> u32 {
     (line_start + col) as u32
 }
 
-pub(crate) fn find_enclosing_decl_at(file: &knav_index::IndexedFile, cursor_byte: u32) -> Option<u32> {
+pub(crate) fn find_enclosing_decl_at(
+    file: &knav_index::IndexedFile,
+    cursor_byte: u32,
+) -> Option<u32> {
     let mut best: Option<(u32, u32)> = None;
     for (i, d) in file.summary.decls.iter().enumerate() {
         if d.full_span.start_byte <= cursor_byte && cursor_byte <= d.full_span.end_byte {
@@ -510,7 +550,11 @@ pub(crate) fn find_enclosing_decl_at(file: &knav_index::IndexedFile, cursor_byte
 
 /// Returns true if `cursor_byte` is inside a `//` comment, `/* */` block comment, or plain string
 /// literal (returning false for Kotlin `$ident` / `${...}` interpolations so completion works there).
-pub(crate) fn is_inside_comment_or_plain_string(text: &str, cursor_byte: u32, lang: SourceLanguage) -> bool {
+pub(crate) fn is_inside_comment_or_plain_string(
+    text: &str,
+    cursor_byte: u32,
+    lang: SourceLanguage,
+) -> bool {
     let end = (cursor_byte as usize).min(text.len());
     let bytes = &text.as_bytes()[..end];
     let mut i = 0usize;
@@ -532,7 +576,11 @@ pub(crate) fn is_inside_comment_or_plain_string(text: &str, cursor_byte: u32, la
             continue;
         }
         if block_depth > 0 {
-            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' && lang == SourceLanguage::Kotlin {
+            if b == b'/'
+                && i + 1 < bytes.len()
+                && bytes[i + 1] == b'*'
+                && lang == SourceLanguage::Kotlin
+            {
                 block_depth += 1;
                 i += 2;
                 continue;
@@ -608,7 +656,8 @@ pub(crate) fn is_inside_comment_or_plain_string(text: &str, cursor_byte: u32, la
                     i += 2;
                     continue;
                 }
-                if b == b'"' && i + 2 < bytes.len() && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
+                if b == b'"' && i + 2 < bytes.len() && bytes[i + 1] == b'"' && bytes[i + 2] == b'"'
+                {
                     in_triple_string = false;
                     i += 3;
                     continue;
@@ -620,7 +669,11 @@ pub(crate) fn is_inside_comment_or_plain_string(text: &str, cursor_byte: u32, la
                 i += 2;
                 continue;
             }
-            if lang == SourceLanguage::Kotlin && b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+            if lang == SourceLanguage::Kotlin
+                && b == b'$'
+                && i + 1 < bytes.len()
+                && bytes[i + 1] == b'{'
+            {
                 interp_brace_depth = 1;
                 i += 2;
                 continue;
@@ -683,6 +736,10 @@ pub(crate) fn is_inside_comment_or_plain_string(text: &str, cursor_byte: u32, la
         return true;
     }
     false
+}
+
+fn needs_code_mask(bytes: &[u8]) -> bool {
+    bytes.iter().any(|&b| matches!(b, b'"' | b'\'' | b'/'))
 }
 
 /// Marks bytes that are executable code (outside comments, strings and char literals).
@@ -801,7 +858,11 @@ fn classify_cursor_context(text: &str, cursor_byte: u32, lang: SourceLanguage) -
 
     // 1. Import line (`import com.example.Foo`)
     if let Some(rest) = trimmed_line.strip_prefix("import ") {
-        let typed = rest.trim_start().strip_prefix("static ").unwrap_or(rest).trim_start();
+        let typed = rest
+            .trim_start()
+            .strip_prefix("static ")
+            .unwrap_or(rest)
+            .trim_start();
         if !typed.contains(' ') {
             return CursorContext::Import {
                 typed_path: typed.to_string(),
@@ -1026,9 +1087,18 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
             while pos > 0 && bytes[pos - 1].is_ascii_whitespace() {
                 pos -= 1;
             }
+            let mut angle_depth = 0i32;
             while pos > 0 {
                 let c = bytes[pos - 1];
-                if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'<' | b'>' | b'?' | b'@') {
+                if c == b'>' {
+                    angle_depth += 1;
+                    pos -= 1;
+                } else if c == b'<' {
+                    angle_depth -= 1;
+                    pos -= 1;
+                } else if angle_depth > 0 && (c.is_ascii_whitespace() || c == b',') {
+                    pos -= 1;
+                } else if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'?' | b'@') {
                     pos -= 1;
                 } else {
                     break;
@@ -1058,16 +1128,22 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
     rev_segments
 }
 
-fn find_matching_open_backward(bytes: &[u8], close_pos: usize, open: u8, close: u8) -> Option<usize> {
+fn find_matching_open_backward(
+    bytes: &[u8],
+    close_pos: usize,
+    open: u8,
+    close: u8,
+) -> Option<usize> {
     if bytes.is_empty() || close_pos >= bytes.len() {
         return None;
     }
     // Ignore brackets that live inside strings, char literals or comments.
-    let mask = code_mask(&bytes[..=close_pos]);
+    let slice = &bytes[..=close_pos];
+    let mask = needs_code_mask(slice).then(|| code_mask(slice));
     let mut depth = 0i32;
     let mut i = close_pos;
     loop {
-        if mask[i] {
+        if mask.as_ref().map_or(true, |m| m[i]) {
             if bytes[i] == close {
                 depth += 1;
             } else if bytes[i] == open {
@@ -1087,7 +1163,8 @@ fn find_matching_open_backward(bytes: &[u8], close_pos: usize, open: u8, close: 
 /// Detect whether cursor is in a Kotlin named-argument position: `callee(foo = 1, pre<cursor>)`
 fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgContext> {
     let bytes = before.as_bytes();
-    let mask = code_mask(&bytes[..prefix_start.min(bytes.len())]);
+    let limit = prefix_start.min(bytes.len());
+    let mask = needs_code_mask(&bytes[..limit]).then(|| code_mask(&bytes[..limit]));
     let mut depth_paren = 0i32;
     let mut depth_brace = 0i32;
     let mut depth_bracket = 0i32;
@@ -1097,7 +1174,7 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
 
     while i > 0 {
         i -= 1;
-        if !mask[i] {
+        if !mask.as_ref().map_or(true, |m| m[i]) {
             continue;
         }
         let b = bytes[i];
@@ -1128,7 +1205,10 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
                     }
                     // Reject control-flow keywords `if (`, `while (`, `for (`, `when (`, `catch (`
                     let last = callee_chain.last().map(|s| s.as_str()).unwrap_or("");
-                    if matches!(last, "if" | "while" | "for" | "when" | "catch" | "fun" | "class") {
+                    if matches!(
+                        last,
+                        "if" | "while" | "for" | "when" | "catch" | "fun" | "class"
+                    ) {
                         return None;
                     }
                     let used = extract_used_named_args(&before[i + 1..prefix_start]);
@@ -1146,7 +1226,7 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
                 // Keep scanning backward to find the enclosing `(`
                 while i > 0 {
                     i -= 1;
-                    if !mask[i] {
+                    if !mask.as_ref().map_or(true, |m| m[i]) {
                         continue;
                     }
                     match bytes[i] {
@@ -1215,9 +1295,9 @@ fn extract_used_named_args(args_slice: &str) -> FxHashSet<String> {
     let mut depth_k = 0i32;
     let mut seg_start = 0usize;
     let bytes = args_slice.as_bytes();
-    let mask = code_mask(bytes);
+    let mask = needs_code_mask(bytes).then(|| code_mask(bytes));
     for (i, &b) in bytes.iter().enumerate() {
-        if !mask[i] {
+        if !mask.as_ref().map_or(true, |m| m[i]) {
             continue;
         }
         match b {
@@ -1281,10 +1361,7 @@ fn camel_case_match(candidate: &str, query: &str) -> bool {
     // 1. Prefix starting at any camelCase or underscore word boundary (e.g. `pad` -> `contentPadding`)
     for i in 1..cb.len() {
         let is_boundary = cb[i].is_ascii_uppercase() || cb[i - 1] == b'_';
-        if is_boundary
-            && cb.len() - i >= qb.len()
-            && cb[i..i + qb.len()].eq_ignore_ascii_case(qb)
-        {
+        if is_boundary && cb.len() - i >= qb.len() && cb[i..i + qb.len()].eq_ignore_ascii_case(qb) {
             return true;
         }
     }
@@ -1355,7 +1432,10 @@ fn matches_query(candidate: &str, query: &str, query_lower: &str) -> bool {
 /// Extract target type from a Kotlin parenthesized cast expression such as `x as NewsFeedUiState.Success`
 /// or `x as? MyClass<Foo>`.
 fn extract_kotlin_cast_type(inner: &str) -> Option<String> {
-    let idx = inner.rfind(" as? ").map(|i| (i, 5)).or_else(|| inner.rfind(" as ").map(|i| (i, 4)))?;
+    let idx = inner
+        .rfind(" as? ")
+        .map(|i| (i, 5))
+        .or_else(|| inner.rfind(" as ").map(|i| (i, 4)))?;
     let rhs = inner[idx.0 + idx.1..].trim();
     if rhs.is_empty() {
         return None;
@@ -1378,7 +1458,10 @@ fn first_camel_word_lower(query: &str) -> Option<String> {
     if bytes.len() < 2 {
         return None;
     }
-    let split_idx = bytes[1..].iter().position(|b| b.is_ascii_uppercase()).map(|p| p + 1)?;
+    let split_idx = bytes[1..]
+        .iter()
+        .position(|b| b.is_ascii_uppercase())
+        .map(|p| p + 1)?;
     if split_idx >= 2 {
         Some(query[..split_idx].to_lowercase())
     } else {
@@ -1388,7 +1471,10 @@ fn first_camel_word_lower(query: &str) -> Option<String> {
 
 fn decl_to_completion_kind(kind: DeclKind, has_parent: bool, is_extension: bool) -> CompletionKind {
     match kind {
-        DeclKind::Class | DeclKind::Object | DeclKind::CompanionObject | DeclKind::TypeAlias
+        DeclKind::Class
+        | DeclKind::Object
+        | DeclKind::CompanionObject
+        | DeclKind::TypeAlias
         | DeclKind::AnnotationClass => CompletionKind::Class,
         DeclKind::Interface => CompletionKind::Interface,
         DeclKind::EnumClass => CompletionKind::Enum,
@@ -1410,10 +1496,7 @@ fn is_trailing_lambda_workspace_fn(d: &DeclSummary) -> bool {
         return false;
     }
     let last = d.params.last().unwrap();
-    let last_is_lambda = last
-        .type_ref
-        .as_deref()
-        .map_or(false, |t| t.contains("->"));
+    let last_is_lambda = last.type_ref.as_deref().map_or(false, |t| t.contains("->"));
     if !last_is_lambda {
         return false;
     }
@@ -1460,9 +1543,8 @@ fn is_trailing_lambda_binary_fn(m: &BinaryMember) -> bool {
         return false;
     }
     let last = ptypes.last().unwrap();
-    let last_is_lambda = last.contains("->")
-        || last.contains("kotlin.Function")
-        || last.contains("SuspendFunction");
+    let last_is_lambda =
+        last.contains("->") || last.contains("kotlin.Function") || last.contains("SuspendFunction");
     if !last_is_lambda {
         return false;
     }
@@ -1531,10 +1613,17 @@ fn make_binary_member_candidate(
             .as_deref()
             .map(|r| format!("{}.", knav_binary::format_binary_type_display(r)))
             .unwrap_or_default();
-        let comp = if m.is_composable() { "@Composable " } else { "" };
+        let comp = if m.is_composable() {
+            "@Composable "
+        } else {
+            ""
+        };
         let susp = if m.is_suspend() { "suspend " } else { "" };
         let ret = knav_binary::format_binary_type_display(&m.return_type);
-        Some(format!("{comp}{susp}fun {recv_prefix}{}({params_str}): {ret}", m.name))
+        Some(format!(
+            "{comp}{susp}fun {recv_prefix}{}({params_str}): {ret}",
+            m.name
+        ))
     } else {
         Some(format!(
             "val {}: {}",
@@ -1610,7 +1699,10 @@ fn complete_import(
         let rest = if pkg_prefix.is_empty() {
             fqn.as_str()
         } else {
-            let Some(r) = fqn.strip_prefix(pkg_prefix).and_then(|s| s.strip_prefix('.')) else {
+            let Some(r) = fqn
+                .strip_prefix(pkg_prefix)
+                .and_then(|s| s.strip_prefix('.'))
+            else {
                 continue;
             };
             r
@@ -1698,13 +1790,28 @@ fn try_complete_android_resource(
         || file.summary.imports.iter().any(|imp| {
             !imp.is_wildcard
                 && imp.path.ends_with(".R")
-                && (imp.alias.as_deref() == Some(last)
-                    || imp.path.rsplit('.').next() == Some(last))
+                && (imp.alias.as_deref() == Some(last) || imp.path.rsplit('.').next() == Some(last))
         });
     if is_r_root {
         for kind_name in [
-            "string", "drawable", "color", "dimen", "layout", "id", "style", "bool", "integer",
-            "array", "plurals", "raw", "font", "xml", "anim", "mipmap", "menu", "navigation",
+            "string",
+            "drawable",
+            "color",
+            "dimen",
+            "layout",
+            "id",
+            "style",
+            "bool",
+            "integer",
+            "array",
+            "plurals",
+            "raw",
+            "font",
+            "xml",
+            "anim",
+            "mipmap",
+            "menu",
+            "navigation",
             "attr",
         ] {
             if matches_prefix(kind_name, &prefix_lower) {
@@ -1828,10 +1935,7 @@ fn complete_member(
 
     // 0a. Parenthesized Kotlin cast receiver: `(expr as TargetType).<prefix>`
     if let Some(first) = chain.first() {
-        if let Some(cast_ty) = first
-            .strip_prefix("(as:")
-            .and_then(|s| s.strip_suffix(')'))
-        {
+        if let Some(cast_ty) = first.strip_prefix("(as:").and_then(|s| s.strip_suffix(')')) {
             let ty = TypeExpr::parse(cast_ty);
             if chain.len() == 1 {
                 collect_members_for_type(
@@ -1881,25 +1985,101 @@ fn complete_member(
         }
         for (name, fqn, kind) in [
             ("java", "kotlin.jvm.java", CompletionKind::Function),
-            ("javaObjectType", "kotlin.jvm.javaObjectType", CompletionKind::Function),
-            ("javaPrimitiveType", "kotlin.jvm.javaPrimitiveType", CompletionKind::Function),
-            ("simpleName", "kotlin.reflect.KClass.simpleName", CompletionKind::Property),
-            ("qualifiedName", "kotlin.reflect.KClass.qualifiedName", CompletionKind::Property),
-            ("members", "kotlin.reflect.KClass.members", CompletionKind::Property),
-            ("constructors", "kotlin.reflect.KClass.constructors", CompletionKind::Property),
-            ("isData", "kotlin.reflect.KClass.isData", CompletionKind::Property),
-            ("isAbstract", "kotlin.reflect.KClass.isAbstract", CompletionKind::Property),
-            ("isFinal", "kotlin.reflect.KClass.isFinal", CompletionKind::Property),
-            ("isOpen", "kotlin.reflect.KClass.isOpen", CompletionKind::Property),
-            ("isSealed", "kotlin.reflect.KClass.isSealed", CompletionKind::Property),
-            ("isInner", "kotlin.reflect.KClass.isInner", CompletionKind::Property),
-            ("isCompanion", "kotlin.reflect.KClass.isCompanion", CompletionKind::Property),
-            ("visibility", "kotlin.reflect.KClass.visibility", CompletionKind::Property),
-            ("supertypes", "kotlin.reflect.KClass.supertypes", CompletionKind::Property),
-            ("nestedClasses", "kotlin.reflect.KClass.nestedClasses", CompletionKind::Property),
-            ("objectInstance", "kotlin.reflect.KClass.objectInstance", CompletionKind::Property),
-            ("typeParameters", "kotlin.reflect.KClass.typeParameters", CompletionKind::Property),
-            ("primaryConstructor", "kotlin.reflect.KClass.primaryConstructor", CompletionKind::Property),
+            (
+                "javaObjectType",
+                "kotlin.jvm.javaObjectType",
+                CompletionKind::Function,
+            ),
+            (
+                "javaPrimitiveType",
+                "kotlin.jvm.javaPrimitiveType",
+                CompletionKind::Function,
+            ),
+            (
+                "simpleName",
+                "kotlin.reflect.KClass.simpleName",
+                CompletionKind::Property,
+            ),
+            (
+                "qualifiedName",
+                "kotlin.reflect.KClass.qualifiedName",
+                CompletionKind::Property,
+            ),
+            (
+                "members",
+                "kotlin.reflect.KClass.members",
+                CompletionKind::Property,
+            ),
+            (
+                "constructors",
+                "kotlin.reflect.KClass.constructors",
+                CompletionKind::Property,
+            ),
+            (
+                "isData",
+                "kotlin.reflect.KClass.isData",
+                CompletionKind::Property,
+            ),
+            (
+                "isAbstract",
+                "kotlin.reflect.KClass.isAbstract",
+                CompletionKind::Property,
+            ),
+            (
+                "isFinal",
+                "kotlin.reflect.KClass.isFinal",
+                CompletionKind::Property,
+            ),
+            (
+                "isOpen",
+                "kotlin.reflect.KClass.isOpen",
+                CompletionKind::Property,
+            ),
+            (
+                "isSealed",
+                "kotlin.reflect.KClass.isSealed",
+                CompletionKind::Property,
+            ),
+            (
+                "isInner",
+                "kotlin.reflect.KClass.isInner",
+                CompletionKind::Property,
+            ),
+            (
+                "isCompanion",
+                "kotlin.reflect.KClass.isCompanion",
+                CompletionKind::Property,
+            ),
+            (
+                "visibility",
+                "kotlin.reflect.KClass.visibility",
+                CompletionKind::Property,
+            ),
+            (
+                "supertypes",
+                "kotlin.reflect.KClass.supertypes",
+                CompletionKind::Property,
+            ),
+            (
+                "nestedClasses",
+                "kotlin.reflect.KClass.nestedClasses",
+                CompletionKind::Property,
+            ),
+            (
+                "objectInstance",
+                "kotlin.reflect.KClass.objectInstance",
+                CompletionKind::Property,
+            ),
+            (
+                "typeParameters",
+                "kotlin.reflect.KClass.typeParameters",
+                CompletionKind::Property,
+            ),
+            (
+                "primaryConstructor",
+                "kotlin.reflect.KClass.primaryConstructor",
+                CompletionKind::Property,
+            ),
         ] {
             if matches_query(name, prefix, &prefix_lower) {
                 out.push(CompletionCandidate {
@@ -2096,8 +2276,13 @@ fn collect_members_for_type(
     out: &mut CandidateCollector,
 ) {
     let expanded = expand_typealias(idx, file_id, recv_type, enclosing, ResolveMode::Lenient, 0);
-    match resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, ResolveMode::Lenient)
-    {
+    match resolve_type_target_with_mode(
+        idx,
+        file_id,
+        &expanded.base,
+        enclosing,
+        ResolveMode::Lenient,
+    ) {
         Some(ResolvedTarget::WorkspaceDecl(type_did)) => {
             collect_workspace_type_members(
                 idx,
@@ -2207,10 +2392,18 @@ fn collect_workspace_type_members(
                 continue;
             }
             if matches_prefix(&md.name, prefix_lower) {
-                out.push(make_workspace_decl_candidate(md, base_prio, None, is_callable_ref));
+                out.push(make_workspace_decl_candidate(
+                    md,
+                    base_prio,
+                    None,
+                    is_callable_ref,
+                ));
             }
             // Synthesize Kotlin property view of Java bean getters (`getLabel()` -> `label`)
-            if is_kotlin && !filter_instance && md.kind == DeclKind::Function && md.params.is_empty()
+            if is_kotlin
+                && !filter_instance
+                && md.kind == DeclKind::Function
+                && md.params.is_empty()
             {
                 if let Some(prop_name) = java_getter_to_prop(&md.name) {
                     if matches_prefix(&prop_name, prefix_lower) {
@@ -2336,8 +2529,7 @@ fn collect_binary_type_members(
         let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
             continue;
         };
-        let is_obj_or_comp =
-            cls.kind == BinaryClassKind::Object || fqn.ends_with(".Companion");
+        let is_obj_or_comp = cls.kind == BinaryClassKind::Object || fqn.ends_with(".Companion");
         for m in &cls.members {
             if m.receiver_type.is_some() {
                 continue;
@@ -2392,9 +2584,13 @@ fn collect_extensions_for_type(
     let recv_names = collect_receiver_simple_names(idx, file_id, enclosing, recv_type);
 
     // 1. Compose / binary dispatch-scoped member extensions (`RowScope.weight`, `BoxScope.align`, etc.)
-    for scope_fqn in
-        enclosing_binary_dispatch_scopes(idx, file_id, enclosing, Some(cursor_byte), ResolveMode::Lenient)
-    {
+    for scope_fqn in enclosing_binary_dispatch_scopes(
+        idx,
+        file_id,
+        enclosing,
+        Some(cursor_byte),
+        ResolveMode::Lenient,
+    ) {
         for (bcls, bmem) in idx.binary.lookup_all_member_extensions_on(&scope_fqn) {
             if !matches_prefix(&bmem.name, prefix_lower) {
                 continue;
@@ -2529,7 +2725,8 @@ fn collect_extensions_for_type(
         let Some(rt) = bmem.receiver_type.as_deref() else {
             continue;
         };
-        let Some(rank) = ext_receiver_matches(idx, None, rt, &recv_names, allow_companion_ext) else {
+        let Some(rank) = ext_receiver_matches(idx, None, rt, &recv_names, allow_companion_ext)
+        else {
             continue;
         };
         // Avoid flooding dot completion with generic `T.foo` unless prefix is typed or it's a core scope fn
@@ -2640,7 +2837,10 @@ fn complete_annotation(
         ("Provides", "dagger.Provides"),
         ("Binds", "dagger.Binds"),
         ("Module", "dagger.Module"),
-        ("HiltViewModel", "dagger.hilt.android.lifecycle.HiltViewModel"),
+        (
+            "HiltViewModel",
+            "dagger.hilt.android.lifecycle.HiltViewModel",
+        ),
         ("AndroidEntryPoint", "dagger.hilt.android.AndroidEntryPoint"),
         ("Suppress", "kotlin.Suppress"),
         ("Deprecated", "kotlin.Deprecated"),
@@ -2777,16 +2977,17 @@ fn complete_named_args(
             // Gather EVERY parameter list that could accept named args: the decl itself,
             // sibling overloads sharing its FQN, secondary constructors, and `operator fun invoke`.
             let mut param_sets: Vec<(String, Vec<(String, Option<String>, bool)>)> = Vec::new();
-            let push_decl = |did: DeclId, sets: &mut Vec<(String, Vec<(String, Option<String>, bool)>)>| {
-                let dd = idx.decl(did);
-                sets.push((
-                    dd.name.clone(),
-                    dd.params
-                        .iter()
-                        .map(|p| (p.name.clone(), p.type_ref.clone(), p.has_default))
-                        .collect(),
-                ));
-            };
+            let push_decl =
+                |did: DeclId, sets: &mut Vec<(String, Vec<(String, Option<String>, bool)>)>| {
+                    let dd = idx.decl(did);
+                    sets.push((
+                        dd.name.clone(),
+                        dd.params
+                            .iter()
+                            .map(|p| (p.name.clone(), p.type_ref.clone(), p.has_default))
+                            .collect(),
+                    ));
+                };
             push_decl(did, &mut param_sets);
             let members: Vec<DeclId> = idx.members_of(did).to_vec();
             for m in members {
@@ -2833,9 +3034,7 @@ fn complete_named_args(
             }
         }
         Some(ResolvedTarget::LocalVar {
-            file,
-            binding_idx,
-            ..
+            file, binding_idx, ..
         }) => {
             // `operator fun invoke` on the local's type: `val foo = Foo(); foo(x = 1)`
             let lb = &idx.file(file).summary.locals[binding_idx];
@@ -2908,11 +3107,7 @@ fn complete_named_args(
                             .get(i)
                             .map(|t| knav_binary::format_binary_type_display(t))
                             .unwrap_or_else(|| "Any".to_string());
-                        let def_suffix = if m.param_has_default(i) {
-                            " = ..."
-                        } else {
-                            ""
-                        };
+                        let def_suffix = if m.param_has_default(i) { " = ..." } else { "" };
                         out.push(CompletionCandidate {
                             label: format!("{pname} ="),
                             kind: CompletionKind::Parameter,
@@ -3006,20 +3201,11 @@ fn complete_identifier(
     let prefix_lower = prefix.to_lowercase();
 
     // 0. Expected-type contextual values (enum entries, sealed subtypes, companion constants, booleans)
-    let expected_type = infer_expected_type_at_cursor(idx, file_id, source_text, cursor_byte, enclosing);
-    let expected_simple = expected_type
-        .as_ref()
-        .map(|t| t.simple_base().to_string());
+    let expected_type =
+        infer_expected_type_at_cursor(idx, file_id, source_text, cursor_byte, enclosing);
+    let expected_simple = expected_type.as_ref().map(|t| t.simple_base().to_string());
     if let Some(ref exp_ty) = expected_type {
-        complete_expected_type_values(
-            idx,
-            file_id,
-            enclosing,
-            exp_ty,
-            prefix,
-            &prefix_lower,
-            out,
-        );
+        complete_expected_type_values(idx, file_id, enclosing, exp_ty, prefix, &prefix_lower, out);
     }
 
     // 1. Locals & parameters in scope (rank 0 when matching expected type or no expected type, rank 1 otherwise)
@@ -3227,7 +3413,10 @@ fn complete_identifier(
             ("Throwable", "kotlin.Throwable"),
             ("Exception", "kotlin.Exception"),
             ("RuntimeException", "kotlin.RuntimeException"),
-            ("IllegalArgumentException", "kotlin.IllegalArgumentException"),
+            (
+                "IllegalArgumentException",
+                "kotlin.IllegalArgumentException",
+            ),
             ("IllegalStateException", "kotlin.IllegalStateException"),
             ("Pair", "kotlin.Pair"),
             ("Triple", "kotlin.Triple"),
@@ -3324,7 +3513,9 @@ fn complete_identifier(
                 {
                     continue;
                 }
-                let rank = idx.project.module_rank(from_mod, idx.file(did.file).module_id);
+                let rank = idx
+                    .project
+                    .module_rank(from_mod, idx.file(did.file).module_id);
                 ws_hits.push((rank, did));
             }
         }
@@ -3387,7 +3578,9 @@ fn complete_identifier(
             let fqn = format!("{}.{}", bcls.package, bmem.name);
             let auto_imp = make_auto_import_if_needed(idx, file_id, &fqn, import_anchor);
             let prio = if auto_imp.is_some() { 4 } else { 2 };
-            out.push(make_binary_member_candidate(bcls, bmem, prio, auto_imp, false));
+            out.push(make_binary_member_candidate(
+                bcls, bmem, prio, auto_imp, false,
+            ));
         }
     }
 
@@ -3395,17 +3588,80 @@ fn complete_identifier(
     if prefix_lower.len() >= 2 {
         let keywords: &[&str] = match file.summary.language {
             SourceLanguage::Kotlin => &[
-                "val", "var", "fun", "class", "interface", "object", "data", "sealed", "enum",
-                "override", "private", "internal", "protected", "public", "suspend", "inline",
-                "return", "when", "if", "else", "for", "while", "try", "catch", "finally",
-                "throw", "companion", "lateinit", "by", "typealias", "expect", "actual", "import",
-                "package", "this", "super", "null", "true", "false",
+                "val",
+                "var",
+                "fun",
+                "class",
+                "interface",
+                "object",
+                "data",
+                "sealed",
+                "enum",
+                "override",
+                "private",
+                "internal",
+                "protected",
+                "public",
+                "suspend",
+                "inline",
+                "return",
+                "when",
+                "if",
+                "else",
+                "for",
+                "while",
+                "try",
+                "catch",
+                "finally",
+                "throw",
+                "companion",
+                "lateinit",
+                "by",
+                "typealias",
+                "expect",
+                "actual",
+                "import",
+                "package",
+                "this",
+                "super",
+                "null",
+                "true",
+                "false",
             ],
             SourceLanguage::Java => &[
-                "public", "private", "protected", "static", "final", "class", "interface", "enum",
-                "record", "extends", "implements", "return", "void", "new", "try", "catch",
-                "finally", "throw", "throws", "import", "package", "this", "super", "null", "true",
-                "false", "switch", "case", "default", "while", "for", "if", "else",
+                "public",
+                "private",
+                "protected",
+                "static",
+                "final",
+                "class",
+                "interface",
+                "enum",
+                "record",
+                "extends",
+                "implements",
+                "return",
+                "void",
+                "new",
+                "try",
+                "catch",
+                "finally",
+                "throw",
+                "throws",
+                "import",
+                "package",
+                "this",
+                "super",
+                "null",
+                "true",
+                "false",
+                "switch",
+                "case",
+                "default",
+                "while",
+                "for",
+                "if",
+                "else",
             ],
         };
         for &kw in keywords {
@@ -3531,7 +3787,10 @@ fn complete_override(
         supertype_scope = enc_decl.parent_idx;
         for &mid in idx.members_of(edid) {
             let md = idx.decl(mid);
-            if matches!(md.kind, DeclKind::Function | DeclKind::Property | DeclKind::Field) {
+            if matches!(
+                md.kind,
+                DeclKind::Function | DeclKind::Property | DeclKind::Field
+            ) {
                 already_declared.insert((md.name.clone(), md.kind == DeclKind::Function));
             }
         }
@@ -3565,7 +3824,8 @@ fn complete_override(
                 }
             }
             // Collect already-written `fun name(` / `val name` inside the body before cursor
-            let body_before = &source_text[brace_b as usize + 1..(cursor_byte as usize).min(source_text.len())];
+            let body_before =
+                &source_text[brace_b as usize + 1..(cursor_byte as usize).min(source_text.len())];
             for line in body_before.lines() {
                 let t = line.trim_start();
                 if let Some(after_fun) = t.split("fun ").nth(1) {
@@ -3577,7 +3837,9 @@ fn complete_override(
                     if !name.is_empty() && after_fun.contains('(') {
                         already_declared.insert((name, true));
                     }
-                } else if let Some(after_val) = t.split("val ").nth(1).or_else(|| t.split("var ").nth(1)) {
+                } else if let Some(after_val) =
+                    t.split("val ").nth(1).or_else(|| t.split("var ").nth(1))
+                {
                     let name: String = after_val
                         .trim_start()
                         .chars()
@@ -3597,7 +3859,13 @@ fn complete_override(
 
     for sup in &supertype_names {
         let ty = TypeExpr::parse(sup);
-        match resolve_type_target_with_mode(idx, file_id, &ty.base, supertype_scope, ResolveMode::Lenient) {
+        match resolve_type_target_with_mode(
+            idx,
+            file_id,
+            &ty.base,
+            supertype_scope,
+            ResolveMode::Lenient,
+        ) {
             Some(ResolvedTarget::WorkspaceDecl(sdid)) => ws_queue.push_back(sdid),
             Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back(fqn),
             _ => {}
@@ -3659,7 +3927,10 @@ fn complete_override(
                     .filter(|r| *r != "Unit")
                     .map(|r| format!(": {r}"))
                     .unwrap_or_default();
-                format!("{susp}{kw}{}({params_str}){ret_str} {{\n    $0\n}}", md.name)
+                format!(
+                    "{susp}{kw}{}({params_str}){ret_str} {{\n    $0\n}}",
+                    md.name
+                )
             } else {
                 let kw = match filter {
                     OverrideFilter::ValOnly | OverrideFilter::VarOnly => "",
@@ -3674,7 +3945,11 @@ fn complete_override(
                 let ty = md.return_type.as_deref().unwrap_or("Any");
                 format!("{kw}{}: {ty} = $0", md.name)
             };
-            let prio = if md.modifiers.is_abstract || is_interface { 0 } else { 1 };
+            let prio = if md.modifiers.is_abstract || is_interface {
+                0
+            } else {
+                1
+            };
             out.push(CompletionCandidate {
                 label: md.name.clone(),
                 kind: if is_fn {
@@ -3682,7 +3957,11 @@ fn complete_override(
                 } else {
                     CompletionKind::Property
                 },
-                detail: Some(format!("override {} (from {})", format_decl_signature(md), cd.name)),
+                detail: Some(format!(
+                    "override {} (from {})",
+                    format_decl_signature(md),
+                    cd.name
+                )),
                 documentation: md.doc.clone(),
                 sort_priority: prio,
                 insert_text: Some(snippet),
@@ -3693,7 +3972,13 @@ fn complete_override(
         }
         for sup in &cd.supertypes {
             let ty = TypeExpr::parse(sup);
-            match resolve_type_target_with_mode(idx, curr.file, &ty.base, cd.parent_idx, ResolveMode::Lenient) {
+            match resolve_type_target_with_mode(
+                idx,
+                curr.file,
+                &ty.base,
+                cd.parent_idx,
+                ResolveMode::Lenient,
+            ) {
                 Some(ResolvedTarget::WorkspaceDecl(sdid)) => ws_queue.push_back(sdid),
                 Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back(fqn),
                 _ => {}
@@ -3769,12 +4054,22 @@ fn complete_override(
             } else {
                 let kw = match filter {
                     OverrideFilter::ValOnly | OverrideFilter::VarOnly => "",
-                    _ => if m.is_mutable() { "var " } else { "val " },
+                    _ => {
+                        if m.is_mutable() {
+                            "var "
+                        } else {
+                            "val "
+                        }
+                    }
                 };
                 let ty = knav_binary::format_binary_type_display(&m.return_type);
                 format!("{kw}{}: {ty} = $0", m.name)
             };
-            let prio = if cls.kind == BinaryClassKind::Interface { 1 } else { 2 };
+            let prio = if cls.kind == BinaryClassKind::Interface {
+                1
+            } else {
+                2
+            };
             out.push(CompletionCandidate {
                 label: m.name.to_string(),
                 kind: if is_fn {
@@ -3884,10 +4179,7 @@ fn detect_type_position(
     }
 
     // 3. Kotlin `:` type annotation / return type / supertype (not `::`)
-    if lang == SourceLanguage::Kotlin
-        && bytes[p - 1] == b':'
-        && (p < 2 || bytes[p - 2] != b':')
-    {
+    if lang == SourceLanguage::Kotlin && bytes[p - 1] == b':' && (p < 2 || bytes[p - 2] != b':') {
         return Some(None);
     }
 
@@ -4008,7 +4300,8 @@ fn complete_type_position(
             ResolveMode::Lenient,
             0,
         ) {
-            let expanded = expand_typealias(idx, file_id, &subj_ty, enclosing, ResolveMode::Lenient, 0);
+            let expanded =
+                expand_typealias(idx, file_id, &subj_ty, enclosing, ResolveMode::Lenient, 0);
             if let Some(ResolvedTarget::WorkspaceDecl(super_did)) = resolve_type_target_with_mode(
                 idx,
                 file_id,
@@ -4024,7 +4317,9 @@ fn complete_type_position(
                         continue;
                     }
                     let sub_d = idx.decl(sub_did);
-                    let display_label = if sub_d.parent_idx == Some(super_did.idx) && sub_did.file == super_did.file {
+                    let display_label = if sub_d.parent_idx == Some(super_did.idx)
+                        && sub_did.file == super_did.file
+                    {
                         format!("{}.{}", super_d.name, sub_d.name)
                     } else {
                         sub_d.name.clone()
@@ -4032,7 +4327,9 @@ fn complete_type_position(
                     if matches_query(&display_label, prefix, &prefix_lower)
                         || matches_query(&sub_d.name, prefix, &prefix_lower)
                     {
-                        let auto_imp = if sub_d.parent_idx == Some(super_did.idx) && sub_did.file == super_did.file {
+                        let auto_imp = if sub_d.parent_idx == Some(super_did.idx)
+                            && sub_did.file == super_did.file
+                        {
                             make_auto_import_if_needed(idx, file_id, &super_d.fqn, import_anchor)
                         } else {
                             make_auto_import_if_needed(idx, file_id, &sub_d.fqn, import_anchor)
@@ -4168,7 +4465,10 @@ fn complete_type_position(
             ("Throwable", "kotlin.Throwable"),
             ("Exception", "kotlin.Exception"),
             ("RuntimeException", "kotlin.RuntimeException"),
-            ("IllegalArgumentException", "kotlin.IllegalArgumentException"),
+            (
+                "IllegalArgumentException",
+                "kotlin.IllegalArgumentException",
+            ),
             ("IllegalStateException", "kotlin.IllegalStateException"),
             ("Pair", "kotlin.Pair"),
             ("Triple", "kotlin.Triple"),
@@ -4246,7 +4546,9 @@ fn complete_type_position(
                 {
                     continue;
                 }
-                let rank = idx.project.module_rank(from_mod, idx.file(did.file).module_id);
+                let rank = idx
+                    .project
+                    .module_rank(from_mod, idx.file(did.file).module_id);
                 ws_hits.push((rank, did));
             }
         }
@@ -4314,12 +4616,16 @@ fn infer_expected_type_at_cursor(
     let pre = before[..prefix_start].trim_end();
 
     // 1. Inside a call argument (`callee(param = <prefix>)` or `callee(a, <prefix>)`)
-    if let Some(exp) = infer_expected_call_arg_type(idx, file_id, before, prefix_start, cursor_byte, enclosing) {
+    if let Some(exp) =
+        infer_expected_call_arg_type(idx, file_id, before, prefix_start, cursor_byte, enclosing)
+    {
         return Some(exp);
     }
 
     // 2. Typed local/property initializer: `val/var name: Type = <prefix>`
-    if let Some(before_eq) = pre.strip_suffix('=').filter(|s| !s.ends_with('=') && !s.ends_with('!') && !s.ends_with('<') && !s.ends_with('>')) {
+    if let Some(before_eq) = pre.strip_suffix('=').filter(|s| {
+        !s.ends_with('=') && !s.ends_with('!') && !s.ends_with('<') && !s.ends_with('>')
+    }) {
         let line_start = before_eq.rfind('\n').map(|i| i + 1).unwrap_or(0);
         let stmt = before_eq[line_start..].trim();
         if stmt.contains("val ") || stmt.contains("var ") {
@@ -4395,13 +4701,17 @@ fn infer_expected_call_arg_type(
                     let callee_chain = scan_qualifier_chain_backward(before, i);
                     let callee_raw = callee_chain.last()?;
                     let callee = callee_raw.trim_end_matches("()");
-                    if matches!(callee, "if" | "while" | "for" | "when" | "catch" | "fun" | "class") {
+                    if matches!(
+                        callee,
+                        "if" | "while" | "for" | "when" | "catch" | "fun" | "class"
+                    ) {
                         return None;
                     }
                     let seg = before.get(cur_arg_start..prefix_start).unwrap_or("").trim();
-                    let named_param: Option<&str> = seg.strip_suffix('=').map(|s| s.trim()).filter(|s| {
-                        !s.is_empty() && s.bytes().all(is_ident_byte)
-                    });
+                    let named_param: Option<&str> = seg
+                        .strip_suffix('=')
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty() && s.bytes().all(is_ident_byte));
                     // Only infer positional arg type if there are no other tokens in the current arg
                     if named_param.is_none() && !seg.is_empty() {
                         return None;
@@ -4423,7 +4733,8 @@ fn infer_expected_call_arg_type(
                         arg_count: None,
                         callee_hint: None,
                     };
-                    let resolved = resolve_occurrence_with_mode(idx, file_id, &synth, ResolveMode::Lenient)?;
+                    let resolved =
+                        resolve_occurrence_with_mode(idx, file_id, &synth, ResolveMode::Lenient)?;
                     match resolved {
                         ResolvedTarget::WorkspaceDecl(did) => {
                             let d = idx.decl(did);
@@ -4437,7 +4748,11 @@ fn infer_expected_call_arg_type(
                         ResolvedTarget::BinarySymbol { fqn, member_name } => {
                             let cls = idx.binary.lookup_fqn(&fqn)?;
                             if let Some(mname) = member_name {
-                                for m in cls.members.iter().filter(|m| m.is_method() && &*m.name == mname) {
+                                for m in cls
+                                    .members
+                                    .iter()
+                                    .filter(|m| m.is_method() && &*m.name == mname)
+                                {
                                     let p_idx = if let Some(pname) = named_param {
                                         m.param_names().iter().position(|n| &**n == pname)
                                     } else {
@@ -4484,7 +4799,14 @@ fn complete_expected_type_values(
     prefix_lower: &str,
     out: &mut CandidateCollector,
 ) {
-    let expanded = expand_typealias(idx, file_id, expected_type, enclosing, ResolveMode::Lenient, 0);
+    let expanded = expand_typealias(
+        idx,
+        file_id,
+        expected_type,
+        enclosing,
+        ResolveMode::Lenient,
+        0,
+    );
     let exp_simple = expanded.simple_base();
 
     if exp_simple == "Boolean" {
@@ -4506,7 +4828,13 @@ fn complete_expected_type_values(
         return;
     }
 
-    match resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, ResolveMode::Lenient) {
+    match resolve_type_target_with_mode(
+        idx,
+        file_id,
+        &expanded.base,
+        enclosing,
+        ResolveMode::Lenient,
+    ) {
         Some(ResolvedTarget::WorkspaceDecl(tdid)) => {
             let td = idx.decl(tdid);
             if td.kind == DeclKind::EnumClass {
@@ -4626,7 +4954,9 @@ fn complete_expected_type_values(
                                 } else {
                                     CompletionKind::Constant
                                 },
-                                detail: Some(knav_binary::format_binary_type_display(&m.return_type)),
+                                detail: Some(knav_binary::format_binary_type_display(
+                                    &m.return_type,
+                                )),
                                 documentation: Some(format!("Declared in `{}`", cls.fqn)),
                                 sort_priority: 0,
                                 insert_text: None,
@@ -4686,6 +5016,10 @@ mod lexer_tests {
         assert!(used.contains("a"), "{used:?}");
         assert!(used.contains("b"), "{used:?}");
         assert_eq!(used.len(), 2, "{used:?}");
+        // Commas inside brackets must not split arguments into bogus named args.
+        let nested = extract_used_named_args("foo = [x = 1, y = 2], z = ");
+        assert!(nested.contains("foo"), "{nested:?}");
+        assert!(!nested.contains("x") && !nested.contains("y"), "{nested:?}");
     }
 
     #[test]

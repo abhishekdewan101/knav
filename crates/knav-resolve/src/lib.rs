@@ -7,28 +7,28 @@ pub mod semantic_tokens;
 pub mod signature_help;
 pub mod types;
 
-pub use code_actions::{code_actions_at, CodeActionEdit, CodeActionSuggestion};
+pub use code_actions::{CodeActionEdit, CodeActionSuggestion, code_actions_at};
 pub use completion::{
-    complete_at, AutoImportEdit, CompletionCandidate, CompletionKind, CompletionResult,
+    AutoImportEdit, CompletionCandidate, CompletionKind, CompletionResult, complete_at,
 };
 pub use hover::{
-    format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source, HoverInfo, InlayTypeHint,
-};
-pub use signature_help::{
-    signature_help_at, SignatureHelpResult, SignatureItem, SignatureParamInfo,
+    HoverInfo, InlayTypeHint, format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source,
 };
 pub use references::{
-    call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at, find_implementations,
-    find_implementations_for_decl, find_references, find_references_for_decl, plan_rename,
-    type_hierarchy_subtypes, type_hierarchy_supertypes, CallHierarchyEdge, ReferenceLocation,
-    RenameEdit,
+    CallHierarchyEdge, ReferenceLocation, RenameEdit, call_hierarchy_incoming,
+    call_hierarchy_outgoing, can_rename_at, find_implementations, find_implementations_for_decl,
+    find_references, find_references_for_decl, plan_rename, type_hierarchy_subtypes,
+    type_hierarchy_supertypes,
 };
 pub use resolve::{
-    resolve_at, resolve_at_with_mode, resolve_occurrence, resolve_occurrence_with_mode,
-    resolve_type_definition, resolve_type_target, ResolveMode, ResolvedTarget, TargetIdentity,
+    ResolveMode, ResolvedTarget, TargetIdentity, resolve_at, resolve_at_with_mode,
+    resolve_occurrence, resolve_occurrence_with_mode, resolve_type_definition, resolve_type_target,
 };
 pub use semantic_tokens::{
-    collect_semantic_tokens, SemanticTokenSpan, SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
+    SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES, SemanticTokenSpan, collect_semantic_tokens,
+};
+pub use signature_help::{
+    SignatureHelpResult, SignatureItem, SignatureParamInfo, signature_help_at,
 };
 pub use types::TypeExpr;
 
@@ -282,7 +282,11 @@ fun HomeScreen(repo: ArticleRepo, tag: JavaTag, other: OtherItem) {
         std::fs::create_dir_all(&kt).unwrap();
         std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
         std::fs::create_dir_all(kt.join("other")).unwrap();
-        std::fs::write(kt.join("other/Other.kt"), "package com.other\nclass State\n").unwrap();
+        std::fs::write(
+            kt.join("other/Other.kt"),
+            "package com.other\nclass State\n",
+        )
+        .unwrap();
         std::fs::write(
             kt.join("Gen.kt"),
             r#"package com.ex
@@ -371,7 +375,11 @@ fun test(req: Request) {
         let kt = root.join("app/src/main/kotlin/com/ex");
         std::fs::create_dir_all(kt.join("other")).unwrap();
         std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
-        std::fs::write(kt.join("other/State.kt"), "package com.other\nclass State\n").unwrap();
+        std::fs::write(
+            kt.join("other/State.kt"),
+            "package com.other\nclass State\n",
+        )
+        .unwrap();
         std::fs::write(
             kt.join("Ctx.kt"),
             r#"package com.ex
@@ -409,5 +417,202 @@ class Box<State>(val v: State)
         assert!(plan_rename(&idx, fid, 9, 10, "IrMetroContext").is_err());
         // A fresh name is fine.
         assert!(plan_rename(&idx, fid, 9, 10, "Element").is_ok());
+    }
+
+    /// Audit blockers: a bare `R` must never shadow real bindings, and outer type parameters
+    /// are not in scope inside companion objects / non-inner nested classes.
+    #[test]
+    fn android_r_does_not_shadow_bindings_and_type_params_respect_static_boundaries() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { namespace = "com.ex.app" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            kt.join("Main.kt"),
+            r#"package com.ex
+
+class Box<T> {
+    companion object {
+        fun f(x: T) {}
+    }
+}
+
+fun <R> genericR(): R = TODO()
+
+fun localR() {
+    val R = 1
+    val y = R
+}
+
+fun androidR() {
+    val z = R.string.app_name
+}
+"#,
+        )
+        .unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&kt.join("Main.kt")).unwrap();
+
+        // `<R>` declaration and use are TypeParam, NOT AndroidNamespace.
+        assert!(matches!(
+            resolve_at(&idx, fid, 8, 5),
+            Some(ResolvedTarget::TypeParam { ref name, .. }) if name == "R"
+        ));
+        assert!(
+            matches!(
+                resolve_at(&idx, fid, 8, 20),
+                Some(ResolvedTarget::TypeParam { ref name, .. }) if name == "R"
+            ),
+            "return type R was hijacked: {:?}",
+            resolve_at(&idx, fid, 8, 20)
+        );
+        // Local `R` wins over AndroidNamespace.
+        assert!(matches!(
+            resolve_at(&idx, fid, 12, 12),
+            Some(ResolvedTarget::LocalVar { ref name, .. }) if name == "R"
+        ));
+        // Companion object does not see the outer class type parameter `T`.
+        assert!(
+            !matches!(
+                resolve_at(&idx, fid, 4, 17),
+                Some(ResolvedTarget::TypeParam { ref name, .. }) if name == "T"
+            ),
+            "outer T leaked into companion: {:?}",
+            resolve_at(&idx, fid, 4, 17)
+        );
+        // Real Android `R` still resolves when nothing shadows it.
+        assert!(matches!(
+            resolve_at(&idx, fid, 16, 12),
+            Some(ResolvedTarget::AndroidNamespace { .. })
+        ));
+    }
+
+    /// Audit blocker: `T::class` occurrences must stay part of the type parameter's identity.
+    #[test]
+    fn type_param_class_reference_is_found_by_references_and_rename() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        std::fs::write(
+            kt.join("Kind.kt"),
+            r#"package com.ex
+fun <T> kind(x: T): Any = T::class
+class Box<T>(val v: T) {
+    fun k(): Any = T::class
+}
+"#,
+        )
+        .unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&kt.join("Kind.kt")).unwrap();
+
+        assert!(matches!(
+            resolve_at(&idx, fid, 1, 26),
+            Some(ResolvedTarget::TypeParam { ref name, .. }) if name == "T"
+        ));
+        // Function type parameter T.
+        let refs = find_references(&idx, fid, 1, 5, true);
+        assert!(
+            refs.iter()
+                .any(|r| r.span.start_line == 1 && r.span.start_col == 26),
+            "T::class in function missed: {refs:?}"
+        );
+        let edits = plan_rename(&idx, fid, 1, 5, "U").expect("rename function T -> U");
+        assert!(
+            edits
+                .iter()
+                .any(|e| e.span.start_line == 1 && e.span.start_col == 26)
+        );
+
+        // Class type parameter T (distinct from the function's T).
+        let crefs = find_references(&idx, fid, 2, 10, true);
+        assert!(
+            crefs
+                .iter()
+                .any(|r| r.span.start_line == 3 && r.span.start_col == 19),
+            "T::class in class member missed: {crefs:?}"
+        );
+        let cedits = plan_rename(&idx, fid, 2, 10, "U").expect("rename class T -> U");
+        assert!(
+            cedits
+                .iter()
+                .any(|e| e.span.start_line == 3 && e.span.start_col == 19)
+        );
+    }
+
+    /// Audit blocker: a secondary constructor shares its owner's FQN, so renaming at a
+    /// constructor call and at the class declaration must both rename the whole class.
+    #[test]
+    fn constructor_rename_unifies_with_owner_class() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        std::fs::write(
+            kt.join("Foo.kt"),
+            r#"package com.ex
+class Foo(val a: Int) {
+    constructor(s: String) : this(0)
+}
+fun make() = Foo("x")
+"#,
+        )
+        .unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&kt.join("Foo.kt")).unwrap();
+
+        let from_call = plan_rename(&idx, fid, 4, 13, "Bar").expect("rename from ctor call");
+        assert!(
+            from_call.iter().any(|e| e.span.start_line == 1),
+            "ctor-call rename missed the class declaration: {from_call:?}"
+        );
+        assert!(
+            from_call.iter().any(|e| e.span.start_line == 4),
+            "ctor-call rename missed the call site: {from_call:?}"
+        );
+
+        let from_decl = plan_rename(&idx, fid, 1, 6, "Bar").expect("rename from class decl");
+        assert!(
+            from_decl.iter().any(|e| e.span.start_line == 4),
+            "class rename missed the constructor call site: {from_decl:?}"
+        );
     }
 }
