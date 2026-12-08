@@ -462,16 +462,24 @@ fn try_resolve_android_resource(
 
     // Case 0: root `R` or an aliased `AppR` / `AppScaffoldR` with no qualifier chain.
     if chain.is_empty() {
-        let alias_ns = file.summary.imports.iter().find_map(|imp| {
-            if imp.path.ends_with(".R")
-                && (imp.alias.as_deref() == Some(occ.name.as_str())
+        // Prefer an imported `*.R` namespace that actually has indexed resources.
+        let mut alias_ns: Option<String> = None;
+        for imp in &file.summary.imports {
+            if !imp.path.ends_with(".R")
+                || !(imp.alias.as_deref() == Some(occ.name.as_str())
                     || imp.path.rsplit('.').next() == Some(occ.name.as_str()))
             {
-                Some(imp.path.trim_end_matches(".R").to_string())
-            } else {
-                None
+                continue;
             }
-        });
+            let ns = imp.path.trim_end_matches(".R").to_string();
+            if idx.android_res.has_namespace(&ns) {
+                alias_ns = Some(ns);
+                break;
+            }
+            if alias_ns.is_none() {
+                alias_ns = Some(ns);
+            }
+        }
         if occ.name == "R" || alias_ns.is_some() {
             let ns = alias_ns.or_else(|| {
                 idx.project
@@ -1407,14 +1415,6 @@ pub fn resolve_type_target_with_mode(
         }
     }
 
-    let same_pkg_binary = format!("{}.{simple}", file.summary.package);
-    if let Some(bcls) = idx.binary.lookup_fqn(&same_pkg_binary) {
-        return Some(ResolvedTarget::BinarySymbol {
-            fqn: bcls.fqn.clone(),
-            member_name: None,
-        });
-    }
-
     if let Some(decls) = idx
         .pkg_to_decls
         .get(&(file.summary.package.clone(), simple.to_string()))
@@ -1430,6 +1430,17 @@ pub fn resolve_type_target_with_mode(
             return Some(ResolvedTarget::WorkspaceDecl(best));
         }
     }
+
+    // Same-package binary class (e.g. synthesized `BuildConfig`, `MainViewBinding`) as a fallback
+    // so a workspace declaration of the same FQN always wins!
+    let same_pkg_binary = format!("{}.{simple}", file.summary.package);
+    if let Some(bcls) = idx.binary.lookup_fqn(&same_pkg_binary) {
+        return Some(ResolvedTarget::BinarySymbol {
+            fqn: bcls.fqn.clone(),
+            member_name: None,
+        });
+    }
+
 
     for imp in &file.summary.imports {
         if !imp.is_wildcard {

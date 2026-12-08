@@ -25,11 +25,8 @@ struct VersionCatalog {
 /// Parses settings.gradle(.kts), libs.versions.toml, and every module's build.gradle(.kts)
 /// in parallel without invoking Gradle or starting a JVM.
 pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
-    let t0 = std::time::Instant::now();
     let catalog = parse_version_catalogs(root);
-    eprintln!("[t] catalog {:?}", t0.elapsed());
     let raw_modules = discover_module_dirs(root);
-    eprintln!("[t] modules {:?}", t0.elapsed());
 
     // Build lookup tables for resolving `:core:data` AND type-safe `projects.core.data` accessors.
     let mut path_to_id: FxHashMap<String, ModuleId> = FxHashMap::default();
@@ -47,7 +44,6 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
 
     // Convention plugins (`build-logic`) inject project dependencies statically.
     let convention_plugins = discover_convention_plugins(root);
-    eprintln!("[t] convention {:?}", t0.elapsed());
 
     // Parse every module's build.gradle(.kts), AndroidManifest.xml, and source roots in parallel.
     let parsed: Vec<(ModuleInfo, Option<u32>, Vec<(String, String, Option<String>)>)> = raw_modules
@@ -98,7 +94,6 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     let (android_jar, android_sources_dir) = crate::sdk::discover_android_sdk(root, preferred_sdk);
     let jdk_home = crate::sdk::discover_jdk_home();
     let mut global_libraries = crate::sdk::resolve_cached_libraries(&all_coords);
-    eprintln!("[t] libs {:?} ({})", t0.elapsed(), global_libraries.len());
     // Gradle's own API JARs for `build-logic` / `java-gradle-plugin` / `kotlin-dsl` modules.
     let gradle_home = std::env::var("GRADLE_USER_HOME")
         .ok()
@@ -179,13 +174,19 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                 rename_map.insert(normalize_gradle_path(&cap[1]), cap[2].to_string());
             }
             let apply_renames = |p: &str| -> String {
+                // Deterministic longest-prefix match (hash-map order must never decide).
+                let mut best: Option<(&String, &String)> = None;
                 for (old, new) in &rename_map {
+                    let matches = p == old || p.starts_with(&format!("{old}:"));
+                    if matches && best.map_or(true, |(bo, _)| old.len() > bo.len()) {
+                        best = Some((old, new));
+                    }
+                }
+                if let Some((old, new)) = best {
                     if p == old {
                         return format!(":{new}");
                     }
-                    if let Some(rest) = p.strip_prefix(&format!("{old}:")) {
-                        return format!(":{new}:{rest}");
-                    }
+                    return format!(":{new}:{}", &p[old.len() + 1..]);
                 }
                 p.to_string()
             };
@@ -501,6 +502,8 @@ fn parse_module(
             if regex_view_binding().is_match(&text) {
                 view_binding = true;
             }
+            build_config_fields.sort();
+            build_config_fields.dedup();
 
             // Project dependencies via project(":foo:bar")
             let test_ranges = test_source_set_ranges(&text);
@@ -767,6 +770,38 @@ fn test_source_set_ranges(text: &str) -> Vec<(usize, usize)> {
             continue;
         }
         match c {
+            '"' | '\'' => {
+                let quote = bytes[i];
+                let triple = quote == b'"'
+                    && i + 2 < bytes.len()
+                    && bytes[i + 1] == b'"'
+                    && bytes[i + 2] == b'"';
+                if triple {
+                    i += 3;
+                    while i + 2 < bytes.len() {
+                        if bytes[i] == b'"' && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
+                            i += 3;
+                            break;
+                        }
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' {
+                            i += 2;
+                            continue;
+                        }
+                        if bytes[i] == quote || bytes[i] == b'\n' {
+                            i += 1;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                last_ident = None;
+                continue;
+            }
             '{' => stack.push((last_ident.take().unwrap_or_default(), i)),
             '}' => {
                 if let Some((name, open)) = stack.pop() {

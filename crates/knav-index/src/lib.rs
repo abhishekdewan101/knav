@@ -230,12 +230,17 @@ impl WorkspaceIndex {
                 let Some(kind) = knav_android::ResourceKind::from_r_class_name(&rv.kind) else {
                     continue;
                 };
+                let build_file = ["build.gradle.kts", "build.gradle"]
+                    .iter()
+                    .map(|f| m.dir.join(f))
+                    .find(|p| p.is_file())
+                    .unwrap_or_else(|| m.dir.join("build.gradle.kts"));
                 android_res.entries.push(knav_android::ResourceEntry {
                     module_id: m.id.0,
                     namespace: Some(ns.to_string()),
                     kind,
                     name: rv.name.clone(),
-                    file: m.dir.join("build.gradle.kts"),
+                    file: build_file,
                     line: rv.line,
                     col: 0,
                     value_preview: None,
@@ -285,21 +290,36 @@ impl WorkspaceIndex {
                 });
                 synthesized = true;
             }
-            if m.view_binding {
-                let layout_names: Vec<String> = android_res
+            // Skip synthesis when AGP-generated binding sources are already indexed.
+            let has_generated_bindings = files.iter().any(|f| {
+                f.is_generated
+                    && f.path
+                        .file_stem()
+                        .map_or(false, |st| st.to_string_lossy().ends_with("Binding"))
+            });
+            if m.view_binding && !has_generated_bindings {
+                let mut seen_bindings: FxHashSet<String> = FxHashSet::default();
+                for layout_entry in android_res
                     .entries
                     .iter()
                     .filter(|e| e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Layout)
-                    .map(|e| e.name.clone())
-                    .collect();
-                let id_names: Vec<String> = android_res
-                    .entries
-                    .iter()
-                    .filter(|e| e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Id)
-                    .map(|e| e.name.clone())
-                    .collect();
-                for layout in layout_names {
-                    let binding = format!("{}Binding", pascal_case(&layout));
+                {
+                    let binding = format!("{}Binding", pascal_case(&layout_entry.name));
+                    if !seen_bindings.insert(binding.clone()) {
+                        continue;
+                    }
+                    let mut seen_ids: FxHashSet<String> = FxHashSet::default();
+                    let id_names: Vec<String> = android_res
+                        .entries
+                        .iter()
+                        .filter(|e| {
+                            e.module_id == m.id.0
+                                && e.kind == knav_android::ResourceKind::Id
+                                && e.file == layout_entry.file
+                        })
+                        .map(|e| camel_case(&e.name))
+                        .filter(|n| seen_ids.insert(n.clone()))
+                        .collect();
                     let mut members = vec![knav_binary::BinaryMember::new(
                         "rootView",
                         false,
@@ -316,7 +336,7 @@ impl WorkspaceIndex {
                     )];
                     for idn in &id_names {
                         members.push(knav_binary::BinaryMember::new(
-                            camel_case(idn),
+                            idn.clone(),
                             false,
                             false,
                             false,

@@ -1,5 +1,5 @@
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -116,6 +116,9 @@ pub struct AndroidResourceIndex {
     /// (namespace, kind, name) -> indices into `entries`
     #[serde(skip)]
     by_ns_kind_name: FxHashMap<(String, ResourceKind, String), Vec<usize>>,
+    /// All indexed namespaces for O(1) `has_namespace`.
+    #[serde(skip)]
+    namespaces: FxHashSet<String>,
 }
 
 impl AndroidResourceIndex {
@@ -135,6 +138,7 @@ impl AndroidResourceIndex {
             entries,
             by_kind_name: FxHashMap::default(),
             by_ns_kind_name: FxHashMap::default(),
+            namespaces: FxHashSet::default(),
         };
         idx.rebuild_maps();
         idx
@@ -143,12 +147,14 @@ impl AndroidResourceIndex {
     pub fn rebuild_maps(&mut self) {
         self.by_kind_name.clear();
         self.by_ns_kind_name.clear();
+        self.namespaces.clear();
         for (i, e) in self.entries.iter().enumerate() {
             self.by_kind_name
                 .entry((e.kind, e.name.clone()))
                 .or_default()
                 .push(i);
             if let Some(ref ns) = e.namespace {
+                self.namespaces.insert(ns.clone());
                 self.by_ns_kind_name
                     .entry((ns.clone(), e.kind, e.name.clone()))
                     .or_default()
@@ -161,9 +167,7 @@ impl AndroidResourceIndex {
     /// only resources belonging to that exact namespace are returned (enforcing AGP 8+ non-transitive R).
     /// Whether any indexed resource belongs to `namespace` (used for root/aliased `R`).
     pub fn has_namespace(&self, namespace: &str) -> bool {
-        self.entries
-            .iter()
-            .any(|e| e.namespace.as_deref() == Some(namespace))
+        self.namespaces.contains(namespace)
     }
 
     pub fn lookup(
