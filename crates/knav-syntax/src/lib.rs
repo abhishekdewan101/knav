@@ -255,4 +255,118 @@ public class J {
             "expected `return@` to capture @keyword.return, got {captures:?}"
         );
     }
+
+    #[test]
+    fn batch4_syntax_context_params_callable_refs_type_params_and_ctors() {
+        let kt = r#"package com.demo
+
+context(context: IrMetroContext, _: IrBuilderWithScope)
+fun convert(): String = context.name
+
+context(MyScope)
+fun legacyCtx() {}
+
+class Box<State : Any>(val value: State) {
+    fun <R> map(fn: (State) -> R): Box<R> = TODO()
+}
+
+val <T> List<T>.secondOrNull: T? get() = getOrNull(1)
+
+class Person(val name: String, val age: Int) {
+    constructor(name: String) : this(name = name, age = 0)
+}
+
+fun demo() {
+    val c1 = Foo::class.java
+    val c2 = Outer.Inner::class.simpleName
+    val c3 = List<String>::class
+    val fn = holder.service::execute
+    val listener = object : OnClickListener {
+        override fun onClick() {}
+    }
+    val repo by lazy { UserRepo() }
+}
+"#;
+        let p = kotlin::parse_kotlin(kt);
+
+        // #13: Kotlin 2.2 context parameters & legacy context receivers
+        assert!(
+            p.locals.iter().any(|l| l.name == "context" && l.declared_type.as_deref() == Some("IrMetroContext") && l.is_param),
+            "expected context parameter LocalBinding, got {:?}",
+            p.locals
+        );
+        assert!(p.occurrences.iter().any(|o| o.name == "IrMetroContext" && o.kind == OccKind::TypeRef));
+        assert!(p.occurrences.iter().any(|o| o.name == "IrBuilderWithScope" && o.kind == OccKind::TypeRef));
+        assert!(p.occurrences.iter().any(|o| o.name == "MyScope" && o.kind == OccKind::TypeRef));
+
+        // #14: ::class.java, Outer.Inner::class.simpleName, List<String>::class, holder.service::execute
+        assert!(
+            p.occurrences.iter().any(|o| o.name == "java" && o.qualifier_chain == vec!["KClass()"]),
+            "expected Foo::class.java to have KClass() receiver, got {:?}",
+            p.occurrences.iter().filter(|o| o.name == "java").collect::<Vec<_>>()
+        );
+        assert!(
+            p.occurrences.iter().any(|o| o.name == "simpleName" && o.qualifier_chain == vec!["KClass()"]),
+            "expected Outer.Inner::class.simpleName to have KClass() receiver, got {:?}",
+            p.occurrences.iter().filter(|o| o.name == "simpleName").collect::<Vec<_>>()
+        );
+        assert!(
+            p.occurrences.iter().any(|o| o.name == "String" && o.kind == OccKind::TypeRef && o.span.start_line == 21),
+            "expected List<String>::class to emit TypeRef(String), got {:?}",
+            p.occurrences.iter().filter(|o| o.span.start_line == 21).collect::<Vec<_>>()
+        );
+        assert!(
+            p.occurrences.iter().any(|o| o.name == "execute" && o.kind == OccKind::CallableRef && o.qualifier_chain == vec!["holder", "service"]),
+            "expected holder.service::execute to emit CallableRef, got {:?}",
+            p.occurrences.iter().filter(|o| o.name == "execute").collect::<Vec<_>>()
+        );
+
+        // #15: Generic type parameter DeclNames + spans + handle_property type_params
+        let box_decl = p.decls.iter().find(|d| d.name == "Box").unwrap();
+        assert_eq!(box_decl.type_params, vec!["State"]);
+        assert_eq!(box_decl.type_param_spans.len(), 1);
+        assert!(p.occurrences.iter().any(|o| o.name == "State" && o.kind == OccKind::DeclName));
+        let sec_prop = p.decls.iter().find(|d| d.name == "secondOrNull").unwrap();
+        assert_eq!(sec_prop.type_params, vec!["T"]);
+        assert_eq!(sec_prop.type_param_spans.len(), 1);
+
+        // #16: Secondary constructor DeclKind::Constructor + NamedArg in `: this(name = name)` + anonymous object + by lazy
+        assert!(
+            p.decls.iter().any(|d| d.kind == DeclKind::Constructor && d.name == "Person" && d.params.len() == 1),
+            "expected DeclKind::Constructor for Person"
+        );
+        assert!(
+            p.occurrences.iter().any(|o| o.name == "name" && o.kind == OccKind::NamedArg && o.callee_hint.as_deref() == Some("Person")),
+            "expected NamedArg in `: this(name = name)`, got {:?}",
+            p.occurrences.iter().filter(|o| o.span.start_line == 15).collect::<Vec<_>>()
+        );
+        let anon_obj = p.decls.iter().find(|d| d.name == "AnonymousObject").unwrap();
+        assert_eq!(
+            anon_obj.name_span.start_line, anon_obj.name_span.end_line,
+            "anonymous object name_span must be the `object` keyword, not full body"
+        );
+        let listener = p.locals.iter().find(|l| l.name == "listener").unwrap();
+        assert_eq!(
+            listener.init_hint,
+            Some(InitExprHint::KnownType("OnClickListener".to_string()))
+        );
+        let repo = p.locals.iter().find(|l| l.name == "repo").unwrap();
+        assert_eq!(
+            repo.init_hint,
+            Some(InitExprHint::Chain {
+                segments: vec!["UserRepo()".to_string()],
+                last_is_call: true,
+            })
+        );
+
+        // Java #15 + #16: Java type parameter DeclName + DeclKind::Constructor
+        let java_src = r#"package com.demo;
+public class JBox<T> {
+    public JBox(T item) {}
+}
+"#;
+        let jp = java::parse_java(java_src);
+        assert!(jp.occurrences.iter().any(|o| o.name == "T" && o.kind == OccKind::DeclName));
+        assert!(jp.decls.iter().any(|d| d.kind == DeclKind::Constructor && d.name == "JBox" && d.params.len() == 1));
+    }
 }
