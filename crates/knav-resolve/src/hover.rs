@@ -90,6 +90,12 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
         ResolvedTarget::AndroidNamespace { namespace } => {
             format!("```kotlin\nR\n```\nNamespace: `{namespace}`")
         }
+        ResolvedTarget::TypeParam { decl, name, .. } => {
+            format!(
+                "```kotlin\ntype parameter {name}\n```\nIn `{}`",
+                idx.decl(*decl).fqn
+            )
+        }
         ResolvedTarget::AndroidResource {
             kind,
             name,
