@@ -719,12 +719,19 @@ impl<'a> JavaCtx<'a> {
         }
         let (Some(ty), Some(body)) = (type_node, body) else {
             // No anonymous body: ordinary `new Foo(args)` expression.
+            // Emit a Call occurrence for the constructor invocation so inlay hints can see it;
+            // the plain type walk below only produces TypeRef occurrences (#92).
+            if let Some(ty_node) = type_node {
+                self.emit_java_object_creation_call(node, ty_node, enclosing);
+            }
             let mut c = node.walk();
             for ch in node.children(&mut c) {
                 self.walk_node(ch, enclosing);
             }
             return;
         };
+
+        self.emit_java_object_creation_call(node, ty, enclosing);
 
         let mut supertypes = Vec::new();
         collect_java_type_names(ty, self.bytes, &mut supertypes);
@@ -771,6 +778,57 @@ impl<'a> JavaCtx<'a> {
         let mut bc = body.walk();
         for member in body.children(&mut bc) {
             self.walk_node(member, Some(decl_idx));
+        }
+    }
+
+    fn emit_java_object_creation_call(&mut self, node: Node, ty: Node, enclosing: Option<u32>) {
+        let mut segs: Vec<(String, TextSpan)> = Vec::new();
+        self.collect_java_type_segments(ty, &mut segs);
+        let Some((name, span)) = segs.pop() else {
+            return;
+        };
+        let qualifier_chain: Vec<String> = segs.into_iter().map(|(n, _)| n).collect();
+        let arg_count = node
+            .child_by_field_name("arguments")
+            .map(count_java_args);
+        self.occurrences.push(IdentOccurrence {
+            name,
+            span,
+            kind: if qualifier_chain.is_empty() {
+                OccKind::Call
+            } else {
+                OccKind::MemberCall
+            },
+            qualifier_chain,
+            enclosing_decl: enclosing,
+            arg_count,
+            callee_hint: None,
+        });
+    }
+
+    fn collect_java_type_segments(&self, node: Node, out: &mut Vec<(String, TextSpan)>) {
+        match node.kind() {
+            "scoped_type_identifier" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "." {
+                        continue;
+                    }
+                    self.collect_java_type_segments(ch, out);
+                }
+            }
+            "generic_type" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() != "type_arguments" {
+                        self.collect_java_type_segments(ch, out);
+                    }
+                }
+            }
+            "type_identifier" | "identifier" => {
+                out.push((self.text(node).to_string(), self.span(node)));
+            }
+            _ => {}
         }
     }
 
