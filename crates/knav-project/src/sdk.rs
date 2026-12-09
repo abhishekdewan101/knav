@@ -174,6 +174,8 @@ fn resolve_cached_libraries_with_root(
         ("androidx.activity", "activity"),
         ("androidx.activity", "activity-ktx"),
         ("androidx.activity", "activity-compose"),
+        ("androidx.annotation", "annotation"),
+        ("androidx.annotation", "annotation-experimental"),
         ("androidx.core", "core-ktx"),
         ("androidx.core", "core"),
         ("androidx.room", "room-runtime-android"),
@@ -1132,6 +1134,14 @@ mod tests {
                 b"\xCA\xFE\xBA\xBE",
             )],
         );
+        // AndroidX annotations are ubiquitous transitively (NonNull/Nullable) and are published
+        // under the KMP `-jvm` suffix rather than the bare `annotation` coordinate.
+        write_zip(
+            &root.join(
+                "androidx.annotation/annotation-jvm/1.10.0/h3/annotation-jvm-1.10.0.jar",
+            ),
+            &[("androidx/annotation/NonNull.class", b"\xCA\xFE\xBA\xBE")],
+        );
 
         let libs = resolve_cached_libraries_with_root(&[], root);
         let coords: Vec<_> = libs.iter().filter_map(|l| l.coordinates.clone()).collect();
@@ -1145,6 +1155,12 @@ mod tests {
             coords
                 .iter()
                 .any(|c| c == "org.jetbrains.kotlin:kotlin-tooling-core:2.4.20"),
+            "{coords:?}"
+        );
+        assert!(
+            coords
+                .iter()
+                .any(|c| c == "androidx.annotation:annotation-jvm:1.10.0"),
             "{coords:?}"
         );
     }

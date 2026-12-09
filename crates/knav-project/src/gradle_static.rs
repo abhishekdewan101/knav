@@ -44,6 +44,9 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
 
     // Convention plugins (`build-logic`) inject project dependencies statically.
     let convention_plugins = discover_convention_plugins(root);
+    // Top-level string constants declared in `buildSrc`/`build-logic` (e.g.
+    // `const val APP_ID = "org.example.app"`) are commonly used as Android namespaces.
+    let build_constants = discover_build_constants(root);
 
     // Parse every module's build.gradle(.kts), AndroidManifest.xml, and source roots in parallel.
     let parsed: Vec<(
@@ -66,6 +69,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
                 &normalized_to_id,
                 &catalog,
                 &convention_plugins,
+                &build_constants,
             )
         })
         .collect();
@@ -338,6 +342,52 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
     result
 }
 
+/// Collect top-level `const val NAME = "literal"` (and simple `val NAME = "literal"`)
+/// declarations from `buildSrc`/`build-logic` Kotlin sources so build-script expressions like
+/// `namespace = APP_ID` can be resolved without running Gradle.
+fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
+    let mut map: FxHashMap<String, String> = FxHashMap::default();
+    let dirs: Vec<PathBuf> = [
+        "buildSrc",
+        "build-logic",
+        "gradle/build-logic",
+        "convention-plugins",
+    ]
+    .iter()
+    .map(|rel| root.join(rel))
+    .filter(|d| d.is_dir())
+    .collect();
+    for d in dirs {
+        for entry in WalkDir::new(&d)
+            .into_iter()
+            .filter_entry(|e| {
+                let n = e.file_name().to_string_lossy();
+                !matches!(n.as_ref(), "build" | ".gradle" | ".git" | "test" | "node_modules")
+            })
+            .flatten()
+        {
+            let path = entry.path();
+            if !path.is_file()
+                || !matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("kt") | Some("kts")
+                )
+            {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            let text = strip_comments(&raw);
+            for cap in regex_build_const().captures_iter(&text) {
+                map.entry(cap[1].to_string())
+                    .or_insert_with(|| cap[2].to_string());
+            }
+        }
+    }
+    map
+}
+
 /// Statically resolve `build-logic` convention plugins to the project dependencies they inject.
 /// Maps plugin id (`nowinandroid.android.feature`) -> `[(gradle_path, is_api)]`.
 fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bool)>> {
@@ -557,6 +607,7 @@ fn parse_module(
     normalized_to_id: &FxHashMap<String, ModuleId>,
     catalog: &VersionCatalog,
     convention_plugins: &FxHashMap<String, Vec<(String, bool)>>,
+    build_constants: &FxHashMap<String, String>,
 ) -> (
     ModuleInfo,
     Option<u32>,
@@ -592,8 +643,17 @@ fn parse_module(
             }
 
             if let Some(cap) = regex_namespace().captures(&text) {
-                namespace = Some(cap[1].to_string());
-                is_android = true;
+                let resolved = cap
+                    .get(1)
+                    .map(|m| m.as_str().to_string())
+                    .or_else(|| {
+                        cap.get(2)
+                            .and_then(|m| build_constants.get(m.as_str()).cloned())
+                    });
+                if resolved.is_some() {
+                    namespace = resolved;
+                    is_android = true;
+                }
             }
 
             if let Some(cap) = regex_compile_sdk().captures(&text) {
@@ -1701,6 +1761,16 @@ fn regex_nested_arg() -> &'static Regex {
     R.get_or_init(|| Regex::new(r#"\bnested\s*\(\s*["']([^"']+)["']"#).unwrap())
 }
 
+fn regex_build_const() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r#"\bconst\s+val\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String\s*)?=\s*"([^"]*)""#,
+        )
+        .unwrap()
+    })
+}
+
 fn regex_quoted_str() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r#"["']([^"']+)["']"#).unwrap())
@@ -1708,7 +1778,12 @@ fn regex_quoted_str() -> &'static Regex {
 
 fn regex_namespace() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r#"\bnamespace\s*(?:=|\s)\s*["']([A-Za-z0-9_.]+)["']"#).unwrap())
+    R.get_or_init(|| {
+        Regex::new(
+            r#"\bnamespace\s*(?:=|\s)\s*(?:["']([A-Za-z0-9_.]+)["']|([A-Za-z_][A-Za-z0-9_]*))"#,
+        )
+        .unwrap()
+    })
 }
 
 fn regex_compile_sdk() -> &'static Regex {
@@ -1888,6 +1963,35 @@ mod tests {
         assert_eq!(
             model.module(fy_id).unwrap().namespace.as_deref(),
             Some("com.example.feature.foryou")
+        );
+    }
+
+    #[test]
+    fn namespace_defined_by_buildsrc_const_is_resolved() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("buildSrc/src/main/kotlin")).unwrap();
+        std::fs::write(
+            root.join("buildSrc/src/main/kotlin/ProjectConfig.kt"),
+            "package config\n\nconst val APP_ID = \"org.example.app\"\nconst val UNUSED = \"nope\"\n",
+        )
+        .unwrap();
+
+        let app = root.join("app");
+        std::fs::create_dir_all(app.join("src/main/kotlin")).unwrap();
+        std::fs::write(
+            app.join("build.gradle.kts"),
+            "android {\n    namespace = APP_ID\n    compileSdk = 35\n}\n",
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let app_id = model.path_to_id[":app"];
+        assert_eq!(
+            model.module(app_id).unwrap().namespace.as_deref(),
+            Some("org.example.app")
         );
     }
 
