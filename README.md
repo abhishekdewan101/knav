@@ -62,19 +62,19 @@ Measured on Apple Silicon across twelve real-world Android / Kotlin / Compose / 
 
 | Target Workspace | Ecosystem | Modules | Files | Binary Classes | Resolution | Completion Top-5 / Any (p50) | Warm Startup | Peak RSS | Go-to-Def (p50 / p95) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **[Coil](https://github.com/coil-kt/coil)** | KMP + Compose + Android | 29 | 474 | 32,939 | **93.99%** | **85.8%** / 95.8% (0.33 ms) | **209 ms** | 230 MB | 0.088 ms / 1.55 ms |
-| **[DuckDuckGo](https://github.com/duckduckgo/Android)** | Large production Android app | 202 | 7,011 | 20,125 | **89.52%** | **91.7%** / 99.2% (11.99 ms) | **673 ms** | 1,039 MB | 0.072 ms / 0.69 ms |
-| **[CatchUp](https://github.com/ZacSweers/CatchUp)** | Android (Circuit + Metro + Compose) | 34 | 210 | 22,083 | **88.76%** | **94.2%** / 100.0% (0.25 ms) | **178 ms** | 156 MB | 0.164 ms / 1.58 ms |
-| **[Thunderbird](https://github.com/thunderbird/thunderbird-android)** | Multi-module mail app | 157 | 3,850 | 21,170 | **88.71%** | **91.7%** / 98.3% (2.78 ms) | **565 ms** | 451 MB | 0.053 ms / 1.80 ms |
-| **[Circuit](https://github.com/slackhq/circuit)** | Compose + KMP Presenter/UI | 45 | 561 | 49,032 | **88.18%** | **87.5%** / 99.2% (0.51 ms) | **360 ms** | 322 MB | 0.349 ms / 1.66 ms |
-| **[OkHttp](https://github.com/square/okhttp)** | Large Kotlin + Java Interop | 35 | 631 | 30,151 | **87.98%** | **94.2%** / 99.2% (0.79 ms) | **184 ms** | 264 MB | 0.075 ms / 1.30 ms |
-| **[Arrow](https://github.com/arrow-kt/arrow)** | Functional Kotlin, heavy generics | 37 | 776 | 24,862 | **87.97%** | **90.8%** / 95.0% (0.46 ms) | **260 ms** | 258 MB | 0.004 ms / 2.33 ms |
-| **[NowInAndroid](https://github.com/android/nowinandroid)** | Official Compose + Hilt App | 36 | 309 | 26,314 | **87.01%** | **85.8%** / 88.3% (0.23 ms) | **195 ms** | 181 MB | 0.046 ms / 1.32 ms |
-| **[NewPipe](https://github.com/TeamNewPipe/NewPipe)** | Java/Kotlin interop media app | 4 | 668 | 17,971 | **84.61%** | **80.0%** / 89.2% (0.85 ms) | **338 ms** | 199 MB | 0.066 ms / 0.75 ms |
-| **[Metro](https://github.com/ZacSweers/metro)** | Kotlin DI + Compiler Plugin + KMP | 55 | 976 | 32,044 | **84.58%** | **88.3%** / 96.7% (1.46 ms) | **298 ms** | 391 MB | 0.003 ms / 5.42 ms |
-| **[Detekt](https://github.com/detekt/detekt)** | Large multi-module Kotlin analysis | 41 | 1,073 | 29,743 | **80.26%** | **99.2%** / 99.2% (1.15 ms) | **206 ms** | 250 MB | 0.002 ms / 0.91 ms |
-| **[SQLDelight](https://github.com/cashapp/sqldelight)** | KMP compiler plugin + SQL codegen | 43 | 653 | 28,083 | **72.82%** | **82.5%** / 82.5% (0.48 ms) | **218 ms** | 211 MB | 0.001 ms / 0.10 ms |
-| **Synth250** (synthetic) | 250-Module Compose + Java Monorepo | 250 | 1,794 | 13,831 | **100.00%** | **100.0%** / 100.0% (0.30 ms) | **139 ms** | 108 MB | 0.005 ms / 0.06 ms |
+| **[Coil](https://github.com/coil-kt/coil)** | KMP + Compose + Android | 29 | 474 | 30,409 | **93.30%** | **78.3%** / 90.8% (0.17 ms) | **207 ms** | 225 MB | 0.131 ms / 1.67 ms |
+| **[Thunderbird](https://github.com/thunderbird/thunderbird-android)** | Multi-module mail app | 157 | 3,865 | 20,262 | **89.56%** | **90.0%** / 98.3% (0.69 ms) | **736 ms** | 388 MB | 0.054 ms / 1.67 ms |
+| **[DuckDuckGo](https://github.com/duckduckgo/Android)** | Large production Android app | 202 | 7,011 | 19,003 | **88.71%** | **90.8%** / 97.5% (2.01 ms) | **1,309 ms** | 786 MB | 0.071 ms / 0.62 ms |
+| **[CatchUp](https://github.com/ZacSweers/CatchUp)** | Android (Circuit + Metro + Compose) | 34 | 210 | 21,334 | **87.66%** | **94.2%** / 100.0% (0.13 ms) | **186 ms** | 150 MB | 0.204 ms / 1.62 ms |
+| **[NowInAndroid](https://github.com/android/nowinandroid)** | Official Compose + Hilt App | 36 | 309 | 25,848 | **86.73%** | **93.3%** / 95.0% (0.10 ms) | **211 ms** | 191 MB | 0.077 ms / 1.15 ms |
+| **[OkHttp](https://github.com/square/okhttp)** | Large Kotlin + Java Interop | 35 | 631 | 29,806 | **86.63%** | **90.0%** / 98.3% (0.19 ms) | **245 ms** | 257 MB | 0.063 ms / 1.92 ms |
+| **[Arrow](https://github.com/arrow-kt/arrow)** | Functional Kotlin, heavy generics | 37 | 776 | 24,665 | **86.63%** | **91.7%** / 96.7% (0.21 ms) | **184 ms** | 239 MB | 0.003 ms / 2.41 ms |
+| **[Circuit](https://github.com/slackhq/circuit)** | Compose + KMP Presenter/UI | 45 | 561 | 48,603 | **86.58%** | **86.7%** / 99.2% (0.22 ms) | **388 ms** | 318 MB | 0.368 ms / 2.06 ms |
+| **[NewPipe](https://github.com/TeamNewPipe/NewPipe)** | Java/Kotlin interop media app | 4 | 668 | 16,553 | **83.68%** | **85.8%** / 98.3% (0.26 ms) | **191 ms** | 193 MB | 0.022 ms / 0.48 ms |
+| **[Metro](https://github.com/ZacSweers/metro)** | Kotlin DI + Compiler Plugin + KMP | 55 | 976 | 31,676 | **80.18%** | **85.0%** / 96.7% (0.45 ms) | **360 ms** | 358 MB | 0.003 ms / 0.13 ms |
+| **[Detekt](https://github.com/detekt/detekt)** | Large multi-module Kotlin analysis | 41 | 1,073 | 29,735 | **73.08%** | **99.2%** / 99.2% (0.40 ms) | **223 ms** | 253 MB | 0.002 ms / 0.22 ms |
+| **[SQLDelight](https://github.com/cashapp/sqldelight)** | KMP compiler plugin + SQL codegen | 43 | 653 | 28,003 | **72.27%** | **81.7%** / 81.7% (0.23 ms) | **218 ms** | 217 MB | 0.001 ms / 0.10 ms |
+| **Synth250** (synthetic) | 250-Module Compose + Java Monorepo | 250 | 1,794 | 14,227 | **98.49%** | **100.0%** / 100.0% (0.12 ms) | **185 ms** | 122 MB | 0.006 ms / 0.15 ms |
 
 Reproduce with `./scripts/bench-corpus.sh` and `./scripts/run-regression.sh`.
 
@@ -164,7 +164,7 @@ Resolution is measured, not assumed. `knav stats` walks every reference in the w
 Four layers keep us honest:
 
 1. **Ground-truth suites** — hand-written Definition / Implementation / References / Rename assertions, run with `knav verify` against real repositories ([`benchmarks/nowinandroid_ground_truth.json`](benchmarks/nowinandroid_ground_truth.json)) and the synthetic 250-module repo.
-2. **Adversarial regression tests** — 60 LSP-level tests for rename safety, references, semantic tokens, protocol compliance and completion, alongside unit and E2E tests (`cargo test --workspace`).
+2. **Adversarial regression tests** — 85 LSP-level tests for rename safety, references, semantic tokens, protocol compliance and completion, alongside unit and E2E tests (`cargo test --workspace`).
 3. **Performance & accuracy gates** — per-repo JSON gates enforce minimum resolution, completion accuracy, startup time, RSS and p95 latencies ([`benchmarks/`](benchmarks)).
 4. **A real-world corpus** — twelve open-source Android/Kotlin/KMP repositories spanning production Compose apps, KMP libraries, Java interop, compiler plugins, DI, SQL codegen and large-scale analysis, plus a generated 250-module monorepo.
 
