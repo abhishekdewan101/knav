@@ -2365,9 +2365,10 @@ impl<'a> KtCtx<'a> {
                     let mut seen_name = false;
                     for sub in ch.children(&mut pc) {
                         match sub.kind() {
-                            "type_parameter_modifiers" | "modifiers" => {
+                            "type_parameter_modifiers" | "modifiers" | "type_modifiers" => {
                                 self.walk_modifiers_annotations(sub, enclosing, self.span(ch));
                             }
+                            "annotation" => self.handle_annotation(sub, enclosing),
                             "type_identifier" | "simple_identifier" if !seen_name => {
                                 seen_name = true;
                                 self.occurrences.push(IdentOccurrence {
@@ -2546,7 +2547,10 @@ impl<'a> KtCtx<'a> {
     fn walk_primary_ctor_refs(&mut self, node: Node, enclosing: Option<u32>) {
         let mut c = node.walk();
         for ch in node.children(&mut c) {
-            if ch.kind() == "class_parameter" {
+            if ch.kind() == "modifiers" {
+                // #44: annotations on the primary constructor itself, e.g. `class Foo @Inject constructor()`.
+                self.walk_modifiers_annotations(ch, enclosing, self.span(node));
+            } else if ch.kind() == "class_parameter" {
                 let mut seen_eq = false;
                 let mut pc = ch.walk();
                 for sub in ch.children(&mut pc) {
