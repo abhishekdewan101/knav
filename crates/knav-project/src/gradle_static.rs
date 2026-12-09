@@ -149,6 +149,11 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
 fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
     let mut modules: FxHashMap<String, PathBuf> = FxHashMap::default();
     let mut custom_dirs: FxHashMap<String, PathBuf> = FxHashMap::default();
+    // Projects declared through a custom settings DSL (`+"name"` in ktor's `projects { ... }`)
+    // as `(project name, nested directory prefix)` pairs.
+    let mut custom_projects: Vec<(String, String)> = Vec::new();
+    // `project(":old").name = "new"` renames, applied to every discovered project path.
+    let mut rename_map: FxHashMap<String, String> = FxHashMap::default();
 
     let settings_file = ["settings.gradle.kts", "settings.gradle"]
         .iter()
@@ -177,27 +182,9 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
 
             // Capture `project(":old").name = "new"` renames (OkHttp renames `:mockwebserver`
             // to `:mockwebserver3`), preserving the original directory.
-            let mut rename_map: FxHashMap<String, String> = FxHashMap::default();
             for cap in regex_project_name().captures_iter(&cleaned) {
                 rename_map.insert(normalize_gradle_path(&cap[1]), cap[2].to_string());
             }
-            let apply_renames = |p: &str| -> String {
-                // Deterministic longest-prefix match (hash-map order must never decide).
-                let mut best: Option<(&String, &String)> = None;
-                for (old, new) in &rename_map {
-                    let matches = p == old || p.starts_with(&format!("{old}:"));
-                    if matches && best.map_or(true, |(bo, _)| old.len() > bo.len()) {
-                        best = Some((old, new));
-                    }
-                }
-                if let Some((old, new)) = best {
-                    if p == old {
-                        return format!(":{new}");
-                    }
-                    return format!(":{new}:{}", &p[old.len() + 1..]);
-                }
-                p.to_string()
-            };
 
             // Capture include(...) blocks (Kotlin DSL) AND Groovy `include ':a', ':b'` statements
             let re_inc = regex_include();
@@ -211,7 +198,7 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                         root.join(rel)
                     });
                     if dir.is_dir() {
-                        modules.insert(apply_renames(&gpath), dir);
+                        modules.insert(apply_project_renames(&gpath, &rename_map), dir);
                     }
                 }
             }
@@ -225,7 +212,7 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                         root.join(rel)
                     });
                     if dir.is_dir() {
-                        modules.insert(apply_renames(&gpath), dir);
+                        modules.insert(apply_project_renames(&gpath, &rename_map), dir);
                     }
                 }
             }
@@ -241,15 +228,16 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                     }
                 }
             }
+
+            // Custom settings DSLs (ktor: `projects { server { +"ktor-server-core" } }`)
+            // declare projects with `+` operators instead of `include(...)`.
+            custom_projects = parse_custom_settings_projects(&cleaned);
         }
     }
 
-    // Walk fallback: catch modules included dynamically or projects without settings.gradle,
-    // without duplicating directories already mapped via `projectDir = ...`.
-    let known_dirs: FxHashSet<PathBuf> = modules
-        .values()
-        .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
-        .collect();
+    // Every directory that looks like a Gradle project (contains a build script). Used both to
+    // resolve custom-DSL declarations and as the walk fallback for dynamically included modules.
+    let mut build_dirs: Vec<PathBuf> = Vec::new();
     for entry in WalkDir::new(root)
         .max_depth(5)
         .into_iter()
@@ -270,20 +258,61 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
         })
         .flatten()
     {
-        if !entry.file_type().is_dir() {
+        if !entry.file_type().is_dir() || entry.path() == root {
             continue;
         }
         let dir = entry.path();
-        if dir == root {
+        if dir.join("build.gradle.kts").is_file() || dir.join("build.gradle").is_file() {
+            build_dirs.push(dir.to_path_buf());
+        }
+    }
+    build_dirs.sort();
+
+    // Resolve custom-DSL projects to directories. Prefer an explicit `projectDir` override,
+    // then the nested prefix implied by the DSL blocks, then a unique basename match.
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut claimed: FxHashSet<PathBuf> = modules.values().map(|p| canonical(p)).collect();
+    for (name, prefix) in custom_projects {
+        let gpath = format!(":{name}");
+        if modules.contains_key(&gpath) || modules.contains_key(&format!(":{}", name)) {
             continue;
         }
-        let canon_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        if known_dirs.contains(&canon_dir) {
+        let rel_of = |d: &PathBuf| {
+            d.strip_prefix(root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default()
+        };
+        let prefixed = format!("{prefix}/{name}");
+        let by_prefix = build_dirs.iter().find(|d| rel_of(d) == prefixed);
+        let by_name: Vec<&PathBuf> = build_dirs
+            .iter()
+            .filter(|d| {
+                d.file_name()
+                    .map(|n| n.to_string_lossy() == name)
+                    .unwrap_or(false)
+            })
+            .collect();
+        let dir = custom_dirs
+            .get(&gpath)
+            .cloned()
+            .or_else(|| by_prefix.cloned())
+            .or_else(|| (by_name.len() == 1).then(|| by_name[0].clone()));
+        if let Some(dir) = dir {
+            if dir.is_dir() {
+                claimed.insert(canonical(&dir));
+                modules.insert(apply_project_renames(&gpath, &rename_map), dir);
+            }
+        }
+    }
+
+    // Walk fallback: catch modules included dynamically or projects without settings.gradle,
+    // without duplicating directories already mapped via settings parsing or custom DSLs.
+    for dir in build_dirs {
+        let canon_dir = canonical(&dir);
+        if claimed.contains(&canon_dir) {
             continue;
         }
-        let has_build =
-            dir.join("build.gradle.kts").is_file() || dir.join("build.gradle").is_file();
-        if has_build && has_source_layout(dir) {
+        if has_source_layout(&dir) {
             if let Ok(rel) = dir.strip_prefix(root) {
                 let gpath = format!(
                     ":{}",
@@ -292,7 +321,7 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                         .collect::<Vec<_>>()
                         .join(":")
                 );
-                modules.entry(gpath).or_insert_with(|| dir.to_path_buf());
+                modules.entry(gpath).or_insert_with(|| dir.clone());
             }
         }
     }
@@ -423,6 +452,25 @@ fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bo
                         .extend(deps.iter().cloned());
                 }
                 for id in ids {
+                    direct.entry(id).or_default().extend(deps.iter().cloned());
+                }
+            }
+
+            // Precompiled script plugins (`foo.gradle.kts` in `src/main/kotlin`) register the
+            // plugin id `<package>.<file name>` implicitly, with no `gradlePlugin` block.
+            if p.file_name()
+                .map_or(false, |n| n.to_string_lossy().ends_with(".gradle.kts"))
+            {
+                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+                let stem = stem.strip_suffix(".gradle").unwrap_or(stem);
+                let pkg = regex_package_decl()
+                    .captures(&text)
+                    .map(|c| c[1].to_string());
+                let id = match pkg {
+                    Some(pkg) if !pkg.is_empty() => format!("{pkg}.{stem}"),
+                    _ => stem.to_string(),
+                };
+                if !id.is_empty() {
                     direct.entry(id).or_default().extend(deps.iter().cloned());
                 }
             }
@@ -1172,6 +1220,95 @@ fn named_brace_blocks(text: &str) -> Vec<(String, usize, usize)> {
     blocks
 }
 
+/// Apply `project(":old").name = "new"` renames to a Gradle project path, preserving any
+/// suffix below the renamed project. Longest-prefix match keeps this deterministic.
+fn apply_project_renames(p: &str, rename_map: &FxHashMap<String, String>) -> String {
+    let mut best: Option<(&String, &String)> = None;
+    for (old, new) in rename_map {
+        let matches = p == old || p.starts_with(&format!("{old}:"));
+        if matches && best.map_or(true, |(bo, _)| old.len() > bo.len()) {
+            best = Some((old, new));
+        }
+    }
+    if let Some((old, new)) = best {
+        if p == old {
+            return format!(":{new}");
+        }
+        return format!(":{new}:{}", &p[old.len() + 1..]);
+    }
+    p.to_string()
+}
+
+/// Projects declared through a custom settings DSL built on Kotlin operators, e.g. ktor:
+///
+/// ```text
+/// projects {
+///     server {
+///         +"ktor-server-core"
+///         +"ktor-server-jetty" including { +"ktor-server-jetty-test-http2" }
+///         nested("ktor-server-plugins") { +"ktor-server-auth" }
+///     }
+/// }
+/// ```
+///
+/// Returns `(project name, nested directory prefix)` pairs. The Gradle project path is the flat
+/// `:<name>` because the common `operator fun String.unaryPlus()` idiom forwards the bare name to
+/// `Settings.include(...)`; the prefix only hints at where the project directory lives.
+fn parse_custom_settings_projects(text: &str) -> Vec<(String, String)> {
+    let blocks = named_brace_blocks(text);
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: FxHashSet<String> = FxHashSet::default();
+    for cap in regex_plus_project().captures_iter(text) {
+        // Use the name's position: the match may start on the preceding `{`, which would
+        // otherwise exclude the very block the declaration lives in.
+        let pos = cap.get(1).map(|m| m.start()).unwrap_or(0);
+        let name = cap[1].to_string();
+        let mut enclosing: Vec<&(String, usize, usize)> = blocks
+            .iter()
+            .filter(|(_, open, close)| *open < pos && pos < *close)
+            .collect();
+        enclosing.sort_by_key(|(_, open, close)| close - open);
+        enclosing.reverse();
+        let mut prefix: Vec<String> = Vec::new();
+        for (bname, open, _) in enclosing {
+            match bname.as_str() {
+                // `nested("prefix") { ... }` blocks have no identifier name.
+                "" => {
+                    if let Some(arg) = last_nested_arg(&text[..*open]) {
+                        prefix.push(arg);
+                    }
+                }
+                "projects" | "include" => {}
+                // `+"parent" including { +"child" }` nests the child under the parent dir.
+                "including" => {
+                    if let Some(parent) = last_plus_name(&text[..*open]) {
+                        prefix.push(parent);
+                    }
+                }
+                other => prefix.push(other.to_string()),
+            }
+        }
+        if seen.insert(name.clone()) {
+            out.push((name, prefix.join("/")));
+        }
+    }
+    out
+}
+
+fn last_plus_name(text: &str) -> Option<String> {
+    regex_plus_project()
+        .captures_iter(text)
+        .last()
+        .map(|c| c[1].to_string())
+}
+
+fn last_nested_arg(text: &str) -> Option<String> {
+    regex_nested_arg()
+        .captures_iter(text)
+        .last()
+        .map(|c| c[1].to_string())
+}
+
 fn parse_version_catalogs(root: &Path) -> VersionCatalog {
     let mut cat = VersionCatalog::default();
     let gradle_dir = root.join("gradle");
@@ -1554,6 +1691,16 @@ fn regex_project_name() -> &'static Regex {
     })
 }
 
+fn regex_plus_project() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"(?m)(?:^|[;{}])\s*\+\s*["']([^"']+)["']"#).unwrap())
+}
+
+fn regex_nested_arg() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"\bnested\s*\(\s*["']([^"']+)["']"#).unwrap())
+}
+
 fn regex_quoted_str() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r#"["']([^"']+)["']"#).unwrap())
@@ -1636,6 +1783,11 @@ fn regex_plugin_apply() -> &'static Regex {
 fn regex_plugin_alias() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r#"alias\s*\(\s*libs\.plugins\.([A-Za-z0-9_.\-]+)\s*\)"#).unwrap())
+}
+
+fn regex_package_decl() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?m)^\s*package\s+([A-Za-z0-9_.]+)").unwrap())
 }
 
 fn regex_java_class_name() -> &'static Regex {
@@ -2232,4 +2384,109 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         assert!(dirs.contains(&&expected), "source dirs: {dirs:?}");
     }
 
+    #[test]
+    fn custom_settings_project_dsl_uses_flat_gradle_paths() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"
+            include(":plain")
+            projects {
+                ktor-server {
+                    +"server-core"
+                    +"server-jetty" including {
+                        +"server-jetty-test-http2"
+                    }
+                    nested("plugins") {
+                        +"server-auth"
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        // KMP layout (`<module>/<sourceSet>/src`), no top-level `src/`.
+        for p in [
+            "plain",
+            "ktor-server/server-core",
+            "ktor-server/server-jetty",
+            "ktor-server/server-jetty/server-jetty-test-http2",
+            "ktor-server/plugins/server-auth",
+            // Decoy: same basename as `server-core`, so only the nested DSL prefix can
+            // pick the right directory.
+            "other/server-core",
+        ] {
+            let d = root.join(p);
+            std::fs::create_dir_all(d.join("common/src/kotlin")).unwrap();
+            std::fs::write(d.join("build.gradle.kts"), "").unwrap();
+            std::fs::write(d.join("common/src/kotlin/Foo.kt"), "class Foo").unwrap();
+        }
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let dir_of = |p: &str| {
+            model
+                .path_to_id
+                .get(p)
+                .map(|id| model.module(*id).unwrap().dir.clone())
+        };
+        let canon = |p: &str| std::fs::canonicalize(root.join(p)).unwrap();
+
+        assert_eq!(dir_of(":plain"), Some(canon("plain")));
+        assert_eq!(
+            dir_of(":server-core"),
+            Some(canon("ktor-server/server-core")),
+            "custom DSL project must use the flat Gradle path"
+        );
+        assert_eq!(
+            dir_of(":server-jetty-test-http2"),
+            Some(canon("ktor-server/server-jetty/server-jetty-test-http2")),
+            "`including {{ ... }}` nests only the directory"
+        );
+        assert_eq!(
+            dir_of(":server-auth"),
+            Some(canon("ktor-server/plugins/server-auth")),
+            "`nested(\"prefix\")` nests only the directory"
+        );
+        assert!(
+            !model.path_to_id.contains_key(":ktor-server:server-core"),
+            "directory-derived path must not shadow the Gradle path"
+        );
+    }
+
+    #[test]
+    fn precompiled_script_convention_plugin_deps_are_applied() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":app", ":core:nav")"#,
+        )
+        .unwrap();
+        for p in ["app", "core/nav"] {
+            std::fs::create_dir_all(root.join(p).join("src/main/kotlin")).unwrap();
+            std::fs::write(root.join(p).join("build.gradle.kts"), "").unwrap();
+        }
+        let cb = root.join("build-logic/convention/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(&cb).unwrap();
+        std::fs::write(
+            cb.join("feature.gradle.kts"),
+            "package com.ex\ndependencies { \"api\"(project(\":core:nav\")) }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"plugins { id("com.ex.feature") }"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let app = model.path_to_id[":app"];
+        let nav = model.path_to_id[":core:nav"];
+        let deps = &model.module(app).unwrap().deps;
+        assert!(
+            deps.iter().any(|d| d.target == nav && d.is_api),
+            "precompiled script convention plugin deps must be applied: {deps:?}"
+        );
+    }
 }
