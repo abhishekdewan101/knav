@@ -2667,4 +2667,81 @@ public class User {
         );
     }
 
+
+    #[test]
+    fn hover_signature_generic_functions_and_constructors() {
+        use knav_syntax::{
+            DeclKind, DeclModifiers, DeclSummary, ParamSummary, TextSpan, Visibility,
+        };
+
+        let base = |kind: DeclKind, name: &str| DeclSummary {
+            name: name.to_string(),
+            fqn: format!("p.{name}"),
+            kind,
+            visibility: Visibility::Public,
+            modifiers: DeclModifiers::default(),
+            parent_idx: None,
+            receiver_type: None,
+            type_params: Vec::new(),
+            type_param_spans: Vec::new(),
+            params: Vec::new(),
+            return_type: None,
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc: None,
+            name_span: TextSpan::default(),
+            full_span: TextSpan::default(),
+        };
+
+        // #85: space after the type-parameter list, before receiver/name.
+        let mut ext = base(DeclKind::Function, "secondOrNull");
+        ext.type_params = vec!["T".to_string()];
+        ext.receiver_type = Some("List<T>".to_string());
+        ext.return_type = Some("T?".to_string());
+        assert_eq!(
+            format_decl_signature(&ext),
+            "fun <T> List<T>.secondOrNull(): T?"
+        );
+
+        let mut generic = base(DeclKind::Function, "transform");
+        generic.type_params = vec!["T".to_string(), "R".to_string()];
+        generic.params = vec![
+            ParamSummary {
+                name: "x".to_string(),
+                type_ref: Some("T".to_string()),
+                has_default: false,
+                is_vararg: false,
+                span: TextSpan::default(),
+            },
+            ParamSummary {
+                name: "f".to_string(),
+                type_ref: Some("(T) -> R".to_string()),
+                has_default: false,
+                is_vararg: false,
+                span: TextSpan::default(),
+            },
+        ];
+        generic.return_type = Some("R".to_string());
+        assert_eq!(
+            format_decl_signature(&generic),
+            "fun <T, R> transform(x: T, f: (T) -> R): R"
+        );
+
+        // #87: constructors never render a return type (the field stores the class name).
+        let mut ctor = base(DeclKind::Constructor, "More");
+        ctor.type_params = vec!["T".to_string()];
+        ctor.params = vec![ParamSummary {
+            name: "value".to_string(),
+            type_ref: Some("T".to_string()),
+            has_default: false,
+            is_vararg: false,
+            span: TextSpan::default(),
+        }];
+        ctor.return_type = Some("More".to_string());
+        assert_eq!(
+            format_decl_signature(&ctor),
+            "constructor <T> More(value: T)"
+        );
+    }
+
 }

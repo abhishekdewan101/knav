@@ -6,6 +6,8 @@ use knav_binary::BinaryClassKind;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
 use knav_syntax::{DeclKind, DeclSummary, OccKind, SourceLanguage, TextSpan};
 
+use crate::types::TypeExpr;
+
 #[derive(Debug, Clone)]
 pub struct HoverInfo {
     pub markdown: String,
@@ -296,12 +298,22 @@ pub fn format_decl_signature(d: &DeclSummary) -> String {
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            let ret = d
-                .return_type
-                .as_deref()
-                .map(|r| format!(": {r}"))
-                .unwrap_or_default();
-            format!("{pfx}{kw} {tparams}{recv}{}({params}){ret}", d.name)
+            // A type-parameter list must be separated from the receiver/name: `fun <T> List<T>.x()`.
+            let tp = if tparams.is_empty() {
+                String::new()
+            } else {
+                format!("{tparams} ")
+            };
+            // Constructors have no return type in Kotlin or Java (`return_type` stores the class name).
+            let ret = if d.kind == DeclKind::Constructor {
+                String::new()
+            } else {
+                d.return_type
+                    .as_deref()
+                    .map(|r| format!(": {r}"))
+                    .unwrap_or_default()
+            };
+            format!("{pfx}{kw} {tp}{recv}{}({params}){ret}", d.name)
         }
         DeclKind::Property | DeclKind::Field => {
             let ret = d
@@ -378,21 +390,7 @@ pub fn inlay_hints(
             .find(|(_, d)| d.full_span.contains_byte(lb.decl_span.start_byte))
             .map(|(i, _)| i as u32);
         if let Some(ty) = infer_local_binding_type(idx, file_id, lb, enc, 0) {
-            let simple = ty.simple_base();
-            if !simple.is_empty() && simple != "Unit" {
-                let label = if ty.args.is_empty() {
-                    format!(": {simple}{}", if ty.nullable { "?" } else { "" })
-                } else {
-                    format!(
-                        ": {simple}<{}>{}",
-                        ty.args
-                            .iter()
-                            .map(|a| a.rsplit('.').next().unwrap_or(a))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        if ty.nullable { "?" } else { "" }
-                    )
-                };
+            if let Some(label) = type_hint_label(&ty) {
                 hints.push(InlayTypeHint {
                     line: lb.decl_span.end_line,
                     col: lb.decl_span.end_col,
@@ -469,11 +467,7 @@ pub fn inlay_hints_with_source(
         let param_meta: Vec<(String, bool)> =
             match resolve_occurrence_with_mode(idx, file_id, occ, ResolveMode::Strict) {
                 Some(ResolvedTarget::WorkspaceDecl(did)) => {
-                    let d = idx.decl(did);
-                    d.params
-                        .iter()
-                        .map(|p| (p.name.clone(), p.is_vararg))
-                        .collect()
+                    workspace_call_params(idx, did, args.len())
                 }
                 Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
                     let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
@@ -556,6 +550,166 @@ pub fn inlay_hints_with_source(
     hints
 }
 
+/// Render a TYPE inlay hint label, suppressing unresolved type variables and erased types.
+/// `T`, `A`, `K`, `V`, `List<T>` or the erased `Function` are not types of the value, so an
+/// unresolvable inference result must produce no hint at all rather than a bogus one.
+fn type_hint_label(ty: &TypeExpr) -> Option<String> {
+    if has_unresolved_type_param(ty) {
+        return None;
+    }
+    let simple = ty.simple_base();
+    if simple.is_empty() || simple == "Unit" || simple == "Function" {
+        return None;
+    }
+    let suffix = if ty.nullable { "?" } else { "" };
+    if ty.args.is_empty() {
+        Some(format!(": {simple}{suffix}"))
+    } else {
+        Some(format!(
+            ": {simple}<{}>{suffix}",
+            ty.args
+                .iter()
+                .map(|a| a.rsplit('.').next().unwrap_or(a))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    }
+}
+
+fn has_unresolved_type_param(ty: &TypeExpr) -> bool {
+    let base = ty.simple_base();
+    if is_type_variable_name(base) || base == "Function" {
+        return true;
+    }
+    ty.args
+        .iter()
+        .any(|a| has_unresolved_type_param(&TypeExpr::parse(a)))
+}
+
+fn is_type_variable_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_uppercase() => {
+            chars.all(|c| c.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
+/// Pick the constructor/function parameter list that best matches a call's argument count.
+/// Primary constructors live on the class declaration while secondary constructors are members,
+/// so a Java/Kotlin `new Foo(a, b, c, d)` must match the 4-arg secondary constructor rather than
+/// always painting the primary constructor's parameters.
+fn workspace_call_params(idx: &WorkspaceIndex, did: DeclId, arg_count: usize) -> Vec<(String, bool)> {
+    let d = idx.decl(did);
+    let mut candidates: Vec<&DeclSummary> = vec![d];
+    if d.kind.is_type() {
+        for &m in idx.members_of(did) {
+            let md = idx.decl(m);
+            if md.kind == DeclKind::Constructor {
+                candidates.push(md);
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .min_by_key(|c| param_list_penalty(&c.params, arg_count))
+        .map(|c| c.params.iter().map(|p| (p.name.clone(), p.is_vararg)).collect())
+        .unwrap_or_default()
+}
+
+fn param_list_penalty(params: &[knav_syntax::ParamSummary], arg_count: usize) -> usize {
+    let required = params
+        .iter()
+        .filter(|p| !p.has_default && !p.is_vararg)
+        .count();
+    let has_vararg = params.iter().any(|p| p.is_vararg);
+    if arg_count < required {
+        return required - arg_count + 2;
+    }
+    if !has_vararg && arg_count > params.len() {
+        return arg_count - params.len() + 2;
+    }
+    params.len().abs_diff(arg_count)
+}
+
+/// Heuristic angle-bracket open detection for call arguments. Requires a type-like preceding
+/// token and a matching `>` before the next top-level `,`/`)`, so `a < b, c` stays a comparison.
+fn looks_like_type_args(bytes: &[u8], open: usize) -> bool {
+    let mut j = open;
+    while j > 0 && bytes[j - 1].is_ascii_whitespace() {
+        j -= 1;
+    }
+    if j == 0 {
+        return false;
+    }
+    let prev = bytes[j - 1];
+    if !(prev.is_ascii_alphanumeric()
+        || matches!(prev, b'_' | b'>' | b']' | b')' | b'?'))
+    {
+        return false;
+    }
+    let mut k = open + 1;
+    while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+        k += 1;
+    }
+    if k < bytes.len() && bytes[k] == b'=' {
+        return false;
+    }
+
+    // Bounded lookahead: find the matching `>` before a top-level separator. The bound keeps the
+    // scan O(1) per `<`, so argument extraction stays O(N) over the file.
+    const LOOKAHEAD_LIMIT: usize = 1024;
+    let end = bytes.len().min(open + LOOKAHEAD_LIMIT);
+    let mut depth = 1i32;
+    let mut pd = 0i32;
+    let mut p = open + 1;
+    let mut in_str = false;
+    let mut in_char = false;
+    while p < end {
+        let b = bytes[p];
+        if in_str {
+            if b == b'\\' {
+                p += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            p += 1;
+            continue;
+        }
+        if in_char {
+            if b == b'\\' {
+                p += 2;
+                continue;
+            }
+            if b == b'\'' {
+                in_char = false;
+            }
+            p += 1;
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'\'' => in_char = true,
+            b'(' => pd += 1,
+            b')' if pd > 0 => pd -= 1,
+            b'<' => depth += 1,
+            b'>' if !(p > 0 && bytes[p - 1] == b'-') => {
+                depth -= 1;
+                if depth == 0 {
+                    return true;
+                }
+            }
+            b')' | b';' | b'{' if depth == 1 => return false,
+            _ => {}
+        }
+        p += 1;
+    }
+    false
+}
+
 fn extract_positional_arg_spans(
     text: &str,
     open_paren: usize,
@@ -566,6 +720,9 @@ fn extract_positional_arg_spans(
     let mut dp = 1i32;
     let mut db = 0i32;
     let mut dk = 0i32;
+    // Angle-bracket depth for explicit generic type arguments (`empty<String, String?>()`).
+    // A comma inside `<...>` is a type-argument separator, never a call-argument separator.
+    let mut da = 0i32;
     let mut in_str = false;
     let mut in_raw_str = false;
     let mut in_char = false;
@@ -670,7 +827,11 @@ fn extract_positional_arg_spans(
             b'}' => db -= 1,
             b'[' => dk += 1,
             b']' => dk -= 1,
-            b',' if dp == 1 && db == 0 && dk == 0 => {
+            b'<' if da > 0 => da += 1,
+            b'<' if looks_like_type_args(bytes, i) => da += 1,
+            // `->` contains `>`: it must never close a type-argument list.
+            b'>' if da > 0 && !(i > 0 && bytes[i - 1] == b'-') => da -= 1,
+            b',' if dp == 1 && db == 0 && dk == 0 && da == 0 => {
                 push_arg_seg(text, seg_start, i, is_kotlin, &mut out);
                 seg_start = i + 1;
             }

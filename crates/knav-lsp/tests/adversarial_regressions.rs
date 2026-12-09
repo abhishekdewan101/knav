@@ -9137,3 +9137,282 @@ fn completion_override_substitutes_generic_supertype_arguments() {
         "binary override stub did not substitute Comparator<String>: {ins:?}"
     );
 }
+
+fn package_line_col_of(src: &str, needle: &str) -> (u32, u32) {
+    let off = src.find(needle).expect("needle in source");
+    let before = &src[..off];
+    let line = before.matches('\n').count() as u32;
+    let col = off - before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    (line, col as u32)
+}
+
+#[test]
+fn package_inlay_hints_lexing_generics_java_ctors_types_and_range() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    let kt_src = r#"package com.ex
+
+fun draw(width: Int, height: Int) {}
+fun pair(ch: Char, limit: Int) {}
+fun take(text: String, count: Int) {}
+fun consume(map: Map<String, Int>, other: Int) {}
+fun <K, V> emptyMap(): Map<K, V> = TODO()
+fun <T> wrap(t: T): List<T> = listOf(t)
+fun make(): Int = 1
+
+fun demo() {
+    draw(
+        // w, h
+        100,
+        200,
+    )
+    pair(',', 2)
+    take("""raw, string""", 3)
+    consume(emptyMap<String, Int>(), 1)
+    unknownObj.draw(1, 2)
+    val genericValue = emptyMap<String, Int>()
+    val lambdaValue = { 1 }
+    val wrapped = wrap(1)
+    val concrete = make()
+}
+"#;
+    let kt_path = kt.join("Main.kt");
+    std::fs::write(&kt_path, kt_src).unwrap();
+
+    let java_src = r#"package com.ex;
+public class JavaCtor {
+    public JavaCtor(int first, String second) {}
+    void demo() {
+        new JavaCtor(1, "x");
+    }
+}
+"#;
+    let java_path = jv.join("JavaCtor.java");
+    std::fs::write(&java_path, java_src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let uri = path_to_uri(&kt_path).unwrap();
+    let all = engine
+        .handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(Position::new(0, 0), Position::new(1000, 0)),
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+
+    let label = |h: &InlayHint| match &h.label {
+        InlayHintLabel::String(s) => s.clone(),
+        _ => String::new(),
+    };
+    let on_line = |l: u32| -> Vec<String> {
+        all.iter()
+            .filter(|h| h.position.line == l)
+            .map(label)
+            .collect()
+    };
+
+    // #29: comments with commas/parens never split args or receive hints.
+    let draw_line = package_line_col_of(kt_src, "draw(").0 + 1;
+    let draw_first_arg = package_line_col_of(kt_src, "        100,").0;
+    let draw_second_arg = package_line_col_of(kt_src, "        200,").0;
+    assert_eq!(on_line(draw_first_arg), vec!["width ="], "comment must not shift hints");
+    assert_eq!(on_line(draw_second_arg), vec!["height ="]);
+    assert!(!on_line(draw_line).iter().any(|l| l.contains("h =") || l.contains("w =")));
+
+    // #29: char literal comma and triple-quoted raw string are not argument separators.
+    let pair_line = package_line_col_of(kt_src, "    pair(',', 2)").0;
+    assert_eq!(on_line(pair_line), vec!["ch =", "limit ="]);
+    let take_line = package_line_col_of(kt_src, "    take(").0;
+    assert_eq!(on_line(take_line), vec!["text =", "count ="]);
+
+    // #90: comma inside explicit generic type arguments does not split arguments.
+    let consume_line = package_line_col_of(kt_src, "    consume(").0;
+    let consume_src = kt_src.lines().nth(consume_line as usize).unwrap();
+    let consume_hints: Vec<(u32, String)> = all
+        .iter()
+        .filter(|h| h.position.line == consume_line)
+        .map(|h| (h.position.character, label(h)))
+        .collect();
+    assert!(
+        consume_hints.contains(&(consume_src.find("emptyMap").unwrap() as u32, "map =".to_string()))
+            && consume_hints.contains(&(consume_src.rfind(", 1)").unwrap() as u32 + 2, "other =".to_string())),
+        "generic type-argument comma must not shift argument indexes: {consume_hints:?}"
+    );
+    assert!(
+        !consume_hints.iter().any(|(c, l)| *c == consume_src.find("Int").unwrap() as u32 && l == "other ="),
+        "hint painted on a type argument: {consume_hints:?}"
+    );
+
+    // #29: unresolved receiver gets zero hints under Strict resolution.
+    let unknown_line = package_line_col_of(kt_src, "    unknownObj.draw").0;
+    assert!(on_line(unknown_line).is_empty(), "unresolved receiver must not get bogus hints");
+
+    // #91: never render bare type variables or the erased `Function` marker.
+    for marker in [
+        "    val genericValue",
+        "    val lambdaValue",
+        "    val wrapped",
+    ] {
+        let l = package_line_col_of(kt_src, marker).0;
+        for lbl in on_line(l) {
+            assert!(
+                !lbl.contains(": T")
+                    && !lbl.contains(": K")
+                    && !lbl.contains(": V")
+                    && !lbl.contains("Function")
+                    && !lbl.contains("<T")
+                    && !lbl.contains("<K"),
+                "bogus TYPE hint {lbl:?} on {marker}"
+            );
+        }
+    }
+    let concrete_line = package_line_col_of(kt_src, "    val concrete").0;
+    assert!(
+        on_line(concrete_line).iter().any(|l| l == ": Int"),
+        "concrete inferred hint must survive: {:?}",
+        on_line(concrete_line)
+    );
+
+    // #92: Java `new Foo(...)` gets constructor parameter hints (`param:` form).
+    let juri = path_to_uri(&java_path).unwrap();
+    let jh = engine
+        .handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri: juri },
+            range: Range::new(Position::new(0, 0), Position::new(100, 0)),
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+    let jline = package_line_col_of(java_src, "        new JavaCtor").0;
+    let jlabels: Vec<String> = jh
+        .iter()
+        .filter(|h| h.position.line == jline)
+        .map(label)
+        .collect();
+    assert_eq!(jlabels, vec!["first:", "second:"], "Java ctor hints missing");
+
+    // #93: full (line, character) half-open range filtering; empty range yields nothing.
+    let hint = all
+        .iter()
+        .find(|h| h.position.line == concrete_line)
+        .expect("concrete hint");
+    let empty = engine
+        .handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(hint.position, hint.position),
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+    assert!(empty.is_empty(), "empty range must return no hints, got {empty:?}");
+    let ends_at_line_start = engine
+        .handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(Position::new(0, 0), Position::new(concrete_line, 0)),
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+    assert!(
+        !ends_at_line_start.iter().any(|h| h.position.line == concrete_line),
+        "end line is exclusive"
+    );
+    let contains_hint = engine
+        .handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri },
+            range: Range::new(Position::new(concrete_line, 0), hint.position),
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+    assert!(
+        !contains_hint.iter().any(|h| h.position == hint.position),
+        "hint at exclusive end must be excluded"
+    );
+}
+
+#[test]
+fn package_semantic_tokens_type_param_declaration_and_local_function() {
+    use knav_resolve::semantic_tokens::*;
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    let kt_src = "package com.ex\n\nfun outer() {\n    fun inner(x: Int): Int = x + 1\n    println(inner(1))\n}\n\nclass GenericBox<T : Any> {\n    fun <R> identity(r: R): R = r\n}\n";
+    std::fs::write(kt.join("LocalFun.kt"), kt_src).unwrap();
+    let java_src =
+        "package com.ex;\npublic class JBox<T> {\n    public <R> R id(R r) { return r; }\n}\n";
+    std::fs::write(jv.join("JBox.java"), java_src).unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let p = std::fs::canonicalize(kt.join("LocalFun.kt")).unwrap();
+    let fid = engine.index.file_id_for_path(&p).unwrap();
+    let toks = collect_semantic_tokens(&engine.index, fid);
+
+    // #89: local function is `function`, not `method`.
+    let (il, ic) = package_line_col_of(kt_src, "inner(x: Int)");
+    let inner = toks
+        .iter()
+        .find(|t| t.span.start_line == il && t.span.start_col == ic)
+        .expect("inner token");
+    assert_eq!(inner.token_type, TOK_FUNCTION, "local function must be TOK_FUNCTION");
+
+    // #86: type-parameter declarations carry `declaration`, references do not.
+    let (tl, tc) = package_line_col_of(kt_src, "T : Any");
+    let t = toks
+        .iter()
+        .find(|t| t.span.start_line == tl && t.span.start_col == tc)
+        .expect("T decl token");
+    assert_ne!(t.modifiers & MOD_DECLARATION, 0, "class type parameter declaration");
+    let (rl, rc) = package_line_col_of(kt_src, "R> identity");
+    let r = toks
+        .iter()
+        .find(|t| t.span.start_line == rl && t.span.start_col == rc)
+        .expect("R decl token");
+    assert_ne!(r.modifiers & MOD_DECLARATION, 0, "function type parameter declaration");
+    let (ref_l, ref_c) = package_line_col_of(kt_src, "r: R)");
+    let r_ref = toks
+        .iter()
+        .find(|t| t.span.start_line == ref_l && t.span.start_col == ref_c + 3)
+        .expect("R reference token");
+    assert_eq!(r_ref.modifiers & MOD_DECLARATION, 0, "reference is not a declaration");
+
+    // #86: Java type parameters share the same branch.
+    let jp = std::fs::canonicalize(jv.join("JBox.java")).unwrap();
+    let jfid = engine.index.file_id_for_path(&jp).unwrap();
+    let jtoks = collect_semantic_tokens(&engine.index, jfid);
+    for needle in ["T>", "R> R id"] {
+        let (l, c) = package_line_col_of(java_src, needle);
+        let tok = jtoks
+            .iter()
+            .find(|t| t.span.start_line == l && t.span.start_col == c)
+            .unwrap_or_else(|| panic!("Java type parameter token {needle}"));
+        assert_ne!(tok.modifiers & MOD_DECLARATION, 0, "Java type param {needle}");
+    }
+}
