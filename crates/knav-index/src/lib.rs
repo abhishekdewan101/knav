@@ -1948,4 +1948,39 @@ mod tests {
         assert!(third.name_to_decls.contains_key("betaTwoX"));
         assert!(!third.name_to_decls.contains_key("alphaOne"));
     }
+
+    /// #24: a fully warm build (zero freshly parsed files) must not re-serialize the workspace
+    /// cache. Serializing would copy every cached `ParsedFileSummary` into a second in-memory
+    /// buffer only to write back identical bytes.
+    #[test]
+    fn workspace_cache_is_not_rewritten_on_fully_warm_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("A.kt");
+        fs::write(&file, "package com.example\nclass Warm\n").unwrap();
+
+        let model = single_module_model(root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: true,
+            index_binaries: false,
+            static_project_only: true,
+        };
+
+        let first = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        assert_eq!(first.last_stats.parsed_fresh, 1);
+        let cache_path = root.join(".knav/cache/workspace_files.bin");
+        let cold_bytes = fs::read(&cache_path).unwrap();
+
+        let second = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        assert_eq!(second.last_stats.cache_hits, 1);
+        assert_eq!(second.last_stats.parsed_fresh, 0);
+        assert!(second.name_to_decls.contains_key("Warm"));
+        assert_eq!(
+            fs::read(&cache_path).unwrap(),
+            cold_bytes,
+            "fully warm build must not rewrite the workspace cache"
+        );
+    }
 }
