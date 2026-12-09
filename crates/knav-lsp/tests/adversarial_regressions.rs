@@ -8405,3 +8405,315 @@ fun use(c: Config): Boolean {
         "shared-import property rename must be rejected instead of half-renaming"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Completion package (#94 #95 #96 #97 #98)
+// ---------------------------------------------------------------------------
+
+fn cursor_after(src: &str, line_substr: &str, marker: &str) -> (u32, u32) {
+    for (i, line) in src.lines().enumerate() {
+        if line.contains(line_substr) {
+            let p = line
+                .find(marker)
+                .unwrap_or_else(|| panic!("marker {marker:?} not on {line:?}"));
+            return (i as u32, (p + marker.len()) as u32);
+        }
+    }
+    panic!("line containing {line_substr:?} not found")
+}
+
+fn complete_at_uri(
+    eng: &mut LspEngine,
+    uri: &lsp_types::Uri,
+    line: u32,
+    col: u32,
+) -> Vec<CompletionItem> {
+    let req = Request {
+        id: RequestId::from(1),
+        method: "textDocument/completion".to_string(),
+        params: serde_json::to_value(CompletionParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(line, col),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: None,
+        })
+        .unwrap(),
+    };
+    let resp = dispatch_request(eng, req);
+    let val = resp.response_result.expect("completion ok");
+    let list: CompletionList = serde_json::from_value(val).unwrap();
+    list.items
+}
+
+fn labels(items: &[CompletionItem]) -> Vec<&str> {
+    items.iter().map(|i| i.label.as_str()).collect()
+}
+
+/// #94: string/char literal receivers must behave like `String`/`Char` receivers.
+#[test]
+fn completion_string_and_char_literal_receivers() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = r#"package com.ex
+fun f() { "x". }
+fun g() { 'c'. }
+fun h() { "x".len }
+"#;
+    std::fs::write(kt.join("Main.kt"), src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&kt.join("Main.kt")).unwrap();
+
+    let (l, c) = cursor_after(src, "\"x\". }", "\"x\".");
+    let items = complete_at_uri(&mut engine, &uri, l, c);
+    let ls = labels(&items);
+    assert!(ls.contains(&"length"), "String literal receiver missed length: {ls:?}");
+    assert!(ls.contains(&"substring"), "String literal receiver missed substring: {ls:?}");
+
+    let (l, c) = cursor_after(src, "'c'. }", "'c'.");
+    let items = complete_at_uri(&mut engine, &uri, l, c);
+    let ls = labels(&items);
+    assert!(!ls.is_empty(), "Char literal receiver returned nothing");
+
+    let (l, c) = cursor_after(src, "\"x\".len", "\"x\".len");
+    let items = complete_at_uri(&mut engine, &uri, l, c);
+    let ls = labels(&items);
+    assert!(ls.contains(&"length"), "prefixed literal receiver missed length: {ls:?}");
+}
+
+/// #95: smart-cast members at the end of brace-less when/if branch expressions.
+#[test]
+fn completion_smart_cast_at_end_of_braceless_branch() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = r#"package com.ex
+open class ZqBase
+class ZqSub : ZqBase() { fun zzzMember() {} }
+fun f(b: ZqBase) { when (b) { is ZqSub -> b. } }
+fun g(b: ZqBase) { if (b is ZqSub) b. }
+fun h(b: ZqBase) { when (b) { is ZqSub -> { b. } } }
+"#;
+    std::fs::write(kt.join("Main.kt"), src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&kt.join("Main.kt")).unwrap();
+
+    for (line_sub, marker) in [
+        ("is ZqSub -> b. }", "-> b."),
+        ("if (b is ZqSub) b.", "b is ZqSub) b."),
+        ("is ZqSub -> { b.", "{ b."),
+    ] {
+        let (l, c) = cursor_after(src, line_sub, marker);
+        let items = complete_at_uri(&mut engine, &uri, l, c);
+        let ls = labels(&items);
+        assert!(
+            ls.contains(&"zzzMember"),
+            "smart cast member missing for {line_sub:?}: {ls:?}"
+        );
+    }
+}
+
+/// #96: Java `this.` / `super.` at end of expression while typing.
+#[test]
+fn completion_java_this_and_super_at_eol() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = r#"package com.ex;
+class ZqA { int zqField; void zqMethod() { this. } }
+class ZqB extends ZqA { void other() { super. } }
+"#;
+    std::fs::write(jv.join("Main.java"), src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&jv.join("Main.java")).unwrap();
+
+    let (l, c) = cursor_after(src, "this.", "this.");
+    let items = complete_at_uri(&mut engine, &uri, l, c);
+    let ls = labels(&items);
+    assert!(ls.contains(&"zqField"), "Java this. missed field: {ls:?}");
+    assert!(ls.contains(&"zqMethod"), "Java this. missed method: {ls:?}");
+
+    let (l, c) = cursor_after(src, "super.", "super.");
+    let items = complete_at_uri(&mut engine, &uri, l, c);
+    let ls = labels(&items);
+    assert!(ls.contains(&"zqField"), "Java super. missed inherited field: {ls:?}");
+    assert!(ls.contains(&"zqMethod"), "Java super. missed inherited method: {ls:?}");
+}
+
+/// #97: expected-type completion for expression-bodied functions and getters.
+#[test]
+fn completion_expected_type_for_expression_bodied_function_and_getter() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = concat!(
+        "package com.ex\n",
+        "enum class ZqE { AAA, BBB }\n",
+        "fun zqFun(): ZqE =",
+        "\nval zqP: ZqE get() =",
+        "\n",
+    );
+    std::fs::write(kt.join("Main.kt"), src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&kt.join("Main.kt")).unwrap();
+
+    for line_sub in ["fun zqFun(): ZqE =", "val zqP: ZqE get() ="] {
+        let (l, c) = cursor_after(src, line_sub, line_sub);
+        let items = complete_at_uri(&mut engine, &uri, l, c);
+        let ls = labels(&items);
+        assert!(
+            ls.iter().any(|l| *l == "ZqE.AAA" || *l == "AAA"),
+            "expected-type enum entry missing for {line_sub:?}: {ls:?}"
+        );
+        assert!(
+            ls.iter().any(|l| *l == "ZqE.BBB" || *l == "BBB"),
+            "expected-type enum entry missing for {line_sub:?}: {ls:?}"
+        );
+    }
+}
+
+/// #98: override stubs substitute generic supertype arguments.
+#[test]
+fn completion_override_substitutes_generic_supertype_arguments() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let ksrc = concat!(
+        "package com.ex\n",
+        "interface ZqI<T> { fun zqM(t: T): T }\n",
+        "class ZqImpl : ZqI<String> {\n",
+        "    override fun ",
+        "\n}\n",
+    );
+    std::fs::write(kt.join("Main.kt"), ksrc).unwrap();
+    let jsrc = concat!(
+        "package com.ex;\n",
+        "import java.util.Comparator;\n",
+        "class ZqJ implements Comparator<String> {\n",
+        "    @Override public ",
+        "\n}\n",
+    );
+    std::fs::write(jv.join("Main.java"), jsrc).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    engine.index.binary.classes.push(BinaryClass {
+        fqn: "java.util.Comparator".to_string(),
+        simple_name: "Comparator".to_string(),
+        package: "java.util".to_string(),
+        kind: BinaryClassKind::Interface,
+        super_fqn: None,
+        interfaces: Vec::new(),
+        members: vec![BinaryMember::new(
+            "compare",
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            vec!["T".to_string(), "T".to_string()],
+            vec!["a".to_string(), "b".to_string()],
+            &[],
+            "Int",
+        )],
+        ctor_params: Vec::new(),
+        type_params: vec!["T".to_string()],
+        typealiases: Vec::new(),
+        jar_id: knav_binary::BUILTIN_JAR_ID,
+    });
+    engine.index.binary.rebuild_maps();
+
+    let kuri = path_to_uri(&kt.join("Main.kt")).unwrap();
+    let (l, c) = cursor_after(ksrc, "override fun ", "override fun ");
+    let items = complete_at_uri(&mut engine, &kuri, l, c);
+    let item = items
+        .iter()
+        .find(|i| i.label == "zqM")
+        .unwrap_or_else(|| panic!("zqM missing: {:?}", labels(&items)));
+    let ins = item.insert_text.as_deref().unwrap_or("");
+    assert!(
+        ins.contains("t: String): String"),
+        "override stub did not substitute I<String>: {ins:?}"
+    );
+    assert!(!ins.contains("T"), "raw type parameter leaked: {ins:?}");
+
+    let juri = path_to_uri(&jv.join("Main.java")).unwrap();
+    let (l, c) = cursor_after(jsrc, "@Override public ", "@Override public ");
+    let items = complete_at_uri(&mut engine, &juri, l, c);
+    let item = items
+        .iter()
+        .find(|i| i.label == "compare")
+        .unwrap_or_else(|| panic!("compare missing: {:?}", labels(&items)));
+    let ins = item.insert_text.as_deref().unwrap_or("");
+    assert!(
+        ins.contains("a: String") && ins.contains("b: String"),
+        "binary override stub did not substitute Comparator<String>: {ins:?}"
+    );
+}
