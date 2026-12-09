@@ -1,7 +1,8 @@
 use crate::resolve::{
     ResolveMode, ResolvedTarget, TargetIdentity, collect_receiver_simple_names,
-    enclosing_instance_type_chain, expand_typealias, is_subtype_of, resolve_at,
-    resolve_at_with_mode, resolve_occurrence_with_mode, resolve_type_target_with_mode,
+    enclosing_instance_type_chain, expand_typealias, is_subtype_of, property_jvm_names,
+    resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode, resolve_type_target_with_mode,
+    to_java_getter, to_java_is_getter, to_java_setter,
 };
 use crate::types::TypeExpr;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
@@ -374,11 +375,31 @@ pub fn find_references_for_decl(
     // Collect equivalent declarations across override chains (interface method <-> overrides)
     let equivalent_decls = collect_override_family(idx, target_decl);
 
-    // Gather candidate files via O(1) inverted index (+ any import aliases!)
+    // Gather candidate files via O(1) inverted index (+ any import aliases and Java
+    // accessor/synthetic names for Kotlin properties: `getValue`, `setValue`, `isActive`, ...).
+    let mut search_names: Vec<String> = vec![target_name.clone()];
+    if matches!(decl.kind, DeclKind::Property | DeclKind::Field) {
+        for n in [
+            to_java_getter(&target_name),
+            to_java_is_getter(&target_name),
+            to_java_setter(&target_name),
+        ] {
+            if !search_names.contains(&n) {
+                search_names.push(n);
+            }
+        }
+        for n in property_jvm_names(idx, target_decl) {
+            if !search_names.contains(&n) {
+                search_names.push(n);
+            }
+        }
+    }
     let mut candidate_set: FxHashSet<FileId> = FxHashSet::default();
-    if let Some(files) = idx.ident_to_files.get(&target_name) {
-        for &fid in files {
-            candidate_set.insert(fid);
+    for name in &search_names {
+        if let Some(files) = idx.ident_to_files.get(name) {
+            for &fid in files {
+                candidate_set.insert(fid);
+            }
         }
     }
     if let Some(alias_files) = idx.alias_to_files.get(&target_name) {
@@ -449,8 +470,9 @@ pub fn find_references_for_decl(
 
             let mut local = Vec::new();
             for occ in &f.summary.occurrences {
-                let name_matches =
-                    occ.name == target_name || local_alias == Some(occ.name.as_str());
+                let name_matches = occ.name == target_name
+                    || local_alias == Some(occ.name.as_str())
+                    || search_names.iter().any(|n| n == &occ.name);
                 if !name_matches {
                     continue;
                 }
@@ -1772,26 +1794,54 @@ pub fn plan_rename(
 
     // Do not overwrite aliased usages (`import Foo as Bar`), external library files,
     // or shared `import` lines when other overloads of the same FQN still exist.
-    let mut raw_edits: Vec<RenameEdit> = refs
-        .into_iter()
-        .filter(|r| {
-            let f = idx.file(r.file_id);
-            if f.is_external {
-                return false;
+    // Java call sites of Kotlin properties are accessor-named (`getValue`), so map them to the
+    // renamed accessor (`getAmount`) instead of dropping them (which would break Java callers).
+    let target_is_property = match &target {
+        ResolvedTarget::WorkspaceDecl(did) => {
+            matches!(idx.decl(*did).kind, DeclKind::Property | DeclKind::Field)
+        }
+        _ => false,
+    };
+    let mut raw_edits: Vec<RenameEdit> = Vec::new();
+    for r in refs {
+        let f = idx.file(r.file_id);
+        if f.is_external {
+            continue;
+        }
+        let occ_name = f
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.span == r.span)
+            .map(|o| o.name.clone());
+        let new_text = match occ_name.as_deref() {
+            Some(n) if n == target_orig_name => new_name.to_string(),
+            Some(n) if target_is_property && n == to_java_getter(&target_orig_name) => {
+                to_java_getter(new_name)
             }
-            if let Some(occ) = f.summary.occurrences.iter().find(|o| o.span == r.span) {
-                if occ.name != target_orig_name {
-                    return false;
-                }
+            Some(n) if target_is_property && n == to_java_is_getter(&target_orig_name) => {
+                to_java_is_getter(new_name)
             }
-            true
-        })
-        .map(|r| RenameEdit {
+            Some(n) if target_is_property && n == to_java_setter(&target_orig_name) => {
+                to_java_setter(new_name)
+            }
+            Some(n)
+                if target_is_property
+                    && matches!(&target, ResolvedTarget::WorkspaceDecl(did)
+                        if property_jvm_names(idx, *did).iter().any(|j| j == n)) =>
+            {
+                return Err(format!(
+                    "Cannot safely rename `{target_orig_name}`: a Java call site uses @JvmName accessor `{n}`"
+                ));
+            }
+            _ => continue,
+        };
+        raw_edits.push(RenameEdit {
             path: r.path,
             span: r.span,
-            new_text: new_name.to_string(),
-        })
-        .collect();
+            new_text,
+        });
+    }
 
     // Sort, dedup, and guarantee strictly non-overlapping edits per file!
     raw_edits.sort_by(|a, b| {
