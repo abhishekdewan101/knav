@@ -482,6 +482,207 @@ public class JBox<T> {
                 && d.params.len() == 1)
         );
     }
+
+    #[test]
+    fn issue13_context_parameters_are_extracted_from_modifiers() {
+        let kt = r#"package com.demo
+
+context(context: IrMetroContext, _: IrBuilderWithScope)
+fun convert(): String = context.name
+
+context(MyScope)
+fun legacyCtx() {}
+
+context(ClassCtx)
+class Owner
+
+context(PropCtx)
+val prop: Int get() = 0
+"#;
+        let p = kotlin::parse_kotlin(kt);
+
+        let ctx = p
+            .locals
+            .iter()
+            .find(|l| l.name == "context")
+            .expect("context parameter binding");
+        assert_eq!(ctx.declared_type.as_deref(), Some("IrMetroContext"));
+        assert!(ctx.is_param);
+        assert!(
+            p.occurrences
+                .iter()
+                .any(|o| o.name == "context" && o.kind == OccKind::DeclName)
+        );
+        assert!(
+            !p.locals.iter().any(|l| l.name == "_"),
+            "underscore context parameters must not be bound"
+        );
+
+        for ty in ["IrMetroContext", "IrBuilderWithScope", "MyScope", "ClassCtx", "PropCtx"] {
+            assert!(
+                p.occurrences
+                    .iter()
+                    .any(|o| o.name == ty && o.kind == OccKind::TypeRef),
+                "expected TypeRef for {ty}, got {:?}",
+                p.occurrences
+                    .iter()
+                    .filter(|o| o.kind == OccKind::TypeRef)
+                    .map(|o| o.name.as_str())
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn issue15_type_parameter_declarations_have_decl_names_and_spans() {
+        let kt = r#"package com.demo
+
+annotation class MyAnn
+
+class Box<State : Any> {
+    fun <R> map(fn: (State) -> R): Box<R> = TODO()
+}
+
+fun <T> pick(x: T): T where T : @MyAnn Comparable<T> = x
+
+val <T> List<T>.secondOrNull: T? get() = getOrNull(1)
+
+typealias Pair2<A, B> = Pair<A, B>
+"#;
+        let p = kotlin::parse_kotlin(kt);
+
+        for (decl_name, tp) in [
+            ("Box", "State"),
+            ("map", "R"),
+            ("secondOrNull", "T"),
+            ("Pair2", "A"),
+        ] {
+            let d = p.decls.iter().find(|d| d.name == decl_name).unwrap();
+            assert!(
+                d.type_params.iter().any(|t| t == tp),
+                "{decl_name} should own type parameter {tp}, got {:?}",
+                d.type_params
+            );
+            assert!(
+                d.type_param_spans.iter().any(|(n, _)| n == tp),
+                "{decl_name} should record a span for {tp}"
+            );
+            assert!(
+                p.occurrences
+                    .iter()
+                    .any(|o| o.name == tp && o.kind == OccKind::DeclName),
+                "{tp} declaration should emit DeclName"
+            );
+        }
+        let pair2 = p.decls.iter().find(|d| d.name == "Pair2").unwrap();
+        assert_eq!(pair2.type_params, vec!["A", "B"]);
+        assert_eq!(pair2.type_param_spans.len(), 2);
+        assert!(
+            p.occurrences
+                .iter()
+                .any(|o| o.name == "Any" && o.kind == OccKind::TypeRef),
+            "type parameter bounds must still emit TypeRef"
+        );
+        assert!(
+            p.occurrences
+                .iter()
+                .any(|o| o.name == "MyAnn" && o.kind == OccKind::AnnotationRef),
+            "annotations on where-clause type constraints must be indexed"
+        );
+    }
+
+    #[test]
+    fn issue16_constructors_anonymous_objects_and_lazy_delegates() {
+        let kt = r#"package com.demo
+
+class Person(val name: String, val age: Int) {
+    constructor(name: String) : this(name = name, age = 0)
+}
+
+val listener = object : OnClickListener {
+    override fun onClick() {}
+}
+
+val repo by lazy { UserRepo() }
+"#;
+        let p = kotlin::parse_kotlin(kt);
+
+        assert!(
+            p.decls.iter().any(|d| d.kind == DeclKind::Constructor
+                && d.name == "Person"
+                && d.params.len() == 1),
+            "secondary constructor should be a DeclKind::Constructor"
+        );
+        assert!(
+            p.occurrences.iter().any(|o| o.name == "name"
+                && o.kind == OccKind::NamedArg
+                && o.callee_hint.as_deref() == Some("Person")),
+            "`: this(name = name)` should emit NamedArg"
+        );
+
+        let anon = p
+            .decls
+            .iter()
+            .find(|d| d.name == "AnonymousObject")
+            .unwrap();
+        assert_eq!(
+            anon.name_span.start_line, anon.name_span.end_line,
+            "anonymous object name_span must be just the `object` keyword"
+        );
+        let listener = p.decls.iter().find(|d| d.name == "listener").unwrap();
+        assert_eq!(
+            listener.init_hint,
+            Some(InitExprHint::KnownType("OnClickListener".to_string()))
+        );
+        let repo = p.decls.iter().find(|d| d.name == "repo").unwrap();
+        assert_eq!(
+            repo.init_hint,
+            Some(InitExprHint::Chain {
+                segments: vec!["UserRepo()".to_string()],
+                last_is_call: true,
+            })
+        );
+    }
+
+    #[test]
+    fn issue44_primary_constructor_annotations_are_indexed() {
+        let kt = r#"package probe
+
+annotation class MyAnn
+
+class Foo @MyAnn constructor(val x: Int)
+
+class Bar {
+    @MyAnn
+    constructor(y: Int)
+}
+
+class Baz {
+    @MyAnn
+    lateinit var z: String
+}
+"#;
+        let p = kotlin::parse_kotlin(kt);
+
+        let ann_refs: Vec<_> = p
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "MyAnn" && o.kind == OccKind::AnnotationRef)
+            .collect();
+        assert_eq!(
+            ann_refs.len(),
+            3,
+            "primary, secondary and property annotations must all be indexed, got {ann_refs:?}"
+        );
+        let primary_line = kt
+            .lines()
+            .position(|l| l.contains("class Foo"))
+            .unwrap() as u32;
+        assert!(
+            ann_refs.iter().any(|o| o.span.start_line == primary_line),
+            "primary constructor annotation must be indexed at its own line"
+        );
+    }
 }
 
 #[cfg(test)]
