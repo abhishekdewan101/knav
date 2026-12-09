@@ -1016,4 +1016,361 @@ fun f() {
         }
     }
 
+    fn resolve_ws(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        line: u32,
+        col: u32,
+        expected: &str,
+    ) {
+        match resolve_at(idx, fid, line, col) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, expected, "wrong target at {line}:{col}")
+            }
+            other => panic!("expected {expected} at {line}:{col}, got {other:?}"),
+        }
+    }
+
+    /// #49 / #104: `apply`, `run` and `with` introduce workspace receivers as implicit dispatch
+    /// scopes, for both regular members and member extensions.
+    #[test]
+    fn apply_run_with_workspace_receivers_are_dispatch_scopes() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Host {
+    fun member(): Int = 1
+}
+fun Host.extMember(): Int = 2
+
+fun use(h: Host) {
+    h.apply {
+        member()
+        extMember()
+    }
+    h.run {
+        member()
+    }
+    with(h) {
+        member()
+        extMember()
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 9, 8, "p.Host.member");
+        resolve_ws(&idx, fid, 10, 8, "p.extMember");
+        resolve_ws(&idx, fid, 13, 8, "p.Host.member");
+        resolve_ws(&idx, fid, 16, 8, "p.Host.member");
+        resolve_ws(&idx, fid, 17, 8, "p.extMember");
+    }
+
+    /// #65: a user-defined receiver-lambda parameter is a dispatch scope and wins over an outer
+    /// receiver with a same-named member.
+    #[test]
+    fn user_defined_receiver_lambda_is_dispatch_scope() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Builder {
+    fun logging(block: () -> Unit) {}
+    fun rules(block: () -> Unit) {}
+    fun config(block: () -> Unit) {}
+}
+
+fun build(init: Builder.() -> Unit): Unit = Builder().apply(init)
+
+class Outer {
+    fun config() {}
+    fun use() {
+        build {
+            logging { }
+            rules { }
+            config { }
+        }
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 14, 12, "p.Builder.logging");
+        resolve_ws(&idx, fid, 15, 12, "p.Builder.rules");
+        resolve_ws(&idx, fid, 16, 12, "p.Builder.config");
+    }
+
+    /// #50: context parameters and legacy context receivers are implicit dispatch scopes.
+    #[test]
+    fn context_parameters_and_legacy_context_receivers_are_dispatch_scopes() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Ctx {
+    fun hi(): Int = 1
+}
+
+context(c: Ctx)
+fun newContextParams() {
+    hi()
+}
+
+context(Ctx)
+fun legacyContextReceivers() {
+    hi()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 8, 4, "p.Ctx.hi");
+        resolve_ws(&idx, fid, 13, 4, "p.Ctx.hi");
+    }
+
+    /// #105: regular members (not only member extensions) of a receiver-lambda scope resolve.
+    #[test]
+    fn regular_members_of_receiver_lambda_scope_resolve() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class BoxScope {
+    val maxWidth: Int = 1
+}
+fun BoxWithConstraints(content: BoxScope.() -> Unit) {}
+
+fun use() {
+    BoxWithConstraints {
+        val w = maxWidth
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 9, 17, "p.BoxScope.maxWidth");
+    }
+
+    /// #106: `item` in a lazy scope resolves to `LazyListScope.item`, so `LazyItemScope`
+    /// members are in scope even when an unrelated same-named function exists.
+    #[test]
+    fn lazy_item_scope_members_resolve_despite_unrelated_item_function() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun use() {
+    LazyColumn {
+        item {
+            val w = fillParentMaxWidth
+        }
+    }
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "androidx.compose.foundation.lazy.LazyListScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member(
+                        "item",
+                        true,
+                        None,
+                        &[("content", "androidx.compose.foundation.lazy.LazyItemScope.() -> Unit")],
+                        &[],
+                        "Unit",
+                    )],
+                ),
+                mk_binary_class(
+                    "androidx.compose.foundation.lazy.LazyItemScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member(
+                        "fillParentMaxWidth",
+                        false,
+                        None,
+                        &[],
+                        &[],
+                        "Int",
+                    )],
+                ),
+                mk_binary_class(
+                    "androidx.compose.foundation.text.contextmenu.builder.TextContextMenuBuilderScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member("item", true, None, &[], &[], "Unit")],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 4, 8) {
+            Some(ResolvedTarget::BinarySymbol {
+                ref fqn,
+                ref member_name,
+            }) => {
+                assert_eq!(fqn, "androidx.compose.foundation.lazy.LazyListScope");
+                assert_eq!(member_name.as_deref(), Some("item"));
+            }
+            other => panic!("expected LazyListScope.item, got {other:?}"),
+        }
+        match resolve_at(&idx, fid, 5, 21) {
+            Some(ResolvedTarget::BinarySymbol {
+                ref fqn,
+                ref member_name,
+            }) => {
+                assert_eq!(fqn, "androidx.compose.foundation.lazy.LazyItemScope");
+                assert_eq!(member_name.as_deref(), Some("fillParentMaxWidth"));
+            }
+            other => panic!("expected LazyItemScope.fillParentMaxWidth, got {other:?}"),
+        }
+    }
+
+    /// #110: inherited instance members of `object` / `companion object` qualifiers resolve.
+    #[test]
+    fn object_and_companion_inherited_members_resolve_via_type_qualifier() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+open class Base0 { open fun hello(): String = "base" }
+
+object Singleton : Base0() {
+    fun own() {}
+}
+
+class Host {
+    companion object : Base0()
+}
+
+fun use() {
+    Singleton.hello()
+    Host.hello()
+    Host.Companion.hello()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 13, 14, "p.Base0.hello");
+        resolve_ws(&idx, fid, 14, 9, "p.Base0.hello");
+        resolve_ws(&idx, fid, 15, 19, "p.Base0.hello");
+    }
+
+    /// #64: source enums expose the implicit `Enum` members and generated statics.
+    #[test]
+    fn source_enum_exposes_enum_members_and_generated_statics() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+enum class Color {
+    RED, GREEN;
+    fun ordinalPlus(): Int = this.ordinal
+}
+
+fun test(c: Color) {
+    val n = c.name
+    val o = c.ordinal
+    val cmp = c.compareTo(Color.RED)
+    val vs = Color.values()
+    val vo = Color.valueOf("RED")
+    val es = Color.entries
+    val names = Color.entries.map { it.name }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let expect_member =
+            |line: u32, col: u32, member: &str| match resolve_at(&idx, fid, line, col) {
+                Some(ResolvedTarget::BinarySymbol {
+                    member_name: Some(ref m),
+                    ..
+                }) => assert_eq!(m, member, "wrong member at {line}:{col}"),
+                other => panic!("expected {member} at {line}:{col}, got {other:?}"),
+            };
+        expect_member(4, 36, "ordinal");
+        expect_member(8, 14, "name");
+        expect_member(9, 14, "ordinal");
+        expect_member(10, 16, "compareTo");
+        expect_member(11, 19, "values");
+        expect_member(12, 19, "valueOf");
+        expect_member(13, 19, "entries");
+        // `entries` carries the enum element type, so `it.name` resolves to the enum's implicit member.
+        expect_member(14, 40, "name");
+    }
+
+    /// #105: regular binary members of a decoded lambda receiver (`flow { emit(...) }`) resolve.
+    #[test]
+    fn regular_binary_members_of_lambda_receiver_scope_resolve() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+import kotlinx.coroutines.flow.flow
+
+fun use() {
+    flow {
+        emit(1)
+    }
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "kotlinx.coroutines.flow.FlowCollector",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member(
+                        "emit",
+                        true,
+                        None,
+                        &[("value", "Any?")],
+                        &[],
+                        "Unit",
+                    )],
+                ),
+                mk_binary_class(
+                    "kotlinx.coroutines.flow.FlowKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "flow",
+                        true,
+                        None,
+                        &[(
+                            "block",
+                            "kotlinx.coroutines.flow.FlowCollector<T>.() -> Unit",
+                        )],
+                        &[],
+                        "kotlinx.coroutines.flow.Flow<T>",
+                    )],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 5, 8) {
+            Some(ResolvedTarget::BinarySymbol {
+                ref fqn,
+                ref member_name,
+            }) => {
+                assert_eq!(fqn, "kotlinx.coroutines.flow.FlowCollector");
+                assert_eq!(member_name.as_deref(), Some("emit"));
+            }
+            other => panic!("expected FlowCollector.emit, got {other:?}"),
+        }
+    }
 }
