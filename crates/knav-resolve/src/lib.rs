@@ -36,7 +36,7 @@ pub use types::TypeExpr;
 mod tests {
     use super::*;
     use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
-    use knav_index::{BuildOptions, WorkspaceIndex};
+    use knav_index::{BuildOptions, WorkspaceIndex, canonicalize_best_effort};
     use tempfile::tempdir;
 
     fn build_multi_module_fixture() -> (tempfile::TempDir, WorkspaceIndex) {
@@ -665,6 +665,129 @@ fun make() = Foo("x")
     fn add_binary_classes(idx: &mut WorkspaceIndex, classes: Vec<BinaryClass>) {
         idx.binary.classes.extend(classes);
         idx.binary.rebuild_maps();
+    }
+
+    fn complete_after_marker(
+        idx: &WorkspaceIndex,
+        path_suffix: &str,
+        source: &str,
+        marker: &str,
+    ) -> Vec<String> {
+        let fid = *idx
+            .path_to_file
+            .iter()
+            .find(|(p, _)| p.to_string_lossy().ends_with(path_suffix))
+            .map(|(_, id)| id)
+            .expect("indexed file");
+        let line_idx = source
+            .lines()
+            .position(|l| l.contains(marker))
+            .expect("marker line") as u32;
+        let line = source.lines().nth(line_idx as usize).unwrap();
+        let col = (line.find(marker).unwrap() + marker.len()) as u32;
+        complete_at(idx, fid, source, line_idx, col)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect()
+    }
+
+    /// #125: name completion must keep the same prefix / camelCase / substring / package
+    /// results while using the sorted index instead of scanning `name_to_decls`.
+    #[test]
+    fn completion_name_index_preserves_prefix_camel_substring_and_package_sets() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/q/Models.kt",
+                r#"package q
+
+class QueueItem
+class QueryBuilder
+class NiaIconToggleButton
+class ContentPadding
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/Local.kt",
+                r#"package p
+
+class LocalThing
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                r#"package p
+import q.*
+
+fun use() {
+    val a = Qu
+    val b = NiaBtn
+    val c = ggle
+    val d = zzz
+    val e = Loc
+}
+"#,
+            ),
+        ]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+
+        let prefix = complete_after_marker(&idx, "p/Use.kt", &source, "val a = Qu");
+        assert!(prefix.iter().any(|l| l == "QueueItem"), "{prefix:?}");
+        assert!(prefix.iter().any(|l| l == "QueryBuilder"), "{prefix:?}");
+
+        let camel = complete_after_marker(&idx, "p/Use.kt", &source, "val b = NiaBtn");
+        assert!(camel.iter().any(|l| l == "NiaIconToggleButton"), "{camel:?}");
+
+        let substring = complete_after_marker(&idx, "p/Use.kt", &source, "val c = ggle");
+        assert!(
+            substring.iter().any(|l| l == "NiaIconToggleButton"),
+            "{substring:?}"
+        );
+
+        let none = complete_after_marker(&idx, "p/Use.kt", &source, "val d = zzz");
+        for l in [
+            "QueueItem",
+            "QueryBuilder",
+            "NiaIconToggleButton",
+            "ContentPadding",
+            "LocalThing",
+        ] {
+            assert!(!none.iter().any(|n| n == l), "unexpected {l} in {none:?}");
+        }
+        // The no-match prefix takes the O(1) empty range, never the full declaration map.
+        let next = idx
+            .completion_index
+            .names
+            .range::<str, _>((
+                std::ops::Bound::Included("zzz"),
+                std::ops::Bound::Unbounded,
+            ))
+            .next();
+        assert!(next.is_none() || !next.unwrap().0.starts_with("zzz"));
+
+        let same_pkg = complete_after_marker(&idx, "p/Use.kt", &source, "val e = Loc");
+        assert!(same_pkg.iter().any(|l| l == "LocalThing"), "{same_pkg:?}");
+    }
+
+    /// #125: the completion prefix/bigram/char indexes must follow incremental
+    /// file edits (add then remove a declaration) just like `name_to_decls`.
+    #[test]
+    fn completion_index_tracks_incremental_updates() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            "package p\n\nclass AlphaOne\n",
+        )]);
+        let path = canonicalize_best_effort(&tmp.path().join("app/src/main/kotlin/p/A.kt"));
+
+        let added = "package p\n\nclass AlphaOne\nclass BetaTwo\nfun use() {\n    val b = Bet\n}\n";
+        idx.update_file(&path, added).unwrap();
+        let labels = complete_after_marker(&idx, "p/A.kt", added, "val b = Bet");
+        assert!(labels.iter().any(|l| l == "BetaTwo"), "{labels:?}");
+
+        let removed = "package p\n\nclass AlphaOne\nfun use() {\n    val b = Bet\n}\n";
+        idx.update_file(&path, removed).unwrap();
+        let labels = complete_after_marker(&idx, "p/A.kt", removed, "val b = Bet");
+        assert!(!labels.iter().any(|l| l == "BetaTwo"), "{labels:?}");
     }
 
     fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
