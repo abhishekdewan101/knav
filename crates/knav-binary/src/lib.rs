@@ -41,6 +41,10 @@ pub const MEMBER_IS_SUSPEND: u8 = 1 << 2;
 pub const MEMBER_IS_COMPOSABLE: u8 = 1 << 3;
 pub const MEMBER_IS_MUTABLE: u8 = 1 << 4;
 pub const MEMBER_IS_ENUM_ENTRY: u8 = 1 << 5;
+/// The member has a concrete implementation (Java 8+ interface `default` method, or a
+/// non-abstract method/field on a class). Used by `Implement missing members` to avoid
+/// offering stubs for already-implemented binary members (#80).
+pub const MEMBER_IS_DEFAULT: u8 = 1 << 6;
 
 pub const BUILTIN_JAR_ID: u32 = u32::MAX;
 
@@ -164,6 +168,13 @@ impl BinaryMember {
     #[inline]
     pub fn is_enum_entry(&self) -> bool {
         (self.flags & MEMBER_IS_ENUM_ENTRY) != 0
+    }
+
+    /// True when this binary member already has a concrete implementation (default interface
+    /// method or concrete class member), so an `override` stub must not be offered for it.
+    #[inline]
+    pub fn has_default_impl(&self) -> bool {
+        (self.flags & MEMBER_IS_DEFAULT) != 0
     }
 
     #[inline]
@@ -1496,23 +1507,27 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                 .map(|kf| kf.name.as_str())
                 .unwrap_or(clean_name);
 
-            members.push(
-                BinaryMember::new(
-                    member_name,
-                    true,
-                    is_static,
-                    is_suspend,
-                    is_composable,
-                    false,
-                    false,
-                    receiver_type.clone(),
-                    params,
-                    param_names,
-                    &param_defaults,
-                    return_type.clone(),
-                )
-                .with_vararg_mask(vararg_mask),
-            );
+            let mut member = BinaryMember::new(
+                member_name,
+                true,
+                is_static,
+                is_suspend,
+                is_composable,
+                false,
+                false,
+                receiver_type.clone(),
+                params,
+                param_names,
+                &param_defaults,
+                return_type.clone(),
+            )
+            .with_vararg_mask(vararg_mask);
+            // Record concrete implementations (Java 8+ interface `default` methods and
+            // non-abstract class methods) so `Implement missing members` never stubs them (#80).
+            if (m.access_flags & classfile::ACC_ABSTRACT) == 0 && !is_static {
+                member.flags |= MEMBER_IS_DEFAULT;
+            }
+            members.push(member);
 
             // For Kotlin FileFacades (*Kt), extension/top-level properties like `Int.dp`, `Double.dp`,
             // `Float.dp`, `WindowInsets.safeDrawing`, or `ViewModel.viewModelScope` compile to static

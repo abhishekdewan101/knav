@@ -8405,3 +8405,211 @@ fun use(c: Config): Boolean {
         "shared-import property rename must be rejected instead of half-renaming"
     );
 }
+/// #80/#81/#82/#83/#84: `Implement missing members` must preserve varargs and method type
+/// parameters, keep same-arity overloads distinct, substitute function-type generic arguments,
+/// respect interface delegation, and ignore binary default/inherited implementations.
+#[test]
+fn batch6_implement_members_vararg_overloads_arrow_generics_delegation_and_binary_defaults() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember, MEMBER_IS_DEFAULT};
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    let src = r#"package com.ex
+
+interface VarargI {
+    fun log(vararg msgs: String)
+    fun <T> map(t: T): T
+}
+
+interface Over {
+    fun f(a: Int)
+    fun f(a: String)
+}
+
+interface Callback<A, B> {
+    fun onA(a: A)
+    fun onB(b: B)
+}
+
+interface G5 {
+    fun g()
+    fun h()
+}
+
+class V : VarargI
+class O : Over
+class Cb : Callback<(Int) -> Unit, String>
+class Foo5(delegate: G5) : G5 by delegate
+class Cmp : Comparator<Int> {
+    override fun compare(a: Int, b: Int): Int = a - b
+}
+class MyThread : Thread(), Runnable
+"#;
+    let src_path = kt.join("Members.kt");
+    std::fs::write(&src_path, src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let default_fn = |name: &str, params: Vec<&str>, ret: &str| {
+        let mut m = BinaryMember::new(
+            name.to_string(),
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            params.iter().map(|p| p.to_string()).collect(),
+            Vec::new(),
+            &[],
+            ret.to_string(),
+        );
+        m.flags |= MEMBER_IS_DEFAULT;
+        m
+    };
+    let abstract_fn = |name: &str, params: Vec<&str>, ret: &str| {
+        BinaryMember::new(
+            name.to_string(),
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            params.iter().map(|p| p.to_string()).collect(),
+            Vec::new(),
+            &[],
+            ret.to_string(),
+        )
+    };
+    engine.index.binary.classes.extend([
+        BinaryClass {
+            fqn: "java.util.Comparator".to_string(),
+            simple_name: "Comparator".to_string(),
+            package: "java.util".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![
+                abstract_fn("compare", vec!["T", "T"], "Int"),
+                default_fn("reversed", vec![], "Comparator"),
+                default_fn("thenComparing", vec!["Comparator"], "Comparator"),
+            ],
+            ctor_params: Vec::new(),
+            type_params: vec!["T".to_string()],
+            typealiases: Vec::new(),
+            jar_id: knav_binary::BUILTIN_JAR_ID,
+        },
+        BinaryClass {
+            fqn: "java.lang.Thread".to_string(),
+            simple_name: "Thread".to_string(),
+            package: "java.lang".to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![default_fn("run", vec![], "Unit")],
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: knav_binary::BUILTIN_JAR_ID,
+        },
+        BinaryClass {
+            fqn: "java.lang.Runnable".to_string(),
+            simple_name: "Runnable".to_string(),
+            package: "java.lang".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![abstract_fn("run", vec![], "Unit")],
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: knav_binary::BUILTIN_JAR_ID,
+        },
+    ]);
+    engine.index.binary.rebuild_maps();
+
+    let uri = path_to_uri(&src_path).unwrap();
+    let impl_actions = |engine: &mut LspEngine, line: u32| -> Vec<CodeAction> {
+        let pos = Position::new(line, 8);
+        engine
+            .handle_code_action(CodeActionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                range: Range::new(pos, pos),
+                context: CodeActionContext::default(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|c| match c {
+                CodeActionOrCommand::CodeAction(a)
+                    if a.title.starts_with("Implement missing members") =>
+                {
+                    Some(a)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let stub_text = |a: &CodeAction| {
+        a.edit.as_ref().unwrap().changes.as_ref().unwrap()[&uri][0]
+            .new_text
+            .clone()
+    };
+
+    // #81: vararg + method type parameter preserved.
+    let v = impl_actions(&mut engine, 22);
+    assert_eq!(v.len(), 1, "expected one vararg/map action: {v:?}");
+    assert_eq!(v[0].title, "Implement missing members (2)");
+    let vt = stub_text(&v[0]);
+    assert!(vt.contains("override fun log(vararg msgs: String)"), "{vt}");
+    assert!(vt.contains("override fun <T> map(t: T): T"), "{vt}");
+
+    // #82: same-arity overloads are both emitted.
+    let o = impl_actions(&mut engine, 23);
+    assert_eq!(o.len(), 1, "expected one overload action: {o:?}");
+    assert_eq!(o[0].title, "Implement missing members (2)");
+    let ot = stub_text(&o[0]);
+    assert!(ot.contains("override fun f(a: Int)"), "{ot}");
+    assert!(ot.contains("override fun f(a: String)"), "{ot}");
+
+    // #83: function type before a comma still substitutes A and B.
+    let cb = impl_actions(&mut engine, 24);
+    assert_eq!(cb.len(), 1, "expected one generic callback action: {cb:?}");
+    assert_eq!(cb[0].title, "Implement missing members (2)");
+    let cbt = stub_text(&cb[0]);
+    assert!(cbt.contains("override fun onA(a: (Int) -> Unit)"), "{cbt}");
+    assert!(cbt.contains("override fun onB(b: String)"), "{cbt}");
+
+    // #84: delegation already provides every G5 member.
+    assert!(
+        impl_actions(&mut engine, 25).is_empty(),
+        "delegated interface must not produce stubs"
+    );
+
+    // #80: Comparator defaults + compare override, and Thread.run inherited via Runnable, are complete.
+    assert!(
+        impl_actions(&mut engine, 26).is_empty(),
+        "Comparator<Int> is fully implemented"
+    );
+    assert!(
+        impl_actions(&mut engine, 29).is_empty(),
+        "Thread already implements Runnable.run"
+    );
+}
