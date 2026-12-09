@@ -2,7 +2,8 @@ pub mod classfile;
 pub mod kotlin_meta;
 
 use classfile::{
-    ACC_ANNOTATION, ACC_ENUM, ACC_FINAL, ACC_INTERFACE, ACC_PUBLIC, ACC_STATIC, ACC_VARARGS,
+    ACC_ANNOTATION, ACC_ENUM, ACC_FINAL, ACC_INTERFACE, ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC,
+    ACC_VARARGS,
     jvm_descriptor_to_kotlin, map_jvm_internal_to_kotlin, parse_class_file,
     parse_method_descriptor,
 };
@@ -566,6 +567,10 @@ impl BinaryIndex {
         drop(seen_fqns);
         self.classes.shrink_to_fit();
 
+        // Merge members of the real JDK/stdlib classes mapped onto synthetic Kotlin builtins
+        // (`kotlin.collections.List` <- `java.util.List`) instead of shadowing them (#47).
+        merge_mapped_jvm_members(&mut self.classes);
+
         let mut top_pkgs: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
         let mut sub_pkgs_set: FxHashMap<String, rustc_hash::FxHashSet<String>> =
             FxHashMap::default();
@@ -1054,6 +1059,72 @@ impl BinaryIndex {
     }
 }
 
+/// Kotlin builtin FQN -> JVM class it is mapped onto at runtime.
+const BUILTIN_JVM_COUNTERPARTS: &[(&str, &str)] = &[
+    ("kotlin.collections.Iterable", "java.lang.Iterable"),
+    ("kotlin.collections.Collection", "java.util.Collection"),
+    ("kotlin.collections.List", "java.util.List"),
+    ("kotlin.collections.MutableList", "java.util.List"),
+    ("kotlin.collections.Set", "java.util.Set"),
+    ("kotlin.collections.MutableSet", "java.util.Set"),
+    ("kotlin.collections.Map", "java.util.Map"),
+    ("kotlin.collections.MutableMap", "java.util.Map"),
+];
+
+/// Merge the members of real JVM classes (and their supertypes) into the synthetic Kotlin
+/// builtin classes that shadow them. A same-named synthetic member with no parameters is
+/// replaced by the real signature when one exists (e.g. `Map.get` -> `get(key)`).
+fn merge_mapped_jvm_members(classes: &mut [BinaryClass]) {
+    let by_fqn: FxHashMap<&str, usize> = classes
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.fqn.as_str(), i))
+        .collect();
+    let mut additions: Vec<(usize, Vec<BinaryMember>)> = Vec::new();
+    for &(kt_fqn, jvm_fqn) in BUILTIN_JVM_COUNTERPARTS {
+        let Some(&builtin_idx) = by_fqn.get(kt_fqn) else {
+            continue;
+        };
+        let mut real_members: Vec<BinaryMember> = Vec::new();
+        let mut visited = rustc_hash::FxHashSet::default();
+        let mut queue = vec![jvm_fqn.to_string()];
+        while let Some(fqn) = queue.pop() {
+            if !visited.insert(fqn.clone()) {
+                continue;
+            }
+            let Some(&i) = by_fqn.get(fqn.as_str()) else {
+                continue;
+            };
+            let cls = &classes[i];
+            real_members.extend(cls.members.iter().cloned());
+            if let Some(ref s) = cls.super_fqn {
+                queue.push(s.clone());
+            }
+            queue.extend(cls.interfaces.iter().cloned());
+        }
+        if !real_members.is_empty() {
+            additions.push((builtin_idx, real_members));
+        }
+    }
+    drop(by_fqn);
+    for (builtin_idx, real_members) in additions {
+        let cls = &mut classes[builtin_idx];
+        for rm in real_members {
+            if rm.name.starts_with('<') || rm.name.contains('$') {
+                continue;
+            }
+            match cls.members.iter_mut().find(|m| m.name == rm.name) {
+                Some(existing) => {
+                    if existing.param_types().is_empty() && !rm.param_types().is_empty() {
+                        *existing = rm;
+                    }
+                }
+                None => cls.members.push(rm),
+            }
+        }
+    }
+}
+
 fn load_or_index_jar(
     jar_path: &Path,
     sources_jar: Option<&PathBuf>,
@@ -1276,7 +1347,7 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
 
         // Methods
         for m in &parsed.methods {
-            if (m.access_flags & ACC_PUBLIC) == 0 {
+            if (m.access_flags & ACC_PUBLIC) == 0 || (m.access_flags & ACC_SYNTHETIC) != 0 {
                 continue;
             }
             if m.name == "<init>" {
@@ -1504,6 +1575,89 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                         }
                     }
                 }
+            }
+        }
+
+        // Reified/inline-only Kotlin functions are emitted as *private* JVM methods with no
+        // public forwarder in the facade class (e.g. `kotlin.test.assertFailsWith`, `assertIs`,
+        // `enumValues`). `@Metadata` still describes them, so materialize every metadata function
+        // that has no public JVM counterpart, without duplicating already-indexed methods (#40).
+        if let Some(ref km) = kt_meta {
+            for (fi, kf) in km.functions.iter().enumerate() {
+                if used_kt_funcs.contains(&fi) || kf.name.contains('$') || kf.name.starts_with('<') {
+                    continue;
+                }
+                let jvm_name = kf.jvm_name.as_deref().unwrap_or(&kf.name);
+                let expected_arity = kf.param_count + usize::from(kf.receiver_type.is_some());
+                let jvm_method = parsed.methods.iter().find(|m| {
+                    if m.name != jvm_name && strip_kotlin_mangle(&m.name) != kf.name {
+                        return false;
+                    }
+                    if let Some(sig) = kf.jvm_desc.as_deref() {
+                        if m.descriptor != sig {
+                            return false;
+                        }
+                    }
+                    let (ps, _) = parse_method_descriptor(&m.descriptor);
+                    let arity = ps
+                        .iter()
+                        .filter(|p| !p.ends_with("kotlin.coroutines.Continuation"))
+                        .count();
+                    arity == expected_arity
+                });
+                let Some(jm) = jvm_method else { continue };
+                // A public JVM method is indexed by the loop above already.
+                if (jm.access_flags & ACC_PUBLIC) != 0 {
+                    continue;
+                }
+                // Reified inline functions are generic by construction. Requiring an undeclared
+                // type variable keeps private non-generic implementation helpers out of the index
+                // while still materializing `assertFailsWith<T>`, `assertIs<T>`, `enumValues<T>`.
+                let mut sig_parts: Vec<&str> = Vec::new();
+                if let Some(r) = kf.receiver_type.as_deref() {
+                    sig_parts.push(r);
+                }
+                sig_parts.extend(kf.params.iter().filter_map(|p| p.ty.as_deref()));
+                if let Some(r) = kf.return_type.as_deref() {
+                    sig_parts.push(r);
+                }
+                if collect_stub_type_params(&sig_parts, &km.type_params).is_empty() {
+                    continue;
+                }
+                let param_types: Vec<String> = kf
+                    .params
+                    .iter()
+                    .map(|p| p.ty.clone().unwrap_or_else(|| "Any".to_string()))
+                    .collect();
+                let param_names: Vec<String> =
+                    kf.params.iter().map(|p| p.name.clone()).collect();
+                let param_defaults: Vec<bool> =
+                    kf.params.iter().map(|p| p.has_default).collect();
+                // Never emit a second member for a Kotlin signature we already indexed.
+                if members.iter().any(|m| {
+                    &*m.name == kf.name
+                        && m.receiver_type.as_deref() == kf.receiver_type.as_deref()
+                        && m.param_types().len() == param_types.len()
+                        && m.param_types().iter().zip(param_types.iter()).all(|(a, b)| {
+                            &**a == b.as_str() || erased_simple_name(a) == erased_simple_name(b)
+                        })
+                }) {
+                    continue;
+                }
+                members.push(BinaryMember::new(
+                    kf.name.clone(),
+                    true,
+                    (jm.access_flags & ACC_STATIC) != 0,
+                    kf.is_suspend,
+                    false,
+                    false,
+                    false,
+                    kf.receiver_type.clone(),
+                    param_types,
+                    param_names,
+                    &param_defaults,
+                    kf.return_type.clone().unwrap_or_else(|| "Any".to_string()),
+                ));
             }
         }
 
@@ -1898,9 +2052,22 @@ fn extract_from_sources_jar(
 
     // Fallback scan for multi-platform prefixes like `commonMain/kotlin/pkg/Foo.kt`
     if matched_entry.is_none() {
-        let kt_suffix = format!("/{stem}.kt");
-        let outer_kt_suffix = format!("/{outer}.kt");
-        let java_suffix = format!("/{outer}.java");
+        let mut suffixes = vec![
+            format!("/{stem}.kt"),
+            format!("/{outer}.kt"),
+            format!("/{outer}.java"),
+        ];
+        // k=5 multi-file part (`CollectionsKt___CollectionsKt` -> `_Collections.kt`): the KMP
+        // source root is a prefix, so the exact-path candidates above never match (#120).
+        if let Some((_, part)) = outer.split_once("__") {
+            let part_stem = part.strip_suffix("Kt").unwrap_or(part);
+            suffixes.push(format!("/{part_stem}.kt"));
+            let trimmed = part_stem.trim_start_matches('_');
+            if trimmed != part_stem && !trimmed.is_empty() {
+                suffixes.push(format!("/{trimmed}.kt"));
+            }
+            suffixes.push(format!("/{part}.kt"));
+        }
         let pkg_guard = format!("/{pkg_path}/");
         for i in 0..archive.len() {
             if let Ok(e) = archive.by_index(i) {
@@ -1908,11 +2075,7 @@ fn extract_from_sources_jar(
                 let pkg_ok = pkg_path.is_empty()
                     || n.contains(&pkg_guard)
                     || n.starts_with(&format!("{pkg_path}/"));
-                if pkg_ok
-                    && (n.ends_with(&kt_suffix)
-                        || n.ends_with(&outer_kt_suffix)
-                        || n.ends_with(&java_suffix))
-                {
+                if pkg_ok && suffixes.iter().any(|s| n.ends_with(s.as_str())) {
                     matched_entry = Some(n.to_string());
                     break;
                 }
@@ -1991,7 +2154,8 @@ fn generate_kotlin_stub(
     };
 
     if cls.kind != BinaryClassKind::FileFacade {
-        sb.push_str(&format!("{kw} {}", cls.simple_name));
+        let tps = format_type_params(&cls.type_params);
+        sb.push_str(&format!("{kw} {}{tps}", cls.simple_name));
         if let Some(ctor) = cls.ctor_params.iter().find(|c| !c.is_empty()) {
             let ps = ctor
                 .iter()
@@ -2039,8 +2203,23 @@ fn generate_kotlin_stub(
                 .as_deref()
                 .map(|r| format!("{r}."))
                 .unwrap_or_default();
+            // Declare every type variable the signature uses but the class does not own,
+            // so stubs stay valid Kotlin (`fun <R> CharSequence.map(...): List<R>`).
+            let mut sig_parts: Vec<&str> = Vec::new();
+            if let Some(r) = m.receiver_type.as_deref() {
+                sig_parts.push(r);
+            }
+            sig_parts.extend(m.param_types().iter().map(|t| &**t));
+            sig_parts.push(&m.return_type);
+            let fn_tps = collect_stub_type_params(&sig_parts, &cls.type_params);
+            let tps = format_type_params(&fn_tps);
+            let tps_prefix = if tps.is_empty() {
+                String::new()
+            } else {
+                format!("{tps} ")
+            };
             sb.push_str(&format!(
-                "{indent}{susp}fun {recv}{}({}): {}\n",
+                "{indent}{susp}fun {tps_prefix}{recv}{}({}): {}\n",
                 m.name,
                 m.format_params(),
                 m.return_type
@@ -2071,6 +2250,48 @@ fn generate_kotlin_stub(
         find_decl_line_in_str(&sb, member_name.unwrap_or(&cls.simple_name))
     };
     Some((stub_path, line))
+}
+
+fn format_type_params(tps: &[String]) -> String {
+    if tps.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", tps.join(", "))
+    }
+}
+
+/// Type-variable heuristic for stub rendering: a single uppercase letter (`T`, `R`, `K`)
+/// or an uppercase letter followed by digits (`T1`).
+fn is_stub_type_var(tok: &str) -> bool {
+    let bytes = tok.as_bytes();
+    if !bytes.first().map_or(false, |b| b.is_ascii_uppercase()) {
+        return false;
+    }
+    tok.len() == 1 || tok[1..].bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Collect undeclared type variables from rendered signature fragments in first-use order.
+fn collect_stub_type_params(sig_parts: &[&str], declared: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in sig_parts {
+        let mut token = String::new();
+        for ch in part.chars().chain(std::iter::once(' ')) {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                token.push(ch);
+                continue;
+            }
+            if !token.is_empty() {
+                if is_stub_type_var(&token)
+                    && !declared.iter().any(|d| d == &token)
+                    && !out.contains(&token)
+                {
+                    out.push(token.clone());
+                }
+                token.clear();
+            }
+        }
+    }
+    out
 }
 
 fn find_decl_line_in_file(path: &Path, symbol: &str) -> u32 {
@@ -2156,35 +2377,194 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         mk_mem("takeUnless", true, "Any?"),
     ];
 
-    let collection_members = vec![
-        mk_mem("size", false, "Int"),
-        mk_mem("isEmpty", true, "Boolean"),
-        mk_mem("isNotEmpty", true, "Boolean"),
-        mk_mem("contains", true, "Boolean"),
-        mk_mem("first", true, "Any"),
-        mk_mem("firstOrNull", true, "Any?"),
-        mk_mem("last", true, "Any"),
-        mk_mem("lastOrNull", true, "Any?"),
+    // Keep exactly one member per name: `lookup_member_in_binary_type` selects the first
+    // name match, so duplicates only add noise and memory.
+    let dedup_members = |mems: Vec<BinaryMember>| -> Vec<BinaryMember> {
+        let mut seen = rustc_hash::FxHashSet::default();
+        mems.into_iter()
+            .filter(|m| seen.insert(m.name.to_string()))
+            .collect()
+    };
+
+    let iterable_members = vec![
+        mk_mem("iterator", true, "Iterator"),
+        mk_mem("forEach", true, "Unit"),
+        mk_mem("forEachIndexed", true, "Unit"),
         mk_mem("map", true, "List"),
         mk_mem("mapNotNull", true, "List"),
+        mk_mem("mapIndexed", true, "List"),
         mk_mem("flatMap", true, "List"),
         mk_mem("filter", true, "List"),
         mk_mem("filterNot", true, "List"),
-        mk_mem("forEach", true, "Unit"),
-        mk_mem("forEachIndexed", true, "Unit"),
+        mk_mem("filterNotNull", true, "List"),
         mk_mem("any", true, "Boolean"),
         mk_mem("all", true, "Boolean"),
         mk_mem("none", true, "Boolean"),
         mk_mem("find", true, "Any?"),
+        mk_mem("findLast", true, "Any?"),
         mk_mem("count", true, "Int"),
+        mk_mem("sumOf", true, "Int"),
         mk_mem("sortedBy", true, "List"),
+        mk_mem("sortedByDescending", true, "List"),
+        mk_mem("sorted", true, "List"),
+        mk_mem("sortedDescending", true, "List"),
         mk_mem("distinct", true, "List"),
+        mk_mem("distinctBy", true, "List"),
         mk_mem("toList", true, "List"),
         mk_mem("toSet", true, "Set"),
+        mk_mem("toMutableList", true, "MutableList"),
         mk_mem("joinToString", true, "String"),
         mk_mem("associateBy", true, "Map"),
         mk_mem("groupBy", true, "Map"),
+        mk_mem("first", true, "Any"),
+        mk_mem("firstOrNull", true, "Any?"),
+        mk_mem("last", true, "Any"),
+        mk_mem("lastOrNull", true, "Any?"),
+        mk_mem("single", true, "Any"),
+        mk_mem("singleOrNull", true, "Any?"),
+        mk_mem("elementAt", true, "Any"),
+        mk_mem("elementAtOrNull", true, "Any?"),
+        mk_mem("indexOf", true, "Int"),
+        mk_mem("reduce", true, "Any"),
+        mk_mem("fold", true, "Any"),
+        mk_mem("maxOrNull", true, "Any?"),
+        mk_mem("minOrNull", true, "Any?"),
+        mk_mem("maxOf", true, "Any"),
+        mk_mem("minOf", true, "Any"),
+        mk_mem("chunked", true, "List"),
+        mk_mem("windowed", true, "List"),
+        mk_mem("zip", true, "List"),
+        mk_mem("withIndex", true, "Iterable"),
+        mk_mem("asSequence", true, "Sequence"),
+        mk_mem("take", true, "List"),
+        mk_mem("drop", true, "List"),
+        mk_mem("takeWhile", true, "List"),
+        mk_mem("dropWhile", true, "List"),
+        mk_mem("reversed", true, "List"),
+        mk_mem("partition", true, "Pair"),
+        mk_mem("requireNoNulls", true, "Iterable"),
     ];
+
+    let collection_members = dedup_members(
+        iterable_members
+            .iter()
+            .cloned()
+            .chain(vec![
+                mk_mem("size", false, "Int"),
+                mk_mem("isEmpty", true, "Boolean"),
+                mk_mem("isNotEmpty", true, "Boolean"),
+                mk_mem("contains", true, "Boolean"),
+                mk_mem("containsAll", true, "Boolean"),
+                mk_mem("orEmpty", true, "Collection"),
+            ])
+            .collect(),
+    );
+
+    let list_members = dedup_members(
+        collection_members
+            .iter()
+            .cloned()
+            .chain(vec![
+                mk_mem("get", true, "Any"),
+                mk_mem("getOrNull", true, "Any?"),
+                mk_mem("getOrElse", true, "Any"),
+                mk_mem("lastIndexOf", true, "Int"),
+                mk_mem("subList", true, "List"),
+                mk_mem("listIterator", true, "ListIterator"),
+                mk_mem("asReversed", true, "List"),
+                mk_mem("binarySearch", true, "Int"),
+            ])
+            .collect(),
+    );
+
+    let mutable_list_members = dedup_members(
+        list_members
+            .iter()
+            .cloned()
+            .chain(vec![
+                mk_mem("add", true, "Boolean"),
+                mk_mem("addAll", true, "Boolean"),
+                mk_mem("remove", true, "Boolean"),
+                mk_mem("removeAt", true, "Any"),
+                mk_mem("removeAll", true, "Boolean"),
+                mk_mem("retainAll", true, "Boolean"),
+                mk_mem("set", true, "Any"),
+                mk_mem("clear", true, "Unit"),
+                mk_mem("sort", true, "Unit"),
+                mk_mem("shuffle", true, "Unit"),
+            ])
+            .collect(),
+    );
+
+    let set_members = dedup_members(
+        collection_members
+            .iter()
+            .cloned()
+            .chain(vec![mk_mem("union", true, "Set"), mk_mem("intersect", true, "Set")])
+            .collect(),
+    );
+
+    let mutable_set_members = dedup_members(
+        set_members
+            .iter()
+            .cloned()
+            .chain(vec![
+                mk_mem("add", true, "Boolean"),
+                mk_mem("remove", true, "Boolean"),
+                mk_mem("clear", true, "Unit"),
+            ])
+            .collect(),
+    );
+
+    let map_members = vec![
+        mk_mem("size", false, "Int"),
+        mk_mem("keys", false, "Set"),
+        mk_mem("values", false, "Collection"),
+        mk_mem("entries", false, "Set"),
+        mk_mem("get", true, "Any?"),
+        mk_mem("getOrDefault", true, "Any?"),
+        mk_mem("getOrElse", true, "Any"),
+        mk_mem("containsKey", true, "Boolean"),
+        mk_mem("containsValue", true, "Boolean"),
+        mk_mem("isEmpty", true, "Boolean"),
+        mk_mem("isNotEmpty", true, "Boolean"),
+        mk_mem("forEach", true, "Unit"),
+        mk_mem("mapKeys", true, "Map"),
+        mk_mem("mapValues", true, "Map"),
+        mk_mem("filterKeys", true, "Map"),
+        mk_mem("filterValues", true, "Map"),
+        mk_mem("toList", true, "List"),
+        mk_mem("asIterable", true, "Iterable"),
+    ];
+
+    let mutable_map_members = dedup_members(
+        map_members
+            .iter()
+            .cloned()
+            .chain(vec![
+                mk_mem("put", true, "Any?"),
+                mk_mem("putAll", true, "Unit"),
+                mk_mem("putIfAbsent", true, "Any?"),
+                mk_mem("remove", true, "Any?"),
+                mk_mem("clear", true, "Unit"),
+                mk_mem("getOrPut", true, "Any"),
+                mk_mem("replace", true, "Any?"),
+            ])
+            .collect(),
+    );
+
+    let array_members = dedup_members(
+        collection_members
+            .iter()
+            .cloned()
+            .chain(vec![
+                mk_mem("get", true, "Any"),
+                mk_mem("set", true, "Unit"),
+                mk_mem("indexOf", true, "Int"),
+                mk_mem("contentToString", true, "String"),
+            ])
+            .collect(),
+    );
 
     let string_members = vec![
         mk_mem("length", false, "Int"),
@@ -2364,55 +2744,55 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             "kotlin",
             "Array",
             BinaryClassKind::Class,
-            collection_members.clone(),
+            array_members.clone(),
         ),
         mk_class(
             "kotlin",
             "ByteArray",
             BinaryClassKind::Class,
-            collection_members.clone(),
+            array_members.clone(),
         ),
         mk_class(
             "kotlin",
             "ShortArray",
             BinaryClassKind::Class,
-            collection_members.clone(),
+            array_members.clone(),
         ),
         mk_class(
             "kotlin",
             "IntArray",
             BinaryClassKind::Class,
-            collection_members.clone(),
+            array_members.clone(),
         ),
         mk_class(
             "kotlin",
             "LongArray",
             BinaryClassKind::Class,
-            collection_members.clone(),
+            array_members.clone(),
         ),
         mk_class(
             "kotlin",
             "FloatArray",
             BinaryClassKind::Class,
-            collection_members.clone(),
+            array_members.clone(),
         ),
         mk_class(
             "kotlin",
             "DoubleArray",
             BinaryClassKind::Class,
-            collection_members.clone(),
+            array_members.clone(),
         ),
         mk_class(
             "kotlin",
             "CharArray",
             BinaryClassKind::Class,
-            collection_members.clone(),
+            array_members.clone(),
         ),
         mk_class(
             "kotlin",
             "BooleanArray",
             BinaryClassKind::Class,
-            collection_members.clone(),
+            array_members.clone(),
         ),
         mk_class(
             "kotlin",
@@ -2453,7 +2833,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             "kotlin.collections",
             "Iterable",
             BinaryClassKind::Interface,
-            collection_members.clone(),
+            iterable_members.clone(),
         ),
         mk_class(
             "kotlin.collections",
@@ -2465,54 +2845,43 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             "kotlin.collections",
             "List",
             BinaryClassKind::Interface,
-            collection_members.clone(),
+            list_members.clone(),
         ),
         mk_class(
             "kotlin.collections",
             "MutableList",
             BinaryClassKind::Interface,
-            collection_members.clone(),
+            mutable_list_members.clone(),
         ),
         mk_class(
             "kotlin.collections",
             "Set",
             BinaryClassKind::Interface,
-            collection_members.clone(),
+            set_members.clone(),
         ),
         mk_class(
             "kotlin.collections",
             "MutableSet",
             BinaryClassKind::Interface,
-            collection_members.clone(),
+            mutable_set_members.clone(),
         ),
         mk_class(
             "kotlin.collections",
             "Map",
             BinaryClassKind::Interface,
-            vec![
-                mk_mem("size", false, "Int"),
-                mk_mem("keys", false, "Set"),
-                mk_mem("values", false, "Collection"),
-                mk_mem("entries", false, "Set"),
-                mk_mem("get", true, "Any?"),
-                mk_mem("isEmpty", true, "Boolean"),
-            ],
+            map_members.clone(),
         ),
         mk_class(
             "kotlin.collections",
             "MutableMap",
             BinaryClassKind::Interface,
-            vec![
-                mk_mem("put", true, "Any?"),
-                mk_mem("remove", true, "Any?"),
-                mk_mem("clear", true, "Unit"),
-            ],
+            mutable_map_members.clone(),
         ),
         mk_class(
             "kotlin.sequences",
             "Sequence",
             BinaryClassKind::Interface,
-            collection_members,
+            iterable_members,
         ),
     ];
 
@@ -2607,6 +2976,98 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             BinaryClassKind::FileFacade,
             mems,
         ));
+    }
+
+    // Nested types of the builtin collection interfaces (#54): `Map.Entry`,
+    // `MutableMap.MutableEntry`, `Iterator`, and `ListIterator`.
+    let mk_nested =
+        |outer_fqn: &str, simple: &str, kind: BinaryClassKind, members: Vec<BinaryMember>| {
+            let pkg = outer_fqn.rsplit_once('.').map(|(p, _)| p).unwrap_or("");
+            BinaryClass {
+                fqn: format!("{outer_fqn}.{simple}"),
+                simple_name: simple.to_string(),
+                package: pkg.to_string(),
+                kind,
+                super_fqn: Some("kotlin.Any".to_string()),
+                interfaces: Vec::new(),
+                members,
+                ctor_params: Vec::new(),
+                type_params: Vec::new(),
+                typealiases: Vec::new(),
+                jar_id: BUILTIN_JAR_ID,
+            }
+        };
+    let entry_members = vec![
+        mk_mem("key", false, "Any"),
+        mk_mem("value", false, "Any"),
+    ];
+    out.push(mk_nested(
+        "kotlin.collections.Map",
+        "Entry",
+        BinaryClassKind::Interface,
+        entry_members.clone(),
+    ));
+    out.push(mk_nested(
+        "kotlin.collections.MutableMap",
+        "MutableEntry",
+        BinaryClassKind::Interface,
+        vec![
+            mk_mem("key", false, "Any"),
+            mk_mem("value", false, "Any"),
+            mk_mem("setValue", true, "Any"),
+        ],
+    ));
+    // On the JVM Kotlin's `Map.Entry` is `java.util.Map.Entry`; provide the JVM-named
+    // nested type too when the real JDK class is absent (stdlib-only workspaces).
+    out.push(mk_nested(
+        "java.util.Map",
+        "Entry",
+        BinaryClassKind::Interface,
+        entry_members,
+    ));
+    out.push(mk_class(
+        "kotlin.collections",
+        "Iterator",
+        BinaryClassKind::Interface,
+        vec![mk_mem("next", true, "Any"), mk_mem("hasNext", true, "Boolean")],
+    ));
+    out.push(mk_class(
+        "kotlin.collections",
+        "ListIterator",
+        BinaryClassKind::Interface,
+        vec![
+            mk_mem("next", true, "Any"),
+            mk_mem("previous", true, "Any"),
+            mk_mem("hasNext", true, "Boolean"),
+            mk_mem("hasPrevious", true, "Boolean"),
+            mk_mem("nextIndex", true, "Int"),
+            mk_mem("previousIndex", true, "Int"),
+            mk_mem("add", true, "Unit"),
+            mk_mem("remove", true, "Unit"),
+            mk_mem("set", true, "Unit"),
+        ],
+    ));
+
+    // Generic type parameters on the synthetic collection interfaces so generated stubs and
+    // hover/completion render `List<T>` / `Map<K, V>` instead of raw types (#121).
+    for cls in &mut out {
+        let tps: &[&str] = match cls.fqn.as_str() {
+            "kotlin.collections.Iterable"
+            | "kotlin.collections.Collection"
+            | "kotlin.collections.List"
+            | "kotlin.collections.MutableList"
+            | "kotlin.collections.Set"
+            | "kotlin.collections.MutableSet"
+            | "kotlin.sequences.Sequence"
+            | "kotlin.Array" => &["T"],
+            "kotlin.collections.Map"
+            | "kotlin.collections.MutableMap"
+            | "kotlin.collections.Map.Entry"
+            | "kotlin.collections.MutableMap.MutableEntry"
+            | "java.util.Map.Entry" => &["K", "V"],
+            _ => &[],
+        };
+        cls.type_params = tps.iter().map(|s| s.to_string()).collect();
     }
     out
 }
@@ -2811,6 +3272,151 @@ mod tests {
         assert!(!fixed.accepts_arg_count(2));
         // `listOf(1, 2)` can only be the vararg overload.
         assert!(vararg.accepts_arg_count(2) && !fixed.accepts_arg_count(2));
+    }
+
+    fn cached_kotlin_jar(artifact: &str) -> Option<PathBuf> {
+        let home = std::env::var("HOME").ok()?;
+        let root = PathBuf::from(home)
+            .join(".gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin")
+            .join(artifact);
+        let vers = std::fs::read_dir(root).ok()?;
+        let mut jars: Vec<PathBuf> = vers
+            .flatten()
+            .filter_map(|v| std::fs::read_dir(v.path()).ok())
+            .flatten()
+            .flatten()
+            .filter_map(|h| std::fs::read_dir(h.path()).ok())
+            .flatten()
+            .flatten()
+            .map(|f| f.path())
+            .filter(|p| {
+                let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                n.ends_with(".jar") && !n.ends_with("-sources.jar") && !n.ends_with("-all.jar")
+            })
+            .collect();
+        jars.sort();
+        jars.pop()
+    }
+
+    #[test]
+    fn indexes_reified_inline_functions_without_public_forwarders() {
+        let Some(jar) = cached_kotlin_jar("kotlin-test") else {
+            return;
+        };
+        let idx = BinaryIndex::build(&[(jar, None)], None, None);
+
+        // #40: `assertFailsWith<T>(message, block)` is private+synthetic in JVM bytecode with no
+        // forwarder on the facade, so it only exists via its `@Metadata` declaration.
+        let fails = idx.lookup_facade_member("kotlin.test", "assertFailsWith");
+        assert!(
+            fails.iter().any(|(_, m)| {
+                m.return_type.contains('T')
+                    && m.param_types()
+                        .first()
+                        .map_or(false, |p| p.contains("String"))
+                    && m.param_types()
+                        .iter()
+                        .any(|p| p.contains("Function0"))
+            }),
+            "expected metadata-only assertFailsWith(String?, () -> Unit): T, got {:?}",
+            fails
+                .iter()
+                .map(|(_, m)| (&m.return_type, m.param_types()))
+                .collect::<Vec<_>>()
+        );
+
+        // #40: `assertIs<T>(value)` is likewise private+synthetic only.
+        let is = idx.lookup_facade_member("kotlin.test", "assertIs");
+        assert!(
+            is.iter().any(|(_, m)| m.return_type.contains('T')),
+            "expected metadata-only assertIs: T, got {:?}",
+            is.iter().map(|(_, m)| &m.return_type).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn builtin_collections_expose_core_members_and_nested_entry_types() {
+        let idx = BinaryIndex::build(&[], None, None);
+        let has = |fqn: &str, name: &str| {
+            idx.lookup_fqn(fqn)
+                .map_or(false, |c| c.members.iter().any(|m| &*m.name == name))
+        };
+        // #47: the members that the JDK interfaces actually declare are present.
+        for name in ["get", "iterator", "size", "contains", "subList"] {
+            assert!(has("kotlin.collections.List", name), "List.{name} missing");
+        }
+        for name in ["add", "remove", "removeAt", "set", "clear"] {
+            assert!(
+                has("kotlin.collections.MutableList", name),
+                "MutableList.{name} missing"
+            );
+        }
+        for name in ["add", "remove"] {
+            assert!(has("kotlin.collections.MutableSet", name), "MutableSet.{name}" );
+        }
+        for name in ["put", "remove", "getOrPut", "containsKey"] {
+            assert!(has("kotlin.collections.MutableMap", name), "MutableMap.{name}");
+        }
+
+        // #54: nested types of the builtin collection interfaces.
+        assert!(idx.lookup_fqn("kotlin.collections.Map.Entry").is_some());
+        assert!(
+            idx.lookup_fqn("kotlin.collections.MutableMap.MutableEntry")
+                .is_some()
+        );
+        assert!(
+            idx.lookup_nested_classes("kotlin.collections.Map")
+                .iter()
+                .any(|c| c.simple_name == "Entry"),
+            "Map.Entry must be registered as a nested type of Map"
+        );
+        assert!(has("kotlin.collections.Map.Entry", "key"));
+        assert!(has("kotlin.collections.Map.Entry", "value"));
+    }
+
+    #[test]
+    fn builtin_collection_members_merge_with_real_jvm_class() {
+        // #47: when the real JDK class for a mapped FQN is present, its members are merged
+        // into the synthetic builtin instead of being shadowed by it.
+        let mut classes = builtin_kotlin_classes();
+        classes.push(BinaryClass {
+            fqn: "java.util.List".to_string(),
+            simple_name: "List".to_string(),
+            package: "java.util".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember::new(
+                "get",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                vec!["Int".to_string()],
+                vec!["index".to_string()],
+                &[],
+                "Any",
+            )],
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: 0,
+        });
+        let mut idx = BinaryIndex {
+            classes,
+            ..BinaryIndex::default()
+        };
+        idx.rebuild_maps();
+        let list = idx.lookup_fqn("kotlin.collections.List").unwrap();
+        let get = list.members.iter().find(|m| &*m.name == "get").unwrap();
+        assert_eq!(
+            get.param_types().len(),
+            1,
+            "real java.util.List.get(index) must replace the 0-arg synthetic member"
+        );
     }
 
     #[test]
@@ -3104,6 +3710,102 @@ mod source_and_stub_tests {
             "got {}",
             path.display()
         );
+    }
+
+    #[test]
+    fn k5_multifile_part_finds_source_under_kmp_source_root() {
+        // #120: KMP sources JARs put the file under `commonMain/kotlin/...`, so exact-path
+        // candidates never match and the fallback must try the `__` part stem.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let sjar = root.join("stdlib-sources.jar");
+        write_zip(
+            &sjar,
+            &[(
+                "commonMain/kotlin/collections/Collections.kt",
+                "public fun <T> Iterable<T>.chunked(size: Int): List<List<T>> = TODO()\n",
+            )],
+        );
+        let cls = facade(
+            "kotlin.collections.CollectionsKt___CollectionsKt",
+            vec![BinaryMember::new(
+                "chunked",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                vec!["Int".to_string()],
+                vec!["size".to_string()],
+                &[],
+                "List<List<T>>",
+            )],
+        );
+        let (path, _line) = extract_from_sources_jar(&sjar, &cls, Some("chunked"), root)
+            .expect("KMP k=5 multi-file part source");
+        assert!(
+            path.ends_with("commonMain/kotlin/collections/Collections.kt"),
+            "got {}",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn stub_declares_generic_type_parameters() {
+        // #121: every type variable used by a stub must be declared.
+        let tmp = tempfile::tempdir().unwrap();
+        let cls = facade(
+            "kotlin.text.StringsKt",
+            vec![BinaryMember::new(
+                "map",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                Some("kotlin.CharSequence".to_string()),
+                vec!["kotlin.Function1<kotlin.Char, R>".to_string()],
+                vec!["transform".to_string()],
+                &[],
+                "kotlin.collections.List<R>",
+            )],
+        );
+        let (path, _) = generate_kotlin_stub(&cls, "test.jar", Some("map"), tmp.path()).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains("fun <R> kotlin.CharSequence.map("), "{text}");
+        assert!(text.contains("): kotlin.collections.List<R>"), "{text}");
+    }
+
+    #[test]
+    fn stub_class_header_renders_metadata_type_params() {
+        // #121: class-level type parameters are rendered, and members do not redeclare them.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cls = facade("com.ex.Holder", vec![
+            BinaryMember::new(
+                "get",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "V",
+            ),
+        ]);
+        cls.kind = BinaryClassKind::Interface;
+        cls.type_params = vec!["K".to_string(), "V".to_string()];
+        let (path, _) = generate_kotlin_stub(&cls, "test.jar", Some("get"), tmp.path()).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains("interface Holder<K, V>"), "{text}");
+        assert!(text.contains("fun get(): V"), "{text}");
+        assert!(!text.contains("fun <V>"), "{text}");
     }
 
     #[test]
