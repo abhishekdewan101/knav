@@ -295,15 +295,22 @@ impl CompletionIndex {
 
     fn remove_name(&mut self, name: &str, did: DeclId) {
         let lower = name.to_lowercase();
+        // Postings are kept sorted, so locate then remove instead of scanning the whole
+        // (possibly six-figure) posting on every edit.
+        fn remove_sorted(v: &mut Vec<DeclId>, did: DeclId) {
+            if let Ok(pos) = v.binary_search(&did) {
+                v.remove(pos);
+            }
+        }
         if let Some(v) = self.names.get_mut(lower.as_str()) {
-            v.retain(|d| *d != did);
+            remove_sorted(v, did);
             if v.is_empty() {
                 self.names.remove(lower.as_str());
             }
         }
         for bg in Self::unique_bigrams(&lower) {
             if let Some(v) = self.name_bigrams.get_mut(&bg) {
-                v.retain(|d| *d != did);
+                remove_sorted(v, did);
                 if v.is_empty() {
                     self.name_bigrams.remove(&bg);
                 }
@@ -311,7 +318,7 @@ impl CompletionIndex {
         }
         for ch in Self::unique_chars(&lower) {
             if let Some(v) = self.name_chars.get_mut(&ch) {
-                v.retain(|d| *d != did);
+                remove_sorted(v, did);
                 if v.is_empty() {
                     self.name_chars.remove(&ch);
                 }
@@ -342,17 +349,13 @@ impl CompletionIndex {
                 .entry(lower.as_str().into())
                 .or_default()
                 .extend_from_slice(decls);
+            // Bulk rebuild: append then sort/dedup once. Sorted insertion per entry is
+            // O(n^2) on common bigrams/chars (e.g. 'e') across a large workspace.
             for bg in Self::unique_bigrams(&lower) {
-                let posting = self.name_bigrams.entry(bg).or_default();
-                for &did in decls {
-                    Self::push_sorted(posting, did);
-                }
+                self.name_bigrams.entry(bg).or_default().extend_from_slice(decls);
             }
             for ch in Self::unique_chars(&lower) {
-                let posting = self.name_chars.entry(ch).or_default();
-                for &did in decls {
-                    Self::push_sorted(posting, did);
-                }
+                self.name_chars.entry(ch).or_default().extend_from_slice(decls);
             }
         }
         for ((pkg, name), decls) in pkg_to_decls {
@@ -368,6 +371,14 @@ impl CompletionIndex {
                 .entry(name.to_lowercase().into_boxed_str())
                 .or_default()
                 .extend_from_slice(decls);
+        }
+        for posting in self.name_bigrams.values_mut() {
+            posting.sort_unstable();
+            posting.dedup();
+        }
+        for posting in self.name_chars.values_mut() {
+            posting.sort_unstable();
+            posting.dedup();
         }
         for (fqn, decls) in fqn_to_decls {
             self.fqns
