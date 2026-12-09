@@ -769,8 +769,32 @@ impl LspEngine {
             None
         };
 
+        // LSP 3.17 `context.only`: hierarchical prefix filtering (a request for `source`
+        // includes `source.organizeImports`, but not `quickfix`).
+        let only: Vec<String> = params
+            .context
+            .only
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|k| k.as_str().to_string())
+            .collect();
+        let kind_of = |is_quickfix: bool| {
+            if is_quickfix {
+                CodeActionKind::QUICKFIX
+            } else {
+                CodeActionKind::REFACTOR
+            }
+        };
+
         let actions: Vec<CodeActionOrCommand> = suggestions
             .into_iter()
+            .filter(|sug| {
+                only.is_empty()
+                    || only
+                        .iter()
+                        .any(|o| kind_of(sug.is_quickfix).as_str().starts_with(o.as_str()))
+            })
             .map(|sug| {
                 let edits: Vec<TextEdit> = sug
                     .edits
@@ -796,11 +820,7 @@ impl LspEngine {
                 changes.insert(uri.clone(), edits);
                 CodeActionOrCommand::CodeAction(CodeAction {
                     title: sug.title,
-                    kind: Some(if sug.is_quickfix {
-                        CodeActionKind::QUICKFIX
-                    } else {
-                        CodeActionKind::REFACTOR
-                    }),
+                    kind: Some(kind_of(sug.is_quickfix)),
                     edit: Some(WorkspaceEdit {
                         changes: Some(changes),
                         ..Default::default()
@@ -973,6 +993,13 @@ impl LspEngine {
                 },
             )),
             ResolvedTarget::NamedParam { decl, span, .. } => {
+                Some(GotoDefinitionResponse::Scalar(Location {
+                    uri: path_to_uri(&self.index.get_file(decl.file)?.path)?,
+                    range: self.span_to_lsp_range(decl.file, span),
+                }))
+            }
+            ResolvedTarget::AndroidNamespace { .. } => None,
+            ResolvedTarget::TypeParam { decl, span, .. } => {
                 Some(GotoDefinitionResponse::Scalar(Location {
                     uri: path_to_uri(&self.index.get_file(decl.file)?.path)?,
                     range: self.span_to_lsp_range(decl.file, span),

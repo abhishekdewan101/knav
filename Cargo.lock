@@ -533,6 +533,7 @@ dependencies = [
  "anyhow",
  "rayon",
  "regex",
+ "roxmltree",
  "rustc-hash",
  "serde",
  "serde_json",

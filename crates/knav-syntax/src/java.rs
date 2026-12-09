@@ -107,21 +107,49 @@ impl<'a> JavaCtx<'a> {
             "try_with_resources_statement" => self.handle_try_with_resources(node, enclosing),
             "enhanced_for_statement" => self.handle_enhanced_for(node, enclosing),
             "catch_clause" => self.handle_catch_clause(node, enclosing),
+            "instanceof_expression" => self.handle_instanceof(node, enclosing),
+            "type_pattern" => self.handle_type_pattern(node, enclosing),
+            "record_pattern" => self.handle_record_pattern(node, enclosing),
             "lambda_expression" => self.handle_lambda(node, enclosing),
             "method_reference" => self.handle_method_ref(node, enclosing),
             "method_invocation" => self.handle_method_invocation(node, enclosing),
             "field_access" => self.handle_field_access(node, enclosing),
             "scoped_type_identifier" => self.handle_scoped_type(node, enclosing),
+            "type_parameter" => {
+                // Emit DeclName on the declared Java type parameter (`class Box<T extends Foo>`) and walk bounds!
+                let mut seen_name = false;
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if !seen_name && ch.kind() == "type_identifier" {
+                        seen_name = true;
+                        self.occurrences.push(IdentOccurrence {
+                            name: self.text(ch).to_string(),
+                            span: self.span(ch),
+                            kind: OccKind::DeclName,
+                            qualifier_chain: Vec::new(),
+                            enclosing_decl: enclosing,
+                            arg_count: None,
+                            callee_hint: None,
+                        });
+                    } else {
+                        self.walk_node(ch, enclosing);
+                    }
+                }
+            }
             "type_identifier" => {
-                self.occurrences.push(IdentOccurrence {
-                    name: self.text(node).to_string(),
-                    span: self.span(node),
-                    kind: OccKind::TypeRef,
-                    qualifier_chain: Vec::new(),
-                    enclosing_decl: enclosing,
-                    arg_count: None,
-                    callee_hint: None,
-                });
+                let name = self.text(node);
+                // Java 10+ `var` is inferred, not a real type reference.
+                if name != "var" {
+                    self.occurrences.push(IdentOccurrence {
+                        name: name.to_string(),
+                        span: self.span(node),
+                        kind: OccKind::TypeRef,
+                        qualifier_chain: Vec::new(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                }
             }
             "identifier" => {
                 let name = self.text(node);
@@ -280,7 +308,10 @@ impl<'a> JavaCtx<'a> {
                         if ann == "@Override" || ann.ends_with(".Override") {
                             mods.is_override = true;
                         }
-                        if ann == "@Deprecated" || ann.starts_with("@Deprecated(") || ann.contains(".Deprecated") {
+                        if ann == "@Deprecated"
+                            || ann.starts_with("@Deprecated(")
+                            || ann.contains(".Deprecated")
+                        {
                             mods.is_deprecated = true;
                         }
                     } else {
@@ -333,7 +364,39 @@ impl<'a> JavaCtx<'a> {
             }
         }
 
-        let type_params = self.extract_java_type_params(node);
+        let (type_params, type_param_spans) = self.extract_java_type_params(node);
+
+        // Java records: components are canonical-constructor params + accessor members.
+        let mut record_params: Vec<ParamSummary> = Vec::new();
+        let mut record_components: Vec<(String, Node)> = Vec::new();
+        let params_node = if node.kind() == "record_declaration" {
+            node.child_by_field_name("parameters")
+        } else {
+            None
+        };
+        if let Some(params) = params_node {
+            let mut pc = params.walk();
+            for fp in params.children(&mut pc) {
+                if fp.kind() != "formal_parameter" {
+                    continue;
+                }
+                let ty = fp
+                    .child_by_field_name("type")
+                    .map(|t| self.text(t).trim().to_string())
+                    .unwrap_or_else(|| "Object".to_string());
+                if let Some(nn) = fp.child_by_field_name("name") {
+                    let nm = self.text(nn).to_string();
+                    record_params.push(ParamSummary {
+                        name: nm.clone(),
+                        type_ref: Some(ty),
+                        has_default: false,
+                        is_vararg: false,
+                        span: self.span(nn),
+                    });
+                    record_components.push((nm, fp));
+                }
+            }
+        }
 
         let decl_idx = self.decls.len() as u32;
         self.decls.push(DeclSummary {
@@ -345,7 +408,8 @@ impl<'a> JavaCtx<'a> {
             parent_idx: enclosing,
             receiver_type: None,
             type_params,
-            params: Vec::new(),
+            type_param_spans,
+            params: record_params,
             return_type: None,
             init_hint: None,
             supertypes,
@@ -363,10 +427,217 @@ impl<'a> JavaCtx<'a> {
             callee_hint: None,
         });
 
+        let record_fqn = self.decls[decl_idx as usize].fqn.clone();
+        for (cname, fp) in record_components {
+            if let Some(ty_node) = fp.child_by_field_name("type") {
+                self.walk_node(ty_node, Some(decl_idx));
+            }
+            let Some(nn) = fp.child_by_field_name("name") else {
+                continue;
+            };
+            let ty = self
+                .decls
+                .get(decl_idx as usize)
+                .and_then(|d| d.params.iter().find(|p| p.name == cname))
+                .and_then(|p| p.type_ref.clone())
+                .unwrap_or_else(|| "Object".to_string());
+            let span = self.span(nn);
+            let cidx = self.decls.len() as u32;
+            self.decls.push(DeclSummary {
+                name: cname.clone(),
+                fqn: format!("{record_fqn}.{cname}"),
+                kind: DeclKind::Function,
+                visibility: Visibility::Public,
+                modifiers: DeclModifiers::default(),
+                parent_idx: Some(decl_idx),
+                receiver_type: None,
+                type_params: Vec::new(),
+                type_param_spans: Vec::new(),
+                params: Vec::new(),
+                return_type: Some(ty),
+                init_hint: None,
+                supertypes: Vec::new(),
+                doc: None,
+                name_span: span,
+                full_span: self.span(fp),
+            });
+            self.occurrences.push(IdentOccurrence {
+                name: cname,
+                span,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new(),
+                enclosing_decl: Some(cidx),
+                arg_count: None,
+                callee_hint: None,
+            });
+        }
+
+        let params_id = params_node.map(|n| n.id());
         let mut c = node.walk();
         for ch in node.children(&mut c) {
-            if ch.id() != name_node.id() {
+            if ch.id() != name_node.id() && Some(ch.id()) != params_id {
                 self.walk_node(ch, Some(decl_idx));
+            }
+        }
+    }
+
+    fn pattern_scope_span(&self, node: Node) -> TextSpan {
+        let mut cur = node.parent();
+        while let Some(p) = cur {
+            if p.kind() == "if_statement" {
+                if let Some(cons) = p.child_by_field_name("consequence") {
+                    return self.span(cons);
+                }
+            }
+            if matches!(
+                p.kind(),
+                "if_statement"
+                    | "while_statement"
+                    | "do_statement"
+                    | "for_statement"
+                    | "enhanced_for_statement"
+                    | "switch_rule"
+                    | "switch_block_statement_group"
+                    | "switch_expression"
+                    | "guard"
+                    | "block"
+                    | "method_declaration"
+                    | "constructor_declaration"
+                    | "lambda_expression"
+            ) {
+                return self.span(p);
+            }
+            cur = p.parent();
+        }
+        self.span(node)
+    }
+
+    fn push_pattern_binding(
+        &mut self,
+        name_node: Node,
+        declared_type: Option<String>,
+        scope_span: TextSpan,
+        enclosing: Option<u32>,
+    ) {
+        let name = self.text(name_node).to_string();
+        if name.is_empty() || name == "_" {
+            return;
+        }
+        let span = self.span(name_node);
+        self.locals.push(LocalBinding {
+            name: name.clone(),
+            decl_span: span,
+            scope_span,
+            visible_from_byte: name_node.end_byte() as u32,
+            declared_type,
+            init_hint: None,
+            is_param: false,
+            is_implicit: false,
+            is_mutable: false,
+            allowed_spans: Vec::new(),
+        });
+        self.occurrences.push(IdentOccurrence {
+            name,
+            span,
+            kind: OccKind::DeclName,
+            qualifier_chain: Vec::new(),
+            enclosing_decl: enclosing,
+            arg_count: None,
+            callee_hint: None,
+        });
+    }
+
+    /// `x instanceof Foo f` / `case Foo f ->`
+    /// `x instanceof Foo f` (pattern variable is the `name` field of the expression).
+    fn handle_instanceof(&mut self, node: Node, enclosing: Option<u32>) {
+        let scope = self.pattern_scope_span(node);
+        let ty = node
+            .child_by_field_name("right")
+            .map(|t| self.text(t).trim().to_string());
+        if let Some(l) = node.child_by_field_name("left") {
+            self.walk_node(l, enclosing);
+        }
+        if let Some(r) = node.child_by_field_name("right") {
+            self.walk_node(r, enclosing);
+        }
+        if let Some(pat) = node.child_by_field_name("pattern") {
+            self.walk_node(pat, enclosing);
+        }
+        if let Some(nn) = node.child_by_field_name("name") {
+            self.push_pattern_binding(nn, ty, scope, enclosing);
+        }
+    }
+
+    fn handle_type_pattern(&mut self, node: Node, enclosing: Option<u32>) {
+        let scope = self.pattern_scope_span(node);
+        let mut ty: Option<String> = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "identifier" => self.push_pattern_binding(ch, ty.clone(), scope, enclosing),
+                _ => {
+                    if ty.is_none() && ch.is_named() {
+                        let t = self.text(ch).trim().to_string();
+                        ty = if t == "var" { None } else { Some(t) };
+                    }
+                    self.walk_node(ch, enclosing);
+                }
+            }
+        }
+    }
+
+    /// `x instanceof User(String name, int age)` / `case User(var name) ->`
+    /// The FIRST child of `record_pattern` is the record type; bindings live in `record_pattern_body`.
+    fn handle_record_pattern(&mut self, node: Node, enclosing: Option<u32>) {
+        let scope = self.pattern_scope_span(node);
+        let mut seen_type = false;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "generic_type" | "scoped_type_identifier" => {
+                    seen_type = true;
+                    self.walk_node(ch, enclosing);
+                }
+                "identifier" if !seen_type => {
+                    seen_type = true;
+                    self.occurrences.push(IdentOccurrence {
+                        name: self.text(ch).to_string(),
+                        span: self.span(ch),
+                        kind: OccKind::TypeRef,
+                        qualifier_chain: Vec::new(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                }
+                "record_pattern_body" => {
+                    let mut bc = ch.walk();
+                    for comp in ch.children(&mut bc) {
+                        if comp.kind() == "record_pattern_component" {
+                            let mut ty: Option<String> = None;
+                            let mut cc = comp.walk();
+                            for sub in comp.children(&mut cc) {
+                                match sub.kind() {
+                                    "identifier" => {
+                                        self.push_pattern_binding(sub, ty.clone(), scope, enclosing)
+                                    }
+                                    "underscore_pattern" => {}
+                                    "record_pattern" => self.walk_node(sub, enclosing),
+                                    _ => {
+                                        if ty.is_none() && sub.is_named() {
+                                            let t = self.text(sub).trim().to_string();
+                                            ty = if t == "var" { None } else { Some(t) };
+                                        }
+                                        self.walk_node(sub, enclosing);
+                                    }
+                                }
+                            }
+                        } else {
+                            self.walk_node(comp, enclosing);
+                        }
+                    }
+                }
+                _ => self.walk_node(ch, enclosing),
             }
         }
     }
@@ -392,6 +663,7 @@ impl<'a> JavaCtx<'a> {
             parent_idx: enclosing,
             receiver_type: None,
             type_params: Vec::new(),
+            type_param_spans: Vec::new(),
             params: Vec::new(),
             return_type: parent_type,
             init_hint: None,
@@ -434,7 +706,7 @@ impl<'a> JavaCtx<'a> {
             .map(|p| self.extract_formal_params(p))
             .unwrap_or_default();
 
-        let type_params = self.extract_java_type_params(node);
+        let (type_params, type_param_spans) = self.extract_java_type_params(node);
 
         let decl_idx = self.decls.len() as u32;
         self.decls.push(DeclSummary {
@@ -446,6 +718,7 @@ impl<'a> JavaCtx<'a> {
             parent_idx: enclosing,
             receiver_type: None,
             type_params,
+            type_param_spans,
             params: params.clone(),
             return_type: ret,
             init_hint: None,
@@ -502,38 +775,90 @@ impl<'a> JavaCtx<'a> {
     }
 
     fn handle_constructor(&mut self, node: Node, enclosing: Option<u32>) {
+        let (vis, mods, _) = self.extract_mods(node);
         let full_span = self.span(node);
-        if let Some(pnode) = node.child_by_field_name("parameters") {
-            for p in self.extract_formal_params(pnode) {
-                self.occurrences.push(IdentOccurrence {
-                    name: p.name.clone(),
-                    span: p.span,
-                    kind: OccKind::DeclName,
-                    qualifier_chain: Vec::new(),
-                    enclosing_decl: enclosing,
-                    arg_count: None,
-                    callee_hint: None,
-                });
-                self.locals.push(LocalBinding {
-                    name: p.name,
-                    decl_span: p.span,
-                    scope_span: full_span,
-                    visible_from_byte: p.span.end_byte,
-                    declared_type: p.type_ref,
-                    init_hint: None,
-                    is_param: true,
-                    is_implicit: false,
-                    is_mutable: false,
-                    allowed_spans: Vec::new(),
-                });
-            }
+        let nn = node.child_by_field_name("name");
+        let name = nn
+            .map(|n| self.text(n).to_string())
+            .or_else(|| {
+                enclosing
+                    .and_then(|p| self.decls.get(p as usize))
+                    .map(|d| d.name.clone())
+            })
+            .unwrap_or_else(|| "constructor".to_string());
+        let name_span = nn.map(|n| self.span(n)).unwrap_or(full_span);
+        let fqn = enclosing
+            .and_then(|p| self.decls.get(p as usize))
+            .map(|d| d.fqn.clone())
+            .unwrap_or_else(|| self.make_fqn(enclosing, &name));
+        let params = node
+            .child_by_field_name("parameters")
+            .map(|p| self.extract_formal_params(p))
+            .unwrap_or_default();
+        let (type_params, type_param_spans) = self.extract_java_type_params(node);
+        let decl_idx = self.decls.len() as u32;
+        self.decls.push(DeclSummary {
+            name: name.clone(),
+            fqn,
+            kind: DeclKind::Constructor,
+            visibility: vis,
+            modifiers: mods,
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params,
+            type_param_spans,
+            params: params.clone(),
+            return_type: Some(name.clone()),
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc: None,
+            name_span,
+            full_span,
+        });
+        if nn.is_some() {
+            self.occurrences.push(IdentOccurrence {
+                name,
+                span: name_span,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new(),
+                enclosing_decl: Some(decl_idx),
+                arg_count: None,
+                callee_hint: None,
+            });
         }
+        for p in &params {
+            self.occurrences.push(IdentOccurrence {
+                name: p.name.clone(),
+                span: p.span,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new(),
+                enclosing_decl: Some(decl_idx),
+                arg_count: None,
+                callee_hint: None,
+            });
+            self.locals.push(LocalBinding {
+                name: p.name.clone(),
+                decl_span: p.span,
+                scope_span: full_span,
+                visible_from_byte: p.span.end_byte,
+                declared_type: p.type_ref.clone(),
+                init_hint: None,
+                is_param: true,
+                is_implicit: false,
+                is_mutable: false,
+                allowed_spans: Vec::new(),
+            });
+        }
+        let nn_id = nn.map(|n| n.id());
         let mut c = node.walk();
         for ch in node.children(&mut c) {
+            if Some(ch.id()) == nn_id {
+                continue;
+            }
             if ch.kind() == "formal_parameters" {
-                self.walk_formal_params_refs(ch, enclosing);
+                self.walk_formal_params_refs(ch, Some(decl_idx));
             } else {
-                self.walk_node(ch, enclosing);
+                self.walk_node(ch, Some(decl_idx));
             }
         }
     }
@@ -578,6 +903,7 @@ impl<'a> JavaCtx<'a> {
                         parent_idx: enclosing,
                         receiver_type: None,
                         type_params: Vec::new(),
+                        type_param_spans: Vec::new(),
                         params: Vec::new(),
                         return_type: ty.clone(),
                         init_hint: None,
@@ -621,13 +947,23 @@ impl<'a> JavaCtx<'a> {
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             if ch.kind() == "variable_declarator" {
-                let init_hint = ch
-                    .child_by_field_name("value")
-                    .and_then(|v| self.extract_java_chain(v))
-                    .map(|segments| InitExprHint::Chain {
-                        segments,
-                        last_is_call: false,
-                    });
+                let value_node = ch.child_by_field_name("value");
+                let last_is_call = value_node.map_or(false, |v| {
+                    matches!(
+                        v.kind(),
+                        "method_invocation"
+                            | "object_creation_expression"
+                            | "explicit_constructor_invocation"
+                            | "array_creation_expression"
+                    )
+                });
+                let init_hint =
+                    value_node
+                        .and_then(|v| self.extract_java_chain(v))
+                        .map(|segments| InitExprHint::Chain {
+                            segments,
+                            last_is_call,
+                        });
                 if let Some(nn) = ch.child_by_field_name("name") {
                     let name = self.text(nn).to_string();
                     let span = self.span(nn);
@@ -677,12 +1013,13 @@ impl<'a> JavaCtx<'a> {
                             .filter(|t| t != "var");
                         let name_node = res.child_by_field_name("name");
                         let val_node = res.child_by_field_name("value");
-                        let init_hint = val_node
-                            .and_then(|v| self.extract_java_chain(v))
-                            .map(|segments| InitExprHint::Chain {
-                                segments,
-                                last_is_call: false,
-                            });
+                        let init_hint =
+                            val_node
+                                .and_then(|v| self.extract_java_chain(v))
+                                .map(|segments| InitExprHint::Chain {
+                                    segments,
+                                    last_is_call: false,
+                                });
                         let visible_from = res.end_byte() as u32;
                         if let Some(nn) = name_node {
                             let name = self.text(nn).to_string();
@@ -1046,11 +1383,7 @@ impl<'a> JavaCtx<'a> {
                         v.push(ft.to_string());
                     }
                 }
-                if v.is_empty() {
-                    None
-                } else {
-                    Some(v)
-                }
+                if v.is_empty() { None } else { Some(v) }
             }
             "method_invocation" => {
                 let mut v = node
@@ -1060,11 +1393,7 @@ impl<'a> JavaCtx<'a> {
                 if let Some(n) = node.child_by_field_name("name") {
                     v.push(self.text(n).to_string());
                 }
-                if v.is_empty() {
-                    None
-                } else {
-                    Some(v)
-                }
+                if v.is_empty() { None } else { Some(v) }
             }
             "object_creation_expression" => {
                 let ty = node.child_by_field_name("type")?;
@@ -1090,10 +1419,11 @@ impl<'a> JavaCtx<'a> {
         }
     }
 
-    fn extract_java_type_params(&self, node: Node) -> Vec<String> {
-        let mut out = Vec::new();
+    fn extract_java_type_params(&self, node: Node) -> (Vec<String>, Vec<(String, TextSpan)>) {
+        let mut names = Vec::new();
+        let mut spans = Vec::new();
         let Some(tp_node) = node.child_by_field_name("type_parameters") else {
-            return out;
+            return (names, spans);
         };
         let mut c = tp_node.walk();
         for ch in tp_node.children(&mut c) {
@@ -1101,13 +1431,15 @@ impl<'a> JavaCtx<'a> {
                 let mut pc = ch.walk();
                 for sub in ch.children(&mut pc) {
                     if sub.kind() == "type_identifier" {
-                        out.push(self.text(sub).to_string());
+                        let n = self.text(sub).to_string();
+                        spans.push((n.clone(), self.span(sub)));
+                        names.push(n);
                         break;
                     }
                 }
             }
         }
-        out
+        (names, spans)
     }
 
     fn extract_formal_params(&self, node: Node) -> Vec<ParamSummary> {

@@ -355,6 +355,9 @@ pub fn verify_ground_truth(
                         let desc = match target {
                             ResolvedTarget::WorkspaceDecl(did) => idx.decl(did).fqn.clone(),
                             ResolvedTarget::LocalVar { name, .. } => format!("local:{name}"),
+                            ResolvedTarget::TypeParam { name, .. } => {
+                                format!("typeparam:{name}")
+                            }
                             ResolvedTarget::NamedParam { param_name, .. } => {
                                 format!("param:{param_name}")
                             }
@@ -365,6 +368,9 @@ pub fn verify_ground_truth(
                                     .map(|e| e.file.display().to_string())
                                     .unwrap_or_default()
                             ),
+                            ResolvedTarget::AndroidNamespace { namespace } => {
+                                format!("res:R@{namespace}")
+                            }
                             ResolvedTarget::BinarySymbol { fqn, member_name } => match member_name {
                                 Some(m) => format!("{fqn}.{m}"),
                                 None => fqn,

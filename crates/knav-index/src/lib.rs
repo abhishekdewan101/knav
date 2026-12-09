@@ -2,7 +2,7 @@ use anyhow::Result;
 use knav_android::AndroidResourceIndex;
 use knav_binary::BinaryIndex;
 use knav_project::{ModuleId, SourceSetKind, WorkspaceModel};
-use knav_syntax::{parse_file, DeclKind, DeclSummary, ParsedFileSummary, SourceLanguage};
+use knav_syntax::{DeclKind, DeclSummary, ParsedFileSummary, SourceLanguage, parse_file};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -62,7 +62,7 @@ struct WorkspaceFileCacheRef<'a> {
     entries: Vec<CachedFileEntryRef<'a>>,
 }
 
-const WORKSPACE_CACHE_VERSION: u32 = 11;
+const WORKSPACE_CACHE_VERSION: u32 = 12;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -168,7 +168,7 @@ impl WorkspaceIndex {
             Vec::new()
         };
 
-        let ((parsed_files, android_res), binary) = rayon::join(
+        let ((parsed_files, mut android_res), mut binary) = rayon::join(
             || {
                 rayon::join(
                     || parse_all_files(&raw_files, cached_map),
@@ -221,6 +221,187 @@ impl WorkspaceIndex {
 
         if opts.use_disk_cache && parsed_fresh > 0 {
             save_file_cache(&cache_dir, &files, &file_meta);
+        }
+
+        // Index `resValue(...)` declarations as synthetic Android resources (no Gradle build needed).
+        for m in &project.modules {
+            let Some(ns) = m.namespace.as_deref() else {
+                continue;
+            };
+            for rv in &m.res_values {
+                let Some(kind) = knav_android::ResourceKind::from_r_class_name(&rv.kind) else {
+                    continue;
+                };
+                let build_file = ["build.gradle.kts", "build.gradle"]
+                    .iter()
+                    .map(|f| m.dir.join(f))
+                    .find(|p| p.is_file())
+                    .unwrap_or_else(|| m.dir.join("build.gradle.kts"));
+                android_res.entries.push(knav_android::ResourceEntry {
+                    module_id: m.id.0,
+                    namespace: Some(ns.to_string()),
+                    kind,
+                    name: rv.name.clone(),
+                    file: build_file,
+                    line: rv.line,
+                    col: 0,
+                    value_preview: None,
+                });
+            }
+        }
+        android_res.rebuild_maps();
+
+        // Synthesize `BuildConfig` and ViewBinding `*Binding` classes from static build-script info
+        // when `build/generated/` does not exist yet.
+        let mut synthesized = false;
+        for m in &project.modules {
+            let Some(ns) = m.namespace.as_deref() else {
+                continue;
+            };
+            if !m.build_config_fields.is_empty() {
+                let members = m
+                    .build_config_fields
+                    .iter()
+                    .map(|f| {
+                        knav_binary::BinaryMember::new(
+                            f.clone(),
+                            false,
+                            true,
+                            false,
+                            false,
+                            false,
+                            false,
+                            None,
+                            Vec::new(),
+                            Vec::new(),
+                            &[],
+                            "String",
+                        )
+                    })
+                    .collect();
+                binary.classes.push(knav_binary::BinaryClass {
+                    fqn: format!("{ns}.BuildConfig"),
+                    simple_name: "BuildConfig".to_string(),
+                    package: ns.to_string(),
+                    kind: knav_binary::BinaryClassKind::Object,
+                    super_fqn: None,
+                    interfaces: Vec::new(),
+                    members,
+                    ctor_params: Vec::new(),
+                    type_params: Vec::new(),
+                    typealiases: Vec::new(),
+                    jar_id: knav_binary::BUILTIN_JAR_ID,
+                });
+                synthesized = true;
+            }
+            if m.view_binding {
+                // Generated binding stems for THIS module (partial AGP output must only suppress itself).
+                let generated_stems: FxHashSet<String> = files
+                    .iter()
+                    .filter(|f| f.module_id == m.id && f.is_generated)
+                    .filter_map(|f| f.path.file_stem().map(|st| st.to_string_lossy().to_string()))
+                    .collect();
+                // Pre-group ids by layout file once (avoids O(layouts x entries)).
+                let mut ids_by_file: FxHashMap<&std::path::Path, Vec<String>> =
+                    FxHashMap::default();
+                for e in android_res.entries.iter().filter(|e| {
+                    e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Id
+                }) {
+                    let v = ids_by_file.entry(e.file.as_path()).or_default();
+                    let c = camel_case(&e.name);
+                    if !v.contains(&c) {
+                        v.push(c);
+                    }
+                }
+                // Merge ids across qualifier variants of the same layout (`layout/`, `layout-land/`).
+                let mut bindings: FxHashMap<String, Vec<String>> = FxHashMap::default();
+                let mut binding_order: Vec<String> = Vec::new();
+                for layout_entry in android_res.entries.iter().filter(|e| {
+                    e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Layout
+                }) {
+                    let binding = format!("{}Binding", pascal_case(&layout_entry.name));
+                    if generated_stems.contains(&binding) {
+                        continue;
+                    }
+                    if !bindings.contains_key(&binding) {
+                        binding_order.push(binding.clone());
+                    }
+                    let slot = bindings.entry(binding).or_default();
+                    if let Some(ids) = ids_by_file.get(layout_entry.file.as_path()) {
+                        for id in ids {
+                            if !slot.contains(id) {
+                                slot.push(id.clone());
+                            }
+                        }
+                    }
+                }
+                for binding in binding_order {
+                    let id_names = bindings.remove(&binding).unwrap_or_default();
+                    let mut members = vec![
+                        knav_binary::BinaryMember::new(
+                            "root",
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            None,
+                            Vec::new(),
+                            Vec::new(),
+                            &[],
+                            "android.view.View",
+                        ),
+                        knav_binary::BinaryMember::new(
+                            "rootView",
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            None,
+                            Vec::new(),
+                            Vec::new(),
+                            &[],
+                            "android.view.View",
+                        ),
+                    ];
+                    for idn in id_names {
+                        members.push(knav_binary::BinaryMember::new(
+                            idn,
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            None,
+                            Vec::new(),
+                            Vec::new(),
+                            &[],
+                            "android.view.View",
+                        ));
+                    }
+                    binary.classes.push(knav_binary::BinaryClass {
+                        fqn: format!("{ns}.databinding.{binding}"),
+                        simple_name: binding,
+                        package: format!("{ns}.databinding"),
+                        kind: knav_binary::BinaryClassKind::Class,
+                        super_fqn: None,
+                        interfaces: Vec::new(),
+                        members,
+                        ctor_params: Vec::new(),
+                        type_params: Vec::new(),
+                        typealiases: Vec::new(),
+                        jar_id: knav_binary::BUILTIN_JAR_ID,
+                    });
+                    synthesized = true;
+                }
+            }
+        }
+        if synthesized {
+            binary.rebuild_maps();
         }
 
         let mut index = Self {
@@ -341,7 +522,12 @@ impl WorkspaceIndex {
                 if decl.kind.is_type() {
                     if decl.kind == DeclKind::TypeAlias {
                         if let Some(ref rhs) = decl.return_type {
-                            let rhs_base = rhs.split('<').next().unwrap_or(rhs).trim().trim_end_matches('?');
+                            let rhs_base = rhs
+                                .split('<')
+                                .next()
+                                .unwrap_or(rhs)
+                                .trim()
+                                .trim_end_matches('?');
                             let rhs_simple = rhs_base.rsplit('.').next().unwrap_or(rhs_base);
                             if !rhs_simple.is_empty() {
                                 self.subtypes_by_super
@@ -373,7 +559,8 @@ impl WorkspaceIndex {
                         // (`import com.a.BaseRepo as BR; class Impl : BR`)!
                         for imp in &f.summary.imports {
                             if imp.alias.as_deref() == Some(simple) {
-                                let target_simple = imp.path.rsplit('.').next().unwrap_or(&imp.path);
+                                let target_simple =
+                                    imp.path.rsplit('.').next().unwrap_or(&imp.path);
                                 if target_simple != simple {
                                     self.subtypes_by_super
                                         .entry(target_simple.to_string())
@@ -433,10 +620,7 @@ impl WorkspaceIndex {
             fid
         } else {
             let fid = FileId(self.files.len() as u32);
-            let module_id = self
-                .project
-                .module_for_path(&canon)
-                .unwrap_or(ModuleId(0));
+            let module_id = self.project.module_for_path(&canon).unwrap_or(ModuleId(0));
             let source_set = infer_source_set_kind(&canon);
             self.files.push(IndexedFile {
                 id: fid,
@@ -461,7 +645,11 @@ impl WorkspaceIndex {
     /// Remove a deleted file's declarations and occurrences from all lookup tables.
     pub fn remove_file(&mut self, path: &Path) {
         let canon = canonicalize_best_effort(path);
-        let Some(&fid) = self.path_to_file.get(&canon).or_else(|| self.path_to_file.get(path)) else {
+        let Some(&fid) = self
+            .path_to_file
+            .get(&canon)
+            .or_else(|| self.path_to_file.get(path))
+        else {
             return;
         };
         if !self.files[fid.0 as usize].is_external && !self.files[fid.0 as usize].is_deleted {
@@ -527,7 +715,12 @@ impl WorkspaceIndex {
                 let mut keys_to_remove: Vec<String> = Vec::new();
                 if decl.kind == DeclKind::TypeAlias {
                     if let Some(ref rhs) = decl.return_type {
-                        let rhs_base = rhs.split('<').next().unwrap_or(rhs).trim().trim_end_matches('?');
+                        let rhs_base = rhs
+                            .split('<')
+                            .next()
+                            .unwrap_or(rhs)
+                            .trim()
+                            .trim_end_matches('?');
                         let rhs_simple = rhs_base.rsplit('.').next().unwrap_or(rhs_base);
                         if !rhs_simple.is_empty() {
                             keys_to_remove.push(rhs_simple.to_string());
@@ -620,7 +813,12 @@ impl WorkspaceIndex {
             if decl.kind.is_type() {
                 if decl.kind == DeclKind::TypeAlias {
                     if let Some(ref rhs) = decl.return_type {
-                        let rhs_base = rhs.split('<').next().unwrap_or(rhs).trim().trim_end_matches('?');
+                        let rhs_base = rhs
+                            .split('<')
+                            .next()
+                            .unwrap_or(rhs)
+                            .trim()
+                            .trim_end_matches('?');
                         let rhs_simple = rhs_base.rsplit('.').next().unwrap_or(rhs_base);
                         if !rhs_simple.is_empty() {
                             self.subtypes_by_super
@@ -1008,5 +1206,27 @@ fn infer_source_set_kind(path: &Path) -> SourceSetKind {
         SourceSetKind::Test
     } else {
         SourceSetKind::Main
+    }
+}
+
+fn pascal_case(name: &str) -> String {
+    name.split(|c: char| c == '_' || c == '-' || c == '.')
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let mut ch = s.chars();
+            match ch.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + ch.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+fn camel_case(name: &str) -> String {
+    let p = pascal_case(name);
+    let mut ch = p.chars();
+    match ch.next() {
+        Some(f) => f.to_lowercase().collect::<String>() + ch.as_str(),
+        None => String::new(),
     }
 }
