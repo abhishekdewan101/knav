@@ -138,7 +138,7 @@ pub fn resolve_occurrence_with_mode(
             if span == occ.span {
                 return Some(ResolvedTarget::TypeParam {
                     decl,
-                    name: occ.name.clone(),
+                    name: occ.name.to_string(),
                     span,
                 });
             }
@@ -200,7 +200,7 @@ pub fn resolve_occurrence_with_mode(
         let fqn = if let Some(path) = aliased_path {
             path
         } else if occ.qualifier_chain.is_empty() {
-            occ.name.clone()
+            occ.name.to_string()
         } else {
             format!("{}.{}", occ.qualifier_chain.join("."), occ.name)
         };
@@ -232,7 +232,7 @@ pub fn resolve_occurrence_with_mode(
                 }
                 return Some(ResolvedTarget::NamedParam {
                     decl: decl_id,
-                    param_name: occ.name.clone(),
+                    param_name: occ.name.to_string(),
                     span: param_span,
                 });
             }
@@ -277,14 +277,14 @@ fn resolve_named_arg_target(
 
     // 1. Synthesize a callee occurrence so we resolve the callee using full lexical/import/receiver scoping!
     let synth_callee = IdentOccurrence {
-        name: callee.to_string(),
+        name: (callee.to_string()).into(),
         span: occ.span,
         kind: if occ.qualifier_chain.is_empty() {
             OccKind::Call
         } else {
             OccKind::MemberCall
         },
-        qualifier_chain: occ.qualifier_chain.clone(),
+        qualifier_chain: occ.qualifier_chain,
         enclosing_decl: occ.enclosing_decl,
         arg_count: occ.arg_count,
         callee_hint: None,
@@ -523,14 +523,14 @@ fn resolve_binary_named_arg_target(
     mode: ResolveMode,
 ) -> Option<ResolvedTarget> {
     let synth_callee = IdentOccurrence {
-        name: callee.to_string(),
+        name: (callee.to_string()).into(),
         span: occ.span,
         kind: if occ.qualifier_chain.is_empty() {
             OccKind::Call
         } else {
             OccKind::MemberCall
         },
-        qualifier_chain: occ.qualifier_chain.clone(),
+        qualifier_chain: occ.qualifier_chain,
         enclosing_decl: occ.enclosing_decl,
         arg_count: occ.arg_count,
         callee_hint: None,
@@ -708,7 +708,7 @@ fn try_resolve_android_resource(
                 || find_enclosing_type_param(idx, file_id, occ.enclosing_decl, &occ.name).is_some();
         let shadowed_by_type = idx
             .pkg_to_decls
-            .contains_key(&(file.summary.package.clone(), occ.name.clone()));
+            .contains_key(&(file.summary.package.clone(), occ.name.to_string()));
         let shadowed_by_import = file.summary.imports.iter().any(|imp| {
             !imp.is_wildcard
                 && !imp.path.ends_with(".R")
@@ -788,7 +788,7 @@ fn try_resolve_android_resource(
                             return Some(ResolvedTarget::AndroidResource {
                                 namespace: Some(prefix.to_string()),
                                 kind,
-                                name: occ.name.clone(),
+                                name: occ.name.to_string(),
                                 entries: entries.into_iter().cloned().collect(),
                             });
                         }
@@ -853,7 +853,7 @@ fn try_resolve_android_resource(
     Some(ResolvedTarget::AndroidResource {
         namespace: resolved_ns,
         kind,
-        name: occ.name.clone(),
+        name: occ.name.to_string(),
         entries: entries.into_iter().cloned().collect(),
     })
 }
@@ -1371,7 +1371,7 @@ fn resolve_qualified(
 
     // 6. Lenient-only fallback (NEVER used in Strict mode for findReferences / planRename!)
     if mode == ResolveMode::Lenient && recv_type.is_none() {
-        if let Some(cands) = idx.name_to_decls.get(&occ.name) {
+        if let Some(cands) = idx.name_to_decls.get(occ.name.as_str()) {
             let member_cands: Vec<DeclId> = cands
                 .iter()
                 .copied()
@@ -1689,7 +1689,7 @@ fn resolve_unqualified_expr(
         {
             return Some(ResolvedTarget::TypeParam {
                 decl,
-                name: occ.name.clone(),
+                name: occ.name.to_string(),
                 span,
             });
         }
@@ -1931,7 +1931,7 @@ fn resolve_unqualified_expr(
     // 4. Same-package top-level declarations (prefer visible modules)
     if let Some(decls) = idx
         .pkg_to_decls
-        .get(&(file.summary.package.clone(), occ.name.clone()))
+        .get(&(file.summary.package.clone(), occ.name.to_string()))
     {
         let visible: Vec<DeclId> = decls
             .iter()
@@ -1948,7 +1948,7 @@ fn resolve_unqualified_expr(
         if !imp.is_wildcard {
             continue;
         }
-        if let Some(decls) = idx.pkg_to_decls.get(&(imp.path.clone(), occ.name.clone())) {
+        if let Some(decls) = idx.pkg_to_decls.get(&(imp.path.clone(), occ.name.to_string())) {
             let visible: Vec<DeclId> = decls
                 .iter()
                 .copied()
@@ -3616,7 +3616,7 @@ fn infer_init_hint_type(
                 LAMBDA_CALLEE_DEPTH.with(|c| c.set(cur_depth + 1));
                 let _guard = LambdaDepthGuard;
                 let synth_callee = IdentOccurrence {
-                    name: callee.to_string(),
+                    name: (callee.to_string()).into(),
                     span: TextSpan {
                         start_byte: at_byte,
                         end_byte: at_byte,
@@ -3627,7 +3627,7 @@ fn infer_init_hint_type(
                     } else {
                         OccKind::Call
                     },
-                    qualifier_chain: callee_chain[..callee_chain.len() - 1].to_vec(),
+                    qualifier_chain: (callee_chain[..callee_chain.len() - 1].to_vec()).into(),
                     enclosing_decl: enclosing,
                     arg_count: None,
                     callee_hint: None,
@@ -5086,7 +5086,7 @@ pub(crate) fn enclosing_implicit_receiver_types(
             // `boxHost.scoped { ... }`, `NullableRowWrapper { ... }`) — checked BEFORE hardcoded
             // Compose names so a local/workspace `Row` never gets shadowed by Compose's `RowScope`!
             let synth = IdentOccurrence {
-                name: callee.to_string(),
+                name: (callee.to_string()).into(),
                 span: TextSpan {
                     start_byte: byte,
                     end_byte: byte,
@@ -5097,7 +5097,7 @@ pub(crate) fn enclosing_implicit_receiver_types(
                 } else {
                     OccKind::Call
                 },
-                qualifier_chain: cc[..cc.len() - 1].to_vec(),
+                qualifier_chain: (cc[..cc.len() - 1].to_vec()).into(),
                 enclosing_decl: from_enclosing,
                 arg_count: None,
                 callee_hint: None,

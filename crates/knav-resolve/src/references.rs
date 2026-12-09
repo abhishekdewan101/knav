@@ -72,7 +72,7 @@ pub fn find_references(
         } => {
             let candidate_files: Vec<FileId> = idx
                 .ident_to_files
-                .get(&name)
+                .get(name.as_str())
                 .map(|s| s.iter().copied().collect())
                 .unwrap_or_default();
 
@@ -125,7 +125,7 @@ pub fn find_references(
                 .to_string();
             let candidate_files: Vec<FileId> = idx
                 .ident_to_files
-                .get(&search_name)
+                .get(search_name.as_str())
                 .map(|s| s.iter().copied().collect())
                 .unwrap_or_default();
 
@@ -391,7 +391,7 @@ pub fn find_references_for_decl(
     }
     let mut candidate_set: FxHashSet<FileId> = FxHashSet::default();
     for name in &search_names {
-        if let Some(files) = idx.ident_to_files.get(name) {
+        if let Some(files) = idx.ident_to_files.get(name.as_str()) {
             for &fid in files {
                 candidate_set.insert(fid);
             }
@@ -1516,7 +1516,7 @@ fn java_synthetic_call_site_left_behind(idx: &WorkspaceIndex, did: DeclId) -> Op
         if renameable(&name) {
             continue;
         }
-        let Some(files) = idx.ident_to_files.get(&name) else {
+        let Some(files) = idx.ident_to_files.get(name.as_str()) else {
             continue;
         };
         for &fid in files {
@@ -1740,7 +1740,7 @@ pub fn can_rename_at(
                     overload_set.insert(*m);
                     overload_set.insert(*sib);
                 }
-                if let Some(cfiles) = idx.ident_to_files.get(&d.name) {
+                if let Some(cfiles) = idx.ident_to_files.get(d.name.as_str()) {
                     for &cfid in cfiles {
                         let cf = idx.file(cfid);
                         for co in &cf.summary.occurrences {
@@ -1862,7 +1862,7 @@ pub fn can_rename_at(
         ));
     }
 
-    Ok((target, occ.span, occ.name.clone()))
+    Ok((target, occ.span, occ.name.to_string()))
 }
 
 /// Plan a semantically verified rename across the workspace (rejecting invalid identifiers,
@@ -2131,7 +2131,7 @@ fn check_new_name_capture(
             continue;
         }
         let probe = IdentOccurrence {
-            name: new_name.to_string(),
+            name: (new_name.to_string()).into(),
             span: occ.span,
             // At the declaration itself, probe ordinary name lookup rather than the DeclName
             // fast path (which matches purely by span and would ignore the new name).
@@ -2140,10 +2140,10 @@ fn check_new_name_capture(
             } else {
                 occ.kind
             },
-            qualifier_chain: occ.qualifier_chain.clone(),
+            qualifier_chain: occ.qualifier_chain,
             enclosing_decl: occ.enclosing_decl,
             arg_count: occ.arg_count,
-            callee_hint: occ.callee_hint.clone(),
+            callee_hint: occ.callee_hint,
         };
         if let Some(res) = resolve_occurrence_with_mode(idx, r.file_id, &probe, ResolveMode::Strict) {
             if !resolved_matches_rename_target(idx, target, &family, &res) {
@@ -2416,7 +2416,7 @@ fn collect_potential_overloads(idx: &WorkspaceIndex, did: DeclId) -> Vec<(DeclId
             });
             if is_importable_top_or_obj {
                 if let Some(same_name_decls) = idx.name_to_decls.get(&md.name) {
-                    if let Some(cfiles) = idx.ident_to_files.get(&md.name) {
+                    if let Some(cfiles) = idx.ident_to_files.get(md.name.as_str()) {
                         for &other in same_name_decls {
                             if other == member_id || family.contains(&other) {
                                 continue;

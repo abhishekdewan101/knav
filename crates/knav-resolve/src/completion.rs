@@ -3081,7 +3081,7 @@ fn complete_named_args(
     };
     let callee = callee_raw.trim_end_matches("()");
     let synth = IdentOccurrence {
-        name: callee.to_string(),
+        name: (callee.to_string()).into(),
         span: TextSpan {
             start_byte: cursor_byte,
             end_byte: cursor_byte,
@@ -3092,7 +3092,7 @@ fn complete_named_args(
         } else {
             OccKind::Call
         },
-        qualifier_chain: call_ctx.callee_chain[..call_ctx.callee_chain.len() - 1].to_vec(),
+        qualifier_chain: (call_ctx.callee_chain[..call_ctx.callee_chain.len() - 1].to_vec()).into(),
         enclosing_decl: enclosing,
         arg_count: None,
         callee_hint: None,
@@ -5049,7 +5049,7 @@ fn infer_expected_call_arg_type(
                         return None;
                     }
                     let synth = IdentOccurrence {
-                        name: callee.to_string(),
+                        name: (callee.to_string()).into(),
                         span: TextSpan {
                             start_byte: cursor_byte,
                             end_byte: cursor_byte,
@@ -5060,7 +5060,7 @@ fn infer_expected_call_arg_type(
                         } else {
                             OccKind::Call
                         },
-                        qualifier_chain: callee_chain[..callee_chain.len() - 1].to_vec(),
+                        qualifier_chain: (callee_chain[..callee_chain.len() - 1].to_vec()).into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,

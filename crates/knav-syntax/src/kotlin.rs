@@ -142,10 +142,10 @@ impl<'a> KtCtx<'a> {
                             // The alias token is itself a navigable reference to the imported
                             // declaration (`import a.Widget as W`: `W` -> `a.Widget`).
                             self.occurrences.push(IdentOccurrence {
-                                name: self.text(sub).to_string(),
+                                name: (self.text(sub).to_string()).into(),
                                 span: self.span(sub),
                                 kind: OccKind::ImportRef,
-                                qualifier_chain: Vec::new(),
+                                qualifier_chain: Vec::new().into(),
                                 enclosing_decl: None,
                                 arg_count: None,
                                 callee_hint: None,
@@ -171,10 +171,10 @@ impl<'a> KtCtx<'a> {
                     let emit = (!is_wildcard && i == last_idx) || is_type_like;
                     if emit {
                         self.occurrences.push(IdentOccurrence {
-                            name: name.clone(),
+                            name: (name.clone()).into(),
                             span: self.span(seg),
                             kind: OccKind::ImportRef,
-                            qualifier_chain: prefix.clone(),
+                            qualifier_chain: (prefix.clone()).into(),
                             enclosing_decl: None,
                             arg_count: None,
                             callee_hint: None,
@@ -222,10 +222,10 @@ impl<'a> KtCtx<'a> {
                 let name = self.text(node);
                 if !name.is_empty() && !is_kotlin_keyword(name) {
                     self.occurrences.push(IdentOccurrence {
-                        name: name.to_string(),
+                        name: (name.to_string()).into(),
                         span: self.span(node),
                         kind: OccKind::SimpleRef,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -251,10 +251,10 @@ impl<'a> KtCtx<'a> {
                 let raw = self.text(node).trim();
                 if raw.contains('@') {
                     self.occurrences.push(IdentOccurrence {
-                        name: raw.replace(char::is_whitespace, ""),
+                        name: (raw.replace(char::is_whitespace, "")).into(),
                         span: self.span(node),
                         kind: OccKind::SimpleRef,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -447,10 +447,10 @@ impl<'a> KtCtx<'a> {
         });
 
         self.occurrences.push(IdentOccurrence {
-            name,
+            name: name.into(),
             span: name_span,
             kind: OccKind::DeclName,
-            qualifier_chain: Vec::new(),
+            qualifier_chain: Vec::new().into(),
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
@@ -483,10 +483,10 @@ impl<'a> KtCtx<'a> {
                 full_span: pspan,
             });
             self.occurrences.push(IdentOccurrence {
-                name: pname,
+                name: (pname).into(),
                 span: pspan,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: Some(pidx),
                 arg_count: None,
                 callee_hint: None,
@@ -553,10 +553,10 @@ impl<'a> KtCtx<'a> {
                     allowed.push(p.span);
                 }
                 self.occurrences.push(IdentOccurrence {
-                    name: p.name.clone(),
+                    name: (p.name.clone()).into(),
                     span: p.span,
                     kind: OccKind::DeclName,
-                    qualifier_chain: Vec::new(),
+                    qualifier_chain: Vec::new().into(),
                     enclosing_decl: Some(decl_idx),
                     arg_count: None,
                     callee_hint: None,
@@ -675,10 +675,10 @@ impl<'a> KtCtx<'a> {
 
         if name_node.is_some() {
             self.occurrences.push(IdentOccurrence {
-                name,
+                name: name.into(),
                 span: name_span,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
@@ -746,10 +746,10 @@ impl<'a> KtCtx<'a> {
             full_span: self.span(node),
         });
         self.occurrences.push(IdentOccurrence {
-            name,
+            name: name.into(),
             span: name_span,
             kind: OccKind::DeclName,
-            qualifier_chain: Vec::new(),
+            qualifier_chain: Vec::new().into(),
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
@@ -804,10 +804,10 @@ impl<'a> KtCtx<'a> {
             full_span: self.span(node),
         });
         self.occurrences.push(IdentOccurrence {
-            name,
+            name: name.into(),
             span: name_span,
             kind: OccKind::DeclName,
-            qualifier_chain: Vec::new(),
+            qualifier_chain: Vec::new().into(),
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
@@ -905,10 +905,10 @@ impl<'a> KtCtx<'a> {
         });
 
         self.occurrences.push(IdentOccurrence {
-            name,
+            name: name.into(),
             span: name_span,
             kind: OccKind::DeclName,
-            qualifier_chain: Vec::new(),
+            qualifier_chain: Vec::new().into(),
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
@@ -917,10 +917,10 @@ impl<'a> KtCtx<'a> {
         // Register parameters as local bindings scoped to function + emit DeclName for rename/hover/refs!
         for p in &params {
             self.occurrences.push(IdentOccurrence {
-                name: p.name.clone(),
+                name: (p.name.clone()).into(),
                 span: p.span,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
@@ -1013,10 +1013,10 @@ impl<'a> KtCtx<'a> {
 
         for p in &params {
             self.occurrences.push(IdentOccurrence {
-                name: p.name.clone(),
+                name: (p.name.clone()).into(),
                 span: p.span,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
@@ -1073,13 +1073,13 @@ impl<'a> KtCtx<'a> {
                     // The delegation keyword itself is a reference to the delegated constructor (#114).
                     if let Some(kw) = kw_node {
                         self.occurrences.push(IdentOccurrence {
-                            name: if is_super { "super" } else { "this" }.to_string(),
+                            name: (if is_super { "super" } else { "this" }.to_string()).into(),
                             span: self.span(kw),
                             kind: OccKind::Call,
-                            qualifier_chain: Vec::new(),
+                            qualifier_chain: Vec::new().into(),
                             enclosing_decl: Some(decl_idx),
                             arg_count: argc,
-                            callee_hint: target_name.map(|s| s.to_string()),
+                            callee_hint: target_name.map(|s| s.into()),
                         });
                     }
                     for a in args {
@@ -1214,10 +1214,10 @@ impl<'a> KtCtx<'a> {
                     allowed_spans: Vec::new(),
                 });
                 self.occurrences.push(IdentOccurrence {
-                    name: vname,
+                    name: (vname).into(),
                     span: vspan,
                     kind: OccKind::DeclName,
-                    qualifier_chain: Vec::new(),
+                    qualifier_chain: Vec::new().into(),
                     enclosing_decl: enclosing,
                     arg_count: None,
                     callee_hint: None,
@@ -1272,10 +1272,10 @@ impl<'a> KtCtx<'a> {
                 full_span: prop_full_span,
             });
             self.occurrences.push(IdentOccurrence {
-                name: vname,
+                name: (vname).into(),
                 span: name_span,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
@@ -1352,10 +1352,10 @@ impl<'a> KtCtx<'a> {
                 allowed_spans: Vec::new(),
             });
             self.occurrences.push(IdentOccurrence {
-                name: vname,
+                name: (vname).into(),
                 span: vspan,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
@@ -1420,10 +1420,10 @@ impl<'a> KtCtx<'a> {
                         allowed_spans: Vec::new(),
                     });
                     self.occurrences.push(IdentOccurrence {
-                        name: vname,
+                        name: (vname).into(),
                         span: vspan,
                         kind: OccKind::DeclName,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -1723,10 +1723,10 @@ impl<'a> KtCtx<'a> {
                 allowed_spans: Vec::new(),
             });
             self.occurrences.push(IdentOccurrence {
-                name: vname,
+                name: (vname).into(),
                 span: vspan,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
@@ -1778,10 +1778,10 @@ impl<'a> KtCtx<'a> {
                 allowed_spans: Vec::new(),
             });
             self.occurrences.push(IdentOccurrence {
-                name: pname,
+                name: (pname).into(),
                 span: pspan,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
@@ -1817,10 +1817,10 @@ impl<'a> KtCtx<'a> {
             let chain = self.extract_chain_segments(lhs).unwrap_or_default();
             self.walk_node(lhs, enclosing);
             self.occurrences.push(IdentOccurrence {
-                name: self.text(op).to_string(),
+                name: (self.text(op).to_string()).into(),
                 span: self.span(op),
                 kind: OccKind::MemberCall,
-                qualifier_chain: chain,
+                qualifier_chain: (chain).into(),
                 enclosing_decl: enclosing,
                 arg_count: Some(1),
                 callee_hint: None,
@@ -1875,10 +1875,10 @@ impl<'a> KtCtx<'a> {
                 let name = self.text(l).to_string();
                 if !name.is_empty() {
                     self.occurrences.push(IdentOccurrence {
-                        name,
+                        name: name.into(),
                         span: self.span(l),
                         kind: OccKind::SimpleRef,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -1892,10 +1892,10 @@ impl<'a> KtCtx<'a> {
             let name = self.text(r).to_string();
             if !name.is_empty() && name != "class" {
                 self.occurrences.push(IdentOccurrence {
-                    name,
+                    name: name.into(),
                     span: self.span(r),
                     kind: OccKind::CallableRef,
-                    qualifier_chain: chain,
+                    qualifier_chain: (chain).into(),
                     enclosing_decl: enclosing,
                     arg_count: None,
                     callee_hint: None,
@@ -1927,10 +1927,10 @@ impl<'a> KtCtx<'a> {
                 "simple_identifier" => {
                     let name = self.text(cn).to_string();
                     self.occurrences.push(IdentOccurrence {
-                        name,
+                        name: name.into(),
                         span: self.span(cn),
                         kind: OccKind::Call,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count,
                         callee_hint: None,
@@ -2021,13 +2021,13 @@ impl<'a> KtCtx<'a> {
             if has_eq && !skipped_label && ch.kind() == "simple_identifier" {
                 skipped_label = true;
                 self.occurrences.push(IdentOccurrence {
-                    name: self.text(ch).to_string(),
+                    name: (self.text(ch).to_string()).into(),
                     span: self.span(ch),
                     kind: OccKind::NamedArg,
-                    qualifier_chain: callee_qual.to_vec(),
+                    qualifier_chain: (callee_qual.to_vec()).into(),
                     enclosing_decl: enclosing,
                     arg_count,
-                    callee_hint: callee_name.map(|s| s.to_string()),
+                    callee_hint: callee_name.map(|s| s.into()),
                 });
             } else if ch.kind() == "lambda_literal" {
                 // Lambdas passed as regular (positional or named) arguments still bind implicit `it` (#67)
@@ -2082,10 +2082,10 @@ impl<'a> KtCtx<'a> {
                                 allowed_spans: Vec::new(),
                             });
                             self.occurrences.push(IdentOccurrence {
-                                name: vname,
+                                name: (vname).into(),
                                 span: vspan,
                                 kind: OccKind::DeclName,
-                                qualifier_chain: Vec::new(),
+                                qualifier_chain: Vec::new().into(),
                                 enclosing_decl: enclosing,
                                 arg_count: None,
                                 callee_hint: None,
@@ -2117,10 +2117,10 @@ impl<'a> KtCtx<'a> {
                                         allowed_spans: Vec::new(),
                                     });
                                     self.occurrences.push(IdentOccurrence {
-                                        name: vname,
+                                        name: (vname).into(),
                                         span: vspan,
                                         kind: OccKind::DeclName,
-                                        qualifier_chain: Vec::new(),
+                                        qualifier_chain: Vec::new().into(),
                                         enclosing_decl: enclosing,
                                         arg_count: None,
                                         callee_hint: None,
@@ -2228,10 +2228,10 @@ impl<'a> KtCtx<'a> {
                 let name = self.text(l).to_string();
                 if !name.is_empty() {
                     self.occurrences.push(IdentOccurrence {
-                        name,
+                        name: name.into(),
                         span: self.span(l),
                         kind: OccKind::SimpleRef,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -2267,10 +2267,10 @@ impl<'a> KtCtx<'a> {
                 OccKind::MemberAccess
             };
             self.occurrences.push(IdentOccurrence {
-                name: name.clone(),
+                name: (name.clone()).into(),
                 span: self.span(si),
                 kind,
-                qualifier_chain: qual_chain.clone(),
+                qualifier_chain: (qual_chain.clone()).into(),
                 enclosing_decl: enclosing,
                 arg_count: argc,
                 callee_hint: None,
@@ -2312,10 +2312,10 @@ impl<'a> KtCtx<'a> {
                 kind
             };
             self.occurrences.push(IdentOccurrence {
-                name: name.clone(),
+                name: (name.clone()).into(),
                 span: self.span(seg),
                 kind: seg_kind,
-                qualifier_chain: prefix.clone(),
+                qualifier_chain: (prefix.clone()).into(),
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
@@ -2387,10 +2387,10 @@ impl<'a> KtCtx<'a> {
                         if !name.is_empty() && name != "_" {
                             let pspan = self.span(pn);
                             self.occurrences.push(IdentOccurrence {
-                                name: name.clone(),
+                                name: (name.clone()).into(),
                                 span: pspan,
                                 kind: OccKind::DeclName,
-                                qualifier_chain: Vec::new(),
+                                qualifier_chain: Vec::new().into(),
                                 enclosing_decl: enclosing,
                                 arg_count: None,
                                 callee_hint: None,
@@ -2441,14 +2441,14 @@ impl<'a> KtCtx<'a> {
                             "type_identifier" | "simple_identifier" if !seen_name => {
                                 seen_name = true;
                                 self.occurrences.push(IdentOccurrence {
-                                    name: self.text(sub).to_string(),
+                                    name: (self.text(sub).to_string()).into(),
                                     span: self.span(sub),
                                     kind: if is_decl {
                                         OccKind::DeclName
                                     } else {
                                         OccKind::TypeRef
                                     },
-                                    qualifier_chain: Vec::new(),
+                                    qualifier_chain: Vec::new().into(),
                                     enclosing_decl: enclosing,
                                     arg_count: None,
                                     callee_hint: None,

@@ -17,6 +17,27 @@ pub fn parse_file(path: &Path, source: &str) -> Option<ParsedFileSummary> {
 mod tests {
     use super::*;
 
+    /// #126: occurrences must stay compact and repeated identifier strings must be interned.
+    #[test]
+    fn ident_occurrences_are_compact_and_interned() {
+        assert!(
+            std::mem::size_of::<IdentOccurrence>() <= 64,
+            "IdentOccurrence grew to {} bytes",
+            std::mem::size_of::<IdentOccurrence>()
+        );
+        let src = "package p\nclass Foo { fun bar(name: String) { println(name); val other = name } }\n";
+        let p = kotlin::parse_kotlin(src);
+        let names: Vec<&IdentOccurrence> = p.occurrences.iter().filter(|o| o.name == "name").collect();
+        assert!(names.len() >= 2, "expected repeated `name` occurrences");
+        assert!(names.windows(2).all(|w| w[0].name == w[1].name));
+        assert_eq!(names[0].name.as_str(), Symbol::intern("name").as_str());
+
+        let a = QualifierChain::from(vec!["a".to_string(), "b".to_string()]);
+        let b = QualifierChain::from(vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(a, b);
+        assert_eq!(a.as_slice().as_ptr(), b.as_slice().as_ptr());
+    }
+
     #[test]
     fn extracts_kotlin_compose_decls_extensions_and_occurrences() {
         let src = r#"
