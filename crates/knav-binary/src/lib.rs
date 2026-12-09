@@ -2,7 +2,7 @@ pub mod classfile;
 pub mod kotlin_meta;
 
 use classfile::{
-    ACC_ANNOTATION, ACC_ENUM, ACC_FINAL, ACC_INTERFACE, ACC_PUBLIC, ACC_STATIC,
+    ACC_ANNOTATION, ACC_ENUM, ACC_FINAL, ACC_INTERFACE, ACC_PUBLIC, ACC_STATIC, ACC_VARARGS,
     jvm_descriptor_to_kotlin, map_jvm_internal_to_kotlin, parse_class_file,
     parse_method_descriptor,
 };
@@ -57,6 +57,9 @@ pub struct BinaryMember {
     pub params: Option<Box<BinaryMemberParams>>,
     #[serde(default)]
     pub param_defaults_mask: u64,
+    /// Bit `i` is set when parameter `i` is a Kotlin `vararg` (accepts `0..N` arguments).
+    #[serde(default)]
+    pub vararg_mask: u64,
     pub flags: u8,
 }
 
@@ -121,8 +124,15 @@ impl BinaryMember {
             receiver_type: receiver_type.map(String::into_boxed_str),
             params,
             param_defaults_mask: mask,
+            vararg_mask: 0,
             flags,
         }
+    }
+
+    /// Record which parameters are Kotlin `vararg` parameters.
+    pub fn with_vararg_mask(mut self, vararg_mask: u64) -> Self {
+        self.vararg_mask = vararg_mask;
+        self
     }
 
     #[inline]
@@ -182,6 +192,32 @@ impl BinaryMember {
         self.param_defaults_mask != 0
     }
 
+    #[inline]
+    pub fn param_is_vararg(&self, i: usize) -> bool {
+        i < 64 && (self.vararg_mask & (1u64 << i)) != 0
+    }
+
+    /// Index of the Kotlin `vararg` parameter, if any.
+    #[inline]
+    pub fn vararg_index(&self) -> Option<usize> {
+        let n = self.param_types().len().min(64);
+        (0..n).find(|&i| self.param_is_vararg(i))
+    }
+
+    /// Whether this member can be called with `arg_count` positional arguments
+    /// (a `vararg` parameter accepts `0..N`, everything else needs an exact slot or default).
+    #[inline]
+    pub fn accepts_arg_count(&self, arg_count: usize) -> bool {
+        let total = self.param_types().len();
+        let defaults = self.default_param_count();
+        let vararg = self
+            .vararg_index()
+            .map(|i| usize::from(!self.param_has_default(i)))
+            .unwrap_or(0);
+        let min = total.saturating_sub(defaults).saturating_sub(vararg);
+        arg_count >= min && (arg_count <= total || vararg == 1)
+    }
+
     /// Format method parameters for hover, completion detail, and signature help:
     /// uses decoded Kotlin `@Metadata` parameter names, short type names, and `= ...` default markers
     /// when available, falling back to erased JVM parameter types.
@@ -198,8 +234,14 @@ impl BinaryMember {
                     ""
                 };
                 match pnames.get(i).filter(|n| !n.is_empty()) {
-                    Some(name) => format!("{name}: {short_ty}{def}"),
-                    None => format!("{short_ty}{def}"),
+                    Some(name) => {
+                        let va = if self.param_is_vararg(i) { "vararg " } else { "" };
+                        format!("{va}{name}: {short_ty}{def}")
+                    }
+                    None => {
+                        let va = if self.param_is_vararg(i) { "vararg " } else { "" };
+                        format!("{va}{short_ty}{def}")
+                    }
                 }
             })
             .collect::<Vec<_>>()
@@ -216,8 +258,14 @@ impl BinaryMember {
             ""
         };
         Some(match self.param_names().get(i).filter(|n| !n.is_empty()) {
-            Some(name) => format!("{name}: {short_ty}{def}"),
-            None => format!("{short_ty}{def}"),
+            Some(name) => {
+                let va = if self.param_is_vararg(i) { "vararg " } else { "" };
+                format!("{va}{name}: {short_ty}{def}")
+            }
+            None => {
+                let va = if self.param_is_vararg(i) { "vararg " } else { "" };
+                format!("{va}{short_ty}{def}")
+            }
         })
     }
 }
@@ -822,6 +870,31 @@ impl BinaryIndex {
             .unwrap_or_default()
     }
 
+    /// Arity-aware facade member lookup: prefers a member that accepts `arg_count`
+    /// (vararg parameters accept extra arguments) and a non-vararg overload on exact arity.
+    pub fn lookup_facade_member_best(
+        &self,
+        pkg: &str,
+        name: &str,
+        arg_count: Option<u16>,
+    ) -> Option<(&BinaryClass, &BinaryMember)> {
+        let ac = arg_count.map(usize::from);
+        self.lookup_facade_member(pkg, name)
+            .into_iter()
+            .min_by_key(|(_, m)| {
+                let Some(ac) = ac else {
+                    return (0u8, 0u8, 0usize);
+                };
+                let accepts = u8::from(!m.accepts_arg_count(ac));
+                let vararg_penalty = match m.vararg_index() {
+                    Some(_) if ac > m.param_types().len() => 0,
+                    Some(_) => 1,
+                    None => 0,
+                };
+                (accepts, vararg_penalty, m.param_types().len().abs_diff(ac))
+            })
+    }
+
     pub fn lookup_facade_by_name(&self, name: &str) -> Vec<(&BinaryClass, &BinaryMember)> {
         self.facade_by_name
             .get(name)
@@ -1266,52 +1339,19 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                 }
             }
             let kt_match = {
-                let first_raw = params.first().map(|p| p.as_str());
-                overload_cands.into_iter().min_by_key(|&(fi, f)| {
-                    let exact_jvm_sig: u8 = match (f.jvm_name.as_deref(), f.jvm_desc.as_deref()) {
-                        (Some(jn), Some(jd)) if jn == m.name && jd == m.descriptor => 0,
-                        (None, Some(jd)) if f.name == m.name && jd == m.descriptor => 0,
-                        (_, Some(jd)) if jd == m.descriptor => 1,
-                        (Some(jn), None) if jn == m.name => 1,
-                        _ => 2,
-                    };
-                    let has_recv = f.receiver_type.is_some();
-                    let expected_jvm = f.param_count + usize::from(has_recv);
-                    let arity_diff = expected_jvm.abs_diff(user_jvm_params);
-                    let recv_rank: u8 = match (&f.receiver_type, first_raw) {
-                        (Some(rt), Some(fp)) => {
-                            if kotlin_recv_matches_jvm_param(rt, fp) {
-                                0
-                            } else if is_single_type_param(erased_simple_name(rt)) {
-                                1
-                            } else {
-                                3
-                            }
-                        }
-                        (None, _) => 2,
-                        _ => 4,
-                    };
-                    let offset = usize::from(has_recv);
-                    let jvm_val_params = &params[offset.min(user_jvm_params)..user_jvm_params];
-                    let param_mismatches: usize = f
-                        .params
-                        .iter()
-                        .zip(jvm_val_params.iter())
-                        .filter(|(kp, jp)| {
-                            kp.ty
-                                .as_deref()
-                                .map_or(false, |kt| !kotlin_param_matches_jvm_param(kt, jp))
-                        })
-                        .count();
-                    let already_used: u8 = u8::from(used_kt_funcs.contains(&fi));
-                    (
-                        exact_jvm_sig,
-                        arity_diff,
-                        recv_rank,
-                        param_mismatches,
-                        already_used,
-                    )
-                })
+                overload_cands
+                    .into_iter()
+                    .min_by_key(|&(fi, f)| {
+                        let (a, b, c, d, e) = kotlin_overload_score(
+                            f,
+                            &m.name,
+                            &m.descriptor,
+                            &params,
+                            user_jvm_params,
+                            used_kt_funcs.contains(&fi),
+                        );
+                        (a, b, c, d, e, fi)
+                    })
             };
             if let Some((fi, _)) = kt_match {
                 used_kt_funcs.insert(fi);
@@ -1339,6 +1379,7 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
             // default-arg flags, and inline/value-class types like `Dp`, `Color`, `TextUnit`!)
             let mut param_names = Vec::new();
             let mut param_defaults = Vec::new();
+            let mut vararg_mask = 0u64;
             if let Some(kf) = kt_info {
                 if kf.params.len() == kf.param_count && (!kf.params.is_empty() || params.is_empty())
                 {
@@ -1346,6 +1387,9 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                     for (i, kp) in kf.params.iter().enumerate() {
                         param_names.push(kp.name.clone());
                         param_defaults.push(kp.has_default);
+                        if kp.is_vararg && i < 64 {
+                            vararg_mask |= 1u64 << i;
+                        }
                         let ty = kp
                             .ty
                             .clone()
@@ -1354,6 +1398,18 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                         kt_types.push(ty);
                     }
                     params = kt_types;
+                }
+            }
+
+            // JVM `ACC_VARARGS` is the authoritative vararg marker (some Kotlin metadata versions
+            // omit `vararg_element_type`), so normalize the last parameter to `vararg <element>`.
+            if (m.access_flags & ACC_VARARGS) != 0 && !params.is_empty() {
+                let vi = params.len() - 1;
+                if vi < 64 {
+                    vararg_mask |= 1u64 << vi;
+                    if let Some(elem) = vararg_element_type(&params[vi]) {
+                        params[vi] = elem;
+                    }
                 }
             }
 
@@ -1369,20 +1425,23 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                 .map(|kf| kf.name.as_str())
                 .unwrap_or(clean_name);
 
-            members.push(BinaryMember::new(
-                member_name,
-                true,
-                is_static,
-                is_suspend,
-                is_composable,
-                false,
-                false,
-                receiver_type.clone(),
-                params,
-                param_names,
-                &param_defaults,
-                return_type.clone(),
-            ));
+            members.push(
+                BinaryMember::new(
+                    member_name,
+                    true,
+                    is_static,
+                    is_suspend,
+                    is_composable,
+                    false,
+                    false,
+                    receiver_type.clone(),
+                    params,
+                    param_names,
+                    &param_defaults,
+                    return_type.clone(),
+                )
+                .with_vararg_mask(vararg_mask),
+            );
 
             // For Kotlin FileFacades (*Kt), extension/top-level properties like `Int.dp`, `Double.dp`,
             // `Float.dp`, `WindowInsets.safeDrawing`, or `ViewModel.viewModelScope` compile to static
@@ -1596,6 +1655,34 @@ fn kotlin_recv_matches_jvm_param(kt_recv: &str, jvm_param: &str) -> bool {
     )
 }
 
+fn is_jvm_array_type(jvm_param: &str) -> bool {
+    jvm_param.starts_with("Array<")
+        || matches!(
+            jvm_param,
+            "IntArray"
+                | "LongArray"
+                | "ShortArray"
+                | "ByteArray"
+                | "FloatArray"
+                | "DoubleArray"
+                | "BooleanArray"
+                | "CharArray"
+        )
+}
+
+/// Recover the Kotlin element type of a `vararg` parameter from its JVM array type.
+fn vararg_element_type(array_ty: &str) -> Option<String> {
+    let t = array_ty.trim();
+    if let Some(rest) = t.strip_prefix("Array<").or_else(|| t.strip_prefix("kotlin.Array<")) {
+        let inner = rest.strip_suffix('>')?.trim();
+        let inner = inner.strip_prefix("out ").unwrap_or(inner).trim();
+        if !inner.is_empty() {
+            return Some(inner.to_string());
+        }
+    }
+    None
+}
+
 fn kotlin_param_matches_jvm_param(kt_ty: &str, jvm_param: &str) -> bool {
     if kotlin_recv_matches_jvm_param(kt_ty, jvm_param) {
         return true;
@@ -1609,6 +1696,74 @@ fn kotlin_param_matches_jvm_param(kt_ty: &str, jvm_param: &str) -> bool {
         return true;
     }
     false
+}
+
+/// Deterministically score a `@Metadata` function against a JVM method.
+///
+/// Key order: `(jvm_signature_rank, arity_diff, receiver_rank, param_type_mismatches, already_used)`.
+/// A plain metadata entry (no `JvmMethodSignature`) whose name matches must NOT lose to a sibling
+/// that merely shares the JVM descriptor (#128); exact `(jvm_name, jvm_desc)` still wins (#9).
+fn kotlin_overload_score(
+    f: &kotlin_meta::DecodedKotlinFunction,
+    jvm_name: &str,
+    jvm_desc: &str,
+    jvm_params: &[String],
+    user_jvm_params: usize,
+    already_used: bool,
+) -> (u8, usize, u8, usize, u8) {
+    let jvm_signature_rank: u8 = match (f.jvm_name.as_deref(), f.jvm_desc.as_deref()) {
+        // Explicit signature that matches the JVM method exactly (including @JvmName).
+        (Some(jn), Some(jd)) if jn == jvm_name && jd == jvm_desc => 0,
+        // Explicit JVM name match (mangled value-class methods may not carry a desc).
+        (Some(jn), None) if jn == jvm_name => 0,
+        // Plain metadata entry: name matches, no explicit signature.
+        (None, None) if f.name == jvm_name => 1,
+        // Only the descriptor matches: weaker than a plain name match, decided by param types.
+        (_, Some(jd)) if jd == jvm_desc => 1,
+        // Only the JVM name matches but the descriptor differs.
+        (Some(jn), Some(_)) if jn == jvm_name => 1,
+        _ => 2,
+    };
+
+    let has_recv = f.receiver_type.is_some();
+    let expected_jvm = f.param_count + usize::from(has_recv);
+    let arity_diff = expected_jvm.abs_diff(user_jvm_params);
+    let recv_rank: u8 = match (&f.receiver_type, jvm_params.first()) {
+        (Some(rt), Some(fp)) => {
+            if kotlin_recv_matches_jvm_param(rt, fp) {
+                0
+            } else if is_single_type_param(erased_simple_name(rt)) {
+                1
+            } else {
+                3
+            }
+        }
+        (None, _) => 2,
+        _ => 4,
+    };
+    let offset = usize::from(has_recv);
+    let jvm_val_params = &jvm_params[offset.min(user_jvm_params)..user_jvm_params];
+    let param_mismatches: usize = f
+        .params
+        .iter()
+        .zip(jvm_val_params.iter())
+        .filter(|(kp, jp)| {
+            // A vararg parameter is an array on the JVM (`vararg xs: Int` -> `int[]`/`IntArray`).
+            if kp.is_vararg && is_jvm_array_type(jp) {
+                return false;
+            }
+            kp.ty
+                .as_deref()
+                .map_or(false, |kt| !kotlin_param_matches_jvm_param(kt, jp))
+        })
+        .count();
+    (
+        jvm_signature_rank,
+        arity_diff,
+        recv_rank,
+        param_mismatches,
+        u8::from(already_used),
+    )
 }
 
 fn map_jvm_fqn_to_kotlin(fqn: &str) -> String {
@@ -2481,6 +2636,183 @@ mod tests {
         assert_eq!(strip_kotlin_mangle("normalMethod"), "normalMethod");
     }
 
+    fn kfn(
+        name: &str,
+        jvm_name: Option<&str>,
+        jvm_desc: Option<&str>,
+        param_types: &[&str],
+    ) -> kotlin_meta::DecodedKotlinFunction {
+        kotlin_meta::DecodedKotlinFunction {
+            name: name.to_string(),
+            jvm_name: jvm_name.map(str::to_string),
+            jvm_desc: jvm_desc.map(str::to_string),
+            receiver_type: None,
+            return_type: None,
+            param_count: param_types.len(),
+            params: param_types
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| kotlin_meta::DecodedKotlinParam {
+                    name: format!("p{i}"),
+                    ty: Some((*ty).to_string()),
+                    has_default: false,
+                    is_vararg: false,
+                })
+                .collect(),
+            is_suspend: false,
+        }
+    }
+
+    #[test]
+    fn overload_scoring_does_not_erase_plain_name_sibling() {
+        // #128: `fun plain(x: Int)` + `@JvmName("plain") fun renamed(x: String)`.
+        let plain = kfn("plain", None, None, &["kotlin.Int"]);
+        let renamed = kfn(
+            "renamed",
+            Some("plain"),
+            Some("(Ljava/lang/String;)Ljava/lang/String;"),
+            &["kotlin.String"],
+        );
+        let jvm_params = ["Int".to_string()];
+        let plain_score = kotlin_overload_score(
+            &plain,
+            "plain",
+            "(I)Ljava/lang/String;",
+            &jvm_params,
+            1,
+            false,
+        );
+        let renamed_score = kotlin_overload_score(
+            &renamed,
+            "plain",
+            "(I)Ljava/lang/String;",
+            &jvm_params,
+            1,
+            false,
+        );
+        assert!(
+            plain_score < renamed_score,
+            "plain entry must win for plain(int): {plain_score:?} vs {renamed_score:?}"
+        );
+
+        // The `@JvmName` sibling still owns its exact JVM signature for plain(String).
+        let string_params = ["String".to_string()];
+        let plain_score = kotlin_overload_score(
+            &plain,
+            "plain",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &string_params,
+            1,
+            false,
+        );
+        let renamed_score = kotlin_overload_score(
+            &renamed,
+            "plain",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &string_params,
+            1,
+            false,
+        );
+        assert!(
+            renamed_score < plain_score,
+            "renamed entry must win for plain(String): {renamed_score:?} vs {plain_score:?}"
+        );
+    }
+
+    #[test]
+    fn overload_scoring_distinguishes_value_class_overloads() {
+        // #128: `fun vcOver(x: VC)` (mangled JVM name) vs `fun vcOver(x: Int)`.
+        let vc = kfn(
+            "vcOver",
+            Some("vcOver-Sx82Aco"),
+            Some("(I)Ljava/lang/String;"),
+            &["VC"],
+        );
+        let int = kfn("vcOver", None, None, &["kotlin.Int"]);
+        let jvm_params = ["Int".to_string()];
+        let vc_score = kotlin_overload_score(
+            &vc,
+            "vcOver-Sx82Aco",
+            "(I)Ljava/lang/String;",
+            &jvm_params,
+            1,
+            false,
+        );
+        let int_score = kotlin_overload_score(
+            &int,
+            "vcOver-Sx82Aco",
+            "(I)Ljava/lang/String;",
+            &jvm_params,
+            1,
+            false,
+        );
+        assert!(vc_score < int_score, "mangled method must pick VC entry");
+
+        let vc_score = kotlin_overload_score(
+            &vc,
+            "vcOver",
+            "(I)Ljava/lang/String;",
+            &jvm_params,
+            1,
+            true,
+        );
+        let int_score = kotlin_overload_score(
+            &int,
+            "vcOver",
+            "(I)Ljava/lang/String;",
+            &jvm_params,
+            1,
+            false,
+        );
+        assert!(
+            int_score < vc_score,
+            "plain int method must pick the Int entry: {int_score:?} vs {vc_score:?}"
+        );
+    }
+
+    #[test]
+    fn vararg_member_formats_and_accepts_extra_args() {
+        // #130: `fun varargPick(vararg xs: Int)` keeps vararg-ness and its element type.
+        let vararg = BinaryMember::new(
+            "varargPick",
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            None,
+            vec!["kotlin.Int".to_string()],
+            vec!["xs".to_string()],
+            &[],
+            "kotlin.String",
+        )
+        .with_vararg_mask(1);
+        assert_eq!(vararg.format_params(), "vararg xs: Int");
+        assert!(vararg.accepts_arg_count(0));
+        assert!(vararg.accepts_arg_count(1));
+        assert!(vararg.accepts_arg_count(5));
+
+        let fixed = BinaryMember::new(
+            "varargPick",
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            None,
+            vec!["kotlin.Int".to_string()],
+            vec!["x".to_string()],
+            &[],
+            "kotlin.String",
+        );
+        assert!(fixed.accepts_arg_count(1));
+        assert!(!fixed.accepts_arg_count(2));
+        // `listOf(1, 2)` can only be the vararg overload.
+        assert!(vararg.accepts_arg_count(2) && !fixed.accepts_arg_count(2));
+    }
+
     #[test]
     fn binary_member_is_compact_and_dedups_classes() {
         assert!(
@@ -2631,6 +2963,51 @@ mod tests {
                     && !m.return_type.contains("T1")
             }),
             "expected Iterable.map to decode List<R> without T1"
+        );
+
+        // #132: class type parameters come from ProtoBuf.Class field 5 (`Pair<out A, out B>`).
+        let pair = idx.lookup_fqn("kotlin.Pair").expect("kotlin.Pair");
+        assert!(
+            pair.type_params.iter().any(|p| p == "A") && pair.type_params.iter().any(|p| p == "B"),
+            "expected Pair typeparams A/B, got {:?}",
+            pair.type_params
+        );
+        let second = pair
+            .members
+            .iter()
+            .find(|m| &*m.name == "second")
+            .expect("Pair.second");
+        assert!(
+            second.return_type.contains('B') && !second.return_type.contains("T1"),
+            "expected Pair.second: B, got {}",
+            second.return_type
+        );
+
+        // #130: `listOf(vararg elements: T)` keeps vararg-ness and accepts extra arguments.
+        let list_of = idx.lookup_facade_member("kotlin.collections", "listOf");
+        assert!(
+            list_of.iter().any(|(_, m)| {
+                m.vararg_index().is_some()
+                    && m.accepts_arg_count(2)
+                    && m.format_params().contains("vararg")
+            }),
+            "expected a vararg listOf overload accepting 2 args"
+        );
+        let (_, two_args) = idx
+            .lookup_facade_member_best("kotlin.collections", "listOf", Some(2))
+            .expect("listOf(1, 2)");
+        assert!(
+            two_args.vararg_index().is_some(),
+            "listOf(1, 2) must pick the vararg overload, got {:?}",
+            two_args.format_params()
+        );
+        let (_, one_arg) = idx
+            .lookup_facade_member_best("kotlin.collections", "listOf", Some(1))
+            .expect("listOf(1)");
+        assert!(
+            one_arg.vararg_index().is_none(),
+            "listOf(1) must prefer the non-vararg overload, got {:?}",
+            one_arg.format_params()
         );
 
         // #11: `ProtoBuf.TypeAlias` resolves `kotlin.collections.HashMap` & `kotlin.IllegalArgumentException`
