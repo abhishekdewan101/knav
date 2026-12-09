@@ -103,6 +103,11 @@ impl<'a> JavaCtx<'a> {
             "method_declaration" => self.handle_method(node, enclosing),
             "constructor_declaration" => self.handle_constructor(node, enclosing),
             "field_declaration" => self.handle_field(node, enclosing),
+            // Interface / `@interface` members use different node kinds than class fields.
+            "constant_declaration" => self.handle_constant(node, enclosing),
+            "annotation_type_element_declaration" => {
+                self.handle_annotation_element(node, enclosing)
+            }
             "local_variable_declaration" => self.handle_local_var(node, enclosing),
             "try_with_resources_statement" => self.handle_try_with_resources(node, enclosing),
             "enhanced_for_statement" => self.handle_enhanced_for(node, enclosing),
@@ -881,8 +886,78 @@ impl<'a> JavaCtx<'a> {
     }
 
     fn handle_field(&mut self, node: Node, enclosing: Option<u32>) {
+        self.handle_field_decl(node, enclosing, false);
+    }
+
+    /// Interface `constant_declaration` (also legal inside `annotation_type_body`): every field is
+    /// implicitly `public static final`, so it is indexed as a non-mutable static member.
+    fn handle_constant(&mut self, node: Node, enclosing: Option<u32>) {
+        self.handle_field_decl(node, enclosing, true);
+    }
+
+    /// `@interface` element, e.g. `int count() default 0;`. Modeled as a method-like member so
+    /// named annotation arguments (`@Marker(count = 2)`) resolve to it.
+    fn handle_annotation_element(&mut self, node: Node, enclosing: Option<u32>) {
+        let (vis, mut mods, _) = self.extract_mods(node);
+        // Elements are implicitly abstract.
+        mods.is_abstract = true;
+        let Some(nn) = node.child_by_field_name("name") else {
+            return;
+        };
+        let name = self.text(nn).to_string();
+        let name_span = self.span(nn);
+        let fqn = self.make_fqn(enclosing, &name);
+        let ret = node
+            .child_by_field_name("type")
+            .map(|t| self.text(t).trim().to_string());
+        let decl_idx = self.decls.len() as u32;
+        self.decls.push(DeclSummary {
+            name: name.clone(),
+            fqn,
+            kind: DeclKind::Function,
+            visibility: vis,
+            modifiers: mods,
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params: Vec::new(),
+            type_param_spans: Vec::new(),
+            params: Vec::new(),
+            return_type: ret,
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc: None,
+            name_span,
+            full_span: self.span(node),
+        });
+        self.occurrences.push(IdentOccurrence {
+            name,
+            span: name_span,
+            kind: OccKind::DeclName,
+            qualifier_chain: Vec::new(),
+            enclosing_decl: Some(decl_idx),
+            arg_count: None,
+            callee_hint: None,
+        });
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.id() != nn.id() {
+                self.walk_node(ch, Some(decl_idx));
+            }
+        }
+    }
+
+    fn handle_field_decl(
+        &mut self,
+        node: Node,
+        enclosing: Option<u32>,
+        is_interface_constant: bool,
+    ) {
         let (vis, mut mods, is_final) = self.extract_mods(node);
         mods.is_mutable = !is_final;
+        if is_interface_constant {
+            mods.is_static = true;
+            mods.is_mutable = false;
+        }
         let ty = node
             .child_by_field_name("type")
             .map(|t| self.text(t).trim().to_string());
@@ -931,6 +1006,16 @@ impl<'a> JavaCtx<'a> {
         }
     }
 
+    fn expr_is_call(&self, node: Node) -> bool {
+        matches!(
+            node.kind(),
+            "method_invocation"
+                | "object_creation_expression"
+                | "explicit_constructor_invocation"
+                | "array_creation_expression"
+        )
+    }
+
     fn handle_local_var(&mut self, node: Node, enclosing: Option<u32>) {
         let (_, _, is_final) = self.extract_mods(node);
         let is_mutable = !is_final;
@@ -948,15 +1033,7 @@ impl<'a> JavaCtx<'a> {
         for ch in node.children(&mut c) {
             if ch.kind() == "variable_declarator" {
                 let value_node = ch.child_by_field_name("value");
-                let last_is_call = value_node.map_or(false, |v| {
-                    matches!(
-                        v.kind(),
-                        "method_invocation"
-                            | "object_creation_expression"
-                            | "explicit_constructor_invocation"
-                            | "array_creation_expression"
-                    )
-                });
+                let last_is_call = value_node.map_or(false, |v| self.expr_is_call(v));
                 let init_hint =
                     value_node
                         .and_then(|v| self.extract_java_chain(v))
@@ -1018,7 +1095,7 @@ impl<'a> JavaCtx<'a> {
                                 .and_then(|v| self.extract_java_chain(v))
                                 .map(|segments| InitExprHint::Chain {
                                     segments,
-                                    last_is_call: false,
+                                    last_is_call: val_node.map_or(false, |v| self.expr_is_call(v)),
                                 });
                         let visible_from = res.end_byte() as u32;
                         if let Some(nn) = name_node {

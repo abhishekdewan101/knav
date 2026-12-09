@@ -584,4 +584,101 @@ class Demo {
         let n = p.locals.iter().find(|l| l.name == "n").unwrap();
         assert_eq!(n.declared_type.as_deref(), Some("String"));
     }
+
+    #[test]
+    fn java_var_in_for_and_try_resources_is_inferred() {
+        let src = r#"package com.demo;
+class Demo {
+    void run(java.util.List<String> xs) {
+        for (var x : xs) { x.length(); }
+        try (var in = open()) { in.read(); }
+    }
+    java.io.InputStream open() { return null; }
+}
+"#;
+        let p = parse_java(src);
+        assert!(
+            !p.occurrences.iter().any(|o| o.name == "var"),
+            "spurious TypeRef(var): {:?}",
+            p.occurrences
+                .iter()
+                .filter(|o| o.name == "var")
+                .collect::<Vec<_>>()
+        );
+        let x = p.locals.iter().find(|l| l.name == "x").unwrap();
+        assert_eq!(x.declared_type, None, "enhanced-for var must be inferred");
+        assert!(matches!(
+            x.init_hint,
+            Some(InitExprHint::ForLoopElement { .. })
+        ));
+        let in_res = p.locals.iter().find(|l| l.name == "in").unwrap();
+        assert_eq!(
+            in_res.declared_type, None,
+            "try-with-resources var must be inferred"
+        );
+        match &in_res.init_hint {
+            Some(InitExprHint::Chain {
+                segments,
+                last_is_call,
+            }) => {
+                assert_eq!(segments, &vec!["open".to_string()]);
+                assert!(*last_is_call, "open() must be a call");
+            }
+            other => panic!("expected Chain init hint, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn java_interface_constants_and_annotation_elements_are_indexed() {
+        let src = r#"package p;
+public interface Consts {
+    int LIMIT = 10;
+}
+@interface Marker {
+    String value();
+    int count() default 0;
+    int NESTED = 1;
+}
+"#;
+        let p = parse_java(src);
+        let idx = |name: &str| p.decls.iter().position(|d| d.name == name).unwrap();
+        let consts = idx("Consts");
+        let marker = idx("Marker");
+
+        let limit = &p.decls[idx("LIMIT")];
+        assert_eq!(limit.kind, DeclKind::Field);
+        assert_eq!(limit.parent_idx, Some(consts as u32));
+        assert_eq!(limit.visibility, Visibility::Public);
+        assert!(limit.modifiers.is_static, "interface constant is static");
+        assert!(
+            !limit.modifiers.is_mutable,
+            "interface constant is implicitly final"
+        );
+        assert_eq!(limit.return_type.as_deref(), Some("int"));
+        assert!(
+            p.occurrences
+                .iter()
+                .any(|o| o.name == "LIMIT" && o.kind == OccKind::DeclName)
+        );
+
+        let value = &p.decls[idx("value")];
+        assert_eq!(value.kind, DeclKind::Function);
+        assert_eq!(value.parent_idx, Some(marker as u32));
+        assert_eq!(value.return_type.as_deref(), Some("String"));
+        let count = &p.decls[idx("count")];
+        assert_eq!(count.kind, DeclKind::Function);
+        assert_eq!(count.parent_idx, Some(marker as u32));
+        assert_eq!(count.return_type.as_deref(), Some("int"));
+        assert!(
+            p.occurrences
+                .iter()
+                .any(|o| o.name == "count" && o.kind == OccKind::DeclName)
+        );
+
+        // A constant nested in `@interface` is still a static final member.
+        let nested = &p.decls[idx("NESTED")];
+        assert_eq!(nested.kind, DeclKind::Field);
+        assert_eq!(nested.parent_idx, Some(marker as u32));
+        assert!(nested.modifiers.is_static && !nested.modifiers.is_mutable);
+    }
 }
