@@ -226,16 +226,17 @@ pub fn parse_class_file(data: &[u8]) -> Option<ParsedClassFile> {
                 r.skip(alen)?;
             }
         }
-        if (flags & ACC_SYNTHETIC) == 0 {
-            if let (Some(name), Some(desc)) = (cp_utf8(&cp, name_idx), cp_utf8(&cp, desc_idx)) {
-                if name != "<clinit>" {
-                    methods.push(ClassMethod {
-                        name: name.to_string(),
-                        descriptor: desc.to_string(),
-                        signature: sig,
-                        access_flags: flags,
-                    });
-                }
+        // Keep synthetic methods too: reified/inline-only Kotlin functions are emitted as
+        // ACC_PRIVATE|ACC_SYNTHETIC with no facade forwarder, and `knav-binary` needs to match
+        // them against `@Metadata` (callers filter plain synthetic bridges themselves).
+        if let (Some(name), Some(desc)) = (cp_utf8(&cp, name_idx), cp_utf8(&cp, desc_idx)) {
+            if name != "<clinit>" {
+                methods.push(ClassMethod {
+                    name: name.to_string(),
+                    descriptor: desc.to_string(),
+                    signature: sig,
+                    access_flags: flags,
+                });
             }
         }
     }

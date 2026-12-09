@@ -615,4 +615,79 @@ fun make() = Foo("x")
             "class rename missed the constructor call site: {from_decl:?}"
         );
     }
+
+    fn cached_stdlib_jar() -> Option<std::path::PathBuf> {
+        let home = std::env::var("HOME").ok()?;
+        let root = std::path::PathBuf::from(home)
+            .join(".gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib");
+        let vers = std::fs::read_dir(root).ok()?;
+        let mut jars: Vec<std::path::PathBuf> = vers
+            .flatten()
+            .filter_map(|v| std::fs::read_dir(v.path()).ok())
+            .flatten()
+            .flatten()
+            .filter_map(|h| std::fs::read_dir(h.path()).ok())
+            .flatten()
+            .flatten()
+            .map(|f| f.path())
+            .filter(|p| {
+                let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                n.ends_with(".jar") && !n.ends_with("-sources.jar") && !n.ends_with("-all.jar")
+            })
+            .collect();
+        jars.sort();
+        jars.pop()
+    }
+
+    /// #46: a local `val` initialized from a default-imported stdlib top-level function must
+    /// keep the stdlib return type so member accesses on it resolve.
+    #[test]
+    fn infers_default_imported_stdlib_call_receivers() {
+        let Some(stdlib) = cached_stdlib_jar() else {
+            return;
+        };
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")").unwrap();
+        let app = root.join("app");
+        std::fs::create_dir_all(app.join("src/main/kotlin/p")).unwrap();
+        std::fs::write(app.join("build.gradle.kts"), "").unwrap();
+        let kt = app.join("src/main/kotlin/p/A.kt");
+        std::fs::write(
+            &kt,
+            r#"package p
+
+fun f() {
+    val xs = listOf(1, 2, 3)
+    val a = xs.size
+    val n = maxOf(1, 2)
+    val b = n.toLong()
+    println("$a $b")
+}
+"#,
+        )
+        .unwrap();
+
+        let mut idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        idx.binary = knav_binary::BinaryIndex::build(&[(stdlib, None)], None, None);
+        let fid = idx.file_id_for_path(&kt).unwrap();
+
+        for (line, col, name) in [(4u32, 15u32, "size"), (6, 14, "toLong")] {
+            match resolve_at(&idx, fid, line, col) {
+                Some(ResolvedTarget::BinarySymbol {
+                    member_name: Some(ref m),
+                    ..
+                }) => assert_eq!(m, name, "wrong member at {line}:{col}"),
+                other => panic!("expected binary {name} at {line}:{col}, got {other:?}"),
+            }
+        }
+    }
 }

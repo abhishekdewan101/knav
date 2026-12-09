@@ -2022,6 +2022,15 @@ fn is_stdlib_container_type(simple: &str) -> bool {
     )
 }
 
+fn is_bare_type_param_type(ty: &str) -> bool {
+    let t = ty.trim().trim_end_matches('?');
+    let bytes = t.as_bytes();
+    if !bytes.first().map_or(false, |b| b.is_ascii_uppercase()) {
+        return false;
+    }
+    t.len() == 1 || t[1..].bytes().all(|b| b.is_ascii_digit())
+}
+
 fn infer_root_segment_type(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -2296,6 +2305,36 @@ fn infer_root_segment_type(
             .find(|(_, m)| !m.is_method())
             .or_else(|| facade_hits.first())
         {
+            return Some((TypeExpr::parse(&bmem.return_type), false));
+        }
+    }
+
+    // 4b. Default-imported Kotlin stdlib top-level function (`listOf`, `maxOf`, `emptyList`, ...):
+    //     `val xs = listOf(1)` must infer `List<T>` even without an explicit import (#46).
+    let mut default_hits: Vec<(&knav_binary::BinaryClass, &knav_binary::BinaryMember)> = Vec::new();
+    for pkg in crate::completion::KOTLIN_DEFAULT_IMPORT_PACKAGES {
+        default_hits.extend(idx.binary.lookup_facade_member(pkg, seg));
+    }
+    if !default_hits.is_empty() {
+        // No argument types are available here, so prefer an unqualified top-level overload
+        // (no receiver), then a concrete `Int` return, then any concrete return type.
+        let best = default_hits
+            .iter()
+            .find(|(_, m)| m.receiver_type.is_none() && &*m.return_type == "kotlin.Int")
+            .or_else(|| {
+                default_hits.iter().find(|(_, m)| {
+                    m.receiver_type.is_none() && !is_bare_type_param_type(&m.return_type)
+                })
+            })
+            .or_else(|| default_hits.iter().find(|(_, m)| m.receiver_type.is_none()))
+            .or_else(|| default_hits.iter().find(|(_, m)| &*m.return_type == "kotlin.Int"))
+            .or_else(|| {
+                default_hits
+                    .iter()
+                    .find(|(_, m)| !is_bare_type_param_type(&m.return_type))
+            })
+            .or_else(|| default_hits.first());
+        if let Some((_, bmem)) = best {
             return Some((TypeExpr::parse(&bmem.return_type), false));
         }
     }
