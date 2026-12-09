@@ -1578,6 +1578,224 @@ fn matches_query(candidate: &str, query: &str, query_lower: &str) -> bool {
     match_score(candidate, query, query_lower).is_some()
 }
 
+/// Allocation-free equivalent of `matches_query` for the common ASCII case.
+fn matches_query_fast(candidate: &str, query: &str, query_lower: &str) -> bool {
+    if query.is_empty() || candidate == query || candidate.starts_with(query) {
+        return true;
+    }
+    if candidate.is_ascii() {
+        let cb = candidate.as_bytes();
+        let qb = query_lower.as_bytes();
+        if cb.len() >= qb.len() && cb[..qb.len()].eq_ignore_ascii_case(qb) {
+            return true;
+        }
+    } else if candidate.to_lowercase().starts_with(query_lower) {
+        return true;
+    }
+    if query.len() < 2 {
+        return false;
+    }
+    camel_case_match(candidate, query) || name_contains_lower(candidate, query_lower)
+}
+
+/// Case-insensitive substring test against an already-lowercased needle.
+/// ASCII names (the overwhelming majority) take an allocation-free fast path;
+/// non-ASCII names fall back to the same Unicode lowering used by `match_score`.
+fn name_contains_lower(candidate: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if candidate.is_ascii() {
+        let hb = candidate.as_bytes();
+        let nb = needle_lower.as_bytes();
+        if nb.len() > hb.len() {
+            return false;
+        }
+        hb.windows(nb.len())
+            .any(|w| w.iter().zip(nb).all(|(a, b)| a.to_ascii_lowercase() == *b))
+    } else {
+        candidate.to_lowercase().contains(needle_lower)
+    }
+}
+
+/// Iterate workspace declarations whose simple name matches `query` without walking
+/// every declaration. The sorted lowercased-name index covers case-insensitive prefix
+/// matches; adjacent-bigram postings cover substring and camel-word-boundary matches;
+/// and character postings bound camelCase subsequence matching. Candidates from
+/// those sources are verified with the exact matching predicates.
+/// Intersect sorted DeclId posting lists by walking the smallest one and
+/// advancing monotonic cursors in the others (O(sum of lengths), not
+/// O(driver * log n) binary searches).
+fn intersect_sorted_postings(
+    postings: &[&Vec<DeclId>],
+    driver: usize,
+    mut f: impl FnMut(DeclId),
+) {
+    let mut pos = vec![0usize; postings.len()];
+    'driver: for &did in postings[driver] {
+        for (i, p) in postings.iter().enumerate() {
+            if i == driver {
+                continue;
+            }
+            let pi = &mut pos[i];
+            while *pi < p.len() && p[*pi] < did {
+                *pi += 1;
+            }
+            if *pi >= p.len() {
+                break 'driver;
+            }
+            if p[*pi] != did {
+                continue 'driver;
+            }
+        }
+        f(did);
+    }
+}
+
+fn for_each_matching_decl(
+    idx: &WorkspaceIndex,
+    query: &str,
+    query_lower: &str,
+    mut f: impl FnMut(DeclId),
+) {
+    use std::ops::Bound;
+
+    let ci = &idx.completion_index;
+    let mut emitted: FxHashSet<DeclId> = FxHashSet::default();
+    // 1. Case-insensitive prefix range: every entry matches by construction.
+    for (name, decls) in ci.names.range::<str, _>((
+        Bound::Included(query_lower),
+        Bound::Unbounded,
+    )) {
+        if !name.starts_with(query_lower) {
+            break;
+        }
+        for &did in decls {
+            if emitted.insert(did) {
+                f(did);
+            }
+        }
+    }
+    if query_lower.len() < 2 {
+        return;
+    }
+
+    // 2. Adjacent-bigram intersection: a superset of every substring (and therefore
+    // every camel-word-boundary) match, verified exactly below.
+    let bytes = query_lower.as_bytes();
+    let mut postings: Vec<&Vec<DeclId>> = Vec::with_capacity(bytes.len() - 1);
+    let mut missing = false;
+    for w in bytes.windows(2) {
+        match ci.name_bigrams.get(&[w[0], w[1]]) {
+            Some(p) => postings.push(p),
+            None => {
+                missing = true;
+                break;
+            }
+        }
+    }
+    if !missing && !postings.is_empty() {
+        let smallest_i = postings
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, p)| p.len())
+            .map(|(i, _)| i)
+            .unwrap();
+        intersect_sorted_postings(&postings, smallest_i, |did| {
+            if emitted.contains(&did) {
+                return;
+            }
+            let d = idx.decl(did);
+            if name_contains_lower(&d.name, query_lower) {
+                emitted.insert(did);
+                f(did);
+            }
+        });
+    }
+    // 3. CamelCase subsequence matches: every query byte must occur in the name,
+    // then the exact subsequence predicate is verified on the smallest posting.
+    let first = bytes[0];
+    let mut char_postings: Vec<&Vec<DeclId>> = Vec::with_capacity(bytes.len());
+    let mut missing_char = false;
+    for &ch in bytes {
+        match ci.name_chars.get(&ch) {
+            Some(p) => char_postings.push(p),
+            None => {
+                missing_char = true;
+                break;
+            }
+        }
+    }
+    if !missing_char && !char_postings.is_empty() {
+        let smallest_i = char_postings
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, p)| p.len())
+            .map(|(i, _)| i)
+            .unwrap();
+        intersect_sorted_postings(&char_postings, smallest_i, |did| {
+            if emitted.contains(&did) {
+                return;
+            }
+            let d = idx.decl(did);
+            if d.name
+                .as_bytes()
+                .first()
+                .map(|b| b.eq_ignore_ascii_case(&first))
+                .unwrap_or(false)
+                && camel_case_match(&d.name, query)
+            {
+                emitted.insert(did);
+                f(did);
+            }
+        });
+    }
+}
+
+/// Package-scoped variant of [`for_each_matching_decl`]. Iterates only that
+/// package's names (from `pkg_to_decls`), preserving top-level declaration
+/// semantics without touching the global declaration map.
+fn for_each_pkg_matching_decl(
+    idx: &WorkspaceIndex,
+    pkg: &str,
+    query: &str,
+    query_lower: &str,
+    mut f: impl FnMut(DeclId),
+) {
+    let Some(names) = idx.completion_index.pkg_names.get(pkg) else {
+        return;
+    };
+    for decls in names.values() {
+        for &did in decls {
+            if matches_query_fast(&idx.decl(did).name, query, query_lower) {
+                f(did);
+            }
+        }
+    }
+}
+
+/// Extension-only variant of [`for_each_matching_decl`].
+fn for_each_extension_matching_decl(
+    idx: &WorkspaceIndex,
+    query: &str,
+    query_lower: &str,
+    mut f: impl FnMut(DeclId),
+) {
+    if query_lower.is_empty() {
+        for decls in idx.completion_index.extensions.values() {
+            for &did in decls {
+                f(did);
+            }
+        }
+        return;
+    }
+    for_each_matching_decl(idx, query, query_lower, |did| {
+        if idx.decl(did).modifiers.is_extension {
+            f(did);
+        }
+    });
+}
+
 /// Extract target type from a Kotlin parenthesized cast expression such as `x as NewsFeedUiState.Success`
 /// or `x as? MyClass<Foo>`.
 fn extract_kotlin_cast_type(inner: &str) -> Option<String> {
@@ -1840,13 +2058,17 @@ fn complete_import(
     let member_lower = member_prefix.to_lowercase();
     let mut sub_pkgs: FxHashSet<String> = FxHashSet::default();
 
-    // 1. Workspace declarations & sub-packages
-    for (fqn, decls) in &idx.fqn_to_decls {
+    // 1. Workspace declarations & sub-packages (sorted FQN range, no full-map scan)
+    use std::ops::Bound;
+    for (fqn, decls) in idx.completion_index.fqns.range::<str, _>((
+        Bound::Included(pkg_prefix),
+        Bound::Unbounded,
+    )) {
         if !fqn.starts_with(pkg_prefix) {
-            continue;
+            break;
         }
         let rest = if pkg_prefix.is_empty() {
-            fqn.as_str()
+            fqn.as_ref()
         } else {
             let Some(r) = fqn
                 .strip_prefix(pkg_prefix)
@@ -2398,16 +2620,11 @@ fn complete_member(
     // 4. Package-qualified reference (`dagger.La`, `androidx.compose.ui.`)
     if out.items.is_empty() && !chain.is_empty() {
         let pkg = chain.join(".");
-        for ((p, name), decls) in &idx.pkg_to_decls {
-            if p != &pkg || !matches_query(name, prefix, &prefix_lower) {
-                continue;
+        for_each_pkg_matching_decl(idx, &pkg, prefix, &prefix_lower, |did| {
+            if is_decl_visible_from(idx, file_id, enclosing, did) {
+                out.push(make_workspace_decl_candidate(idx.decl(did), 2, None, false));
             }
-            for &did in decls {
-                if is_decl_visible_from(idx, file_id, enclosing, did) {
-                    out.push(make_workspace_decl_candidate(idx.decl(did), 2, None, false));
-                }
-            }
-        }
+        });
         for cls in idx.binary.lookup_package_classes(&pkg) {
             if matches_query(&cls.simple_name, prefix, &prefix_lower) {
                 out.push(make_binary_class_candidate(cls, 2, None));
@@ -2767,66 +2984,61 @@ fn collect_extensions_for_type(
     // 2. Workspace extension functions & properties
     let inst_chain = enclosing_instance_type_chain(idx, file_id, enclosing);
     let all_enc = enclosing_type_chain(idx, file_id, enclosing);
-    for (ext_name, cands) in &idx.extension_by_name {
-        if !matches_prefix(ext_name, prefix_lower) {
-            continue;
+    for_each_extension_matching_decl(idx, prefix_lower, prefix_lower, |cid| {
+        if !is_decl_visible_from(idx, file_id, enclosing, cid) {
+            return;
         }
-        for &cid in cands {
-            if !is_decl_visible_from(idx, file_id, enclosing, cid) {
-                continue;
-            }
-            let d = idx.decl(cid);
-            let Some(ref rt) = d.receiver_type else {
-                continue;
+        let d = idx.decl(cid);
+        let Some(ref rt) = d.receiver_type else {
+            return;
+        };
+        let Some(match_rank) =
+            ext_receiver_matches(idx, Some(cid.file), rt, &recv_names, allow_companion_ext)
+        else {
+            return;
+        };
+        // Skip generic `T` / `Any` extensions when prefix is empty to keep the menu clean
+        if prefix_lower.is_empty() && match_rank >= 2 {
+            return;
+        }
+        let in_scope = if let Some(pidx) = d.parent_idx {
+            let owner = DeclId {
+                file: cid.file,
+                idx: pidx,
             };
-            let Some(match_rank) =
-                ext_receiver_matches(idx, Some(cid.file), rt, &recv_names, allow_companion_ext)
-            else {
-                continue;
-            };
-            // Skip generic `T` / `Any` extensions when prefix is empty to keep the menu clean
-            if prefix_lower.is_empty() && match_rank >= 2 {
-                continue;
-            }
-            let in_scope = if let Some(pidx) = d.parent_idx {
-                let owner = DeclId {
-                    file: cid.file,
-                    idx: pidx,
-                };
-                let od = idx.decl(owner);
-                if matches!(od.kind, DeclKind::Object | DeclKind::CompanionObject) {
-                    all_enc
-                        .iter()
-                        .any(|&e| e == owner || is_subtype_of(idx, e, owner))
-                } else if inst_chain
+            let od = idx.decl(owner);
+            if matches!(od.kind, DeclKind::Object | DeclKind::CompanionObject) {
+                all_enc
                     .iter()
                     .any(|&e| e == owner || is_subtype_of(idx, e, owner))
-                {
-                    true
-                } else {
-                    continue;
-                }
+            } else if inst_chain
+                .iter()
+                .any(|&e| e == owner || is_subtype_of(idx, e, owner))
+            {
+                true
             } else {
-                let df = idx.file(cid.file);
-                df.summary.package == file.summary.package
-                    || file.summary.imports.iter().any(|imp| {
-                        imp.path == d.fqn || (imp.is_wildcard && imp.path == df.summary.package)
-                    })
-            };
-            let auto_imp = if in_scope || d.parent_idx.is_some() {
-                None
-            } else {
-                make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor)
-            };
-            let prio = if in_scope { 2 } else { 3 };
-            out.push(make_workspace_decl_candidate(
-                d,
-                prio,
-                auto_imp,
-                is_callable_ref,
-            ));
-        }
-    }
+                return;
+            }
+        } else {
+            let df = idx.file(cid.file);
+            df.summary.package == file.summary.package
+                || file.summary.imports.iter().any(|imp| {
+                    imp.path == d.fqn || (imp.is_wildcard && imp.path == df.summary.package)
+                })
+        };
+        let auto_imp = if in_scope || d.parent_idx.is_some() {
+            None
+        } else {
+            make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor)
+        };
+        let prio = if in_scope { 2 } else { 3 };
+        out.push(make_workspace_decl_candidate(
+            d,
+            prio,
+            auto_imp,
+            is_callable_ref,
+        ));
+    });
 
     // 3. Binary FileFacade extensions (imported, implicit Kotlin stdlib, or matching prefix with auto-import!)
     let mut imported_pkgs: FxHashSet<&str> = FxHashSet::default();
@@ -2931,18 +3143,14 @@ fn complete_annotation(
     // 0. Explicitly & wildcard imported annotations in this file (highest priority!)
     for imp in &file.summary.imports {
         if imp.is_wildcard {
-            for ((pkg, name), decls) in &idx.pkg_to_decls {
-                if pkg == &imp.path && matches_query(name, prefix, &prefix_lower) {
-                    for &did in decls {
-                        let d = idx.decl(did);
-                        if d.kind == DeclKind::AnnotationClass
-                            && is_decl_visible_from(idx, file_id, enclosing, did)
-                        {
-                            out.push(make_workspace_decl_candidate(d, 0, None, true));
-                        }
-                    }
+            for_each_pkg_matching_decl(idx, &imp.path, prefix, &prefix_lower, |did| {
+                let d = idx.decl(did);
+                if d.kind == DeclKind::AnnotationClass
+                    && is_decl_visible_from(idx, file_id, enclosing, did)
+                {
+                    out.push(make_workspace_decl_candidate(d, 0, None, true));
                 }
-            }
+            });
             for cls in idx.binary.lookup_package_classes(&imp.path) {
                 if cls.kind == BinaryClassKind::Annotation
                     && matches_query(&cls.simple_name, prefix, &prefix_lower)
@@ -3026,19 +3234,14 @@ fn complete_annotation(
         }
     }
 
-    // Workspace annotation classes
-    for (name, decls) in &idx.name_to_decls {
-        if !matches_query(name, prefix, &prefix_lower) {
-            continue;
-        }
-        for &did in decls {
-            let d = idx.decl(did);
-            if d.kind == DeclKind::AnnotationClass
-                && is_decl_visible_from(idx, file_id, enclosing, did)
-            {
-                let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
-                out.push(make_workspace_decl_candidate(d, 1, auto_imp, true));
-            }
+    // Workspace annotation classes (kind-specific subset, no global name walk)
+    for &did in &idx.completion_index.annotations {
+        let d = idx.decl(did);
+        if matches_query_fast(&d.name, prefix, &prefix_lower)
+            && is_decl_visible_from(idx, file_id, enclosing, did)
+        {
+            let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
+            out.push(make_workspace_decl_candidate(d, 1, auto_imp, true));
         }
     }
 
@@ -3354,7 +3557,6 @@ fn complete_identifier(
 ) {
     let file = idx.file(file_id);
     let prefix_lower = prefix.to_lowercase();
-
     // 0. Expected-type contextual values (enum entries, sealed subtypes, companion constants, booleans)
     let expected_type =
         infer_expected_type_at_cursor(idx, file_id, source_text, cursor_byte, enclosing);
@@ -3454,18 +3656,14 @@ fn complete_identifier(
     for imp in &file.summary.imports {
         if imp.is_wildcard {
             // Workspace symbols in wildcard-imported package
-            for ((pkg, name), decls) in &idx.pkg_to_decls {
-                if pkg == &imp.path && matches_query(name, prefix, &prefix_lower) {
-                    for &did in decls {
-                        if is_decl_visible_from(idx, file_id, enclosing, did) {
-                            let d = idx.decl(did);
-                            if d.receiver_type.is_none() {
-                                out.push(make_workspace_decl_candidate(d, 2, None, false));
-                            }
-                        }
+            for_each_pkg_matching_decl(idx, &imp.path, prefix, &prefix_lower, |did| {
+                if is_decl_visible_from(idx, file_id, enclosing, did) {
+                    let d = idx.decl(did);
+                    if d.receiver_type.is_none() {
+                        out.push(make_workspace_decl_candidate(d, 2, None, false));
                     }
                 }
-            }
+            });
             // Binary symbols in wildcard-imported package (O(1) map lookup)
             for cls in idx.binary.lookup_package_classes(&imp.path) {
                 if matches_query(&cls.simple_name, prefix, &prefix_lower) {
@@ -3524,19 +3722,20 @@ fn complete_identifier(
         }
     }
 
-    for ((pkg, name), decls) in &idx.pkg_to_decls {
-        if pkg != &file.summary.package || !matches_query(name, prefix, &prefix_lower) {
-            continue;
-        }
-        for &did in decls {
+    for_each_pkg_matching_decl(
+        idx,
+        &file.summary.package,
+        prefix,
+        &prefix_lower,
+        |did| {
             if is_decl_visible_from(idx, file_id, enclosing, did) {
                 let d = idx.decl(did);
                 if d.receiver_type.is_none() {
                     out.push(make_workspace_decl_candidate(d, 2, None, false));
                 }
             }
-        }
-    }
+        },
+    );
 
     // 4. Implicit Kotlin stdlib builtins & core types / Java java.lang types (rank 2)
     if file.summary.language == SourceLanguage::Kotlin {
@@ -3655,25 +3854,19 @@ fn complete_identifier(
     if prefix_lower.len() >= 2 {
         let from_mod = file.module_id;
         let mut ws_hits: Vec<(u32, DeclId)> = Vec::new();
-        for (name, decls) in &idx.name_to_decls {
-            if !matches_prefix(name, &prefix_lower) {
-                continue;
+        for_each_matching_decl(idx, prefix, &prefix_lower, |did| {
+            let d = idx.decl(did);
+            if d.parent_idx.is_some() && !d.kind.is_type() {
+                return;
             }
-            for &did in decls {
-                let d = idx.decl(did);
-                if d.parent_idx.is_some() && !d.kind.is_type() {
-                    continue;
-                }
-                if d.receiver_type.is_some() || !is_decl_visible_from(idx, file_id, enclosing, did)
-                {
-                    continue;
-                }
-                let rank = idx
-                    .project
-                    .module_rank(from_mod, idx.file(did.file).module_id);
-                ws_hits.push((rank, did));
+            if d.receiver_type.is_some() || !is_decl_visible_from(idx, file_id, enclosing, did) {
+                return;
             }
-        }
+            let rank = idx
+                .project
+                .module_rank(from_mod, idx.file(did.file).module_id);
+            ws_hits.push((rank, did));
+        });
         ws_hits.sort_by_key(|&(rank, _)| rank);
         for (_, did) in ws_hits.into_iter().take(60) {
             let d = idx.decl(did);
@@ -4673,16 +4866,12 @@ fn complete_type_position(
     // 3. Explicitly & wildcard imported types + same-package types
     for imp in &file.summary.imports {
         if imp.is_wildcard {
-            for ((pkg, name), decls) in &idx.pkg_to_decls {
-                if pkg == &imp.path && matches_query(name, prefix, &prefix_lower) {
-                    for &did in decls {
-                        let d = idx.decl(did);
-                        if d.kind.is_type() && is_decl_visible_from(idx, file_id, enclosing, did) {
-                            out.push(make_workspace_decl_candidate(d, 1, None, true));
-                        }
-                    }
+            for_each_pkg_matching_decl(idx, &imp.path, prefix, &prefix_lower, |did| {
+                let d = idx.decl(did);
+                if d.kind.is_type() && is_decl_visible_from(idx, file_id, enclosing, did) {
+                    out.push(make_workspace_decl_candidate(d, 1, None, true));
                 }
-            }
+            });
             for cls in idx.binary.lookup_package_classes(&imp.path) {
                 if !cls.simple_name.contains('$')
                     && matches_query(&cls.simple_name, prefix, &prefix_lower)
@@ -4722,17 +4911,18 @@ fn complete_type_position(
         }
     }
 
-    for ((pkg, name), decls) in &idx.pkg_to_decls {
-        if pkg != &file.summary.package || !matches_query(name, prefix, &prefix_lower) {
-            continue;
-        }
-        for &did in decls {
+    for_each_pkg_matching_decl(
+        idx,
+        &file.summary.package,
+        prefix,
+        &prefix_lower,
+        |did| {
             let d = idx.decl(did);
             if d.kind.is_type() && is_decl_visible_from(idx, file_id, enclosing, did) {
                 out.push(make_workspace_decl_candidate(d, 1, None, true));
             }
-        }
-    }
+        },
+    );
 
     // 4. Implicit Kotlin / Java core types (priority 1 in type position!)
     let core_types: &[(&str, &str)] = if file.summary.language == SourceLanguage::Kotlin {
@@ -4824,23 +5014,18 @@ fn complete_type_position(
     if prefix_lower.len() >= 2 {
         let from_mod = file.module_id;
         let mut ws_hits: Vec<(u32, DeclId)> = Vec::new();
-        for (name, decls) in &idx.name_to_decls {
-            if !matches_query(name, prefix, &prefix_lower) {
+        for &did in &idx.completion_index.types {
+            let d = idx.decl(did);
+            if d.kind == DeclKind::CompanionObject
+                || !matches_query_fast(&d.name, prefix, &prefix_lower)
+                || !is_decl_visible_from(idx, file_id, enclosing, did)
+            {
                 continue;
             }
-            for &did in decls {
-                let d = idx.decl(did);
-                if !d.kind.is_type()
-                    || d.kind == DeclKind::CompanionObject
-                    || !is_decl_visible_from(idx, file_id, enclosing, did)
-                {
-                    continue;
-                }
-                let rank = idx
-                    .project
-                    .module_rank(from_mod, idx.file(did.file).module_id);
-                ws_hits.push((rank, did));
-            }
+            let rank = idx
+                .project
+                .module_rank(from_mod, idx.file(did.file).module_id);
+            ws_hits.push((rank, did));
         }
         ws_hits.sort_by_key(|&(rank, _)| rank);
         for (_, did) in ws_hits.into_iter().take(60) {

@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, BTreeMap};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -234,8 +234,217 @@ pub struct WorkspaceIndex {
     /// Import target simple name -> files that import it under an alias (deduplicated)
     pub alias_to_files: FxHashMap<String, FxHashSet<FileId>>,
     symbol_index: SymbolSearchIndex,
+    /// Sorted/auxiliary indexes used by completion to avoid linear scans over the maps above.
+    pub completion_index: CompletionIndex,
 
     pub last_stats: IndexStats,
+}
+
+/// Completion-oriented secondary indexes over workspace declarations.
+///
+/// `names` is sorted by lowercased simple name so callers can do an O(log N + K)
+/// prefix range lookup instead of walking every declaration. `name_bigrams`
+/// holds sorted posting lists for the adjacent byte pairs of each lowercased
+/// name so substring/camel-word candidates can be intersected without a full
+/// scan. The remaining maps mirror `pkg_to_decls`, `extension_by_name`, and
+/// `fqn_to_decls` with keys ordered for range queries.
+#[derive(Default)]
+pub struct CompletionIndex {
+    pub names: BTreeMap<Box<str>, Vec<DeclId>>,
+    pub name_bigrams: FxHashMap<[u8; 2], Vec<DeclId>>,
+    pub name_chars: FxHashMap<u8, Vec<DeclId>>,
+    pub pkg_names: FxHashMap<Box<str>, BTreeMap<Box<str>, Vec<DeclId>>>,
+    pub extensions: BTreeMap<Box<str>, Vec<DeclId>>,
+    pub fqns: BTreeMap<Box<str>, Vec<DeclId>>,
+    pub annotations: Vec<DeclId>,
+    pub types: Vec<DeclId>,
+}
+
+impl CompletionIndex {
+    fn push_sorted(v: &mut Vec<DeclId>, did: DeclId) {
+        if let Err(pos) = v.binary_search(&did) {
+            v.insert(pos, did);
+        }
+    }
+
+    fn unique_bigrams(lower: &str) -> FxHashSet<[u8; 2]> {
+        let bytes = lower.as_bytes();
+        if bytes.len() < 2 {
+            return FxHashSet::default();
+        }
+        bytes.windows(2).map(|w| [w[0], w[1]]).collect()
+    }
+
+    fn unique_chars(lower: &str) -> FxHashSet<u8> {
+        lower.as_bytes().iter().copied().collect()
+    }
+
+    fn add_name(&mut self, name: &str, did: DeclId) {
+        let lower = name.to_lowercase();
+        self.names
+            .entry(lower.as_str().into())
+            .or_default()
+            .push(did);
+        for bg in Self::unique_bigrams(&lower) {
+            Self::push_sorted(self.name_bigrams.entry(bg).or_default(), did);
+        }
+        for ch in Self::unique_chars(&lower) {
+            Self::push_sorted(self.name_chars.entry(ch).or_default(), did);
+        }
+    }
+
+    fn remove_name(&mut self, name: &str, did: DeclId) {
+        let lower = name.to_lowercase();
+        if let Some(v) = self.names.get_mut(lower.as_str()) {
+            v.retain(|d| *d != did);
+            if v.is_empty() {
+                self.names.remove(lower.as_str());
+            }
+        }
+        for bg in Self::unique_bigrams(&lower) {
+            if let Some(v) = self.name_bigrams.get_mut(&bg) {
+                v.retain(|d| *d != did);
+                if v.is_empty() {
+                    self.name_bigrams.remove(&bg);
+                }
+            }
+        }
+        for ch in Self::unique_chars(&lower) {
+            if let Some(v) = self.name_chars.get_mut(&ch) {
+                v.retain(|d| *d != did);
+                if v.is_empty() {
+                    self.name_chars.remove(&ch);
+                }
+            }
+        }
+    }
+
+    /// Rebuild all auxiliary indexes from the canonical lookup maps.
+    pub fn rebuild_from(
+        &mut self,
+        name_to_decls: &FxHashMap<String, Vec<DeclId>>,
+        pkg_to_decls: &FxHashMap<(String, String), Vec<DeclId>>,
+        extension_by_name: &FxHashMap<String, Vec<DeclId>>,
+        fqn_to_decls: &FxHashMap<String, Vec<DeclId>>,
+    ) {
+        self.names.clear();
+        self.name_bigrams.clear();
+        self.name_chars.clear();
+        self.pkg_names.clear();
+        self.extensions.clear();
+        self.fqns.clear();
+        self.annotations.clear();
+        self.types.clear();
+
+        for (name, decls) in name_to_decls {
+            let lower = name.to_lowercase();
+            self.names
+                .entry(lower.as_str().into())
+                .or_default()
+                .extend_from_slice(decls);
+            for bg in Self::unique_bigrams(&lower) {
+                let posting = self.name_bigrams.entry(bg).or_default();
+                for &did in decls {
+                    Self::push_sorted(posting, did);
+                }
+            }
+            for ch in Self::unique_chars(&lower) {
+                let posting = self.name_chars.entry(ch).or_default();
+                for &did in decls {
+                    Self::push_sorted(posting, did);
+                }
+            }
+        }
+        for ((pkg, name), decls) in pkg_to_decls {
+            self.pkg_names
+                .entry(pkg.as_str().into())
+                .or_default()
+                .entry(name.to_lowercase().into_boxed_str())
+                .or_default()
+                .extend_from_slice(decls);
+        }
+        for (name, decls) in extension_by_name {
+            self.extensions
+                .entry(name.to_lowercase().into_boxed_str())
+                .or_default()
+                .extend_from_slice(decls);
+        }
+        for (fqn, decls) in fqn_to_decls {
+            self.fqns
+                .entry(fqn.as_str().into())
+                .or_default()
+                .extend_from_slice(decls);
+        }
+    }
+
+    /// Incrementally add one declaration after a file edit.
+    pub fn insert_decl(&mut self, pkg: &str, decl: &DeclSummary, did: DeclId) {
+        self.add_name(&decl.name, did);
+        if decl.parent_idx.is_none() {
+            self.pkg_names
+                .entry(pkg.into())
+                .or_default()
+                .entry(decl.name.to_lowercase().into_boxed_str())
+                .or_default()
+                .push(did);
+        }
+        if decl.modifiers.is_extension {
+            self.extensions
+                .entry(decl.name.to_lowercase().into_boxed_str())
+                .or_default()
+                .push(did);
+        }
+        self.fqns
+            .entry(decl.fqn.as_str().into())
+            .or_default()
+            .push(did);
+        if decl.kind == DeclKind::AnnotationClass {
+            self.annotations.push(did);
+        }
+        if decl.kind.is_type() {
+            self.types.push(did);
+        }
+    }
+
+    /// Incrementally remove one declaration before a file edit/delete.
+    pub fn remove_decl(&mut self, pkg: &str, decl: &DeclSummary, did: DeclId) {
+        self.remove_name(&decl.name, did);
+        if decl.parent_idx.is_none() {
+            let lower = decl.name.to_lowercase();
+            if let Some(inner) = self.pkg_names.get_mut(pkg) {
+                if let Some(v) = inner.get_mut(lower.as_str()) {
+                    v.retain(|d| *d != did);
+                    if v.is_empty() {
+                        inner.remove(lower.as_str());
+                    }
+                }
+                if inner.is_empty() {
+                    self.pkg_names.remove(pkg);
+                }
+            }
+        }
+        if decl.modifiers.is_extension {
+            let lower = decl.name.to_lowercase();
+            if let Some(v) = self.extensions.get_mut(lower.as_str()) {
+                v.retain(|d| *d != did);
+                if v.is_empty() {
+                    self.extensions.remove(lower.as_str());
+                }
+            }
+        }
+        if let Some(v) = self.fqns.get_mut(decl.fqn.as_str()) {
+            v.retain(|d| *d != did);
+            if v.is_empty() {
+                self.fqns.remove(decl.fqn.as_str());
+            }
+        }
+        if decl.kind == DeclKind::AnnotationClass {
+            self.annotations.retain(|d| *d != did);
+        }
+        if decl.kind.is_type() {
+            self.types.retain(|d| *d != did);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -559,6 +768,7 @@ impl WorkspaceIndex {
             ident_to_files: FxHashMap::default(),
             alias_to_files: FxHashMap::default(),
             symbol_index: SymbolSearchIndex::default(),
+            completion_index: CompletionIndex::default(),
             last_stats: IndexStats {
                 module_count: 0,
                 file_count: 0,
@@ -750,6 +960,30 @@ impl WorkspaceIndex {
             }
         }
 
+        self.completion_index.rebuild_from(
+            &self.name_to_decls,
+            &self.pkg_to_decls,
+            &self.extension_by_name,
+            &self.fqn_to_decls,
+        );
+        for f in &self.files {
+            if f.is_deleted || f.is_external {
+                continue;
+            }
+            for (idx, decl) in f.summary.decls.iter().enumerate() {
+                let did = DeclId {
+                    file: f.id,
+                    idx: idx as u32,
+                };
+                if decl.kind == DeclKind::AnnotationClass {
+                    self.completion_index.annotations.push(did);
+                }
+                if decl.kind.is_type() {
+                    self.completion_index.types.push(did);
+                }
+            }
+        }
+
         self.last_stats = IndexStats {
             module_count: self.project.modules.len(),
             file_count: ws_file_count,
@@ -836,6 +1070,8 @@ impl WorkspaceIndex {
                 file: fid,
                 idx: idx as u32,
             };
+            self.completion_index
+                .remove_decl(&old.summary.package, decl, did);
             if let Some(v) = self.fqn_to_decls.get_mut(&decl.fqn) {
                 v.retain(|d| *d != did);
                 if v.is_empty() {
@@ -951,6 +1187,8 @@ impl WorkspaceIndex {
                 file: fid,
                 idx: idx as u32,
             };
+            self.completion_index
+                .insert_decl(&f.summary.package, decl, did);
             self.fqn_to_decls
                 .entry(decl.fqn.clone())
                 .or_default()
