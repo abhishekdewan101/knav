@@ -51,7 +51,7 @@ Reviewing code across 100+ module Android/Kotlin repositories in **Zed** or **Ne
 
 ### Explicit trade-offs (what `knav` intentionally skips)
 
-To stay under ~85 ms warm startup and sub-millisecond query latency without running `kotlinc` or a JVM:
+To stay well under half a second for warm startup and sub-millisecond median query latency without running `kotlinc` or a JVM:
 - No full compiler diagnostics / red squiggles or build execution (use Gradle / CI for compilation checks).
 - No heavy compiler refactorings like extract-method / change-signature.
 - Type inference is fast and structural rather than a full Hindley-Milner / Kotlin K2 constraint solver (so unbuilt KSP/Hilt generated classes and full overload constraint solving are out of scope).
@@ -64,13 +64,13 @@ Measured on Apple Silicon (M-series) across **6 real-world open-source Android /
 
 | Target Workspace | Ecosystem | Modules | Files | Binary Classes | Resolution | Completion Top-5 / Any (p50) | Warm Startup | Peak RSS | Go-to-Def (p50 / p95) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **[Coil](https://github.com/coil-kt/coil)** | KMP + Compose + Android | 29 | 474 | 30,165 | **92.23%** | **75.8%** / 80.8% (0.34 ms) | **84 ms** | 334 MB | 0.093 ms / 2.11 ms |
-| **[CatchUp](https://github.com/ZacSweers/CatchUp)** | Android (Circuit + Metro + Compose) | 34 | 210 | 22,371 | **87.46%** | **88.3%** / 98.3% (0.22 ms) | **63 ms** | 223 MB | 0.178 ms / 1.76 ms |
-| **[OkHttp](https://github.com/square/okhttp)** | Large Kotlin + Java Interop | 35 | 631 | 28,728 | **86.86%** | **84.2%** / 89.2% (0.83 ms) | **115 ms** | 401 MB | 0.062 ms / 1.86 ms |
-| **[Circuit](https://github.com/slackhq/circuit)** | Compose + KMP Presenter/UI | 45 | 561 | 46,638 | **86.69%** | **80.8%** / 90.8% (0.54 ms) | **137 ms** | 526 MB | 0.363 ms / 2.13 ms |
-| **[NowInAndroid](https://github.com/android/nowinandroid)** | Official Compose + Hilt App | 36 | 309 | 24,348 | **85.09%** | **78.3%** / 80.8% (0.22 ms) | **69 ms** | 256 MB | 0.003 ms / 1.30 ms |
-| **[Metro](https://github.com/ZacSweers/metro)** | Kotlin DI + Compiler Plugin + KMP | 55 | 976 | 29,405 | **83.61%** | **75.8%** / 86.7% (1.61 ms) | **182 ms** | 554 MB | 0.003 ms / 0.12 ms |
-| **Synth250** (synthetic) | 250-Module Compose + Java Monorepo | 250 | 1,794 | 13,806 | **100.00%** | **100.0%** / 100.0% (0.27 ms) | **85 ms** | 181 MB | 0.006 ms / 0.12 ms |
+| **[Coil](https://github.com/coil-kt/coil)** | KMP + Compose + Android | 29 | 474 | 32,939 | **93.99%** | **85.8%** / 95.8% (0.33 ms) | **209 ms** | 230 MB | 0.088 ms / 1.55 ms |
+| **[CatchUp](https://github.com/ZacSweers/CatchUp)** | Android (Circuit + Metro + Compose) | 34 | 210 | 22,083 | **88.76%** | **94.2%** / 100.0% (0.25 ms) | **178 ms** | 156 MB | 0.164 ms / 1.58 ms |
+| **[Circuit](https://github.com/slackhq/circuit)** | Compose + KMP Presenter/UI | 45 | 561 | 49,032 | **88.18%** | **87.5%** / 99.2% (0.51 ms) | **360 ms** | 322 MB | 0.349 ms / 1.66 ms |
+| **[OkHttp](https://github.com/square/okhttp)** | Large Kotlin + Java Interop | 35 | 631 | 30,151 | **87.98%** | **94.2%** / 99.2% (0.79 ms) | **184 ms** | 264 MB | 0.075 ms / 1.30 ms |
+| **[NowInAndroid](https://github.com/android/nowinandroid)** | Official Compose + Hilt App | 36 | 309 | 26,314 | **87.01%** | **85.8%** / 88.3% (0.23 ms) | **195 ms** | 181 MB | 0.046 ms / 1.32 ms |
+| **[Metro](https://github.com/ZacSweers/metro)** | Kotlin DI + Compiler Plugin + KMP | 55 | 976 | 32,044 | **84.58%** | **88.3%** / 96.7% (1.46 ms) | **298 ms** | 391 MB | 0.003 ms / 5.42 ms |
+| **Synth250** (synthetic) | 250-Module Compose + Java Monorepo | 250 | 1,794 | 13,831 | **100.00%** | **100.0%** / 100.0% (0.30 ms) | **139 ms** | 108 MB | 0.005 ms / 0.06 ms |
 
 ---
 
@@ -142,9 +142,9 @@ This writes `.knav/project.json`, which `knav` detects and loads automatically o
 ```bash
 knav serve                                  # Start LSP 3.17 server over stdio
 knav inspect /path/to/android-repo          # Print discovered multi-module graph & SDKs
-knav index /path/to/android-repo            # Pre-warm .knav/cache disk caches
+knav index /path/to/android-repo            # Measure cold/warm indexing and pre-warm .knav/cache disk caches
 knav stats /path/to/android-repo            # Measure semantic resolution rate & top unresolved symbols
-knav bench /path/to/android-repo            # Measure startup, RSS, accuracy, and p50/p95/p99 latencies
+knav bench /path/to/android-repo [--gate g]  # Measure startup, RSS, accuracy, and p50/p95/p99 latencies
 knav verify /path/to/repo truth.json        # Verify ground-truth navigation assertions
 knav gen-synth ./synth250 --modules 250     # Generate an N-module Compose+Java+Android benchmark repo
 ```
@@ -160,7 +160,7 @@ Before and after any change, run the 5-stage automated regression gate:
 ```
 
 This verifies:
-1. All 100 unit, E2E LSP, Zed query compile, autocomplete, and adversarial regression tests (`cargo test --workspace`)
+1. All 98 unit, E2E LSP, Zed query compile, autocomplete, and adversarial regression tests (`cargo test --workspace`)
 2. Clean release build (`cargo build --release`)
 3. Real `android/nowinandroid` ground-truth navigation assertions (9/9) + performance/memory/accuracy gate ([`benchmarks/nowinandroid_gate.json`](benchmarks/nowinandroid_gate.json))
 4. Generation of a 250-module Compose + Java + Android synthetic monorepo

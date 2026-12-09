@@ -153,7 +153,7 @@ Double-check field numbers against official `org.jetbrains.kotlin.metadata` (`me
 
 ## 5. Known Boundaries & High-Value Future Work
 
-`knav` has passed 8 full adversarial review rounds (reaching **0 Critical** findings in Round 8, 100 tests, 87.01% resolution on `nowinandroid`, 100% on `synth250`). If you pick this repo up later, here are the highest-leverage next improvements:
+`knav` has passed 8 full adversarial review rounds (reaching **0 Critical** findings in Round 8, 98 tests, 87.01% resolution on `nowinandroid`, 100% on `synth250`). If you pick this repo up later, here are the highest-leverage next improvements:
 
 1. **Binary lambda-receiver decoding in `kotlin_meta.rs`:**
    - Currently `enclosing_binary_dispatch_scopes` in `crates/knav-resolve/src/resolve.rs` maps standard Compose DSL builders (`Row`, `Column`, `Box`, `LazyColumn`, `AnimatedVisibility`, etc.) plus workspace receiver-lambda functions and `apply`/`run`.
@@ -173,7 +173,7 @@ Double-check field numbers against official `org.jetbrains.kotlin.metadata` (`me
 
 ### Fast inner loop
 ```bash
-cargo test --workspace                                      # All 100 unit, E2E, completion, and adversarial tests
+cargo test --workspace                                      # All 98 unit, E2E, completion, and adversarial tests
 cargo test -p knav-lsp --test adversarial_regressions       # 60-test adversarial & completion regression suite
 cargo test -p knav-syntax                                   # Tree-sitter extractors + Zed highlights.scm query compile test
 cargo test -p knav-resolve                                  # Multi-module resolution tests
