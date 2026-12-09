@@ -3097,4 +3097,51 @@ public class User {
         }
     }
 
+
+    /// Regression: refining a single-argument generic call result must not re-enter resolution
+    /// forever. Chained `append(...).append(...)` calls inside a `buildString` receiver lambda
+    /// used to recurse until the stack overflowed (caught on NowInAndroid's `Graph.kt`).
+    #[test]
+    fn generic_call_refinement_terminates_on_reentrant_append_chain() {
+        let Some(stdlib) = cached_stdlib_jar() else {
+            return;
+        };
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class PluginType { val ref = "" }
+class Dependency(val project: String, val configuration: String, val dependency: String)
+
+fun String.alias(indent: Int, pluginType: PluginType): String = buildString {
+    append(" ".repeat(indent))
+    append(this@alias)
+    append("[").append(substringAfterLast(":")).append("]:::")
+    append(pluginType.ref)
+}
+
+fun Dependency.link(indent: Int) = buildString {
+    append(" ".repeat(indent))
+    append(project).append(" ")
+    append(
+        when (configuration) {
+            "api" -> "-->"
+            "implementation" -> "-.->"
+            else -> "-.->|$configuration|"
+        },
+    )
+    append(" ").append(dependency)
+}
+"#,
+        )]);
+        idx.binary = knav_binary::BinaryIndex::build(&[(stdlib, None)], None, None);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        // Terminates (used to overflow the stack).
+        for occ in &idx.file(fid).summary.occurrences {
+            let _ = resolve_occurrence(&idx, fid, occ);
+        }
+    }
+
 }

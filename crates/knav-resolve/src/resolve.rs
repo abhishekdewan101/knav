@@ -2697,6 +2697,21 @@ fn refine_single_arg_generic_call_result(
     if depth > 16 {
         return None;
     }
+    thread_local! {
+        static IN_REFINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    struct RefineGuard;
+    impl Drop for RefineGuard {
+        fn drop(&mut self) {
+            IN_REFINE.with(|c| c.set(false));
+        }
+    }
+    if IN_REFINE.with(|c| c.replace(true)) {
+        // Re-entrant refinement: resolving the callee/argument re-enters this same path. Bail out
+        // instead of recursing forever (the outer refinement still returns a usable type).
+        return None;
+    }
+    let _refine_guard = RefineGuard;
     let mut unbound = Vec::new();
     collect_simple_type_params(current, &mut unbound);
     if unbound.len() != 1 {
