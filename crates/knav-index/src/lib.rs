@@ -267,13 +267,15 @@ impl WorkspaceIndex {
             let Some(ns) = m.namespace.as_deref() else {
                 continue;
             };
-            if !m.build_config_fields.is_empty() {
-                let members = m
-                    .build_config_fields
-                    .iter()
-                    .map(|f| {
+            // AGP always generates `BuildConfig` for Android modules, with built-in fields in
+            // addition to any custom `buildConfigField(...)` entries.
+            let config_members = m.build_config_members();
+            if !config_members.is_empty() {
+                let members = config_members
+                    .into_iter()
+                    .map(|(f, ty)| {
                         knav_binary::BinaryMember::new(
-                            f.clone(),
+                            f,
                             false,
                             true,
                             false,
@@ -284,7 +286,7 @@ impl WorkspaceIndex {
                             Vec::new(),
                             Vec::new(),
                             &[],
-                            "String",
+                            ty,
                         )
                     })
                     .collect();
