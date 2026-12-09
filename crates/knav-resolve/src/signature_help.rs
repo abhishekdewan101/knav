@@ -3,8 +3,9 @@ use crate::completion::{
     scan_qualifier_chain_backward,
 };
 use crate::resolve::{
-    expand_typealias, is_decl_visible_from, resolve_occurrence_with_mode,
-    resolve_type_target_with_mode, ResolveMode, ResolvedTarget,
+    expand_typealias, infer_decl_type, infer_local_binding_type, is_decl_visible_from,
+    resolve_member_on_type, resolve_occurrence_with_mode, resolve_type_target_with_mode,
+    ResolveMode, ResolvedTarget,
 };
 use crate::types::TypeExpr;
 use knav_binary::{format_binary_type_display, BinaryClass, BinaryClassKind, BinaryMember};
@@ -79,7 +80,7 @@ pub fn signature_help_at(
         callee_hint: None,
     };
 
-    let resolved = resolve_occurrence_with_mode(idx, file_id, &synth, ResolveMode::Lenient)
+    let mut resolved = resolve_occurrence_with_mode(idx, file_id, &synth, ResolveMode::Lenient)
         .or_else(|| {
             if active.callee_chain.len() == 1 {
                 resolve_type_target_with_mode(idx, file_id, callee, enclosing, ResolveMode::Lenient)
@@ -88,30 +89,35 @@ pub fn signature_help_at(
             }
         })?;
 
+    // Normalize `typealias` targets before dispatching: a workspace alias may expand to another
+    // workspace declaration OR to a binary/JDK type (#78).
+    if let ResolvedTarget::WorkspaceDecl(did) = resolved {
+        if idx.decl(did).kind == DeclKind::TypeAlias {
+            let exp = expand_typealias(
+                idx,
+                did.file,
+                &TypeExpr::parse(&idx.decl(did).fqn),
+                idx.decl(did).parent_idx,
+                ResolveMode::Lenient,
+                0,
+            );
+            if let Some(target) = resolve_type_target_with_mode(
+                idx,
+                did.file,
+                &exp.base,
+                idx.decl(did).parent_idx,
+                ResolveMode::Lenient,
+            ) {
+                resolved = target;
+            }
+        }
+    }
+
     let mut signatures: Vec<SignatureItem> = Vec::new();
     let mut seen_labels: FxHashSet<String> = FxHashSet::default();
 
     match resolved {
-        ResolvedTarget::WorkspaceDecl(mut did) => {
-            if idx.decl(did).kind == DeclKind::TypeAlias {
-                let exp = expand_typealias(
-                    idx,
-                    did.file,
-                    &TypeExpr::parse(&idx.decl(did).fqn),
-                    idx.decl(did).parent_idx,
-                    ResolveMode::Lenient,
-                    0,
-                );
-                if let Some(ResolvedTarget::WorkspaceDecl(td)) = resolve_type_target_with_mode(
-                    idx,
-                    did.file,
-                    &exp.base,
-                    idx.decl(did).parent_idx,
-                    ResolveMode::Lenient,
-                ) {
-                    did = td;
-                }
-            }
+        ResolvedTarget::WorkspaceDecl(did) => {
             let d = idx.decl(did);
             let mut overload_dids: Vec<DeclId> = Vec::new();
             if d.kind == DeclKind::Class || d.kind == DeclKind::EnumClass || d.kind == DeclKind::AnnotationClass {
@@ -175,6 +181,19 @@ pub fn signature_help_at(
                         && is_decl_visible_from(idx, file_id, enclosing, mid)
                     {
                         overload_dids.push(mid);
+                    }
+                }
+                // A property/parameter holding a function type is invoked directly (#79).
+                if overload_dids.is_empty() {
+                    if let Some(ty) = infer_decl_type(idx, did, 0) {
+                        append_invoke_signatures(
+                            idx,
+                            file_id,
+                            enclosing,
+                            &ty,
+                            &mut signatures,
+                            &mut seen_labels,
+                        );
                     }
                 }
             }
@@ -285,6 +304,38 @@ pub fn signature_help_at(
                     }
                 }
             }
+        }
+        ResolvedTarget::LocalVar {
+            file,
+            binding_idx,
+            ..
+        } => {
+            let f = idx.get_file(file)?;
+            let lb = f.summary.locals.get(binding_idx)?;
+            let ty = infer_local_binding_type(idx, file, lb, enclosing, 0)?;
+            append_invoke_signatures(
+                idx,
+                file_id,
+                enclosing,
+                &ty,
+                &mut signatures,
+                &mut seen_labels,
+            );
+        }
+        ResolvedTarget::NamedParam {
+            decl, param_name, ..
+        } => {
+            let d = idx.decl(decl);
+            let p = d.params.iter().find(|p| p.name == param_name)?;
+            let ty = TypeExpr::parse(p.type_ref.as_deref()?);
+            append_invoke_signatures(
+                idx,
+                file_id,
+                enclosing,
+                &ty,
+                &mut signatures,
+                &mut seen_labels,
+            );
         }
         _ => return None,
     }
@@ -420,10 +471,138 @@ fn build_binary_method_signature(cls: &BinaryClass, m: &BinaryMember) -> Signatu
     }
 }
 
+/// Append signature(s) for invoking a value of `ty`: either a Kotlin function type (#79) or a
+/// type exposing `operator fun invoke(...)` (workspace or binary).
+fn append_invoke_signatures(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    ty: &TypeExpr,
+    signatures: &mut Vec<SignatureItem>,
+    seen_labels: &mut FxHashSet<String>,
+) {
+    if ty.function_arity().is_some() {
+        if let Some(item) = build_function_type_signature(ty) {
+            if seen_labels.insert(item.label.clone()) {
+                signatures.push(item);
+            }
+        }
+        return;
+    }
+    let Some(target) = resolve_member_on_type(idx, file_id, ty, "invoke", None, enclosing) else {
+        return;
+    };
+    match target {
+        ResolvedTarget::WorkspaceDecl(mid) => {
+            let md = idx.decl(mid);
+            let mut ids = vec![mid];
+            if let Some(pidx) = md.parent_idx {
+                let owner = DeclId {
+                    file: mid.file,
+                    idx: pidx,
+                };
+                for &sib in idx.members_of(owner) {
+                    let sd = idx.decl(sib);
+                    if sd.kind == DeclKind::Function
+                        && sd.name == "invoke"
+                        && is_decl_visible_from(idx, file_id, enclosing, sib)
+                    {
+                        ids.push(sib);
+                    }
+                }
+            }
+            for id in ids {
+                let item = build_workspace_signature(idx.decl(id));
+                if seen_labels.insert(item.label.clone()) {
+                    signatures.push(item);
+                }
+            }
+        }
+        ResolvedTarget::BinarySymbol { fqn, member_name } => {
+            let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
+                return;
+            };
+            let mname = member_name.as_deref().unwrap_or("invoke");
+            for m in cls
+                .members
+                .iter()
+                .filter(|m| m.is_method() && &*m.name == mname)
+            {
+                let item = build_binary_method_signature(cls, m);
+                if seen_labels.insert(item.label.clone()) {
+                    signatures.push(item);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn build_function_type_signature(ty: &TypeExpr) -> Option<SignatureItem> {
+    let arity = ty.function_arity()?;
+    let mut parameters: Vec<SignatureParamInfo> = Vec::new();
+    if let Some(recv) = ty.function_receiver_type() {
+        parameters.push(SignatureParamInfo {
+            label: recv.format(),
+            name: None,
+        });
+    }
+    for i in 0..arity {
+        let pty = ty.function_param_type(i)?;
+        parameters.push(SignatureParamInfo {
+            label: pty.format(),
+            name: None,
+        });
+    }
+    let ret = function_return_type(ty)
+        .map(|t| t.format())
+        .unwrap_or_else(|| "Unit".to_string());
+    let params_str = parameters
+        .iter()
+        .map(|p| p.label.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(SignatureItem {
+        label: format!("fun invoke({params_str}): {ret}"),
+        documentation: Some("Function type".to_string()),
+        parameters,
+        active_parameter: None,
+    })
+}
+
+fn function_return_type(ty: &TypeExpr) -> Option<TypeExpr> {
+    let s = ty.base.trim();
+    let mut angle = 0i32;
+    let mut paren = 0i32;
+    let mut prev = '\0';
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '<' => angle += 1,
+            '>' if prev != '-' => angle -= 1,
+            '(' => paren += 1,
+            ')' => paren -= 1,
+            '-' if angle == 0 && paren == 0 && s[i + 1..].starts_with('>') => {
+                return Some(TypeExpr::parse(s[i + 2..].trim()));
+            }
+            _ => {}
+        }
+        prev = ch;
+    }
+    None
+}
+
 /// Forward-lex `before` (properly skipping `//`, nested `/* */`, `'...'`, `"..."` with arbitrary
 /// backslash runs like `"bar\\"`, and `"""..."""` raw strings) to find the innermost unclosed `(`
 /// call, count top-level commas, and extract any Kotlin named arg (`name = ...`, excluding `==`/`!=`/`<=`/`>=`).
 fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ScanMode {
+        Code,
+        Str,
+        RawStr,
+        Char,
+    }
+
     enum Delim {
         Paren {
             open_pos: usize,
@@ -432,13 +611,63 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
         },
         Brace,
         Bracket,
+        Angle,
     }
 
     let bytes = before.as_bytes();
     let mut stack: Vec<Delim> = Vec::new();
+    // Kotlin string templates: while inside a string, `${...}` switches back to code until the
+    // matching `}`. `interp` remembers the suspended string mode and the brace depth.
+    let mut mode = ScanMode::Code;
+    let mut interp: Vec<(ScanMode, i32)> = Vec::new();
     let mut i = 0usize;
     while i < bytes.len() {
         let b = bytes[i];
+        match mode {
+            ScanMode::Str => {
+                if b == b'\\' {
+                    i += 2;
+                } else if b == b'"' {
+                    mode = ScanMode::Code;
+                    i += 1;
+                } else if b == b'$' && bytes.get(i + 1) == Some(&b'{') {
+                    interp.push((ScanMode::Str, 0));
+                    stack.push(Delim::Brace);
+                    mode = ScanMode::Code;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            ScanMode::RawStr => {
+                if b == b'"' && bytes.get(i + 1) == Some(&b'"') && bytes.get(i + 2) == Some(&b'"') {
+                    mode = ScanMode::Code;
+                    i += 3;
+                } else if b == b'$' && bytes.get(i + 1) == Some(&b'{') {
+                    interp.push((ScanMode::RawStr, 0));
+                    stack.push(Delim::Brace);
+                    mode = ScanMode::Code;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            ScanMode::Char => {
+                if b == b'\\' {
+                    i += 2;
+                } else if b == b'\'' {
+                    mode = ScanMode::Code;
+                    i += 1;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            ScanMode::Code => {}
+        }
+
         // Line comment `// ... \n`
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
             i += 2;
@@ -464,51 +693,28 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
             }
             continue;
         }
-        // Raw triple-quoted string `"""..."""`
-        if b == b'"' && i + 2 < bytes.len() && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
-            i += 3;
-            while i + 2 < bytes.len() {
-                if bytes[i] == b'"' && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
-                    i += 3;
-                    break;
-                }
-                i += 1;
-            }
-            if i + 2 >= bytes.len() {
-                break;
-            }
-            continue;
-        }
-        // Normal string `"..."` (handles `\\` and `\"` accurately!)
+        // Enter string / char literal modes (interpolation is handled above).
         if b == b'"' {
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'"' {
-                    i += 1;
-                    break;
-                }
+            if bytes.get(i + 1) == Some(&b'"') && bytes.get(i + 2) == Some(&b'"') {
+                mode = ScanMode::RawStr;
+                i += 3;
+            } else {
+                mode = ScanMode::Str;
                 i += 1;
             }
             continue;
         }
-        // Char literal `'...'`
         if b == b'\'' {
+            mode = ScanMode::Char;
             i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'\'' {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
+            continue;
+        }
+
+        // Conservative generic type-argument tracking: `Foo<A, B>` must not count its comma
+        // as a call-argument separator (#76). Reject `<=`, `->`, and spaced comparisons.
+        if b == b'<' && is_generic_angle_open(bytes, i) {
+            stack.push(Delim::Angle);
+            i += 1;
             continue;
         }
 
@@ -518,8 +724,19 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                 comma_count: 0,
                 cur_arg_start: i + 1,
             }),
-            b'{' => stack.push(Delim::Brace),
+            b'{' => {
+                if let Some((_, depth)) = interp.last_mut() {
+                    *depth += 1;
+                }
+                stack.push(Delim::Brace);
+            }
             b'[' => stack.push(Delim::Bracket),
+            b'>' => {
+                // `->` is a function-type arrow, not the end of a type argument list.
+                if !(i > 0 && bytes[i - 1] == b'-') && matches!(stack.last(), Some(Delim::Angle)) {
+                    stack.pop();
+                }
+            }
             b')' => {
                 while let Some(top) = stack.pop() {
                     if matches!(top, Delim::Paren { .. }) {
@@ -528,6 +745,20 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                 }
             }
             b'}' => {
+                if let Some((_, depth)) = interp.last_mut() {
+                    if *depth == 0 {
+                        let ret = interp.pop().map(|(m, _)| m).unwrap_or(ScanMode::Code);
+                        while let Some(top) = stack.pop() {
+                            if matches!(top, Delim::Brace) {
+                                break;
+                            }
+                        }
+                        mode = ret;
+                        i += 1;
+                        continue;
+                    }
+                    *depth -= 1;
+                }
                 while let Some(top) = stack.pop() {
                     if matches!(top, Delim::Brace) {
                         break;
@@ -578,15 +809,32 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
         return None;
     }
 
-    let active_named_arg = before
-        .get(cur_arg_start..)
-        .and_then(extract_named_arg_name);
+    let active_named_arg = before.get(cur_arg_start..).and_then(extract_named_arg_name);
 
     Some(ActiveCall {
         callee_chain,
         active_arg_index: comma_count,
         active_named_arg,
     })
+}
+
+/// Conservative heuristic for `<` starting a generic type-argument list rather than a
+/// comparison: no whitespace before it, an identifier/`>`/`)`/`]`/`?` immediately before it,
+/// and a type-like token immediately after it (not `=` and not whitespace).
+fn is_generic_angle_open(bytes: &[u8], i: usize) -> bool {
+    if i == 0 || i + 1 >= bytes.len() {
+        return false;
+    }
+    let prev = bytes[i - 1];
+    if !(is_ident_byte(prev) || prev >= 0x80 || matches!(prev, b'>' | b')' | b']' | b'?')) {
+        return false;
+    }
+    let next = bytes[i + 1];
+    !next.is_ascii_whitespace()
+        && next != b'='
+        && (is_ident_byte(next)
+            || next >= 0x80
+            || matches!(next, b'?' | b'*' | b'(' | b'@' | b'>' | b'\'' | b'"'))
 }
 
 /// Extract `name` from a Kotlin named argument `name = <expr>`, strictly rejecting comparison
