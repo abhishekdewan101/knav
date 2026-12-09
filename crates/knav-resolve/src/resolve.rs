@@ -1015,6 +1015,13 @@ fn resolve_qualified(
                     // Mismatched arity on member/companion/object method: check extensions in Step 3 first!
                     step2_fallback = Some(ResolvedTarget::WorkspaceDecl(mem));
                 }
+                if step2_fallback.is_none() {
+                    if let Some(target) =
+                        resolve_enum_member(idx, qual_type_decl, &occ.name, occ.arg_count)
+                    {
+                        return Some(target);
+                    }
+                }
             }
             Some(QualifierTypeTarget::Binary(bin_fqn)) => {
                 if let Some(target) = lookup_member_in_binary_type(
@@ -1360,15 +1367,22 @@ fn resolve_unqualified_expr(
         }
     }
 
-    // 2a. Extension receiver of enclosing member/top-level extension (`fun Target.show() = label`)
-    // takes precedence over the enclosing dispatch receiver (`Host`), matching Kotlin scoping!
+    // 2a. Implicit receivers in scope, innermost first: trailing-lambda receivers
+    // (`build { }`, `x.apply { }`, `with(x) { }`, Compose builders), the enclosing extension
+    // receiver, and context parameters/receivers. Extension receiver members take precedence
+    // over the enclosing dispatch receiver (`Host`), matching Kotlin scoping!
     let mut enclosing_fallback: Option<ResolvedTarget> = None;
-    if let Some(ext_recv) = enclosing_extension_receiver(idx, file_id, occ.enclosing_decl) {
-        let ty = TypeExpr::parse(&ext_recv);
-        if let Some(target) = resolve_member_on_type_ex(
+    for recv_ty in enclosing_implicit_receiver_types(
+        idx,
+        file_id,
+        occ.enclosing_decl,
+        Some(occ.span.start_byte),
+        mode,
+    ) {
+        let Some(target) = resolve_member_on_type_ex(
             idx,
             file_id,
-            &ty,
+            &recv_ty,
             &occ.name,
             occ.arg_count,
             occ.enclosing_decl,
@@ -1377,16 +1391,23 @@ fn resolve_unqualified_expr(
             false,
             false,
             Some(occ.span.start_byte),
-        ) {
-            let exact = match target {
-                ResolvedTarget::WorkspaceDecl(did) => {
-                    arg_count_penalty(idx.decl(did), occ.arg_count) == 0
-                }
-                _ => true,
-            };
-            if exact {
-                return Some(target);
+        ) else {
+            continue;
+        };
+        let exact = match &target {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                arg_count_penalty(idx.decl(*did), occ.arg_count) == 0
             }
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                binary_target_arity_penalty(idx, &target, occ.arg_count) == 0
+                    || (member_name.is_none() && idx.binary.lookup_fqn(fqn).is_some())
+            }
+            _ => true,
+        };
+        if exact {
+            return Some(target);
+        }
+        if enclosing_fallback.is_none() {
             enclosing_fallback = Some(target);
         }
     }
@@ -2040,6 +2061,26 @@ pub(crate) fn infer_chain_type_ex(
             }
             Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
                 if let Some(mname) = member_name {
+                    // Source-enum generated statics: `Enum.entries` is `List<Enum>`,
+                    // `Enum.values()` is `Array<Enum>` (synthesized without bytecode).
+                    if matches!(mname.as_str(), "entries" | "values") {
+                        if let Some(owner) = fqn.strip_suffix(".Companion") {
+                            if let Some(ResolvedTarget::WorkspaceDecl(edid)) =
+                                resolve_type_target_with_mode(idx, file_id, owner, enclosing, mode)
+                            {
+                                if idx.decl(edid).kind == DeclKind::EnumClass {
+                                    let efqn = idx.decl(edid).fqn.clone();
+                                    current_type = if mname == "entries" {
+                                        TypeExpr::parse(&format!("List<{efqn}>"))
+                                    } else {
+                                        TypeExpr::parse(&format!("Array<{efqn}>"))
+                                    };
+                                    is_type_ref = false;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     // Receiver-preserving Kotlin stdlib scope & nullability extensions
                     // (`apply`, `also`, `takeIf`, `takeUnless`, `orEmpty`) must preserve the exact
                     // receiver type & generic arguments rather than collapsing to `T` or `List`!
@@ -2465,6 +2506,34 @@ fn infer_root_segment_type(
                     {
                         return Some((
                             substitute_binary_return_type(&ext_ty, &mname, &bmem.return_type),
+                            false,
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 2a-bis. Member of an implicit lambda / context receiver scope (`with(x) { member }`,
+    // `build { member() }`, `flow { emit(...) }`, `BoxWithConstraints { maxWidth }`).
+    for recv_ty in enclosing_implicit_receiver_types(idx, file_id, enclosing, Some(at_byte), mode) {
+        match resolve_member_on_type_with_mode(
+            idx, file_id, &recv_ty, seg, None, enclosing, mode, true, false,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(mem)) => {
+                if let Some(ty) = infer_decl_type_with_mode(idx, mem, mode, depth + 1) {
+                    return Some((ty, idx.decl(mem).kind.is_type()));
+                }
+            }
+            Some(ResolvedTarget::BinarySymbol {
+                fqn,
+                member_name: Some(mname),
+            }) => {
+                if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
+                    if let Some(bmem) = bcls.members.iter().find(|m| &*m.name == mname) {
+                        return Some((
+                            substitute_binary_return_type(&recv_ty, &mname, &bmem.return_type),
                             false,
                         ));
                     }
@@ -3235,6 +3304,61 @@ pub fn resolve_member_on_type_with_mode(
     )
 }
 
+/// Members a source `enum class` gets without declaring them: `java.lang.Enum` instance members
+/// (`name`, `ordinal`, `compareTo`, ...) and the compiler-generated statics (`values`, `valueOf`,
+/// `entries`). Binary enums carry these in bytecode; source enums need them synthesized.
+fn resolve_enum_member(
+    idx: &WorkspaceIndex,
+    type_decl: DeclId,
+    member_name: &str,
+    arg_count: Option<u16>,
+) -> Option<ResolvedTarget> {
+    let d = idx.decl(type_decl);
+    let enum_decl = if d.kind == DeclKind::EnumClass {
+        type_decl
+    } else if d.kind == DeclKind::EnumEntry {
+        let parent = DeclId {
+            file: type_decl.file,
+            idx: d.parent_idx?,
+        };
+        if idx.decl(parent).kind == DeclKind::EnumClass {
+            parent
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    let ed = idx.decl(enum_decl);
+    match member_name {
+        "values" | "valueOf" | "entries" => {
+            return Some(ResolvedTarget::BinarySymbol {
+                fqn: format!("{}.Companion", ed.fqn),
+                member_name: Some(member_name.to_string()),
+            });
+        }
+        _ => {}
+    }
+    for base in ["java.lang.Enum", "kotlin.Any", "java.lang.Object"] {
+        if let Some(target) =
+            lookup_member_in_binary_type(idx, base, member_name, false, false, false, arg_count)
+        {
+            return Some(target);
+        }
+    }
+    let owner = match member_name {
+        "name" | "ordinal" | "compareTo" | "declaringClass" | "describeConstable" => {
+            "java.lang.Enum"
+        }
+        "toString" | "hashCode" | "equals" | "clone" => "kotlin.Any",
+        _ => return None,
+    };
+    Some(ResolvedTarget::BinarySymbol {
+        fqn: owner.to_string(),
+        member_name: Some(member_name.to_string()),
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_member_on_type_ex(
     idx: &WorkspaceIndex,
@@ -3316,6 +3440,11 @@ fn resolve_member_on_type_ex(
                             fallback_bin_member = Some(target);
                         }
                     }
+                }
+            }
+            if fallback_ws_member.is_none() && fallback_bin_member.is_none() {
+                if let Some(target) = resolve_enum_member(idx, type_decl, member_name, arg_count) {
+                    return Some(target);
                 }
             }
         }
@@ -3419,6 +3548,14 @@ fn lookup_member_in_workspace_type_ex(
     static_only: bool,
 ) -> Option<DeclId> {
     let from_mod = idx.file(from_file).module_id;
+    // On a type qualifier whose ROOT is an `object`/`companion object` (`Singleton.hello()`,
+    // `Host.Companion.hello()`), instance members inherited from supertypes stay accessible.
+    // Derive this from the root qualifier, NOT from each BFS node (a plain `class Base0` node
+    // would otherwise hide `Base0.hello`).
+    let root_allows_instance_members = matches!(
+        idx.decl(type_decl).kind,
+        DeclKind::Object | DeclKind::CompanionObject
+    );
     let mut visited = FxHashSet::default();
     let mut queue = std::collections::VecDeque::from([(type_decl, 0usize)]);
 
@@ -3448,8 +3585,8 @@ fn lookup_member_in_workspace_type_ex(
 
         // On a type qualifier (`Tok.reset()`, `Tok2.create()`), non-object classes can ONLY access
         // static members, enum entries, nested types, or companion object members — NEVER instance methods!
-        let filter_instance_members =
-            static_only && !matches!(cdecl.kind, DeclKind::Object | DeclKind::CompanionObject);
+        // The root qualifier decides: `Singleton.hello()` keeps inherited instance members.
+        let filter_instance_members = static_only && !root_allows_instance_members;
 
         let mut exact_matches = Vec::new();
         let mut getter_matches = Vec::new();
@@ -3528,6 +3665,23 @@ fn lookup_member_in_workspace_type_ex(
                 if best_getter.is_none() {
                     if let Some(best) = pick_best_decl(idx, from_mod, &comp_getter, arg_count) {
                         best_getter = Some((depth, best));
+                    }
+                }
+                // `Host.hello()` reaches inherited instance members of `Host`'s companion
+                // (`companion object : Base0()`), just like `Host.Companion.hello()`.
+                if static_only && curr == type_decl {
+                    if let Some(best) = lookup_member_in_workspace_type_ex(
+                        idx,
+                        from_file,
+                        from_enclosing,
+                        comp,
+                        member_name,
+                        arg_count,
+                        mode,
+                        false,
+                        false,
+                    ) {
+                        return Some(best);
                     }
                 }
             }
@@ -3611,6 +3765,20 @@ fn collect_binary_supertypes(
             continue;
         }
         let cdecl = idx.decl(curr);
+        if cdecl.kind == DeclKind::EnumClass && !out.iter().any(|f| f == "java.lang.Enum") {
+            out.push("java.lang.Enum".to_string());
+        }
+        if cdecl.kind == DeclKind::EnumEntry {
+            if let Some(pidx) = cdecl.parent_idx {
+                let parent = DeclId {
+                    file: curr.file,
+                    idx: pidx,
+                };
+                if idx.decl(parent).kind == DeclKind::EnumClass {
+                    queue.push_back(parent);
+                }
+            }
+        }
         for sup in &cdecl.supertypes {
             match resolve_type_target_with_mode(idx, curr.file, sup, cdecl.parent_idx, mode) {
                 Some(ResolvedTarget::WorkspaceDecl(sid)) => queue.push_back(sid),
@@ -4077,27 +4245,96 @@ pub(crate) fn enclosing_binary_dispatch_scopes(
     at_byte: Option<u32>,
     mode: ResolveMode,
 ) -> Vec<String> {
+    let mut scopes: Vec<String> = Vec::new();
+    for ty in enclosing_implicit_receiver_types(idx, file_id, from_enclosing, at_byte, mode) {
+        match resolve_type_target_with_mode(idx, file_id, &ty.base, from_enclosing, mode) {
+            Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
+                if !scopes.contains(&fqn) {
+                    scopes.push(fqn);
+                }
+            }
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                for bfqn in collect_binary_supertypes(idx, did, mode) {
+                    if !scopes.contains(&bfqn) {
+                        scopes.push(bfqn);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Binary supertypes of enclosing instance types (`class MyScope : RowScope`)
+    for enc in enclosing_instance_type_chain(idx, file_id, from_enclosing) {
+        for bfqn in collect_binary_supertypes(idx, enc, mode) {
+            if !scopes.contains(&bfqn) {
+                scopes.push(bfqn);
+            }
+        }
+    }
+    scopes
+}
+
+fn push_receiver_type(out: &mut Vec<TypeExpr>, ty: TypeExpr) {
+    if ty.base.trim().is_empty() {
+        return;
+    }
+    let formatted = ty.format();
+    if !out.iter().any(|t| t.format() == formatted) {
+        out.push(ty);
+    }
+}
+
+/// Canonicalize a receiver type to its workspace/binary FQN when possible so that scopes from
+/// different lexical forms (`Builder`, `probe.Builder`) deduplicate and lookup directly.
+fn normalize_receiver_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    ty: TypeExpr,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+) -> TypeExpr {
+    match resolve_type_target_with_mode(idx, file_id, &ty.base, enclosing, mode) {
+        Some(ResolvedTarget::WorkspaceDecl(did)) if idx.decl(did).kind.is_type() => TypeExpr {
+            base: idx.decl(did).fqn.clone(),
+            ..ty
+        },
+        Some(ResolvedTarget::BinarySymbol {
+            fqn,
+            member_name: None,
+        }) => TypeExpr { base: fqn, ..ty },
+        _ => ty,
+    }
+}
+
+/// The ordered list of implicit receiver types in scope at `at_byte`, innermost first:
+/// trailing-lambda receivers (`build { }`, `x.apply { }`, `x.run { }`, `with(x) { }`, Compose
+/// layout/lazy builders), the enclosing extension receiver, and context parameters/receivers.
+/// This is the single source of truth for implicit dispatch scopes (member lookup, member
+/// extensions and completion).
+pub(crate) fn enclosing_implicit_receiver_types(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    from_enclosing: Option<u32>,
+    at_byte: Option<u32>,
+    mode: ResolveMode,
+) -> Vec<TypeExpr> {
     use std::cell::Cell;
     thread_local! {
-        static IN_BINARY_DISPATCH_SCOPES: Cell<bool> = const { Cell::new(false) };
+        static IN_IMPLICIT_RECEIVER_SCOPES: Cell<bool> = const { Cell::new(false) };
     }
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
-            IN_BINARY_DISPATCH_SCOPES.with(|c| c.set(false));
+            IN_IMPLICIT_RECEIVER_SCOPES.with(|c| c.set(false));
         }
     }
-    if IN_BINARY_DISPATCH_SCOPES.with(|c| c.replace(true)) {
+    if IN_IMPLICIT_RECEIVER_SCOPES.with(|c| c.replace(true)) {
         return Vec::new();
     }
     let _guard = Guard;
 
-    let mut scopes: Vec<String> = Vec::new();
-    let mut push_fqn = |fqn: String| {
-        if !scopes.contains(&fqn) && idx.binary.lookup_fqn(&fqn).is_some() {
-            scopes.push(fqn);
-        }
-    };
+    let mut out: Vec<TypeExpr> = Vec::new();
 
     // 1. Enclosing lambda scopes covering `at_byte` (innermost first!)
     if let Some(byte) = at_byte {
@@ -4122,7 +4359,7 @@ pub(crate) fn enclosing_binary_dispatch_scopes(
             let Some(callee) = cc.last().map(|s| s.as_str()) else {
                 continue;
             };
-            // 1a. Scope functions `x.apply { ... }` / `x.run { ... }`
+            // 1a. Scope functions `x.apply { ... }` / `x.run { ... }` (workspace and binary receivers)
             if matches!(callee, "apply" | "run") && cc.len() >= 2 {
                 if let Some(rty) = infer_chain_type_with_mode(
                     idx,
@@ -4133,11 +4370,22 @@ pub(crate) fn enclosing_binary_dispatch_scopes(
                     mode,
                     0,
                 ) {
-                    if let Some(ResolvedTarget::BinarySymbol { fqn, .. }) =
-                        resolve_type_target_with_mode(idx, file_id, &rty.base, from_enclosing, mode)
-                    {
-                        push_fqn(fqn);
-                    }
+                    push_receiver_type(
+                        &mut out,
+                        normalize_receiver_type(idx, file_id, rty, from_enclosing, mode),
+                    );
+                }
+                continue;
+            }
+            // 1a-bis. `with(x) { ... }`: receiver is the first argument, not the callee chain.
+            if callee == "with" {
+                if let Some(rty) =
+                    infer_with_receiver_type(idx, file_id, byte, from_enclosing, mode)
+                {
+                    push_receiver_type(
+                        &mut out,
+                        normalize_receiver_type(idx, file_id, rty, from_enclosing, mode),
+                    );
                 }
                 continue;
             }
@@ -4161,8 +4409,10 @@ pub(crate) fn enclosing_binary_dispatch_scopes(
                 arg_count: None,
                 callee_hint: None,
             };
+            let mut workspace_callee = false;
             match resolve_occurrence_with_mode(idx, file_id, &synth, mode) {
                 Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    workspace_callee = true;
                     let d = idx.decl(did);
                     if let Some(last_p) = d.params.last() {
                         if let Some(ref pty) = last_p.type_ref {
@@ -4175,21 +4425,19 @@ pub(crate) fn enclosing_binary_dispatch_scopes(
                                 0,
                             );
                             if let Some(lrecv) = expanded_p.function_receiver_type() {
-                                if let Some(ResolvedTarget::BinarySymbol { fqn, .. }) =
-                                    resolve_type_target_with_mode(
+                                push_receiver_type(
+                                    &mut out,
+                                    normalize_receiver_type(
                                         idx,
                                         did.file,
-                                        &lrecv.base,
+                                        lrecv,
                                         d.parent_idx,
                                         mode,
-                                    )
-                                {
-                                    push_fqn(fqn);
-                                }
+                                    ),
+                                );
                             }
                         }
                     }
-                    continue;
                 }
                 Some(ResolvedTarget::BinarySymbol {
                     fqn,
@@ -4197,7 +4445,6 @@ pub(crate) fn enclosing_binary_dispatch_scopes(
                 }) => {
                     // Dynamically inspect decoded `@ExtensionFunctionType` receiver on binary DSL builders
                     // (works for ALL third-party/custom AAR/JAR DSL builders, not just hardcoded Compose!)
-                    let mut found_dynamic = false;
                     if let Some(cls) = idx.binary.lookup_fqn(&fqn) {
                         let mut cands: Vec<&knav_binary::BinaryMember> = cls
                             .members
@@ -4218,31 +4465,25 @@ pub(crate) fn enclosing_binary_dispatch_scopes(
                                 if let Some(lrecv) =
                                     TypeExpr::parse(last_ty).function_receiver_type()
                                 {
-                                    if idx.binary.lookup_fqn(&lrecv.base).is_some() {
-                                        push_fqn(lrecv.base);
-                                        found_dynamic = true;
-                                    } else if let Some(ResolvedTarget::BinarySymbol {
-                                        fqn: rfqn,
-                                        ..
-                                    }) = resolve_type_target_with_mode(
-                                        idx,
-                                        file_id,
-                                        &lrecv.base,
-                                        from_enclosing,
-                                        mode,
-                                    ) {
-                                        push_fqn(rfqn);
-                                        found_dynamic = true;
-                                    }
+                                    push_receiver_type(
+                                        &mut out,
+                                        normalize_receiver_type(
+                                            idx,
+                                            file_id,
+                                            lrecv,
+                                            from_enclosing,
+                                            mode,
+                                        ),
+                                    );
                                 }
                             }
                         }
                     }
-                    if found_dynamic {
-                        continue;
-                    }
                 }
                 _ => {}
+            }
+            if workspace_callee {
+                continue;
             }
             // 1c. Well-known Jetpack Compose layout / lazy / animation binary scope builders
             let compose_scope = match callee {
@@ -4272,44 +4513,115 @@ pub(crate) fn enclosing_binary_dispatch_scopes(
                 _ => None,
             };
             if let Some(sfqn) = compose_scope {
-                push_fqn(sfqn.to_string());
+                push_receiver_type(&mut out, TypeExpr::parse(sfqn));
             }
         }
     }
 
     // 2. Enclosing extension function receiver (`@Composable fun RowScope.Demo()`)
     if let Some(ext_recv) = enclosing_extension_receiver(idx, file_id, from_enclosing) {
-        let ty = TypeExpr::parse(&ext_recv);
-        let exp = expand_typealias(idx, file_id, &ty, from_enclosing, mode, 0);
-        if let Some(ResolvedTarget::BinarySymbol { fqn, .. }) =
-            resolve_type_target_with_mode(idx, file_id, &exp.base, from_enclosing, mode)
-        {
-            push_fqn(fqn);
-        }
+        push_receiver_type(
+            &mut out,
+            normalize_receiver_type(
+                idx,
+                file_id,
+                TypeExpr::parse(&ext_recv),
+                from_enclosing,
+                mode,
+            ),
+        );
     }
 
-    // 3. Binary supertypes of enclosing instance types (`class MyScope : RowScope`)
-    for enc in enclosing_instance_type_chain(idx, file_id, from_enclosing) {
-        let mut ws_visited = FxHashSet::default();
-        let mut ws_q = vec![enc];
-        while let Some(cur) = ws_q.pop() {
-            if !ws_visited.insert(cur) {
+    // 3. Context parameters (`context(c: Ctx)`) and legacy context receivers (`context(Ctx)`)
+    collect_context_receiver_types(idx, file_id, from_enclosing, at_byte, mode, &mut out);
+
+    out
+}
+
+/// Infer the receiver type of `with(x) { ... }` from the expression immediately preceding the
+/// lambda. The lambda's `callee_chain` only records `with`, not its argument, so use the last
+/// occurrence before the lambda start as the argument expression chain.
+fn infer_with_receiver_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    lambda_start: u32,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+) -> Option<TypeExpr> {
+    let file = idx.file(file_id);
+    let mut best: Option<&IdentOccurrence> = None;
+    for occ in &file.summary.occurrences {
+        if occ.enclosing_decl != enclosing
+            || occ.span.end_byte > lambda_start
+            || occ.span.start_byte == occ.span.end_byte
+            || matches!(
+                occ.kind,
+                OccKind::DeclName | OccKind::ImportRef | OccKind::AnnotationRef | OccKind::NamedArg
+            )
+        {
+            continue;
+        }
+        if best.map_or(true, |b| occ.span.end_byte > b.span.end_byte) {
+            best = Some(occ);
+        }
+    }
+    let occ = best?;
+    let mut chain = occ.qualifier_chain.clone();
+    chain.push(occ.name.clone());
+    infer_chain_type_with_mode(idx, file_id, &chain, lambda_start, enclosing, mode, 0)
+}
+
+/// Collect context parameter (`context(c: Ctx)`) and legacy context receiver (`context(Ctx)`)
+/// types for every enclosing declaration, nearest first. Both syntaxes are recorded by the
+/// extractor before the declaration's name span (unlike ordinary parameters, return types and
+/// bounds), so they can be identified from the existing summary without new fields.
+fn collect_context_receiver_types(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    from_enclosing: Option<u32>,
+    at_byte: Option<u32>,
+    mode: ResolveMode,
+    out: &mut Vec<TypeExpr>,
+) {
+    let file = idx.file(file_id);
+    let mut cur = from_enclosing;
+    while let Some(didx) = cur {
+        let d = &file.summary.decls[didx as usize];
+        let mut types: Vec<(u32, TypeExpr)> = Vec::new();
+        for lb in &file.summary.locals {
+            if !lb.is_param
+                || lb.declared_type.is_none()
+                || lb.decl_span.start_byte >= d.name_span.start_byte
+                || !lb.scope_span.contains_byte(d.name_span.start_byte)
+            {
                 continue;
             }
-            let d = idx.decl(cur);
-            for sup in &d.supertypes {
-                let sup_ty = TypeExpr::parse(sup);
-                match resolve_type_target_with_mode(idx, cur.file, &sup_ty.base, d.parent_idx, mode)
-                {
-                    Some(ResolvedTarget::BinarySymbol { fqn, .. }) => push_fqn(fqn),
-                    Some(ResolvedTarget::WorkspaceDecl(sd)) => ws_q.push(sd),
-                    _ => {}
+            if let Some(byte) = at_byte {
+                if !lb.scope_span.contains_byte(byte) {
+                    continue;
                 }
             }
+            if let Some(ref dt) = lb.declared_type {
+                types.push((lb.decl_span.start_byte, TypeExpr::parse(dt)));
+            }
         }
+        for occ in &file.summary.occurrences {
+            if occ.enclosing_decl == Some(didx)
+                && occ.kind == OccKind::TypeRef
+                && occ.span.start_byte < d.name_span.start_byte
+            {
+                types.push((occ.span.start_byte, TypeExpr::parse(&occ.name)));
+            }
+        }
+        types.sort_by_key(|(b, _)| *b);
+        for (_, ty) in types.into_iter().rev() {
+            push_receiver_type(
+                out,
+                normalize_receiver_type(idx, file_id, ty, from_enclosing, mode),
+            );
+        }
+        cur = d.parent_idx;
     }
-
-    scopes
 }
 
 #[allow(clippy::too_many_arguments)]
