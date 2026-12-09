@@ -449,14 +449,16 @@ fn parse_annotation_id(bytes: &[u8], strings: &[String]) -> Option<String> {
 
 /// Parse `ProtoBuf.Class` (metadata.proto):
 /// - field 1: flags
-/// - field 4: repeated TypeParameter
+/// - field 4: companion_object_name (varint; NOT a TypeParameter!)
+/// - field 5: repeated TypeParameter
 /// - field 8: repeated Constructor
 /// - field 9: repeated Function
 /// - field 10: repeated Property
 /// - field 11: repeated TypeAlias
 /// - field 30: TypeTable
 fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinClassMeta) {
-    // First pass: extract TypeTable (field 30) and class TypeParameters (field 4)
+    // First pass: extract TypeTable (field 30) and class TypeParameters (field 5).
+    // metadata.proto: `Class.companion_object_name = 4`, `Class.type_parameter = 5`.
     let mut type_table = RawTypeTable::empty();
     let mut class_tps: FxHashMap<u32, String> = FxHashMap::default();
     let mut pos = 0;
@@ -468,7 +470,7 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
             if let Some(tt) = read_len_delim(bytes, &mut pos) {
                 type_table = parse_raw_type_table(tt);
             }
-        } else if field == 4 && wire == 2 {
+        } else if field == 5 && wire == 2 {
             if let Some(tpb) = read_len_delim(bytes, &mut pos) {
                 if let Some((id, name)) = parse_type_parameter_proto(tpb, strings) {
                     class_tps.insert(id, name.clone());
@@ -942,6 +944,7 @@ fn parse_type_alias_proto(
 }
 
 /// Parse `ProtoBuf.Type` (Kotlin `metadata.proto`):
+/// - field 1: flags (`SUSPEND_TYPE` = bit 0)
 /// - field 2: argument (repeated `ProtoBuf.Type.Argument`: field 1=projection, field 2=type, field 3=type_id)
 /// - field 3: nullable (bool)
 /// - field 6: class_name (varint string index)
@@ -960,6 +963,7 @@ fn parse_type_proto(
     }
     let mut pos = 0;
     let mut nullable = false;
+    let mut suspend_type = false;
     let mut class_name: Option<String> = None;
     let mut type_param_id: Option<u32> = None;
     let mut args: Vec<String> = Vec::new();
@@ -968,6 +972,11 @@ fn parse_type_proto(
     while pos < bytes.len() {
         let (field, wire) = read_tag(bytes, &mut pos)?;
         match (field, wire) {
+            (1, 0) => {
+                let flags = read_varint(bytes, &mut pos)?;
+                // Flags.SUSPEND_TYPE: offset 0, 1 bit.
+                suspend_type = (flags & 1) != 0;
+            }
             (2, 2) => {
                 let ab = read_len_delim(bytes, &mut pos)?;
                 if let Some(arg_str) =
@@ -1029,14 +1038,31 @@ fn parse_type_proto(
         let is_plain_fn = simple.starts_with("Function")
             && simple["Function".len()..].chars().all(|c| c.is_ascii_digit());
         if is_suspend_fn || is_plain_fn {
-            let recv = &args[0];
-            let ret = args.last().unwrap();
-            let params = if args.len() > 2 {
-                args[1..args.len() - 1].join(", ")
+            let mut fn_args = args.clone();
+            let susp = is_suspend_fn || suspend_type;
+            let mut suspend_ret: Option<String> = None;
+            if susp {
+                // A suspend extension lambda is desugared to `FunctionN<Recv, Continuation<X>, Any?>`:
+                // drop the synthetic Continuation parameter and recover the real return type `X`.
+                if let Some(cont_idx) = fn_args
+                    .iter()
+                    .rposition(|a| continuation_inner_type(a).is_some())
+                {
+                    let cont = fn_args.remove(cont_idx);
+                    suspend_ret = continuation_inner_type(&cont).map(str::to_string);
+                }
+            }
+            let recv = &fn_args[0];
+            let ret = suspend_ret
+                .as_deref()
+                .or_else(|| fn_args.last().map(String::as_str))
+                .unwrap_or("kotlin.Unit");
+            let params = if fn_args.len() > 2 {
+                fn_args[1..fn_args.len() - 1].join(", ")
             } else {
                 String::new()
             };
-            let susp = if is_suspend_fn { "suspend " } else { "" };
+            let susp = if susp { "suspend " } else { "" };
             let fn_str = format!("{susp}{recv}.({params}) -> {ret}");
             return Some(if nullable {
                 format!("({fn_str})?")
@@ -1055,6 +1081,15 @@ fn parse_type_proto(
         base.push('?');
     }
     Some(base)
+}
+
+fn continuation_inner_type(ty: &str) -> Option<&str> {
+    let trimmed = ty.trim().trim_end_matches('?');
+    let inner = trimmed
+        .strip_prefix("kotlin.coroutines.Continuation<")
+        .or_else(|| trimmed.strip_prefix("kotlin.Continuation<"))
+        .or_else(|| trimmed.strip_prefix("Continuation<"))?;
+    inner.strip_suffix('>')
 }
 
 fn parse_type_argument_proto(
@@ -1224,6 +1259,106 @@ mod tests {
         push_tag(buf, field, 2);
         push_varint(buf, data.len() as u64);
         buf.extend_from_slice(data);
+    }
+
+    #[test]
+    fn decodes_class_type_parameter_from_field_5_not_companion_object_name() {
+        // ProtoBuf.Class: field 4 = companion_object_name (varint), field 5 = repeated TypeParameter.
+        let strings = vec![
+            "Companion".to_string(),
+            "A".to_string(),
+            "B".to_string(),
+        ];
+        let mut tp_a = Vec::new();
+        push_tag(&mut tp_a, 1, 0);
+        push_varint(&mut tp_a, 0); // id = 0
+        push_tag(&mut tp_a, 2, 0);
+        push_varint(&mut tp_a, 1); // name = "A"
+        let mut tp_b = Vec::new();
+        push_tag(&mut tp_b, 1, 0);
+        push_varint(&mut tp_b, 1); // id = 1
+        push_tag(&mut tp_b, 2, 0);
+        push_varint(&mut tp_b, 2); // name = "B"
+
+        let mut class_proto = Vec::new();
+        push_tag(&mut class_proto, 4, 0);
+        push_varint(&mut class_proto, 0); // companion_object_name = "Companion"
+        push_len_delim(&mut class_proto, 5, &tp_a);
+        push_len_delim(&mut class_proto, 5, &tp_b);
+
+        let mut meta = DecodedKotlinClassMeta::default();
+        parse_class_proto(&class_proto, &strings, &mut meta);
+        assert_eq!(meta.type_params, vec!["A".to_string(), "B".to_string()]);
+    }
+
+    #[test]
+    fn decodes_suspend_extension_function_type() {
+        // `@ExtensionFunctionType Function2<FlowCollector<T>, Continuation<Unit>, Any?>` with
+        // `Type.flags & SUSPEND_TYPE` must format as `suspend FlowCollector<T>.() -> Unit`.
+        let strings = vec![
+            "kotlin/Function2".to_string(),
+            "kotlinx/coroutines/flow/FlowCollector".to_string(),
+            "T".to_string(),
+            "kotlin/coroutines/Continuation".to_string(),
+            "kotlin/Unit".to_string(),
+            "kotlin/Any".to_string(),
+            "kotlin/ExtensionFunctionType".to_string(),
+        ];
+
+        let mut t_ty = Vec::new();
+        push_tag(&mut t_ty, 9, 0);
+        push_varint(&mut t_ty, 2); // type_parameter_name = "T"
+        let mut t_arg = Vec::new();
+        push_len_delim(&mut t_arg, 2, &t_ty);
+        let mut recv_ty = Vec::new();
+        push_tag(&mut recv_ty, 6, 0);
+        push_varint(&mut recv_ty, 1); // FlowCollector
+        push_len_delim(&mut recv_ty, 2, &t_arg);
+
+        let mut unit_ty = Vec::new();
+        push_tag(&mut unit_ty, 6, 0);
+        push_varint(&mut unit_ty, 4); // Unit
+        let mut unit_arg = Vec::new();
+        push_len_delim(&mut unit_arg, 2, &unit_ty);
+        let mut cont_ty = Vec::new();
+        push_tag(&mut cont_ty, 6, 0);
+        push_varint(&mut cont_ty, 3); // Continuation
+        push_len_delim(&mut cont_ty, 2, &unit_arg);
+
+        let mut any_ty = Vec::new();
+        push_tag(&mut any_ty, 6, 0);
+        push_varint(&mut any_ty, 5); // Any
+        push_tag(&mut any_ty, 3, 0);
+        push_varint(&mut any_ty, 1); // nullable
+
+        let mut ann = Vec::new();
+        push_tag(&mut ann, 1, 0);
+        push_varint(&mut ann, 6); // kotlin/ExtensionFunctionType
+
+        let mut fn_ty = Vec::new();
+        push_tag(&mut fn_ty, 1, 0);
+        push_varint(&mut fn_ty, 1); // SUSPEND_TYPE
+        push_tag(&mut fn_ty, 6, 0);
+        push_varint(&mut fn_ty, 0); // Function2
+        for arg in [&recv_ty, &cont_ty, &any_ty] {
+            let mut arg_wrapper = Vec::new();
+            push_len_delim(&mut arg_wrapper, 2, arg);
+            push_len_delim(&mut fn_ty, 2, &arg_wrapper);
+        }
+        push_len_delim(&mut fn_ty, 100, &ann);
+
+        let decoded = parse_type_proto(
+            &fn_ty,
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+            0,
+        )
+        .expect("decoded suspend extension type");
+        assert_eq!(
+            decoded,
+            "suspend kotlinx.coroutines.flow.FlowCollector<T>.() -> kotlin.Unit"
+        );
     }
 
     #[test]

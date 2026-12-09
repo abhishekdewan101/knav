@@ -733,8 +733,10 @@ fn resolve_fqn_target(
     // AND static/companion member imports on regular binary classes (e.g. `android.os.Build.VERSION.SDK_INT`,
     // `java.lang.Math.max`, `java.util.Collections.emptyList`).
     if let Some((owner_or_pkg, member)) = fqn.rsplit_once('.') {
-        let facade_hits = idx.binary.lookup_facade_member(owner_or_pkg, member);
-        if let Some((bcls, bmem)) = facade_hits.first() {
+        if let Some((bcls, bmem)) =
+            idx.binary
+                .lookup_facade_member_best(owner_or_pkg, member, arg_count)
+        {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
                 member_name: Some(bmem.name.to_string()),
@@ -1428,8 +1430,10 @@ fn resolve_unqualified_expr(
         {
             return Some(t);
         }
-        let facade_hits = idx.binary.lookup_facade_member(&imp.path, &occ.name);
-        if let Some((bcls, bmem)) = facade_hits.first() {
+        if let Some((bcls, bmem)) =
+            idx.binary
+                .lookup_facade_member_best(&imp.path, &occ.name, occ.arg_count)
+        {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
                 member_name: Some(bmem.name.to_string()),
@@ -1453,8 +1457,10 @@ fn resolve_unqualified_expr(
                 member_name: None,
             });
         }
-        let facade = idx.binary.lookup_facade_member(pkg, &occ.name);
-        if let Some((bcls, bmem)) = facade.first() {
+        if let Some((bcls, bmem)) =
+            idx.binary
+                .lookup_facade_member_best(pkg, &occ.name, occ.arg_count)
+        {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
                 member_name: Some(bmem.name.to_string()),
@@ -3159,9 +3165,16 @@ fn binary_arity_penalty(m: &knav_binary::BinaryMember, arg_count: Option<u16>) -
     let Some(ac) = arg_count else {
         return 0;
     };
-    let total = m.param_types().len() as u16;
-    let min = total.saturating_sub(m.default_param_count() as u16);
-    if ac < min || ac > total { 1 } else { 0 }
+    let ac = ac as usize;
+    if !m.accepts_arg_count(ac) {
+        return 1;
+    }
+    // A vararg parameter can absorb a call that fits the fixed arity, but Kotlin prefers the
+    // non-vararg overload when the argument count matches exactly (#130).
+    if m.vararg_index().is_some() && ac <= m.param_types().len() {
+        return 1;
+    }
+    0
 }
 
 fn collect_binary_supertypes(

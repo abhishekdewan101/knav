@@ -147,9 +147,10 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                             (true, Some(ac)) => {
                                 let ac = ac as usize;
                                 let plen = m.param_types().len();
-                                let req = plen.saturating_sub(m.default_param_count());
-                                if ac >= req && ac <= plen {
-                                    0
+                                if m.accepts_arg_count(ac) {
+                                    usize::from(
+                                        m.vararg_index().is_some() && ac <= plen,
+                                    )
                                 } else {
                                     plen.abs_diff(ac) + 1
                                 }
