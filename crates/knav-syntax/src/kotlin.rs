@@ -1032,7 +1032,14 @@ impl<'a> KtCtx<'a> {
                             .collect();
                         let argc = Some(args.len() as u16);
                         for a in args {
-                            self.walk_value_argument(a, Some(decl_idx), target_name, &[], argc);
+                            self.walk_value_argument(
+                                a,
+                                Some(decl_idx),
+                                target_name,
+                                &[],
+                                None,
+                                argc,
+                            );
                         }
                     } else {
                         self.walk_node(ch, Some(decl_idx));
@@ -1923,6 +1930,7 @@ impl<'a> KtCtx<'a> {
                                 enclosing,
                                 callee_name,
                                 callee_qual,
+                                callee_chain,
                                 arg_count,
                             );
                         }
@@ -1950,6 +1958,7 @@ impl<'a> KtCtx<'a> {
         enclosing: Option<u32>,
         callee_name: Option<&str>,
         callee_qual: &[String],
+        callee_chain: Option<&[String]>,
         arg_count: Option<u16>,
     ) {
         // Check for named argument: `simple_identifier = expr`
@@ -1972,6 +1981,18 @@ impl<'a> KtCtx<'a> {
                     arg_count,
                     callee_hint: callee_name.map(|s| s.to_string()),
                 });
+            } else if ch.kind() == "lambda_literal" {
+                // Lambdas passed as regular (positional or named) arguments still bind implicit `it` (#67)
+                self.handle_lambda(ch, enclosing, callee_chain);
+            } else if ch.kind() == "annotated_lambda" {
+                let mut lc = ch.walk();
+                for sub in ch.children(&mut lc) {
+                    if sub.kind() == "lambda_literal" {
+                        self.handle_lambda(sub, enclosing, callee_chain);
+                    } else {
+                        self.walk_node(sub, enclosing);
+                    }
+                }
             } else {
                 self.walk_node(ch, enclosing);
             }
@@ -2444,6 +2465,7 @@ impl<'a> KtCtx<'a> {
                                 enclosing,
                                 callee_name.as_deref(),
                                 callee_qual,
+                                Some(callee_chain.as_slice()),
                                 arg_count,
                             );
                         }
@@ -2722,17 +2744,37 @@ impl<'a> KtCtx<'a> {
             "callable_reference" => {
                 // `Foo::class` -> `KClass()` receiver so `Foo::class.java` / `.simpleName` resolve on `KClass` (#14)!
                 let mut is_class_ref = false;
+                let mut lhs = None;
+                let mut rhs = None;
+                let mut seen_colons = false;
                 let mut c = node.walk();
                 for ch in node.children(&mut c) {
+                    if ch.kind() == "::" {
+                        seen_colons = true;
+                    } else if seen_colons && is_code_node(ch) {
+                        rhs = Some(ch);
+                    } else if !seen_colons && is_code_node(ch) {
+                        lhs = Some(ch);
+                    }
                     if ch.kind() == "class" || self.text(ch).trim() == "class" {
                         is_class_ref = true;
-                        break;
                     }
                 }
                 if is_class_ref {
-                    Some(vec!["KClass()".to_string()])
-                } else {
+                    return Some(vec!["KClass()".to_string()]);
+                }
+                // Qualified/bare callable refs used as receivers keep their receiver chain (#14):
+                // `a.b::c.d` -> `["a", "b", "c"]`, `::topLevel.name` -> `["topLevel"]`.
+                let mut segs = lhs
+                    .and_then(|l| self.extract_chain_segments(l))
+                    .unwrap_or_default();
+                let r = rhs?;
+                let rname = self.text(r).trim();
+                if rname.is_empty() {
                     None
+                } else {
+                    segs.push(rname.to_string());
+                    Some(segs)
                 }
             }
             "navigation_expression" | "directly_assignable_expression" => {
@@ -2792,6 +2834,38 @@ impl<'a> KtCtx<'a> {
                     }
                 }
                 None
+            }
+            "as_expression" => {
+                // `(x as Base).prop` / `(x as? Base)?.prop`: the cast narrows the receiver to the
+                // cast type, so the chain root must be that type (not the operand `x`) (#56).
+                let mut cast = None;
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if matches!(
+                        ch.kind(),
+                        "user_type" | "nullable_type" | "type_reference" | "dynamic_type"
+                    ) {
+                        cast = Some(ch);
+                        break;
+                    }
+                }
+                let raw = clean_type_text(self.text(cast?));
+                let base = strip_type_args(&raw);
+                let base = base.trim().trim_end_matches('?').trim();
+                let parts: Vec<&str> = base
+                    .split('.')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                // Drop package qualifiers (`com.example`) and keep the type path (`Outer.Inner`).
+                let start = parts
+                    .iter()
+                    .position(|s| s.chars().next().map_or(false, |c| c.is_ascii_uppercase()))
+                    .unwrap_or(0);
+                let mut segs: Vec<String> = parts[start..].iter().map(|s| s.to_string()).collect();
+                let last = segs.last_mut()?;
+                last.push_str("()");
+                Some(segs)
             }
             "postfix_expression" => {
                 // Handle `foo!!`

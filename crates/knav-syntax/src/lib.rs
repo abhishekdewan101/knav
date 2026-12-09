@@ -683,6 +683,123 @@ class Baz {
             "primary constructor annotation must be indexed at its own line"
         );
     }
+
+    #[test]
+    fn issue14_callable_ref_receivers_keep_their_chain() {
+        let src = r#"package p
+fun demo() {
+    val a = ::topLevel.name
+    val b = holder.service::execute.name
+    val c = Foo::class.java.name
+    val d = List<String>::class.java
+}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        let chain_on_line = |name: &str, line: u32| {
+            p.occurrences
+                .iter()
+                .find(|o| o.name == name && o.span.start_line == line)
+                .map(|o| o.qualifier_chain.clone())
+                .unwrap_or_else(|| panic!("missing {name} on line {line}: {:?}", p.occurrences))
+        };
+        // `::topLevel.name` must keep the callable-ref segment as its receiver chain (#14).
+        assert_eq!(chain_on_line("name", 2), vec!["topLevel"]);
+        assert_eq!(
+            chain_on_line("name", 3),
+            vec!["holder", "service", "execute"]
+        );
+        // `::class` yields a `KClass` receiver that survives further navigation.
+        assert_eq!(chain_on_line("java", 4), vec!["KClass()"]);
+        assert_eq!(chain_on_line("name", 4), vec!["KClass()", "java"]);
+        assert_eq!(chain_on_line("java", 5), vec!["KClass()"]);
+        // Type arguments of a generic `::class` receiver are still indexed as TypeRefs.
+        assert!(p
+            .occurrences
+            .iter()
+            .any(|o| o.name == "String" && o.kind == OccKind::TypeRef));
+    }
+
+    #[test]
+    fn issue56_cast_receiver_preserves_qualifier_chain() {
+        let src = r#"package p
+open class Base { val prop: Int = 1 }
+fun g(x: Any) {
+    val a = (x as Base).prop
+    val b = (x as? Base)?.prop
+    val c = (x).prop
+    val d = (x as AbstractMapFactory<K, V, *>).contributingMap
+    val e = (x as com.example.Outer.Inner).nested
+}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        let chains = |name: &str| {
+            p.occurrences
+                .iter()
+                .filter(|o| o.name == name && o.kind == OccKind::MemberAccess)
+                .map(|o| o.qualifier_chain.clone())
+                .collect::<Vec<_>>()
+        };
+        // The cast type narrows the receiver: `as Base` and `as? Base` both become `Base()`,
+        // while a plain parenthesized receiver still propagates `x` (#56).
+        assert_eq!(
+            chains("prop"),
+            vec![
+                vec!["Base()".to_string()],
+                vec!["Base()".to_string()],
+                vec!["x".to_string()],
+            ]
+        );
+        // Generic casts erase to the base type but still resolve members on it.
+        assert_eq!(
+            chains("contributingMap"),
+            vec![vec!["AbstractMapFactory()".to_string()]]
+        );
+        // Package qualifiers are dropped, nested type segments are kept.
+        assert_eq!(
+            chains("nested"),
+            vec![vec!["Outer".to_string(), "Inner()".to_string()]]
+        );
+    }
+
+    #[test]
+    fn issue67_implicit_it_is_bound_for_non_trailing_lambdas() {
+        let src = r#"package p
+fun demo(other: Int) {
+    padZip(other, { it to null }, { it to 1 })
+    fold({ it }, { it + 1 })
+    run(block = { it })
+    list.map { it }
+}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        let its: Vec<&LocalBinding> = p
+            .locals
+            .iter()
+            .filter(|l| l.name == "it" && l.is_implicit)
+            .collect();
+        // 2 lambdas on line 3, 2 on line 4, 1 named argument on line 5, 1 trailing lambda on line 6.
+        assert_eq!(
+            its.len(),
+            6,
+            "expected implicit `it` for every lambda, got {:?}",
+            p.locals
+        );
+        // Every implicit `it` binding must be scoped to the lambda that contains an `it` use.
+        for lb in &its {
+            assert!(
+                p.occurrences
+                    .iter()
+                    .any(|o| o.name == "it" && lb.scope_span.contains_byte(o.span.start_byte)),
+                "no `it` occurrence inside lambda scope {:?}",
+                lb.scope_span
+            );
+        }
+        // Non-trailing lambdas on the same line get distinct scopes (not one whole-call scope).
+        let mut scopes: Vec<_> = its.iter().map(|l| l.scope_span).collect();
+        scopes.sort_by_key(|s| s.start_byte);
+        scopes.dedup();
+        assert_eq!(scopes.len(), its.len(), "lambda scopes must not be merged");
+    }
 }
 
 #[cfg(test)]
@@ -882,4 +999,7 @@ public interface Consts {
         assert_eq!(nested.parent_idx, Some(marker as u32));
         assert!(nested.modifiers.is_static && !nested.modifiers.is_mutable);
     }
+
+
+
 }
