@@ -6,6 +6,7 @@ use knav_syntax::{DeclKind, DeclSummary, ParsedFileSummary, SourceLanguage, pars
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -38,6 +39,11 @@ struct CachedFileEntry {
     path: PathBuf,
     size: u64,
     mtime_secs: u64,
+    mtime_nanos: u32,
+    /// SHA-256 of the file bytes the summary was parsed from. This is the authoritative
+    /// change detector: `(size, mtime)` alone silently misses same-size edits within the
+    /// same mtime tick (or any filesystem with coarse timestamps).
+    hash: [u8; 32],
     summary: ParsedFileSummary,
 }
 
@@ -53,6 +59,8 @@ struct CachedFileEntryRef<'a> {
     path: &'a Path,
     size: u64,
     mtime_secs: u64,
+    mtime_nanos: u32,
+    hash: [u8; 32],
     summary: &'a ParsedFileSummary,
 }
 
@@ -62,7 +70,8 @@ struct WorkspaceFileCacheRef<'a> {
     entries: Vec<CachedFileEntryRef<'a>>,
 }
 
-const WORKSPACE_CACHE_VERSION: u32 = 13;
+// v14: `CachedFileEntry` gained `mtime_nanos` and a content `hash`.
+const WORKSPACE_CACHE_VERSION: u32 = 14;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -191,7 +200,7 @@ impl WorkspaceIndex {
         let mut cache_hits = 0usize;
         let mut parsed_fresh = 0usize;
         let mut files = Vec::with_capacity(parsed_files.len());
-        let mut file_meta: Vec<(u64, u64)> = if opts.use_disk_cache {
+        let mut file_meta: Vec<FileMeta> = if opts.use_disk_cache {
             Vec::with_capacity(parsed_files.len())
         } else {
             Vec::new()
@@ -205,7 +214,7 @@ impl WorkspaceIndex {
                 parsed_fresh += 1;
             }
             if opts.use_disk_cache {
-                file_meta.push((item.size, item.mtime_secs));
+                file_meta.push(item.meta);
             }
             files.push(IndexedFile {
                 id,
@@ -1045,84 +1054,120 @@ fn collect_workspace_files(project: &WorkspaceModel) -> Vec<RawSourceFile> {
     out
 }
 
+#[derive(Debug, Clone, Copy)]
+struct FileMeta {
+    size: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    hash: [u8; 32],
+}
+
 struct ParsedWorkItem {
     path: PathBuf,
     module_id: ModuleId,
     source_set: SourceSetKind,
     is_generated: bool,
-    size: u64,
-    mtime_secs: u64,
+    meta: FileMeta,
     summary: ParsedFileSummary,
     from_cache: bool,
+}
+
+fn hash_bytes(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// Stream a file through SHA-256 without loading it fully into memory.
+fn hash_file(path: &Path) -> Option<[u8; 32]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(hasher.finalize().into())
 }
 
 fn parse_all_files(
     raw: &[RawSourceFile],
     mut cached: FxHashMap<PathBuf, CachedFileEntry>,
 ) -> Vec<ParsedWorkItem> {
-    // 1. Stat files in parallel
-    let stats: Vec<Option<(u64, u64)>> = raw
+    // 1. Stat files in parallel (sub-second mtime: seconds + nanos).
+    let stats: Vec<Option<(u64, u64, u32)>> = raw
         .par_iter()
         .map(|rf| {
             let meta = std::fs::metadata(&rf.path).ok()?;
             let size = meta.len();
-            let mtime_secs = meta
+            let (mtime_secs, mtime_nanos) = meta
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            Some((size, mtime_secs))
+                .map(|d| (d.as_secs(), d.subsec_nanos()))
+                .unwrap_or((0, 0));
+            Some((size, mtime_secs, mtime_nanos))
         })
         .collect();
 
-    // 2. Move cache hits out of `cached` without cloning `ParsedFileSummary`, then drop `cached` immediately
+    // 2. Move cache hits out of `cached` without cloning `ParsedFileSummary`, then drop `cached` immediately.
+    // A metadata match is not sufficient: verify the content hash so same-size/same-timestamp
+    // rewrites are re-parsed instead of serving a stale summary.
     let mut results: Vec<Option<ParsedWorkItem>> = (0..raw.len()).map(|_| None).collect();
-    let mut misses: Vec<(usize, u64, u64)> = Vec::new();
+    let mut misses: Vec<(usize, u64, u64, u32)> = Vec::new();
     for (idx, (rf, st)) in raw.iter().zip(stats.into_iter()).enumerate() {
-        let Some((size, mtime_secs)) = st else {
+        let Some((size, mtime_secs, mtime_nanos)) = st else {
             continue;
         };
-        let is_hit = cached
-            .get(&rf.path)
-            .map_or(false, |h| h.size == size && h.mtime_secs == mtime_secs);
-        if is_hit {
+        let metadata_matches = cached.get(&rf.path).map_or(false, |h| {
+            h.size == size && h.mtime_secs == mtime_secs && h.mtime_nanos == mtime_nanos
+        });
+        if metadata_matches && hash_file(&rf.path) == cached.get(&rf.path).map(|h| h.hash) {
             if let Some(hit) = cached.remove(&rf.path) {
                 results[idx] = Some(ParsedWorkItem {
                     path: hit.path,
                     module_id: rf.module_id,
                     source_set: rf.source_set,
                     is_generated: rf.is_generated,
-                    size,
-                    mtime_secs,
+                    meta: FileMeta {
+                        size,
+                        mtime_secs,
+                        mtime_nanos,
+                        hash: hit.hash,
+                    },
                     summary: hit.summary,
                     from_cache: true,
                 });
                 continue;
             }
         }
-        misses.push((idx, size, mtime_secs));
+        misses.push((idx, size, mtime_secs, mtime_nanos));
     }
     drop(cached);
 
-    // 3. Parse only cache misses in parallel
+    // 3. Parse only cache misses in parallel.
     let parsed_misses: Vec<(usize, Option<ParsedWorkItem>)> = misses
         .into_par_iter()
-        .map(|(idx, size, mtime_secs)| {
+        .map(|(idx, size, mtime_secs, mtime_nanos)| {
             let rf = &raw[idx];
-            let item = std::fs::read_to_string(&rf.path)
-                .ok()
-                .and_then(|content| parse_file(&rf.path, &content))
-                .map(|summary| ParsedWorkItem {
+            let item = std::fs::read_to_string(&rf.path).ok().and_then(|content| {
+                parse_file(&rf.path, &content).map(|summary| ParsedWorkItem {
                     path: rf.path.clone(),
                     module_id: rf.module_id,
                     source_set: rf.source_set,
                     is_generated: rf.is_generated,
-                    size,
-                    mtime_secs,
+                    meta: FileMeta {
+                        size,
+                        mtime_secs,
+                        mtime_nanos,
+                        hash: hash_bytes(content.as_bytes()),
+                    },
                     summary,
                     from_cache: false,
-                });
+                })
+            });
             (idx, item)
         })
         .collect();
@@ -1148,16 +1193,18 @@ fn load_file_cache(cache_dir: &Path) -> Vec<CachedFileEntry> {
     cache.entries
 }
 
-fn save_file_cache(cache_dir: &Path, files: &[IndexedFile], file_meta: &[(u64, u64)]) {
+fn save_file_cache(cache_dir: &Path, files: &[IndexedFile], file_meta: &[FileMeta]) {
     let p = cache_dir.join("workspace_files.bin");
     let tmp = cache_dir.join("workspace_files.bin.tmp");
     let entries: Vec<CachedFileEntryRef<'_>> = files
         .iter()
         .zip(file_meta.iter())
-        .map(|(f, &(size, mtime_secs))| CachedFileEntryRef {
+        .map(|(f, meta)| CachedFileEntryRef {
             path: f.path.as_path(),
-            size,
-            mtime_secs,
+            size: meta.size,
+            mtime_secs: meta.mtime_secs,
+            mtime_nanos: meta.mtime_nanos,
+            hash: meta.hash,
             summary: &f.summary,
         })
         .collect();
@@ -1228,5 +1275,96 @@ fn camel_case(name: &str) -> String {
     match ch.next() {
         Some(f) => f.to_lowercase().collect::<String>() + ch.as_str(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use knav_project::{ModelTier, ModuleInfo, SourceSet};
+    use std::fs;
+    use std::time::{Duration, SystemTime};
+
+    fn single_module_model(root: &Path, src: &Path) -> WorkspaceModel {
+        let module = ModuleInfo {
+            id: ModuleId(0),
+            gradle_path: ":app".to_string(),
+            accessor_key: "app".to_string(),
+            dir: root.to_path_buf(),
+            namespace: Some("com.example".to_string()),
+            is_android: false,
+            source_sets: vec![SourceSet {
+                name: "main".to_string(),
+                kind: SourceSetKind::Main,
+                source_dirs: vec![src.to_path_buf()],
+                generated_dirs: Vec::new(),
+                resource_dirs: Vec::new(),
+            }],
+            deps: Vec::new(),
+            libraries: Vec::new(),
+            res_values: Vec::new(),
+            build_config_fields: Vec::new(),
+            view_binding: false,
+        };
+        WorkspaceModel {
+            root: root.to_path_buf(),
+            tier: ModelTier::StaticZeroGradle,
+            modules: vec![module],
+            android_jar: None,
+            android_sources_dir: None,
+            jdk_home: None,
+            global_libraries: Vec::new(),
+            path_to_id: FxHashMap::default(),
+            visible_modules: Vec::new(),
+            module_ranks: Vec::new(),
+            reverse_dependents: Vec::new(),
+        }
+    }
+
+    fn pin_mtime(path: &Path, t: SystemTime) {
+        let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(t).unwrap();
+    }
+
+    /// Regression for #73: a same-byte-length rewrite inside the same mtime tick must not
+    /// be served from the workspace disk cache.
+    #[test]
+    fn workspace_cache_invalidates_same_size_same_mtime_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("A.kt");
+        fs::write(&file, "fun alphaOne(): Int = 1\n").unwrap();
+        let pinned = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        pin_mtime(&file, pinned);
+
+        let model = single_module_model(root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: true,
+            index_binaries: false,
+            static_project_only: true,
+        };
+
+        let first = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        assert_eq!(first.last_stats.cache_hits, 0);
+        assert_eq!(first.last_stats.parsed_fresh, 1);
+        assert!(first.name_to_decls.contains_key("alphaOne"));
+
+        // Unchanged file (same size, mtime and content) is still a cache hit.
+        let second = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        assert_eq!(second.last_stats.cache_hits, 1);
+        assert_eq!(second.last_stats.parsed_fresh, 0);
+        assert!(second.name_to_decls.contains_key("alphaOne"));
+
+        // Same byte length and the exact same mtime: only the content hash can detect this.
+        fs::write(&file, "fun betaTwoX(): Int = 2\n").unwrap();
+        pin_mtime(&file, pinned);
+
+        let third = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        assert_eq!(third.last_stats.cache_hits, 0);
+        assert_eq!(third.last_stats.parsed_fresh, 1);
+        assert!(third.name_to_decls.contains_key("betaTwoX"));
+        assert!(!third.name_to_decls.contains_key("alphaOne"));
     }
 }
