@@ -68,10 +68,7 @@ pub fn find_references(
         ResolvedTarget::AndroidNamespace { .. } => Vec::new(),
 
         ResolvedTarget::AndroidResource {
-            namespace,
-            kind,
-            name,
-            ..
+            namespace: _, kind, name, ..
         } => {
             let candidate_files: Vec<FileId> = idx
                 .ident_to_files
@@ -91,13 +88,11 @@ pub fn find_references(
                         if matches!(
                             resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict),
                             Some(ResolvedTarget::AndroidResource {
-                                namespace: ref ns,
+                                namespace: _,
                                 kind: k,
                                 name: ref n,
                                 ..
-                            }) if k == kind
-                                && n == &name
-                                && (namespace.is_none() || ns.is_none() || ns == &namespace)
+                            }) if k == kind && n == &name
                         ) {
                             local.push(ReferenceLocation {
                                 file_id: fid,
@@ -535,7 +530,24 @@ pub fn find_implementations_for_decl(idx: &WorkspaceIndex, target_decl: DeclId) 
     let d = idx.decl(target_decl);
 
     if d.kind.is_type() {
-        return collect_all_subtypes(idx, target_decl);
+        let mut out = collect_all_subtypes(idx, target_decl);
+        // A typealias delegates to its target: implementations of the alias are the target's
+        // subtypes, and (for `knav verify`/LSP) the overrides of the target's members.
+        if d.kind == DeclKind::TypeAlias {
+            for target in typealias_targets(idx, target_decl, ResolveMode::Strict) {
+                for sub in collect_all_subtypes(idx, target) {
+                    if !out.contains(&sub) {
+                        out.push(sub);
+                    }
+                }
+                for &m in idx.members_of(target) {
+                    out.extend(find_implementations_for_decl(idx, m));
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        return out;
     }
 
     // Method/property override implementations across all subtypes of the containing type
@@ -596,6 +608,102 @@ fn is_valid_decl_id(idx: &WorkspaceIndex, did: DeclId) -> bool {
     })
 }
 
+/// KMP equivalence class for a type: same-FQN `expect`/`actual` peers plus the RHS of
+/// `actual typealias X = Y` (in both directions, so `Y`'s members unify with `X`'s).
+fn kmp_equivalent_types(idx: &WorkspaceIndex, type_decl: DeclId) -> FxHashSet<DeclId> {
+    let mut out: FxHashSet<DeclId> = FxHashSet::default();
+    let mut queue = vec![type_decl];
+    let resolve_alias_rhs = |cur: DeclId| -> Option<DeclId> {
+        let d = idx.decl(cur);
+        let rhs = d.return_type.as_ref()?;
+        match resolve_type_target_with_mode(
+            idx,
+            cur.file,
+            &TypeExpr::parse(rhs).base,
+            d.parent_idx,
+            ResolveMode::Strict,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(target)) => Some(target),
+            _ => None,
+        }
+    };
+    while let Some(cur) = queue.pop() {
+        if !is_valid_decl_id(idx, cur) || !out.insert(cur) {
+            continue;
+        }
+        let d = idx.decl(cur);
+        if !d.kind.is_type() {
+            continue;
+        }
+        // Same-FQN expect/actual type peers.
+        if let Some(peers) = idx.fqn_to_decls.get(&d.fqn) {
+            for &peer in peers {
+                if peer == cur {
+                    continue;
+                }
+                let pd = idx.decl(peer);
+                if pd.kind.is_type()
+                    && (d.modifiers.is_expect
+                        || d.modifiers.is_actual
+                        || pd.modifiers.is_expect
+                        || pd.modifiers.is_actual)
+                {
+                    queue.push(peer);
+                }
+            }
+        }
+        // Forward: `actual typealias X = Y` -> Y.
+        if d.kind == DeclKind::TypeAlias && d.modifiers.is_actual {
+            if let Some(target) = resolve_alias_rhs(cur) {
+                queue.push(target);
+            }
+        }
+        // Reverse: find `actual typealias A = cur` declarations.
+        if let Some(cands) = idx.name_to_decls.get(&d.name) {
+            for &cand in cands {
+                let cd = idx.decl(cand);
+                if cd.kind == DeclKind::TypeAlias
+                    && cd.modifiers.is_actual
+                    && resolve_alias_rhs(cand) == Some(cur)
+                {
+                    queue.push(cand);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Targets that a `typealias` stands for (following alias chains).
+fn typealias_targets(idx: &WorkspaceIndex, type_decl: DeclId, mode: ResolveMode) -> Vec<DeclId> {
+    let mut out = Vec::new();
+    let mut seen: FxHashSet<DeclId> = FxHashSet::default();
+    let mut queue = vec![type_decl];
+    while let Some(cur) = queue.pop() {
+        if !is_valid_decl_id(idx, cur) {
+            continue;
+        }
+        let d = idx.decl(cur);
+        if d.kind != DeclKind::TypeAlias {
+            continue;
+        }
+        let Some(ref rhs) = d.return_type else {
+            continue;
+        };
+        let expanded =
+            expand_typealias(idx, cur.file, &TypeExpr::parse(rhs), d.parent_idx, mode, 0);
+        if let Some(ResolvedTarget::WorkspaceDecl(target)) =
+            resolve_type_target_with_mode(idx, cur.file, &expanded.base, d.parent_idx, mode)
+        {
+            if seen.insert(target) {
+                out.push(target);
+                queue.push(target);
+            }
+        }
+    }
+    out
+}
+
 fn type_hierarchy_supertypes_with_mode(
     idx: &WorkspaceIndex,
     type_decl: DeclId,
@@ -647,6 +755,19 @@ fn type_hierarchy_supertypes_with_mode(
             }
         }
     }
+    // A typealias has no `supertypes`: its RHS is the real supertype.
+    for target in typealias_targets(idx, type_decl, mode) {
+        if !out.contains(&target) {
+            out.push(target);
+        }
+    }
+    // KMP peers are the same type across source sets (`expect class Foo` / `actual class Foo`,
+    // `actual typealias Foo = RealFoo`).
+    for peer in kmp_equivalent_types(idx, type_decl) {
+        if peer != type_decl && !out.contains(&peer) && is_valid_decl_id(idx, peer) {
+            out.push(peer);
+        }
+    }
     out
 }
 
@@ -665,11 +786,23 @@ fn type_hierarchy_subtypes_with_mode(
     let d = idx.decl(type_decl);
     let mut subs: Vec<DeclId> = Vec::new();
     let mut visited_aliases = FxHashSet::default();
-    let mut name_queue = vec![d.name.clone()];
+    // A typealias root is equivalent to its expanded target, and KMP peers are the same type.
+    let mut root_types: FxHashSet<DeclId> = FxHashSet::default();
+    root_types.insert(type_decl);
+    for target in typealias_targets(idx, type_decl, mode) {
+        root_types.insert(target);
+    }
+    for peer in kmp_equivalent_types(idx, type_decl) {
+        root_types.insert(peer);
+    }
+    let mut name_queue: Vec<String> = root_types
+        .iter()
+        .map(|&did| idx.decl(did).name.clone())
+        .collect();
 
     while let Some(super_name) = name_queue.pop() {
         for &cand in idx.direct_subtypes_of(&super_name) {
-            if !is_valid_decl_id(idx, cand) || cand == type_decl {
+            if !is_valid_decl_id(idx, cand) || root_types.contains(&cand) {
                 continue;
             }
             let cd = idx.decl(cand);
@@ -687,7 +820,7 @@ fn type_hierarchy_subtypes_with_mode(
                         );
                         if matches!(
                             resolve_type_target_with_mode(idx, cand.file, &expanded.base, cd.parent_idx, mode),
-                            Some(ResolvedTarget::WorkspaceDecl(tid)) if tid == type_decl
+                            Some(ResolvedTarget::WorkspaceDecl(tid)) if root_types.contains(&tid)
                         ) {
                             name_queue.push(cd.name.clone());
                         }
@@ -695,11 +828,20 @@ fn type_hierarchy_subtypes_with_mode(
                 }
                 continue;
             }
-            if type_hierarchy_supertypes_with_mode(idx, cand, mode).contains(&type_decl)
+            if type_hierarchy_supertypes_with_mode(idx, cand, mode)
+                .iter()
+                .any(|s| root_types.contains(s))
                 && !subs.contains(&cand)
             {
                 subs.push(cand);
             }
+        }
+    }
+    // KMP peers (`expect class Foo` / `actual class Foo`, `actual typealias Foo = RealFoo`)
+    // are implementations of each other.
+    for peer in kmp_equivalent_types(idx, type_decl) {
+        if peer != type_decl && is_valid_decl_id(idx, peer) && !subs.contains(&peer) {
+            subs.push(peer);
         }
     }
     // Include enum entries that declare overriding member bodies as subtypes of their EnumClass
@@ -1038,20 +1180,16 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
     let mut expanded_types: FxHashSet<DeclId> = FxHashSet::default();
     expanded_types.insert(parent_id);
 
-    let parent_decl = idx.decl(parent_id);
-    if parent_decl.modifiers.is_expect || parent_decl.modifiers.is_actual {
-        if let Some(p_peers) = idx.fqn_to_decls.get(&parent_decl.fqn) {
-            for &pp in p_peers {
-                if pp != parent_id && idx.decl(pp).kind.is_type() && expanded_types.insert(pp) {
-                    type_queue.push(pp);
-                }
-            }
+    for pp in kmp_equivalent_types(idx, parent_id) {
+        if pp != parent_id && expanded_types.insert(pp) {
+            type_queue.push(pp);
         }
     }
 
     while let Some(origin) = type_queue.pop() {
         let origin_member = member_on_type.get(&origin).copied().unwrap_or(target);
         let origin_md = idx.decl(origin_member);
+        let origin_kmp_peers = kmp_equivalent_types(idx, origin);
         let origin_is_kt_non_override = idx.file(origin.file).summary.language
             == knav_syntax::SourceLanguage::Kotlin
             && matches!(origin_md.kind, DeclKind::Function | DeclKind::Property)
@@ -1095,7 +1233,8 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
             let subst = compute_supertype_subst(idx, sub, origin);
             let mut matched_here = false;
             for &m in idx.members_of(sub) {
-                if matches_override_sig_with_subst(m, origin_member, Some(&subst), true) {
+                let require_kt_override = !origin_kmp_peers.contains(&sub);
+                if matches_override_sig_with_subst(m, origin_member, Some(&subst), require_kt_override) {
                     family.insert(m);
                     member_on_type.entry(sub).or_insert(m);
                     matched_here = true;
@@ -1349,6 +1488,58 @@ pub fn call_hierarchy_outgoing(
     edges
 }
 
+/// Java call sites of Kotlin declarations sometimes use a JVM-synthetic name that a Kotlin-level
+/// rename cannot update (`data class` properties are also `componentN()`, Kotlin `object`s are
+/// `INSTANCE` from Java, `@get:JvmName` accessors). If such a site resolves to this declaration,
+/// renaming only the Kotlin name would silently break Java callers, so rename must be refused.
+fn java_synthetic_call_site_left_behind(idx: &WorkspaceIndex, did: DeclId) -> Option<String> {
+    let d = idx.decl(did);
+    let family = collect_override_family(idx, did);
+    let mut names: Vec<String> = Vec::new();
+    match d.kind {
+        DeclKind::Object | DeclKind::CompanionObject => names.push("INSTANCE".to_string()),
+        DeclKind::Property | DeclKind::Field => {
+            for n in 1..=9 {
+                names.push(format!("component{n}"));
+            }
+            names.extend(property_jvm_names(idx, did));
+        }
+        _ => return None,
+    }
+    let renameable = |name: &str| -> bool {
+        matches!(d.kind, DeclKind::Property | DeclKind::Field)
+            && (name == to_java_getter(&d.name)
+                || name == to_java_is_getter(&d.name)
+                || name == to_java_setter(&d.name))
+    };
+    for name in names {
+        if renameable(&name) {
+            continue;
+        }
+        let Some(files) = idx.ident_to_files.get(&name) else {
+            continue;
+        };
+        for &fid in files {
+            let f = idx.file(fid);
+            if f.summary.language != knav_syntax::SourceLanguage::Java {
+                continue;
+            }
+            for occ in &f.summary.occurrences {
+                if occ.name != name {
+                    continue;
+                }
+                if matches!(
+                    resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict),
+                    Some(ResolvedTarget::WorkspaceDecl(rd)) if family.contains(&rd)
+                ) {
+                    return Some(name);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Shared admissibility check used by BOTH `textDocument/prepareRename` and `plan_rename`
 /// so prepareRename and rename never disagree.
 pub fn can_rename_at(
@@ -1591,6 +1782,12 @@ pub fn can_rename_at(
                         }
                     }
                 }
+            }
+            if let Some(left) = java_synthetic_call_site_left_behind(idx, *did) {
+                return Err(format!(
+                    "Cannot safely rename `{}`: Java call site uses JVM name `{left}` which rename cannot update",
+                    d.name
+                ));
             }
             d.name.clone()
         }

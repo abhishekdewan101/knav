@@ -139,6 +139,17 @@ impl<'a> KtCtx<'a> {
                     for sub in child.children(&mut ac) {
                         if sub.kind() == "type_identifier" || sub.kind() == "simple_identifier" {
                             alias = Some(self.text(sub).to_string());
+                            // The alias token is itself a navigable reference to the imported
+                            // declaration (`import a.Widget as W`: `W` -> `a.Widget`).
+                            self.occurrences.push(IdentOccurrence {
+                                name: self.text(sub).to_string(),
+                                span: self.span(sub),
+                                kind: OccKind::ImportRef,
+                                qualifier_chain: Vec::new(),
+                                enclosing_decl: None,
+                                arg_count: None,
+                                callee_hint: None,
+                            });
                         }
                     }
                 }

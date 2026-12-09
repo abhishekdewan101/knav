@@ -8405,3 +8405,72 @@ fun use(c: Config): Boolean {
         "shared-import property rename must be rejected instead of half-renaming"
     );
 }
+
+/// #72: the alias token of `import p.Widget as W` is itself a navigable reference.
+#[test]
+fn import_alias_token_is_navigable() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let util = root.join("app/src/main/kotlin/probe/util");
+    let app = root.join("app/src/main/kotlin/probe/app");
+    std::fs::create_dir_all(&util).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        util.join("Widget.kt"),
+        "package probe.util\n\nclass Widget {\n    val id: String = \"w\"\n}\n",
+    )
+    .unwrap();
+    let main_path = app.join("Main.kt");
+    let main_src = "package probe.app\n\nimport probe.util.Widget as W\n\nfun use(w: W) = w.id\n";
+    std::fs::write(&main_path, main_src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let canon = std::fs::canonicalize(&main_path).unwrap();
+    let uri = path_to_uri(&canon).unwrap();
+    let import_line = main_src
+        .lines()
+        .position(|l| l.contains("import probe.util.Widget as W"))
+        .unwrap() as u32;
+    let alias_col = main_src
+        .lines()
+        .nth(import_line as usize)
+        .unwrap()
+        .rfind('W')
+        .unwrap() as u32;
+
+    let def = engine.handle_definition(GotoDefinitionParams {
+        text_document_position_params: TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            position: Position::new(import_line, alias_col),
+        },
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    });
+    assert!(
+        def.is_some(),
+        "definition on the import alias token must resolve"
+    );
+
+    let hover = engine.handle_hover(HoverParams {
+        text_document_position_params: TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri },
+            position: Position::new(import_line, alias_col),
+        },
+        work_done_progress_params: Default::default(),
+    });
+    assert!(
+        hover.is_some(),
+        "hover on the import alias token must resolve"
+    );
+}
