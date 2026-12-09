@@ -71,7 +71,7 @@ struct WorkspaceFileCacheRef<'a> {
 }
 
 // v14: `CachedFileEntry` gained `mtime_nanos` and a content `hash`.
-const WORKSPACE_CACHE_VERSION: u32 = 14;
+const WORKSPACE_CACHE_VERSION: u32 = 15;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
