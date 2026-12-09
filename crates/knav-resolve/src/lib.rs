@@ -35,6 +35,7 @@ pub use types::TypeExpr;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
     use knav_index::{BuildOptions, WorkspaceIndex};
     use tempfile::tempdir;
 
@@ -614,5 +615,329 @@ fun make() = Foo("x")
             from_decl.iter().any(|e| e.span.start_line == 4),
             "class rename missed the constructor call site: {from_decl:?}"
         );
+    }
+
+    fn mk_binary_class(
+        fqn: &str,
+        kind: BinaryClassKind,
+        members: Vec<BinaryMember>,
+    ) -> BinaryClass {
+        let (package, simple) = fqn.rsplit_once('.').unwrap_or(("", fqn));
+        BinaryClass {
+            fqn: fqn.to_string(),
+            simple_name: simple.to_string(),
+            package: package.to_string(),
+            kind,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members,
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: knav_binary::BUILTIN_JAR_ID,
+        }
+    }
+
+    fn mk_binary_member(
+        name: &str,
+        is_method: bool,
+        receiver: Option<&str>,
+        params: &[(&str, &str)],
+        defaults: &[bool],
+        ret: &str,
+    ) -> BinaryMember {
+        BinaryMember::new(
+            name,
+            is_method,
+            false,
+            false,
+            false,
+            false,
+            false,
+            receiver.map(str::to_string),
+            params.iter().map(|(_, t)| t.to_string()).collect(),
+            params.iter().map(|(n, _)| n.to_string()).collect(),
+            defaults,
+            ret,
+        )
+    }
+
+    fn add_binary_classes(idx: &mut WorkspaceIndex, classes: Vec<BinaryClass>) {
+        idx.binary.classes.extend(classes);
+        idx.binary.rebuild_maps();
+    }
+
+    fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        for (rel, content) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        (tmp, idx)
+    }
+
+    /// #88: an arity-mismatched synthetic binary member (`List.map()` with zero params) must not
+    /// shadow the real `Iterable.map(transform)` extension.
+    #[test]
+    fn binary_member_lookup_is_arity_aware() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun takes(xs: List<Int>) {
+    xs.map { it + 1 }
+    xs.forEach { println(it) }
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "kotlin.collections.CollectionsKt",
+                BinaryClassKind::FileFacade,
+                vec![
+                    mk_binary_member(
+                        "map",
+                        true,
+                        Some("Iterable"),
+                        &[("transform", "kotlin.Function1<T, R>")],
+                        &[false],
+                        "List<R>",
+                    ),
+                    mk_binary_member(
+                        "forEach",
+                        true,
+                        Some("Iterable"),
+                        &[("action", "kotlin.Function1<T, Unit>")],
+                        &[false],
+                        "Unit",
+                    ),
+                ],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (line, name) in [(3u32, "map"), (4, "forEach")] {
+            match resolve_at(&idx, fid, line, 7).expect(name) {
+                ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                    assert_eq!(fqn, "kotlin.collections.CollectionsKt", "{name}");
+                    assert_eq!(member_name.as_deref(), Some(name));
+                }
+                other => panic!("expected CollectionsKt.{name}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #129: named args on binary members/facades bind to the parameter's real overload, and the
+    /// lenient fallback never jumps to an unrelated same-named member.
+    #[test]
+    fn binary_named_arguments_resolve_to_matching_parameter() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun f() {
+    val re = Regex("a")
+    val m = re.find(input = "abc")
+    println(message = "hi")
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "kotlin.text.Regex",
+                    BinaryClassKind::Class,
+                    vec![mk_binary_member(
+                        "find",
+                        true,
+                        None,
+                        &[("input", "CharSequence"), ("startIndex", "Int")],
+                        &[false, true],
+                        "MatchResult?",
+                    )],
+                ),
+                mk_binary_class(
+                    "kotlin.io.ConsoleKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "println",
+                        true,
+                        None,
+                        &[("message", "Any?")],
+                        &[false],
+                        "Unit",
+                    )],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 4, 19).expect("named arg input") {
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                assert_eq!(fqn, "kotlin.text.Regex");
+                assert_eq!(member_name.as_deref(), Some("find"));
+            }
+            other => panic!("expected Regex.find, got {other:?}"),
+        }
+        match resolve_at(&idx, fid, 5, 12).expect("named arg message") {
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                assert_eq!(fqn, "kotlin.io.ConsoleKt");
+                assert_eq!(member_name.as_deref(), Some("println"));
+            }
+            other => panic!("expected ConsoleKt.println, got {other:?}"),
+        }
+    }
+
+    /// #22: explicitly and wildcard-imported binary object/Companion member extensions resolve on
+    /// their import line and on literal/named receivers.
+    #[test]
+    fn binary_companion_member_extensions_resolve() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+import okio.ByteString.Companion.encodeUtf8
+import okio.ByteString.Companion.*
+fun test(s: String) {
+    val a = "hello".encodeUtf8()
+    val b = s.decodeHex()
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class("okio.ByteString", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class(
+                    "okio.ByteString.Companion",
+                    BinaryClassKind::Object,
+                    vec![
+                        mk_binary_member(
+                            "encodeUtf8",
+                            true,
+                            Some("String"),
+                            &[],
+                            &[],
+                            "okio.ByteString",
+                        ),
+                        mk_binary_member(
+                            "decodeHex",
+                            true,
+                            Some("String"),
+                            &[],
+                            &[],
+                            "okio.ByteString",
+                        ),
+                    ],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        // Import line: `import okio.ByteString.Companion.encodeUtf8` (final segment at col 33).
+        match resolve_at(&idx, fid, 1, 33).expect("import encodeUtf8") {
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                assert_eq!(fqn, "okio.ByteString.Companion");
+                assert_eq!(member_name.as_deref(), Some("encodeUtf8"));
+            }
+            other => panic!("expected Companion.encodeUtf8 import, got {other:?}"),
+        }
+        // Literal receiver through the explicit import.
+        match resolve_at(&idx, fid, 4, 20).expect("\"hello\".encodeUtf8()") {
+            ResolvedTarget::BinarySymbol { member_name, .. } => {
+                assert_eq!(member_name.as_deref(), Some("encodeUtf8"))
+            }
+            other => panic!("expected encodeUtf8, got {other:?}"),
+        }
+        // Named receiver through the wildcard import.
+        match resolve_at(&idx, fid, 5, 14).expect("s.decodeHex()") {
+            ResolvedTarget::BinarySymbol { member_name, .. } => {
+                assert_eq!(member_name.as_deref(), Some("decodeHex"))
+            }
+            other => panic!("expected decodeHex, got {other:?}"),
+        }
+    }
+
+    /// #131: a generic extension call result substitutes the function's own type parameters from
+    /// the receiver's type arguments, so members on the result resolve (including references/rename).
+    #[test]
+    fn generic_call_result_substitutes_receiver_type_arguments() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Thing { val member = 1 }
+class Box<K, V>(val key: K, val value: V)
+
+fun <K, V> Box<K, V>.extract(): V = value
+
+fun f(b: Box<String, Thing>) {
+    val x = b.extract()
+    val y = x.member
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 9, 14).expect("x.member") {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                assert_eq!(idx.decl(did).fqn, "p.Thing.member")
+            }
+            other => panic!("expected Thing.member, got {other:?}"),
+        }
+    }
+
+    /// #131: a generic call result binds its type parameter from a single argument expression so
+    /// `CompositionLocal.current` keeps the provided type and member navigation works.
+    #[test]
+    fn generic_single_argument_call_result_keeps_provided_type() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class ProvidableCompositionLocal<T> {
+    val current: T = TODO()
+}
+class BackgroundTheme {
+    val color = 1
+    val tonalElevation = 2
+}
+fun <T> staticCompositionLocalOf(default: () -> T): ProvidableCompositionLocal<T> = TODO()
+
+val LocalBackgroundTheme = staticCompositionLocalOf { BackgroundTheme() }
+
+fun f() {
+    val c = LocalBackgroundTheme.current.color
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 14, 41).expect("LocalBackgroundTheme.current.color") {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                assert_eq!(idx.decl(did).fqn, "p.BackgroundTheme.color")
+            }
+            other => panic!("expected BackgroundTheme.color, got {other:?}"),
+        }
     }
 }
