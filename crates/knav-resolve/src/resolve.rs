@@ -1506,6 +1506,34 @@ fn resolve_unqualified_expr(
 ) -> Option<ResolvedTarget> {
     let file = idx.file(file_id);
 
+    // Labeled `this@Outer` / `this@ext` references (#66).
+    if let Some(label) = occ.name.strip_prefix("this@") {
+        if let Some(ext) = enclosing_labeled_extension_decl(idx, file_id, occ.enclosing_decl, label)
+        {
+            return Some(ResolvedTarget::WorkspaceDecl(ext));
+        }
+        if let Some(td) = enclosing_labeled_type_decl(idx, file_id, occ.enclosing_decl, label) {
+            return Some(ResolvedTarget::WorkspaceDecl(td));
+        }
+    }
+
+    // `this(...)` / `super(...)` constructor delegation (#114).
+    if occ.kind == OccKind::Call && matches!(occ.name.as_str(), "this" | "super") {
+        if let Some(enc) = enclosing_type_decl(idx, file_id, occ.enclosing_decl) {
+            if occ.name == "this" {
+                return Some(ResolvedTarget::WorkspaceDecl(enc));
+            }
+            let d = idx.decl(enc);
+            if let Some(sup) = d.supertypes.first() {
+                if let Some(t) =
+                    resolve_type_target_with_mode(idx, file_id, sup, d.parent_idx, mode)
+                {
+                    return Some(t);
+                }
+            }
+        }
+    }
+
     // 1. Local variable / parameter / lambda parameter in innermost lexical scope
     if occ.kind != OccKind::Call {
         if let Some((bi, lb)) =
@@ -1533,7 +1561,12 @@ fn resolve_unqualified_expr(
                     expanded.base.contains("->") || expanded.simple_base().starts_with("Function");
                 if is_fn_type {
                     let arity_matches = if expanded.base.contains("->") {
-                        match (expanded.function_arity(), occ.arg_count) {
+                        // `Receiver.() -> A` is `Function1<Receiver, A>`: an explicit receiver
+                        // argument counts toward the call arity (#69).
+                        let expected = expanded.function_arity().map(|a| {
+                            a + usize::from(expanded.function_receiver_type().is_some())
+                        });
+                        match (expected, occ.arg_count) {
                             (Some(expected), Some(actual)) => expected == actual as usize,
                             _ => true,
                         }
@@ -1578,6 +1611,25 @@ fn resolve_unqualified_expr(
         }
     }
 
+    // 1b. Function-local `fun` declarations (nested functions) are DeclSummary children of the
+    // enclosing function, not LocalBindings, so the local-binding scan above never sees them (#48).
+    if matches!(
+        occ.kind,
+        OccKind::Call | OccKind::SimpleRef | OccKind::CallableRef
+    ) && find_local_in_scope_for(file, &occ.name, occ.span.start_byte, occ.enclosing_decl)
+        .is_none()
+    {
+        if let Some(local_fn) = find_local_function_in_scope(
+            idx,
+            file_id,
+            &occ.name,
+            occ.span.start_byte,
+            occ.enclosing_decl,
+        ) {
+            return Some(ResolvedTarget::WorkspaceDecl(local_fn));
+        }
+    }
+
     // Type parameter used as an expression receiver (`T::class`, `T::class.java`): locals win
     // above, but a type parameter beats member/import lookup.
     if matches!(occ.kind, OccKind::SimpleRef) {
@@ -1597,6 +1649,9 @@ fn resolve_unqualified_expr(
     // receiver, and context parameters/receivers. Extension receiver members take precedence
     // over the enclosing dispatch receiver (`Host`), matching Kotlin scoping!
     let mut enclosing_fallback: Option<ResolvedTarget> = None;
+    // Java-bean getter aliases (`None` -> `isNone`) are only a last-resort fallback for
+    // unqualified names; an exact same-package/imported declaration must win (#68).
+    let mut bean_fallback: Option<ResolvedTarget> = None;
     for recv_ty in enclosing_implicit_receiver_types(
         idx,
         file_id,
@@ -1619,6 +1674,14 @@ fn resolve_unqualified_expr(
         ) else {
             continue;
         };
+        if let ResolvedTarget::WorkspaceDecl(did) = &target {
+            if idx.decl(*did).name != occ.name {
+                if bean_fallback.is_none() {
+                    bean_fallback = Some(target);
+                }
+                continue;
+            }
+        }
         let exact = match &target {
             ResolvedTarget::WorkspaceDecl(did) => {
                 arg_count_penalty(idx.decl(*did), occ.arg_count) == 0
@@ -1652,6 +1715,12 @@ fn resolve_unqualified_expr(
             true,
         ) {
             let md = idx.decl(mem);
+            if md.name != occ.name {
+                if bean_fallback.is_none() {
+                    bean_fallback = Some(ResolvedTarget::WorkspaceDecl(mem));
+                }
+                continue;
+            }
             if arg_count_penalty(md, occ.arg_count) == 0 {
                 if mode == ResolveMode::Lenient
                     && occ.kind == OccKind::Call
@@ -1853,6 +1922,10 @@ fn resolve_unqualified_expr(
                 member_name: Some(bmem.name.to_string()),
             });
         }
+    }
+
+    if let Some(bean) = bean_fallback {
+        return Some(bean);
     }
 
     // 6. Implicit Kotlin stdlib & java.lang binary types / facade functions
@@ -2310,6 +2383,12 @@ pub(crate) fn infer_chain_type_ex(
             Some(s) => (s, true),
             None => (raw_seg.as_str(), false),
         };
+        // Elvis sentinel emitted by the syntax extractor: `nullable ?: fallback` is non-null.
+        if seg == "?:" {
+            current_type.nullable = false;
+            is_type_ref = false;
+            continue;
+        }
         current_type = expand_typealias(idx, file_id, &current_type, enclosing, mode, 0);
         // Apply stdlib/reactive shortcuts FIRST only for standard container/reactive types so custom
         // workspace classes with methods like `.filter()` / `.take()` / `.size` are never shadowed!
@@ -3366,6 +3445,22 @@ fn infer_init_hint_type(
                 mode,
                 depth + 1,
             )?;
+            // Element type through the `iterator()` / `next()` operator conventions for custom
+            // iterables (`for (item in myVec)`), falling back to standard container unwrapping (#111).
+            let elem_ty = iter_ty.unwrap_element_type().or_else(|| {
+                let mut chain = iterable_chain.clone();
+                chain.push("iterator".to_string());
+                chain.push("next".to_string());
+                infer_chain_type_with_mode(
+                    idx,
+                    file_id,
+                    &chain,
+                    at_byte,
+                    enclosing,
+                    mode,
+                    depth + 1,
+                )
+            });
             if let Some(didx) = destructured_index {
                 let b = iter_ty.simple_base();
                 if matches!(b, "Map" | "MutableMap" | "Pair") {
@@ -3373,11 +3468,11 @@ fn infer_init_hint_type(
                         return Some(TypeExpr::parse(arg));
                     }
                 }
-                if let Some(elem_ty) = iter_ty.unwrap_element_type() {
+                if let Some(elem_ty) = elem_ty.as_ref() {
                     if let Some(comp) = extract_destructured_component_type(
                         idx,
                         file_id,
-                        &elem_ty,
+                        elem_ty,
                         *didx,
                         enclosing,
                         mode,
@@ -3387,7 +3482,7 @@ fn infer_init_hint_type(
                     }
                 }
             }
-            iter_ty.unwrap_element_type()
+            elem_ty
         }
         InitExprHint::DestructuredComponent { inner, index } => {
             let container_ty =
@@ -3432,6 +3527,22 @@ fn infer_init_hint_type(
                         return recv_ty.unwrap_element_type();
                     }
                     _ => {}
+                }
+            } else if matches!(
+                callee,
+                "let" | "also" | "apply" | "run" | "takeIf" | "takeUnless"
+            ) {
+                // Implicit scope-function call (`also { it.isNone() }`, `apply { ... }`): the
+                // receiver is the enclosing extension receiver or dispatch receiver. This must
+                // work identically in Strict mode so rename/references see the call sites (#70).
+                if let Some(recv) = enclosing_extension_receiver(idx, file_id, enclosing)
+                    .map(|r| TypeExpr::parse(&r))
+                    .or_else(|| {
+                        enclosing_type_decl(idx, file_id, enclosing)
+                            .map(|d| TypeExpr::parse(&idx.decl(d).fqn))
+                    })
+                {
+                    return Some(recv);
                 }
             }
             use std::cell::Cell;
@@ -5429,6 +5540,47 @@ fn find_local_in_scope_for<'a>(
     find_local_in_scope(&file.summary.locals, name, at_byte)
 }
 
+/// Find the nearest function-local `fun` declaration visible at `at_byte`, walking the lexical
+/// enclosing-declaration chain outward. Later declarations with the same name win, matching
+/// Kotlin's sequential local scope.
+fn find_local_function_in_scope(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    name: &str,
+    at_byte: u32,
+    mut enclosing: Option<u32>,
+) -> Option<DeclId> {
+    let file = idx.file(file_id);
+    while let Some(didx) = enclosing {
+        let host = &file.summary.decls[didx as usize];
+        // Class/object members are not local functions: only scan function-like scopes.
+        if host.kind.is_type() || host.kind == DeclKind::EnumEntry {
+            enclosing = host.parent_idx;
+            continue;
+        }
+        let mut best: Option<u32> = None;
+        for (i, d) in file.summary.decls.iter().enumerate() {
+            if d.parent_idx != Some(didx)
+                || d.kind != DeclKind::Function
+                || d.name != name
+                || d.full_span.start_byte > at_byte
+            {
+                continue;
+            }
+            if best.map_or(true, |b| {
+                d.full_span.start_byte >= file.summary.decls[b as usize].full_span.start_byte
+            }) {
+                best = Some(i as u32);
+            }
+        }
+        if let Some(i) = best {
+            return Some(DeclId { file: file_id, idx: i });
+        }
+        enclosing = host.parent_idx;
+    }
+    None
+}
+
 pub fn enclosing_type_decl(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -5531,6 +5683,26 @@ pub(crate) fn enclosing_extension_receiver(
         // unlabeled `this` inside it refers to the object itself, NOT an outer extension function!
         if d.kind.is_type() {
             break;
+        }
+        enclosing = d.parent_idx;
+    }
+    None
+}
+
+fn enclosing_labeled_extension_decl(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    mut enclosing: Option<u32>,
+    label: &str,
+) -> Option<DeclId> {
+    let file = idx.file(file_id);
+    while let Some(didx) = enclosing {
+        let d = &file.summary.decls[didx as usize];
+        if d.name == label && d.receiver_type.is_some() {
+            return Some(DeclId {
+                file: file_id,
+                idx: didx,
+            });
         }
         enclosing = d.parent_idx;
     }
