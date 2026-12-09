@@ -446,7 +446,7 @@ struct CachedJarDataRef<'a> {
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 14;
+const CACHE_FORMAT_VERSION: u32 = 15;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
