@@ -124,7 +124,13 @@ pub fn resolve_cached_libraries(
     let Some(cache_root) = gradle_cache_modules_dir() else {
         return Vec::new();
     };
+    resolve_cached_libraries_with_root(coordinates, &cache_root)
+}
 
+fn resolve_cached_libraries_with_root(
+    coordinates: &[(String, String, Option<String>)],
+    cache_root: &Path,
+) -> Vec<LibraryEntry> {
     let mut seen_jars = FxHashSet::default();
 
     // Always include core Kotlin / Coroutines / Compose / AndroidX / Test artifacts if cached.
@@ -176,6 +182,11 @@ pub fn resolve_cached_libraries(
         ("com.google.dagger", "dagger"),
         ("javax.inject", "javax.inject"),
         ("junit", "junit"),
+        // Small, ubiquitous compile-time annotations/tooling APIs used by Gradle plugins.
+        // `kotlin-gradle-plugin` pulls these transitively, but its POM graph is deliberately
+        // skipped, so seed them directly from the local cache.
+        ("org.jetbrains", "annotations"),
+        ("org.jetbrains.kotlin", "kotlin-tooling-core"),
     ];
     for (g, a) in defaults {
         query.push((g.to_string(), a.to_string(), None));
@@ -207,7 +218,7 @@ pub fn resolve_cached_libraries(
         }
     }
 
-    let mut out = resolve_cached_libraries_in(&merged, &cache_root, &mut seen_jars);
+    let mut out = resolve_cached_libraries_in(&merged, cache_root, &mut seen_jars);
     out.sort_by(|a, b| a.jar_path.cmp(&b.jar_path));
     out
 }
@@ -423,11 +434,12 @@ pub fn discover_gradle_api_jars(root: &Path, gradle_home: &Path) -> Vec<PathBuf>
         return Vec::new();
     }
     let version = gradle_wrapper_version(root);
-    let mut sources: Vec<PathBuf> = Vec::new();
+    let mut api_sources: Vec<PathBuf> = Vec::new();
+    let mut testkit_sources: Vec<PathBuf> = Vec::new();
 
     let caches = gradle_home.join("caches");
     if let Some(v) = &version {
-        sources.push(
+        api_sources.push(
             caches
                 .join(v)
                 .join("generated-gradle-jars")
@@ -448,9 +460,10 @@ pub fn discover_gradle_api_jars(root: &Path, gradle_home: &Path) -> Vec<PathBuf>
         }
         found.sort();
         found.reverse();
-        sources.extend(found);
+        api_sources.extend(found);
     }
-    // Wrapper distribution `lib/gradle-core-api-*.jar` as a last resort.
+    // Wrapper distribution: `lib/gradle-core-api-*.jar` as an API fallback and
+    // `lib/plugins/gradle-test-kit-*.jar` for functional-test sources.
     if let Ok(entries) = std::fs::read_dir(gradle_home.join("wrapper/dists")) {
         for e in entries.flatten() {
             let Ok(subs) = std::fs::read_dir(e.path()) else {
@@ -462,13 +475,20 @@ pub fn discover_gradle_api_jars(root: &Path, gradle_home: &Path) -> Vec<PathBuf>
                 };
                 for d in dists.flatten() {
                     let lib = d.path().join("lib");
-                    let Ok(files) = std::fs::read_dir(lib) else {
-                        continue;
-                    };
-                    for f in files.flatten() {
-                        let n = f.file_name().to_string_lossy().to_string();
-                        if n.starts_with("gradle-core-api-") && n.ends_with(".jar") {
-                            sources.push(f.path());
+                    if let Ok(files) = std::fs::read_dir(&lib) {
+                        for f in files.flatten() {
+                            let n = f.file_name().to_string_lossy().to_string();
+                            if n.starts_with("gradle-core-api-") && n.ends_with(".jar") {
+                                api_sources.push(f.path());
+                            }
+                        }
+                    }
+                    if let Ok(files) = std::fs::read_dir(lib.join("plugins")) {
+                        for f in files.flatten() {
+                            let n = f.file_name().to_string_lossy().to_string();
+                            if n.starts_with("gradle-test-kit-") && n.ends_with(".jar") {
+                                testkit_sources.push(f.path());
+                            }
                         }
                     }
                 }
@@ -476,15 +496,30 @@ pub fn discover_gradle_api_jars(root: &Path, gradle_home: &Path) -> Vec<PathBuf>
         }
     }
 
-    for src in sources {
+    // Deterministic newest-first selection across cached distributions.
+    testkit_sources.sort();
+    testkit_sources.reverse();
+
+    let mut out = Vec::new();
+    for src in api_sources {
         if !src.is_file() {
             continue;
         }
-        if let Some(sub) = materialize_gradle_api_subset(root, &src) {
-            return vec![sub];
+        if let Some(sub) = materialize_gradle_subset(root, &src, GradleSubset::Api) {
+            out.push(sub);
+            break;
         }
     }
-    Vec::new()
+    for src in testkit_sources {
+        if !src.is_file() {
+            continue;
+        }
+        if let Some(sub) = materialize_gradle_subset(root, &src, GradleSubset::TestKit) {
+            out.push(sub);
+            break;
+        }
+    }
+    out
 }
 
 /// Package prefixes of the Gradle API that build scripts and convention plugins actually use.
@@ -496,7 +531,11 @@ const GRADLE_API_PREFIXES: &[&str] = &[
     "org/gradle/plugin/management/",
     "org/gradle/process/",
     "org/gradle/util/",
+    "org/gradle/work/",
 ];
+
+/// Gradle TestKit's public runner API shipped in the wrapper distribution's `lib/plugins`.
+const GRADLE_TESTKIT_PREFIXES: &[&str] = &["org/gradle/testkit/"];
 
 /// Internal implementation packages add thousands of classes with no user-facing API value.
 const GRADLE_API_EXCLUDE: &[&str] = &[
@@ -505,7 +544,31 @@ const GRADLE_API_EXCLUDE: &[&str] = &[
     "org/gradle/kotlin/dsl/support/",
 ];
 
-fn materialize_gradle_api_subset(root: &Path, src: &Path) -> Option<PathBuf> {
+#[derive(Clone, Copy)]
+enum GradleSubset {
+    Api,
+    TestKit,
+}
+
+fn gradle_subset_includes(kind: GradleSubset, name: &str) -> bool {
+    match kind {
+        GradleSubset::Api => {
+            if GRADLE_API_EXCLUDE.iter().any(|p| name.starts_with(p)) {
+                return false;
+            }
+            if GRADLE_API_PREFIXES.iter().any(|p| name.starts_with(p)) {
+                return true;
+            }
+            // Public API classes living directly in the root `org/gradle/` package
+            // (`StartParameter`, `GradleVersion`, ...) have no further path segment.
+            name.strip_prefix("org/gradle/")
+                .is_some_and(|rest| !rest.contains('/'))
+        }
+        GradleSubset::TestKit => GRADLE_TESTKIT_PREFIXES.iter().any(|p| name.starts_with(p)),
+    }
+}
+
+fn materialize_gradle_subset(root: &Path, src: &Path, kind: GradleSubset) -> Option<PathBuf> {
     let stem = src.file_stem()?.to_string_lossy().to_string();
     let meta = std::fs::metadata(src).ok()?;
     let mtime = meta
@@ -549,10 +612,7 @@ fn materialize_gradle_api_subset(root: &Path, src: &Path) -> Option<PathBuf> {
             continue;
         }
         let name = e.name().to_string();
-        if !GRADLE_API_PREFIXES.iter().any(|p| name.starts_with(p)) {
-            continue;
-        }
-        if GRADLE_API_EXCLUDE.iter().any(|p| name.starts_with(p)) {
+        if !gradle_subset_includes(kind, &name) {
             continue;
         }
         zout.start_file(name, opts).ok()?;
@@ -957,7 +1017,12 @@ mod tests {
         let gh = root.join("gradle-home");
         write_zip(
             &gh.join("caches/8.10/generated-gradle-jars/gradle-api-8.10.jar"),
-            &[("org/gradle/api/Project.class", b"x")],
+            &[
+                ("org/gradle/api/Project.class", b"x"),
+                ("org/gradle/api/internal/Internal.class", b"x"),
+                ("org/gradle/work/DisableCachingByDefault.class", b"x"),
+                ("org/gradle/StartParameter.class", b"x"),
+            ],
         );
 
         let jars = discover_gradle_api_jars(root, &gh);
@@ -967,13 +1032,121 @@ mod tests {
             "expected filtered subset jar, got {jars:?}"
         );
         assert!(jars[0].is_file());
-        // The subset must actually contain the build-script API surface.
+        // The subset must actually contain the build-script API surface, including
+        // `org.gradle.work` and public root-package classes (issue #52).
         let file = std::fs::File::open(&jars[0]).unwrap();
         let mut z = zip::ZipArchive::new(file).unwrap();
         assert!(z.by_name("org/gradle/api/Project.class").is_ok());
+        assert!(
+            z.by_name("org/gradle/work/DisableCachingByDefault.class")
+                .is_ok()
+        );
+        assert!(z.by_name("org/gradle/StartParameter.class").is_ok());
+        assert!(z.by_name("org/gradle/api/internal/Internal.class").is_err());
 
         let tmp2 = tempfile::tempdir().unwrap();
         assert!(discover_gradle_api_jars(tmp2.path(), &gh).is_empty());
+    }
+
+    #[test]
+    fn discovers_test_kit_and_wrapper_core_api_jars() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("build-logic")).unwrap();
+        std::fs::write(
+            root.join("build-logic/build.gradle.kts"),
+            "plugins { `java-gradle-plugin` }",
+        )
+        .unwrap();
+
+        let gh = root.join("gradle-home");
+        let dist = gh.join("wrapper/dists/gradle-9.9.2-bin/hash/gradle-9.9.2");
+        // No generated-gradle-jars: the wrapper `lib/gradle-core-api` fallback must be used.
+        write_zip(
+            &dist.join("lib/gradle-core-api-9.9.2.jar"),
+            &[("org/gradle/api/Project.class", b"x")],
+        );
+        write_zip(
+            &dist.join("lib/plugins/gradle-test-kit-9.9.2.jar"),
+            &[
+                ("org/gradle/testkit/runner/TaskOutcome.class", b"x"),
+                ("org/gradle/testkit/runner/BuildResult.class", b"x"),
+                ("org/gradle/testkit/runner/GradleRunner.class", b"x"),
+                // Must not leak non-TestKit classes through the TestKit subset.
+                ("org/gradle/api/Project.class", b"x"),
+            ],
+        );
+
+        let jars = discover_gradle_api_jars(root, &gh);
+        assert_eq!(jars.len(), 2, "expected API + TestKit subsets: {jars:?}");
+
+        let api = jars
+            .iter()
+            .find(|j| j.to_string_lossy().contains("gradle-core-api"))
+            .unwrap();
+        let api_file = std::fs::File::open(api).unwrap();
+        let mut api_zip = zip::ZipArchive::new(api_file).unwrap();
+        assert!(api_zip.by_name("org/gradle/api/Project.class").is_ok());
+
+        let testkit = jars
+            .iter()
+            .find(|j| j.to_string_lossy().contains("gradle-test-kit"))
+            .unwrap();
+        let tk_file = std::fs::File::open(testkit).unwrap();
+        let mut tk_zip = zip::ZipArchive::new(tk_file).unwrap();
+        assert!(
+            tk_zip
+                .by_name("org/gradle/testkit/runner/TaskOutcome.class")
+                .is_ok()
+        );
+        assert!(
+            tk_zip
+                .by_name("org/gradle/testkit/runner/BuildResult.class")
+                .is_ok()
+        );
+        assert!(
+            tk_zip
+                .by_name("org/gradle/testkit/runner/GradleRunner.class")
+                .is_ok()
+        );
+        assert!(tk_zip.by_name("org/gradle/api/Project.class").is_err());
+    }
+
+    #[test]
+    fn default_coordinates_index_annotations_and_kotlin_tooling_core() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_zip(
+            &root.join("org.jetbrains/annotations/23.0.0/h1/annotations-23.0.0.jar"),
+            &[(
+                "org/jetbrains/annotations/NotNull.class",
+                b"\xCA\xFE\xBA\xBE",
+            )],
+        );
+        write_zip(
+            &root.join(
+                "org.jetbrains.kotlin/kotlin-tooling-core/2.4.20/h2/kotlin-tooling-core-2.4.20.jar",
+            ),
+            &[(
+                "org/jetbrains/kotlin/tooling/core/KotlinToolingVersion.class",
+                b"\xCA\xFE\xBA\xBE",
+            )],
+        );
+
+        let libs = resolve_cached_libraries_with_root(&[], root);
+        let coords: Vec<_> = libs.iter().filter_map(|l| l.coordinates.clone()).collect();
+        assert!(
+            coords
+                .iter()
+                .any(|c| c == "org.jetbrains:annotations:23.0.0"),
+            "{coords:?}"
+        );
+        assert!(
+            coords
+                .iter()
+                .any(|c| c == "org.jetbrains.kotlin:kotlin-tooling-core:2.4.20"),
+            "{coords:?}"
+        );
     }
 
     #[test]
