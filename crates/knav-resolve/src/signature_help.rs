@@ -63,7 +63,7 @@ pub fn signature_help_at(
     let callee_raw = active.callee_chain.last()?;
     let callee = callee_raw.trim_end_matches("()");
     let synth = IdentOccurrence {
-        name: callee.to_string(),
+        name: (callee.to_string()).into(),
         span: TextSpan {
             start_byte: cursor_byte,
             end_byte: cursor_byte,
@@ -74,7 +74,7 @@ pub fn signature_help_at(
         } else {
             OccKind::Call
         },
-        qualifier_chain: active.callee_chain[..active.callee_chain.len() - 1].to_vec(),
+        qualifier_chain: (active.callee_chain[..active.callee_chain.len() - 1].to_vec()).into(),
         enclosing_decl: enclosing,
         arg_count: None,
         callee_hint: None,

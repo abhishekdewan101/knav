@@ -87,7 +87,7 @@ fn collect_auto_import_actions(
 
     let (ident, is_member_ext, enclosing) = if let Some(occ) = occ_opt {
         (
-            occ.name.clone(),
+            occ.name.to_string(),
             matches!(occ.kind, OccKind::MemberCall | OccKind::MemberAccess),
             occ.enclosing_decl,
         )
