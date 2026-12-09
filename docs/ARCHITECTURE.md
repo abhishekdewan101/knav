@@ -26,7 +26,7 @@ Two-speed Gradle & Android workspace discovery:
 Parallel `roxmltree` + filesystem indexer for Android `res/` directories (`values/*.xml`, `drawable*`, `layout*` `@+id`, `color*`, `raw*`, etc.). Stores file, line/col, namespace, and UTF-8-safe value previews for hover, supports strict (non-transitive `R`) and module-ordered lookup, and re-indexes live on XML `didSave` / `didChangeWatchedFiles` (symlink-safe).
 
 ### 3. `knav-binary`
-Pure-Rust binary dependency indexer (`CACHE_FORMAT_VERSION = 14`):
+Pure-Rust binary dependency indexer (`CACHE_FORMAT_VERSION = 18`):
 - JVMS Ch. 4 `.class` reader (`classfile.rs`) extracting class hierarchy, fields, methods, descriptors, and `@kotlin.Metadata` annotations.
 - Kotlin `@Metadata` BitEncoding + protobuf decoder (`kotlin_meta.rs`) recovering Kotlin signatures, `ValueParameter` names/default flags/value-class types (`Dp`, `Color`, `TextUnit`), `Constructor` parameters, `param_count` for overload scoring, `suspend` modifiers, `@Composable` detection, extension receivers, nullable types, `FileFacade` top-level/extension functions & properties, AND non-static member extensions (`RowScope.weight`, `BoxScope.align`, `LazyItemScope.animateItem`).
 - `.jar` and `.aar` (`classes.jar`) scanner with persistent `postcard` disk caching (`.knav/cache/jars/`).
@@ -43,7 +43,7 @@ Parallel Tree-sitter CST extractors (`brokk-tree-sitter-kotlin` + `tree-sitter-j
 - `has_non_ascii` flag enabling O(1) zero-disk-read LSP position mapping on ASCII files
 
 ### 5. `knav-index`
-In-memory workspace graph + persistent cache (`.knav/cache/workspace_files.bin`, `WORKSPACE_CACHE_VERSION = 12`):
+In-memory workspace graph + persistent cache (`.knav/cache/workspace_files.bin`, `WORKSPACE_CACHE_VERSION = 16`):
 - Fast lookup maps (`fqn_to_decls`, `name_to_decls`, `pkg_to_decls`, `extension_by_name`, `members_by_parent`, `subtypes_by_super` including import-aliased & typealias supertypes)
 - O(1) `FxHashSet<FileId>` inverted posting lists (`ident_to_files`, `alias_to_files`) for sub-millisecond workspace-wide reference pre-filtering
 - Strict `is_external` isolation (extracted library sources/stubs never pollute workspace symbol or rename tables) and `is_deleted` tombstones

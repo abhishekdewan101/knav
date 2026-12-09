@@ -1,11 +1,14 @@
 use crate::resolve::{
     ResolveMode, ResolvedTarget, TargetIdentity, collect_receiver_simple_names,
-    enclosing_instance_type_chain, expand_typealias, is_subtype_of, resolve_at,
-    resolve_at_with_mode, resolve_occurrence_with_mode, resolve_type_target_with_mode,
+    enclosing_instance_type_chain, expand_typealias, is_subtype_of, property_jvm_names,
+    resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode, resolve_type_target_with_mode,
+    to_java_getter, to_java_is_getter, to_java_setter,
 };
 use crate::types::TypeExpr;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
-use knav_syntax::{DeclKind, OccKind, ParamSummary, TextSpan, Visibility};
+use knav_syntax::{
+    DeclKind, IdentOccurrence, OccKind, ParamSummary, SourceLanguage, TextSpan, Visibility,
+};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::PathBuf;
@@ -67,14 +70,11 @@ pub fn find_references(
         ResolvedTarget::AndroidNamespace { .. } => Vec::new(),
 
         ResolvedTarget::AndroidResource {
-            namespace,
-            kind,
-            name,
-            ..
+            namespace: _, kind, name, ..
         } => {
             let candidate_files: Vec<FileId> = idx
                 .ident_to_files
-                .get(&name)
+                .get(name.as_str())
                 .map(|s| s.iter().copied().collect())
                 .unwrap_or_default();
 
@@ -90,13 +90,11 @@ pub fn find_references(
                         if matches!(
                             resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict),
                             Some(ResolvedTarget::AndroidResource {
-                                namespace: ref ns,
+                                namespace: _,
                                 kind: k,
                                 name: ref n,
                                 ..
-                            }) if k == kind
-                                && n == &name
-                                && (namespace.is_none() || ns.is_none() || ns == &namespace)
+                            }) if k == kind && n == &name
                         ) {
                             local.push(ReferenceLocation {
                                 file_id: fid,
@@ -129,7 +127,7 @@ pub fn find_references(
                 .to_string();
             let candidate_files: Vec<FileId> = idx
                 .ident_to_files
-                .get(&search_name)
+                .get(search_name.as_str())
                 .map(|s| s.iter().copied().collect())
                 .unwrap_or_default();
 
@@ -374,11 +372,38 @@ pub fn find_references_for_decl(
     // Collect equivalent declarations across override chains (interface method <-> overrides)
     let equivalent_decls = collect_override_family(idx, target_decl);
 
-    // Gather candidate files via O(1) inverted index (+ any import aliases!)
+    // Gather candidate files via O(1) inverted index (+ any import aliases and Java
+    // accessor/synthetic names for Kotlin properties: `getValue`, `setValue`, `isActive`, ...).
+    let mut search_names: Vec<String> = vec![target_name.clone()];
+    if matches!(decl.kind, DeclKind::Property | DeclKind::Field) {
+        for n in [
+            to_java_getter(&target_name),
+            to_java_is_getter(&target_name),
+            to_java_setter(&target_name),
+        ] {
+            if !search_names.contains(&n) {
+                search_names.push(n);
+            }
+        }
+        // Boolean `isFoo` properties expose the setter `setFoo`, not `setIsFoo`.
+        if target_name.starts_with("is") && target_name.len() > 2 {
+            let n = to_java_setter(&target_name[2..]);
+            if !search_names.contains(&n) {
+                search_names.push(n);
+            }
+        }
+        for n in property_jvm_names(idx, target_decl) {
+            if !search_names.contains(&n) {
+                search_names.push(n);
+            }
+        }
+    }
     let mut candidate_set: FxHashSet<FileId> = FxHashSet::default();
-    if let Some(files) = idx.ident_to_files.get(&target_name) {
-        for &fid in files {
-            candidate_set.insert(fid);
+    for name in &search_names {
+        if let Some(files) = idx.ident_to_files.get(name.as_str()) {
+            for &fid in files {
+                candidate_set.insert(fid);
+            }
         }
     }
     if let Some(alias_files) = idx.alias_to_files.get(&target_name) {
@@ -449,8 +474,9 @@ pub fn find_references_for_decl(
 
             let mut local = Vec::new();
             for occ in &f.summary.occurrences {
-                let name_matches =
-                    occ.name == target_name || local_alias == Some(occ.name.as_str());
+                let name_matches = occ.name == target_name
+                    || local_alias == Some(occ.name.as_str())
+                    || search_names.iter().any(|n| n == &occ.name);
                 if !name_matches {
                     continue;
                 }
@@ -513,7 +539,24 @@ pub fn find_implementations_for_decl(idx: &WorkspaceIndex, target_decl: DeclId) 
     let d = idx.decl(target_decl);
 
     if d.kind.is_type() {
-        return collect_all_subtypes(idx, target_decl);
+        let mut out = collect_all_subtypes(idx, target_decl);
+        // A typealias delegates to its target: implementations of the alias are the target's
+        // subtypes, and (for `knav verify`/LSP) the overrides of the target's members.
+        if d.kind == DeclKind::TypeAlias {
+            for target in typealias_targets(idx, target_decl, ResolveMode::Strict) {
+                for sub in collect_all_subtypes(idx, target) {
+                    if !out.contains(&sub) {
+                        out.push(sub);
+                    }
+                }
+                for &m in idx.members_of(target) {
+                    out.extend(find_implementations_for_decl(idx, m));
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        return out;
     }
 
     // Method/property override implementations across all subtypes of the containing type
@@ -574,6 +617,102 @@ fn is_valid_decl_id(idx: &WorkspaceIndex, did: DeclId) -> bool {
     })
 }
 
+/// KMP equivalence class for a type: same-FQN `expect`/`actual` peers plus the RHS of
+/// `actual typealias X = Y` (in both directions, so `Y`'s members unify with `X`'s).
+fn kmp_equivalent_types(idx: &WorkspaceIndex, type_decl: DeclId) -> FxHashSet<DeclId> {
+    let mut out: FxHashSet<DeclId> = FxHashSet::default();
+    let mut queue = vec![type_decl];
+    let resolve_alias_rhs = |cur: DeclId| -> Option<DeclId> {
+        let d = idx.decl(cur);
+        let rhs = d.return_type.as_ref()?;
+        match resolve_type_target_with_mode(
+            idx,
+            cur.file,
+            &TypeExpr::parse(rhs).base,
+            d.parent_idx,
+            ResolveMode::Strict,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(target)) => Some(target),
+            _ => None,
+        }
+    };
+    while let Some(cur) = queue.pop() {
+        if !is_valid_decl_id(idx, cur) || !out.insert(cur) {
+            continue;
+        }
+        let d = idx.decl(cur);
+        if !d.kind.is_type() {
+            continue;
+        }
+        // Same-FQN expect/actual type peers.
+        if let Some(peers) = idx.fqn_to_decls.get(&d.fqn) {
+            for &peer in peers {
+                if peer == cur {
+                    continue;
+                }
+                let pd = idx.decl(peer);
+                if pd.kind.is_type()
+                    && (d.modifiers.is_expect
+                        || d.modifiers.is_actual
+                        || pd.modifiers.is_expect
+                        || pd.modifiers.is_actual)
+                {
+                    queue.push(peer);
+                }
+            }
+        }
+        // Forward: `actual typealias X = Y` -> Y.
+        if d.kind == DeclKind::TypeAlias && d.modifiers.is_actual {
+            if let Some(target) = resolve_alias_rhs(cur) {
+                queue.push(target);
+            }
+        }
+        // Reverse: find `actual typealias A = cur` declarations.
+        if let Some(cands) = idx.name_to_decls.get(&d.name) {
+            for &cand in cands {
+                let cd = idx.decl(cand);
+                if cd.kind == DeclKind::TypeAlias
+                    && cd.modifiers.is_actual
+                    && resolve_alias_rhs(cand) == Some(cur)
+                {
+                    queue.push(cand);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Targets that a `typealias` stands for (following alias chains).
+fn typealias_targets(idx: &WorkspaceIndex, type_decl: DeclId, mode: ResolveMode) -> Vec<DeclId> {
+    let mut out = Vec::new();
+    let mut seen: FxHashSet<DeclId> = FxHashSet::default();
+    let mut queue = vec![type_decl];
+    while let Some(cur) = queue.pop() {
+        if !is_valid_decl_id(idx, cur) {
+            continue;
+        }
+        let d = idx.decl(cur);
+        if d.kind != DeclKind::TypeAlias {
+            continue;
+        }
+        let Some(ref rhs) = d.return_type else {
+            continue;
+        };
+        let expanded =
+            expand_typealias(idx, cur.file, &TypeExpr::parse(rhs), d.parent_idx, mode, 0);
+        if let Some(ResolvedTarget::WorkspaceDecl(target)) =
+            resolve_type_target_with_mode(idx, cur.file, &expanded.base, d.parent_idx, mode)
+        {
+            if seen.insert(target) {
+                out.push(target);
+                queue.push(target);
+            }
+        }
+    }
+    out
+}
+
 fn type_hierarchy_supertypes_with_mode(
     idx: &WorkspaceIndex,
     type_decl: DeclId,
@@ -625,6 +764,19 @@ fn type_hierarchy_supertypes_with_mode(
             }
         }
     }
+    // A typealias has no `supertypes`: its RHS is the real supertype.
+    for target in typealias_targets(idx, type_decl, mode) {
+        if !out.contains(&target) {
+            out.push(target);
+        }
+    }
+    // KMP peers are the same type across source sets (`expect class Foo` / `actual class Foo`,
+    // `actual typealias Foo = RealFoo`).
+    for peer in kmp_equivalent_types(idx, type_decl) {
+        if peer != type_decl && !out.contains(&peer) && is_valid_decl_id(idx, peer) {
+            out.push(peer);
+        }
+    }
     out
 }
 
@@ -643,11 +795,23 @@ fn type_hierarchy_subtypes_with_mode(
     let d = idx.decl(type_decl);
     let mut subs: Vec<DeclId> = Vec::new();
     let mut visited_aliases = FxHashSet::default();
-    let mut name_queue = vec![d.name.clone()];
+    // A typealias root is equivalent to its expanded target, and KMP peers are the same type.
+    let mut root_types: FxHashSet<DeclId> = FxHashSet::default();
+    root_types.insert(type_decl);
+    for target in typealias_targets(idx, type_decl, mode) {
+        root_types.insert(target);
+    }
+    for peer in kmp_equivalent_types(idx, type_decl) {
+        root_types.insert(peer);
+    }
+    let mut name_queue: Vec<String> = root_types
+        .iter()
+        .map(|&did| idx.decl(did).name.clone())
+        .collect();
 
     while let Some(super_name) = name_queue.pop() {
         for &cand in idx.direct_subtypes_of(&super_name) {
-            if !is_valid_decl_id(idx, cand) || cand == type_decl {
+            if !is_valid_decl_id(idx, cand) || root_types.contains(&cand) {
                 continue;
             }
             let cd = idx.decl(cand);
@@ -665,7 +829,7 @@ fn type_hierarchy_subtypes_with_mode(
                         );
                         if matches!(
                             resolve_type_target_with_mode(idx, cand.file, &expanded.base, cd.parent_idx, mode),
-                            Some(ResolvedTarget::WorkspaceDecl(tid)) if tid == type_decl
+                            Some(ResolvedTarget::WorkspaceDecl(tid)) if root_types.contains(&tid)
                         ) {
                             name_queue.push(cd.name.clone());
                         }
@@ -673,11 +837,20 @@ fn type_hierarchy_subtypes_with_mode(
                 }
                 continue;
             }
-            if type_hierarchy_supertypes_with_mode(idx, cand, mode).contains(&type_decl)
+            if type_hierarchy_supertypes_with_mode(idx, cand, mode)
+                .iter()
+                .any(|s| root_types.contains(s))
                 && !subs.contains(&cand)
             {
                 subs.push(cand);
             }
+        }
+    }
+    // KMP peers (`expect class Foo` / `actual class Foo`, `actual typealias Foo = RealFoo`)
+    // are implementations of each other.
+    for peer in kmp_equivalent_types(idx, type_decl) {
+        if peer != type_decl && is_valid_decl_id(idx, peer) && !subs.contains(&peer) {
+            subs.push(peer);
         }
     }
     // Include enum entries that declare overriding member bodies as subtypes of their EnumClass
@@ -1016,20 +1189,16 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
     let mut expanded_types: FxHashSet<DeclId> = FxHashSet::default();
     expanded_types.insert(parent_id);
 
-    let parent_decl = idx.decl(parent_id);
-    if parent_decl.modifiers.is_expect || parent_decl.modifiers.is_actual {
-        if let Some(p_peers) = idx.fqn_to_decls.get(&parent_decl.fqn) {
-            for &pp in p_peers {
-                if pp != parent_id && idx.decl(pp).kind.is_type() && expanded_types.insert(pp) {
-                    type_queue.push(pp);
-                }
-            }
+    for pp in kmp_equivalent_types(idx, parent_id) {
+        if pp != parent_id && expanded_types.insert(pp) {
+            type_queue.push(pp);
         }
     }
 
     while let Some(origin) = type_queue.pop() {
         let origin_member = member_on_type.get(&origin).copied().unwrap_or(target);
         let origin_md = idx.decl(origin_member);
+        let origin_kmp_peers = kmp_equivalent_types(idx, origin);
         let origin_is_kt_non_override = idx.file(origin.file).summary.language
             == knav_syntax::SourceLanguage::Kotlin
             && matches!(origin_md.kind, DeclKind::Function | DeclKind::Property)
@@ -1073,7 +1242,8 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
             let subst = compute_supertype_subst(idx, sub, origin);
             let mut matched_here = false;
             for &m in idx.members_of(sub) {
-                if matches_override_sig_with_subst(m, origin_member, Some(&subst), true) {
+                let require_kt_override = !origin_kmp_peers.contains(&sub);
+                if matches_override_sig_with_subst(m, origin_member, Some(&subst), require_kt_override) {
                     family.insert(m);
                     member_on_type.entry(sub).or_insert(m);
                     matched_here = true;
@@ -1327,6 +1497,65 @@ pub fn call_hierarchy_outgoing(
     edges
 }
 
+/// Java call sites of Kotlin declarations sometimes use a JVM-synthetic name that a Kotlin-level
+/// rename cannot update (`data class` properties are also `componentN()`, Kotlin `object`s are
+/// `INSTANCE` from Java, `@get:JvmName` accessors). If such a site resolves to this declaration,
+/// renaming only the Kotlin name would silently break Java callers, so rename must be refused.
+fn java_synthetic_call_site_left_behind(idx: &WorkspaceIndex, did: DeclId) -> Option<String> {
+    let d = idx.decl(did);
+    let family = collect_override_family(idx, did);
+    let mut names: Vec<String> = Vec::new();
+    let jvm_names = if matches!(d.kind, DeclKind::Property | DeclKind::Field) {
+        property_jvm_names(idx, did)
+    } else {
+        Vec::new()
+    };
+    match d.kind {
+        DeclKind::Object | DeclKind::CompanionObject => names.push("INSTANCE".to_string()),
+        DeclKind::Property | DeclKind::Field => {
+            for n in 1..=9 {
+                names.push(format!("component{n}"));
+            }
+            names.extend(jvm_names.iter().cloned());
+        }
+        _ => return None,
+    }
+    let renameable = |name: &str| -> bool {
+        matches!(d.kind, DeclKind::Property | DeclKind::Field)
+            && (name == to_java_getter(&d.name)
+                || name == to_java_is_getter(&d.name)
+                || name == to_java_setter(&d.name))
+    };
+    for name in names {
+        // An explicit `@JvmName` pins the JVM accessor name even when it happens to equal the
+        // default one: renaming the property would leave the annotation (and its callers) stale.
+        if renameable(&name) && !jvm_names.contains(&name) {
+            continue;
+        }
+        let Some(files) = idx.ident_to_files.get(name.as_str()) else {
+            continue;
+        };
+        for &fid in files {
+            let f = idx.file(fid);
+            if f.summary.language != knav_syntax::SourceLanguage::Java {
+                continue;
+            }
+            for occ in &f.summary.occurrences {
+                if occ.name != name {
+                    continue;
+                }
+                if matches!(
+                    resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict),
+                    Some(ResolvedTarget::WorkspaceDecl(rd)) if family.contains(&rd)
+                ) {
+                    return Some(name);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Shared admissibility check used by BOTH `textDocument/prepareRename` and `plan_rename`
 /// so prepareRename and rename never disagree.
 pub fn can_rename_at(
@@ -1471,6 +1700,22 @@ pub fn can_rename_at(
                     }
                 }
             }
+            // Operator/convention functions are also referenced by syntax that carries no
+            // identifier occurrence (`a + b`, `a[0]`, destructuring, `for (x in y)`), so a
+            // rename can never be complete. Reject instead of silently breaking call sites.
+            // Check the whole override family: Kotlin overrides need not repeat `operator`.
+            if d.kind == DeclKind::Function && is_operator_convention_name(&d.name) {
+                let operator_family = collect_override_family(idx, *did);
+                if operator_family
+                    .iter()
+                    .any(|m| decl_source_has_operator_modifier(idx, *m))
+                {
+                    return Err(format!(
+                        "Cannot safely rename operator/convention function `{}` because convention call sites are not tracked",
+                        d.name
+                    ));
+                }
+            }
             if d.kind == DeclKind::Function && has_same_arity_sibling_overload(idx, *did) {
                 return Err(format!(
                     "Cannot safely rename `{}` because another overload with overlapping arity exists",
@@ -1515,7 +1760,7 @@ pub fn can_rename_at(
                     overload_set.insert(*m);
                     overload_set.insert(*sib);
                 }
-                if let Some(cfiles) = idx.ident_to_files.get(&d.name) {
+                if let Some(cfiles) = idx.ident_to_files.get(d.name.as_str()) {
                     for &cfid in cfiles {
                         let cf = idx.file(cfid);
                         for co in &cf.summary.occurrences {
@@ -1557,6 +1802,12 @@ pub fn can_rename_at(
                         }
                     }
                 }
+            }
+            if let Some(left) = java_synthetic_call_site_left_behind(idx, *did) {
+                return Err(format!(
+                    "Cannot safely rename `{}`: Java call site uses JVM name `{left}` which rename cannot update",
+                    d.name
+                ));
             }
             d.name.clone()
         }
@@ -1631,7 +1882,7 @@ pub fn can_rename_at(
         ));
     }
 
-    Ok((target, occ.span, occ.name.clone()))
+    Ok((target, occ.span, occ.name.to_string()))
 }
 
 /// Plan a semantically verified rename across the workspace (rejecting invalid identifiers,
@@ -1687,6 +1938,11 @@ pub fn plan_rename(
         return Err("No references found to rename".to_string());
     }
 
+    // Renaming must never capture an existing symbol at the declaration or at any reference site
+    // (e.g. `val a` -> `b` when `b` already exists in the same scope, or a property renamed to a
+    // local that shadows it at a use site). Prefer rejecting over producing silently rebinding code.
+    check_new_name_capture(idx, &target, &target_orig_name, new_name, &refs)?;
+
     // Renaming a type parameter must not capture an existing type in scope at the cursor OR at
     // any reference site (e.g. `T` -> `State` while `State` is imported, or an inner `<State>`).
     if let ResolvedTarget::TypeParam { name, .. } = &target {
@@ -1735,31 +1991,93 @@ pub fn plan_rename(
         _ => false,
     };
 
+    // Never silently drop a shared `import` edit: if a sibling declaration shares this FQN,
+    // renaming the import would break the sibling, so reject the whole rename instead.
+    if has_sibling_overload {
+        for r in &refs {
+            let f = idx.file(r.file_id);
+            if f.summary
+                .occurrences
+                .iter()
+                .any(|o| o.span == r.span && o.kind == OccKind::ImportRef)
+            {
+                return Err(
+                    "Cannot safely rename a declaration sharing an import with a same-named sibling"
+                        .to_string(),
+                );
+            }
+        }
+    }
+
     // Do not overwrite aliased usages (`import Foo as Bar`), external library files,
     // or shared `import` lines when other overloads of the same FQN still exist.
-    let mut raw_edits: Vec<RenameEdit> = refs
-        .into_iter()
-        .filter(|r| {
-            let f = idx.file(r.file_id);
-            if f.is_external {
-                return false;
-            }
-            if let Some(occ) = f.summary.occurrences.iter().find(|o| o.span == r.span) {
-                if occ.name != target_orig_name {
-                    return false;
+    // Java call sites of Kotlin properties are accessor-named (`getValue`), so map them to the
+    // renamed accessor (`getAmount`) instead of dropping them (which would break Java callers).
+    let target_is_property = match &target {
+        ResolvedTarget::WorkspaceDecl(did) => {
+            matches!(idx.decl(*did).kind, DeclKind::Property | DeclKind::Field)
+        }
+        _ => false,
+    };
+    let mut raw_edits: Vec<RenameEdit> = Vec::new();
+    for r in refs {
+        let f = idx.file(r.file_id);
+        if f.is_external {
+            continue;
+        }
+        let occ_name = f
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.span == r.span)
+            .map(|o| o.name.clone());
+        let new_text = match occ_name.as_deref() {
+            // Java call sites name the JVM accessor (`getValue`, `isActive`, `setActive`), not the
+            // Kotlin property, so map them to the renamed accessor instead of the bare new name.
+            // A `@JvmName` accessor is pinned by its annotation, which is not renamed: reject.
+            Some(n) if target_is_property && f.summary.language == SourceLanguage::Java => {
+                let ResolvedTarget::WorkspaceDecl(did) = target else {
+                    continue;
+                };
+                if property_jvm_names(idx, did).iter().any(|j| j == n) {
+                    return Err(format!(
+                        "Cannot safely rename `{target_orig_name}`: a Java call site uses @JvmName accessor `{n}`"
+                    ));
                 }
-                if has_sibling_overload && occ.kind == OccKind::ImportRef {
-                    return false;
+                match java_accessor_rename(idx, did, &target_orig_name, new_name, n) {
+                    Some(t) => t,
+                    // Not an accessor name: fall through to plain identifier handling.
+                    None if n == target_orig_name => new_name.to_string(),
+                    None => continue,
                 }
             }
-            true
-        })
-        .map(|r| RenameEdit {
+            Some(n) if n == target_orig_name => new_name.to_string(),
+            Some(n) if target_is_property && n == to_java_getter(&target_orig_name) => {
+                to_java_getter(new_name)
+            }
+            Some(n) if target_is_property && n == to_java_is_getter(&target_orig_name) => {
+                to_java_is_getter(new_name)
+            }
+            Some(n) if target_is_property && n == to_java_setter(&target_orig_name) => {
+                to_java_setter(new_name)
+            }
+            Some(n)
+                if target_is_property
+                    && matches!(&target, ResolvedTarget::WorkspaceDecl(did)
+                        if property_jvm_names(idx, *did).iter().any(|j| j == n)) =>
+            {
+                return Err(format!(
+                    "Cannot safely rename `{target_orig_name}`: a Java call site uses @JvmName accessor `{n}`"
+                ));
+            }
+            _ => continue,
+        };
+        raw_edits.push(RenameEdit {
             path: r.path,
             span: r.span,
-            new_text: new_name.to_string(),
-        })
-        .collect();
+            new_text,
+        });
+    }
 
     // Sort, dedup, and guarantee strictly non-overlapping edits per file!
     raw_edits.sort_by(|a, b| {
@@ -1782,6 +2100,134 @@ pub fn plan_rename(
         return Err("No references found to rename".to_string());
     }
     Ok(edits)
+}
+
+/// Reject a rename when the requested new name is already bound to a different symbol at the
+/// declaration or at any reference site (or would conflict with an existing import).
+fn check_new_name_capture(
+    idx: &WorkspaceIndex,
+    target: &ResolvedTarget,
+    orig_name: &str,
+    new_name: &str,
+    refs: &[ReferenceLocation],
+) -> Result<(), String> {
+    if new_name == orig_name {
+        return Ok(());
+    }
+
+    let family: FxHashSet<DeclId> = match target {
+        ResolvedTarget::WorkspaceDecl(did) => collect_override_family(idx, *did),
+        _ => FxHashSet::default(),
+    };
+
+    // Same-scope local conflict: a local declared *after* the renamed one is not visible at the
+    // declaration byte, but Kotlin/Java still reject the duplicate (`val a = 1; val b = 2` -> `b`).
+    if let ResolvedTarget::LocalVar { file, span, .. } = target {
+        let f = idx.file(*file);
+        let Some(lb) = f.summary.locals.iter().find(|l| l.decl_span == *span) else {
+            return Ok(());
+        };
+        for other in &f.summary.locals {
+            if other.name != new_name || other.decl_span == *span {
+                continue;
+            }
+            if other.scope_span.contains_byte(span.start_byte)
+                || lb.scope_span.contains_byte(other.decl_span.start_byte)
+            {
+                return Err(format!(
+                    "Cannot rename `{orig_name}` to `{new_name}`: `{new_name}` is already declared in the same scope"
+                ));
+            }
+        }
+    }
+
+    for r in refs {
+        let f = idx.file(r.file_id);
+
+        // A referencing file already importing a *different* symbol under `new_name` would gain a
+        // conflicting import once the renamed declaration is updated.
+        if let ResolvedTarget::WorkspaceDecl(did) = target {
+            let d = idx.decl(*did);
+            for imp in &f.summary.imports {
+                let local = imp
+                    .alias
+                    .as_deref()
+                    .or_else(|| imp.path.rsplit('.').next());
+                if local == Some(new_name) && imp.path != d.fqn {
+                    return Err(format!(
+                        "Cannot rename `{orig_name}` to `{new_name}`: `{}` already imports `{}`",
+                        f.path.display(),
+                        imp.path
+                    ));
+                }
+            }
+        }
+
+        let Some(occ) = f.summary.occurrences.iter().find(|o| o.span == r.span) else {
+            continue;
+        };
+        if occ.kind == OccKind::ImportRef {
+            continue;
+        }
+        let probe = IdentOccurrence {
+            name: (new_name.to_string()).into(),
+            span: occ.span,
+            // At the declaration itself, probe ordinary name lookup rather than the DeclName
+            // fast path (which matches purely by span and would ignore the new name).
+            kind: if occ.kind == OccKind::DeclName {
+                OccKind::SimpleRef
+            } else {
+                occ.kind
+            },
+            qualifier_chain: occ.qualifier_chain,
+            enclosing_decl: occ.enclosing_decl,
+            arg_count: occ.arg_count,
+            callee_hint: occ.callee_hint,
+        };
+        if let Some(res) = resolve_occurrence_with_mode(idx, r.file_id, &probe, ResolveMode::Strict) {
+            if !resolved_matches_rename_target(idx, target, &family, &res) {
+                return Err(format!(
+                    "Cannot rename `{orig_name}` to `{new_name}`: the new name is already bound to another symbol"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resolved_matches_rename_target(
+    idx: &WorkspaceIndex,
+    target: &ResolvedTarget,
+    family: &FxHashSet<DeclId>,
+    resolved: &ResolvedTarget,
+) -> bool {
+    match (target, resolved) {
+        (ResolvedTarget::WorkspaceDecl(_), ResolvedTarget::WorkspaceDecl(r)) => {
+            family.contains(r)
+        }
+        (
+            ResolvedTarget::LocalVar { file, span, .. },
+            ResolvedTarget::LocalVar {
+                file: rf, span: rs, ..
+            },
+        ) => file == rf && span == rs,
+        (
+            ResolvedTarget::NamedParam { decl, span, .. },
+            ResolvedTarget::NamedParam {
+                decl: rd,
+                span: rs,
+                ..
+            },
+        ) => decl == rd && span == rs,
+        (ResolvedTarget::NamedParam { span, .. }, ResolvedTarget::WorkspaceDecl(r)) => {
+            idx.decl(*r).name_span == *span
+        }
+        (
+            ResolvedTarget::TypeParam { span, .. },
+            ResolvedTarget::TypeParam { span: rs, .. },
+        ) => span == rs,
+        _ => false,
+    }
 }
 
 fn arity_range(params: &[ParamSummary]) -> (usize, usize) {
@@ -2009,7 +2455,7 @@ fn collect_potential_overloads(idx: &WorkspaceIndex, did: DeclId) -> Vec<(DeclId
             });
             if is_importable_top_or_obj {
                 if let Some(same_name_decls) = idx.name_to_decls.get(&md.name) {
-                    if let Some(cfiles) = idx.ident_to_files.get(&md.name) {
+                    if let Some(cfiles) = idx.ident_to_files.get(md.name.as_str()) {
                         for &other in same_name_decls {
                             if other == member_id || family.contains(&other) {
                                 continue;
@@ -2309,6 +2755,176 @@ fn has_same_arity_sibling_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
         }
     }
     false
+}
+
+fn decl_source_has_operator_modifier(idx: &WorkspaceIndex, did: DeclId) -> bool {
+    let d = idx.decl(did);
+    let f = idx.file(did.file);
+    let Ok(src) = std::fs::read_to_string(&f.path) else {
+        // Cannot inspect the source: stay conservative for convention-named functions.
+        return true;
+    };
+    let (start, end) = (d.full_span.start_byte as usize, d.full_span.end_byte as usize);
+    let (ns, ne) = (d.name_span.start_byte as usize, d.name_span.end_byte as usize);
+    // The spans come from the in-memory summary, which after a didChange may not match the
+    // on-disk text. Only trust the slice when the disk copy still has this declaration's name at
+    // the recorded span and every boundary is a valid UTF-8 boundary (otherwise slicing panics).
+    if start >= end
+        || end > src.len()
+        || ne > src.len()
+        || !src.is_char_boundary(start)
+        || !src.is_char_boundary(end)
+        || !src.is_char_boundary(ns)
+        || !src.is_char_boundary(ne)
+        || &src[ns..ne] != d.name.as_str()
+    {
+        return true;
+    }
+    // Strip string literals and comments first: an annotation like
+    // `@Deprecated("use fun add instead")` must not truncate the modifier prefix, and
+    // `@Suppress("operator")` must not fake an operator modifier.
+    strip_literals_and_comments(&src[start..end])
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .take_while(|w| *w != "fun")
+        .any(|w| w == "operator")
+}
+
+/// Replace string/char literal contents and comments with spaces, keeping code tokens intact.
+fn strip_literals_and_comments(src: &str) -> String {
+    let b = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let triple = b.get(i + 1) == Some(&b'"') && b.get(i + 2) == Some(&b'"');
+                i += if triple { 3 } else { 1 };
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if triple {
+                        if b[i] == b'"' && b.get(i + 1) == Some(&b'"') && b.get(i + 2) == Some(&b'"') {
+                            i += 3;
+                            break;
+                        }
+                    } else if b[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                out.push(' ');
+            }
+            b'\'' => {
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == b'\'' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                out.push(' ');
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(b.len());
+            }
+            _ => {
+                out.push(b[i] as char);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Map a Java call-site name of a Kotlin property accessor to the accessor name after the
+/// property is renamed to `new`. Kotlin's JVM naming is special for Boolean `isFoo` properties:
+/// the getter is `isFoo` and the setter is `setFoo` (the `is` is dropped).
+fn java_accessor_rename(
+    idx: &WorkspaceIndex,
+    did: DeclId,
+    old: &str,
+    new: &str,
+    occ: &str,
+) -> Option<String> {
+    let decl = idx.decl(did);
+    // Fields (`@JvmField`, `const val`, Java fields) are accessed by their own name from Java,
+    // so the accessor mapping must not apply.
+    if decl.kind == DeclKind::Field {
+        return None;
+    }
+    let has_jvm_field = idx.file(did.file).summary.occurrences.iter().any(|o| {
+        o.enclosing_decl == Some(did.idx)
+            && o.name == "JvmField"
+            && o.kind == OccKind::AnnotationRef
+    });
+    if has_jvm_field {
+        return None;
+    }
+    if occ == to_java_getter(old) || occ == to_java_is_getter(old) {
+        return Some(to_java_getter(new));
+    }
+    if occ == to_java_setter(old) {
+        return Some(to_java_setter(new));
+    }
+    None
+}
+
+fn is_operator_convention_name(name: &str) -> bool {
+    if let Some(n) = name.strip_prefix("component") {
+        if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    matches!(
+        name,
+        "plus"
+            | "minus"
+            | "times"
+            | "div"
+            | "rem"
+            | "mod"
+            | "unaryPlus"
+            | "unaryMinus"
+            | "not"
+            | "inc"
+            | "dec"
+            | "get"
+            | "set"
+            | "contains"
+            | "rangeTo"
+            | "rangeUntil"
+            | "compareTo"
+            | "equals"
+            | "invoke"
+            | "iterator"
+            | "next"
+            | "hasNext"
+            | "getValue"
+            | "setValue"
+            | "provideDelegate"
+            | "plusAssign"
+            | "minusAssign"
+            | "timesAssign"
+            | "divAssign"
+            | "remAssign"
+    )
 }
 
 fn is_valid_identifier(s: &str) -> bool {

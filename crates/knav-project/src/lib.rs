@@ -66,6 +66,34 @@ pub struct ModuleInfo {
     pub view_binding: bool,
 }
 
+/// Fields AGP always generates on every Android module's `BuildConfig`, even when the module
+/// declares no custom `buildConfigField(...)` entries. `(name, Kotlin type)`.
+pub const AGP_BUILTIN_BUILD_CONFIG_FIELDS: &[(&str, &str)] = &[
+    ("DEBUG", "Boolean"),
+    ("APPLICATION_ID", "String"),
+    ("BUILD_TYPE", "String"),
+    ("FLAVOR", "String"),
+    ("VERSION_CODE", "Int"),
+    ("VERSION_NAME", "String"),
+];
+
+impl ModuleInfo {
+    /// Members of the synthesized `BuildConfig` class: AGP built-ins first, then custom fields.
+    /// A custom field that shadows a built-in keeps the built-in's type and is not duplicated.
+    pub fn build_config_members(&self) -> Vec<(String, &'static str)> {
+        let mut out: Vec<(String, &'static str)> = AGP_BUILTIN_BUILD_CONFIG_FIELDS
+            .iter()
+            .map(|&(name, ty)| (name.to_string(), ty))
+            .collect();
+        for field in &self.build_config_fields {
+            if !out.iter().any(|(name, _)| name == field) {
+                out.push((field.clone(), "String"));
+            }
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResValue {
     pub kind: String,
@@ -272,5 +300,59 @@ impl WorkspaceModel {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn module_with_fields(fields: &[&str]) -> ModuleInfo {
+        ModuleInfo {
+            id: ModuleId(0),
+            gradle_path: ":app".to_string(),
+            accessor_key: "app".to_string(),
+            dir: PathBuf::from("/tmp/app"),
+            namespace: Some("com.ex.app".to_string()),
+            is_android: true,
+            source_sets: Vec::new(),
+            deps: Vec::new(),
+            libraries: Vec::new(),
+            res_values: Vec::new(),
+            build_config_fields: fields.iter().map(|f| f.to_string()).collect(),
+            view_binding: false,
+        }
+    }
+
+    /// #122: AGP built-in BuildConfig fields are synthesized even with zero custom fields,
+    /// and custom fields never duplicate a built-in.
+    #[test]
+    fn build_config_members_include_agp_builtins_and_custom_fields() {
+        let plain = module_with_fields(&[]);
+        let names: Vec<String> = plain
+            .build_config_members()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        for builtin in [
+            "DEBUG",
+            "APPLICATION_ID",
+            "BUILD_TYPE",
+            "FLAVOR",
+            "VERSION_CODE",
+            "VERSION_NAME",
+        ] {
+            assert!(names.iter().any(|n| n == builtin), "missing {builtin}: {names:?}");
+        }
+
+        let custom = module_with_fields(&["API_URL", "DEBUG"]);
+        let members = custom.build_config_members();
+        assert_eq!(
+            members.iter().filter(|(n, _)| n == "DEBUG").count(),
+            1,
+            "DEBUG must not be duplicated: {members:?}"
+        );
+        assert!(members.iter().any(|(n, t)| n == "DEBUG" && *t == "Boolean"));
+        assert!(members.iter().any(|(n, t)| n == "API_URL" && *t == "String"));
     }
 }

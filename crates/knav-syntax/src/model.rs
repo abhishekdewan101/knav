@@ -1,4 +1,317 @@
 use serde::{Deserialize, Serialize};
+use std::borrow::Borrow;
+use std::collections::HashMap;
+use std::fmt;
+use std::num::NonZeroU32;
+use std::ops::Deref;
+use std::sync::{OnceLock, RwLock};
+
+// ---------------------------------------------------------------------------
+// Interned identifier names
+// ---------------------------------------------------------------------------
+
+/// An interned identifier string (4-byte id).
+///
+/// Occurrence-heavy summaries store a 4-byte id instead of an owned `String`, so a name that
+/// appears thousands of times has exactly one heap allocation for the whole process. Reads are
+/// lock-free: strings live in append-only chunks published through `OnceLock`, so `as_str` (and
+/// therefore hashing, comparison and formatting) never takes a global lock. An earlier design
+/// used a single `RwLock<Vec<_>>`, which showed up as a 10x references p95 regression under the
+/// parallel resolver.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Symbol(NonZeroU32);
+
+const SYMBOL_CHUNK_BITS: usize = 12;
+const SYMBOL_CHUNK_SIZE: usize = 1 << SYMBOL_CHUNK_BITS;
+const SYMBOL_MAX_CHUNKS: usize = 256;
+
+/// `chunk[id >> BITS][id & (SIZE - 1)]` is the interned string for `id`. Chunks are allocated
+/// lazily and entries are written once before the id escapes the interner.
+static SYMBOL_CHUNKS: [OnceLock<Box<[OnceLock<&'static str>]>>; SYMBOL_MAX_CHUNKS] =
+    [const { OnceLock::new() }; SYMBOL_MAX_CHUNKS];
+
+struct StringInterner {
+    map: HashMap<&'static str, Symbol>,
+}
+
+static STRING_INTERNER: OnceLock<RwLock<StringInterner>> = OnceLock::new();
+
+fn string_interner() -> &'static RwLock<StringInterner> {
+    STRING_INTERNER.get_or_init(|| {
+        RwLock::new(StringInterner {
+            map: HashMap::new(),
+        })
+    })
+}
+
+impl Symbol {
+    pub fn intern(s: &str) -> Self {
+        {
+            let guard = string_interner().read().unwrap_or_else(|e| e.into_inner());
+            if let Some(&sym) = guard.map.get(s) {
+                return sym;
+            }
+        }
+        let mut guard = string_interner().write().unwrap_or_else(|e| e.into_inner());
+        if let Some(&sym) = guard.map.get(s) {
+            return sym;
+        }
+        let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
+        let id = guard.map.len();
+        let chunk = SYMBOL_CHUNKS[id >> SYMBOL_CHUNK_BITS].get_or_init(|| {
+            (0..SYMBOL_CHUNK_SIZE)
+                .map(|_| OnceLock::new())
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        });
+        let _ = chunk[id & (SYMBOL_CHUNK_SIZE - 1)].set(leaked);
+        let sym = Symbol(NonZeroU32::new(id as u32 + 1).unwrap());
+        guard.map.insert(leaked, sym);
+        sym
+    }
+
+    pub fn as_str(self) -> &'static str {
+        let id = (self.0.get() - 1) as usize;
+        SYMBOL_CHUNKS[id >> SYMBOL_CHUNK_BITS]
+            .get()
+            .and_then(|chunk| chunk[id & (SYMBOL_CHUNK_SIZE - 1)].get())
+            .copied()
+            .unwrap_or("")
+    }
+}
+
+impl Default for Symbol {
+    fn default() -> Self {
+        Self::intern("")
+    }
+}
+
+impl Deref for Symbol {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::hash::Hash for Symbol {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // Must agree with `str`'s hash so `HashMap<Symbol, _>::get(&str)` works.
+        self.as_str().hash(state);
+    }
+}
+
+impl Borrow<str> for Symbol {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for Symbol {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for Symbol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Debug for Symbol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl PartialEq<str> for Symbol {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for Symbol {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for Symbol {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl PartialEq<Symbol> for str {
+    fn eq(&self, other: &Symbol) -> bool {
+        self == other.as_str()
+    }
+}
+
+impl PartialEq<Symbol> for &str {
+    fn eq(&self, other: &Symbol) -> bool {
+        *self == other.as_str()
+    }
+}
+
+impl PartialEq<Symbol> for String {
+    fn eq(&self, other: &Symbol) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl PartialOrd for Symbol {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Symbol {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl From<&str> for Symbol {
+    fn from(s: &str) -> Self {
+        Self::intern(s)
+    }
+}
+
+impl From<String> for Symbol {
+    fn from(s: String) -> Self {
+        Self::intern(&s)
+    }
+}
+
+impl Serialize for Symbol {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Symbol {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Ok(Symbol::intern(&s))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interned qualifier chains
+// ---------------------------------------------------------------------------
+
+/// Interned qualifier chain for an occurrence (`["a", "b"]` for `c` in `a.b.c`).
+/// Most chains are empty, so the empty value costs 4 bytes and non-empty chains share
+/// one allocation per distinct chain.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct QualifierChain(Option<NonZeroU32>);
+
+struct ChainInterner {
+    map: HashMap<&'static [String], u32>,
+    chains: Vec<&'static [String]>,
+}
+
+static CHAIN_INTERNER: OnceLock<RwLock<ChainInterner>> = OnceLock::new();
+
+fn chain_interner() -> &'static RwLock<ChainInterner> {
+    CHAIN_INTERNER.get_or_init(|| {
+        RwLock::new(ChainInterner {
+            map: HashMap::new(),
+            chains: Vec::new(),
+        })
+    })
+}
+
+fn intern_chain(chain: Vec<String>) -> QualifierChain {
+    if chain.is_empty() {
+        return QualifierChain(None);
+    }
+    {
+        let guard = chain_interner().read().unwrap_or_else(|e| e.into_inner());
+        if let Some(&id) = guard.map.get(chain.as_slice()) {
+            return QualifierChain(NonZeroU32::new(id));
+        }
+    }
+    let mut guard = chain_interner().write().unwrap_or_else(|e| e.into_inner());
+    if let Some(&id) = guard.map.get(chain.as_slice()) {
+        return QualifierChain(NonZeroU32::new(id));
+    }
+    let leaked: &'static [String] = Box::leak(chain.into_boxed_slice());
+    let id = guard.chains.len() as u32 + 1;
+    guard.chains.push(leaked);
+    guard.map.insert(leaked, id);
+    QualifierChain(NonZeroU32::new(id))
+}
+
+impl QualifierChain {
+    pub fn as_slice(&self) -> &'static [String] {
+        match self.0 {
+            None => &[],
+            Some(id) => {
+                let guard = chain_interner().read().unwrap_or_else(|e| e.into_inner());
+                guard.chains[(id.get() - 1) as usize]
+            }
+        }
+    }
+
+    /// Append a segment, re-interning the resulting chain (used by inference helpers).
+    pub fn push(&mut self, name: Symbol) {
+        let mut v = self.as_slice().to_vec();
+        v.push(name.to_string());
+        *self = v.into();
+    }
+}
+
+impl Deref for QualifierChain {
+    type Target = [String];
+    fn deref(&self) -> &[String] {
+        self.as_slice()
+    }
+}
+
+impl From<Vec<String>> for QualifierChain {
+    fn from(v: Vec<String>) -> Self {
+        intern_chain(v)
+    }
+}
+
+impl From<&[String]> for QualifierChain {
+    fn from(v: &[String]) -> Self {
+        intern_chain(v.to_vec())
+    }
+}
+
+impl fmt::Debug for QualifierChain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_slice(), f)
+    }
+}
+
+impl PartialEq<Vec<&str>> for QualifierChain {
+    fn eq(&self, other: &Vec<&str>) -> bool {
+        self.len() == other.len() && self.iter().zip(other).all(|(a, b)| a == b)
+    }
+}
+
+impl PartialEq<Vec<String>> for QualifierChain {
+    fn eq(&self, other: &Vec<String>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Serialize for QualifierChain {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.as_slice().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for QualifierChain {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let v = Vec::<String>::deserialize(deserializer)?;
+        Ok(v.into())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SourceLanguage {
@@ -161,17 +474,17 @@ pub enum OccKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IdentOccurrence {
-    pub name: String,
+    pub name: Symbol,
     pub span: TextSpan,
     pub kind: OccKind,
     /// For `a.b.c`, the occurrence at `c` has qualifier_chain = `["a", "b"]`.
-    pub qualifier_chain: Vec<String>,
+    pub qualifier_chain: QualifierChain,
     /// Index into `ParsedFileSummary.decls` for the innermost enclosing declaration.
     pub enclosing_decl: Option<u32>,
     /// For calls: argument count (for overload disambiguation).
     pub arg_count: Option<u16>,
     /// For `NamedArg` (e.g. `Foo(title = "x")`): callee name if statically visible.
-    pub callee_hint: Option<String>,
+    pub callee_hint: Option<Symbol>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

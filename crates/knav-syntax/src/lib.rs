@@ -17,6 +17,27 @@ pub fn parse_file(path: &Path, source: &str) -> Option<ParsedFileSummary> {
 mod tests {
     use super::*;
 
+    /// #126: occurrences must stay compact and repeated identifier strings must be interned.
+    #[test]
+    fn ident_occurrences_are_compact_and_interned() {
+        assert!(
+            std::mem::size_of::<IdentOccurrence>() <= 64,
+            "IdentOccurrence grew to {} bytes",
+            std::mem::size_of::<IdentOccurrence>()
+        );
+        let src = "package p\nclass Foo { fun bar(name: String) { println(name); val other = name } }\n";
+        let p = kotlin::parse_kotlin(src);
+        let names: Vec<&IdentOccurrence> = p.occurrences.iter().filter(|o| o.name == "name").collect();
+        assert!(names.len() >= 2, "expected repeated `name` occurrences");
+        assert!(names.windows(2).all(|w| w[0].name == w[1].name));
+        assert_eq!(names[0].name.as_str(), Symbol::intern("name").as_str());
+
+        let a = QualifierChain::from(vec!["a".to_string(), "b".to_string()]);
+        let b = QualifierChain::from(vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(a, b);
+        assert_eq!(a.as_slice().as_ptr(), b.as_slice().as_ptr());
+    }
+
     #[test]
     fn extracts_kotlin_compose_decls_extensions_and_occurrences() {
         let src = r#"
@@ -482,6 +503,324 @@ public class JBox<T> {
                 && d.params.len() == 1)
         );
     }
+
+    #[test]
+    fn issue13_context_parameters_are_extracted_from_modifiers() {
+        let kt = r#"package com.demo
+
+context(context: IrMetroContext, _: IrBuilderWithScope)
+fun convert(): String = context.name
+
+context(MyScope)
+fun legacyCtx() {}
+
+context(ClassCtx)
+class Owner
+
+context(PropCtx)
+val prop: Int get() = 0
+"#;
+        let p = kotlin::parse_kotlin(kt);
+
+        let ctx = p
+            .locals
+            .iter()
+            .find(|l| l.name == "context")
+            .expect("context parameter binding");
+        assert_eq!(ctx.declared_type.as_deref(), Some("IrMetroContext"));
+        assert!(ctx.is_param);
+        assert!(
+            p.occurrences
+                .iter()
+                .any(|o| o.name == "context" && o.kind == OccKind::DeclName)
+        );
+        assert!(
+            !p.locals.iter().any(|l| l.name == "_"),
+            "underscore context parameters must not be bound"
+        );
+
+        for ty in ["IrMetroContext", "IrBuilderWithScope", "MyScope", "ClassCtx", "PropCtx"] {
+            assert!(
+                p.occurrences
+                    .iter()
+                    .any(|o| o.name == ty && o.kind == OccKind::TypeRef),
+                "expected TypeRef for {ty}, got {:?}",
+                p.occurrences
+                    .iter()
+                    .filter(|o| o.kind == OccKind::TypeRef)
+                    .map(|o| o.name.as_str())
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn issue15_type_parameter_declarations_have_decl_names_and_spans() {
+        let kt = r#"package com.demo
+
+annotation class MyAnn
+
+class Box<State : Any> {
+    fun <R> map(fn: (State) -> R): Box<R> = TODO()
+}
+
+fun <T> pick(x: T): T where T : @MyAnn Comparable<T> = x
+
+val <T> List<T>.secondOrNull: T? get() = getOrNull(1)
+
+typealias Pair2<A, B> = Pair<A, B>
+"#;
+        let p = kotlin::parse_kotlin(kt);
+
+        for (decl_name, tp) in [
+            ("Box", "State"),
+            ("map", "R"),
+            ("secondOrNull", "T"),
+            ("Pair2", "A"),
+        ] {
+            let d = p.decls.iter().find(|d| d.name == decl_name).unwrap();
+            assert!(
+                d.type_params.iter().any(|t| t == tp),
+                "{decl_name} should own type parameter {tp}, got {:?}",
+                d.type_params
+            );
+            assert!(
+                d.type_param_spans.iter().any(|(n, _)| n == tp),
+                "{decl_name} should record a span for {tp}"
+            );
+            assert!(
+                p.occurrences
+                    .iter()
+                    .any(|o| o.name == tp && o.kind == OccKind::DeclName),
+                "{tp} declaration should emit DeclName"
+            );
+        }
+        let pair2 = p.decls.iter().find(|d| d.name == "Pair2").unwrap();
+        assert_eq!(pair2.type_params, vec!["A", "B"]);
+        assert_eq!(pair2.type_param_spans.len(), 2);
+        assert!(
+            p.occurrences
+                .iter()
+                .any(|o| o.name == "Any" && o.kind == OccKind::TypeRef),
+            "type parameter bounds must still emit TypeRef"
+        );
+        assert!(
+            p.occurrences
+                .iter()
+                .any(|o| o.name == "MyAnn" && o.kind == OccKind::AnnotationRef),
+            "annotations on where-clause type constraints must be indexed"
+        );
+    }
+
+    #[test]
+    fn issue16_constructors_anonymous_objects_and_lazy_delegates() {
+        let kt = r#"package com.demo
+
+class Person(val name: String, val age: Int) {
+    constructor(name: String) : this(name = name, age = 0)
+}
+
+val listener = object : OnClickListener {
+    override fun onClick() {}
+}
+
+val repo by lazy { UserRepo() }
+"#;
+        let p = kotlin::parse_kotlin(kt);
+
+        assert!(
+            p.decls.iter().any(|d| d.kind == DeclKind::Constructor
+                && d.name == "Person"
+                && d.params.len() == 1),
+            "secondary constructor should be a DeclKind::Constructor"
+        );
+        assert!(
+            p.occurrences.iter().any(|o| o.name == "name"
+                && o.kind == OccKind::NamedArg
+                && o.callee_hint.as_deref() == Some("Person")),
+            "`: this(name = name)` should emit NamedArg"
+        );
+
+        let anon = p
+            .decls
+            .iter()
+            .find(|d| d.name == "AnonymousObject")
+            .unwrap();
+        assert_eq!(
+            anon.name_span.start_line, anon.name_span.end_line,
+            "anonymous object name_span must be just the `object` keyword"
+        );
+        let listener = p.decls.iter().find(|d| d.name == "listener").unwrap();
+        assert_eq!(
+            listener.init_hint,
+            Some(InitExprHint::KnownType("OnClickListener".to_string()))
+        );
+        let repo = p.decls.iter().find(|d| d.name == "repo").unwrap();
+        assert_eq!(
+            repo.init_hint,
+            Some(InitExprHint::Chain {
+                segments: vec!["UserRepo()".to_string()],
+                last_is_call: true,
+            })
+        );
+    }
+
+    #[test]
+    fn issue44_primary_constructor_annotations_are_indexed() {
+        let kt = r#"package probe
+
+annotation class MyAnn
+
+class Foo @MyAnn constructor(val x: Int)
+
+class Bar {
+    @MyAnn
+    constructor(y: Int)
+}
+
+class Baz {
+    @MyAnn
+    lateinit var z: String
+}
+"#;
+        let p = kotlin::parse_kotlin(kt);
+
+        let ann_refs: Vec<_> = p
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "MyAnn" && o.kind == OccKind::AnnotationRef)
+            .collect();
+        assert_eq!(
+            ann_refs.len(),
+            3,
+            "primary, secondary and property annotations must all be indexed, got {ann_refs:?}"
+        );
+        let primary_line = kt
+            .lines()
+            .position(|l| l.contains("class Foo"))
+            .unwrap() as u32;
+        assert!(
+            ann_refs.iter().any(|o| o.span.start_line == primary_line),
+            "primary constructor annotation must be indexed at its own line"
+        );
+    }
+
+    #[test]
+    fn issue14_callable_ref_receivers_keep_their_chain() {
+        let src = r#"package p
+fun demo() {
+    val a = ::topLevel.name
+    val b = holder.service::execute.name
+    val c = Foo::class.java.name
+    val d = List<String>::class.java
+}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        let chain_on_line = |name: &str, line: u32| {
+            p.occurrences
+                .iter()
+                .find(|o| o.name == name && o.span.start_line == line)
+                .map(|o| o.qualifier_chain.clone())
+                .unwrap_or_else(|| panic!("missing {name} on line {line}: {:?}", p.occurrences))
+        };
+        // `::topLevel.name` must keep the callable-ref segment as its receiver chain (#14).
+        assert_eq!(chain_on_line("name", 2), vec!["topLevel"]);
+        assert_eq!(
+            chain_on_line("name", 3),
+            vec!["holder", "service", "execute"]
+        );
+        // `::class` yields a `KClass` receiver that survives further navigation.
+        assert_eq!(chain_on_line("java", 4), vec!["KClass()"]);
+        assert_eq!(chain_on_line("name", 4), vec!["KClass()", "java"]);
+        assert_eq!(chain_on_line("java", 5), vec!["KClass()"]);
+        // Type arguments of a generic `::class` receiver are still indexed as TypeRefs.
+        assert!(p
+            .occurrences
+            .iter()
+            .any(|o| o.name == "String" && o.kind == OccKind::TypeRef));
+    }
+
+    #[test]
+    fn issue56_cast_receiver_preserves_qualifier_chain() {
+        let src = r#"package p
+open class Base { val prop: Int = 1 }
+fun g(x: Any) {
+    val a = (x as Base).prop
+    val b = (x as? Base)?.prop
+    val c = (x).prop
+    val d = (x as AbstractMapFactory<K, V, *>).contributingMap
+    val e = (x as com.example.Outer.Inner).nested
+}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        let chains = |name: &str| {
+            p.occurrences
+                .iter()
+                .filter(|o| o.name == name && o.kind == OccKind::MemberAccess)
+                .map(|o| o.qualifier_chain.clone())
+                .collect::<Vec<_>>()
+        };
+        // The cast type narrows the receiver: `as Base` and `as? Base` both become `Base()`,
+        // while a plain parenthesized receiver still propagates `x` (#56).
+        assert_eq!(
+            chains("prop"),
+            vec![
+                vec!["Base()".to_string()],
+                vec!["Base()".to_string()],
+                vec!["x".to_string()],
+            ]
+        );
+        // Generic casts erase to the base type but still resolve members on it.
+        assert_eq!(
+            chains("contributingMap"),
+            vec![vec!["AbstractMapFactory()".to_string()]]
+        );
+        // Package qualifiers are dropped, nested type segments are kept.
+        assert_eq!(
+            chains("nested"),
+            vec![vec!["Outer".to_string(), "Inner()".to_string()]]
+        );
+    }
+
+    #[test]
+    fn issue67_implicit_it_is_bound_for_non_trailing_lambdas() {
+        let src = r#"package p
+fun demo(other: Int) {
+    padZip(other, { it to null }, { it to 1 })
+    fold({ it }, { it + 1 })
+    run(block = { it })
+    list.map { it }
+}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        let its: Vec<&LocalBinding> = p
+            .locals
+            .iter()
+            .filter(|l| l.name == "it" && l.is_implicit)
+            .collect();
+        // 2 lambdas on line 3, 2 on line 4, 1 named argument on line 5, 1 trailing lambda on line 6.
+        assert_eq!(
+            its.len(),
+            6,
+            "expected implicit `it` for every lambda, got {:?}",
+            p.locals
+        );
+        // Every implicit `it` binding must be scoped to the lambda that contains an `it` use.
+        for lb in &its {
+            assert!(
+                p.occurrences
+                    .iter()
+                    .any(|o| o.name == "it" && lb.scope_span.contains_byte(o.span.start_byte)),
+                "no `it` occurrence inside lambda scope {:?}",
+                lb.scope_span
+            );
+        }
+        // Non-trailing lambdas on the same line get distinct scopes (not one whole-call scope).
+        let mut scopes: Vec<_> = its.iter().map(|l| l.scope_span).collect();
+        scopes.sort_by_key(|s| s.start_byte);
+        scopes.dedup();
+        assert_eq!(scopes.len(), its.len(), "lambda scopes must not be merged");
+    }
 }
 
 #[cfg(test)]
@@ -583,5 +922,116 @@ class Demo {
         );
         let n = p.locals.iter().find(|l| l.name == "n").unwrap();
         assert_eq!(n.declared_type.as_deref(), Some("String"));
+    }
+
+    #[test]
+    fn java_var_in_for_and_try_resources_is_inferred() {
+        let src = r#"package com.demo;
+class Demo {
+    void run(java.util.List<String> xs) {
+        for (var x : xs) { x.length(); }
+        try (var in = open()) { in.read(); }
+    }
+    java.io.InputStream open() { return null; }
+}
+"#;
+        let p = parse_java(src);
+        assert!(
+            !p.occurrences.iter().any(|o| o.name == "var"),
+            "spurious TypeRef(var): {:?}",
+            p.occurrences
+                .iter()
+                .filter(|o| o.name == "var")
+                .collect::<Vec<_>>()
+        );
+        let x = p.locals.iter().find(|l| l.name == "x").unwrap();
+        assert_eq!(x.declared_type, None, "enhanced-for var must be inferred");
+        assert!(matches!(
+            x.init_hint,
+            Some(InitExprHint::ForLoopElement { .. })
+        ));
+        let in_res = p.locals.iter().find(|l| l.name == "in").unwrap();
+        assert_eq!(
+            in_res.declared_type, None,
+            "try-with-resources var must be inferred"
+        );
+        match &in_res.init_hint {
+            Some(InitExprHint::Chain {
+                segments,
+                last_is_call,
+            }) => {
+                assert_eq!(segments, &vec!["open".to_string()]);
+                assert!(*last_is_call, "open() must be a call");
+            }
+            other => panic!("expected Chain init hint, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn java_interface_constants_and_annotation_elements_are_indexed() {
+        let src = r#"package p;
+public interface Consts {
+    int LIMIT = 10;
+}
+@interface Marker {
+    String value();
+    int count() default 0;
+    int NESTED = 1;
+}
+"#;
+        let p = parse_java(src);
+        let idx = |name: &str| p.decls.iter().position(|d| d.name == name).unwrap();
+        let consts = idx("Consts");
+        let marker = idx("Marker");
+
+        let limit = &p.decls[idx("LIMIT")];
+        assert_eq!(limit.kind, DeclKind::Field);
+        assert_eq!(limit.parent_idx, Some(consts as u32));
+        assert_eq!(limit.visibility, Visibility::Public);
+        assert!(limit.modifiers.is_static, "interface constant is static");
+        assert!(
+            !limit.modifiers.is_mutable,
+            "interface constant is implicitly final"
+        );
+        assert_eq!(limit.return_type.as_deref(), Some("int"));
+        assert!(
+            p.occurrences
+                .iter()
+                .any(|o| o.name == "LIMIT" && o.kind == OccKind::DeclName)
+        );
+
+        let value = &p.decls[idx("value")];
+        assert_eq!(value.kind, DeclKind::Function);
+        assert_eq!(value.parent_idx, Some(marker as u32));
+        assert_eq!(value.return_type.as_deref(), Some("String"));
+        let count = &p.decls[idx("count")];
+        assert_eq!(count.kind, DeclKind::Function);
+        assert_eq!(count.parent_idx, Some(marker as u32));
+        assert_eq!(count.return_type.as_deref(), Some("int"));
+        assert!(
+            p.occurrences
+                .iter()
+                .any(|o| o.name == "count" && o.kind == OccKind::DeclName)
+        );
+
+        // A constant nested in `@interface` is still a static final member.
+        let nested = &p.decls[idx("NESTED")];
+        assert_eq!(nested.kind, DeclKind::Field);
+        assert_eq!(nested.parent_idx, Some(marker as u32));
+        assert!(nested.modifiers.is_static && !nested.modifiers.is_mutable);
+    }
+
+
+
+    /// Deeply nested (but legal) source must not overflow the stack and abort the process.
+    #[test]
+    fn deeply_nested_source_does_not_overflow_the_stack() {
+        let depth = 4000;
+        let kt = format!("package p\nval x = {}{}\n", "(".repeat(depth), ")".repeat(depth));
+        let summary = crate::kotlin::parse_kotlin(&kt);
+        assert_eq!(summary.language, SourceLanguage::Kotlin);
+        let jv = format!("package p; class A {{ int x = {}{}; }}\n", "(".repeat(depth), ")".repeat(depth));
+        let summary = crate::java::parse_java(&jv);
+        assert_eq!(summary.language, SourceLanguage::Java);
     }
 }

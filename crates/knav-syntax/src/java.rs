@@ -1,6 +1,34 @@
 use crate::model::*;
 use tree_sitter::{Node, Parser};
 
+// CST recursion depth guard shared by the extractors. Deeply nested but legal source
+// (`((((...))))` thousands deep) would otherwise overflow the stack and abort the process.
+thread_local! {
+    static CST_WALK_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+const MAX_CST_WALK_DEPTH: u32 = 128;
+
+struct CstDepthGuard;
+
+impl CstDepthGuard {
+    fn enter() -> Option<Self> {
+        CST_WALK_DEPTH.with(|d| {
+            if d.get() >= MAX_CST_WALK_DEPTH {
+                None
+            } else {
+                d.set(d.get() + 1);
+                Some(CstDepthGuard)
+            }
+        })
+    }
+}
+
+impl Drop for CstDepthGuard {
+    fn drop(&mut self) {
+        CST_WALK_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
 pub fn parse_java(source: &str) -> ParsedFileSummary {
     let has_non_ascii = !source.is_ascii();
     let mut parser = Parser::new();
@@ -25,6 +53,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
         decls: Vec::new(),
         occurrences: Vec::new(),
         locals: Vec::new(),
+        anon_counter: 0,
     };
     ctx.walk_node(tree.root_node(), None);
 
@@ -47,6 +76,8 @@ struct JavaCtx<'a> {
     decls: Vec<DeclSummary>,
     occurrences: Vec<IdentOccurrence>,
     locals: Vec<LocalBinding>,
+    /// Monotonic counter for unique synthetic names of anonymous class bodies.
+    anon_counter: usize,
 }
 
 impl<'a> JavaCtx<'a> {
@@ -83,6 +114,9 @@ impl<'a> JavaCtx<'a> {
     }
 
     fn walk_node(&mut self, node: Node, enclosing: Option<u32>) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         match node.kind() {
             "package_declaration" => {
                 let mut c = node.walk();
@@ -100,9 +134,15 @@ impl<'a> JavaCtx<'a> {
             | "record_declaration"
             | "annotation_type_declaration" => self.handle_type_decl(node, enclosing),
             "enum_constant" => self.handle_enum_constant(node, enclosing),
+            "object_creation_expression" => self.handle_object_creation(node, enclosing),
             "method_declaration" => self.handle_method(node, enclosing),
             "constructor_declaration" => self.handle_constructor(node, enclosing),
             "field_declaration" => self.handle_field(node, enclosing),
+            // Interface / `@interface` members use different node kinds than class fields.
+            "constant_declaration" => self.handle_constant(node, enclosing),
+            "annotation_type_element_declaration" => {
+                self.handle_annotation_element(node, enclosing)
+            }
             "local_variable_declaration" => self.handle_local_var(node, enclosing),
             "try_with_resources_statement" => self.handle_try_with_resources(node, enclosing),
             "enhanced_for_statement" => self.handle_enhanced_for(node, enclosing),
@@ -123,10 +163,10 @@ impl<'a> JavaCtx<'a> {
                     if !seen_name && ch.kind() == "type_identifier" {
                         seen_name = true;
                         self.occurrences.push(IdentOccurrence {
-                            name: self.text(ch).to_string(),
+                            name: (self.text(ch).to_string()).into(),
                             span: self.span(ch),
                             kind: OccKind::DeclName,
-                            qualifier_chain: Vec::new(),
+                            qualifier_chain: Vec::new().into(),
                             enclosing_decl: enclosing,
                             arg_count: None,
                             callee_hint: None,
@@ -141,10 +181,10 @@ impl<'a> JavaCtx<'a> {
                 // Java 10+ `var` is inferred, not a real type reference.
                 if name != "var" {
                     self.occurrences.push(IdentOccurrence {
-                        name: name.to_string(),
+                        name: (name.to_string()).into(),
                         span: self.span(node),
                         kind: OccKind::TypeRef,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -155,10 +195,10 @@ impl<'a> JavaCtx<'a> {
                 let name = self.text(node);
                 if !name.is_empty() && name != "this" && name != "super" {
                     self.occurrences.push(IdentOccurrence {
-                        name: name.to_string(),
+                        name: (name.to_string()).into(),
                         span: self.span(node),
                         kind: OccKind::SimpleRef,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -185,10 +225,10 @@ impl<'a> JavaCtx<'a> {
         for (name, span) in segments {
             if !name.is_empty() {
                 self.occurrences.push(IdentOccurrence {
-                    name: name.clone(),
+                    name: (name.clone()).into(),
                     span,
                     kind: OccKind::TypeRef,
-                    qualifier_chain: prefix.clone(),
+                    qualifier_chain: (prefix.clone()).into(),
                     enclosing_decl: enclosing,
                     arg_count: None,
                     callee_hint: None,
@@ -204,6 +244,9 @@ impl<'a> JavaCtx<'a> {
         enclosing: Option<u32>,
         out: &mut Vec<(String, TextSpan)>,
     ) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         match node.kind() {
             "scoped_type_identifier" => {
                 let mut c = node.walk();
@@ -234,6 +277,9 @@ impl<'a> JavaCtx<'a> {
     }
 
     fn collect_scoped_ident_segments<'b>(&self, node: Node<'b>, out: &mut Vec<Node<'b>>) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         match node.kind() {
             "scoped_identifier" => {
                 if let Some(scope) = node.child_by_field_name("scope") {
@@ -272,10 +318,10 @@ impl<'a> JavaCtx<'a> {
                     let emit = (!is_wildcard && i == last_idx) || is_type_like;
                     if emit {
                         self.occurrences.push(IdentOccurrence {
-                            name: name.clone(),
+                            name: (name.clone()).into(),
                             span: self.span(seg),
                             kind: OccKind::ImportRef,
-                            qualifier_chain: prefix.clone(),
+                            qualifier_chain: (prefix.clone()).into(),
                             enclosing_decl: None,
                             arg_count: None,
                             callee_hint: None,
@@ -418,10 +464,10 @@ impl<'a> JavaCtx<'a> {
             full_span: self.span(node),
         });
         self.occurrences.push(IdentOccurrence {
-            name,
+            name: name.into(),
             span: name_span,
             kind: OccKind::DeclName,
-            qualifier_chain: Vec::new(),
+            qualifier_chain: Vec::new().into(),
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
@@ -462,10 +508,10 @@ impl<'a> JavaCtx<'a> {
                 full_span: self.span(fp),
             });
             self.occurrences.push(IdentOccurrence {
-                name: cname,
+                name: (cname).into(),
                 span,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: Some(cidx),
                 arg_count: None,
                 callee_hint: None,
@@ -537,10 +583,10 @@ impl<'a> JavaCtx<'a> {
             allowed_spans: Vec::new(),
         });
         self.occurrences.push(IdentOccurrence {
-            name,
+            name: name.into(),
             span,
             kind: OccKind::DeclName,
-            qualifier_chain: Vec::new(),
+            qualifier_chain: Vec::new().into(),
             enclosing_decl: enclosing,
             arg_count: None,
             callee_hint: None,
@@ -601,10 +647,10 @@ impl<'a> JavaCtx<'a> {
                 "identifier" if !seen_type => {
                     seen_type = true;
                     self.occurrences.push(IdentOccurrence {
-                        name: self.text(ch).to_string(),
+                        name: (self.text(ch).to_string()).into(),
                         span: self.span(ch),
                         kind: OccKind::TypeRef,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -673,10 +719,10 @@ impl<'a> JavaCtx<'a> {
             full_span: self.span(node),
         });
         self.occurrences.push(IdentOccurrence {
-            name,
+            name: name.into(),
             span: name_span,
             kind: OccKind::DeclName,
-            qualifier_chain: Vec::new(),
+            qualifier_chain: Vec::new().into(),
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
@@ -686,6 +732,143 @@ impl<'a> JavaCtx<'a> {
             if ch.id() != nn.id() {
                 self.walk_node(ch, Some(decl_idx));
             }
+        }
+    }
+
+    /// `new SomeType(args) { ... }` introduces an anonymous class whose body members belong to
+    /// that anonymous type (subtype of the instantiated type), NOT to the enclosing method.
+    fn handle_object_creation(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut type_node = None;
+        let mut body = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "class_body" => body = Some(ch),
+                k if type_node.is_none()
+                    && (k == "type_identifier"
+                        || k == "generic_type"
+                        || k == "scoped_type_identifier") =>
+                {
+                    type_node = Some(ch)
+                }
+                _ => {}
+            }
+        }
+        let (Some(ty), Some(body)) = (type_node, body) else {
+            // No anonymous body: ordinary `new Foo(args)` expression.
+            // Emit a Call occurrence for the constructor invocation so inlay hints can see it;
+            // the plain type walk below only produces TypeRef occurrences (#92).
+            if let Some(ty_node) = type_node {
+                self.emit_java_object_creation_call(node, ty_node, enclosing);
+            }
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                self.walk_node(ch, enclosing);
+            }
+            return;
+        };
+
+        self.emit_java_object_creation_call(node, ty, enclosing);
+
+        let mut supertypes = Vec::new();
+        collect_java_type_names(ty, self.bytes, &mut supertypes);
+        let base = supertypes
+            .last()
+            .map(|s| s.rsplit('.').next().unwrap_or(s).to_string())
+            .unwrap_or_else(|| "Anonymous".to_string());
+        self.anon_counter += 1;
+        let name = format!("{base}$anon{}", self.anon_counter);
+        let fqn = self.make_fqn(enclosing, &name);
+        let decl_idx = self.decls.len() as u32;
+        let body_span = self.span(body);
+        self.decls.push(DeclSummary {
+            name,
+            fqn,
+            kind: DeclKind::Class,
+            visibility: Visibility::Public,
+            modifiers: DeclModifiers {
+                is_inner: true,
+                ..DeclModifiers::default()
+            },
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params: Vec::new(),
+            type_param_spans: Vec::new(),
+            params: Vec::new(),
+            return_type: None,
+            init_hint: None,
+            supertypes,
+            doc: None,
+            name_span: body_span,
+            full_span: self.span(node),
+        });
+
+        // Walk the instantiated type & constructor arguments in the anonymous type's context,
+        // then the body members as members of the anonymous type.
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.id() == body.id() {
+                continue;
+            }
+            self.walk_node(ch, Some(decl_idx));
+        }
+        let mut bc = body.walk();
+        for member in body.children(&mut bc) {
+            self.walk_node(member, Some(decl_idx));
+        }
+    }
+
+    fn emit_java_object_creation_call(&mut self, node: Node, ty: Node, enclosing: Option<u32>) {
+        let mut segs: Vec<(String, TextSpan)> = Vec::new();
+        self.collect_java_type_segments(ty, &mut segs);
+        let Some((name, span)) = segs.pop() else {
+            return;
+        };
+        let qualifier_chain: Vec<String> = segs.into_iter().map(|(n, _)| n).collect();
+        let arg_count = node
+            .child_by_field_name("arguments")
+            .map(count_java_args);
+        self.occurrences.push(IdentOccurrence {
+            name: name.into(),
+            span,
+            kind: if qualifier_chain.is_empty() {
+                OccKind::Call
+            } else {
+                OccKind::MemberCall
+            },
+            qualifier_chain: qualifier_chain.into(),
+            enclosing_decl: enclosing,
+            arg_count,
+            callee_hint: None,
+        });
+    }
+
+    fn collect_java_type_segments(&self, node: Node, out: &mut Vec<(String, TextSpan)>) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
+        match node.kind() {
+            "scoped_type_identifier" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "." {
+                        continue;
+                    }
+                    self.collect_java_type_segments(ch, out);
+                }
+            }
+            "generic_type" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() != "type_arguments" {
+                        self.collect_java_type_segments(ch, out);
+                    }
+                }
+            }
+            "type_identifier" | "identifier" => {
+                out.push((self.text(node).to_string(), self.span(node)));
+            }
+            _ => {}
         }
     }
 
@@ -728,10 +911,10 @@ impl<'a> JavaCtx<'a> {
             full_span,
         });
         self.occurrences.push(IdentOccurrence {
-            name,
+            name: name.into(),
             span: name_span,
             kind: OccKind::DeclName,
-            qualifier_chain: Vec::new(),
+            qualifier_chain: Vec::new().into(),
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
@@ -739,10 +922,10 @@ impl<'a> JavaCtx<'a> {
 
         for p in &params {
             self.occurrences.push(IdentOccurrence {
-                name: p.name.clone(),
+                name: (p.name.clone()).into(),
                 span: p.span,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
@@ -817,10 +1000,10 @@ impl<'a> JavaCtx<'a> {
         });
         if nn.is_some() {
             self.occurrences.push(IdentOccurrence {
-                name,
+                name: name.into(),
                 span: name_span,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
@@ -828,10 +1011,10 @@ impl<'a> JavaCtx<'a> {
         }
         for p in &params {
             self.occurrences.push(IdentOccurrence {
-                name: p.name.clone(),
+                name: (p.name.clone()).into(),
                 span: p.span,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
@@ -881,8 +1064,78 @@ impl<'a> JavaCtx<'a> {
     }
 
     fn handle_field(&mut self, node: Node, enclosing: Option<u32>) {
+        self.handle_field_decl(node, enclosing, false);
+    }
+
+    /// Interface `constant_declaration` (also legal inside `annotation_type_body`): every field is
+    /// implicitly `public static final`, so it is indexed as a non-mutable static member.
+    fn handle_constant(&mut self, node: Node, enclosing: Option<u32>) {
+        self.handle_field_decl(node, enclosing, true);
+    }
+
+    /// `@interface` element, e.g. `int count() default 0;`. Modeled as a method-like member so
+    /// named annotation arguments (`@Marker(count = 2)`) resolve to it.
+    fn handle_annotation_element(&mut self, node: Node, enclosing: Option<u32>) {
+        let (vis, mut mods, _) = self.extract_mods(node);
+        // Elements are implicitly abstract.
+        mods.is_abstract = true;
+        let Some(nn) = node.child_by_field_name("name") else {
+            return;
+        };
+        let name = self.text(nn).to_string();
+        let name_span = self.span(nn);
+        let fqn = self.make_fqn(enclosing, &name);
+        let ret = node
+            .child_by_field_name("type")
+            .map(|t| self.text(t).trim().to_string());
+        let decl_idx = self.decls.len() as u32;
+        self.decls.push(DeclSummary {
+            name: name.clone(),
+            fqn,
+            kind: DeclKind::Function,
+            visibility: vis,
+            modifiers: mods,
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params: Vec::new(),
+            type_param_spans: Vec::new(),
+            params: Vec::new(),
+            return_type: ret,
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc: None,
+            name_span,
+            full_span: self.span(node),
+        });
+        self.occurrences.push(IdentOccurrence {
+            name: name.into(),
+            span: name_span,
+            kind: OccKind::DeclName,
+            qualifier_chain: Vec::new().into(),
+            enclosing_decl: Some(decl_idx),
+            arg_count: None,
+            callee_hint: None,
+        });
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.id() != nn.id() {
+                self.walk_node(ch, Some(decl_idx));
+            }
+        }
+    }
+
+    fn handle_field_decl(
+        &mut self,
+        node: Node,
+        enclosing: Option<u32>,
+        is_interface_constant: bool,
+    ) {
         let (vis, mut mods, is_final) = self.extract_mods(node);
         mods.is_mutable = !is_final;
+        if is_interface_constant {
+            mods.is_static = true;
+            mods.is_mutable = false;
+        }
         let ty = node
             .child_by_field_name("type")
             .map(|t| self.text(t).trim().to_string());
@@ -913,10 +1166,10 @@ impl<'a> JavaCtx<'a> {
                         full_span: self.span(node),
                     });
                     self.occurrences.push(IdentOccurrence {
-                        name,
+                        name: name.into(),
                         span: name_span,
                         kind: OccKind::DeclName,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: Some(decl_idx),
                         arg_count: None,
                         callee_hint: None,
@@ -929,6 +1182,16 @@ impl<'a> JavaCtx<'a> {
                 self.walk_node(ch, enclosing);
             }
         }
+    }
+
+    fn expr_is_call(&self, node: Node) -> bool {
+        matches!(
+            node.kind(),
+            "method_invocation"
+                | "object_creation_expression"
+                | "explicit_constructor_invocation"
+                | "array_creation_expression"
+        )
     }
 
     fn handle_local_var(&mut self, node: Node, enclosing: Option<u32>) {
@@ -948,15 +1211,7 @@ impl<'a> JavaCtx<'a> {
         for ch in node.children(&mut c) {
             if ch.kind() == "variable_declarator" {
                 let value_node = ch.child_by_field_name("value");
-                let last_is_call = value_node.map_or(false, |v| {
-                    matches!(
-                        v.kind(),
-                        "method_invocation"
-                            | "object_creation_expression"
-                            | "explicit_constructor_invocation"
-                            | "array_creation_expression"
-                    )
-                });
+                let last_is_call = value_node.map_or(false, |v| self.expr_is_call(v));
                 let init_hint =
                     value_node
                         .and_then(|v| self.extract_java_chain(v))
@@ -980,10 +1235,10 @@ impl<'a> JavaCtx<'a> {
                         allowed_spans: Vec::new(),
                     });
                     self.occurrences.push(IdentOccurrence {
-                        name,
+                        name: name.into(),
                         span,
                         kind: OccKind::DeclName,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -1018,7 +1273,7 @@ impl<'a> JavaCtx<'a> {
                                 .and_then(|v| self.extract_java_chain(v))
                                 .map(|segments| InitExprHint::Chain {
                                     segments,
-                                    last_is_call: false,
+                                    last_is_call: val_node.map_or(false, |v| self.expr_is_call(v)),
                                 });
                         let visible_from = res.end_byte() as u32;
                         if let Some(nn) = name_node {
@@ -1037,10 +1292,10 @@ impl<'a> JavaCtx<'a> {
                                 allowed_spans: Vec::new(),
                             });
                             self.occurrences.push(IdentOccurrence {
-                                name,
+                                name: name.into(),
                                 span,
                                 kind: OccKind::DeclName,
-                                qualifier_chain: Vec::new(),
+                                qualifier_chain: Vec::new().into(),
                                 enclosing_decl: enclosing,
                                 arg_count: None,
                                 callee_hint: None,
@@ -1096,10 +1351,10 @@ impl<'a> JavaCtx<'a> {
                 allowed_spans: Vec::new(),
             });
             self.occurrences.push(IdentOccurrence {
-                name,
+                name: name.into(),
                 span,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
@@ -1146,10 +1401,10 @@ impl<'a> JavaCtx<'a> {
                         allowed_spans: Vec::new(),
                     });
                     self.occurrences.push(IdentOccurrence {
-                        name,
+                        name: name.into(),
                         span,
                         kind: OccKind::DeclName,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -1188,10 +1443,10 @@ impl<'a> JavaCtx<'a> {
                         allowed_spans: Vec::new(),
                     });
                     self.occurrences.push(IdentOccurrence {
-                        name,
+                        name: name.into(),
                         span,
                         kind: OccKind::DeclName,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -1216,10 +1471,10 @@ impl<'a> JavaCtx<'a> {
                                 allowed_spans: Vec::new(),
                             });
                             self.occurrences.push(IdentOccurrence {
-                                name,
+                                name: name.into(),
                                 span,
                                 kind: OccKind::DeclName,
-                                qualifier_chain: Vec::new(),
+                                qualifier_chain: Vec::new().into(),
                                 enclosing_decl: enclosing,
                                 arg_count: None,
                                 callee_hint: None,
@@ -1242,10 +1497,10 @@ impl<'a> JavaCtx<'a> {
                             allowed_spans: Vec::new(),
                         });
                         self.occurrences.push(IdentOccurrence {
-                            name: p.name,
+                            name: (p.name).into(),
                             span: p.span,
                             kind: OccKind::DeclName,
-                            qualifier_chain: Vec::new(),
+                            qualifier_chain: Vec::new().into(),
                             enclosing_decl: enclosing,
                             arg_count: None,
                             callee_hint: None,
@@ -1286,14 +1541,14 @@ impl<'a> JavaCtx<'a> {
             let name = self.text(r).to_string();
             if !name.is_empty() && name != "new" {
                 self.occurrences.push(IdentOccurrence {
-                    name,
+                    name: name.into(),
                     span: self.span(r),
                     kind: if chain.is_empty() {
                         OccKind::SimpleRef
                     } else {
                         OccKind::CallableRef
                     },
-                    qualifier_chain: chain,
+                    qualifier_chain: (chain).into(),
                     enclosing_decl: enclosing,
                     arg_count: None,
                     callee_hint: None,
@@ -1317,14 +1572,14 @@ impl<'a> JavaCtx<'a> {
         }
         if let Some(nn) = name_node {
             self.occurrences.push(IdentOccurrence {
-                name: self.text(nn).to_string(),
+                name: (self.text(nn).to_string()).into(),
                 span: self.span(nn),
                 kind: if chain.is_empty() {
                     OccKind::Call
                 } else {
                     OccKind::MemberCall
                 },
-                qualifier_chain: chain,
+                qualifier_chain: (chain).into(),
                 enclosing_decl: enclosing,
                 arg_count,
                 callee_hint: None,
@@ -1349,10 +1604,10 @@ impl<'a> JavaCtx<'a> {
             let fname = self.text(f);
             if !fname.is_empty() && fname != "this" && fname != "super" {
                 self.occurrences.push(IdentOccurrence {
-                    name: fname.to_string(),
+                    name: (fname.to_string()).into(),
                     span: self.span(f),
                     kind: OccKind::MemberAccess,
-                    qualifier_chain: chain,
+                    qualifier_chain: (chain).into(),
                     enclosing_decl: enclosing,
                     arg_count: None,
                     callee_hint: None,
@@ -1362,6 +1617,9 @@ impl<'a> JavaCtx<'a> {
     }
 
     fn extract_java_chain(&self, node: Node) -> Option<Vec<String>> {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return None;
+        };
         match node.kind() {
             "identifier" | "type_identifier" => Some(vec![self.text(node).to_string()]),
             "this" => Some(vec!["this".to_string()]),

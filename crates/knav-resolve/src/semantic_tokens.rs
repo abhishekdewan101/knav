@@ -2,7 +2,7 @@ use crate::resolve::{
     active_smart_cast, resolve_occurrence_with_mode, ResolveMode, ResolvedTarget,
 };
 use knav_binary::BinaryClassKind;
-use knav_index::{FileId, WorkspaceIndex};
+use knav_index::{DeclId, FileId, WorkspaceIndex};
 use knav_syntax::{DeclKind, OccKind, TextSpan};
 
 pub const SEMANTIC_TOKEN_TYPES: &[&str] = &[
@@ -116,10 +116,12 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
             && (occ.kind == OccKind::TypeRef
                 || is_type_param_decl_span(&file.summary.decls, occ.enclosing_decl, occ))
         {
+            let is_decl = occ.kind == OccKind::DeclName
+                && is_type_param_decl_span(&file.summary.decls, occ.enclosing_decl, occ);
             raw.push(SemanticTokenSpan {
                 span: occ.span,
                 token_type: TOK_TYPE_PARAM,
-                modifiers: 0,
+                modifiers: if is_decl { MOD_DECLARATION } else { 0 },
             });
             continue;
         }
@@ -211,7 +213,17 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
                         DeclKind::AnnotationClass => TOK_DECORATOR,
                         DeclKind::TypeAlias => TOK_TYPE,
                         DeclKind::Function | DeclKind::Constructor => {
-                            if d.parent_idx.is_some() && !d.modifiers.is_extension {
+                            // A local function (in a function/lambda/init body) has a non-type parent:
+                            // it is a `function`, not a `method` (#89).
+                            let parent_is_type = d.parent_idx.is_some_and(|p| {
+                                idx.decl(DeclId {
+                                    file: did.file,
+                                    idx: p,
+                                })
+                                .kind
+                                .is_type()
+                            });
+                            if parent_is_type && !d.modifiers.is_extension {
                                 TOK_METHOD
                             } else {
                                 TOK_FUNCTION

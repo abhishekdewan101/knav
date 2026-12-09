@@ -2,10 +2,13 @@ use anyhow::Result;
 use knav_android::AndroidResourceIndex;
 use knav_binary::BinaryIndex;
 use knav_project::{ModuleId, SourceSetKind, WorkspaceModel};
-use knav_syntax::{DeclKind, DeclSummary, ParsedFileSummary, SourceLanguage, parse_file};
+use knav_syntax::{DeclKind, DeclSummary, ParsedFileSummary, SourceLanguage, Symbol, parse_file};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, BTreeMap};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -38,6 +41,11 @@ struct CachedFileEntry {
     path: PathBuf,
     size: u64,
     mtime_secs: u64,
+    mtime_nanos: u32,
+    /// SHA-256 of the file bytes the summary was parsed from. This is the authoritative
+    /// change detector: `(size, mtime)` alone silently misses same-size edits within the
+    /// same mtime tick (or any filesystem with coarse timestamps).
+    hash: [u8; 32],
     summary: ParsedFileSummary,
 }
 
@@ -53,6 +61,8 @@ struct CachedFileEntryRef<'a> {
     path: &'a Path,
     size: u64,
     mtime_secs: u64,
+    mtime_nanos: u32,
+    hash: [u8; 32],
     summary: &'a ParsedFileSummary,
 }
 
@@ -62,7 +72,8 @@ struct WorkspaceFileCacheRef<'a> {
     entries: Vec<CachedFileEntryRef<'a>>,
 }
 
-const WORKSPACE_CACHE_VERSION: u32 = 12;
+// v14: `CachedFileEntry` gained `mtime_nanos` and a content `hash`.
+const WORKSPACE_CACHE_VERSION: u32 = 16;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -74,6 +85,131 @@ pub struct IndexStats {
     pub android_resource_count: usize,
     pub cache_hits: usize,
     pub parsed_fresh: usize,
+}
+
+/// Index backing `workspace/symbol`.
+///
+/// Declarations get a dense slot id and every distinct ASCII byte in their lowercased
+/// name sets that slot's bit in a per-byte bitset. A fuzzy query is a subsequence match,
+/// so every query byte must be present in a matching name: intersecting the query bytes'
+/// bitsets yields a superset of all matches without scanning unrelated declarations.
+#[derive(Default)]
+struct SymbolSearchIndex {
+    /// Lowercased declaration name -> declarations, kept sorted for prefix queries.
+    by_name: std::collections::BTreeMap<Box<str>, Vec<DeclId>>,
+    slots: Vec<DeclId>,
+    slot_of: FxHashMap<DeclId, u32>,
+    /// Distinct lowercased ASCII bytes for each slot (parallel to `slots`).
+    slot_chars: Vec<Box<[u8]>>,
+    char_bits: FxHashMap<u8, Vec<u64>>,
+}
+
+impl SymbolSearchIndex {
+    fn clear(&mut self) {
+        self.by_name.clear();
+        self.slots.clear();
+        self.slot_of.clear();
+        self.slot_chars.clear();
+        self.char_bits.clear();
+    }
+
+    fn insert(&mut self, did: DeclId, name: &str) {
+        if self.slot_of.contains_key(&did) {
+            return;
+        }
+        self.by_name
+            .entry(name.to_ascii_lowercase().into_boxed_str())
+            .or_default()
+            .push(did);
+        let slot = self.slots.len() as u32;
+        let mut chars: Vec<u8> = name
+            .bytes()
+            .map(|b| b.to_ascii_lowercase())
+            .filter(|b| b.is_ascii())
+            .collect();
+        chars.sort_unstable();
+        chars.dedup();
+        let word = slot as usize / 64;
+        let bit = 1u64 << (slot % 64);
+        for &b in &chars {
+            let bits = self.char_bits.entry(b).or_default();
+            if bits.len() <= word {
+                bits.resize(word + 1, 0);
+            }
+            bits[word] |= bit;
+        }
+        self.slots.push(did);
+        self.slot_chars.push(chars.into_boxed_slice());
+        self.slot_of.insert(did, slot);
+    }
+
+    fn remove(&mut self, did: DeclId) {
+        let Some(slot) = self.slot_of.remove(&did) else {
+            return;
+        };
+        let slot = slot as usize;
+        let last = self.slots.len() - 1;
+        self.slots.swap_remove(slot);
+        let removed_chars = self.slot_chars.swap_remove(slot);
+        let word = slot / 64;
+        let bit = 1u64 << (slot % 64);
+        for &b in removed_chars.iter() {
+            if let Some(bits) = self.char_bits.get_mut(&b) {
+                bits[word] &= !bit;
+            }
+        }
+        if slot != last {
+            let moved = self.slots[slot];
+            self.slot_of.insert(moved, slot as u32);
+            let moved_word = last / 64;
+            let moved_bit = 1u64 << (last % 64);
+            for &b in self.slot_chars[slot].iter() {
+                if let Some(bits) = self.char_bits.get_mut(&b) {
+                    bits[moved_word] &= !moved_bit;
+                    bits[word] |= bit;
+                }
+            }
+        }
+    }
+
+    fn remove_name(&mut self, did: DeclId, name: &str) {
+        let key = name.to_ascii_lowercase();
+        if let Some(v) = self.by_name.get_mut(key.as_str()) {
+            v.retain(|d| *d != did);
+            if v.is_empty() {
+                self.by_name.remove(key.as_str());
+            }
+        }
+    }
+
+    /// Returns the intersected candidate bitset for every distinct ASCII byte in `query`,
+    /// or `None` when the query has no ASCII bytes to prune on (caller scans everything).
+    /// An empty returned bitset means no declaration can match.
+    fn candidates(&self, query: &[u8]) -> Option<Vec<u64>> {
+        let mut distinct: Vec<u8> = query
+            .iter()
+            .copied()
+            .map(|b| b.to_ascii_lowercase())
+            .filter(|b| b.is_ascii())
+            .collect();
+        distinct.sort_unstable();
+        distinct.dedup();
+        let Some(first) = distinct.first() else {
+            return None;
+        };
+        let Some(mut acc) = self.char_bits.get(first).cloned() else {
+            return Some(Vec::new());
+        };
+        for b in &distinct[1..] {
+            let Some(bits) = self.char_bits.get(b) else {
+                return Some(Vec::new());
+            };
+            for (i, w) in acc.iter_mut().enumerate() {
+                *w &= bits.get(i).copied().unwrap_or(0);
+            }
+        }
+        Some(acc)
+    }
 }
 
 pub struct WorkspaceIndex {
@@ -94,11 +230,237 @@ pub struct WorkspaceIndex {
     /// Supertype simple name -> direct subtypes (verified semantically against resolved DeclId by callers)
     pub subtypes_by_super: FxHashMap<String, Vec<DeclId>>,
     /// Inverted index: identifier name -> files containing that identifier (O(1) insert/remove)
-    pub ident_to_files: FxHashMap<String, FxHashSet<FileId>>,
+    pub ident_to_files: FxHashMap<Symbol, FxHashSet<FileId>>,
     /// Import target simple name -> files that import it under an alias (deduplicated)
     pub alias_to_files: FxHashMap<String, FxHashSet<FileId>>,
+    symbol_index: SymbolSearchIndex,
+    /// Sorted/auxiliary indexes used by completion to avoid linear scans over the maps above.
+    pub completion_index: CompletionIndex,
 
     pub last_stats: IndexStats,
+}
+
+/// Completion-oriented secondary indexes over workspace declarations.
+///
+/// `names` is sorted by lowercased simple name so callers can do an O(log N + K)
+/// prefix range lookup instead of walking every declaration. `name_bigrams`
+/// holds sorted posting lists for the adjacent byte pairs of each lowercased
+/// name so substring/camel-word candidates can be intersected without a full
+/// scan. The remaining maps mirror `pkg_to_decls`, `extension_by_name`, and
+/// `fqn_to_decls` with keys ordered for range queries.
+#[derive(Default)]
+pub struct CompletionIndex {
+    pub names: BTreeMap<Box<str>, Vec<DeclId>>,
+    pub name_bigrams: FxHashMap<[u8; 2], Vec<DeclId>>,
+    pub name_chars: FxHashMap<u8, Vec<DeclId>>,
+    pub pkg_names: FxHashMap<Box<str>, BTreeMap<Box<str>, Vec<DeclId>>>,
+    pub extensions: BTreeMap<Box<str>, Vec<DeclId>>,
+    pub fqns: BTreeMap<Box<str>, Vec<DeclId>>,
+    pub annotations: Vec<DeclId>,
+    pub types: Vec<DeclId>,
+}
+
+impl CompletionIndex {
+    fn push_sorted(v: &mut Vec<DeclId>, did: DeclId) {
+        if let Err(pos) = v.binary_search(&did) {
+            v.insert(pos, did);
+        }
+    }
+
+    fn unique_bigrams(lower: &str) -> FxHashSet<[u8; 2]> {
+        let bytes = lower.as_bytes();
+        if bytes.len() < 2 {
+            return FxHashSet::default();
+        }
+        bytes.windows(2).map(|w| [w[0], w[1]]).collect()
+    }
+
+    fn unique_chars(lower: &str) -> FxHashSet<u8> {
+        lower.as_bytes().iter().copied().collect()
+    }
+
+    fn add_name(&mut self, name: &str, did: DeclId) {
+        let lower = name.to_lowercase();
+        // Every posting removed via binary search must stay sorted on insert.
+        Self::push_sorted(self.names.entry(lower.as_str().into()).or_default(), did);
+        for bg in Self::unique_bigrams(&lower) {
+            Self::push_sorted(self.name_bigrams.entry(bg).or_default(), did);
+        }
+        for ch in Self::unique_chars(&lower) {
+            Self::push_sorted(self.name_chars.entry(ch).or_default(), did);
+        }
+    }
+
+    fn remove_name(&mut self, name: &str, did: DeclId) {
+        let lower = name.to_lowercase();
+        // Postings are kept sorted, so locate then remove instead of scanning the whole
+        // (possibly six-figure) posting on every edit.
+        fn remove_sorted(v: &mut Vec<DeclId>, did: DeclId) {
+            if let Ok(pos) = v.binary_search(&did) {
+                v.remove(pos);
+            }
+        }
+        if let Some(v) = self.names.get_mut(lower.as_str()) {
+            remove_sorted(v, did);
+            if v.is_empty() {
+                self.names.remove(lower.as_str());
+            }
+        }
+        for bg in Self::unique_bigrams(&lower) {
+            if let Some(v) = self.name_bigrams.get_mut(&bg) {
+                remove_sorted(v, did);
+                if v.is_empty() {
+                    self.name_bigrams.remove(&bg);
+                }
+            }
+        }
+        for ch in Self::unique_chars(&lower) {
+            if let Some(v) = self.name_chars.get_mut(&ch) {
+                remove_sorted(v, did);
+                if v.is_empty() {
+                    self.name_chars.remove(&ch);
+                }
+            }
+        }
+    }
+
+    /// Rebuild all auxiliary indexes from the canonical lookup maps.
+    pub fn rebuild_from(
+        &mut self,
+        name_to_decls: &FxHashMap<String, Vec<DeclId>>,
+        pkg_to_decls: &FxHashMap<(String, String), Vec<DeclId>>,
+        extension_by_name: &FxHashMap<String, Vec<DeclId>>,
+        fqn_to_decls: &FxHashMap<String, Vec<DeclId>>,
+    ) {
+        self.names.clear();
+        self.name_bigrams.clear();
+        self.name_chars.clear();
+        self.pkg_names.clear();
+        self.extensions.clear();
+        self.fqns.clear();
+        self.annotations.clear();
+        self.types.clear();
+
+        for (name, decls) in name_to_decls {
+            let lower = name.to_lowercase();
+            self.names
+                .entry(lower.as_str().into())
+                .or_default()
+                .extend_from_slice(decls);
+            // Bulk rebuild: append then sort/dedup once. Sorted insertion per entry is
+            // O(n^2) on common bigrams/chars (e.g. 'e') across a large workspace.
+            for bg in Self::unique_bigrams(&lower) {
+                self.name_bigrams.entry(bg).or_default().extend_from_slice(decls);
+            }
+            for ch in Self::unique_chars(&lower) {
+                self.name_chars.entry(ch).or_default().extend_from_slice(decls);
+            }
+        }
+        for ((pkg, name), decls) in pkg_to_decls {
+            self.pkg_names
+                .entry(pkg.as_str().into())
+                .or_default()
+                .entry(name.to_lowercase().into_boxed_str())
+                .or_default()
+                .extend_from_slice(decls);
+        }
+        for (name, decls) in extension_by_name {
+            self.extensions
+                .entry(name.to_lowercase().into_boxed_str())
+                .or_default()
+                .extend_from_slice(decls);
+        }
+        for posting in self.name_bigrams.values_mut() {
+            posting.sort_unstable();
+            posting.dedup();
+        }
+        for posting in self.name_chars.values_mut() {
+            posting.sort_unstable();
+            posting.dedup();
+        }
+        // `remove_name` binary-searches the plain-name postings too, so they must obey the
+        // same sorted+deduplicated invariant after a bulk rebuild (extend_from_slice above
+        // appends in hash-map iteration order, which is not sorted by DeclId).
+        for posting in self.names.values_mut() {
+            posting.sort_unstable();
+            posting.dedup();
+        }
+        for (fqn, decls) in fqn_to_decls {
+            self.fqns
+                .entry(fqn.as_str().into())
+                .or_default()
+                .extend_from_slice(decls);
+        }
+    }
+
+    /// Incrementally add one declaration after a file edit.
+    pub fn insert_decl(&mut self, pkg: &str, decl: &DeclSummary, did: DeclId) {
+        self.add_name(&decl.name, did);
+        if decl.parent_idx.is_none() {
+            self.pkg_names
+                .entry(pkg.into())
+                .or_default()
+                .entry(decl.name.to_lowercase().into_boxed_str())
+                .or_default()
+                .push(did);
+        }
+        if decl.modifiers.is_extension {
+            self.extensions
+                .entry(decl.name.to_lowercase().into_boxed_str())
+                .or_default()
+                .push(did);
+        }
+        self.fqns
+            .entry(decl.fqn.as_str().into())
+            .or_default()
+            .push(did);
+        if decl.kind == DeclKind::AnnotationClass {
+            self.annotations.push(did);
+        }
+        if decl.kind.is_type() {
+            self.types.push(did);
+        }
+    }
+
+    /// Incrementally remove one declaration before a file edit/delete.
+    pub fn remove_decl(&mut self, pkg: &str, decl: &DeclSummary, did: DeclId) {
+        self.remove_name(&decl.name, did);
+        if decl.parent_idx.is_none() {
+            let lower = decl.name.to_lowercase();
+            if let Some(inner) = self.pkg_names.get_mut(pkg) {
+                if let Some(v) = inner.get_mut(lower.as_str()) {
+                    v.retain(|d| *d != did);
+                    if v.is_empty() {
+                        inner.remove(lower.as_str());
+                    }
+                }
+                if inner.is_empty() {
+                    self.pkg_names.remove(pkg);
+                }
+            }
+        }
+        if decl.modifiers.is_extension {
+            let lower = decl.name.to_lowercase();
+            if let Some(v) = self.extensions.get_mut(lower.as_str()) {
+                v.retain(|d| *d != did);
+                if v.is_empty() {
+                    self.extensions.remove(lower.as_str());
+                }
+            }
+        }
+        if let Some(v) = self.fqns.get_mut(decl.fqn.as_str()) {
+            v.retain(|d| *d != did);
+            if v.is_empty() {
+                self.fqns.remove(decl.fqn.as_str());
+            }
+        }
+        if decl.kind == DeclKind::AnnotationClass {
+            self.annotations.retain(|d| *d != did);
+        }
+        if decl.kind.is_type() {
+            self.types.retain(|d| *d != did);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -191,7 +553,7 @@ impl WorkspaceIndex {
         let mut cache_hits = 0usize;
         let mut parsed_fresh = 0usize;
         let mut files = Vec::with_capacity(parsed_files.len());
-        let mut file_meta: Vec<(u64, u64)> = if opts.use_disk_cache {
+        let mut file_meta: Vec<FileMeta> = if opts.use_disk_cache {
             Vec::with_capacity(parsed_files.len())
         } else {
             Vec::new()
@@ -205,7 +567,7 @@ impl WorkspaceIndex {
                 parsed_fresh += 1;
             }
             if opts.use_disk_cache {
-                file_meta.push((item.size, item.mtime_secs));
+                file_meta.push(item.meta);
             }
             files.push(IndexedFile {
                 id,
@@ -258,13 +620,15 @@ impl WorkspaceIndex {
             let Some(ns) = m.namespace.as_deref() else {
                 continue;
             };
-            if !m.build_config_fields.is_empty() {
-                let members = m
-                    .build_config_fields
-                    .iter()
-                    .map(|f| {
+            // AGP always generates `BuildConfig` for Android modules, with built-in fields in
+            // addition to any custom `buildConfigField(...)` entries.
+            let config_members = m.build_config_members();
+            if !config_members.is_empty() {
+                let members = config_members
+                    .into_iter()
+                    .map(|(f, ty)| {
                         knav_binary::BinaryMember::new(
-                            f.clone(),
+                            f,
                             false,
                             true,
                             false,
@@ -275,7 +639,7 @@ impl WorkspaceIndex {
                             Vec::new(),
                             Vec::new(),
                             &[],
-                            "String",
+                            ty,
                         )
                     })
                     .collect();
@@ -419,6 +783,8 @@ impl WorkspaceIndex {
             subtypes_by_super: FxHashMap::default(),
             ident_to_files: FxHashMap::default(),
             alias_to_files: FxHashMap::default(),
+            symbol_index: SymbolSearchIndex::default(),
+            completion_index: CompletionIndex::default(),
             last_stats: IndexStats {
                 module_count: 0,
                 file_count: 0,
@@ -465,6 +831,7 @@ impl WorkspaceIndex {
         self.subtypes_by_super.clear();
         self.ident_to_files.clear();
         self.alias_to_files.clear();
+        self.symbol_index.clear();
 
         let mut decl_count = 0usize;
         let mut occ_count = 0usize;
@@ -575,7 +942,7 @@ impl WorkspaceIndex {
 
             for occ in &f.summary.occurrences {
                 self.ident_to_files
-                    .entry(occ.name.clone())
+                    .entry(occ.name)
                     .or_default()
                     .insert(f.id);
             }
@@ -587,6 +954,48 @@ impl WorkspaceIndex {
                         .entry(target.to_string())
                         .or_default()
                         .insert(f.id);
+                }
+            }
+        }
+
+        for f in &self.files {
+            if f.is_generated || f.is_external || f.is_deleted {
+                continue;
+            }
+            for (idx, d) in f.summary.decls.iter().enumerate() {
+                if matches!(d.kind, DeclKind::CompanionObject) || d.name == "AnonymousObject" {
+                    continue;
+                }
+                self.symbol_index.insert(
+                    DeclId {
+                        file: f.id,
+                        idx: idx as u32,
+                    },
+                    &d.name,
+                );
+            }
+        }
+
+        self.completion_index.rebuild_from(
+            &self.name_to_decls,
+            &self.pkg_to_decls,
+            &self.extension_by_name,
+            &self.fqn_to_decls,
+        );
+        for f in &self.files {
+            if f.is_deleted || f.is_external {
+                continue;
+            }
+            for (idx, decl) in f.summary.decls.iter().enumerate() {
+                let did = DeclId {
+                    file: f.id,
+                    idx: idx as u32,
+                };
+                if decl.kind == DeclKind::AnnotationClass {
+                    self.completion_index.annotations.push(did);
+                }
+                if decl.kind.is_type() {
+                    self.completion_index.types.push(did);
                 }
             }
         }
@@ -677,6 +1086,8 @@ impl WorkspaceIndex {
                 file: fid,
                 idx: idx as u32,
             };
+            self.completion_index
+                .remove_decl(&old.summary.package, decl, did);
             if let Some(v) = self.fqn_to_decls.get_mut(&decl.fqn) {
                 v.retain(|d| *d != did);
                 if v.is_empty() {
@@ -754,6 +1165,16 @@ impl WorkspaceIndex {
                 }
             }
         }
+        for (idx, d) in old.summary.decls.iter().enumerate() {
+            if !matches!(d.kind, DeclKind::CompanionObject) && d.name != "AnonymousObject" {
+                let did = DeclId {
+                    file: fid,
+                    idx: idx as u32,
+                };
+                self.symbol_index.remove(did);
+                self.symbol_index.remove_name(did, &d.name);
+            }
+        }
         for occ in &old.summary.occurrences {
             if let Some(set) = self.ident_to_files.get_mut(&occ.name) {
                 set.remove(&fid);
@@ -782,6 +1203,8 @@ impl WorkspaceIndex {
                 file: fid,
                 idx: idx as u32,
             };
+            self.completion_index
+                .insert_decl(&f.summary.package, decl, did);
             self.fqn_to_decls
                 .entry(decl.fqn.clone())
                 .or_default()
@@ -861,9 +1284,20 @@ impl WorkspaceIndex {
             }
         }
 
+        for (idx, d) in f.summary.decls.iter().enumerate() {
+            if !matches!(d.kind, DeclKind::CompanionObject) && d.name != "AnonymousObject" {
+                self.symbol_index.insert(
+                    DeclId {
+                        file: fid,
+                        idx: idx as u32,
+                    },
+                    &d.name,
+                );
+            }
+        }
         for occ in &f.summary.occurrences {
             self.ident_to_files
-                .entry(occ.name.clone())
+                .entry(occ.name)
                 .or_default()
                 .insert(fid);
         }
@@ -921,39 +1355,150 @@ impl WorkspaceIndex {
     }
 
     /// Fuzzy search across all workspace declarations for `workspace/symbol` (never returns external files).
+    ///
+    /// Candidate declarations are narrowed with the per-byte bitset index and only the best
+    /// `limit` matches are kept in a bounded heap, so a query that cannot match returns without
+    /// visiting every declaration and no full match vector is ever sorted.
     pub fn search_symbols(&self, query: &str, limit: usize) -> Vec<(DeclId, i32)> {
+        if limit == 0 {
+            return Vec::new();
+        }
         let q = query.trim().to_ascii_lowercase();
         let q_bytes = q.as_bytes();
-        let mut matches: Vec<(DeclId, i32)> = Vec::new();
-        for f in &self.files {
-            if f.is_generated || f.is_external || f.is_deleted {
-                continue;
-            }
-            for (idx, d) in f.summary.decls.iter().enumerate() {
-                if matches!(d.kind, DeclKind::CompanionObject) || d.name == "AnonymousObject" {
-                    continue;
+
+        // Prefix fast path: every prefix match scores at least `800 - name_len` while a
+        // subsequence-only match can score at most `200 + 5 * query_len`. When the prefix
+        // range alone fills the limit and its worst score still beats that bound, the
+        // answer is exactly the prefix range and the rest of the workspace can be skipped.
+        if !q_bytes.is_empty() {
+            let max_fuzzy = 200 + 5 * q_bytes.len() as i32;
+            let mut prefix_heap = SymbolHeap::new();
+            let mut prefix_count = 0usize;
+            let mut prefix_min = i32::MAX;
+            let range = self.symbol_index.by_name.range::<str, _>((
+                std::ops::Bound::Included(q.as_str()),
+                std::ops::Bound::Unbounded,
+            ));
+            for (name, dids) in range {
+                if !name.starts_with(q.as_str()) {
+                    break;
                 }
-                let score = if q_bytes.is_empty() {
-                    if d.parent_idx.is_none() { 10 } else { 1 }
-                } else {
-                    match fuzzy_score_ascii(&d.name, q_bytes) {
-                        Some(s) => s,
-                        None => continue,
-                    }
+                let Some(score) = fuzzy_score_ascii(name, q_bytes) else {
+                    continue;
                 };
-                matches.push((
-                    DeclId {
-                        file: f.id,
-                        idx: idx as u32,
-                    },
-                    score,
-                ));
+                prefix_min = prefix_min.min(score);
+                for &did in dids {
+                    prefix_count += 1;
+                    push_bounded_symbol(&mut prefix_heap, did, score, limit);
+                }
+            }
+            if prefix_count >= limit && prefix_min > max_fuzzy {
+                return drain_symbol_heap(prefix_heap);
             }
         }
-        matches.sort_by(|a, b| b.1.cmp(&a.1));
-        matches.truncate(limit);
-        matches
+
+        if q_bytes.is_empty() {
+            let mut heap = SymbolHeap::new();
+            for &did in &self.symbol_index.slots {
+                let d = self.decl(did);
+                push_bounded_symbol(
+                    &mut heap,
+                    did,
+                    if d.parent_idx.is_none() { 10 } else { 1 },
+                    limit,
+                );
+            }
+            return drain_symbol_heap(heap);
+        }
+
+        match self.symbol_index.candidates(q_bytes) {
+            Some(bits) => {
+                let candidate_count: u32 = bits.iter().map(|w| w.count_ones()).sum();
+                let heap = if candidate_count as usize > 4096 {
+                    bits.par_iter()
+                        .enumerate()
+                        .fold(SymbolHeap::new, |mut heap, (wi, &word)| {
+                            let mut word = word;
+                            while word != 0 {
+                                let bit = word.trailing_zeros() as usize;
+                                word &= word - 1;
+                                let slot = wi * 64 + bit;
+                                let Some(&did) = self.symbol_index.slots.get(slot) else {
+                                    continue;
+                                };
+                                let d = self.decl(did);
+                                if let Some(score) = fuzzy_score_ascii(&d.name, q_bytes) {
+                                    push_bounded_symbol(&mut heap, did, score, limit);
+                                }
+                            }
+                            heap
+                        })
+                        .reduce(SymbolHeap::new, |mut a, b| {
+                            for Reverse((score, _, _, did)) in b {
+                                push_bounded_symbol(&mut a, did, score, limit);
+                            }
+                            a
+                        })
+                } else {
+                    let mut heap = SymbolHeap::new();
+                    for (wi, mut word) in bits.into_iter().enumerate() {
+                        while word != 0 {
+                            let bit = word.trailing_zeros() as usize;
+                            word &= word - 1;
+                            let slot = wi * 64 + bit;
+                            let Some(&did) = self.symbol_index.slots.get(slot) else {
+                                continue;
+                            };
+                            let d = self.decl(did);
+                            if let Some(score) = fuzzy_score_ascii(&d.name, q_bytes) {
+                                push_bounded_symbol(&mut heap, did, score, limit);
+                            }
+                        }
+                    }
+                    heap
+                };
+                drain_symbol_heap(heap)
+            }
+            None => {
+                // Query made only of non-ASCII bytes: no usable posting lists, fall back to a scan.
+                let mut heap = SymbolHeap::new();
+                for &did in &self.symbol_index.slots {
+                    let d = self.decl(did);
+                    if let Some(score) = fuzzy_score_ascii(&d.name, q_bytes) {
+                        push_bounded_symbol(&mut heap, did, score, limit);
+                    }
+                }
+                drain_symbol_heap(heap)
+            }
+        }
     }
+}
+
+type SymbolHeap = BinaryHeap<Reverse<(i32, Reverse<u32>, Reverse<u32>, DeclId)>>;
+
+fn push_bounded_symbol(heap: &mut SymbolHeap, did: DeclId, score: i32, limit: usize) {
+    let key = (score, Reverse(did.file.0), Reverse(did.idx), did);
+    if heap.len() < limit {
+        heap.push(Reverse(key));
+    } else if let Some(Reverse(worst)) = heap.peek() {
+        if key > *worst {
+            heap.pop();
+            heap.push(Reverse(key));
+        }
+    }
+}
+
+fn drain_symbol_heap(heap: SymbolHeap) -> Vec<(DeclId, i32)> {
+    let mut matches: Vec<(DeclId, i32)> = heap
+        .into_iter()
+        .map(|Reverse((score, _, _, did))| (did, score))
+        .collect();
+    matches.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.file.0.cmp(&b.0.file.0))
+            .then_with(|| a.0.idx.cmp(&b.0.idx))
+    });
+    matches
 }
 
 /// Zero-allocation ASCII case-insensitive fuzzy scorer.
@@ -1045,84 +1590,120 @@ fn collect_workspace_files(project: &WorkspaceModel) -> Vec<RawSourceFile> {
     out
 }
 
+#[derive(Debug, Clone, Copy)]
+struct FileMeta {
+    size: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    hash: [u8; 32],
+}
+
 struct ParsedWorkItem {
     path: PathBuf,
     module_id: ModuleId,
     source_set: SourceSetKind,
     is_generated: bool,
-    size: u64,
-    mtime_secs: u64,
+    meta: FileMeta,
     summary: ParsedFileSummary,
     from_cache: bool,
+}
+
+fn hash_bytes(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// Stream a file through SHA-256 without loading it fully into memory.
+fn hash_file(path: &Path) -> Option<[u8; 32]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(hasher.finalize().into())
 }
 
 fn parse_all_files(
     raw: &[RawSourceFile],
     mut cached: FxHashMap<PathBuf, CachedFileEntry>,
 ) -> Vec<ParsedWorkItem> {
-    // 1. Stat files in parallel
-    let stats: Vec<Option<(u64, u64)>> = raw
+    // 1. Stat files in parallel (sub-second mtime: seconds + nanos).
+    let stats: Vec<Option<(u64, u64, u32)>> = raw
         .par_iter()
         .map(|rf| {
             let meta = std::fs::metadata(&rf.path).ok()?;
             let size = meta.len();
-            let mtime_secs = meta
+            let (mtime_secs, mtime_nanos) = meta
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            Some((size, mtime_secs))
+                .map(|d| (d.as_secs(), d.subsec_nanos()))
+                .unwrap_or((0, 0));
+            Some((size, mtime_secs, mtime_nanos))
         })
         .collect();
 
-    // 2. Move cache hits out of `cached` without cloning `ParsedFileSummary`, then drop `cached` immediately
+    // 2. Move cache hits out of `cached` without cloning `ParsedFileSummary`, then drop `cached` immediately.
+    // A metadata match is not sufficient: verify the content hash so same-size/same-timestamp
+    // rewrites are re-parsed instead of serving a stale summary.
     let mut results: Vec<Option<ParsedWorkItem>> = (0..raw.len()).map(|_| None).collect();
-    let mut misses: Vec<(usize, u64, u64)> = Vec::new();
+    let mut misses: Vec<(usize, u64, u64, u32)> = Vec::new();
     for (idx, (rf, st)) in raw.iter().zip(stats.into_iter()).enumerate() {
-        let Some((size, mtime_secs)) = st else {
+        let Some((size, mtime_secs, mtime_nanos)) = st else {
             continue;
         };
-        let is_hit = cached
-            .get(&rf.path)
-            .map_or(false, |h| h.size == size && h.mtime_secs == mtime_secs);
-        if is_hit {
+        let metadata_matches = cached.get(&rf.path).map_or(false, |h| {
+            h.size == size && h.mtime_secs == mtime_secs && h.mtime_nanos == mtime_nanos
+        });
+        if metadata_matches && hash_file(&rf.path) == cached.get(&rf.path).map(|h| h.hash) {
             if let Some(hit) = cached.remove(&rf.path) {
                 results[idx] = Some(ParsedWorkItem {
                     path: hit.path,
                     module_id: rf.module_id,
                     source_set: rf.source_set,
                     is_generated: rf.is_generated,
-                    size,
-                    mtime_secs,
+                    meta: FileMeta {
+                        size,
+                        mtime_secs,
+                        mtime_nanos,
+                        hash: hit.hash,
+                    },
                     summary: hit.summary,
                     from_cache: true,
                 });
                 continue;
             }
         }
-        misses.push((idx, size, mtime_secs));
+        misses.push((idx, size, mtime_secs, mtime_nanos));
     }
     drop(cached);
 
-    // 3. Parse only cache misses in parallel
+    // 3. Parse only cache misses in parallel.
     let parsed_misses: Vec<(usize, Option<ParsedWorkItem>)> = misses
         .into_par_iter()
-        .map(|(idx, size, mtime_secs)| {
+        .map(|(idx, size, mtime_secs, mtime_nanos)| {
             let rf = &raw[idx];
-            let item = std::fs::read_to_string(&rf.path)
-                .ok()
-                .and_then(|content| parse_file(&rf.path, &content))
-                .map(|summary| ParsedWorkItem {
+            let item = std::fs::read_to_string(&rf.path).ok().and_then(|content| {
+                parse_file(&rf.path, &content).map(|summary| ParsedWorkItem {
                     path: rf.path.clone(),
                     module_id: rf.module_id,
                     source_set: rf.source_set,
                     is_generated: rf.is_generated,
-                    size,
-                    mtime_secs,
+                    meta: FileMeta {
+                        size,
+                        mtime_secs,
+                        mtime_nanos,
+                        hash: hash_bytes(content.as_bytes()),
+                    },
                     summary,
                     from_cache: false,
-                });
+                })
+            });
             (idx, item)
         })
         .collect();
@@ -1148,16 +1729,18 @@ fn load_file_cache(cache_dir: &Path) -> Vec<CachedFileEntry> {
     cache.entries
 }
 
-fn save_file_cache(cache_dir: &Path, files: &[IndexedFile], file_meta: &[(u64, u64)]) {
+fn save_file_cache(cache_dir: &Path, files: &[IndexedFile], file_meta: &[FileMeta]) {
     let p = cache_dir.join("workspace_files.bin");
     let tmp = cache_dir.join("workspace_files.bin.tmp");
     let entries: Vec<CachedFileEntryRef<'_>> = files
         .iter()
         .zip(file_meta.iter())
-        .map(|(f, &(size, mtime_secs))| CachedFileEntryRef {
+        .map(|(f, meta)| CachedFileEntryRef {
             path: f.path.as_path(),
-            size,
-            mtime_secs,
+            size: meta.size,
+            mtime_secs: meta.mtime_secs,
+            mtime_nanos: meta.mtime_nanos,
+            hash: meta.hash,
             summary: &f.summary,
         })
         .collect();
@@ -1228,5 +1811,237 @@ fn camel_case(name: &str) -> String {
     match ch.next() {
         Some(f) => f.to_lowercase().collect::<String>() + ch.as_str(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use knav_project::{ModelTier, ModuleInfo, SourceSet};
+    use std::fs;
+    use std::time::{Duration, SystemTime};
+
+    fn single_module_model(root: &Path, src: &Path) -> WorkspaceModel {
+        let module = ModuleInfo {
+            id: ModuleId(0),
+            gradle_path: ":app".to_string(),
+            accessor_key: "app".to_string(),
+            dir: root.to_path_buf(),
+            namespace: Some("com.example".to_string()),
+            is_android: false,
+            source_sets: vec![SourceSet {
+                name: "main".to_string(),
+                kind: SourceSetKind::Main,
+                source_dirs: vec![src.to_path_buf()],
+                generated_dirs: Vec::new(),
+                resource_dirs: Vec::new(),
+            }],
+            deps: Vec::new(),
+            libraries: Vec::new(),
+            res_values: Vec::new(),
+            build_config_fields: Vec::new(),
+            view_binding: false,
+        };
+        WorkspaceModel {
+            root: root.to_path_buf(),
+            tier: ModelTier::StaticZeroGradle,
+            modules: vec![module],
+            android_jar: None,
+            android_sources_dir: None,
+            jdk_home: None,
+            global_libraries: Vec::new(),
+            path_to_id: FxHashMap::default(),
+            visible_modules: Vec::new(),
+            module_ranks: Vec::new(),
+            reverse_dependents: Vec::new(),
+        }
+    }
+
+    fn pin_mtime(path: &Path, t: SystemTime) {
+        let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(t).unwrap();
+    }
+
+    /// #127: candidate pruning must visit only declarations that can contain every query byte,
+    /// and incremental insert/remove must keep the posting bitsets consistent.
+    #[test]
+    fn symbol_search_candidates_prune_and_track_updates() {
+        let mut s = SymbolSearchIndex::default();
+        let a = DeclId { file: FileId(0), idx: 0 };
+        let b = DeclId { file: FileId(0), idx: 1 };
+        s.insert(a, "Alpha");
+        s.insert(b, "BetaWidget");
+
+        // 'z' appears in no declaration: the intersection is empty rather than a full scan.
+        let bits = s.candidates(b"zzzz").expect("ascii query is prunable");
+        assert_eq!(bits.iter().map(|w| w.count_ones()).sum::<u32>(), 0);
+
+        // Only BetaWidget contains 'w'; the candidate set is a single slot.
+        let bits = s.candidates(b"widget").expect("ascii query is prunable");
+        assert_eq!(bits.iter().map(|w| w.count_ones()).sum::<u32>(), 1);
+
+        s.remove(b);
+        let bits = s.candidates(b"widget").expect("ascii query is prunable");
+        assert_eq!(bits.iter().map(|w| w.count_ones()).sum::<u32>(), 0);
+
+        let c = DeclId { file: FileId(1), idx: 0 };
+        s.insert(c, "WidgetTwo");
+        let bits = s.candidates(b"widget").expect("ascii query is prunable");
+        assert_eq!(bits.iter().map(|w| w.count_ones()).sum::<u32>(), 1);
+        assert_eq!(s.slots.len(), 2);
+    }
+
+    #[test]
+    fn workspace_symbol_search_survives_incremental_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("A.kt");
+        fs::write(&file, "package com.example\nclass Alpha\nclass BetaWidget\n").unwrap();
+
+        let model = single_module_model(&root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut index = WorkspaceIndex::build_from_model(model, opts).unwrap();
+
+        let names = |r: &[(DeclId, i32)], index: &WorkspaceIndex| -> Vec<String> {
+            r.iter().map(|(d, _)| index.decl(*d).name.clone()).collect()
+        };
+        assert!(names(&index.search_symbols("widget", 10), &index).contains(&"BetaWidget".to_string()));
+        assert!(index.search_symbols("zzzz", 10).is_empty());
+
+        index.update_file(&file, "package com.example\nclass Omega\n").unwrap();
+        let all = names(&index.search_symbols("", 100), &index);
+        assert!(index.search_symbols("Alpha", 10).is_empty(), "all = {all:?}");
+        assert!(names(&index.search_symbols("Omega", 10), &index).contains(&"Omega".to_string()));
+
+        index.remove_file(&file);
+        assert!(index.search_symbols("Omega", 10).is_empty());
+    }
+
+    /// Regression: `CompletionIndex::names` postings are removed with `binary_search`, so they
+    /// must stay sorted across incremental edits. Appending unsorted left stale `DeclIds` that
+    /// pointed past a file's declaration array and panicked completion.
+    #[test]
+    fn completion_name_postings_stay_sorted_across_incremental_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let a = src.join("A.kt");
+        let b = src.join("B.kt");
+        let c = src.join("C.kt");
+        fs::write(&a, "class Foo\n").unwrap();
+        fs::write(&b, "class Foo\n").unwrap();
+        fs::write(&c, "class Foo\n").unwrap();
+
+        let model = single_module_model(&root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut index = WorkspaceIndex::build_from_model(model, opts).unwrap();
+
+        // Two edits that grow then shrink A's declaration list. The old postings must be
+        // removed exactly, even though other files' ids sit around them.
+        index
+            .update_file(&a, "class Foo\nclass Foo\n")
+            .unwrap();
+        index.update_file(&a, "class Foo\n").unwrap();
+
+        let posting = &index.completion_index.names["foo"];
+        let mut expected: Vec<DeclId> = Vec::new();
+        for fid in [FileId(0), FileId(1), FileId(2)] {
+            expected.push(DeclId { file: fid, idx: 0 });
+        }
+        expected.sort_unstable();
+        assert_eq!(posting, &expected, "stale or missing name postings");
+        // Every posting must point at an existing declaration (no out-of-bounds).
+        for did in index.completion_index.names.values().flatten() {
+            let file = index.get_file(did.file).unwrap();
+            assert!((did.idx as usize) < file.summary.decls.len(), "dangling {did:?}");
+        }
+    }
+
+    /// Regression for #73: a same-byte-length rewrite inside the same mtime tick must not
+    /// be served from the workspace disk cache.
+    #[test]
+    fn workspace_cache_invalidates_same_size_same_mtime_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("A.kt");
+        fs::write(&file, "fun alphaOne(): Int = 1\n").unwrap();
+        let pinned = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        pin_mtime(&file, pinned);
+
+        let model = single_module_model(root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: true,
+            index_binaries: false,
+            static_project_only: true,
+        };
+
+        let first = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        assert_eq!(first.last_stats.cache_hits, 0);
+        assert_eq!(first.last_stats.parsed_fresh, 1);
+        assert!(first.name_to_decls.contains_key("alphaOne"));
+
+        // Unchanged file (same size, mtime and content) is still a cache hit.
+        let second = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        assert_eq!(second.last_stats.cache_hits, 1);
+        assert_eq!(second.last_stats.parsed_fresh, 0);
+        assert!(second.name_to_decls.contains_key("alphaOne"));
+
+        // Same byte length and the exact same mtime: only the content hash can detect this.
+        fs::write(&file, "fun betaTwoX(): Int = 2\n").unwrap();
+        pin_mtime(&file, pinned);
+
+        let third = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        assert_eq!(third.last_stats.cache_hits, 0);
+        assert_eq!(third.last_stats.parsed_fresh, 1);
+        assert!(third.name_to_decls.contains_key("betaTwoX"));
+        assert!(!third.name_to_decls.contains_key("alphaOne"));
+    }
+
+    /// #24: a fully warm build (zero freshly parsed files) must not re-serialize the workspace
+    /// cache. Serializing would copy every cached `ParsedFileSummary` into a second in-memory
+    /// buffer only to write back identical bytes.
+    #[test]
+    fn workspace_cache_is_not_rewritten_on_fully_warm_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("A.kt");
+        fs::write(&file, "package com.example\nclass Warm\n").unwrap();
+
+        let model = single_module_model(root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: true,
+            index_binaries: false,
+            static_project_only: true,
+        };
+
+        let first = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        assert_eq!(first.last_stats.parsed_fresh, 1);
+        let cache_path = root.join(".knav/cache/workspace_files.bin");
+        let cold_bytes = fs::read(&cache_path).unwrap();
+
+        let second = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        assert_eq!(second.last_stats.cache_hits, 1);
+        assert_eq!(second.last_stats.parsed_fresh, 0);
+        assert!(second.name_to_decls.contains_key("Warm"));
+        assert_eq!(
+            fs::read(&cache_path).unwrap(),
+            cold_bytes,
+            "fully warm build must not rewrite the workspace cache"
+        );
     }
 }

@@ -35,7 +35,8 @@ pub use types::TypeExpr;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use knav_index::{BuildOptions, WorkspaceIndex};
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
+    use knav_index::{BuildOptions, WorkspaceIndex, canonicalize_best_effort};
     use tempfile::tempdir;
 
     fn build_multi_module_fixture() -> (tempfile::TempDir, WorkspaceIndex) {
@@ -615,4 +616,2628 @@ fun make() = Foo("x")
             "class rename missed the constructor call site: {from_decl:?}"
         );
     }
+
+    fn mk_binary_class(
+        fqn: &str,
+        kind: BinaryClassKind,
+        members: Vec<BinaryMember>,
+    ) -> BinaryClass {
+        let (package, simple) = fqn.rsplit_once('.').unwrap_or(("", fqn));
+        BinaryClass {
+            fqn: fqn.to_string(),
+            simple_name: simple.to_string(),
+            package: package.to_string(),
+            kind,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members,
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: knav_binary::BUILTIN_JAR_ID,
+        }
+    }
+
+    fn mk_binary_member(
+        name: &str,
+        is_method: bool,
+        receiver: Option<&str>,
+        params: &[(&str, &str)],
+        defaults: &[bool],
+        ret: &str,
+    ) -> BinaryMember {
+        BinaryMember::new(
+            name,
+            is_method,
+            false,
+            false,
+            false,
+            false,
+            false,
+            receiver.map(str::to_string),
+            params.iter().map(|(_, t)| t.to_string()).collect(),
+            params.iter().map(|(n, _)| n.to_string()).collect(),
+            defaults,
+            ret,
+        )
+    }
+
+    fn add_binary_classes(idx: &mut WorkspaceIndex, classes: Vec<BinaryClass>) {
+        idx.binary.classes.extend(classes);
+        idx.binary.rebuild_maps();
+    }
+
+    fn complete_after_marker(
+        idx: &WorkspaceIndex,
+        path_suffix: &str,
+        source: &str,
+        marker: &str,
+    ) -> Vec<String> {
+        let fid = *idx
+            .path_to_file
+            .iter()
+            .find(|(p, _)| p.to_string_lossy().ends_with(path_suffix))
+            .map(|(_, id)| id)
+            .expect("indexed file");
+        let line_idx = source
+            .lines()
+            .position(|l| l.contains(marker))
+            .expect("marker line") as u32;
+        let line = source.lines().nth(line_idx as usize).unwrap();
+        let col = (line.find(marker).unwrap() + marker.len()) as u32;
+        complete_at(idx, fid, source, line_idx, col)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect()
+    }
+
+    /// #125: name completion must keep the same prefix / camelCase / substring / package
+    /// results while using the sorted index instead of scanning `name_to_decls`.
+    #[test]
+    fn completion_name_index_preserves_prefix_camel_substring_and_package_sets() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/q/Models.kt",
+                r#"package q
+
+class QueueItem
+class QueryBuilder
+class NiaIconToggleButton
+class ContentPadding
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/Local.kt",
+                r#"package p
+
+class LocalThing
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                r#"package p
+import q.*
+
+fun use() {
+    val a = Qu
+    val b = NiaBtn
+    val c = ggle
+    val d = zzz
+    val e = Loc
+}
+"#,
+            ),
+        ]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+
+        let prefix = complete_after_marker(&idx, "p/Use.kt", &source, "val a = Qu");
+        assert!(prefix.iter().any(|l| l == "QueueItem"), "{prefix:?}");
+        assert!(prefix.iter().any(|l| l == "QueryBuilder"), "{prefix:?}");
+
+        let camel = complete_after_marker(&idx, "p/Use.kt", &source, "val b = NiaBtn");
+        assert!(camel.iter().any(|l| l == "NiaIconToggleButton"), "{camel:?}");
+
+        let substring = complete_after_marker(&idx, "p/Use.kt", &source, "val c = ggle");
+        assert!(
+            substring.iter().any(|l| l == "NiaIconToggleButton"),
+            "{substring:?}"
+        );
+
+        let none = complete_after_marker(&idx, "p/Use.kt", &source, "val d = zzz");
+        for l in [
+            "QueueItem",
+            "QueryBuilder",
+            "NiaIconToggleButton",
+            "ContentPadding",
+            "LocalThing",
+        ] {
+            assert!(!none.iter().any(|n| n == l), "unexpected {l} in {none:?}");
+        }
+        // The no-match prefix takes the O(1) empty range, never the full declaration map.
+        let next = idx
+            .completion_index
+            .names
+            .range::<str, _>((
+                std::ops::Bound::Included("zzz"),
+                std::ops::Bound::Unbounded,
+            ))
+            .next();
+        assert!(next.is_none() || !next.unwrap().0.starts_with("zzz"));
+
+        let same_pkg = complete_after_marker(&idx, "p/Use.kt", &source, "val e = Loc");
+        assert!(same_pkg.iter().any(|l| l == "LocalThing"), "{same_pkg:?}");
+    }
+
+    /// #125: the completion prefix/bigram/char indexes must follow incremental
+    /// file edits (add then remove a declaration) just like `name_to_decls`.
+    #[test]
+    fn completion_index_tracks_incremental_updates() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            "package p\n\nclass AlphaOne\n",
+        )]);
+        let path = canonicalize_best_effort(&tmp.path().join("app/src/main/kotlin/p/A.kt"));
+
+        let added = "package p\n\nclass AlphaOne\nclass BetaTwo\nfun use() {\n    val b = Bet\n}\n";
+        idx.update_file(&path, added).unwrap();
+        let labels = complete_after_marker(&idx, "p/A.kt", added, "val b = Bet");
+        assert!(labels.iter().any(|l| l == "BetaTwo"), "{labels:?}");
+
+        let removed = "package p\n\nclass AlphaOne\nfun use() {\n    val b = Bet\n}\n";
+        idx.update_file(&path, removed).unwrap();
+        let labels = complete_after_marker(&idx, "p/A.kt", removed, "val b = Bet");
+        assert!(!labels.iter().any(|l| l == "BetaTwo"), "{labels:?}");
+    }
+
+    fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        for (rel, content) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        (tmp, idx)
+    }
+
+    /// #88: an arity-mismatched synthetic binary member (`List.map()` with zero params) must not
+    /// shadow the real `Iterable.map(transform)` extension.
+    #[test]
+    fn binary_member_lookup_is_arity_aware() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun takes(xs: List<Int>) {
+    xs.map { it + 1 }
+    xs.forEach { println(it) }
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "kotlin.collections.CollectionsKt",
+                BinaryClassKind::FileFacade,
+                vec![
+                    mk_binary_member(
+                        "map",
+                        true,
+                        Some("Iterable"),
+                        &[("transform", "kotlin.Function1<T, R>")],
+                        &[false],
+                        "List<R>",
+                    ),
+                    mk_binary_member(
+                        "forEach",
+                        true,
+                        Some("Iterable"),
+                        &[("action", "kotlin.Function1<T, Unit>")],
+                        &[false],
+                        "Unit",
+                    ),
+                ],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (line, name) in [(3u32, "map"), (4, "forEach")] {
+            match resolve_at(&idx, fid, line, 7).expect(name) {
+                ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                    assert_eq!(fqn, "kotlin.collections.CollectionsKt", "{name}");
+                    assert_eq!(member_name.as_deref(), Some(name));
+                }
+                other => panic!("expected CollectionsKt.{name}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #129: named args on binary members/facades bind to the parameter's real overload, and the
+    /// lenient fallback never jumps to an unrelated same-named member.
+    #[test]
+    fn binary_named_arguments_resolve_to_matching_parameter() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun f() {
+    val re = Regex("a")
+    val m = re.find(input = "abc")
+    println(message = "hi")
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "kotlin.text.Regex",
+                    BinaryClassKind::Class,
+                    vec![mk_binary_member(
+                        "find",
+                        true,
+                        None,
+                        &[("input", "CharSequence"), ("startIndex", "Int")],
+                        &[false, true],
+                        "MatchResult?",
+                    )],
+                ),
+                mk_binary_class(
+                    "kotlin.io.ConsoleKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "println",
+                        true,
+                        None,
+                        &[("message", "Any?")],
+                        &[false],
+                        "Unit",
+                    )],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 4, 19).expect("named arg input") {
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                assert_eq!(fqn, "kotlin.text.Regex");
+                assert_eq!(member_name.as_deref(), Some("find"));
+            }
+            other => panic!("expected Regex.find, got {other:?}"),
+        }
+        match resolve_at(&idx, fid, 5, 12).expect("named arg message") {
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                assert_eq!(fqn, "kotlin.io.ConsoleKt");
+                assert_eq!(member_name.as_deref(), Some("println"));
+            }
+            other => panic!("expected ConsoleKt.println, got {other:?}"),
+        }
+    }
+
+    /// #22: explicitly and wildcard-imported binary object/Companion member extensions resolve on
+    /// their import line and on literal/named receivers.
+    #[test]
+    fn binary_companion_member_extensions_resolve() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+import okio.ByteString.Companion.encodeUtf8
+import okio.ByteString.Companion.*
+fun test(s: String) {
+    val a = "hello".encodeUtf8()
+    val b = s.decodeHex()
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class("okio.ByteString", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class(
+                    "okio.ByteString.Companion",
+                    BinaryClassKind::Object,
+                    vec![
+                        mk_binary_member(
+                            "encodeUtf8",
+                            true,
+                            Some("String"),
+                            &[],
+                            &[],
+                            "okio.ByteString",
+                        ),
+                        mk_binary_member(
+                            "decodeHex",
+                            true,
+                            Some("String"),
+                            &[],
+                            &[],
+                            "okio.ByteString",
+                        ),
+                    ],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        // Import line: `import okio.ByteString.Companion.encodeUtf8` (final segment at col 33).
+        match resolve_at(&idx, fid, 1, 33).expect("import encodeUtf8") {
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                assert_eq!(fqn, "okio.ByteString.Companion");
+                assert_eq!(member_name.as_deref(), Some("encodeUtf8"));
+            }
+            other => panic!("expected Companion.encodeUtf8 import, got {other:?}"),
+        }
+        // Literal receiver through the explicit import.
+        match resolve_at(&idx, fid, 4, 20).expect("\"hello\".encodeUtf8()") {
+            ResolvedTarget::BinarySymbol { member_name, .. } => {
+                assert_eq!(member_name.as_deref(), Some("encodeUtf8"))
+            }
+            other => panic!("expected encodeUtf8, got {other:?}"),
+        }
+        // Named receiver through the wildcard import.
+        match resolve_at(&idx, fid, 5, 14).expect("s.decodeHex()") {
+            ResolvedTarget::BinarySymbol { member_name, .. } => {
+                assert_eq!(member_name.as_deref(), Some("decodeHex"))
+            }
+            other => panic!("expected decodeHex, got {other:?}"),
+        }
+    }
+
+    /// #131: a generic extension call result substitutes the function's own type parameters from
+    /// the receiver's type arguments, so members on the result resolve (including references/rename).
+    #[test]
+    fn generic_call_result_substitutes_receiver_type_arguments() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Thing { val member = 1 }
+class Box<K, V>(val key: K, val value: V)
+
+fun <K, V> Box<K, V>.extract(): V = value
+
+fun f(b: Box<String, Thing>) {
+    val x = b.extract()
+    val y = x.member
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 9, 14).expect("x.member") {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                assert_eq!(idx.decl(did).fqn, "p.Thing.member")
+            }
+            other => panic!("expected Thing.member, got {other:?}"),
+        }
+    }
+
+    /// #131: a generic call result binds its type parameter from a single argument expression so
+    /// `CompositionLocal.current` keeps the provided type and member navigation works.
+    #[test]
+    fn generic_single_argument_call_result_keeps_provided_type() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class ProvidableCompositionLocal<T> {
+    val current: T = TODO()
+}
+class BackgroundTheme {
+    val color = 1
+    val tonalElevation = 2
+}
+fun <T> staticCompositionLocalOf(default: () -> T): ProvidableCompositionLocal<T> = TODO()
+
+val LocalBackgroundTheme = staticCompositionLocalOf { BackgroundTheme() }
+
+fun f() {
+    val c = LocalBackgroundTheme.current.color
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 14, 41).expect("LocalBackgroundTheme.current.color") {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                assert_eq!(idx.decl(did).fqn, "p.BackgroundTheme.color")
+            }
+            other => panic!("expected BackgroundTheme.color, got {other:?}"),
+        }
+    }
+
+    fn cached_stdlib_jar() -> Option<std::path::PathBuf> {
+        let home = std::env::var("HOME").ok()?;
+        let root = std::path::PathBuf::from(home)
+            .join(".gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib");
+        let vers = std::fs::read_dir(root).ok()?;
+        let mut jars: Vec<std::path::PathBuf> = vers
+            .flatten()
+            .filter_map(|v| std::fs::read_dir(v.path()).ok())
+            .flatten()
+            .flatten()
+            .filter_map(|h| std::fs::read_dir(h.path()).ok())
+            .flatten()
+            .flatten()
+            .map(|f| f.path())
+            .filter(|p| {
+                let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                n.ends_with(".jar") && !n.ends_with("-sources.jar") && !n.ends_with("-all.jar")
+            })
+            .collect();
+        jars.sort();
+        jars.pop()
+    }
+
+    /// #46: a local `val` initialized from a default-imported stdlib top-level function must
+    /// keep the stdlib return type so member accesses on it resolve.
+    #[test]
+    fn infers_default_imported_stdlib_call_receivers() {
+        let Some(stdlib) = cached_stdlib_jar() else {
+            return;
+        };
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")").unwrap();
+        let app = root.join("app");
+        std::fs::create_dir_all(app.join("src/main/kotlin/p")).unwrap();
+        std::fs::write(app.join("build.gradle.kts"), "").unwrap();
+        let kt = app.join("src/main/kotlin/p/A.kt");
+        std::fs::write(
+            &kt,
+            r#"package p
+
+fun f() {
+    val xs = listOf(1, 2, 3)
+    val a = xs.size
+    val n = maxOf(1, 2)
+    val b = n.toLong()
+    println("$a $b")
+}
+"#,
+        )
+        .unwrap();
+
+        let mut idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        idx.binary = knav_binary::BinaryIndex::build(&[(stdlib, None)], None, None);
+        let fid = idx.file_id_for_path(&kt).unwrap();
+
+        for (line, col, name) in [(4u32, 15u32, "size"), (6, 14, "toLong")] {
+            match resolve_at(&idx, fid, line, col) {
+                Some(ResolvedTarget::BinarySymbol {
+                    member_name: Some(ref m),
+                    ..
+                }) => assert_eq!(m, name, "wrong member at {line}:{col}"),
+                other => panic!("expected binary {name} at {line}:{col}, got {other:?}"),
+            }
+        }
+    }
+
+    fn resolve_ws(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        line: u32,
+        col: u32,
+        expected: &str,
+    ) {
+        match resolve_at(idx, fid, line, col) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, expected, "wrong target at {line}:{col}")
+            }
+            other => panic!("expected {expected} at {line}:{col}, got {other:?}"),
+        }
+    }
+
+    /// #49 / #104: `apply`, `run` and `with` introduce workspace receivers as implicit dispatch
+    /// scopes, for both regular members and member extensions.
+    #[test]
+    fn apply_run_with_workspace_receivers_are_dispatch_scopes() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Host {
+    fun member(): Int = 1
+}
+fun Host.extMember(): Int = 2
+
+fun use(h: Host) {
+    h.apply {
+        member()
+        extMember()
+    }
+    h.run {
+        member()
+    }
+    with(h) {
+        member()
+        extMember()
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 9, 8, "p.Host.member");
+        resolve_ws(&idx, fid, 10, 8, "p.extMember");
+        resolve_ws(&idx, fid, 13, 8, "p.Host.member");
+        resolve_ws(&idx, fid, 16, 8, "p.Host.member");
+        resolve_ws(&idx, fid, 17, 8, "p.extMember");
+    }
+
+    /// Regression: the `with(x)` dispatch receiver must come from `x`, not from the last
+    /// occurrence before the cursor. `val x = o` inside the lambda used to hijack the receiver
+    /// and make `member()` resolve to `Other.member` (which also corrupted rename).
+    #[test]
+    fn with_receiver_is_not_hijacked_by_lambda_body_statements() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Host {
+    fun member(): Int = 1
+}
+class Other {
+    fun member(): Int = 2
+}
+fun use(h: Host, o: Other) {
+    with(h) {
+        val x = o
+        member()
+    }
+    with(o) {
+        val y = h
+        member()
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 11, 8, "p.Host.member");
+        resolve_ws(&idx, fid, 15, 8, "p.Other.member");
+    }
+
+    /// The `with(x)` receiver is the argument EXPRESSION, not its last identifier:
+    /// `with(make(o))` dispatches on `make`'s return type.
+    #[test]
+    fn with_receiver_uses_the_whole_argument_expression() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Host {
+    fun alpha(): Int = 1
+}
+class Other {
+    fun alpha(): Int = 2
+}
+fun make(x: Other): Host = Host()
+fun use(o: Other) {
+    with(make(o)) {
+        alpha()
+    }
+    with(o) {
+        alpha()
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 11, 8, "p.Host.alpha");
+        resolve_ws(&idx, fid, 14, 8, "p.Other.alpha");
+    }
+
+    /// The Strict unknown-receiver guard must not reject an arity-unambiguous extension.
+    #[test]
+    fn strict_unknown_receiver_keeps_arity_unambiguous_extension() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun <T> T.tag(): Int = 1
+fun String.tag(x: Int): Int = x
+
+fun use(v: Opaque) {
+    v.tag()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at_with_mode(&idx, fid, 6, 6, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                let recv = idx.decl(did).receiver_type.clone().unwrap_or_default();
+                assert!(
+                    recv.contains('T'),
+                    "expected the 0-arg generic extension, got receiver {recv}"
+                );
+            }
+            other => panic!("expected a workspace decl, got {other:?}"),
+        }
+    }
+
+    /// #65: a user-defined receiver-lambda parameter is a dispatch scope and wins over an outer
+    /// receiver with a same-named member.
+    #[test]
+    fn user_defined_receiver_lambda_is_dispatch_scope() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Builder {
+    fun logging(block: () -> Unit) {}
+    fun rules(block: () -> Unit) {}
+    fun config(block: () -> Unit) {}
+}
+
+fun build(init: Builder.() -> Unit): Unit = Builder().apply(init)
+
+class Outer {
+    fun config() {}
+    fun use() {
+        build {
+            logging { }
+            rules { }
+            config { }
+        }
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 14, 12, "p.Builder.logging");
+        resolve_ws(&idx, fid, 15, 12, "p.Builder.rules");
+        resolve_ws(&idx, fid, 16, 12, "p.Builder.config");
+    }
+
+    /// #50: context parameters and legacy context receivers are implicit dispatch scopes.
+    #[test]
+    fn context_parameters_and_legacy_context_receivers_are_dispatch_scopes() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Ctx {
+    fun hi(): Int = 1
+}
+
+context(c: Ctx)
+fun newContextParams() {
+    hi()
+}
+
+context(Ctx)
+fun legacyContextReceivers() {
+    hi()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 8, 4, "p.Ctx.hi");
+        resolve_ws(&idx, fid, 13, 4, "p.Ctx.hi");
+    }
+
+    /// #105: regular members (not only member extensions) of a receiver-lambda scope resolve.
+    #[test]
+    fn regular_members_of_receiver_lambda_scope_resolve() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class BoxScope {
+    val maxWidth: Int = 1
+}
+fun BoxWithConstraints(content: BoxScope.() -> Unit) {}
+
+fun use() {
+    BoxWithConstraints {
+        val w = maxWidth
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 9, 17, "p.BoxScope.maxWidth");
+    }
+
+    /// #106: `item` in a lazy scope resolves to `LazyListScope.item`, so `LazyItemScope`
+    /// members are in scope even when an unrelated same-named function exists.
+    #[test]
+    fn lazy_item_scope_members_resolve_despite_unrelated_item_function() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun use() {
+    LazyColumn {
+        item {
+            val w = fillParentMaxWidth
+        }
+    }
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "androidx.compose.foundation.lazy.LazyListScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member(
+                        "item",
+                        true,
+                        None,
+                        &[("content", "androidx.compose.foundation.lazy.LazyItemScope.() -> Unit")],
+                        &[],
+                        "Unit",
+                    )],
+                ),
+                mk_binary_class(
+                    "androidx.compose.foundation.lazy.LazyItemScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member(
+                        "fillParentMaxWidth",
+                        false,
+                        None,
+                        &[],
+                        &[],
+                        "Int",
+                    )],
+                ),
+                mk_binary_class(
+                    "androidx.compose.foundation.text.contextmenu.builder.TextContextMenuBuilderScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member("item", true, None, &[], &[], "Unit")],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 4, 8) {
+            Some(ResolvedTarget::BinarySymbol {
+                ref fqn,
+                ref member_name,
+            }) => {
+                assert_eq!(fqn, "androidx.compose.foundation.lazy.LazyListScope");
+                assert_eq!(member_name.as_deref(), Some("item"));
+            }
+            other => panic!("expected LazyListScope.item, got {other:?}"),
+        }
+        match resolve_at(&idx, fid, 5, 21) {
+            Some(ResolvedTarget::BinarySymbol {
+                ref fqn,
+                ref member_name,
+            }) => {
+                assert_eq!(fqn, "androidx.compose.foundation.lazy.LazyItemScope");
+                assert_eq!(member_name.as_deref(), Some("fillParentMaxWidth"));
+            }
+            other => panic!("expected LazyItemScope.fillParentMaxWidth, got {other:?}"),
+        }
+    }
+
+    /// #110: inherited instance members of `object` / `companion object` qualifiers resolve.
+    #[test]
+    fn object_and_companion_inherited_members_resolve_via_type_qualifier() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+open class Base0 { open fun hello(): String = "base" }
+
+object Singleton : Base0() {
+    fun own() {}
+}
+
+class Host {
+    companion object : Base0()
+}
+
+fun use() {
+    Singleton.hello()
+    Host.hello()
+    Host.Companion.hello()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 13, 14, "p.Base0.hello");
+        resolve_ws(&idx, fid, 14, 9, "p.Base0.hello");
+        resolve_ws(&idx, fid, 15, 19, "p.Base0.hello");
+    }
+
+    /// #64: source enums expose the implicit `Enum` members and generated statics.
+    #[test]
+    fn source_enum_exposes_enum_members_and_generated_statics() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+enum class Color {
+    RED, GREEN;
+    fun ordinalPlus(): Int = this.ordinal
+}
+
+fun test(c: Color) {
+    val n = c.name
+    val o = c.ordinal
+    val cmp = c.compareTo(Color.RED)
+    val vs = Color.values()
+    val vo = Color.valueOf("RED")
+    val es = Color.entries
+    val names = Color.entries.map { it.name }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let expect_member =
+            |line: u32, col: u32, member: &str| match resolve_at(&idx, fid, line, col) {
+                Some(ResolvedTarget::BinarySymbol {
+                    member_name: Some(ref m),
+                    ..
+                }) => assert_eq!(m, member, "wrong member at {line}:{col}"),
+                other => panic!("expected {member} at {line}:{col}, got {other:?}"),
+            };
+        expect_member(4, 36, "ordinal");
+        expect_member(8, 14, "name");
+        expect_member(9, 14, "ordinal");
+        expect_member(10, 16, "compareTo");
+        expect_member(11, 19, "values");
+        expect_member(12, 19, "valueOf");
+        expect_member(13, 19, "entries");
+        // `entries` carries the enum element type, so `it.name` resolves to the enum's implicit member.
+        expect_member(14, 40, "name");
+    }
+
+    /// #105: regular binary members of a decoded lambda receiver (`flow { emit(...) }`) resolve.
+    #[test]
+    fn regular_binary_members_of_lambda_receiver_scope_resolve() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+import kotlinx.coroutines.flow.flow
+
+fun use() {
+    flow {
+        emit(1)
+    }
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "kotlinx.coroutines.flow.FlowCollector",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member(
+                        "emit",
+                        true,
+                        None,
+                        &[("value", "Any?")],
+                        &[],
+                        "Unit",
+                    )],
+                ),
+                mk_binary_class(
+                    "kotlinx.coroutines.flow.FlowKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "flow",
+                        true,
+                        None,
+                        &[(
+                            "block",
+                            "kotlinx.coroutines.flow.FlowCollector<T>.() -> Unit",
+                        )],
+                        &[],
+                        "kotlinx.coroutines.flow.Flow<T>",
+                    )],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 5, 8) {
+            Some(ResolvedTarget::BinarySymbol {
+                ref fqn,
+                ref member_name,
+            }) => {
+                assert_eq!(fqn, "kotlinx.coroutines.flow.FlowCollector");
+                assert_eq!(member_name.as_deref(), Some("emit"));
+            }
+            other => panic!("expected FlowCollector.emit, got {other:?}"),
+        }
+    }
+    /// Rename/reference correctness package: secondary-constructor named arguments and Java
+    /// anonymous class bodies (subtype of the instantiated type).
+    #[test]
+    fn rename_package_secondary_ctor_named_args_and_java_anonymous_body() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/p");
+        let jv = root.join("app/src/main/java/p");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::create_dir_all(&jv).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let sec = r#"package p
+
+class Sec {
+    constructor(name: String) {
+        println(name)
+    }
+}
+
+fun makeSec() = Sec(name = "x")
+"#;
+        std::fs::write(kt.join("Sec.kt"), sec).unwrap();
+        std::fs::write(
+            jv.join("JavaShape.java"),
+            "package p;\n\npublic interface JavaShape {\n    double area();\n}\n",
+        )
+        .unwrap();
+        let anon = r#"package p;
+
+public class JavaAnon {
+    public JavaShape make() {
+        return new JavaShape() {
+            @Override
+            public double area() { return 3.0; }
+        };
+    }
+}
+"#;
+        std::fs::write(jv.join("JavaAnon.java"), anon).unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let sfid = idx.file_id_for_path(&kt.join("Sec.kt")).unwrap();
+        let afid = idx.file_id_for_path(&jv.join("JavaAnon.java")).unwrap();
+
+        // Secondary-constructor named argument is renamed together with the parameter.
+        let edits = plan_rename(&idx, sfid, 3, 16, "label").expect("secondary ctor param rename");
+        assert!(
+            edits.iter().any(|e| e.span.start_line == 8),
+            "named argument site missing: {edits:?}"
+        );
+
+        // Java anonymous class body is a subtype of JavaShape, so its override is referenced.
+        let shape_fid = idx.file_id_for_path(&jv.join("JavaShape.java")).unwrap();
+        let refs = find_references(&idx, shape_fid, 3, 11, true);
+        assert!(
+            refs.iter().any(|r| r.file_id == afid),
+            "anonymous Java override missing: {refs:?}"
+        );
+    }
+
+
+
+    fn resolve_nth(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        name: &str,
+        nth: usize,
+    ) -> Option<ResolvedTarget> {
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == name)
+            .nth(nth)?
+            .clone();
+        resolve_occurrence(idx, fid, &occ)
+    }
+
+    fn expect_binary(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        name: &str,
+        nth: usize,
+        expected_fqn: &str,
+        expected_member: &str,
+    ) {
+        match resolve_nth(idx, fid, name, nth) {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                assert_eq!(fqn, expected_fqn, "{name} owner");
+                assert_eq!(member_name.as_deref(), Some(expected_member), "{name} member");
+            }
+            other => panic!("expected binary {expected_fqn}.{expected_member}, got {other:?}"),
+        }
+    }
+
+    fn any_class() -> BinaryClass {
+        mk_binary_class(
+            "kotlin.Any",
+            BinaryClassKind::Class,
+            vec![
+                mk_binary_member("hashCode", true, None, &[], &[], "kotlin.Int"),
+                mk_binary_member("toString", true, None, &[], &[], "kotlin.String"),
+                mk_binary_member(
+                    "equals",
+                    true,
+                    None,
+                    &[("other", "kotlin.Any?")],
+                    &[],
+                    "kotlin.Boolean",
+                ),
+            ],
+        )
+    }
+
+    /// #134: workspace classes have the implicit `Any` supertype, so `hashCode`/`toString`/`equals`
+    /// resolve just like on binary classes.
+    #[test]
+    fn workspace_classes_expose_implicit_any_members() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class UserRepo
+fun f(u: UserRepo) {
+    u.hashCode()
+    u.toString()
+    u.equals(u)
+}
+"#,
+        )]);
+        add_binary_classes(&mut idx, vec![any_class()]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        expect_binary(&idx, fid, "hashCode", 0, "kotlin.Any", "hashCode");
+        expect_binary(&idx, fid, "toString", 0, "kotlin.Any", "toString");
+        expect_binary(&idx, fid, "equals", 0, "kotlin.Any", "equals");
+    }
+
+    /// #51: member lookup on a generic type parameter consults its upper bound (workspace and
+    /// binary), falling back to the implicit `Any?` bound.
+    #[test]
+    fn type_parameter_members_use_upper_bounds_and_any() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+interface Animal {
+    fun speak(): String
+}
+
+fun <A : Animal> hello(a: A): String = a.speak()
+fun <T> identityHash(x: T): Int = x.hashCode()
+fun <T : CharSequence> firstLen(s: T): Int = s.length
+
+class Box<K>(val k: K) {
+    fun describe(): String = k.toString()
+}
+"#,
+        )]);
+        let mut char_seq = mk_binary_class("kotlin.CharSequence", BinaryClassKind::Interface, vec![
+            mk_binary_member("length", false, None, &[], &[], "kotlin.Int"),
+        ]);
+        char_seq.super_fqn = Some("kotlin.Any".to_string());
+        add_binary_classes(&mut idx, vec![any_class(), char_seq]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+
+        match resolve_nth(&idx, fid, "speak", 1) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Animal.speak")
+            }
+            other => panic!("expected Animal.speak, got {other:?}"),
+        }
+        expect_binary(&idx, fid, "hashCode", 0, "kotlin.Any", "hashCode");
+        expect_binary(&idx, fid, "length", 0, "kotlin.CharSequence", "length");
+        // Class-level type parameter `Box<K>`.
+        expect_binary(&idx, fid, "toString", 0, "kotlin.Any", "toString");
+    }
+
+    /// #23: a workspace subclass of a binary class resolves inherited binary members both
+    /// qualified (`e.printStackTrace()`) and unqualified inside the class (`message`).
+    #[test]
+    fn workspace_subclass_resolves_inherited_binary_members() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class MyEx(msg: String) : RuntimeException(msg) {
+    fun info() = message
+}
+fun use(e: MyEx) { e.printStackTrace() }
+"#,
+        )]);
+        let throwable = mk_binary_class(
+            "java.lang.Throwable",
+            BinaryClassKind::Class,
+            vec![
+                mk_binary_member("message", false, None, &[], &[], "kotlin.String"),
+                mk_binary_member("printStackTrace", true, None, &[], &[], "kotlin.Unit"),
+            ],
+        );
+        let mut runtime = mk_binary_class(
+            "java.lang.RuntimeException",
+            BinaryClassKind::Class,
+            vec![],
+        );
+        runtime.super_fqn = Some("java.lang.Throwable".to_string());
+        add_binary_classes(&mut idx, vec![throwable, runtime]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        expect_binary(&idx, fid, "message", 0, "java.lang.Throwable", "message");
+        expect_binary(
+            &idx,
+            fid,
+            "printStackTrace",
+            0,
+            "java.lang.Throwable",
+            "printStackTrace",
+        );
+    }
+
+    /// #59: static/companion access through an `actual typealias` follows the alias RHS.
+    #[test]
+    fn actual_typealias_static_member_resolves() {
+        let (tmp, mut idx) = build_single_file(&[
+            (
+                "app/src/commonMain/kotlin/p/Date.kt",
+                "package p\nexpect class Date\n",
+            ),
+            (
+                "app/src/jvmMain/kotlin/p/Date.jvm.kt",
+                r#"package p
+import java.util.GregorianCalendar
+actual typealias Date = GregorianCalendar
+fun use() { Date.getInstance() }
+"#,
+            ),
+        ]);
+        let mut cal = mk_binary_class(
+            "java.util.GregorianCalendar",
+            BinaryClassKind::Class,
+            vec![BinaryMember::new(
+                "getInstance",
+                true,
+                true,
+                false,
+                false,
+                false,
+                false,
+                None,
+                vec![],
+                vec![],
+                &[],
+                "java.util.GregorianCalendar",
+            )],
+        );
+        cal.super_fqn = Some("kotlin.Any".to_string());
+        add_binary_classes(&mut idx, vec![any_class(), cal]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/jvmMain/kotlin/p/Date.jvm.kt"))
+            .unwrap();
+        expect_binary(
+            &idx,
+            fid,
+            "getInstance",
+            0,
+            "java.util.GregorianCalendar",
+            "getInstance",
+        );
+    }
+
+    /// #24: an unimported cross-package extension `fun <T> T.check(...)` must never shadow an
+    /// explicitly imported `check(...)` inside a class (enclosing-type extension lookup must
+    /// enforce strict imports).
+    #[test]
+    fn unimported_extension_does_not_shadow_imported_function_in_class() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/q/Checks.kt",
+                "package q\n\nfun check(flag: Boolean): Int = if (flag) 1 else 0\n",
+            ),
+            (
+                "app/src/main/kotlin/r/Ext.kt",
+                "package r\n\nfun <T> T.check(flag: Boolean) {}\n",
+            ),
+            (
+                "app/src/main/kotlin/p/Host.kt",
+                "package p\n\nimport q.check\n\nclass Host {\n    fun use() {\n        check(true)\n    }\n}\n",
+            ),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Host.kt"))
+            .unwrap();
+        // Occurrence 0 is the `check` import reference, occurrence 1 is the call site.
+        match resolve_nth(&idx, fid, "check", 1) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "q.check", "unimported r.check shadowed q.check")
+            }
+            other => panic!("expected q.check, got {other:?}"),
+        }
+    }
+
+    /// #60: an explicit import that cannot be resolved must not fall back to an unrelated
+    /// same-named binary symbol in another package.
+    #[test]
+    fn unresolvable_explicit_import_does_not_fall_back_globally() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+import com.squareup.kotlinpoet.BOOLEAN
+
+val x = BOOLEAN
+"#,
+        )]);
+        let mut primitive = mk_binary_class(
+            "org.jetbrains.kotlin.gradle.internal.descriptors.PrimitiveKind",
+            BinaryClassKind::Object,
+            vec![mk_binary_member("BOOLEAN", false, None, &[], &[], "kotlin.Any")],
+        );
+        primitive.super_fqn = Some("kotlin.Any".to_string());
+        add_binary_classes(&mut idx, vec![any_class(), primitive]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        assert!(
+            resolve_nth(&idx, fid, "BOOLEAN", 1).is_none(),
+            "explicit unresolved import must not jump to PrimitiveKind.BOOLEAN"
+        );
+    }
+
+    /// #61: Java calling a Kotlin top-level extension through `<File>Kt` binds to the workspace
+    /// facade, not an unrelated same-named binary facade.
+    #[test]
+    fn java_call_to_workspace_kotlin_file_facade_resolves() {
+        let (tmp, mut idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/net/ext/Context.kt",
+                r#"package net.ext
+
+fun navigateTo(destination: String) = destination.length
+"#,
+            ),
+            (
+                "app/src/main/java/use/Helper.java",
+                r#"package use;
+import net.ext.ContextKt;
+public class Helper {
+    int go() { return ContextKt.navigateTo("x"); }
+}
+"#,
+            ),
+        ]);
+        let mut androidx_facade = mk_binary_class(
+            "androidx.core.content.ContextKt",
+            BinaryClassKind::FileFacade,
+            vec![mk_binary_member(
+                "navigateTo",
+                true,
+                None,
+                &[("destination", "android.content.Context")],
+                &[],
+                "kotlin.Unit",
+            )],
+        );
+        androidx_facade.super_fqn = Some("kotlin.Any".to_string());
+        add_binary_classes(&mut idx, vec![any_class(), androidx_facade]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/use/Helper.java"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "navigateTo", 0) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                idx.decl(did).fqn,
+                "net.ext.navigateTo",
+                "must not bind androidx ContextKt"
+            ),
+            other => panic!("expected workspace facade member, got {other:?}"),
+        }
+    }
+
+    /// #63: Java array `.length` resolves for declared fields and locals (`String[]`, `int[]`).
+    #[test]
+    fn java_array_length_resolves() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/java/p/Arrays.java",
+            r#"package p;
+public class Arrays {
+    String[] urls;
+    int[] counts;
+    int size() {
+        int[] local = counts;
+        return urls.length + counts.length + local.length;
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Arrays.java"))
+            .unwrap();
+        for nth in 0..3 {
+            match resolve_nth(&idx, fid, "length", nth) {
+                Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                    assert_eq!(fqn, "kotlin.Array");
+                    assert_eq!(member_name.as_deref(), Some("size"));
+                }
+                other => panic!("array length {nth} unresolved: {other:?}"),
+            }
+        }
+    }
+
+    /// #102: Java -> Kotlin JVM synthetic members (`getX`/`setX`/`isX`, `INSTANCE`,
+    /// `componentN`, `@get:JvmName`).
+    #[test]
+    fn java_to_kotlin_synthetic_members_resolve() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Model.kt",
+                r#"package p
+
+class Box {
+    val value: Int = 1
+    var mut: String = "m"
+    val active: Boolean = true
+}
+
+object Singleton {
+    fun hello(): Int = 1
+}
+
+data class Data(val a: Int, val b: String)
+
+class Props {
+    @get:JvmName("renamed")
+    val original: Int = 2
+}
+
+val topProp: Int = 3
+"#,
+            ),
+            (
+                "app/src/main/java/p/User.java",
+                r#"package p;
+public class User {
+    int use() {
+        Box b = new Box();
+        int v = b.getValue();
+        b.setMut("x");
+        String m = b.getMut();
+        boolean on = b.isActive();
+        int h = Singleton.INSTANCE.hello();
+        Data d = new Data(1, "b");
+        int a = d.getA();
+        int c = d.component1();
+        int r = new Props().renamed();
+        int tp = ModelKt.getTopProp();
+        return v + m.length() + h + a + c + r + tp + (on ? 1 : 0);
+    }
+}
+"#,
+            ),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/User.java"))
+            .unwrap();
+        for (name, expected) in [
+            ("getValue", "p.Box.value"),
+            ("setMut", "p.Box.mut"),
+            ("getMut", "p.Box.mut"),
+            ("isActive", "p.Box.active"),
+            ("getA", "p.Data.a"),
+            ("component1", "p.Data.a"),
+            ("renamed", "p.Props.original"),
+            ("getTopProp", "p.topProp"),
+        ] {
+            match resolve_nth(&idx, fid, name, 0) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, expected, "{name}")
+                }
+                other => panic!("expected {expected} for {name}, got {other:?}"),
+            }
+        }
+        match resolve_nth(&idx, fid, "INSTANCE", 0) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Singleton")
+            }
+            other => panic!("expected p.Singleton for INSTANCE, got {other:?}"),
+        }
+        match resolve_nth(&idx, fid, "hello", 0) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Singleton.hello")
+            }
+            other => panic!("expected Singleton.hello, got {other:?}"),
+        }
+
+        // Java getter call sites participate in references and rename of the Kotlin property.
+        let kfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Model.kt"))
+            .unwrap();
+        let value_decl = idx
+            .file(kfid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "value" && o.kind == knav_syntax::OccKind::DeclName)
+            .cloned()
+            .expect("value declaration occurrence");
+        let refs = find_references(
+            &idx,
+            kfid,
+            value_decl.span.start_line,
+            value_decl.span.start_col,
+            true,
+        );
+        assert!(
+            refs.iter().any(|r| r.file_id == fid),
+            "Java getValue caller missing from references: {refs:?}"
+        );
+        let edits = plan_rename(
+            &idx,
+            kfid,
+            value_decl.span.start_line,
+            value_decl.span.start_col,
+            "amount",
+        )
+        .expect("rename Kotlin property with Java getter caller");
+        assert!(
+            edits.iter().any(|e| e.new_text == "getAmount"),
+            "Java accessor not renamed: {edits:?}"
+        );
+        assert!(edits.len() >= 2, "expected Kotlin + Java edits: {edits:?}");
+
+        // Renaming a property whose Java call site uses @get:JvmName must be refused, not
+        // silently leave the Java accessor behind.
+        let original_decl = idx
+            .file(kfid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "original" && o.kind == knav_syntax::OccKind::DeclName)
+            .cloned()
+            .expect("original declaration occurrence");
+        assert!(
+            plan_rename(
+                &idx,
+                kfid,
+                original_decl.span.start_line,
+                original_decl.span.start_col,
+                "renamedProp",
+            )
+            .is_err(),
+            "@JvmName accessor rename must be refused"
+        );
+    }
+
+    fn occ_pos(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        name: &str,
+        kind: Option<knav_syntax::OccKind>,
+        qual: Option<&str>,
+        nth: usize,
+    ) -> (u32, u32) {
+        idx.file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| {
+                o.name == name
+                    && kind.map_or(true, |k| o.kind == k)
+                    && qual.map_or(true, |q| {
+                        o.qualifier_chain.first().map(String::as_str) == Some(q)
+                    })
+            })
+            .nth(nth)
+            .map(|o| (o.span.start_line, o.span.start_col))
+            .unwrap_or_else(|| panic!("missing occurrence {name} kind={kind:?} qual={qual:?}"))
+    }
+
+    fn resolve_occ(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        name: &str,
+        kind: Option<knav_syntax::OccKind>,
+        qual: Option<&str>,
+        nth: usize,
+        mode: ResolveMode,
+    ) -> Option<ResolvedTarget> {
+        let (line, col) = occ_pos(idx, fid, name, kind, qual, nth);
+        resolve_at_with_mode(idx, fid, line, col, mode)
+    }
+
+    fn local_type(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        name: &str,
+    ) -> Option<TypeExpr> {
+        let file = idx.file(fid);
+        let lb = file.summary.locals.iter().rev().find(|l| l.name == name)?;
+        let enclosing = file
+            .summary
+            .decls
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.full_span.contains_byte(lb.decl_span.start_byte))
+            .min_by_key(|(_, d)| d.full_span.len())
+            .map(|(i, _)| i as u32);
+        resolve::infer_local_binding_type(idx, fid, lb, enclosing, 0)
+    }
+
+    /// #113: star projections erase to `Any?` instead of leaking the literal `*`.
+    #[test]
+    fn star_projection_members_erase_to_any() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Box<out T>(val value: T)
+fun use(b: Box<*>) {
+    val sv = b.value
+    sv.toString()
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "kotlin.Any",
+                BinaryClassKind::Class,
+                vec![
+                    mk_binary_member("toString", true, None, &[], &[], "String"),
+                    mk_binary_member("hashCode", true, None, &[], &[], "Int"),
+                ],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let ty = local_type(&idx, fid, "sv").expect("sv inferred type");
+        assert_eq!(ty.simple_base(), "Any");
+        assert!(ty.nullable, "star projection should be Any?: {}", ty.format());
+        assert!(!ty.format().contains('*'));
+        assert_eq!(TypeExpr::parse("*").format(), "Any?");
+        assert_eq!(
+            TypeExpr::parse("List<*>").unwrap_element_type().unwrap().format(),
+            "Any?"
+        );
+        assert_eq!(
+            TypeExpr::parse("Map<*, *>").unwrap_element_type().unwrap().format(),
+            "Any?"
+        );
+        match resolve_occ(
+            &idx,
+            fid,
+            "toString",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("sv"),
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::BinarySymbol { member_name, .. }) => {
+                assert_eq!(member_name.as_deref(), Some("toString"))
+            }
+            other => panic!("expected Any.toString, got {other:?}"),
+        }
+    }
+
+    /// #69: an explicit receiver argument counts toward the arity of `Receiver.() -> A`.
+    #[test]
+    fn receiver_function_type_call_counts_receiver_arity() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Rec
+fun call(fa: Rec.() -> Int) {
+    fa(Rec())
+}
+fun call2(fb: Rec.(Int) -> String) {
+    fb(Rec(), 1)
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for name in ["fa", "fb"] {
+            match resolve_occ(
+                &idx,
+                fid,
+                name,
+                Some(knav_syntax::OccKind::Call),
+                None,
+                0,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::LocalVar { name: n, .. }) => assert_eq!(n, name),
+                other => panic!("expected local {name}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #71: `nullable ?: fallback` infers the non-null left type, never an unrelated global.
+    #[test]
+    fn elvis_initializer_infers_non_null_receiver() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Account { val id: String = "a" }
+class Other { val id: Int = 0 }
+class Holder {
+    val account: Account? = null
+    fun f() {
+        val a = account ?: return
+        println(a.id)
+        val b = account ?: Other()
+        println(b.id)
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for local in ["a", "b"] {
+            let ty = local_type(&idx, fid, local).expect("elvis local type");
+            assert_eq!(ty.simple_base(), "Account", "{local}: {}", ty.format());
+            assert!(!ty.nullable, "{local} should be non-null: {}", ty.format());
+            match resolve_occ(
+                &idx,
+                fid,
+                "id",
+                Some(knav_syntax::OccKind::MemberAccess),
+                Some(local),
+                0,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, "p.Account.id")
+                }
+                other => panic!("expected Account.id for {local}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #68: a bean-getter alias must never shadow an exact same-package declaration.
+    #[test]
+    fn bean_getter_fallback_does_not_shadow_real_declarations() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Option {
+    fun isNone(): Boolean = true
+    fun f() { println(None) }
+}
+object None
+class Result {
+    companion object { val failure: Result = Result() }
+    fun isFailure(): Boolean = false
+    fun g() { println(failure) }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "None",
+            Some(knav_syntax::OccKind::SimpleRef),
+            None,
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "p.None"),
+            other => panic!("None must resolve to p.None, got {other:?}"),
+        }
+        match resolve_occ(
+            &idx,
+            fid,
+            "failure",
+            Some(knav_syntax::OccKind::SimpleRef),
+            None,
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "failure")
+            }
+            other => panic!("failure must resolve to the companion property, got {other:?}"),
+        }
+    }
+
+    /// #70: Strict mode resolves `it.member()` inside `also { }` exactly like Lenient.
+    #[test]
+    fn strict_resolves_implicit_it_of_also() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Option {
+    fun isNone(): Boolean = true
+    fun f() { also { it.isNone() } }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let strict = resolve_occ(
+            &idx,
+            fid,
+            "isNone",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("it"),
+            0,
+            ResolveMode::Strict,
+        );
+        let lenient = resolve_occ(
+            &idx,
+            fid,
+            "isNone",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("it"),
+            0,
+            ResolveMode::Lenient,
+        );
+        match (strict, lenient) {
+            (Some(ResolvedTarget::WorkspaceDecl(a)), Some(ResolvedTarget::WorkspaceDecl(b))) => {
+                assert_eq!(a, b);
+                assert_eq!(idx.decl(a).fqn, "p.Option.isNone");
+            }
+            other => panic!("Strict/Lenient mismatch for also {{ it.isNone() }}: {other:?}"),
+        }
+    }
+
+    /// #48: local function calls resolve, so references/rename include every call site.
+    #[test]
+    fn local_function_calls_resolve_and_rename() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+fun host(): Int {
+    fun compute(a: Int): Int = a + 1
+    return compute(1)
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "compute",
+            Some(knav_syntax::OccKind::Call),
+            None,
+            0,
+            ResolveMode::Strict,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "compute")
+            }
+            other => panic!("local function call unresolved: {other:?}"),
+        }
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "compute",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let edits = plan_rename(&idx, fid, line, col, "compute2").expect("rename local fn");
+        assert!(edits.len() >= 2, "rename missed call site: {edits:?}");
+        assert!(
+            edits.iter().any(|e| e.new_text == "compute2" && e.span.start_line != line),
+            "rename did not touch the call site: {edits:?}"
+        );
+    }
+
+    /// #66: labeled `this@Label` references resolve to their labeled declaration/receiver.
+    #[test]
+    fn labeled_this_references_resolve() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Outer {
+    inner class Inner {
+        fun f() {
+            println(this@Outer)
+            println(this@Inner)
+        }
+    }
+    fun g() { println(this@Outer) }
+}
+fun String.ext() { println(this@ext) }
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (label, expected) in [
+            ("this@Outer", "p.Outer"),
+            ("this@Inner", "p.Outer.Inner"),
+            ("this@ext", "p.ext"),
+        ] {
+            match resolve_occ(
+                &idx,
+                fid,
+                label,
+                Some(knav_syntax::OccKind::SimpleRef),
+                None,
+                0,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, expected, "{label}")
+                }
+                other => panic!("{label} unresolved: {other:?}"),
+            }
+        }
+    }
+
+    /// #114: `this(...)` / `super(...)` constructor delegation keywords are references.
+    #[test]
+    fn constructor_delegation_keywords_resolve() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Person(val name: String) {
+    val age: Int
+    constructor(name: String, age: Int) : this(name) {
+        this.age = age
+    }
+}
+open class B0 { constructor(x: Int) {} constructor() {} }
+class S0 : B0 {
+    constructor(y: Int) : super(y)
+    constructor() : super()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "this",
+            Some(knav_syntax::OccKind::Call),
+            None,
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "Person"),
+            other => panic!("this(...) delegation unresolved: {other:?}"),
+        }
+        for nth in [0, 1] {
+            match resolve_occ(
+                &idx,
+                fid,
+                "super",
+                Some(knav_syntax::OccKind::Call),
+                None,
+                nth,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).name, "B0")
+                }
+                other => panic!("super(...) delegation {nth} unresolved: {other:?}"),
+            }
+        }
+    }
+
+    /// #111: operator conventions (`plus`, `get`, `compareTo`, `unaryMinus`, `iterator`/`next`)
+    /// are inferred from their convention member's result type.
+    #[test]
+    fn operator_convention_results_are_inferred() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Vec(val x: Int, val y: Int) {
+    operator fun plus(o: Vec): Vec = this
+    operator fun get(i: Int): Int = i
+    operator fun compareTo(o: Vec): Int = 0
+    operator fun unaryMinus(): Vec = this
+    operator fun iterator(): Iter = Iter()
+}
+class Iter {
+    fun hasNext(): Boolean = false
+    fun next(): Int = 0
+}
+fun Int.describe(): String = "i"
+fun Boolean.flip(): Boolean = !this
+fun use(a: Vec, b: Vec) {
+    val c = a + b
+    val d = a[0]
+    val f = a < b
+    val g = -a
+    for (item in a) {
+        item.describe()
+    }
+    c.y
+    d.describe()
+    f.flip()
+    g.x
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (local, expected) in [
+            ("c", "Vec"),
+            ("d", "Int"),
+            ("f", "Boolean"),
+            ("g", "Vec"),
+            ("item", "Int"),
+        ] {
+            let ty = local_type(&idx, fid, local)
+                .unwrap_or_else(|| panic!("{local} type not inferred"));
+            assert_eq!(ty.simple_base(), expected, "{local}: {}", ty.format());
+        }
+        for (member, qual, expected) in [
+            ("y", "c", "y"),
+            ("describe", "d", "describe"),
+            ("flip", "f", "flip"),
+            ("x", "g", "x"),
+        ] {
+            match resolve_occ(
+                &idx,
+                fid,
+                member,
+                None,
+                Some(qual),
+                0,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).name, expected, "{qual}.{member}")
+                }
+                other => panic!("{qual}.{member} unresolved: {other:?}"),
+            }
+        }
+    }
+
+    /// #75: the backward qualifier scanner must be UTF-8-safe when a non-ASCII identifier
+    /// immediately precedes `<...>` or `@label` (previously panicked on a non-char boundary).
+    #[test]
+    fn qualifier_scanner_is_utf8_safe_before_angle_and_at() {
+        // `ééé<Int>(` -- the `super` lookback is 5 bytes wide, which used to land inside `é`.
+        let chain = crate::completion::scan_qualifier_chain_backward("ééé<Int>(", 11);
+        assert!(chain.is_empty(), "unexpected chain: {chain:?}");
+        // `éés@x(` -- the `this@` lookback is 4 bytes wide, which used to land inside `é`.
+        let chain = crate::completion::scan_qualifier_chain_backward("éés@x(", 7);
+        assert_eq!(chain, vec!["x".to_string()]);
+        // Sanity: ASCII forms still work.
+        assert_eq!(
+            crate::completion::scan_qualifier_chain_backward("super<Base>(", 11),
+            vec!["super<Base>".to_string()]
+        );
+        assert_eq!(
+            crate::completion::scan_qualifier_chain_backward("this@Outer.x(", 12),
+            vec!["this@Outer".to_string(), "x".to_string()]
+        );
+    }
+
+    fn decl_named(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        name: &str,
+        nth: usize,
+    ) -> knav_index::DeclId {
+        idx.file(fid)
+            .summary
+            .decls
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.name == name)
+            .nth(nth)
+            .map(|(i, _)| knav_index::DeclId {
+                file: fid,
+                idx: i as u32,
+            })
+            .unwrap_or_else(|| panic!("missing declaration {name}#{nth}"))
+    }
+
+    /// #117: `actual typealias Clock = RealClock` unifies Clock/RealClock members, and
+    /// `actual class Widget` is an implementation of `expect class Widget`.
+    #[test]
+    fn kmp_actual_typealias_and_actual_members_unify() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/commonMain/kotlin/p/Clock.kt",
+                r#"package p
+
+expect class Clock {
+    fun tick(): Long
+}
+
+fun readClock(c: Clock): Long = c.tick()
+
+expect class Widget {
+    fun draw(): String
+}
+"#,
+            ),
+            (
+                "app/src/jvmMain/kotlin/p/ClockJvm.kt",
+                r#"package p
+
+class RealClock {
+    fun tick(): Long = 7L
+}
+
+actual typealias Clock = RealClock
+
+actual class Widget {
+    actual fun draw(): String = "w"
+}
+"#,
+            ),
+        ]);
+        let common = idx
+            .file_id_for_path(&tmp.path().join("app/src/commonMain/kotlin/p/Clock.kt"))
+            .unwrap();
+        let jvm = idx
+            .file_id_for_path(&tmp.path().join("app/src/jvmMain/kotlin/p/ClockJvm.kt"))
+            .unwrap();
+        let expect_tick = decl_named(&idx, common, "tick", 0);
+        let real_tick = decl_named(&idx, jvm, "tick", 0);
+        let expect_draw = decl_named(&idx, common, "draw", 0);
+        let actual_draw = decl_named(&idx, jvm, "draw", 0);
+
+        assert!(
+            find_implementations_for_decl(&idx, expect_tick).contains(&real_tick),
+            "expect Clock.tick must be implemented by RealClock.tick"
+        );
+        let refs = find_references_for_decl(&idx, real_tick, false);
+        assert!(
+            refs.iter().any(|r| r.file_id == common),
+            "RealClock.tick references must include commonMain c.tick(): {refs:?}"
+        );
+        assert!(
+            find_implementations_for_decl(&idx, expect_draw).contains(&actual_draw),
+            "expect Widget.draw must be implemented by actual Widget.draw"
+        );
+    }
+
+    /// #118: hierarchy and implementation on a typealias follow the alias target.
+    #[test]
+    fn typealias_root_hierarchy_and_implementations_follow_target() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Alias.kt",
+            r#"package p
+
+interface Named {
+    fun render(): String
+}
+
+typealias NamedAlias = Named
+
+class AliasNamed : NamedAlias {
+    override fun render(): String = "a"
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Alias.kt"))
+            .unwrap();
+        let named = decl_named(&idx, fid, "Named", 0);
+        let alias = decl_named(&idx, fid, "NamedAlias", 0);
+        let alias_named = decl_named(&idx, fid, "AliasNamed", 0);
+
+        assert!(
+            type_hierarchy_supertypes(&idx, alias).contains(&named),
+            "typealias supertypes must expand to Named"
+        );
+        assert!(
+            type_hierarchy_subtypes(&idx, alias).contains(&alias_named),
+            "typealias subtypes must include AliasNamed"
+        );
+        assert!(
+            find_implementations_for_decl(&idx, alias)
+                .iter()
+                .any(|d| idx.decl(*d).name == "render"),
+            "typealias implementations must include Named.render overrides"
+        );
+    }
+
+    /// #124: R references are one global namespace per resource name, not per caller module.
+    #[test]
+    fn android_resource_references_are_not_partitioned_by_namespace() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app", ":lib")"#)
+            .unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/a")).unwrap();
+        std::fs::create_dir_all(root.join("lib/src/main/kotlin/b")).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::create_dir_all(root.join("lib/src/main/res/values")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { namespace = "com.example.app" }
+dependencies { implementation(project(":lib")) }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("lib/build.gradle.kts"),
+            r#"android { namespace = "com.example.lib" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values/strings.xml"),
+            r#"<resources><string name="cancel">Cancel</string></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("lib/src/main/res/values/strings.xml"),
+            r#"<resources><string name="cancel">Cancel</string></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/kotlin/a/A.kt"),
+            "package a\nfun use() = R.string.cancel\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("lib/src/main/kotlin/b/B.kt"),
+            "package b\nfun use() = R.string.cancel\n",
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let app = idx
+            .file_id_for_path(&root.join("app/src/main/kotlin/a/A.kt"))
+            .unwrap();
+        let lib = idx
+            .file_id_for_path(&root.join("lib/src/main/kotlin/b/B.kt"))
+            .unwrap();
+        let (al, ac) = occ_pos(&idx, app, "cancel", None, None, 0);
+        let from_app = find_references(&idx, app, al, ac, false);
+        assert!(
+            from_app.iter().any(|r| r.file_id == lib),
+            "references from app must include lib: {from_app:?}"
+        );
+        let (ll, lc) = occ_pos(&idx, lib, "cancel", None, None, 0);
+        let from_lib = find_references(&idx, lib, ll, lc, false);
+        assert!(
+            from_lib.iter().any(|r| r.file_id == app),
+            "references from lib must include app: {from_lib:?}"
+        );
+    }
+
+    /// #103: rename is refused when a Java call site uses a JVM name rename cannot update.
+    #[test]
+    fn rename_refuses_java_synthetic_call_sites_it_cannot_update() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Model.kt",
+                r#"package p
+
+data class Data(val a: Int)
+object Singleton { fun hello(): Int = 1 }
+"#,
+            ),
+            (
+                "app/src/main/java/p/User.java",
+                r#"package p;
+public class User {
+    int use() {
+        Data d = new Data(1);
+        int c = d.component1();
+        int h = Singleton.INSTANCE.hello();
+        return c + h;
+    }
+}
+"#,
+            ),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Model.kt"))
+            .unwrap();
+        let (dl, dc) = occ_pos(&idx, fid, "Data", Some(knav_syntax::OccKind::DeclName), None, 0);
+        let (al, ac) = occ_pos(&idx, fid, "a", Some(knav_syntax::OccKind::DeclName), None, 0);
+        let (sl, sc) = occ_pos(
+            &idx,
+            fid,
+            "Singleton",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        assert!(can_rename_at(&idx, fid, dl, dc).is_ok());
+        assert!(
+            can_rename_at(&idx, fid, al, ac).is_err(),
+            "data class property with Java component1() must not be renamed"
+        );
+        assert!(plan_rename(&idx, fid, al, ac, "amount").is_err());
+        assert!(
+            can_rename_at(&idx, fid, sl, sc).is_err(),
+            "object accessed as Java INSTANCE must not be renamed"
+        );
+    }
+
+
+    #[test]
+    fn hover_signature_generic_functions_and_constructors() {
+        use knav_syntax::{
+            DeclKind, DeclModifiers, DeclSummary, ParamSummary, TextSpan, Visibility,
+        };
+
+        let base = |kind: DeclKind, name: &str| DeclSummary {
+            name: name.to_string(),
+            fqn: format!("p.{name}"),
+            kind,
+            visibility: Visibility::Public,
+            modifiers: DeclModifiers::default(),
+            parent_idx: None,
+            receiver_type: None,
+            type_params: Vec::new(),
+            type_param_spans: Vec::new(),
+            params: Vec::new(),
+            return_type: None,
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc: None,
+            name_span: TextSpan::default(),
+            full_span: TextSpan::default(),
+        };
+
+        // #85: space after the type-parameter list, before receiver/name.
+        let mut ext = base(DeclKind::Function, "secondOrNull");
+        ext.type_params = vec!["T".to_string()];
+        ext.receiver_type = Some("List<T>".to_string());
+        ext.return_type = Some("T?".to_string());
+        assert_eq!(
+            format_decl_signature(&ext),
+            "fun <T> List<T>.secondOrNull(): T?"
+        );
+
+        let mut generic = base(DeclKind::Function, "transform");
+        generic.type_params = vec!["T".to_string(), "R".to_string()];
+        generic.params = vec![
+            ParamSummary {
+                name: "x".to_string(),
+                type_ref: Some("T".to_string()),
+                has_default: false,
+                is_vararg: false,
+                span: TextSpan::default(),
+            },
+            ParamSummary {
+                name: "f".to_string(),
+                type_ref: Some("(T) -> R".to_string()),
+                has_default: false,
+                is_vararg: false,
+                span: TextSpan::default(),
+            },
+        ];
+        generic.return_type = Some("R".to_string());
+        assert_eq!(
+            format_decl_signature(&generic),
+            "fun <T, R> transform(x: T, f: (T) -> R): R"
+        );
+
+        // #87: constructors never render a return type (the field stores the class name).
+        let mut ctor = base(DeclKind::Constructor, "More");
+        ctor.type_params = vec!["T".to_string()];
+        ctor.params = vec![ParamSummary {
+            name: "value".to_string(),
+            type_ref: Some("T".to_string()),
+            has_default: false,
+            is_vararg: false,
+            span: TextSpan::default(),
+        }];
+        ctor.return_type = Some("More".to_string());
+        assert_eq!(
+            format_decl_signature(&ctor),
+            "constructor <T> More(value: T)"
+        );
+    }
+
+    /// #41: `R` import segments and fully-qualified `pkg.R` chains resolve to the Android
+    /// namespace instead of staying unresolved (generated `R` classes are not indexed).
+    #[test]
+    fn qualified_and_imported_r_resolve_to_android_namespace() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/com/ex/app");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { namespace = "com.ex.app" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values/strings.xml"),
+            r#"<resources><string name="app_name">App</string></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            kt.join("Imported.kt"),
+            "package com.ex.app.ui\nimport com.ex.app.R\nfun a() = R.string.app_name\n",
+        )
+        .unwrap();
+        std::fs::write(
+            kt.join("Qualified.kt"),
+            "package com.ex.app.ui\nfun b() = com.ex.app.R.string.app_name\n",
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let imported = idx
+            .file_id_for_path(&kt.join("Imported.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            imported,
+            "R",
+            Some(knav_syntax::OccKind::ImportRef),
+            Some("com"),
+            0,
+        );
+        assert!(
+            matches!(resolve_at(&idx, imported, line, col), Some(ResolvedTarget::AndroidNamespace { ref namespace }) if namespace == "com.ex.app"),
+            "import R: {:?}",
+            resolve_at(&idx, imported, line, col)
+        );
+
+        let qualified = idx
+            .file_id_for_path(&kt.join("Qualified.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(&idx, qualified, "R", None, Some("com"), 0);
+        assert!(
+            matches!(resolve_at(&idx, qualified, line, col), Some(ResolvedTarget::AndroidNamespace { ref namespace }) if namespace == "com.ex.app"),
+            "fully-qualified R: {:?}",
+            resolve_at(&idx, qualified, line, col)
+        );
+    }
+
+    /// #58: with `import pkg.R` and a module whose Gradle namespace is not statically known,
+    /// `R.string.<name>` must still find the module's XML resources (never `android.R`).
+    #[test]
+    fn imported_r_leaves_resolve_when_module_namespace_is_unknown() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/org/schabi/newpipe");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { compileSdk = 35 }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values/strings.xml"),
+            r#"<resources><string name="ok">OK</string><string name="missions_header_pending">Pending</string></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            kt.join("MissionAdapter.kt"),
+            "package org.schabi.newpipe.ui\nimport org.schabi.newpipe.R\nfun f() = R.string.ok\nfun g() = R.string.missions_header_pending\n",
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx
+            .file_id_for_path(&kt.join("MissionAdapter.kt"))
+            .unwrap();
+
+        for name in ["ok", "missions_header_pending"] {
+            let (line, col) = occ_pos(&idx, fid, name, None, Some("R"), 0);
+            match resolve_at(&idx, fid, line, col) {
+                Some(ResolvedTarget::AndroidResource { entries, .. }) => {
+                    assert!(
+                        entries.iter().any(|e| e.file.ends_with("strings.xml")),
+                        "{name} did not resolve to strings.xml: {entries:?}"
+                    );
+                }
+                other => panic!("expected AndroidResource for {name}, got {other:?}"),
+            }
+        }
+
+        // #7: an aliased `R` root (`import ...R as AppR`) navigates to the namespace, and its
+        // resource leaves resolve even when the module namespace is unknown.
+        std::fs::write(
+            kt.join("Aliased.kt"),
+            "package org.schabi.newpipe.ui\nimport org.schabi.newpipe.R as AppR\nfun h() = AppR.string.ok\n",
+        )
+        .unwrap();
+        let aidx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let afid = aidx
+            .file_id_for_path(&kt.join("Aliased.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(&aidx, afid, "AppR", None, None, 1);
+        assert!(
+            matches!(resolve_at(&aidx, afid, line, col), Some(ResolvedTarget::AndroidNamespace { ref namespace }) if namespace == "org.schabi.newpipe"),
+            "aliased R root: {:?}",
+            resolve_at(&aidx, afid, line, col)
+        );
+        let (line, col) = occ_pos(&aidx, afid, "ok", None, Some("AppR"), 0);
+        assert!(
+            matches!(resolve_at(&aidx, afid, line, col), Some(ResolvedTarget::AndroidResource { ref entries, .. }) if entries.iter().any(|e| e.file.ends_with("strings.xml"))),
+            "aliased R.string.ok: {:?}",
+            resolve_at(&aidx, afid, line, col)
+        );
+    }
+
+    /// #122: AGP's built-in `BuildConfig` fields exist even with no custom `buildConfigField`s.
+    #[test]
+    fn build_config_builtin_fields_resolve() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/com/ex/app");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { namespace = "com.ex.app" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            kt.join("UsesBuildConfig.kt"),
+            "package com.ex.app\nfun f() = BuildConfig.DEBUG\nfun g() = BuildConfig.VERSION_NAME\n",
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx
+            .file_id_for_path(&kt.join("UsesBuildConfig.kt"))
+            .unwrap();
+
+        let (line, col) = occ_pos(&idx, fid, "BuildConfig", None, None, 0);
+        assert!(
+            matches!(resolve_at(&idx, fid, line, col), Some(ResolvedTarget::BinarySymbol { ref fqn, .. }) if fqn == "com.ex.app.BuildConfig"),
+            "BuildConfig root: {:?}",
+            resolve_at(&idx, fid, line, col)
+        );
+        for name in ["DEBUG", "VERSION_NAME"] {
+            let (line, col) = occ_pos(&idx, fid, name, None, Some("BuildConfig"), 0);
+            assert!(
+                matches!(resolve_at(&idx, fid, line, col), Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name }) if fqn == "com.ex.app.BuildConfig" && member_name.as_deref() == Some(name)),
+                "BuildConfig.{name}: {:?}",
+                resolve_at(&idx, fid, line, col)
+            );
+        }
+    }
+
+
+    /// Regression: refining a single-argument generic call result must not re-enter resolution
+    /// forever. Chained `append(...).append(...)` calls inside a `buildString` receiver lambda
+    /// used to recurse until the stack overflowed (caught on NowInAndroid's `Graph.kt`).
+    #[test]
+    fn generic_call_refinement_terminates_on_reentrant_append_chain() {
+        let Some(stdlib) = cached_stdlib_jar() else {
+            return;
+        };
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class PluginType { val ref = "" }
+class Dependency(val project: String, val configuration: String, val dependency: String)
+
+fun String.alias(indent: Int, pluginType: PluginType): String = buildString {
+    append(" ".repeat(indent))
+    append(this@alias)
+    append("[").append(substringAfterLast(":")).append("]:::")
+    append(pluginType.ref)
+}
+
+fun Dependency.link(indent: Int) = buildString {
+    append(" ".repeat(indent))
+    append(project).append(" ")
+    append(
+        when (configuration) {
+            "api" -> "-->"
+            "implementation" -> "-.->"
+            else -> "-.->|$configuration|"
+        },
+    )
+    append(" ").append(dependency)
+}
+"#,
+        )]);
+        idx.binary = knav_binary::BinaryIndex::build(&[(stdlib, None)], None, None);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        // Terminates (used to overflow the stack).
+        for occ in &idx.file(fid).summary.occurrences {
+            let _ = resolve_occurrence(&idx, fid, occ);
+        }
+    }
+
 }

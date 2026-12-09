@@ -128,7 +128,7 @@ pub fn complete_at(
         };
     }
 
-    let enclosing = find_enclosing_decl_at(file, cursor_byte);
+    let enclosing = find_enclosing_decl_at_or_before(file, cursor_byte, line);
     let import_anchor = compute_import_anchor(source_text, file.summary.language);
     let ctx = classify_cursor_context(source_text, cursor_byte, file.summary.language);
 
@@ -194,6 +194,7 @@ pub fn complete_at(
                     file_id,
                     enclosing,
                     cursor_byte,
+                    source_text,
                     &qualifier_chain,
                     &prefix,
                     is_callable_ref,
@@ -561,6 +562,83 @@ pub(crate) fn find_enclosing_decl_at(
     best.map(|(i, _)| i)
 }
 
+/// Error-recovery fallback for `find_enclosing_decl_at`: the Java CST often truncates an
+/// incomplete trailing member access (`this.` / `super.`) so no declaration span contains the
+/// cursor. Pick the innermost declaration that starts on or before the cursor line and whose
+/// span reaches it (or, failing that, the nearest declaration starting before the cursor).
+fn find_enclosing_decl_at_or_before(
+    file: &knav_index::IndexedFile,
+    cursor_byte: u32,
+    cursor_line: u32,
+) -> Option<u32> {
+    let direct = find_enclosing_decl_at(file, cursor_byte);
+    let mut best: Option<(u32, u32)> = None; // (start_byte, idx)
+    for (i, d) in file.summary.decls.iter().enumerate() {
+        if d.full_span.start_byte > cursor_byte || d.full_span.start_line > cursor_line {
+            continue;
+        }
+        // Error recovery truncates the span of an incomplete declaration, so only require the
+        // span to reach the cursor line (not the exact byte).
+        if d.full_span.end_line < cursor_line {
+            continue;
+        }
+        if best.map_or(true, |(start, _)| d.full_span.start_byte >= start) {
+            best = Some((d.full_span.start_byte, i as u32));
+        }
+    }
+    match (direct, best) {
+        (Some(d), Some((bstart, b))) => {
+            let dstart = file.summary.decls[d as usize].full_span.start_byte;
+            let bline = file.summary.decls[b as usize].full_span.start_line;
+            // Prefer a more specific declaration starting on the cursor line (the truncated
+            // `fun f(): E = ` / `this.` case) over a broader containing type.
+            if bstart > dstart && bline == cursor_line {
+                Some(b)
+            } else {
+                Some(d)
+            }
+        }
+        (Some(d), None) => Some(d),
+        (None, Some((_, b))) => Some(b),
+        (None, None) => None,
+    }
+}
+
+/// Smart-cast lookup for completion. While typing `is Sub -> x.` the branch body span ends
+/// before the trailing dot, so the cursor is just outside the recorded scope. Accept a cast
+/// whose scope ends before the cursor when the intervening text is only the in-progress
+/// member access on the same line (never across a newline/branch boundary).
+fn find_smart_cast_for_completion<'a>(
+    casts: &'a [knav_syntax::SmartCast],
+    name: &str,
+    cursor_byte: u32,
+    text: &str,
+) -> Option<&'a knav_syntax::SmartCast> {
+    if let Some(sc) = find_smart_cast(casts, name, cursor_byte) {
+        return Some(sc);
+    }
+    let mut best: Option<&knav_syntax::SmartCast> = None;
+    for sc in casts {
+        if sc.var_name != name || sc.scope_span.end_byte > cursor_byte {
+            continue;
+        }
+        let tail = text
+            .get(sc.scope_span.end_byte as usize..cursor_byte as usize)
+            .unwrap_or("");
+        if tail.contains('\n')
+            || !tail
+                .bytes()
+                .all(|b| b.is_ascii_whitespace() || b == b'.' || b == b'?' || b == b':' || is_ident_byte(b))
+        {
+            continue;
+        }
+        if best.map_or(true, |prev| sc.scope_span.len() < prev.scope_span.len()) {
+            best = Some(sc);
+        }
+    }
+    best
+}
+
 /// Returns true if `cursor_byte` is inside a `//` comment, `/* */` block comment, or plain string
 /// literal (returning false for Kotlin `$ident` / `${...}` interpolations so completion works there).
 pub(crate) fn is_inside_comment_or_plain_string(
@@ -888,6 +966,10 @@ fn classify_cursor_context(text: &str, cursor_byte: u32, lang: SourceLanguage) -
         if let Some(after_ovr) = strip_override_header(trimmed_line) {
             return after_ovr;
         }
+    } else if lang == SourceLanguage::Java {
+        if let Some(after_ovr) = strip_java_override_header(trimmed_line) {
+            return after_ovr;
+        }
     }
 
     // Extract current identifier prefix immediately before cursor
@@ -981,6 +1063,60 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
         if pos == 0 {
             break;
         }
+        // String / char literal receiver: `"x".`, `'c'.`, `"""raw""".`
+        if bytes[pos - 1] == b'"' || bytes[pos - 1] == b'\'' {
+            let quote = bytes[pos - 1];
+            let close = pos - 1;
+            let open = if quote == b'"'
+                && close >= 2
+                && bytes[close - 1] == b'"'
+                && bytes[close - 2] == b'"'
+            {
+                // Triple-quoted raw string: find the previous `"""`.
+                let mut j = close - 2;
+                let mut found = None;
+                while j >= 3 {
+                    if bytes[j - 1] == b'"' && bytes[j - 2] == b'"' && bytes[j - 3] == b'"' {
+                        found = Some(j - 3);
+                        break;
+                    }
+                    j -= 1;
+                }
+                found
+            } else {
+                let mut j = close;
+                let mut found = None;
+                while j > 0 {
+                    j -= 1;
+                    if bytes[j] != quote {
+                        continue;
+                    }
+                    // An odd number of preceding backslashes escapes this quote.
+                    let mut bs = 0usize;
+                    let mut k = j;
+                    while k > 0 && bytes[k - 1] == b'\\' {
+                        bs += 1;
+                        k -= 1;
+                    }
+                    if bs % 2 == 0 {
+                        found = Some(j);
+                        break;
+                    }
+                }
+                found
+            };
+            if open.is_some() {
+                rev_segments.push(if quote == b'"' {
+                    "(lit:String)".to_string()
+                } else {
+                    "(lit:Char)".to_string()
+                });
+                // A literal is a complete receiver; only continue when it is itself indexed
+                // or followed by another chain segment (handled by the loop above).
+                break;
+            }
+            break;
+        }
         // Skip Kotlin non-null assertion `!!`
         while pos >= 2 && bytes[pos - 1] == b'!' && bytes[pos - 2] == b'!' {
             pos -= 2;
@@ -1046,7 +1182,7 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
                     before_lt -= 1;
                 }
                 if before_lt >= 5
-                    && &before[before_lt - 5..before_lt] == "super"
+                    && before.get(before_lt - 5..before_lt) == Some("super")
                     && (before_lt == 5 || !is_ident_byte(bytes[before_lt - 6]))
                 {
                     super_angle = Some(format!("super<{inner}>"));
@@ -1076,7 +1212,7 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
         if pos >= 5 && bytes[pos - 1] == b'@' && pos >= 5 {
             let at_pos = pos - 1;
             if at_pos >= 4
-                && &before[at_pos - 4..at_pos] == "this"
+                && before.get(at_pos - 4..at_pos) == Some("this")
                 && (at_pos == 4 || !is_ident_byte(bytes[at_pos - 5]))
             {
                 seg = format!("this@{seg}");
@@ -1442,6 +1578,224 @@ fn matches_query(candidate: &str, query: &str, query_lower: &str) -> bool {
     match_score(candidate, query, query_lower).is_some()
 }
 
+/// Allocation-free equivalent of `matches_query` for the common ASCII case.
+fn matches_query_fast(candidate: &str, query: &str, query_lower: &str) -> bool {
+    if query.is_empty() || candidate == query || candidate.starts_with(query) {
+        return true;
+    }
+    if candidate.is_ascii() {
+        let cb = candidate.as_bytes();
+        let qb = query_lower.as_bytes();
+        if cb.len() >= qb.len() && cb[..qb.len()].eq_ignore_ascii_case(qb) {
+            return true;
+        }
+    } else if candidate.to_lowercase().starts_with(query_lower) {
+        return true;
+    }
+    if query.len() < 2 {
+        return false;
+    }
+    camel_case_match(candidate, query) || name_contains_lower(candidate, query_lower)
+}
+
+/// Case-insensitive substring test against an already-lowercased needle.
+/// ASCII names (the overwhelming majority) take an allocation-free fast path;
+/// non-ASCII names fall back to the same Unicode lowering used by `match_score`.
+fn name_contains_lower(candidate: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if candidate.is_ascii() {
+        let hb = candidate.as_bytes();
+        let nb = needle_lower.as_bytes();
+        if nb.len() > hb.len() {
+            return false;
+        }
+        hb.windows(nb.len())
+            .any(|w| w.iter().zip(nb).all(|(a, b)| a.to_ascii_lowercase() == *b))
+    } else {
+        candidate.to_lowercase().contains(needle_lower)
+    }
+}
+
+/// Iterate workspace declarations whose simple name matches `query` without walking
+/// every declaration. The sorted lowercased-name index covers case-insensitive prefix
+/// matches; adjacent-bigram postings cover substring and camel-word-boundary matches;
+/// and character postings bound camelCase subsequence matching. Candidates from
+/// those sources are verified with the exact matching predicates.
+/// Intersect sorted DeclId posting lists by walking the smallest one and
+/// advancing monotonic cursors in the others (O(sum of lengths), not
+/// O(driver * log n) binary searches).
+fn intersect_sorted_postings(
+    postings: &[&Vec<DeclId>],
+    driver: usize,
+    mut f: impl FnMut(DeclId),
+) {
+    let mut pos = vec![0usize; postings.len()];
+    'driver: for &did in postings[driver] {
+        for (i, p) in postings.iter().enumerate() {
+            if i == driver {
+                continue;
+            }
+            let pi = &mut pos[i];
+            while *pi < p.len() && p[*pi] < did {
+                *pi += 1;
+            }
+            if *pi >= p.len() {
+                break 'driver;
+            }
+            if p[*pi] != did {
+                continue 'driver;
+            }
+        }
+        f(did);
+    }
+}
+
+fn for_each_matching_decl(
+    idx: &WorkspaceIndex,
+    query: &str,
+    query_lower: &str,
+    mut f: impl FnMut(DeclId),
+) {
+    use std::ops::Bound;
+
+    let ci = &idx.completion_index;
+    let mut emitted: FxHashSet<DeclId> = FxHashSet::default();
+    // 1. Case-insensitive prefix range: every entry matches by construction.
+    for (name, decls) in ci.names.range::<str, _>((
+        Bound::Included(query_lower),
+        Bound::Unbounded,
+    )) {
+        if !name.starts_with(query_lower) {
+            break;
+        }
+        for &did in decls {
+            if emitted.insert(did) {
+                f(did);
+            }
+        }
+    }
+    if query_lower.len() < 2 {
+        return;
+    }
+
+    // 2. Adjacent-bigram intersection: a superset of every substring (and therefore
+    // every camel-word-boundary) match, verified exactly below.
+    let bytes = query_lower.as_bytes();
+    let mut postings: Vec<&Vec<DeclId>> = Vec::with_capacity(bytes.len() - 1);
+    let mut missing = false;
+    for w in bytes.windows(2) {
+        match ci.name_bigrams.get(&[w[0], w[1]]) {
+            Some(p) => postings.push(p),
+            None => {
+                missing = true;
+                break;
+            }
+        }
+    }
+    if !missing && !postings.is_empty() {
+        let smallest_i = postings
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, p)| p.len())
+            .map(|(i, _)| i)
+            .unwrap();
+        intersect_sorted_postings(&postings, smallest_i, |did| {
+            if emitted.contains(&did) {
+                return;
+            }
+            let d = idx.decl(did);
+            if name_contains_lower(&d.name, query_lower) {
+                emitted.insert(did);
+                f(did);
+            }
+        });
+    }
+    // 3. CamelCase subsequence matches: every query byte must occur in the name,
+    // then the exact subsequence predicate is verified on the smallest posting.
+    let first = bytes[0];
+    let mut char_postings: Vec<&Vec<DeclId>> = Vec::with_capacity(bytes.len());
+    let mut missing_char = false;
+    for &ch in bytes {
+        match ci.name_chars.get(&ch) {
+            Some(p) => char_postings.push(p),
+            None => {
+                missing_char = true;
+                break;
+            }
+        }
+    }
+    if !missing_char && !char_postings.is_empty() {
+        let smallest_i = char_postings
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, p)| p.len())
+            .map(|(i, _)| i)
+            .unwrap();
+        intersect_sorted_postings(&char_postings, smallest_i, |did| {
+            if emitted.contains(&did) {
+                return;
+            }
+            let d = idx.decl(did);
+            if d.name
+                .as_bytes()
+                .first()
+                .map(|b| b.eq_ignore_ascii_case(&first))
+                .unwrap_or(false)
+                && camel_case_match(&d.name, query)
+            {
+                emitted.insert(did);
+                f(did);
+            }
+        });
+    }
+}
+
+/// Package-scoped variant of [`for_each_matching_decl`]. Iterates only that
+/// package's names (from `pkg_to_decls`), preserving top-level declaration
+/// semantics without touching the global declaration map.
+fn for_each_pkg_matching_decl(
+    idx: &WorkspaceIndex,
+    pkg: &str,
+    query: &str,
+    query_lower: &str,
+    mut f: impl FnMut(DeclId),
+) {
+    let Some(names) = idx.completion_index.pkg_names.get(pkg) else {
+        return;
+    };
+    for decls in names.values() {
+        for &did in decls {
+            if matches_query_fast(&idx.decl(did).name, query, query_lower) {
+                f(did);
+            }
+        }
+    }
+}
+
+/// Extension-only variant of [`for_each_matching_decl`].
+fn for_each_extension_matching_decl(
+    idx: &WorkspaceIndex,
+    query: &str,
+    query_lower: &str,
+    mut f: impl FnMut(DeclId),
+) {
+    if query_lower.is_empty() {
+        for decls in idx.completion_index.extensions.values() {
+            for &did in decls {
+                f(did);
+            }
+        }
+        return;
+    }
+    for_each_matching_decl(idx, query, query_lower, |did| {
+        if idx.decl(did).modifiers.is_extension {
+            f(did);
+        }
+    });
+}
+
 /// Extract target type from a Kotlin parenthesized cast expression such as `x as NewsFeedUiState.Success`
 /// or `x as? MyClass<Foo>`.
 fn extract_kotlin_cast_type(inner: &str) -> Option<String> {
@@ -1704,13 +2058,17 @@ fn complete_import(
     let member_lower = member_prefix.to_lowercase();
     let mut sub_pkgs: FxHashSet<String> = FxHashSet::default();
 
-    // 1. Workspace declarations & sub-packages
-    for (fqn, decls) in &idx.fqn_to_decls {
+    // 1. Workspace declarations & sub-packages (sorted FQN range, no full-map scan)
+    use std::ops::Bound;
+    for (fqn, decls) in idx.completion_index.fqns.range::<str, _>((
+        Bound::Included(pkg_prefix),
+        Bound::Unbounded,
+    )) {
         if !fqn.starts_with(pkg_prefix) {
-            continue;
+            break;
         }
         let rest = if pkg_prefix.is_empty() {
-            fqn.as_str()
+            fqn.as_ref()
         } else {
             let Some(r) = fqn
                 .strip_prefix(pkg_prefix)
@@ -1937,6 +2295,7 @@ fn complete_member(
     file_id: FileId,
     enclosing: Option<u32>,
     cursor_byte: u32,
+    source_text_for_completion: &str,
     chain: &[String],
     prefix: &str,
     is_callable_ref: bool,
@@ -2231,7 +2590,12 @@ fn complete_member(
         0,
     );
     if chain.len() == 1 {
-        if let Some(sc) = find_smart_cast(&file.summary.smart_casts, &chain[0], cursor_byte) {
+        if let Some(sc) = find_smart_cast_for_completion(
+            &file.summary.smart_casts,
+            &chain[0],
+            cursor_byte,
+            source_text_for_completion,
+        ) {
             recv_info = Some((TypeExpr::parse(&sc.cast_type), false));
         }
     }
@@ -2256,16 +2620,11 @@ fn complete_member(
     // 4. Package-qualified reference (`dagger.La`, `androidx.compose.ui.`)
     if out.items.is_empty() && !chain.is_empty() {
         let pkg = chain.join(".");
-        for ((p, name), decls) in &idx.pkg_to_decls {
-            if p != &pkg || !matches_query(name, prefix, &prefix_lower) {
-                continue;
+        for_each_pkg_matching_decl(idx, &pkg, prefix, &prefix_lower, |did| {
+            if is_decl_visible_from(idx, file_id, enclosing, did) {
+                out.push(make_workspace_decl_candidate(idx.decl(did), 2, None, false));
             }
-            for &did in decls {
-                if is_decl_visible_from(idx, file_id, enclosing, did) {
-                    out.push(make_workspace_decl_candidate(idx.decl(did), 2, None, false));
-                }
-            }
-        }
+        });
         for cls in idx.binary.lookup_package_classes(&pkg) {
             if matches_query(&cls.simple_name, prefix, &prefix_lower) {
                 out.push(make_binary_class_candidate(cls, 2, None));
@@ -2625,66 +2984,61 @@ fn collect_extensions_for_type(
     // 2. Workspace extension functions & properties
     let inst_chain = enclosing_instance_type_chain(idx, file_id, enclosing);
     let all_enc = enclosing_type_chain(idx, file_id, enclosing);
-    for (ext_name, cands) in &idx.extension_by_name {
-        if !matches_prefix(ext_name, prefix_lower) {
-            continue;
+    for_each_extension_matching_decl(idx, prefix_lower, prefix_lower, |cid| {
+        if !is_decl_visible_from(idx, file_id, enclosing, cid) {
+            return;
         }
-        for &cid in cands {
-            if !is_decl_visible_from(idx, file_id, enclosing, cid) {
-                continue;
-            }
-            let d = idx.decl(cid);
-            let Some(ref rt) = d.receiver_type else {
-                continue;
+        let d = idx.decl(cid);
+        let Some(ref rt) = d.receiver_type else {
+            return;
+        };
+        let Some(match_rank) =
+            ext_receiver_matches(idx, Some(cid.file), rt, &recv_names, allow_companion_ext)
+        else {
+            return;
+        };
+        // Skip generic `T` / `Any` extensions when prefix is empty to keep the menu clean
+        if prefix_lower.is_empty() && match_rank >= 2 {
+            return;
+        }
+        let in_scope = if let Some(pidx) = d.parent_idx {
+            let owner = DeclId {
+                file: cid.file,
+                idx: pidx,
             };
-            let Some(match_rank) =
-                ext_receiver_matches(idx, Some(cid.file), rt, &recv_names, allow_companion_ext)
-            else {
-                continue;
-            };
-            // Skip generic `T` / `Any` extensions when prefix is empty to keep the menu clean
-            if prefix_lower.is_empty() && match_rank >= 2 {
-                continue;
-            }
-            let in_scope = if let Some(pidx) = d.parent_idx {
-                let owner = DeclId {
-                    file: cid.file,
-                    idx: pidx,
-                };
-                let od = idx.decl(owner);
-                if matches!(od.kind, DeclKind::Object | DeclKind::CompanionObject) {
-                    all_enc
-                        .iter()
-                        .any(|&e| e == owner || is_subtype_of(idx, e, owner))
-                } else if inst_chain
+            let od = idx.decl(owner);
+            if matches!(od.kind, DeclKind::Object | DeclKind::CompanionObject) {
+                all_enc
                     .iter()
                     .any(|&e| e == owner || is_subtype_of(idx, e, owner))
-                {
-                    true
-                } else {
-                    continue;
-                }
+            } else if inst_chain
+                .iter()
+                .any(|&e| e == owner || is_subtype_of(idx, e, owner))
+            {
+                true
             } else {
-                let df = idx.file(cid.file);
-                df.summary.package == file.summary.package
-                    || file.summary.imports.iter().any(|imp| {
-                        imp.path == d.fqn || (imp.is_wildcard && imp.path == df.summary.package)
-                    })
-            };
-            let auto_imp = if in_scope || d.parent_idx.is_some() {
-                None
-            } else {
-                make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor)
-            };
-            let prio = if in_scope { 2 } else { 3 };
-            out.push(make_workspace_decl_candidate(
-                d,
-                prio,
-                auto_imp,
-                is_callable_ref,
-            ));
-        }
-    }
+                return;
+            }
+        } else {
+            let df = idx.file(cid.file);
+            df.summary.package == file.summary.package
+                || file.summary.imports.iter().any(|imp| {
+                    imp.path == d.fqn || (imp.is_wildcard && imp.path == df.summary.package)
+                })
+        };
+        let auto_imp = if in_scope || d.parent_idx.is_some() {
+            None
+        } else {
+            make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor)
+        };
+        let prio = if in_scope { 2 } else { 3 };
+        out.push(make_workspace_decl_candidate(
+            d,
+            prio,
+            auto_imp,
+            is_callable_ref,
+        ));
+    });
 
     // 3. Binary FileFacade extensions (imported, implicit Kotlin stdlib, or matching prefix with auto-import!)
     let mut imported_pkgs: FxHashSet<&str> = FxHashSet::default();
@@ -2789,18 +3143,14 @@ fn complete_annotation(
     // 0. Explicitly & wildcard imported annotations in this file (highest priority!)
     for imp in &file.summary.imports {
         if imp.is_wildcard {
-            for ((pkg, name), decls) in &idx.pkg_to_decls {
-                if pkg == &imp.path && matches_query(name, prefix, &prefix_lower) {
-                    for &did in decls {
-                        let d = idx.decl(did);
-                        if d.kind == DeclKind::AnnotationClass
-                            && is_decl_visible_from(idx, file_id, enclosing, did)
-                        {
-                            out.push(make_workspace_decl_candidate(d, 0, None, true));
-                        }
-                    }
+            for_each_pkg_matching_decl(idx, &imp.path, prefix, &prefix_lower, |did| {
+                let d = idx.decl(did);
+                if d.kind == DeclKind::AnnotationClass
+                    && is_decl_visible_from(idx, file_id, enclosing, did)
+                {
+                    out.push(make_workspace_decl_candidate(d, 0, None, true));
                 }
-            }
+            });
             for cls in idx.binary.lookup_package_classes(&imp.path) {
                 if cls.kind == BinaryClassKind::Annotation
                     && matches_query(&cls.simple_name, prefix, &prefix_lower)
@@ -2884,19 +3234,14 @@ fn complete_annotation(
         }
     }
 
-    // Workspace annotation classes
-    for (name, decls) in &idx.name_to_decls {
-        if !matches_query(name, prefix, &prefix_lower) {
-            continue;
-        }
-        for &did in decls {
-            let d = idx.decl(did);
-            if d.kind == DeclKind::AnnotationClass
-                && is_decl_visible_from(idx, file_id, enclosing, did)
-            {
-                let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
-                out.push(make_workspace_decl_candidate(d, 1, auto_imp, true));
-            }
+    // Workspace annotation classes (kind-specific subset, no global name walk)
+    for &did in &idx.completion_index.annotations {
+        let d = idx.decl(did);
+        if matches_query_fast(&d.name, prefix, &prefix_lower)
+            && is_decl_visible_from(idx, file_id, enclosing, did)
+        {
+            let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
+            out.push(make_workspace_decl_candidate(d, 1, auto_imp, true));
         }
     }
 
@@ -2939,7 +3284,7 @@ fn complete_named_args(
     };
     let callee = callee_raw.trim_end_matches("()");
     let synth = IdentOccurrence {
-        name: callee.to_string(),
+        name: (callee.to_string()).into(),
         span: TextSpan {
             start_byte: cursor_byte,
             end_byte: cursor_byte,
@@ -2950,7 +3295,7 @@ fn complete_named_args(
         } else {
             OccKind::Call
         },
-        qualifier_chain: call_ctx.callee_chain[..call_ctx.callee_chain.len() - 1].to_vec(),
+        qualifier_chain: (call_ctx.callee_chain[..call_ctx.callee_chain.len() - 1].to_vec()).into(),
         enclosing_decl: enclosing,
         arg_count: None,
         callee_hint: None,
@@ -3212,7 +3557,6 @@ fn complete_identifier(
 ) {
     let file = idx.file(file_id);
     let prefix_lower = prefix.to_lowercase();
-
     // 0. Expected-type contextual values (enum entries, sealed subtypes, companion constants, booleans)
     let expected_type =
         infer_expected_type_at_cursor(idx, file_id, source_text, cursor_byte, enclosing);
@@ -3312,18 +3656,14 @@ fn complete_identifier(
     for imp in &file.summary.imports {
         if imp.is_wildcard {
             // Workspace symbols in wildcard-imported package
-            for ((pkg, name), decls) in &idx.pkg_to_decls {
-                if pkg == &imp.path && matches_query(name, prefix, &prefix_lower) {
-                    for &did in decls {
-                        if is_decl_visible_from(idx, file_id, enclosing, did) {
-                            let d = idx.decl(did);
-                            if d.receiver_type.is_none() {
-                                out.push(make_workspace_decl_candidate(d, 2, None, false));
-                            }
-                        }
+            for_each_pkg_matching_decl(idx, &imp.path, prefix, &prefix_lower, |did| {
+                if is_decl_visible_from(idx, file_id, enclosing, did) {
+                    let d = idx.decl(did);
+                    if d.receiver_type.is_none() {
+                        out.push(make_workspace_decl_candidate(d, 2, None, false));
                     }
                 }
-            }
+            });
             // Binary symbols in wildcard-imported package (O(1) map lookup)
             for cls in idx.binary.lookup_package_classes(&imp.path) {
                 if matches_query(&cls.simple_name, prefix, &prefix_lower) {
@@ -3382,19 +3722,20 @@ fn complete_identifier(
         }
     }
 
-    for ((pkg, name), decls) in &idx.pkg_to_decls {
-        if pkg != &file.summary.package || !matches_query(name, prefix, &prefix_lower) {
-            continue;
-        }
-        for &did in decls {
+    for_each_pkg_matching_decl(
+        idx,
+        &file.summary.package,
+        prefix,
+        &prefix_lower,
+        |did| {
             if is_decl_visible_from(idx, file_id, enclosing, did) {
                 let d = idx.decl(did);
                 if d.receiver_type.is_none() {
                     out.push(make_workspace_decl_candidate(d, 2, None, false));
                 }
             }
-        }
-    }
+        },
+    );
 
     // 4. Implicit Kotlin stdlib builtins & core types / Java java.lang types (rank 2)
     if file.summary.language == SourceLanguage::Kotlin {
@@ -3513,25 +3854,19 @@ fn complete_identifier(
     if prefix_lower.len() >= 2 {
         let from_mod = file.module_id;
         let mut ws_hits: Vec<(u32, DeclId)> = Vec::new();
-        for (name, decls) in &idx.name_to_decls {
-            if !matches_prefix(name, &prefix_lower) {
-                continue;
+        for_each_matching_decl(idx, prefix, &prefix_lower, |did| {
+            let d = idx.decl(did);
+            if d.parent_idx.is_some() && !d.kind.is_type() {
+                return;
             }
-            for &did in decls {
-                let d = idx.decl(did);
-                if d.parent_idx.is_some() && !d.kind.is_type() {
-                    continue;
-                }
-                if d.receiver_type.is_some() || !is_decl_visible_from(idx, file_id, enclosing, did)
-                {
-                    continue;
-                }
-                let rank = idx
-                    .project
-                    .module_rank(from_mod, idx.file(did.file).module_id);
-                ws_hits.push((rank, did));
+            if d.receiver_type.is_some() || !is_decl_visible_from(idx, file_id, enclosing, did) {
+                return;
             }
-        }
+            let rank = idx
+                .project
+                .module_rank(from_mod, idx.file(did.file).module_id);
+            ws_hits.push((rank, did));
+        });
         ws_hits.sort_by_key(|&(rank, _)| rank);
         for (_, did) in ws_hits.into_iter().take(60) {
             let d = idx.decl(did);
@@ -3746,6 +4081,60 @@ fn strip_override_header(trimmed_line: &str) -> Option<CursorContext> {
     })
 }
 
+/// Java equivalent of `strip_override_header`: `@Override public ` (with any modifier order)
+/// while typing an override stub. Only triggers at end-of-line to avoid hijacking return types.
+fn strip_java_override_header(trimmed_line: &str) -> Option<CursorContext> {
+    let mut s = trimmed_line;
+    let mut saw_override = false;
+    while let Some(rest) = s.trim_start().strip_prefix('@') {
+        let name_end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+            .unwrap_or(rest.len());
+        if rest[..name_end].ends_with("Override") {
+            saw_override = true;
+        }
+        s = &rest[name_end..];
+    }
+    if !saw_override {
+        return None;
+    }
+    let mut rest = s.trim_start();
+    loop {
+        let mut changed = false;
+        for m in [
+            "public",
+            "protected",
+            "private",
+            "static",
+            "final",
+            "abstract",
+            "synchronized",
+            "native",
+            "default",
+            "strictfp",
+        ] {
+            if let Some(r) = rest.strip_prefix(m) {
+                if r.is_empty() || r.starts_with(char::is_whitespace) {
+                    rest = r.trim_start();
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    Some(CursorContext::Override {
+        filter: OverrideFilter::Any,
+        has_suspend: false,
+        prefix: String::new(),
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn complete_override(
     idx: &WorkspaceIndex,
@@ -3786,8 +4175,10 @@ fn complete_override(
     let mut already_declared: FxHashSet<(String, bool)> = FxHashSet::default();
     let mut visited_ws: FxHashSet<DeclId> = FxHashSet::default();
     let mut visited_bin: FxHashSet<String> = FxHashSet::default();
-    let mut ws_queue: std::collections::VecDeque<DeclId> = std::collections::VecDeque::new();
-    let mut bin_queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let mut ws_queue: std::collections::VecDeque<(DeclId, TypeExpr)> =
+        std::collections::VecDeque::new();
+    let mut bin_queue: std::collections::VecDeque<(String, TypeExpr)> =
+        std::collections::VecDeque::new();
     let prefix_lower = prefix.to_lowercase();
 
     let mut supertype_names: Vec<String> = Vec::new();
@@ -3809,33 +4200,78 @@ fn complete_override(
         }
     }
 
+    // Extract raw supertypes (WITH generic arguments) from the class header text around
+    // `open_brace_byte`: `DeclSummary.supertypes` stores only the base type name, but override
+    // stubs need the type arguments written at the inheritance site (`I<String>`).
+    let mut header_supertypes: Vec<String> = Vec::new();
+    if let Some(brace_b) = open_brace_byte {
+        let before_brace = &source_text[..brace_b as usize];
+        // Scan back to the start of the class/object/interface declaration header
+        let hdr_start = before_brace
+            .rfind(|c| c == '}' || c == ';')
+            .map(|p| p + 1)
+            .unwrap_or(0);
+        let hdr = before_brace[hdr_start..].trim();
+        if let Some(colon_pos) = find_top_level_colon(hdr) {
+            let supers_str = &hdr[colon_pos + 1..];
+            for raw_sup in split_top_level_commas(supers_str) {
+                let clean = raw_sup
+                    .split('(')
+                    .next()
+                    .unwrap_or(raw_sup)
+                    .split(" by ")
+                    .next()
+                    .unwrap_or(raw_sup)
+                    .trim();
+                if !clean.is_empty() {
+                    header_supertypes.push(clean.to_string());
+                }
+            }
+        }
+        // Java `extends`/`implements` headers: recover the raw generic form of each recorded
+        // supertype base (`Comparator` -> `Comparator<String>`) from the header text.
+        if header_supertypes.is_empty() {
+            for base in &supertype_names {
+                let mut search = 0usize;
+                while let Some(rel) = hdr[search..].find(base.as_str()) {
+                    let at = search + rel;
+                    let before_ok = at == 0
+                        || !is_ident_byte(hdr.as_bytes()[at - 1]);
+                    let after = at + base.len();
+                    let after_ok = after == hdr.len()
+                        || !is_ident_byte(hdr.as_bytes()[after]);
+                    if before_ok && after_ok {
+                        let mut end = after;
+                        if hdr[after..].starts_with('<') {
+                            let mut depth = 0i32;
+                            for (off, ch) in hdr[after..].char_indices() {
+                                match ch {
+                                    '<' => depth += 1,
+                                    '>' => {
+                                        depth -= 1;
+                                        if depth == 0 {
+                                            end = after + off + 1;
+                                            break;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        header_supertypes.push(hdr[at..end].to_string());
+                        break;
+                    }
+                    search = at + base.len();
+                }
+            }
+        }
+    }
+
     // Fallback: extract supertypes & already-declared override names directly from the raw class
     // header/body text around `open_brace_byte` when tree-sitter error recovery dropped the class!
     if supertype_names.is_empty() {
+        supertype_names.extend(header_supertypes.iter().cloned());
         if let Some(brace_b) = open_brace_byte {
-            let before_brace = &source_text[..brace_b as usize];
-            // Scan back to the start of the class/object/interface declaration header
-            let hdr_start = before_brace
-                .rfind(|c| c == '}' || c == ';')
-                .map(|p| p + 1)
-                .unwrap_or(0);
-            let hdr = before_brace[hdr_start..].trim();
-            if let Some(colon_pos) = find_top_level_colon(hdr) {
-                let supers_str = &hdr[colon_pos + 1..];
-                for raw_sup in split_top_level_commas(supers_str) {
-                    let clean = raw_sup
-                        .split('(')
-                        .next()
-                        .unwrap_or(raw_sup)
-                        .split(" by ")
-                        .next()
-                        .unwrap_or(raw_sup)
-                        .trim();
-                    if !clean.is_empty() {
-                        supertype_names.push(clean.to_string());
-                    }
-                }
-            }
             // Collect already-written `fun name(` / `val name` inside the body before cursor
             let body_before =
                 &source_text[brace_b as usize + 1..(cursor_byte as usize).min(source_text.len())];
@@ -3872,6 +4308,12 @@ fn complete_override(
 
     for sup in &supertype_names {
         let ty = TypeExpr::parse(sup);
+        // Prefer the raw header form carrying generic arguments (`ZqI<String>`).
+        let ty = header_supertypes
+            .iter()
+            .map(|h| TypeExpr::parse(h))
+            .find(|h| h.base == ty.base)
+            .unwrap_or(ty);
         match resolve_type_target_with_mode(
             idx,
             file_id,
@@ -3879,19 +4321,27 @@ fn complete_override(
             supertype_scope,
             ResolveMode::Lenient,
         ) {
-            Some(ResolvedTarget::WorkspaceDecl(sdid)) => ws_queue.push_back(sdid),
-            Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back(fqn),
+            Some(ResolvedTarget::WorkspaceDecl(sdid)) => ws_queue.push_back((sdid, ty.clone())),
+            Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back((fqn, ty.clone())),
             _ => {}
         }
     }
 
     // 1. Workspace supertypes & interfaces
-    while let Some(curr) = ws_queue.pop_front() {
+    while let Some((curr, curr_ty)) = ws_queue.pop_front() {
         if !visited_ws.insert(curr) {
             continue;
         }
         let cd = idx.decl(curr);
         let is_interface = cd.kind == DeclKind::Interface;
+        // Substitute the type arguments written at the inheritance site (`I<String>`) into
+        // every inherited member signature (`m(t: T): T` -> `m(t: String): String`).
+        let type_mapping: Vec<(String, String)> = cd
+            .type_params
+            .iter()
+            .zip(curr_ty.args.iter())
+            .map(|(tp, arg)| (tp.clone(), arg.clone()))
+            .collect();
         for &mid in idx.members_of(curr) {
             let md = idx.decl(mid);
             let is_fn = md.kind == DeclKind::Function;
@@ -3930,6 +4380,7 @@ fn complete_override(
                     .iter()
                     .map(|p| {
                         let ty = p.type_ref.as_deref().unwrap_or("Any");
+                        let ty = TypeExpr::parse(ty).substitute(&type_mapping).format();
                         format!("{}: {ty}", p.name)
                     })
                     .collect::<Vec<_>>()
@@ -3938,7 +4389,12 @@ fn complete_override(
                     .return_type
                     .as_deref()
                     .filter(|r| *r != "Unit")
-                    .map(|r| format!(": {r}"))
+                    .map(|r| {
+                        format!(
+                            ": {}",
+                            TypeExpr::parse(r).substitute(&type_mapping).format()
+                        )
+                    })
                     .unwrap_or_default();
                 format!(
                     "{susp}{kw}{}({params_str}){ret_str} {{\n    $0\n}}",
@@ -3955,7 +4411,9 @@ fn complete_override(
                         }
                     }
                 };
-                let ty = md.return_type.as_deref().unwrap_or("Any");
+                let ty = TypeExpr::parse(md.return_type.as_deref().unwrap_or("Any"))
+                    .substitute(&type_mapping)
+                    .format();
                 format!("{kw}{}: {ty} = $0", md.name)
             };
             let prio = if md.modifiers.is_abstract || is_interface {
@@ -3984,7 +4442,7 @@ fn complete_override(
             });
         }
         for sup in &cd.supertypes {
-            let ty = TypeExpr::parse(sup);
+            let ty = TypeExpr::parse(sup).substitute(&type_mapping);
             match resolve_type_target_with_mode(
                 idx,
                 curr.file,
@@ -3992,21 +4450,27 @@ fn complete_override(
                 cd.parent_idx,
                 ResolveMode::Lenient,
             ) {
-                Some(ResolvedTarget::WorkspaceDecl(sdid)) => ws_queue.push_back(sdid),
-                Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back(fqn),
+                Some(ResolvedTarget::WorkspaceDecl(sdid)) => ws_queue.push_back((sdid, ty)),
+                Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back((fqn, ty)),
                 _ => {}
             }
         }
     }
 
     // 2. Binary supertypes & interfaces (e.g. `Activity.onCreate`, `ViewModel.onCleared`, `Runnable.run`)
-    while let Some(fqn) = bin_queue.pop_front() {
+    while let Some((fqn, curr_ty)) = bin_queue.pop_front() {
         if !visited_bin.insert(fqn.clone()) {
             continue;
         }
         let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
             continue;
         };
+        let type_mapping: Vec<(String, String)> = cls
+            .type_params
+            .iter()
+            .zip(curr_ty.args.iter())
+            .map(|(tp, arg)| (tp.clone(), arg.clone()))
+            .collect();
         for m in &cls.members {
             if m.is_static() || m.receiver_type.is_some() {
                 continue;
@@ -4047,7 +4511,9 @@ fn complete_override(
                     .iter()
                     .enumerate()
                     .map(|(i, ty)| {
-                        let short_ty = knav_binary::format_binary_type_display(ty);
+                        let short_ty = knav_binary::format_binary_type_display(
+                            &TypeExpr::parse(ty).substitute(&type_mapping).format(),
+                        );
                         let pname = pnames
                             .get(i)
                             .filter(|n| !n.is_empty())
@@ -4057,7 +4523,9 @@ fn complete_override(
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                let ret_short = knav_binary::format_binary_type_display(&m.return_type);
+                let ret_short = knav_binary::format_binary_type_display(
+                    &TypeExpr::parse(&m.return_type).substitute(&type_mapping).format(),
+                );
                 let ret_str = if ret_short == "Unit" || ret_short == "Void" {
                     String::new()
                 } else {
@@ -4075,7 +4543,9 @@ fn complete_override(
                         }
                     }
                 };
-                let ty = knav_binary::format_binary_type_display(&m.return_type);
+                let ty = knav_binary::format_binary_type_display(
+                    &TypeExpr::parse(&m.return_type).substitute(&type_mapping).format(),
+                );
                 format!("{kw}{}: {ty} = $0", m.name)
             };
             let prio = if cls.kind == BinaryClassKind::Interface {
@@ -4100,10 +4570,10 @@ fn complete_override(
             });
         }
         if let Some(ref sup) = cls.super_fqn {
-            bin_queue.push_back(sup.clone());
+            bin_queue.push_back((sup.clone(), TypeExpr::parse(sup)));
         }
         for iface in &cls.interfaces {
-            bin_queue.push_back(iface.clone());
+            bin_queue.push_back((iface.clone(), TypeExpr::parse(iface)));
         }
     }
 }
@@ -4396,16 +4866,12 @@ fn complete_type_position(
     // 3. Explicitly & wildcard imported types + same-package types
     for imp in &file.summary.imports {
         if imp.is_wildcard {
-            for ((pkg, name), decls) in &idx.pkg_to_decls {
-                if pkg == &imp.path && matches_query(name, prefix, &prefix_lower) {
-                    for &did in decls {
-                        let d = idx.decl(did);
-                        if d.kind.is_type() && is_decl_visible_from(idx, file_id, enclosing, did) {
-                            out.push(make_workspace_decl_candidate(d, 1, None, true));
-                        }
-                    }
+            for_each_pkg_matching_decl(idx, &imp.path, prefix, &prefix_lower, |did| {
+                let d = idx.decl(did);
+                if d.kind.is_type() && is_decl_visible_from(idx, file_id, enclosing, did) {
+                    out.push(make_workspace_decl_candidate(d, 1, None, true));
                 }
-            }
+            });
             for cls in idx.binary.lookup_package_classes(&imp.path) {
                 if !cls.simple_name.contains('$')
                     && matches_query(&cls.simple_name, prefix, &prefix_lower)
@@ -4445,17 +4911,18 @@ fn complete_type_position(
         }
     }
 
-    for ((pkg, name), decls) in &idx.pkg_to_decls {
-        if pkg != &file.summary.package || !matches_query(name, prefix, &prefix_lower) {
-            continue;
-        }
-        for &did in decls {
+    for_each_pkg_matching_decl(
+        idx,
+        &file.summary.package,
+        prefix,
+        &prefix_lower,
+        |did| {
             let d = idx.decl(did);
             if d.kind.is_type() && is_decl_visible_from(idx, file_id, enclosing, did) {
                 out.push(make_workspace_decl_candidate(d, 1, None, true));
             }
-        }
-    }
+        },
+    );
 
     // 4. Implicit Kotlin / Java core types (priority 1 in type position!)
     let core_types: &[(&str, &str)] = if file.summary.language == SourceLanguage::Kotlin {
@@ -4547,23 +5014,18 @@ fn complete_type_position(
     if prefix_lower.len() >= 2 {
         let from_mod = file.module_id;
         let mut ws_hits: Vec<(u32, DeclId)> = Vec::new();
-        for (name, decls) in &idx.name_to_decls {
-            if !matches_query(name, prefix, &prefix_lower) {
+        for &did in &idx.completion_index.types {
+            let d = idx.decl(did);
+            if d.kind == DeclKind::CompanionObject
+                || !matches_query_fast(&d.name, prefix, &prefix_lower)
+                || !is_decl_visible_from(idx, file_id, enclosing, did)
+            {
                 continue;
             }
-            for &did in decls {
-                let d = idx.decl(did);
-                if !d.kind.is_type()
-                    || d.kind == DeclKind::CompanionObject
-                    || !is_decl_visible_from(idx, file_id, enclosing, did)
-                {
-                    continue;
-                }
-                let rank = idx
-                    .project
-                    .module_rank(from_mod, idx.file(did.file).module_id);
-                ws_hits.push((rank, did));
-            }
+            let rank = idx
+                .project
+                .module_rank(from_mod, idx.file(did.file).module_id);
+            ws_hits.push((rank, did));
         }
         ws_hits.sort_by_key(|&(rank, _)| rank);
         for (_, did) in ws_hits.into_iter().take(60) {
@@ -4635,7 +5097,8 @@ fn infer_expected_type_at_cursor(
         return Some(exp);
     }
 
-    // 2. Typed local/property initializer: `val/var name: Type = <prefix>`
+    // 2. Typed local/property initializer (or expression-bodied function/getter):
+    //    `val/var name: Type = <prefix>`, `fun f(): Type = <prefix>`, `val p: Type get() = <prefix>`
     if let Some(before_eq) = pre.strip_suffix('=').filter(|s| {
         !s.ends_with('=') && !s.ends_with('!') && !s.ends_with('<') && !s.ends_with('>')
     }) {
@@ -4643,10 +5106,51 @@ fn infer_expected_type_at_cursor(
         let stmt = before_eq[line_start..].trim();
         if stmt.contains("val ") || stmt.contains("var ") {
             if let Some(colon) = find_top_level_colon(stmt) {
-                let ty_str = stmt[colon + 1..].trim();
+                let raw_ty = stmt[colon + 1..].trim();
+                // `val p: E get() = ` / `var p: E set(v) = `: only the declared type matters.
+                let ty_str = raw_ty
+                    .split(" get(")
+                    .next()
+                    .unwrap_or(raw_ty)
+                    .split(" set(")
+                    .next()
+                    .unwrap_or(raw_ty)
+                    .trim();
                 if !ty_str.is_empty() {
                     return Some(TypeExpr::parse(ty_str));
                 }
+            }
+        } else {
+            // Expression-bodied function (`fun f(): E = `) or property getter with no
+            // `val`/`var` on this line. The incomplete declaration may be dropped entirely by
+            // tree-sitter error recovery, so read the declared return type from the raw text.
+            if let Some(colon) = find_top_level_colon(stmt) {
+                let raw_ty = stmt[colon + 1..].trim();
+                let ty_str = raw_ty
+                    .split(" where ")
+                    .next()
+                    .unwrap_or(raw_ty)
+                    .trim();
+                if !ty_str.is_empty() {
+                    return Some(TypeExpr::parse(ty_str));
+                }
+            }
+            let file = idx.file(file_id);
+            let mut cur = enclosing;
+            while let Some(di) = cur {
+                let d = &file.summary.decls[di as usize];
+                if matches!(
+                    d.kind,
+                    DeclKind::Function | DeclKind::Property | DeclKind::Field
+                ) {
+                    if let Some(ref rt) = d.return_type {
+                        if rt != "Unit" {
+                            return Some(TypeExpr::parse(rt));
+                        }
+                    }
+                    break;
+                }
+                cur = d.parent_idx;
             }
         }
     }
@@ -4730,7 +5234,7 @@ fn infer_expected_call_arg_type(
                         return None;
                     }
                     let synth = IdentOccurrence {
-                        name: callee.to_string(),
+                        name: (callee.to_string()).into(),
                         span: TextSpan {
                             start_byte: cursor_byte,
                             end_byte: cursor_byte,
@@ -4741,7 +5245,7 @@ fn infer_expected_call_arg_type(
                         } else {
                             OccKind::Call
                         },
-                        qualifier_chain: callee_chain[..callee_chain.len() - 1].to_vec(),
+                        qualifier_chain: (callee_chain[..callee_chain.len() - 1].to_vec()).into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,

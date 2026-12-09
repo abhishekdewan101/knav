@@ -87,7 +87,7 @@ fn collect_auto_import_actions(
 
     let (ident, is_member_ext, enclosing) = if let Some(occ) = occ_opt {
         (
-            occ.name.clone(),
+            occ.name.to_string(),
             matches!(occ.kind, OccKind::MemberCall | OccKind::MemberAccess),
             occ.enclosing_decl,
         )
@@ -224,34 +224,36 @@ fn collect_implement_members_action(
     };
     let cls_decl = idx.decl(cls_did);
 
-    // Already-declared members on `cls_did` (keyed by (name, is_fn, arity) so distinct-arity overloads are preserved)
-    let mut implemented: FxHashSet<(String, bool, usize)> = FxHashSet::default();
+    // Already-declared members on `cls_did`. Identity includes parameter types so same-arity
+    // overloads are never collapsed (#82).
+    let mut implemented: FxHashSet<MemberKey> = FxHashSet::default();
     for &mid in idx.members_of(cls_did) {
         let md = idx.decl(mid);
         if matches!(
             md.kind,
             DeclKind::Function | DeclKind::Property | DeclKind::Field
         ) {
-            let is_fn = md.kind == DeclKind::Function;
-            implemented.insert((
-                md.name.clone(),
-                is_fn,
-                if is_fn { md.params.len() } else { 0 },
-            ));
+            implemented.insert(decl_member_key(md));
         }
     }
 
     let mut file_text_cache: FxHashMap<FileId, Option<String>> = FxHashMap::default();
     file_text_cache.insert(file_id, Some(source_text.to_string()));
 
+    let cls_end_byte = (cls_decl.full_span.end_byte as usize).min(source_text.len());
+    let cls_start_byte = (cls_decl.full_span.start_byte as usize).min(cls_end_byte);
+    let cls_slice = &source_text[cls_start_byte..cls_end_byte];
+    let delegated_bases = extract_delegated_supertype_bases(cls_slice, file.summary.language);
+
     let mut visited_ws: FxHashSet<DeclId> = FxHashSet::from_iter([cls_did]);
     let mut visited_bin: FxHashSet<String> = FxHashSet::default();
-    let mut ws_queue: std::collections::VecDeque<(DeclId, Vec<(String, String)>)> =
+    let mut ws_queue: std::collections::VecDeque<(DeclId, Vec<(String, String)>, bool)> =
         std::collections::VecDeque::new();
     let mut bin_queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
 
     for sup in supertype_exprs_with_args(idx, cls_did, &mut file_text_cache) {
         let ty = TypeExpr::parse(&sup);
+        let delegated = is_delegated_base(&delegated_bases, &ty.base);
         match resolve_type_target_with_mode(
             idx,
             file_id,
@@ -261,7 +263,7 @@ fn collect_implement_members_action(
         ) {
             Some(ResolvedTarget::WorkspaceDecl(sdid)) => {
                 let subst = build_type_subst(idx.decl(sdid), &ty.args);
-                ws_queue.push_back((sdid, subst));
+                ws_queue.push_back((sdid, subst, delegated));
             }
             Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back(fqn),
             _ => {}
@@ -271,11 +273,25 @@ fn collect_implement_members_action(
     // Walk workspace supertypes in BFS order, recording concrete implementations from superclasses
     // BEFORE emitting missing abstract/interface stubs!
     let mut ws_supers_ordered: Vec<(DeclId, Vec<(String, String)>)> = Vec::new();
-    while let Some((curr, subst)) = ws_queue.pop_front() {
+    while let Some((curr, subst, delegated)) = ws_queue.pop_front() {
         if !visited_ws.insert(curr) {
             continue;
         }
         let cd = idx.decl(curr);
+        // Interface delegation (`class C : I by d`) already implements every member of `I` (#84).
+        if delegated {
+            for &mid in idx.members_of(curr) {
+                let md = idx.decl(mid);
+                if matches!(
+                    md.kind,
+                    DeclKind::Function | DeclKind::Property | DeclKind::Field
+                ) && !md.modifiers.is_static
+                    && md.receiver_type.is_none()
+                {
+                    implemented.insert(decl_member_key(md));
+                }
+            }
+        }
         // Any concrete (non-abstract) member on a superclass (Class/Object) is already inherited!
         if matches!(cd.kind, DeclKind::Class | DeclKind::Object) {
             for &mid in idx.members_of(curr) {
@@ -288,17 +304,13 @@ fn collect_implement_members_action(
                     && md.receiver_type.is_none()
                     && !matches!(md.visibility, Visibility::Private)
                 {
-                    let is_fn = md.kind == DeclKind::Function;
-                    implemented.insert((
-                        md.name.clone(),
-                        is_fn,
-                        if is_fn { md.params.len() } else { 0 },
-                    ));
+                    implemented.insert(decl_member_key(md));
                 }
             }
         }
         for sup in supertype_exprs_with_args(idx, curr, &mut file_text_cache) {
             let ty = TypeExpr::parse(&sup);
+            let next_delegated = delegated || is_delegated_base(&delegated_bases, &ty.base);
             match resolve_type_target_with_mode(
                 idx,
                 curr.file,
@@ -312,7 +324,7 @@ fn collect_implement_members_action(
                         .into_iter()
                         .map(|(k, v)| (k, TypeExpr::parse(&v).substitute(&subst).format()))
                         .collect();
-                    ws_queue.push_back((sdid, composed));
+                    ws_queue.push_back((sdid, composed, next_delegated));
                 }
                 Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back(fqn),
                 _ => {}
@@ -321,8 +333,32 @@ fn collect_implement_members_action(
         ws_supers_ordered.push((curr, subst));
     }
 
+    // Populate `implemented` from concrete binary superclasses/interfaces BEFORE emitting any
+    // workspace stubs, so inherited implementations (e.g. `Thread.run`) are never re-stubbed (#80).
+    let mut impl_queue: std::collections::VecDeque<String> = bin_queue.clone();
+    let mut impl_visited: FxHashSet<String> = FxHashSet::default();
+    while let Some(fqn) = impl_queue.pop_front() {
+        if !impl_visited.insert(fqn.clone()) {
+            continue;
+        }
+        let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
+            continue;
+        };
+        for m in &cls.members {
+            if !m.is_static() && m.receiver_type.is_none() && m.has_default_impl() {
+                implemented.insert(binary_member_key(m));
+            }
+        }
+        if let Some(ref sup) = cls.super_fqn {
+            impl_queue.push_back(sup.clone());
+        }
+        for iface in &cls.interfaces {
+            impl_queue.push_back(iface.clone());
+        }
+    }
+
     let mut stubs: Vec<String> = Vec::new();
-    let mut seen_stubs: FxHashSet<(String, bool, usize)> = FxHashSet::default();
+    let mut seen_stubs: FxHashSet<MemberKey> = FxHashSet::default();
 
     // 1. Workspace interfaces & abstract superclasses
     for (curr, subst) in ws_supers_ordered {
@@ -344,12 +380,28 @@ fn collect_implement_members_action(
             if !needs_impl {
                 continue;
             }
-            let key = (
-                md.name.clone(),
-                is_fn,
-                if is_fn { md.params.len() } else { 0 },
-            );
-            if implemented.contains(&key) || !seen_stubs.insert(key) {
+            let raw_key = decl_member_key(md);
+            if is_member_implemented(&implemented, &raw_key, &cd.type_params) {
+                continue;
+            }
+            let subst_params: Vec<String> = md
+                .params
+                .iter()
+                .map(|p| substitute_type(p.type_ref.as_deref().unwrap_or("Any"), &subst))
+                .collect();
+            let stub_key: MemberKey = if is_fn {
+                (md.name.clone(), true, subst_params)
+            } else {
+                (
+                    md.name.clone(),
+                    false,
+                    vec![substitute_type(
+                        md.return_type.as_deref().unwrap_or("Any"),
+                        &subst,
+                    )],
+                )
+            };
+            if !seen_stubs.insert(stub_key) {
                 continue;
             }
             let comp = if md.modifiers.is_composable {
@@ -363,35 +415,31 @@ fn collect_implement_members_action(
                 } else {
                     ""
                 };
+                let tparams = if md.type_params.is_empty() {
+                    String::new()
+                } else {
+                    format!("<{}> ", md.type_params.join(", "))
+                };
                 let params_str = md
                     .params
                     .iter()
                     .map(|p| {
                         let raw_ty = p.type_ref.as_deref().unwrap_or("Any");
-                        let ty = if subst.is_empty() {
-                            raw_ty.to_string()
-                        } else {
-                            TypeExpr::parse(raw_ty).substitute(&subst).format()
-                        };
-                        format!("{}: {ty}", p.name)
+                        let ty = substitute_type(raw_ty, &subst);
+                        let va = if p.is_vararg { "vararg " } else { "" };
+                        format!("{va}{}: {ty}", p.name)
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
                 let ret_str = md
                     .return_type
                     .as_deref()
-                    .map(|r| {
-                        if subst.is_empty() {
-                            r.to_string()
-                        } else {
-                            TypeExpr::parse(r).substitute(&subst).format()
-                        }
-                    })
+                    .map(|r| substitute_type(r, &subst))
                     .filter(|r| r != "Unit")
                     .map(|r| format!(": {r}"))
                     .unwrap_or_default();
                 stubs.push(format!(
-                    "{comp}    override {susp}fun {}({params_str}){ret_str} {{\n        TODO(\"Not yet implemented\")\n    }}",
+                    "{comp}    override {susp}fun {tparams}{}({params_str}){ret_str} {{\n        TODO(\"Not yet implemented\")\n    }}",
                     md.name
                 ));
             } else {
@@ -400,12 +448,7 @@ fn collect_implement_members_action(
                 } else {
                     "val"
                 };
-                let raw_ty = md.return_type.as_deref().unwrap_or("Any");
-                let ty = if subst.is_empty() {
-                    raw_ty.to_string()
-                } else {
-                    TypeExpr::parse(raw_ty).substitute(&subst).format()
-                };
+                let ty = substitute_type(md.return_type.as_deref().unwrap_or("Any"), &subst);
                 stubs.push(format!(
                     "{comp}    override {kw} {}: {ty} = TODO(\"Not yet implemented\")",
                     md.name
@@ -424,7 +467,7 @@ fn collect_implement_members_action(
         };
         if cls.kind == BinaryClassKind::Interface {
             for m in &cls.members {
-                if m.is_static() || m.receiver_type.is_some() {
+                if m.is_static() || m.receiver_type.is_some() || m.has_default_impl() {
                     continue;
                 }
                 if matches!(
@@ -439,13 +482,10 @@ fn collect_implement_members_action(
                 ) {
                     continue;
                 }
-                let arity = if m.is_method() {
-                    m.param_types().len()
-                } else {
-                    0
-                };
-                let key = (m.name.to_string(), m.is_method(), arity);
-                if implemented.contains(&key) || !seen_stubs.insert(key) {
+                let key = binary_member_key(m);
+                if is_member_implemented(&implemented, &key, &cls.type_params)
+                    || !seen_stubs.insert(key)
+                {
                     continue;
                 }
                 let comp = if m.is_composable() {
@@ -467,7 +507,8 @@ fn collect_implement_members_action(
                                 .filter(|n| !n.is_empty())
                                 .map(|s| s.to_string())
                                 .unwrap_or_else(|| format!("p{i}"));
-                            format!("{pname}: {short_ty}")
+                            let va = if m.param_is_vararg(i) { "vararg " } else { "" };
+                            format!("{va}{pname}: {short_ty}")
                         })
                         .collect::<Vec<_>>()
                         .join(", ");
@@ -502,10 +543,6 @@ fn collect_implement_members_action(
     if stubs.is_empty() {
         return;
     }
-
-    let cls_end_byte = (cls_decl.full_span.end_byte as usize).min(source_text.len());
-    let cls_start_byte = (cls_decl.full_span.start_byte as usize).min(cls_end_byte);
-    let cls_slice = &source_text[cls_start_byte..cls_end_byte];
 
     // Only match a top-level class body `{ ... }` AFTER the header/constructor/supertypes so a
     // default-lambda primary constructor (`class Foo(val cb: () -> Unit = {}) : Bar`) is NEVER corrupted!
@@ -553,6 +590,230 @@ fn build_type_subst(decl: &knav_syntax::DeclSummary, args: &[String]) -> Vec<(St
         }
     }
     map
+}
+
+/// Member identity: `(name, is_function, normalized parameter types)`. Parameter types are part of
+/// the key so same-arity overloads are distinct (#82).
+type MemberKey = (String, bool, Vec<String>);
+
+fn normalize_member_type(raw: &str) -> String {
+    TypeExpr::parse(raw)
+        .format()
+        .trim()
+        .trim_end_matches('?')
+        .trim()
+        .to_string()
+}
+
+fn decl_member_key(md: &knav_syntax::DeclSummary) -> MemberKey {
+    let is_fn = md.kind == DeclKind::Function;
+    let tys = if is_fn {
+        md.params
+            .iter()
+            .map(|p| normalize_member_type(p.type_ref.as_deref().unwrap_or("Any")))
+            .collect()
+    } else {
+        vec![normalize_member_type(
+            md.return_type.as_deref().unwrap_or("Any"),
+        )]
+    };
+    (md.name.clone(), is_fn, tys)
+}
+
+fn binary_member_key(m: &knav_binary::BinaryMember) -> MemberKey {
+    let is_fn = m.is_method();
+    let tys = if is_fn {
+        m.param_types()
+            .iter()
+            .map(|t| normalize_member_type(&format_binary_type_display(t)))
+            .collect()
+    } else {
+        vec![normalize_member_type(&format_binary_type_display(
+            &m.return_type,
+        ))]
+    };
+    (m.name.to_string(), is_fn, tys)
+}
+
+fn is_type_var_name(name: &str, type_params: &[String]) -> bool {
+    let t = name.trim_end_matches('?').trim();
+    if type_params
+        .iter()
+        .any(|tp| tp.split(':').next().unwrap_or(tp).trim() == t)
+    {
+        return true;
+    }
+    // Common erased/generic single-letter type variables even when metadata omitted bounds.
+    t.len() == 1 && t.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+}
+
+fn type_base_short(ty: &str) -> String {
+    let base = TypeExpr::parse(ty).base;
+    let base = if base.is_empty() { ty } else { base.as_str() };
+    base.trim_end_matches('?')
+        .rsplit('.')
+        .next()
+        .unwrap_or(base)
+        .to_string()
+}
+
+fn type_names_compatible(a: &str, b: &str, type_params: &[String]) -> bool {
+    if a == b {
+        return true;
+    }
+    if is_type_var_name(a, type_params) || is_type_var_name(b, type_params) {
+        return true;
+    }
+    let ab = type_base_short(a);
+    let bb = type_base_short(b);
+    ab == bb
+        || ab == "Any"
+        || bb == "Any"
+        || ab == "Object"
+        || bb == "Object"
+        || ab == "Unit"
+        || bb == "Unit"
+}
+
+fn is_member_implemented(
+    implemented: &FxHashSet<MemberKey>,
+    candidate: &MemberKey,
+    candidate_type_params: &[String],
+) -> bool {
+    implemented.iter().any(|done| {
+        done.0 == candidate.0
+            && done.1 == candidate.1
+            && done.2.len() == candidate.2.len()
+            && candidate
+                .2
+                .iter()
+                .zip(done.2.iter())
+                .all(|(a, b)| type_names_compatible(a, b, candidate_type_params))
+    })
+}
+
+fn substitute_type(raw: &str, subst: &[(String, String)]) -> String {
+    if subst.is_empty() {
+        raw.to_string()
+    } else {
+        TypeExpr::parse(raw).substitute(subst).format()
+    }
+}
+
+fn is_delegated_base(delegated: &FxHashSet<String>, base: &str) -> bool {
+    if delegated.is_empty() {
+        return false;
+    }
+    let short = type_base_short(base);
+    delegated.contains(base) || delegated.contains(&short)
+}
+
+/// Collect the base names of supertypes implemented with Kotlin interface delegation `I by d` (#84).
+fn extract_delegated_supertype_bases(slice: &str, lang: SourceLanguage) -> FxHashSet<String> {
+    let mut out = FxHashSet::default();
+    if lang != SourceLanguage::Kotlin {
+        return out;
+    }
+    let header_end = find_top_level_body_braces(slice)
+        .map(|(open, _)| open)
+        .unwrap_or(slice.len());
+    let header = &slice[..header_end];
+    let Some(list_raw) = kotlin_supertype_list_raw(header) else {
+        return out;
+    };
+    let list_str = truncate_at_top_level_keyword(list_raw, "where");
+    for entry in split_top_level_commas(list_str) {
+        if let Some(by_pos) = find_top_level_keyword(entry, "by") {
+            let cleaned = strip_top_level_call_args(&entry[..by_pos]).trim();
+            if !cleaned.is_empty() {
+                out.insert(TypeExpr::parse(cleaned).base);
+                out.insert(type_base_short(cleaned));
+            }
+        }
+    }
+    out
+}
+
+/// Returns the raw Kotlin supertype list (text after the header `:`) for `header`.
+fn kotlin_supertype_list_raw(header: &str) -> Option<&str> {
+    let hbytes = header.as_bytes();
+    let mut i = 0usize;
+    let mut dp = 0i32;
+    let mut da = 0i32;
+    let mut in_str = false;
+    let mut in_char = false;
+    let mut in_line_comment = false;
+    let mut block_depth = 0i32;
+    while i < hbytes.len() {
+        let b = hbytes[i];
+        if in_line_comment {
+            if b == b'\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if block_depth > 0 {
+            if b == b'/' && i + 1 < hbytes.len() && hbytes[i + 1] == b'*' {
+                block_depth += 1;
+                i += 2;
+                continue;
+            }
+            if b == b'*' && i + 1 < hbytes.len() && hbytes[i + 1] == b'/' {
+                block_depth -= 1;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_char {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'\'' {
+                in_char = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < hbytes.len() {
+            if hbytes[i + 1] == b'/' {
+                in_line_comment = true;
+                i += 2;
+                continue;
+            }
+            if hbytes[i + 1] == b'*' {
+                block_depth = 1;
+                i += 2;
+                continue;
+            }
+        }
+        match b {
+            b'"' => in_str = true,
+            b'\'' => in_char = true,
+            b'(' => dp += 1,
+            b')' => dp = (dp - 1).max(0),
+            b'<' if dp == 0 => da += 1,
+            b'>' if dp == 0 && !(i > 0 && hbytes[i - 1] == b'-') => da = (da - 1).max(0),
+            b':' if dp == 0 && da == 0 => return Some(&header[i + 1..]),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Returns `(open_brace_rel, close_brace_rel)` for a top-level `{ ... }` class body in `cls_slice`,
@@ -632,7 +893,9 @@ fn find_top_level_body_braces(cls_slice: &str) -> Option<(usize, usize)> {
             b'(' if open_pos.is_none() => dp += 1,
             b')' if open_pos.is_none() => dp = (dp - 1).max(0),
             b'<' if open_pos.is_none() && dp == 0 => da += 1,
-            b'>' if open_pos.is_none() && dp == 0 => da = (da - 1).max(0),
+            b'>' if open_pos.is_none() && dp == 0 && !(i > 0 && bytes[i - 1] == b'-') => {
+                da = (da - 1).max(0)
+            }
             b'{' if dp == 0 && da == 0 => {
                 if open_pos.is_none() {
                     open_pos = Some(i);
@@ -828,7 +1091,7 @@ fn find_top_level_keyword(s: &str, kw: &str) -> Option<usize> {
             b'(' => dp += 1,
             b')' => dp = (dp - 1).max(0),
             b'<' => da += 1,
-            b'>' => da = (da - 1).max(0),
+            b'>' if !(i > 0 && bytes[i - 1] == b'-') => da = (da - 1).max(0),
             _ if dp == 0 && da == 0 && &bytes[i..i + kbytes.len()] == kbytes => {
                 let prev_ok = i == 0 || !is_ident_byte(bytes[i - 1]);
                 let next_ok =
@@ -859,7 +1122,7 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
             b'(' => dp += 1,
             b')' => dp = (dp - 1).max(0),
             b'<' => da += 1,
-            b'>' => da = (da - 1).max(0),
+            b'>' if !(i > 0 && bytes[i - 1] == b'-') => da = (da - 1).max(0),
             b',' if dp == 0 && da == 0 => {
                 out.push(&s[start..i]);
                 start = i + 1;
@@ -879,7 +1142,7 @@ fn strip_top_level_call_args(s: &str) -> &str {
     for (i, &b) in bytes.iter().enumerate() {
         match b {
             b'<' => da += 1,
-            b'>' => da = (da - 1).max(0),
+            b'>' if !(i > 0 && bytes[i - 1] == b'-') => da = (da - 1).max(0),
             b'(' if da == 0 => return &s[..i],
             _ => {}
         }

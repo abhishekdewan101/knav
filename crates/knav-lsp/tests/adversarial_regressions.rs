@@ -7899,3 +7899,1802 @@ fun test() {
         "invoke named arg missed: {ilabels:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Rename-safety / reference-correctness package (#19 #20 #107 #108 #109 #112
+// #115 #116 #119)
+// ---------------------------------------------------------------------------
+
+fn pos_in(src: &str, line_substr: &str, needle: &str) -> (u32, u32) {
+    for (i, line) in src.lines().enumerate() {
+        if line.contains(line_substr) {
+            let col = line.find(needle).unwrap_or_else(|| {
+                panic!("needle {needle:?} not on line {line:?}")
+            });
+            return (i as u32, col as u32);
+        }
+    }
+    panic!("line containing {line_substr:?} not found")
+}
+
+fn open_single(root: &std::path::Path, rel: &str) -> LspEngine {
+    std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/p")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/java/p")).unwrap();
+    let _ = rel;
+    LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap()
+}
+
+/// #20: a generic supertype's override family must not absorb a non-override sibling overload,
+/// so rename is rejected instead of renaming both methods together.
+#[test]
+fn pkg_generic_supertype_override_family_does_not_merge_sibling_overload() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let _engine = open_single(root, "app/src/main/kotlin/p/Handler.kt");
+    let src = r#"package p
+
+interface Handler<T> { fun handle(v: T) }
+class StringHandler : Handler<String> {
+    override fun handle(v: String) {}
+    fun handle(v: Int) {}
+}
+"#;
+    let path = root.join("app/src/main/kotlin/p/Handler.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (l, c) = pos_in(src, "override fun handle", "handle");
+    assert!(
+        plan_rename(&engine.index, fid, l, c, "handleString").is_err(),
+        "same-arity sibling overload must block rename"
+    );
+}
+
+/// #119/#108: call syntax must bind a function (not a same-named non-callable property), and
+/// renaming the property must never rewrite the call site.
+#[test]
+fn pkg_call_prefers_function_over_property() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/p/Collide.kt");
+    let src = r#"package p
+
+val foo = 1
+fun foo() = 2
+
+fun useFoo() {
+    val a = foo
+    val b = foo()
+}
+"#;
+    let path = root.join("app/src/main/kotlin/p/Collide.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (cl, cc) = pos_in(src, "val b = foo()", "foo");
+    match resolve_at_with_mode(&engine.index, fid, cl, cc, ResolveMode::Strict) {
+        Some(ResolvedTarget::WorkspaceDecl(did)) => {
+            assert_eq!(engine.index.decl(did).kind, DeclKind::Function)
+        }
+        other => panic!("expected function call target, got {other:?}"),
+    }
+    let (pl, pc) = pos_in(src, "val foo = 1", "foo");
+    let edits = plan_rename(&engine.index, fid, pl, pc, "bar").unwrap();
+    assert!(
+        edits.iter().all(|e| e.span.start_line != cl),
+        "property rename rewrote the call: {edits:?}"
+    );
+}
+
+/// #115: Strict extension lookup must not bind an arbitrary same-name extension when the
+/// receiver type is unknown; rename of `Int.only` must not touch `"x".only()`.
+#[test]
+fn pkg_strict_extension_lookup_does_not_cross_unknown_receivers() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/p/Only.kt");
+    let src = r#"package p
+
+fun Int.only(): Int = this
+fun String.only(): Int = length
+
+fun useOnly() {
+    val a = "x".only()
+    val b = 1.only()
+    val c = 2.only()
+}
+"#;
+    let path = root.join("app/src/main/kotlin/p/Only.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (sl, sc) = pos_in(src, "val a = \"x\".only()", "only");
+    match resolve_at_with_mode(&engine.index, fid, sl, sc, ResolveMode::Strict) {
+        Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+            engine.index.decl(did).receiver_type.as_deref(),
+            Some("String"),
+            "String literal call must bind String.only"
+        ),
+        other => panic!("unexpected String-literal target: {other:?}"),
+    }
+    let (il, ic) = pos_in(src, "fun Int.only", "only");
+    let edits = plan_rename(&engine.index, fid, il, ic, "intOnly").unwrap();
+    assert!(
+        edits.iter().all(|e| e.span.start_line != sl),
+        "Int.only rename crossed the String receiver: {edits:?}"
+    );
+}
+
+/// #115 follow-up: when the receiver type cannot be inferred, the Strict guard must still fire
+/// even though a receiver-typed candidate was examined first (`recv_names` becomes `Some(None)`).
+/// Otherwise the first same-name extension wins and rename crosses unrelated receivers.
+#[test]
+fn pkg_strict_extension_lookup_guards_when_receiver_inference_fails() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/p/Only.kt");
+    let src = r#"package p
+
+fun Int.only(): Int = this
+fun String.only(): Int = length
+
+fun useOnly(cond: Boolean) {
+    val x = if (cond) "a" else "b"
+    x.only()
+}
+"#;
+    let path = root.join("app/src/main/kotlin/p/Only.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (xl, xc) = pos_in(src, "x.only()", "only");
+    assert!(
+        resolve_at_with_mode(&engine.index, fid, xl, xc, ResolveMode::Strict).is_none(),
+        "unknown receiver must not bind an arbitrary same-name extension"
+    );
+    let (il, ic) = pos_in(src, "fun Int.only", "only");
+    let edits = plan_rename(&engine.index, fid, il, ic, "intOnly").unwrap();
+    assert!(
+        edits.iter().all(|e| e.span.start_line != xl),
+        "Int.only rename crossed an unknown-receiver call: {edits:?}"
+    );
+}
+
+/// Boolean `isFoo` Kotlin properties use `isFoo()` / `setFoo()` from Java. References must
+/// include the setter, and rename must map both call sites to the renamed JVM accessors.
+#[test]
+fn java_boolean_is_property_accessors_rename_correctly() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        jv.join("User.java"),
+        r#"package com.ex;
+public class User {
+    void use(Holder h) {
+        if (h.isActive()) { h.setActive(false); }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let kt_src = r#"package com.ex
+class Holder {
+    var isActive: Boolean = true
+}
+"#;
+    std::fs::write(kt.join("Holder.kt"), kt_src).unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Holder.kt")).unwrap();
+    let java_fid = engine
+        .index
+        .file_id_for_path(&jv.join("User.java"))
+        .unwrap();
+    let (l, c) = pos_in(kt_src, "var isActive", "isActive");
+
+    let refs = find_references(&engine.index, fid, l, c, true);
+    let java_refs: Vec<_> = refs.iter().filter(|r| r.file_id == java_fid).collect();
+    assert_eq!(
+        java_refs.len(),
+        2,
+        "Java getter and setter must both be references: {refs:?}"
+    );
+
+    let edits = plan_rename(&engine.index, fid, l, c, "isEnabled").unwrap();
+    let java_edits: Vec<&str> = edits
+        .iter()
+        .filter(|e| e.path.ends_with("User.java"))
+        .map(|e| e.new_text.as_str())
+        .collect();
+    assert!(java_edits.contains(&"isEnabled"), "{java_edits:?}");
+    assert!(java_edits.contains(&"setEnabled"), "{java_edits:?}");
+    assert!(!java_edits.contains(&"setIsEnabled"), "{java_edits:?}");
+}
+
+/// A `@JvmName` accessor is pinned by its annotation, which rename does not rewrite: even when
+/// the annotation equals the default accessor name, a Java call site must block the rename.
+#[test]
+fn java_jvmname_accessor_blocks_rename_even_when_equal_to_default() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        jv.join("User.java"),
+        r#"package com.ex;
+public class User {
+    void use(Holder h) { int v = h.getValue(); }
+}
+"#,
+    )
+    .unwrap();
+    let kt_src = r#"package com.ex
+class Holder {
+    @get:JvmName("getValue")
+    val value: Int = 1
+}
+"#;
+    std::fs::write(kt.join("Holder.kt"), kt_src).unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Holder.kt")).unwrap();
+    let (l, c) = pos_in(kt_src, "val value", "value");
+    assert!(
+        plan_rename(&engine.index, fid, l, c, "amount").is_err(),
+        "@JvmName accessor used from Java must block rename"
+    );
+}
+
+/// Operator-rename guard must not slice stale on-disk text with in-memory spans: an unsaved
+/// edit that shifts offsets used to panic (non-char boundary) or silently allow the rename.
+#[test]
+fn operator_rename_guard_is_robust_to_unsaved_edits() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/p");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let disk = "package p\n\nclass C {\n    operator fun plus(x: C): C = this\n    // é\n}\n";
+    let path = kt.join("A.kt");
+    std::fs::write(&path, disk).unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    // Sanity: with disk and buffer in sync the operator rename is refused.
+    assert!(knav_resolve::can_rename_at(&engine.index, fid, 3, 17).is_err());
+
+    // didChange: prepend 9 ASCII bytes so every in-memory span shifts past the on-disk `é`.
+    let edited = format!("{}x{}", "x".repeat(9), disk);
+    engine.index.update_file(&path, &edited).unwrap();
+    // Must neither panic nor admit the rename.
+    assert!(knav_resolve::can_rename_at(&engine.index, fid, 3, 17).is_err());
+}
+
+/// Annotation text must not influence the operator-rename guard: a `"fun"` inside an
+/// annotation string used to truncate the modifier prefix (unsafe rename admitted), and an
+/// `"operator"` inside one used to reject a safe rename.
+#[test]
+fn operator_guard_ignores_annotation_text() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/p");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = r#"package p
+class A {
+    @Deprecated("use fun add instead")
+    operator fun plus(o: A): A = this
+    @Suppress("operator")
+    fun get(i: Int): Int = i
+}
+"#;
+    let path = kt.join("A.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (pl, pc) = pos_in(src, "operator fun plus", "plus");
+    assert!(
+        knav_resolve::can_rename_at(&engine.index, fid, pl, pc).is_err(),
+        "annotation containing `fun` must not hide the operator modifier"
+    );
+    let (gl, gc) = pos_in(src, "fun get", "get");
+    assert!(
+        knav_resolve::can_rename_at(&engine.index, fid, gl, gc).is_ok(),
+        "annotation containing `operator` must not reject a safe rename"
+    );
+}
+
+/// Kotlin overrides need not repeat `operator`, but convention call sites still exist: the
+/// operator guard must inspect the whole override family.
+#[test]
+fn operator_rename_guard_checks_override_family() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/p");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = r#"package p
+interface Base {
+    operator fun get(i: Int): Int
+}
+class Impl : Base {
+    override fun get(i: Int): Int = i
+}
+"#;
+    let path = kt.join("A.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (l, c) = pos_in(src, "override fun get", "get");
+    assert!(
+        knav_resolve::can_rename_at(&engine.index, fid, l, c).is_err(),
+        "override inheriting `operator` must still block rename"
+    );
+}
+
+/// #19: named-argument lookup must use the resolved receiver, never a disjoint-receiver sibling.
+#[test]
+fn pkg_named_arg_uses_resolved_receiver() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/p/Fmt.kt");
+    let src = r#"package p
+
+fun Int.fmt(width: Int) = width
+fun String.fmt(width: Int) = width
+fun useString(s: String) { s.fmt(width = 4) }
+fun useInt(i: Int) { i.fmt(width = 5) }
+"#;
+    let path = root.join("app/src/main/kotlin/p/Fmt.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (al, ac) = pos_in(src, "fun Int.fmt", "width");
+    let edits = plan_rename(&engine.index, fid, al, ac, "pad").unwrap();
+    let string_line = src
+        .lines()
+        .position(|l| l.contains("s.fmt(width"))
+        .unwrap() as u32;
+    assert!(
+        edits.iter().all(|e| e.span.start_line != string_line),
+        "Int.fmt parameter rename corrupted String.fmt call: {edits:?}"
+    );
+}
+
+/// #109: secondary-constructor named arguments resolve in Strict mode and participate in rename.
+#[test]
+fn pkg_secondary_constructor_named_arg_rename() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/p/Sec.kt");
+    let src = r#"package p
+
+class Sec {
+    constructor(name: String) {
+        println(name)
+    }
+}
+
+fun makeSec() = Sec(name = "x")
+"#;
+    let path = root.join("app/src/main/kotlin/p/Sec.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (nl, nc) = pos_in(src, "Sec(name =", "name");
+    assert!(
+        knav_resolve::can_rename_at(&engine.index, fid, nl, nc).is_ok(),
+        "prepareRename at a secondary-ctor named argument must be non-null"
+    );
+    let (pl, pc) = pos_in(src, "constructor(name", "name");
+    let edits = plan_rename(&engine.index, fid, pl, pc, "label").unwrap();
+    assert!(
+        edits.iter().any(|e| e.span.start_line == nl),
+        "named argument site was not renamed: {edits:?}"
+    );
+}
+
+/// #112: operator/convention functions cannot be renamed safely (convention call sites are
+/// invisible to the occurrence graph), so rename must be rejected for `plus`, `get`,
+/// `component1`, and `iterator`.
+#[test]
+fn pkg_operator_function_rename_is_rejected() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/p/Vec.kt");
+    let src = r#"package p
+
+class Vec(val x: Int, val y: Int) {
+    operator fun plus(o: Vec): Vec = Vec(x + o.x, y + o.y)
+    operator fun get(i: Int): Int = if (i == 0) x else y
+    operator fun component1(): Int = x
+    operator fun iterator(): Iterator<Int> = listOf(x, y).iterator()
+}
+
+fun use(a: Vec, b: Vec) {
+    val c = a + b
+    val d = a[0]
+    val (p, q) = a
+    for (item in a) { println(item) }
+}
+"#;
+    let path = root.join("app/src/main/kotlin/p/Vec.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    for (line_substr, needle) in [
+        ("operator fun plus", "plus"),
+        ("operator fun get", "get"),
+        ("operator fun component1", "component1"),
+        ("operator fun iterator", "iterator"),
+    ] {
+        let (l, c) = pos_in(src, line_substr, needle);
+        assert!(
+            plan_rename(&engine.index, fid, l, c, "renamed").is_err(),
+            "operator `{needle}` rename must be rejected"
+        );
+    }
+}
+
+/// #116: Java anonymous class body members belong to an anonymous subtype, so references,
+/// implementations, and rename all see the anonymous override.
+#[test]
+fn pkg_java_anonymous_class_body_is_a_type() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/java/p/JavaAnon.java");
+    std::fs::write(
+        root.join("app/src/main/java/p/JavaShape.java"),
+        r#"package p;
+
+public interface JavaShape {
+    double area();
+}
+"#,
+    )
+    .unwrap();
+    let anon = r#"package p;
+
+public class JavaAnon {
+    public JavaShape make() {
+        return new JavaShape() {
+            @Override
+            public double area() { return 3.0; }
+        };
+    }
+}
+"#;
+    let anon_path = root.join("app/src/main/java/p/JavaAnon.java");
+    std::fs::write(&anon_path, anon).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let shape_path = root.join("app/src/main/java/p/JavaShape.java");
+    let sfid = engine.index.file_id_for_path(&shape_path).unwrap();
+    let afid = engine.index.file_id_for_path(&anon_path).unwrap();
+    let shape_src = "package p;\n\npublic interface JavaShape {\n    double area();\n}\n";
+    let (sl, sc) = pos_in(shape_src, "double area", "area");
+    let refs = find_references(&engine.index, sfid, sl, sc, true);
+    assert!(
+        refs.iter().any(|r| r.file_id == afid),
+        "anonymous override missing from references: {refs:?}"
+    );
+    let impls = find_implementations(&engine.index, sfid, sl, sc);
+    assert!(
+        impls.iter().any(|&d| {
+            engine.index.decl(d).name == "area" && d.file == afid
+        }),
+        "anonymous override missing from implementations: {impls:?}"
+    );
+    let edits = plan_rename(&engine.index, sfid, sl, sc, "size").unwrap();
+    assert!(
+        edits
+            .iter()
+            .any(|e| e.path.file_name() == anon_path.file_name()),
+        "anonymous override not renamed: {edits:?}"
+    );
+}
+
+/// #107: the requested new name is checked for capture at the declaration and every reference
+/// site: same-scope local, shadowing local, same-arity member overload, and conflicting import.
+#[test]
+fn pkg_rename_new_name_capture_is_rejected() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/p/Local.kt");
+    let local = r#"package p
+
+fun compute() {
+    val a = 1
+    val b = 2
+    println(a + b)
+}
+"#;
+    let lp = root.join("app/src/main/kotlin/p/Local.kt");
+    std::fs::write(&lp, local).unwrap();
+
+    let shadow = r#"package p
+
+class Holder {
+    val name = "prop"
+    fun render(): String {
+        val title = "local"
+        return name + title
+    }
+}
+"#;
+    let sp = root.join("app/src/main/kotlin/p/Shadow.kt");
+    std::fs::write(&sp, shadow).unwrap();
+
+    let ops = r#"package p
+
+class Ops {
+    fun foo(x: Int): Int = x
+    fun bar(x: Int): Int = x + 1
+    fun use(): Int = foo(1) + bar(2)
+}
+"#;
+    let op = root.join("app/src/main/kotlin/p/Ops.kt");
+    std::fs::write(&op, ops).unwrap();
+
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/a")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/b")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/c")).unwrap();
+    let fo = r#"package a
+class Foo
+"#;
+    let fp = root.join("app/src/main/kotlin/a/Foo.kt");
+    std::fs::write(&fp, fo).unwrap();
+    std::fs::write(root.join("app/src/main/kotlin/b/Bar.kt"), "package b\nclass Bar\n").unwrap();
+    std::fs::write(
+        root.join("app/src/main/kotlin/c/Uses.kt"),
+        "package c\n\nimport a.Foo\nimport b.Bar\n\nfun uses(f: Foo, b: Bar) = f\n",
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let lfid = engine.index.file_id_for_path(&lp).unwrap();
+    let sfid = engine.index.file_id_for_path(&sp).unwrap();
+    let ofid = engine.index.file_id_for_path(&op).unwrap();
+    let ffid = engine.index.file_id_for_path(&fp).unwrap();
+
+    let (l, c) = pos_in(local, "val a =", "a");
+    assert!(
+        plan_rename(&engine.index, lfid, l, c, "b").is_err(),
+        "local rename into an existing same-scope declaration must be rejected"
+    );
+    let (l, c) = pos_in(shadow, "val name", "name");
+    assert!(
+        plan_rename(&engine.index, sfid, l, c, "title").is_err(),
+        "property rename captured by a local at a reference site must be rejected"
+    );
+    let (l, c) = pos_in(ops, "fun foo", "foo");
+    assert!(
+        plan_rename(&engine.index, ofid, l, c, "bar").is_err(),
+        "member rename colliding with a same-arity overload must be rejected"
+    );
+    let (l, c) = pos_in(fo, "class Foo", "Foo");
+    assert!(
+        plan_rename(&engine.index, ffid, l, c, "Bar").is_err(),
+        "type rename that conflicts with a referencing file's import must be rejected"
+    );
+}
+
+/// #108: extension property vs same-named function: the call binds the function, and renaming
+/// the property is rejected when the shared import would be left dangling.
+#[test]
+fn pkg_extension_property_vs_function_shared_import() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/a/Dark.kt");
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/a")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/b")).unwrap();
+    let dark = r#"package a
+
+class Config
+
+val Config.isDark: Boolean get() = true
+
+fun Config.isDark(): Boolean = false
+"#;
+    let dp = root.join("app/src/main/kotlin/a/Dark.kt");
+    std::fs::write(&dp, dark).unwrap();
+    let use_src = r#"package b
+
+import a.Config
+import a.isDark
+
+fun use(c: Config): Boolean {
+    return c.isDark && c.isDark()
+}
+"#;
+    let up = root.join("app/src/main/kotlin/b/Use.kt");
+    std::fs::write(&up, use_src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let ufid = engine.index.file_id_for_path(&up).unwrap();
+    let call_line = use_src.lines().position(|l| l.contains("c.isDark()")).unwrap();
+    let (cl, cc) = (
+        call_line as u32,
+        use_src.lines().nth(call_line).unwrap().rfind("isDark").unwrap() as u32,
+    );
+    match resolve_at_with_mode(&engine.index, ufid, cl, cc, ResolveMode::Strict) {
+        Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+            engine.index.decl(did).kind,
+            DeclKind::Function,
+            "call must bind the extension function, not the property"
+        ),
+        other => panic!("expected extension function, got {other:?}"),
+    }
+    let dfid = engine.index.file_id_for_path(&dp).unwrap();
+    let (pl, pc) = pos_in(dark, "val Config.isDark", "isDark");
+    assert!(
+        plan_rename(&engine.index, dfid, pl, pc, "isNight").is_err(),
+        "shared-import property rename must be rejected instead of half-renaming"
+    );
+}
+/// #80/#81/#82/#83/#84: `Implement missing members` must preserve varargs and method type
+/// parameters, keep same-arity overloads distinct, substitute function-type generic arguments,
+/// respect interface delegation, and ignore binary default/inherited implementations.
+#[test]
+fn batch6_implement_members_vararg_overloads_arrow_generics_delegation_and_binary_defaults() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember, MEMBER_IS_DEFAULT};
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    let src = r#"package com.ex
+
+interface VarargI {
+    fun log(vararg msgs: String)
+    fun <T> map(t: T): T
+}
+
+interface Over {
+    fun f(a: Int)
+    fun f(a: String)
+}
+
+interface Callback<A, B> {
+    fun onA(a: A)
+    fun onB(b: B)
+}
+
+interface G5 {
+    fun g()
+    fun h()
+}
+
+class V : VarargI
+class O : Over
+class Cb : Callback<(Int) -> Unit, String>
+class Foo5(delegate: G5) : G5 by delegate
+class Cmp : Comparator<Int> {
+    override fun compare(a: Int, b: Int): Int = a - b
+}
+class MyThread : Thread(), Runnable
+"#;
+    let src_path = kt.join("Members.kt");
+    std::fs::write(&src_path, src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let default_fn = |name: &str, params: Vec<&str>, ret: &str| {
+        let mut m = BinaryMember::new(
+            name.to_string(),
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            params.iter().map(|p| p.to_string()).collect(),
+            Vec::new(),
+            &[],
+            ret.to_string(),
+        );
+        m.flags |= MEMBER_IS_DEFAULT;
+        m
+    };
+    let abstract_fn = |name: &str, params: Vec<&str>, ret: &str| {
+        BinaryMember::new(
+            name.to_string(),
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            params.iter().map(|p| p.to_string()).collect(),
+            Vec::new(),
+            &[],
+            ret.to_string(),
+        )
+    };
+    engine.index.binary.classes.extend([
+        BinaryClass {
+            fqn: "java.util.Comparator".to_string(),
+            simple_name: "Comparator".to_string(),
+            package: "java.util".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![
+                abstract_fn("compare", vec!["T", "T"], "Int"),
+                default_fn("reversed", vec![], "Comparator"),
+                default_fn("thenComparing", vec!["Comparator"], "Comparator"),
+            ],
+            ctor_params: Vec::new(),
+            type_params: vec!["T".to_string()],
+            typealiases: Vec::new(),
+            jar_id: knav_binary::BUILTIN_JAR_ID,
+        },
+        BinaryClass {
+            fqn: "java.lang.Thread".to_string(),
+            simple_name: "Thread".to_string(),
+            package: "java.lang".to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![default_fn("run", vec![], "Unit")],
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: knav_binary::BUILTIN_JAR_ID,
+        },
+        BinaryClass {
+            fqn: "java.lang.Runnable".to_string(),
+            simple_name: "Runnable".to_string(),
+            package: "java.lang".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![abstract_fn("run", vec![], "Unit")],
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: knav_binary::BUILTIN_JAR_ID,
+        },
+    ]);
+    engine.index.binary.rebuild_maps();
+
+    let uri = path_to_uri(&src_path).unwrap();
+    let impl_actions = |engine: &mut LspEngine, line: u32| -> Vec<CodeAction> {
+        let pos = Position::new(line, 8);
+        engine
+            .handle_code_action(CodeActionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                range: Range::new(pos, pos),
+                context: CodeActionContext::default(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|c| match c {
+                CodeActionOrCommand::CodeAction(a)
+                    if a.title.starts_with("Implement missing members") =>
+                {
+                    Some(a)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let stub_text = |a: &CodeAction| {
+        a.edit.as_ref().unwrap().changes.as_ref().unwrap()[&uri][0]
+            .new_text
+            .clone()
+    };
+
+    // #81: vararg + method type parameter preserved.
+    let v = impl_actions(&mut engine, 22);
+    assert_eq!(v.len(), 1, "expected one vararg/map action: {v:?}");
+    assert_eq!(v[0].title, "Implement missing members (2)");
+    let vt = stub_text(&v[0]);
+    assert!(vt.contains("override fun log(vararg msgs: String)"), "{vt}");
+    assert!(vt.contains("override fun <T> map(t: T): T"), "{vt}");
+
+    // #82: same-arity overloads are both emitted.
+    let o = impl_actions(&mut engine, 23);
+    assert_eq!(o.len(), 1, "expected one overload action: {o:?}");
+    assert_eq!(o[0].title, "Implement missing members (2)");
+    let ot = stub_text(&o[0]);
+    assert!(ot.contains("override fun f(a: Int)"), "{ot}");
+    assert!(ot.contains("override fun f(a: String)"), "{ot}");
+
+    // #83: function type before a comma still substitutes A and B.
+    let cb = impl_actions(&mut engine, 24);
+    assert_eq!(cb.len(), 1, "expected one generic callback action: {cb:?}");
+    assert_eq!(cb[0].title, "Implement missing members (2)");
+    let cbt = stub_text(&cb[0]);
+    assert!(cbt.contains("override fun onA(a: (Int) -> Unit)"), "{cbt}");
+    assert!(cbt.contains("override fun onB(b: String)"), "{cbt}");
+
+    // #84: delegation already provides every G5 member.
+    assert!(
+        impl_actions(&mut engine, 25).is_empty(),
+        "delegated interface must not produce stubs"
+    );
+
+    // #80: Comparator defaults + compare override, and Thread.run inherited via Runnable, are complete.
+    assert!(
+        impl_actions(&mut engine, 26).is_empty(),
+        "Comparator<Int> is fully implemented"
+    );
+    assert!(
+        impl_actions(&mut engine, 29).is_empty(),
+        "Thread already implements Runnable.run"
+    );
+
+
+}
+
+/// Package for `textDocument/signatureHelp`:
+/// #75 UTF-8-safe scanner, #76 generic commas, #77 string templates, #78 binary typealias,
+/// #79 direct invocation of function-typed values.
+#[test]
+fn signature_help_scanner_templates_typealias_and_function_values() {
+    use knav_binary::{BUILTIN_JAR_ID, BinaryClass, BinaryClassKind, BinaryParam};
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/app");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    let src = r#"package com.app
+class Widget(val x: Int)
+typealias W = Widget
+typealias SB = StringBuilder
+class Handler { operator fun invoke(a: Int): String = "" }
+val callback: (Int, String) -> Unit = { _, _ -> }
+fun <A, B> pairOf(a: A, b: B): Pair<A, B> = a to b
+fun target(a: Int, b: String, c: Boolean) {}
+fun valueAndClass(v: Any): String = ""
+fun demo() {
+    target(pairOf<Int, String>(1, "s"), "x", true)
+    target(pairOf<Int, String>(1, "s"), b = "x", c = true)
+    throw AssertionError("expected: ${valueAndClass(1)}")
+    W()
+    SB()
+    callback(1, "s")
+    val h = Handler()
+    h(1)
+    ééé<Int>(1)
+    target(1<2, "s", true)
+    target(pairOf<Int, () -> Unit>(1, {}), "x", true)
+}
+"#;
+    let demo_path = kt.join("Demo.kt");
+    std::fs::write(&demo_path, src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    engine.index.binary.classes.push(BinaryClass {
+        fqn: "java.lang.StringBuilder".to_string(),
+        simple_name: "StringBuilder".to_string(),
+        package: "java.lang".to_string(),
+        kind: BinaryClassKind::Class,
+        super_fqn: None,
+        interfaces: Vec::new(),
+        members: Vec::new(),
+        ctor_params: vec![
+            vec![],
+            vec![BinaryParam {
+                name: String::new(),
+                ty: "String".to_string(),
+                has_default: false,
+                is_vararg: false,
+            }],
+        ],
+        type_params: Vec::new(),
+        typealiases: Vec::new(),
+        jar_id: BUILTIN_JAR_ID,
+    });
+    engine.index.binary.rebuild_maps();
+
+    let uri = path_to_uri(&demo_path).unwrap();
+    let at = |li: usize, needle: &str| -> Position {
+        let line = src.lines().nth(li).unwrap();
+        let bi = line
+            .find(needle)
+            .unwrap_or_else(|| panic!("needle {needle:?} not on line {li}: {line:?}"))
+            + needle.len();
+        Position::new(li as u32, line[..bi].encode_utf16().count() as u32)
+    };
+    let mut sig = |line: u32, character: u32| -> Option<SignatureHelp> {
+        engine.handle_signature_help(SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(line, character),
+            },
+            work_done_progress_params: Default::default(),
+            context: None,
+        })
+    };
+
+    // #76 positional + named: the comma inside `pairOf<Int, String>` must not shift the index.
+    let p = at(10, r#"target(pairOf<Int, String>(1, "s"),"#);
+    let sh = sig(p.line, p.character).expect("positional signature help");
+    assert_eq!(sh.active_parameter, Some(1), "positional active parameter");
+    assert_eq!(
+        sh.signatures[sh.active_signature.unwrap() as usize].label,
+        "fun target(a: Int, b: String, c: Boolean)"
+    );
+
+    let p = at(11, r#"target(pairOf<Int, String>(1, "s"), b ="#);
+    let sh = sig(p.line, p.character).expect("named signature help");
+    assert_eq!(sh.active_parameter, Some(1), "named active parameter");
+
+    // #77 a call inside `${...}` must be the innermost call, not the enclosing AssertionError.
+    let p = at(12, "valueAndClass(");
+    let sh = sig(p.line, p.character).expect("template signature help");
+    assert!(
+        sh.signatures[0].label.contains("valueAndClass"),
+        "expected valueAndClass, got {:?}",
+        sh.signatures[0].label
+    );
+
+    // #78 typealias to workspace and to a binary/JDK type.
+    let p = at(13, "W(");
+    let sh = sig(p.line, p.character).expect("workspace typealias signature help");
+    assert!(sh.signatures[0].label.contains("Widget"));
+    let p = at(14, "SB(");
+    let sh = sig(p.line, p.character).expect("binary typealias signature help");
+    assert!(
+        sh.signatures
+            .iter()
+            .any(|s| s.label.contains("StringBuilder")),
+        "expected StringBuilder constructors, got {:?}",
+        sh.signatures.iter().map(|s| &s.label).collect::<Vec<_>>()
+    );
+
+    // #79 direct invocation of function-typed values.
+    let p = at(15, "callback(");
+    let sh = sig(p.line, p.character).expect("function value signature help");
+    assert!(sh.signatures[0].label.contains("invoke"));
+    assert_eq!(sh.signatures[0].parameters.as_ref().unwrap().len(), 2);
+    let p = at(17, "h(");
+    let sh = sig(p.line, p.character).expect("operator invoke signature help");
+    assert!(
+        sh.signatures[0].label.contains("invoke"),
+        "got {:?}",
+        sh.signatures[0].label
+    );
+
+    // #75 must not panic on a non-ASCII identifier immediately before `<Type>(`.
+    let p = at(18, "ééé<Int>(");
+    let _ = sig(p.line, p.character);
+
+    // An unspaced comparison (`1<2`) must not be mistaken for an unterminated generic list,
+    // which used to swallow the following comma and hide signature help entirely.
+    let cmp_line = src.lines().position(|l| l.contains("1<2")).unwrap();
+    let p = at(cmp_line, "target(1<2,");
+    let sh = sig(p.line, p.character).expect("signature help after unspaced comparison");
+    assert_eq!(sh.active_parameter, Some(1), "comparison comma must count");
+
+    // A `)` inside a function type in a generic argument list must not end the lookahead.
+    let fn_type_line = src.lines().position(|l| l.contains("() -> Unit>(1,")).unwrap();
+    let p = at(fn_type_line, r#"target(pairOf<Int, () -> Unit>(1, {}),"#);
+    let sh = sig(p.line, p.character).expect("signature help after generic with function type");
+    assert_eq!(sh.active_parameter, Some(1), "inner generic comma must not count");
+}
+
+/// #72: the alias token of `import p.Widget as W` is itself a navigable reference.
+#[test]
+fn import_alias_token_is_navigable() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let util = root.join("app/src/main/kotlin/probe/util");
+    let app = root.join("app/src/main/kotlin/probe/app");
+    std::fs::create_dir_all(&util).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        util.join("Widget.kt"),
+        "package probe.util\n\nclass Widget {\n    val id: String = \"w\"\n}\n",
+    )
+    .unwrap();
+    let main_path = app.join("Main.kt");
+    let main_src = "package probe.app\n\nimport probe.util.Widget as W\n\nfun use(w: W) = w.id\n";
+    std::fs::write(&main_path, main_src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let canon = std::fs::canonicalize(&main_path).unwrap();
+    let uri = path_to_uri(&canon).unwrap();
+    let import_line = main_src
+        .lines()
+        .position(|l| l.contains("import probe.util.Widget as W"))
+        .unwrap() as u32;
+    let alias_col = main_src
+        .lines()
+        .nth(import_line as usize)
+        .unwrap()
+        .rfind('W')
+        .unwrap() as u32;
+
+    let def = engine.handle_definition(GotoDefinitionParams {
+        text_document_position_params: TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            position: Position::new(import_line, alias_col),
+        },
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    });
+    assert!(
+        def.is_some(),
+        "definition on the import alias token must resolve"
+    );
+
+    let hover = engine.handle_hover(HoverParams {
+        text_document_position_params: TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri },
+            position: Position::new(import_line, alias_col),
+        },
+        work_done_progress_params: Default::default(),
+    });
+    assert!(
+        hover.is_some(),
+        "hover on the import alias token must resolve"
+    );
+}
+
+fn cursor_after(src: &str, line_substr: &str, marker: &str) -> (u32, u32) {
+    for (i, line) in src.lines().enumerate() {
+        if line.contains(line_substr) {
+            let p = line
+                .find(marker)
+                .unwrap_or_else(|| panic!("marker {marker:?} not on {line:?}"));
+            return (i as u32, (p + marker.len()) as u32);
+        }
+    }
+    panic!("line containing {line_substr:?} not found")
+}
+
+fn complete_at_uri(
+    eng: &mut LspEngine,
+    uri: &lsp_types::Uri,
+    line: u32,
+    col: u32,
+) -> Vec<CompletionItem> {
+    let req = Request {
+        id: RequestId::from(1),
+        method: "textDocument/completion".to_string(),
+        params: serde_json::to_value(CompletionParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(line, col),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: None,
+        })
+        .unwrap(),
+    };
+    let resp = dispatch_request(eng, req);
+    let val = resp.response_result.expect("completion ok");
+    let list: CompletionList = serde_json::from_value(val).unwrap();
+    list.items
+}
+
+fn labels(items: &[CompletionItem]) -> Vec<&str> {
+    items.iter().map(|i| i.label.as_str()).collect()
+}
+
+/// #94: string/char literal receivers must behave like `String`/`Char` receivers.
+#[test]
+fn completion_string_and_char_literal_receivers() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = r#"package com.ex
+fun f() { "x". }
+fun g() { 'c'. }
+fun h() { "x".len }
+"#;
+    std::fs::write(kt.join("Main.kt"), src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&kt.join("Main.kt")).unwrap();
+
+    let (l, c) = cursor_after(src, "\"x\". }", "\"x\".");
+    let items = complete_at_uri(&mut engine, &uri, l, c);
+    let ls = labels(&items);
+    assert!(ls.contains(&"length"), "String literal receiver missed length: {ls:?}");
+    assert!(ls.contains(&"substring"), "String literal receiver missed substring: {ls:?}");
+
+    let (l, c) = cursor_after(src, "'c'. }", "'c'.");
+    let items = complete_at_uri(&mut engine, &uri, l, c);
+    let ls = labels(&items);
+    assert!(!ls.is_empty(), "Char literal receiver returned nothing");
+
+    let (l, c) = cursor_after(src, "\"x\".len", "\"x\".len");
+    let items = complete_at_uri(&mut engine, &uri, l, c);
+    let ls = labels(&items);
+    assert!(ls.contains(&"length"), "prefixed literal receiver missed length: {ls:?}");
+}
+
+/// #95: smart-cast members at the end of brace-less when/if branch expressions.
+#[test]
+fn completion_smart_cast_at_end_of_braceless_branch() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = r#"package com.ex
+open class ZqBase
+class ZqSub : ZqBase() { fun zzzMember() {} }
+fun f(b: ZqBase) { when (b) { is ZqSub -> b. } }
+fun g(b: ZqBase) { if (b is ZqSub) b. }
+fun h(b: ZqBase) { when (b) { is ZqSub -> { b. } } }
+"#;
+    std::fs::write(kt.join("Main.kt"), src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&kt.join("Main.kt")).unwrap();
+
+    for (line_sub, marker) in [
+        ("is ZqSub -> b. }", "-> b."),
+        ("if (b is ZqSub) b.", "b is ZqSub) b."),
+        ("is ZqSub -> { b.", "{ b."),
+    ] {
+        let (l, c) = cursor_after(src, line_sub, marker);
+        let items = complete_at_uri(&mut engine, &uri, l, c);
+        let ls = labels(&items);
+        assert!(
+            ls.contains(&"zzzMember"),
+            "smart cast member missing for {line_sub:?}: {ls:?}"
+        );
+    }
+}
+
+/// #96: Java `this.` / `super.` at end of expression while typing.
+#[test]
+fn completion_java_this_and_super_at_eol() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = r#"package com.ex;
+class ZqA { int zqField; void zqMethod() { this. } }
+class ZqB extends ZqA { void other() { super. } }
+"#;
+    std::fs::write(jv.join("Main.java"), src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&jv.join("Main.java")).unwrap();
+
+    let (l, c) = cursor_after(src, "this.", "this.");
+    let items = complete_at_uri(&mut engine, &uri, l, c);
+    let ls = labels(&items);
+    assert!(ls.contains(&"zqField"), "Java this. missed field: {ls:?}");
+    assert!(ls.contains(&"zqMethod"), "Java this. missed method: {ls:?}");
+
+    let (l, c) = cursor_after(src, "super.", "super.");
+    let items = complete_at_uri(&mut engine, &uri, l, c);
+    let ls = labels(&items);
+    assert!(ls.contains(&"zqField"), "Java super. missed inherited field: {ls:?}");
+    assert!(ls.contains(&"zqMethod"), "Java super. missed inherited method: {ls:?}");
+}
+
+/// #97: expected-type completion for expression-bodied functions and getters.
+#[test]
+fn completion_expected_type_for_expression_bodied_function_and_getter() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = concat!(
+        "package com.ex\n",
+        "enum class ZqE { AAA, BBB }\n",
+        "fun zqFun(): ZqE =",
+        "\nval zqP: ZqE get() =",
+        "\n",
+    );
+    std::fs::write(kt.join("Main.kt"), src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&kt.join("Main.kt")).unwrap();
+
+    for line_sub in ["fun zqFun(): ZqE =", "val zqP: ZqE get() ="] {
+        let (l, c) = cursor_after(src, line_sub, line_sub);
+        let items = complete_at_uri(&mut engine, &uri, l, c);
+        let ls = labels(&items);
+        assert!(
+            ls.iter().any(|l| *l == "ZqE.AAA" || *l == "AAA"),
+            "expected-type enum entry missing for {line_sub:?}: {ls:?}"
+        );
+        assert!(
+            ls.iter().any(|l| *l == "ZqE.BBB" || *l == "BBB"),
+            "expected-type enum entry missing for {line_sub:?}: {ls:?}"
+        );
+    }
+}
+
+/// #98: override stubs substitute generic supertype arguments.
+#[test]
+fn completion_override_substitutes_generic_supertype_arguments() {
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let ksrc = concat!(
+        "package com.ex\n",
+        "interface ZqI<T> { fun zqM(t: T): T }\n",
+        "class ZqImpl : ZqI<String> {\n",
+        "    override fun ",
+        "\n}\n",
+    );
+    std::fs::write(kt.join("Main.kt"), ksrc).unwrap();
+    let jsrc = concat!(
+        "package com.ex;\n",
+        "import java.util.Comparator;\n",
+        "class ZqJ implements Comparator<String> {\n",
+        "    @Override public ",
+        "\n}\n",
+    );
+    std::fs::write(jv.join("Main.java"), jsrc).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    engine.index.binary.classes.push(BinaryClass {
+        fqn: "java.util.Comparator".to_string(),
+        simple_name: "Comparator".to_string(),
+        package: "java.util".to_string(),
+        kind: BinaryClassKind::Interface,
+        super_fqn: None,
+        interfaces: Vec::new(),
+        members: vec![BinaryMember::new(
+            "compare",
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            vec!["T".to_string(), "T".to_string()],
+            vec!["a".to_string(), "b".to_string()],
+            &[],
+            "Int",
+        )],
+        ctor_params: Vec::new(),
+        type_params: vec!["T".to_string()],
+        typealiases: Vec::new(),
+        jar_id: knav_binary::BUILTIN_JAR_ID,
+    });
+    engine.index.binary.rebuild_maps();
+
+    let kuri = path_to_uri(&kt.join("Main.kt")).unwrap();
+    let (l, c) = cursor_after(ksrc, "override fun ", "override fun ");
+    let items = complete_at_uri(&mut engine, &kuri, l, c);
+    let item = items
+        .iter()
+        .find(|i| i.label == "zqM")
+        .unwrap_or_else(|| panic!("zqM missing: {:?}", labels(&items)));
+    let ins = item.insert_text.as_deref().unwrap_or("");
+    assert!(
+        ins.contains("t: String): String"),
+        "override stub did not substitute I<String>: {ins:?}"
+    );
+    assert!(!ins.contains("T"), "raw type parameter leaked: {ins:?}");
+
+    let juri = path_to_uri(&jv.join("Main.java")).unwrap();
+    let (l, c) = cursor_after(jsrc, "@Override public ", "@Override public ");
+    let items = complete_at_uri(&mut engine, &juri, l, c);
+    let item = items
+        .iter()
+        .find(|i| i.label == "compare")
+        .unwrap_or_else(|| panic!("compare missing: {:?}", labels(&items)));
+    let ins = item.insert_text.as_deref().unwrap_or("");
+    assert!(
+        ins.contains("a: String") && ins.contains("b: String"),
+        "binary override stub did not substitute Comparator<String>: {ins:?}"
+    );
+}
+
+fn package_line_col_of(src: &str, needle: &str) -> (u32, u32) {
+    let off = src.find(needle).expect("needle in source");
+    let before = &src[..off];
+    let line = before.matches('\n').count() as u32;
+    let col = off - before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    (line, col as u32)
+}
+
+#[test]
+fn package_inlay_hints_lexing_generics_java_ctors_types_and_range() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    let kt_src = r#"package com.ex
+
+fun draw(width: Int, height: Int) {}
+fun pair(ch: Char, limit: Int) {}
+fun take(text: String, count: Int) {}
+fun consume(map: Map<String, Int>, other: Int) {}
+fun <K, V> emptyMap(): Map<K, V> = TODO()
+fun <T> wrap(t: T): List<T> = listOf(t)
+fun make(): Int = 1
+
+fun demo() {
+    draw(
+        // w, h
+        100,
+        200,
+    )
+    pair(',', 2)
+    take("""raw, string""", 3)
+    consume(emptyMap<String, Int>(), 1)
+    unknownObj.draw(1, 2)
+    val genericValue = emptyMap<String, Int>()
+    val lambdaValue = { 1 }
+    val wrapped = wrap(1)
+    val concrete = make()
+}
+"#;
+    let kt_path = kt.join("Main.kt");
+    std::fs::write(&kt_path, kt_src).unwrap();
+
+    let java_src = r#"package com.ex;
+public class JavaCtor {
+    public JavaCtor(int first, String second) {}
+    void demo() {
+        new JavaCtor(1, "x");
+    }
+}
+"#;
+    let java_path = jv.join("JavaCtor.java");
+    std::fs::write(&java_path, java_src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let uri = path_to_uri(&kt_path).unwrap();
+    let all = engine
+        .handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(Position::new(0, 0), Position::new(1000, 0)),
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+
+    let label = |h: &InlayHint| match &h.label {
+        InlayHintLabel::String(s) => s.clone(),
+        _ => String::new(),
+    };
+    let on_line = |l: u32| -> Vec<String> {
+        all.iter()
+            .filter(|h| h.position.line == l)
+            .map(label)
+            .collect()
+    };
+
+    // #29: comments with commas/parens never split args or receive hints.
+    let draw_line = package_line_col_of(kt_src, "draw(").0 + 1;
+    let draw_first_arg = package_line_col_of(kt_src, "        100,").0;
+    let draw_second_arg = package_line_col_of(kt_src, "        200,").0;
+    assert_eq!(on_line(draw_first_arg), vec!["width ="], "comment must not shift hints");
+    assert_eq!(on_line(draw_second_arg), vec!["height ="]);
+    assert!(!on_line(draw_line).iter().any(|l| l.contains("h =") || l.contains("w =")));
+
+    // #29: char literal comma and triple-quoted raw string are not argument separators.
+    let pair_line = package_line_col_of(kt_src, "    pair(',', 2)").0;
+    assert_eq!(on_line(pair_line), vec!["ch =", "limit ="]);
+    let take_line = package_line_col_of(kt_src, "    take(").0;
+    assert_eq!(on_line(take_line), vec!["text =", "count ="]);
+
+    // #90: comma inside explicit generic type arguments does not split arguments.
+    let consume_line = package_line_col_of(kt_src, "    consume(").0;
+    let consume_src = kt_src.lines().nth(consume_line as usize).unwrap();
+    let consume_hints: Vec<(u32, String)> = all
+        .iter()
+        .filter(|h| h.position.line == consume_line)
+        .map(|h| (h.position.character, label(h)))
+        .collect();
+    assert!(
+        consume_hints.contains(&(consume_src.find("emptyMap").unwrap() as u32, "map =".to_string()))
+            && consume_hints.contains(&(consume_src.rfind(", 1)").unwrap() as u32 + 2, "other =".to_string())),
+        "generic type-argument comma must not shift argument indexes: {consume_hints:?}"
+    );
+    assert!(
+        !consume_hints.iter().any(|(c, l)| *c == consume_src.find("Int").unwrap() as u32 && l == "other ="),
+        "hint painted on a type argument: {consume_hints:?}"
+    );
+
+    // #29: unresolved receiver gets zero hints under Strict resolution.
+    let unknown_line = package_line_col_of(kt_src, "    unknownObj.draw").0;
+    assert!(on_line(unknown_line).is_empty(), "unresolved receiver must not get bogus hints");
+
+    // #91: never render bare type variables or the erased `Function` marker.
+    for marker in [
+        "    val genericValue",
+        "    val lambdaValue",
+        "    val wrapped",
+    ] {
+        let l = package_line_col_of(kt_src, marker).0;
+        for lbl in on_line(l) {
+            assert!(
+                !lbl.contains(": T")
+                    && !lbl.contains(": K")
+                    && !lbl.contains(": V")
+                    && !lbl.contains("Function")
+                    && !lbl.contains("<T")
+                    && !lbl.contains("<K"),
+                "bogus TYPE hint {lbl:?} on {marker}"
+            );
+        }
+    }
+    let concrete_line = package_line_col_of(kt_src, "    val concrete").0;
+    assert!(
+        on_line(concrete_line).iter().any(|l| l == ": Int"),
+        "concrete inferred hint must survive: {:?}",
+        on_line(concrete_line)
+    );
+
+    // #92: Java `new Foo(...)` gets constructor parameter hints (`param:` form).
+    let juri = path_to_uri(&java_path).unwrap();
+    let jh = engine
+        .handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri: juri },
+            range: Range::new(Position::new(0, 0), Position::new(100, 0)),
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+    let jline = package_line_col_of(java_src, "        new JavaCtor").0;
+    let jlabels: Vec<String> = jh
+        .iter()
+        .filter(|h| h.position.line == jline)
+        .map(label)
+        .collect();
+    assert_eq!(jlabels, vec!["first:", "second:"], "Java ctor hints missing");
+
+    // #93: full (line, character) half-open range filtering; empty range yields nothing.
+    let hint = all
+        .iter()
+        .find(|h| h.position.line == concrete_line)
+        .expect("concrete hint");
+    let empty = engine
+        .handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(hint.position, hint.position),
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+    assert!(empty.is_empty(), "empty range must return no hints, got {empty:?}");
+    let ends_at_line_start = engine
+        .handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(Position::new(0, 0), Position::new(concrete_line, 0)),
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+    assert!(
+        !ends_at_line_start.iter().any(|h| h.position.line == concrete_line),
+        "end line is exclusive"
+    );
+    let contains_hint = engine
+        .handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri },
+            range: Range::new(Position::new(concrete_line, 0), hint.position),
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+    assert!(
+        !contains_hint.iter().any(|h| h.position == hint.position),
+        "hint at exclusive end must be excluded"
+    );
+}
+
+#[test]
+fn package_semantic_tokens_type_param_declaration_and_local_function() {
+    use knav_resolve::semantic_tokens::*;
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    let kt_src = "package com.ex\n\nfun outer() {\n    fun inner(x: Int): Int = x + 1\n    println(inner(1))\n}\n\nclass GenericBox<T : Any> {\n    fun <R> identity(r: R): R = r\n}\n";
+    std::fs::write(kt.join("LocalFun.kt"), kt_src).unwrap();
+    let java_src =
+        "package com.ex;\npublic class JBox<T> {\n    public <R> R id(R r) { return r; }\n}\n";
+    std::fs::write(jv.join("JBox.java"), java_src).unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let p = std::fs::canonicalize(kt.join("LocalFun.kt")).unwrap();
+    let fid = engine.index.file_id_for_path(&p).unwrap();
+    let toks = collect_semantic_tokens(&engine.index, fid);
+
+    // #89: local function is `function`, not `method`.
+    let (il, ic) = package_line_col_of(kt_src, "inner(x: Int)");
+    let inner = toks
+        .iter()
+        .find(|t| t.span.start_line == il && t.span.start_col == ic)
+        .expect("inner token");
+    assert_eq!(inner.token_type, TOK_FUNCTION, "local function must be TOK_FUNCTION");
+
+    // #86: type-parameter declarations carry `declaration`, references do not.
+    let (tl, tc) = package_line_col_of(kt_src, "T : Any");
+    let t = toks
+        .iter()
+        .find(|t| t.span.start_line == tl && t.span.start_col == tc)
+        .expect("T decl token");
+    assert_ne!(t.modifiers & MOD_DECLARATION, 0, "class type parameter declaration");
+    let (rl, rc) = package_line_col_of(kt_src, "R> identity");
+    let r = toks
+        .iter()
+        .find(|t| t.span.start_line == rl && t.span.start_col == rc)
+        .expect("R decl token");
+    assert_ne!(r.modifiers & MOD_DECLARATION, 0, "function type parameter declaration");
+    let (ref_l, ref_c) = package_line_col_of(kt_src, "r: R)");
+    let r_ref = toks
+        .iter()
+        .find(|t| t.span.start_line == ref_l && t.span.start_col == ref_c + 3)
+        .expect("R reference token");
+    assert_eq!(r_ref.modifiers & MOD_DECLARATION, 0, "reference is not a declaration");
+
+    // #86: Java type parameters share the same branch.
+    let jp = std::fs::canonicalize(jv.join("JBox.java")).unwrap();
+    let jfid = engine.index.file_id_for_path(&jp).unwrap();
+    let jtoks = collect_semantic_tokens(&engine.index, jfid);
+    for needle in ["T>", "R> R id"] {
+        let (l, c) = package_line_col_of(java_src, needle);
+        let tok = jtoks
+            .iter()
+            .find(|t| t.span.start_line == l && t.span.start_col == c)
+            .unwrap_or_else(|| panic!("Java type parameter token {needle}"));
+        assert_ne!(tok.modifiers & MOD_DECLARATION, 0, "Java type param {needle}");
+    }
+}

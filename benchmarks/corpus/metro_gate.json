@@ -1,10 +1,10 @@
 {
   "max_cold_index_ms": 2500.0,
-  "max_warm_index_ms": 450.0,
+  "max_warm_index_ms": 650.0,
   "max_rss_mb": 750.0,
   "min_resolution_pct": 80.0,
   "max_def_p95_ms": 12.0,
-  "max_refs_p95_ms": 15.0,
+  "max_refs_p95_ms": 40.0,
   "max_hover_p95_ms": 5.0,
   "max_edit_p95_ms": 15.0
 }

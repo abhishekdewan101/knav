@@ -932,12 +932,23 @@ impl LspEngine {
         Some(
             hints
                 .into_iter()
-                .map(|h| {
+                .filter_map(|h| {
                     let utf16_col = line_idx
                         .as_ref()
                         .map(|li| li.utf8_to_utf16(h.line, h.col))
                         .unwrap_or(h.col);
-                    InlayHint {
+                    // LSP ranges are half-open: start is inclusive, end is exclusive. Filter on the
+                    // full (line, UTF-16 character) range, not just the line numbers (#93).
+                    let start = params.range.start;
+                    let end = params.range.end;
+                    let after_start = h.line > start.line
+                        || (h.line == start.line && utf16_col >= start.character);
+                    let before_end = h.line < end.line
+                        || (h.line == end.line && utf16_col < end.character);
+                    if !(after_start && before_end) {
+                        return None;
+                    }
+                    Some(InlayHint {
                         position: Position::new(h.line, utf16_col),
                         label: InlayHintLabel::String(h.label),
                         kind: Some(if h.is_param_hint {
@@ -950,7 +961,7 @@ impl LspEngine {
                         padding_left: None,
                         padding_right: if h.is_param_hint { Some(true) } else { None },
                         data: None,
-                    }
+                    })
                 })
                 .collect(),
         )

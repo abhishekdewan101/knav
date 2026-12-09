@@ -144,7 +144,7 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
                             ResolvedTarget::AndroidNamespace { .. } => ares += 1,
                         }
                     } else {
-                        *unres.entry(occ.name.clone()).or_insert(0) += 1;
+                        *unres.entry(occ.name.to_string()).or_insert(0) += 1;
                     }
                 }
                 (
@@ -273,7 +273,7 @@ pub fn run_benchmark(
             sample_positions.push((
                 uri.clone(),
                 Position::new(occ.span.start_line, occ.span.start_col),
-                occ.name.clone(),
+                occ.name.to_string(),
             ));
             if sample_positions.len() >= queries {
                 break;
@@ -422,7 +422,7 @@ pub fn run_benchmark(
             let expected = if occ.kind == OccKind::NamedArg {
                 format!("{} =", occ.name)
             } else {
-                occ.name.clone()
+                occ.name.to_string()
             };
             let t = Instant::now();
             let res = complete_at(

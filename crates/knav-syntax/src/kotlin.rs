@@ -1,6 +1,34 @@
 use crate::model::*;
 use tree_sitter::{Node, Parser};
 
+// CST recursion depth guard shared by the extractors. Deeply nested but legal source
+// (`((((...))))` thousands deep) would otherwise overflow the stack and abort the process.
+thread_local! {
+    static CST_WALK_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+const MAX_CST_WALK_DEPTH: u32 = 128;
+
+struct CstDepthGuard;
+
+impl CstDepthGuard {
+    fn enter() -> Option<Self> {
+        CST_WALK_DEPTH.with(|d| {
+            if d.get() >= MAX_CST_WALK_DEPTH {
+                None
+            } else {
+                d.set(d.get() + 1);
+                Some(CstDepthGuard)
+            }
+        })
+    }
+}
+
+impl Drop for CstDepthGuard {
+    fn drop(&mut self) {
+        CST_WALK_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
 pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
     let has_non_ascii = !source.is_ascii();
     let mut parser = Parser::new();
@@ -139,6 +167,17 @@ impl<'a> KtCtx<'a> {
                     for sub in child.children(&mut ac) {
                         if sub.kind() == "type_identifier" || sub.kind() == "simple_identifier" {
                             alias = Some(self.text(sub).to_string());
+                            // The alias token is itself a navigable reference to the imported
+                            // declaration (`import a.Widget as W`: `W` -> `a.Widget`).
+                            self.occurrences.push(IdentOccurrence {
+                                name: (self.text(sub).to_string()).into(),
+                                span: self.span(sub),
+                                kind: OccKind::ImportRef,
+                                qualifier_chain: Vec::new().into(),
+                                enclosing_decl: None,
+                                arg_count: None,
+                                callee_hint: None,
+                            });
                         }
                     }
                 }
@@ -160,10 +199,10 @@ impl<'a> KtCtx<'a> {
                     let emit = (!is_wildcard && i == last_idx) || is_type_like;
                     if emit {
                         self.occurrences.push(IdentOccurrence {
-                            name: name.clone(),
+                            name: (name.clone()).into(),
                             span: self.span(seg),
                             kind: OccKind::ImportRef,
-                            qualifier_chain: prefix.clone(),
+                            qualifier_chain: (prefix.clone()).into(),
                             enclosing_decl: None,
                             arg_count: None,
                             callee_hint: None,
@@ -183,6 +222,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn walk_node(&mut self, node: Node, enclosing: Option<u32>) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         match node.kind() {
             "class_declaration" => self.handle_class(node, enclosing),
             "object_declaration" => self.handle_object(node, enclosing, false, false),
@@ -211,10 +253,10 @@ impl<'a> KtCtx<'a> {
                 let name = self.text(node);
                 if !name.is_empty() && !is_kotlin_keyword(name) {
                     self.occurrences.push(IdentOccurrence {
-                        name: name.to_string(),
+                        name: (name.to_string()).into(),
                         span: self.span(node),
                         kind: OccKind::SimpleRef,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -230,6 +272,28 @@ impl<'a> KtCtx<'a> {
                         "interpolated_expression" | "interpolated_identifier" | "string_content"
                     ) {
                         self.walk_node(ch, enclosing);
+                    }
+                }
+            }
+            "this_expression" => {
+                // Bare/labeled `this@Outer` (not the LHS of a navigation expression, which is
+                // handled via the qualifier chain): keep the label attached to `this` so the
+                // resolver can find the labeled enclosing declaration (#66).
+                let raw = self.text(node).trim();
+                if raw.contains('@') {
+                    self.occurrences.push(IdentOccurrence {
+                        name: (raw.replace(char::is_whitespace, "")).into(),
+                        span: self.span(node),
+                        kind: OccKind::SimpleRef,
+                        qualifier_chain: Vec::new().into(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                } else {
+                    let mut cursor = node.walk();
+                    for child in node.children(&mut cursor) {
+                        self.walk_node(child, enclosing);
                     }
                 }
             }
@@ -414,10 +478,10 @@ impl<'a> KtCtx<'a> {
         });
 
         self.occurrences.push(IdentOccurrence {
-            name,
+            name: name.into(),
             span: name_span,
             kind: OccKind::DeclName,
-            qualifier_chain: Vec::new(),
+            qualifier_chain: Vec::new().into(),
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
@@ -450,10 +514,10 @@ impl<'a> KtCtx<'a> {
                 full_span: pspan,
             });
             self.occurrences.push(IdentOccurrence {
-                name: pname,
+                name: (pname).into(),
                 span: pspan,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: Some(pidx),
                 arg_count: None,
                 callee_hint: None,
@@ -520,10 +584,10 @@ impl<'a> KtCtx<'a> {
                     allowed.push(p.span);
                 }
                 self.occurrences.push(IdentOccurrence {
-                    name: p.name.clone(),
+                    name: (p.name.clone()).into(),
                     span: p.span,
                     kind: OccKind::DeclName,
-                    qualifier_chain: Vec::new(),
+                    qualifier_chain: Vec::new().into(),
                     enclosing_decl: Some(decl_idx),
                     arg_count: None,
                     callee_hint: None,
@@ -642,10 +706,10 @@ impl<'a> KtCtx<'a> {
 
         if name_node.is_some() {
             self.occurrences.push(IdentOccurrence {
-                name,
+                name: name.into(),
                 span: name_span,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
@@ -713,10 +777,10 @@ impl<'a> KtCtx<'a> {
             full_span: self.span(node),
         });
         self.occurrences.push(IdentOccurrence {
-            name,
+            name: name.into(),
             span: name_span,
             kind: OccKind::DeclName,
-            qualifier_chain: Vec::new(),
+            qualifier_chain: Vec::new().into(),
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
@@ -771,10 +835,10 @@ impl<'a> KtCtx<'a> {
             full_span: self.span(node),
         });
         self.occurrences.push(IdentOccurrence {
-            name,
+            name: name.into(),
             span: name_span,
             kind: OccKind::DeclName,
-            qualifier_chain: Vec::new(),
+            qualifier_chain: Vec::new().into(),
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
@@ -872,10 +936,10 @@ impl<'a> KtCtx<'a> {
         });
 
         self.occurrences.push(IdentOccurrence {
-            name,
+            name: name.into(),
             span: name_span,
             kind: OccKind::DeclName,
-            qualifier_chain: Vec::new(),
+            qualifier_chain: Vec::new().into(),
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
@@ -884,10 +948,10 @@ impl<'a> KtCtx<'a> {
         // Register parameters as local bindings scoped to function + emit DeclName for rename/hover/refs!
         for p in &params {
             self.occurrences.push(IdentOccurrence {
-                name: p.name.clone(),
+                name: (p.name.clone()).into(),
                 span: p.span,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
@@ -980,10 +1044,10 @@ impl<'a> KtCtx<'a> {
 
         for p in &params {
             self.occurrences.push(IdentOccurrence {
-                name: p.name.clone(),
+                name: (p.name.clone()).into(),
                 span: p.span,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
@@ -1010,11 +1074,15 @@ impl<'a> KtCtx<'a> {
                 "constructor_delegation_call" => {
                     // `: this(name = x)` or `: super(name = x)` -> emit NamedArg with parent/super callee hint!
                     let mut is_super = false;
+                    let mut kw_node = None;
                     let mut val_args = None;
                     let mut dc = ch.walk();
                     for sub in ch.children(&mut dc) {
                         if sub.kind() == "super" {
                             is_super = true;
+                            kw_node = Some(sub);
+                        } else if sub.kind() == "this" {
+                            kw_node = Some(sub);
                         } else if sub.kind() == "value_arguments" {
                             val_args = Some(sub);
                         }
@@ -1024,18 +1092,36 @@ impl<'a> KtCtx<'a> {
                     } else {
                         Some(parent_name.as_str())
                     };
-                    if let Some(va) = val_args {
-                        let mut ac = va.walk();
-                        let args: Vec<Node> = va
-                            .children(&mut ac)
-                            .filter(|a| a.kind() == "value_argument")
-                            .collect();
-                        let argc = Some(args.len() as u16);
-                        for a in args {
-                            self.walk_value_argument(a, Some(decl_idx), target_name, &[], argc);
-                        }
-                    } else {
-                        self.walk_node(ch, Some(decl_idx));
+                    let args: Vec<Node> = val_args
+                        .map(|va| {
+                            let mut ac = va.walk();
+                            va.children(&mut ac)
+                                .filter(|a| a.kind() == "value_argument")
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let argc = Some(args.len() as u16);
+                    // The delegation keyword itself is a reference to the delegated constructor (#114).
+                    if let Some(kw) = kw_node {
+                        self.occurrences.push(IdentOccurrence {
+                            name: (if is_super { "super" } else { "this" }.to_string()).into(),
+                            span: self.span(kw),
+                            kind: OccKind::Call,
+                            qualifier_chain: Vec::new().into(),
+                            enclosing_decl: Some(decl_idx),
+                            arg_count: argc,
+                            callee_hint: target_name.map(|s| s.into()),
+                        });
+                    }
+                    for a in args {
+                        self.walk_value_argument(
+                            a,
+                            Some(decl_idx),
+                            target_name,
+                            &[],
+                            None,
+                            argc,
+                        );
                     }
                 }
                 _ => self.walk_node(ch, Some(decl_idx)),
@@ -1159,10 +1245,10 @@ impl<'a> KtCtx<'a> {
                     allowed_spans: Vec::new(),
                 });
                 self.occurrences.push(IdentOccurrence {
-                    name: vname,
+                    name: (vname).into(),
                     span: vspan,
                     kind: OccKind::DeclName,
-                    qualifier_chain: Vec::new(),
+                    qualifier_chain: Vec::new().into(),
                     enclosing_decl: enclosing,
                     arg_count: None,
                     callee_hint: None,
@@ -1217,10 +1303,10 @@ impl<'a> KtCtx<'a> {
                 full_span: prop_full_span,
             });
             self.occurrences.push(IdentOccurrence {
-                name: vname,
+                name: (vname).into(),
                 span: name_span,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
@@ -1297,10 +1383,10 @@ impl<'a> KtCtx<'a> {
                 allowed_spans: Vec::new(),
             });
             self.occurrences.push(IdentOccurrence {
-                name: vname,
+                name: (vname).into(),
                 span: vspan,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
@@ -1365,10 +1451,10 @@ impl<'a> KtCtx<'a> {
                         allowed_spans: Vec::new(),
                     });
                     self.occurrences.push(IdentOccurrence {
-                        name: vname,
+                        name: (vname).into(),
                         span: vspan,
                         kind: OccKind::DeclName,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -1556,6 +1642,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn collect_positive_type_checks(&mut self, node: Node, body_span: TextSpan) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         match node.kind() {
             "check_expression" => {
                 if let Some((vn, ct, false)) = self.extract_check_expr(node) {
@@ -1579,6 +1668,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn collect_negative_type_checks(&mut self, node: Node, target_span: TextSpan) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         match node.kind() {
             "check_expression" => {
                 if let Some((vn, ct, true)) = self.extract_check_expr(node) {
@@ -1668,10 +1760,10 @@ impl<'a> KtCtx<'a> {
                 allowed_spans: Vec::new(),
             });
             self.occurrences.push(IdentOccurrence {
-                name: vname,
+                name: (vname).into(),
                 span: vspan,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
@@ -1723,10 +1815,10 @@ impl<'a> KtCtx<'a> {
                 allowed_spans: Vec::new(),
             });
             self.occurrences.push(IdentOccurrence {
-                name: pname,
+                name: (pname).into(),
                 span: pspan,
                 kind: OccKind::DeclName,
-                qualifier_chain: Vec::new(),
+                qualifier_chain: Vec::new().into(),
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
@@ -1762,10 +1854,10 @@ impl<'a> KtCtx<'a> {
             let chain = self.extract_chain_segments(lhs).unwrap_or_default();
             self.walk_node(lhs, enclosing);
             self.occurrences.push(IdentOccurrence {
-                name: self.text(op).to_string(),
+                name: (self.text(op).to_string()).into(),
                 span: self.span(op),
                 kind: OccKind::MemberCall,
-                qualifier_chain: chain,
+                qualifier_chain: (chain).into(),
                 enclosing_decl: enclosing,
                 arg_count: Some(1),
                 callee_hint: None,
@@ -1820,10 +1912,10 @@ impl<'a> KtCtx<'a> {
                 let name = self.text(l).to_string();
                 if !name.is_empty() {
                     self.occurrences.push(IdentOccurrence {
-                        name,
+                        name: name.into(),
                         span: self.span(l),
                         kind: OccKind::SimpleRef,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -1837,10 +1929,10 @@ impl<'a> KtCtx<'a> {
             let name = self.text(r).to_string();
             if !name.is_empty() && name != "class" {
                 self.occurrences.push(IdentOccurrence {
-                    name,
+                    name: name.into(),
                     span: self.span(r),
                     kind: OccKind::CallableRef,
-                    qualifier_chain: chain,
+                    qualifier_chain: (chain).into(),
                     enclosing_decl: enclosing,
                     arg_count: None,
                     callee_hint: None,
@@ -1872,10 +1964,10 @@ impl<'a> KtCtx<'a> {
                 "simple_identifier" => {
                     let name = self.text(cn).to_string();
                     self.occurrences.push(IdentOccurrence {
-                        name,
+                        name: name.into(),
                         span: self.span(cn),
                         kind: OccKind::Call,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count,
                         callee_hint: None,
@@ -1923,6 +2015,7 @@ impl<'a> KtCtx<'a> {
                                 enclosing,
                                 callee_name,
                                 callee_qual,
+                                callee_chain,
                                 arg_count,
                             );
                         }
@@ -1950,6 +2043,7 @@ impl<'a> KtCtx<'a> {
         enclosing: Option<u32>,
         callee_name: Option<&str>,
         callee_qual: &[String],
+        callee_chain: Option<&[String]>,
         arg_count: Option<u16>,
     ) {
         // Check for named argument: `simple_identifier = expr`
@@ -1964,14 +2058,26 @@ impl<'a> KtCtx<'a> {
             if has_eq && !skipped_label && ch.kind() == "simple_identifier" {
                 skipped_label = true;
                 self.occurrences.push(IdentOccurrence {
-                    name: self.text(ch).to_string(),
+                    name: (self.text(ch).to_string()).into(),
                     span: self.span(ch),
                     kind: OccKind::NamedArg,
-                    qualifier_chain: callee_qual.to_vec(),
+                    qualifier_chain: (callee_qual.to_vec()).into(),
                     enclosing_decl: enclosing,
                     arg_count,
-                    callee_hint: callee_name.map(|s| s.to_string()),
+                    callee_hint: callee_name.map(|s| s.into()),
                 });
+            } else if ch.kind() == "lambda_literal" {
+                // Lambdas passed as regular (positional or named) arguments still bind implicit `it` (#67)
+                self.handle_lambda(ch, enclosing, callee_chain);
+            } else if ch.kind() == "annotated_lambda" {
+                let mut lc = ch.walk();
+                for sub in ch.children(&mut lc) {
+                    if sub.kind() == "lambda_literal" {
+                        self.handle_lambda(sub, enclosing, callee_chain);
+                    } else {
+                        self.walk_node(sub, enclosing);
+                    }
+                }
             } else {
                 self.walk_node(ch, enclosing);
             }
@@ -2013,10 +2119,10 @@ impl<'a> KtCtx<'a> {
                                 allowed_spans: Vec::new(),
                             });
                             self.occurrences.push(IdentOccurrence {
-                                name: vname,
+                                name: (vname).into(),
                                 span: vspan,
                                 kind: OccKind::DeclName,
-                                qualifier_chain: Vec::new(),
+                                qualifier_chain: Vec::new().into(),
                                 enclosing_decl: enclosing,
                                 arg_count: None,
                                 callee_hint: None,
@@ -2048,10 +2154,10 @@ impl<'a> KtCtx<'a> {
                                         allowed_spans: Vec::new(),
                                     });
                                     self.occurrences.push(IdentOccurrence {
-                                        name: vname,
+                                        name: (vname).into(),
                                         span: vspan,
                                         kind: OccKind::DeclName,
-                                        qualifier_chain: Vec::new(),
+                                        qualifier_chain: Vec::new().into(),
                                         enclosing_decl: enclosing,
                                         arg_count: None,
                                         callee_hint: None,
@@ -2159,10 +2265,10 @@ impl<'a> KtCtx<'a> {
                 let name = self.text(l).to_string();
                 if !name.is_empty() {
                     self.occurrences.push(IdentOccurrence {
-                        name,
+                        name: name.into(),
                         span: self.span(l),
                         kind: OccKind::SimpleRef,
-                        qualifier_chain: Vec::new(),
+                        qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
@@ -2198,10 +2304,10 @@ impl<'a> KtCtx<'a> {
                 OccKind::MemberAccess
             };
             self.occurrences.push(IdentOccurrence {
-                name: name.clone(),
+                name: (name.clone()).into(),
                 span: self.span(si),
                 kind,
-                qualifier_chain: qual_chain.clone(),
+                qualifier_chain: (qual_chain.clone()).into(),
                 enclosing_decl: enclosing,
                 arg_count: argc,
                 callee_hint: None,
@@ -2243,10 +2349,10 @@ impl<'a> KtCtx<'a> {
                 kind
             };
             self.occurrences.push(IdentOccurrence {
-                name: name.clone(),
+                name: (name.clone()).into(),
                 span: self.span(seg),
                 kind: seg_kind,
-                qualifier_chain: prefix.clone(),
+                qualifier_chain: (prefix.clone()).into(),
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
@@ -2290,6 +2396,9 @@ impl<'a> KtCtx<'a> {
 
     /// Extract Kotlin 2.2 `context(name: Type, _: Type)` parameters and legacy `context(Type)` receivers (#13).
     fn extract_context_params(&mut self, node: Node, enclosing: Option<u32>, owner_span: TextSpan) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             match ch.kind() {
@@ -2318,10 +2427,10 @@ impl<'a> KtCtx<'a> {
                         if !name.is_empty() && name != "_" {
                             let pspan = self.span(pn);
                             self.occurrences.push(IdentOccurrence {
-                                name: name.clone(),
+                                name: (name.clone()).into(),
                                 span: pspan,
                                 kind: OccKind::DeclName,
-                                qualifier_chain: Vec::new(),
+                                qualifier_chain: Vec::new().into(),
                                 enclosing_decl: enclosing,
                                 arg_count: None,
                                 callee_hint: None,
@@ -2365,20 +2474,21 @@ impl<'a> KtCtx<'a> {
                     let mut seen_name = false;
                     for sub in ch.children(&mut pc) {
                         match sub.kind() {
-                            "type_parameter_modifiers" | "modifiers" => {
+                            "type_parameter_modifiers" | "modifiers" | "type_modifiers" => {
                                 self.walk_modifiers_annotations(sub, enclosing, self.span(ch));
                             }
+                            "annotation" => self.handle_annotation(sub, enclosing),
                             "type_identifier" | "simple_identifier" if !seen_name => {
                                 seen_name = true;
                                 self.occurrences.push(IdentOccurrence {
-                                    name: self.text(sub).to_string(),
+                                    name: (self.text(sub).to_string()).into(),
                                     span: self.span(sub),
                                     kind: if is_decl {
                                         OccKind::DeclName
                                     } else {
                                         OccKind::TypeRef
                                     },
-                                    qualifier_chain: Vec::new(),
+                                    qualifier_chain: Vec::new().into(),
                                     enclosing_decl: enclosing,
                                     arg_count: None,
                                     callee_hint: None,
@@ -2443,6 +2553,7 @@ impl<'a> KtCtx<'a> {
                                 enclosing,
                                 callee_name.as_deref(),
                                 callee_qual,
+                                Some(callee_chain.as_slice()),
                                 arg_count,
                             );
                         }
@@ -2546,7 +2657,10 @@ impl<'a> KtCtx<'a> {
     fn walk_primary_ctor_refs(&mut self, node: Node, enclosing: Option<u32>) {
         let mut c = node.walk();
         for ch in node.children(&mut c) {
-            if ch.kind() == "class_parameter" {
+            if ch.kind() == "modifiers" {
+                // #44: annotations on the primary constructor itself, e.g. `class Foo @Inject constructor()`.
+                self.walk_modifiers_annotations(ch, enclosing, self.span(node));
+            } else if ch.kind() == "class_parameter" {
                 let mut seen_eq = false;
                 let mut pc = ch.walk();
                 for sub in ch.children(&mut pc) {
@@ -2603,6 +2717,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn has_vararg_modifier(&self, node: Node) -> bool {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return false;
+        };
         match node.kind() {
             "parameter_modifier" => self.text(node).trim() == "vararg",
             "parameter_modifiers"
@@ -2629,6 +2746,9 @@ impl<'a> KtCtx<'a> {
         ptype: &mut Option<String>,
         has_default: &mut bool,
     ) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         let mut pc = node.walk();
         for sub in node.children(&mut pc) {
             match sub.kind() {
@@ -2644,6 +2764,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn walk_fn_params_refs(&mut self, node: Node, enclosing: Option<u32>) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             match ch.kind() {
@@ -2686,6 +2809,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn walk_var_decl_types(&mut self, node: Node, enclosing: Option<u32>) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             match ch.kind() {
@@ -2697,6 +2823,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn extract_chain_segments(&self, node: Node) -> Option<Vec<String>> {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return None;
+        };
         match node.kind() {
             "simple_identifier" | "type_identifier" => Some(vec![self.text(node).to_string()]),
             "this_expression" => {
@@ -2718,17 +2847,37 @@ impl<'a> KtCtx<'a> {
             "callable_reference" => {
                 // `Foo::class` -> `KClass()` receiver so `Foo::class.java` / `.simpleName` resolve on `KClass` (#14)!
                 let mut is_class_ref = false;
+                let mut lhs = None;
+                let mut rhs = None;
+                let mut seen_colons = false;
                 let mut c = node.walk();
                 for ch in node.children(&mut c) {
+                    if ch.kind() == "::" {
+                        seen_colons = true;
+                    } else if seen_colons && is_code_node(ch) {
+                        rhs = Some(ch);
+                    } else if !seen_colons && is_code_node(ch) {
+                        lhs = Some(ch);
+                    }
                     if ch.kind() == "class" || self.text(ch).trim() == "class" {
                         is_class_ref = true;
-                        break;
                     }
                 }
                 if is_class_ref {
-                    Some(vec!["KClass()".to_string()])
-                } else {
+                    return Some(vec!["KClass()".to_string()]);
+                }
+                // Qualified/bare callable refs used as receivers keep their receiver chain (#14):
+                // `a.b::c.d` -> `["a", "b", "c"]`, `::topLevel.name` -> `["topLevel"]`.
+                let mut segs = lhs
+                    .and_then(|l| self.extract_chain_segments(l))
+                    .unwrap_or_default();
+                let r = rhs?;
+                let rname = self.text(r).trim();
+                if rname.is_empty() {
                     None
+                } else {
+                    segs.push(rname.to_string());
+                    Some(segs)
                 }
             }
             "navigation_expression" | "directly_assignable_expression" => {
@@ -2789,6 +2938,38 @@ impl<'a> KtCtx<'a> {
                 }
                 None
             }
+            "as_expression" => {
+                // `(x as Base).prop` / `(x as? Base)?.prop`: the cast narrows the receiver to the
+                // cast type, so the chain root must be that type (not the operand `x`) (#56).
+                let mut cast = None;
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if matches!(
+                        ch.kind(),
+                        "user_type" | "nullable_type" | "type_reference" | "dynamic_type"
+                    ) {
+                        cast = Some(ch);
+                        break;
+                    }
+                }
+                let raw = clean_type_text(self.text(cast?));
+                let base = strip_type_args(&raw);
+                let base = base.trim().trim_end_matches('?').trim();
+                let parts: Vec<&str> = base
+                    .split('.')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                // Drop package qualifiers (`com.example`) and keep the type path (`Outer.Inner`).
+                let start = parts
+                    .iter()
+                    .position(|s| s.chars().next().map_or(false, |c| c.is_ascii_uppercase()))
+                    .unwrap_or(0);
+                let mut segs: Vec<String> = parts[start..].iter().map(|s| s.to_string()).collect();
+                let last = segs.last_mut()?;
+                last.push_str("()");
+                Some(segs)
+            }
             "postfix_expression" => {
                 // Handle `foo!!`
                 let mut c = node.walk();
@@ -2804,6 +2985,12 @@ impl<'a> KtCtx<'a> {
     }
 
     fn extract_init_hint(&self, node: Node) -> Option<InitExprHint> {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return None;
+        };
+        if let Some(hint) = self.extract_operator_init_hint(node) {
+            return Some(hint);
+        }
         if node.kind() == "property_delegate" {
             let mut c = node.walk();
             for ch in node.children(&mut c) {
@@ -2863,6 +3050,104 @@ impl<'a> KtCtx<'a> {
                 segments,
                 last_is_call,
             })
+    }
+
+    fn code_children<'b>(&self, node: Node<'b>) -> Vec<Node<'b>> {
+        let mut out = Vec::new();
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if is_code_node(ch) {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    fn binary_operator_text(&self, node: Node) -> Option<String> {
+        let ops = self.code_children(node);
+        if ops.len() < 2 {
+            return None;
+        }
+        let raw = self.text(node);
+        let start = (ops[0].end_byte() - node.start_byte()) as usize;
+        let end = (ops[1].start_byte() - node.start_byte()) as usize;
+        raw.get(start..end)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Infer the result of Kotlin operator conventions from the syntax shape alone, keeping the
+    /// initializer hint schema unchanged: `a + b` becomes the member chain `a.plus`, `a[0]` becomes
+    /// `a.get`, `-a` becomes `a.unaryMinus`, while comparisons are statically `Boolean` (#111).
+    fn extract_operator_init_hint(&self, node: Node) -> Option<InitExprHint> {
+        match node.kind() {
+            "comparison_expression" | "equality_expression" | "conjunction_expression"
+            | "disjunction_expression" | "check_expression" => {
+                Some(InitExprHint::KnownType("Boolean".to_string()))
+            }
+            "elvis_expression" => {
+                let ops = self.code_children(node);
+                let left = ops.first().and_then(|n| self.extract_init_hint(*n));
+                let right = ops.get(1).and_then(|n| self.extract_init_hint(*n));
+                match left {
+                    Some(InitExprHint::Chain {
+                        mut segments,
+                        last_is_call,
+                    }) => {
+                        // Sentinel segment: the resolver strips nullability at this point.
+                        segments.push("?:".to_string());
+                        Some(InitExprHint::Chain {
+                            segments,
+                            last_is_call,
+                        })
+                    }
+                    Some(h) => Some(h),
+                    None => right,
+                }
+            }
+            "indexing_expression" => {
+                let base = self
+                    .code_children(node)
+                    .into_iter()
+                    .find(|n| n.kind() != "indexing_suffix")?;
+                let mut segments = self.extract_chain_segments(base)?;
+                segments.push("get".to_string());
+                Some(InitExprHint::Chain {
+                    segments,
+                    last_is_call: true,
+                })
+            }
+            "prefix_expression" => {
+                let operand = *self.code_children(node).first()?;
+                let raw = self.text(node);
+                let off = (operand.start_byte() - node.start_byte()) as usize;
+                let op = raw.get(..off)?.trim();
+                match op {
+                    "!" => Some(InitExprHint::KnownType("Boolean".to_string())),
+                    "-" | "+" => {
+                        let mut segments = self.extract_chain_segments(operand)?;
+                        segments.push(if op == "-" { "unaryMinus" } else { "unaryPlus" }.to_string());
+                        Some(InitExprHint::Chain {
+                            segments,
+                            last_is_call: true,
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            "additive_expression" | "multiplicative_expression" | "range_expression" => {
+                let op = self.binary_operator_text(node)?;
+                let convention = operator_convention(&op)?;
+                let base = *self.code_children(node).first()?;
+                let mut segments = self.extract_chain_segments(base)?;
+                segments.push(convention.to_string());
+                Some(InitExprHint::Chain {
+                    segments,
+                    last_is_call: true,
+                })
+            }
+            _ => None,
+        }
     }
 
     fn extract_remember_body_hint(&self, call_node: Node) -> Option<InitExprHint> {
@@ -2951,6 +3236,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn infer_simple_expr_type(&self, node: Node) -> Option<String> {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return None;
+        };
         match node.kind() {
             "string_literal" => Some("String".to_string()),
             "integer_literal" | "hex_literal" | "bin_literal" => Some("Int".to_string()),
@@ -2999,6 +3287,19 @@ impl<'a> KtCtx<'a> {
             }
         }
         count
+    }
+}
+
+fn operator_convention(op: &str) -> Option<&'static str> {
+    match op {
+        "+" => Some("plus"),
+        "-" => Some("minus"),
+        "*" => Some("times"),
+        "/" => Some("div"),
+        "%" => Some("rem"),
+        ".." => Some("rangeTo"),
+        "..<" => Some("rangeUntil"),
+        _ => None,
     }
 }
 

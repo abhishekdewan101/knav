@@ -93,19 +93,35 @@ gradle.projectsEvaluated {
                     }
                 }
 
-                // Project dependencies declared on `api` / `*Api` configurations.
-                def apiPaths = new LinkedHashSet<String>()
-                proj.configurations.each { c ->
-                    def ln = c.name.toLowerCase()
-                    if (ln == "api" || ln.endsWith("api")) {
-                        try {
-                            c.dependencies.withType(ProjectDependency).each { pd -> apiPaths.add(pd.path) }
-                        } catch (ignored) {}
+                // Source-set kind a Gradle configuration belongs to. Keeps test classpaths
+                // out of `main` while allowing every flavor/variant classpath into it.
+                def configKind = { String name ->
+                    def n = name.toLowerCase()
+                    if (n.contains("testfixtures")) return "testFixtures"
+                    if (n.contains("androidtest")) return "androidTest"
+                    if (n.contains("test")) return "test"
+                    return "main"
+                }
+
+                // Project dependencies declared on `api` / `*Api` configurations, scoped to
+                // the source-set kind so a test-only `api` never marks a main dep as api.
+                def apiPathsFor = { String kind ->
+                    def paths = new LinkedHashSet<String>()
+                    proj.configurations.each { c ->
+                        def ln = c.name.toLowerCase()
+                        if ((ln == "api" || ln.endsWith("api")) && configKind(c.name) == kind) {
+                            try {
+                                c.dependencies.withType(ProjectDependency).each { pd -> paths.add(pd.path) }
+                            } catch (ignored) {}
+                        }
                     }
+                    paths
                 }
 
                 def resolvable = proj.configurations.findAll { it.canBeResolved }
-                def classpathFor = { String kind ->
+                // All compile classpaths contributing to a kind: base variant plus every
+                // flavor/KMP platform variant (never a hardcoded product flavor).
+                def classpathsFor = { String kind ->
                     def suffixes
                     switch (kind) {
                         case "test": suffixes = ["UnitTestCompileClasspath", "TestCompileClasspath"]; break
@@ -113,24 +129,24 @@ gradle.projectsEvaluated {
                         case "testFixtures": suffixes = ["TestFixturesCompileClasspath"]; break
                         default: suffixes = ["DebugCompileClasspath", "CompileClasspath"]; break
                     }
+                    def out = []
                     for (suf in suffixes) {
-                        def matches = resolvable.findAll { it.name.endsWith(suf) }
-                        if (!matches.isEmpty()) {
-                            return matches.sort { a, b ->
-                                (a.name.length() <=> b.name.length()) ?: (a.name <=> b.name)
-                            }.first()
-                        }
+                        def needle = suf.toLowerCase()
+                        resolvable
+                            .findAll { it.name.toLowerCase().endsWith(needle) && configKind(it.name) == kind }
+                            .sort { a, b -> (a.name.length() <=> b.name.length()) ?: (a.name <=> b.name) }
+                            .each { c -> if (!out.any { it.name == c.name }) out << c }
                     }
-                    return null
+                    out
                 }
 
                 def sourceSets = []
                 byKind.each { kind, dirs ->
                     if (dirs.src.isEmpty() && dirs.res.isEmpty()) return
+                    def apiPaths = apiPathsFor(kind)
                     def modDeps = new LinkedHashMap<String, Boolean>()
                     def libs = new LinkedHashMap<String, Map>()
-                    def cfg = classpathFor(kind)
-                    if (cfg != null) {
+                    classpathsFor(kind).each { cfg ->
                         def views = [cfg.incoming.artifactView { lenient(true) }]
                         if (isAndroid) {
                             views << cfg.incoming.artifactView {

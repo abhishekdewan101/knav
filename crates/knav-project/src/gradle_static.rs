@@ -44,6 +44,9 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
 
     // Convention plugins (`build-logic`) inject project dependencies statically.
     let convention_plugins = discover_convention_plugins(root);
+    // Top-level string constants declared in `buildSrc`/`build-logic` (e.g.
+    // `const val APP_ID = "org.example.app"`) are commonly used as Android namespaces.
+    let build_constants = discover_build_constants(root);
 
     // Parse every module's build.gradle(.kts), AndroidManifest.xml, and source roots in parallel.
     let parsed: Vec<(
@@ -66,6 +69,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
                 &normalized_to_id,
                 &catalog,
                 &convention_plugins,
+                &build_constants,
             )
         })
         .collect();
@@ -149,6 +153,11 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
 fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
     let mut modules: FxHashMap<String, PathBuf> = FxHashMap::default();
     let mut custom_dirs: FxHashMap<String, PathBuf> = FxHashMap::default();
+    // Projects declared through a custom settings DSL (`+"name"` in ktor's `projects { ... }`)
+    // as `(project name, nested directory prefix)` pairs.
+    let mut custom_projects: Vec<(String, String)> = Vec::new();
+    // `project(":old").name = "new"` renames, applied to every discovered project path.
+    let mut rename_map: FxHashMap<String, String> = FxHashMap::default();
 
     let settings_file = ["settings.gradle.kts", "settings.gradle"]
         .iter()
@@ -177,27 +186,9 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
 
             // Capture `project(":old").name = "new"` renames (OkHttp renames `:mockwebserver`
             // to `:mockwebserver3`), preserving the original directory.
-            let mut rename_map: FxHashMap<String, String> = FxHashMap::default();
             for cap in regex_project_name().captures_iter(&cleaned) {
                 rename_map.insert(normalize_gradle_path(&cap[1]), cap[2].to_string());
             }
-            let apply_renames = |p: &str| -> String {
-                // Deterministic longest-prefix match (hash-map order must never decide).
-                let mut best: Option<(&String, &String)> = None;
-                for (old, new) in &rename_map {
-                    let matches = p == old || p.starts_with(&format!("{old}:"));
-                    if matches && best.map_or(true, |(bo, _)| old.len() > bo.len()) {
-                        best = Some((old, new));
-                    }
-                }
-                if let Some((old, new)) = best {
-                    if p == old {
-                        return format!(":{new}");
-                    }
-                    return format!(":{new}:{}", &p[old.len() + 1..]);
-                }
-                p.to_string()
-            };
 
             // Capture include(...) blocks (Kotlin DSL) AND Groovy `include ':a', ':b'` statements
             let re_inc = regex_include();
@@ -211,7 +202,7 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                         root.join(rel)
                     });
                     if dir.is_dir() {
-                        modules.insert(apply_renames(&gpath), dir);
+                        modules.insert(apply_project_renames(&gpath, &rename_map), dir);
                     }
                 }
             }
@@ -225,7 +216,7 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                         root.join(rel)
                     });
                     if dir.is_dir() {
-                        modules.insert(apply_renames(&gpath), dir);
+                        modules.insert(apply_project_renames(&gpath, &rename_map), dir);
                     }
                 }
             }
@@ -241,15 +232,16 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                     }
                 }
             }
+
+            // Custom settings DSLs (ktor: `projects { server { +"ktor-server-core" } }`)
+            // declare projects with `+` operators instead of `include(...)`.
+            custom_projects = parse_custom_settings_projects(&cleaned);
         }
     }
 
-    // Walk fallback: catch modules included dynamically or projects without settings.gradle,
-    // without duplicating directories already mapped via `projectDir = ...`.
-    let known_dirs: FxHashSet<PathBuf> = modules
-        .values()
-        .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
-        .collect();
+    // Every directory that looks like a Gradle project (contains a build script). Used both to
+    // resolve custom-DSL declarations and as the walk fallback for dynamically included modules.
+    let mut build_dirs: Vec<PathBuf> = Vec::new();
     for entry in WalkDir::new(root)
         .max_depth(5)
         .into_iter()
@@ -270,21 +262,61 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
         })
         .flatten()
     {
-        if !entry.file_type().is_dir() {
+        if !entry.file_type().is_dir() || entry.path() == root {
             continue;
         }
         let dir = entry.path();
-        if dir == root {
+        if dir.join("build.gradle.kts").is_file() || dir.join("build.gradle").is_file() {
+            build_dirs.push(dir.to_path_buf());
+        }
+    }
+    build_dirs.sort();
+
+    // Resolve custom-DSL projects to directories. Prefer an explicit `projectDir` override,
+    // then the nested prefix implied by the DSL blocks, then a unique basename match.
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut claimed: FxHashSet<PathBuf> = modules.values().map(|p| canonical(p)).collect();
+    for (name, prefix) in custom_projects {
+        let gpath = format!(":{name}");
+        if modules.contains_key(&gpath) || modules.contains_key(&format!(":{}", name)) {
             continue;
         }
-        let canon_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        if known_dirs.contains(&canon_dir) {
+        let rel_of = |d: &PathBuf| {
+            d.strip_prefix(root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default()
+        };
+        let prefixed = format!("{prefix}/{name}");
+        let by_prefix = build_dirs.iter().find(|d| rel_of(d) == prefixed);
+        let by_name: Vec<&PathBuf> = build_dirs
+            .iter()
+            .filter(|d| {
+                d.file_name()
+                    .map(|n| n.to_string_lossy() == name)
+                    .unwrap_or(false)
+            })
+            .collect();
+        let dir = custom_dirs
+            .get(&gpath)
+            .cloned()
+            .or_else(|| by_prefix.cloned())
+            .or_else(|| (by_name.len() == 1).then(|| by_name[0].clone()));
+        if let Some(dir) = dir {
+            if dir.is_dir() {
+                claimed.insert(canonical(&dir));
+                modules.insert(apply_project_renames(&gpath, &rename_map), dir);
+            }
+        }
+    }
+
+    // Walk fallback: catch modules included dynamically or projects without settings.gradle,
+    // without duplicating directories already mapped via settings parsing or custom DSLs.
+    for dir in build_dirs {
+        let canon_dir = canonical(&dir);
+        if claimed.contains(&canon_dir) {
             continue;
         }
-        let has_build =
-            dir.join("build.gradle.kts").is_file() || dir.join("build.gradle").is_file();
-        let has_src = dir.join("src").is_dir();
-        if has_build && has_src {
+        if has_source_layout(&dir) {
             if let Ok(rel) = dir.strip_prefix(root) {
                 let gpath = format!(
                     ":{}",
@@ -293,7 +325,7 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                         .collect::<Vec<_>>()
                         .join(":")
                 );
-                modules.entry(gpath).or_insert_with(|| dir.to_path_buf());
+                modules.entry(gpath).or_insert_with(|| dir.clone());
             }
         }
     }
@@ -308,6 +340,68 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
     let mut result: Vec<(String, PathBuf)> = modules.into_iter().collect();
     result.sort_by(|a, b| a.0.cmp(&b.0));
     result
+}
+
+/// Collect top-level `const val NAME = "literal"` (and simple `val NAME = "literal"`)
+/// declarations from `buildSrc`/`build-logic` Kotlin sources so build-script expressions like
+/// `namespace = APP_ID` can be resolved without running Gradle.
+fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
+    let mut map: FxHashMap<String, String> = FxHashMap::default();
+    let mut ambiguous: FxHashSet<String> = FxHashSet::default();
+    let dirs: Vec<PathBuf> = [
+        "buildSrc",
+        "build-logic",
+        "gradle/build-logic",
+        "convention-plugins",
+    ]
+    .iter()
+    .map(|rel| root.join(rel))
+    .filter(|d| d.is_dir())
+    .collect();
+    for d in dirs {
+        for entry in WalkDir::new(&d)
+            .into_iter()
+            .filter_entry(|e| {
+                let n = e.file_name().to_string_lossy();
+                !matches!(n.as_ref(), "build" | ".gradle" | ".git" | "test" | "node_modules")
+            })
+            .flatten()
+        {
+            let path = entry.path();
+            if !path.is_file()
+                || !matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("kt") | Some("kts")
+                )
+            {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            let text = strip_comments(&raw);
+            for cap in regex_build_const().captures_iter(&text) {
+                let name = cap[1].to_string();
+                let value = cap[2].to_string();
+                match map.entry(name.clone()) {
+                    std::collections::hash_map::Entry::Occupied(e) => {
+                        if e.get() != &value {
+                            // Two different constants share a simple name: neither can be
+                            // resolved unambiguously from an unqualified reference.
+                            ambiguous.insert(name);
+                        }
+                    }
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(value);
+                    }
+                }
+            }
+        }
+    }
+    for name in ambiguous {
+        map.remove(&name);
+    }
+    map
 }
 
 /// Statically resolve `build-logic` convention plugins to the project dependencies they inject.
@@ -427,6 +521,25 @@ fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bo
                     direct.entry(id).or_default().extend(deps.iter().cloned());
                 }
             }
+
+            // Precompiled script plugins (`foo.gradle.kts` in `src/main/kotlin`) register the
+            // plugin id `<package>.<file name>` implicitly, with no `gradlePlugin` block.
+            if p.file_name()
+                .map_or(false, |n| n.to_string_lossy().ends_with(".gradle.kts"))
+            {
+                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+                let stem = stem.strip_suffix(".gradle").unwrap_or(stem);
+                let pkg = regex_package_decl()
+                    .captures(&text)
+                    .map(|c| c[1].to_string());
+                let id = match pkg {
+                    Some(pkg) if !pkg.is_empty() => format!("{pkg}.{stem}"),
+                    _ => stem.to_string(),
+                };
+                if !id.is_empty() {
+                    direct.entry(id).or_default().extend(deps.iter().cloned());
+                }
+            }
         }
     }
 
@@ -440,6 +553,41 @@ fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bo
         }
     }
     map
+}
+
+/// True when `dir` is itself a Gradle project root (has a build script). Such a directory must
+/// never be treated as a KMP source-set container of its parent module: its `src` belongs to the
+/// child project. A directory with only `settings.gradle(.kts)` is a build *root*, not a project,
+/// so its sources still need to be indexed somewhere.
+fn is_nested_gradle_project(dir: &Path) -> bool {
+    dir.join("build.gradle.kts").is_file() || dir.join("build.gradle").is_file()
+}
+
+/// True when a module directory contains any recognized source layout: the classic
+/// `src/`, a KMP source set directly under the module (`common/src`, `jvm/kotlin`, ...),
+/// or a root-level language directory.
+fn has_source_layout(dir: &Path) -> bool {
+    if dir.join("src").is_dir() {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        let p = e.path();
+        if !p.is_dir() {
+            return false;
+        }
+        let name = e.file_name().to_string_lossy().to_string();
+        if is_non_source_set_container(&name) {
+            return false;
+        }
+        // A nested Gradle project's `src` is not this module's source set.
+        if is_nested_gradle_project(&p) {
+            return false;
+        }
+        p.join("src").is_dir() || p.join("kotlin").is_dir() || p.join("java").is_dir()
+    })
 }
 
 fn discover_subbuild_modules(sub_root: &Path, prefix: &str) -> Vec<(String, PathBuf)> {
@@ -487,6 +635,7 @@ fn parse_module(
     normalized_to_id: &FxHashMap<String, ModuleId>,
     catalog: &VersionCatalog,
     convention_plugins: &FxHashMap<String, Vec<(String, bool)>>,
+    build_constants: &FxHashMap<String, String>,
 ) -> (
     ModuleInfo,
     Option<u32>,
@@ -521,8 +670,8 @@ fn parse_module(
                 is_android = true;
             }
 
-            if let Some(cap) = regex_namespace().captures(&text) {
-                namespace = Some(cap[1].to_string());
+            if let Some(resolved) = resolve_namespace_expr(&text, build_constants) {
+                namespace = Some(resolved);
                 is_android = true;
             }
 
@@ -721,8 +870,39 @@ pub(crate) fn parse_generated_artifacts(
 
 fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceSet> {
     let mut by_kind: FxHashMap<SourceSetKind, SourceSet> = FxHashMap::default();
-    let src_dir = module_dir.join("src");
 
+    fn ensure_set(
+        by_kind: &mut FxHashMap<SourceSetKind, SourceSet>,
+        kind: SourceSetKind,
+    ) -> &mut SourceSet {
+        by_kind.entry(kind).or_insert_with(|| SourceSet {
+            name: match kind {
+                SourceSetKind::Main => "main".to_string(),
+                SourceSetKind::Test => "test".to_string(),
+                SourceSetKind::AndroidTest => "androidTest".to_string(),
+                SourceSetKind::TestFixtures => "testFixtures".to_string(),
+            },
+            kind,
+            source_dirs: Vec::new(),
+            generated_dirs: Vec::new(),
+            resource_dirs: Vec::new(),
+        })
+    }
+
+    fn add_source_dir(
+        by_kind: &mut FxHashMap<SourceSetKind, SourceSet>,
+        kind: SourceSetKind,
+        dir: PathBuf,
+    ) {
+        let ss = ensure_set(by_kind, kind);
+        if !ss.source_dirs.contains(&dir) {
+            ss.source_dirs.push(dir);
+        }
+    }
+
+    // Classic Gradle layout: <module>/src/<sourceSet>/<lang> (plus res/ and manifest).
+    let src_dir = module_dir.join("src");
+    let mut src_has_source_set_child = false;
     if let Ok(entries) = std::fs::read_dir(&src_dir) {
         for entry in entries.flatten() {
             if !entry.path().is_dir() {
@@ -731,76 +911,202 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
             let ss_name = entry.file_name().to_string_lossy().to_string();
             let ss_path = entry.path();
             let kind = classify_source_set(&ss_name);
-
-            let ss = by_kind.entry(kind).or_insert_with(|| SourceSet {
-                name: match kind {
-                    SourceSetKind::Main => "main".to_string(),
-                    SourceSetKind::Test => "test".to_string(),
-                    SourceSetKind::AndroidTest => "androidTest".to_string(),
-                    SourceSetKind::TestFixtures => "testFixtures".to_string(),
-                },
-                kind,
-                source_dirs: Vec::new(),
-                generated_dirs: Vec::new(),
-                resource_dirs: Vec::new(),
-            });
+            if kind != SourceSetKind::Main
+                || ss_path.join("kotlin").is_dir()
+                || ss_path.join("java").is_dir()
+                || ss_path.join("src").is_dir()
+                || ss_path.join("res").is_dir()
+                || ss_path.join("AndroidManifest.xml").is_file()
+            {
+                src_has_source_set_child = true;
+            }
 
             for lang in ["kotlin", "java"] {
                 let d = ss_path.join(lang);
                 if d.is_dir() {
-                    ss.source_dirs.push(d);
+                    add_source_dir(&mut by_kind, kind, d);
+                }
+            }
+            // Some KMP projects nest another src/ level: src/<sourceSet>/src/<lang>.
+            let nested_src = ss_path.join("src");
+            if nested_src.is_dir() {
+                if contains_source_file(&nested_src) {
+                    add_source_dir(&mut by_kind, kind, nested_src.clone());
+                }
+                for lang in ["kotlin", "java"] {
+                    let d = nested_src.join(lang);
+                    if d.is_dir() {
+                        add_source_dir(&mut by_kind, kind, d);
+                    }
                 }
             }
             let res = ss_path.join("res");
             if res.is_dir() {
                 *is_android = true;
-                ss.resource_dirs.push(res);
+                ensure_set(&mut by_kind, kind).resource_dirs.push(res);
             }
             if ss_path.join("AndroidManifest.xml").is_file() {
                 *is_android = true;
             }
         }
     }
+    // JVM-style modules put sources directly under <module>/src (no source-set level).
+    if !src_has_source_set_child && src_dir.is_dir() && contains_source_file(&src_dir) {
+        add_source_dir(&mut by_kind, SourceSetKind::Main, src_dir.clone());
+    }
 
-    // Discover already-generated sources under build/generated/ (KSP, kapt, BuildConfig, ViewBinding, Proto, etc.)
+    // KMP layouts with source sets directly under the module root:
+    //   <module>/<sourceSet>/src[/<lang>]   (kotlinx.coroutines, ktor)
+    //   <module>/<sourceSet>/<lang>         (kotlinx.serialization flat layout)
+    if let Ok(entries) = std::fs::read_dir(module_dir) {
+        let mut candidates: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.path())
+            .collect();
+        candidates.sort();
+        for base in candidates {
+            let name = base
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if is_non_source_set_container(&name) {
+                continue;
+            }
+            // Nested Gradle projects under this module own their own `src` trees.
+            if is_nested_gradle_project(&base) {
+                continue;
+            }
+            let kind = classify_source_set(&name);
+            let src = base.join("src");
+            if src.is_dir() {
+                let has_source = contains_source_file(&src);
+                if has_source {
+                    add_source_dir(&mut by_kind, kind, src.clone());
+                }
+                if !has_source {
+                    for lang in ["kotlin", "java"] {
+                        let d = src.join(lang);
+                        if d.is_dir() {
+                            add_source_dir(&mut by_kind, kind, d);
+                        }
+                    }
+                }
+                let res = src.join("res");
+                if res.is_dir() {
+                    *is_android = true;
+                    ensure_set(&mut by_kind, kind).resource_dirs.push(res);
+                }
+                if src.join("AndroidManifest.xml").is_file() {
+                    *is_android = true;
+                }
+                // A nested build ROOT (settings.gradle, no build script) is not a project
+                // module, so its standard `<root>/src/<sourceSet>/<lang>` layout would be
+                // dropped entirely. Attribute it to the parent instead of losing the files.
+                if base.join("settings.gradle.kts").is_file()
+                    || base.join("settings.gradle").is_file()
+                {
+                    if let Ok(ss_entries) = std::fs::read_dir(&src) {
+                        for ss in ss_entries.flatten() {
+                            let ssp = ss.path();
+                            if !ssp.is_dir() {
+                                continue;
+                            }
+                            let ss_kind = classify_source_set(&ss.file_name().to_string_lossy());
+                            for lang in ["kotlin", "java"] {
+                                let d = ssp.join(lang);
+                                if d.is_dir() {
+                                    add_source_dir(&mut by_kind, ss_kind, d);
+                                }
+                            }
+                            let r = ssp.join("res");
+                            if r.is_dir() {
+                                *is_android = true;
+                                ensure_set(&mut by_kind, ss_kind).resource_dirs.push(r);
+                            }
+                            if ssp.join("AndroidManifest.xml").is_file() {
+                                *is_android = true;
+                            }
+                        }
+                    }
+                }
+            }
+            for lang in ["kotlin", "java"] {
+                let d = base.join(lang);
+                if d.is_dir() {
+                    add_source_dir(&mut by_kind, kind, d);
+                }
+            }
+        }
+    }
+
+    // Explicit `kotlin.sourceSets.<name>.kotlin.srcDir("...")` declarations.
+    let build_file = ["build.gradle.kts", "build.gradle"]
+        .iter()
+        .map(|f| module_dir.join(f))
+        .find(|p| p.is_file());
+    if let Some(bf) = build_file {
+        if let Ok(raw) = std::fs::read_to_string(&bf) {
+            let text = strip_comments(&raw);
+            for (kind, declared) in declared_source_dirs(&text) {
+                let p = Path::new(&declared);
+                let dir = if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    module_dir.join(p)
+                };
+                if dir.is_dir() {
+                    add_source_dir(&mut by_kind, kind, dir);
+                }
+            }
+        }
+    }
+
+    // Discover already-generated sources under build/generated/ (KSP, kapt, Hilt,
+    // BuildConfig, ViewBinding, DataBinding, Proto, etc.).
     let gen_root = module_dir.join("build/generated");
     if gen_root.is_dir() {
-        let mut gen_dirs: FxHashSet<(SourceSetKind, PathBuf)> = FxHashSet::default();
-        for entry in WalkDir::new(&gen_root).max_depth(5).into_iter().flatten() {
+        let mut gen_dirs: FxHashSet<PathBuf> = FxHashSet::default();
+        for entry in WalkDir::new(&gen_root).max_depth(10).into_iter().flatten() {
             if !entry.file_type().is_dir() {
                 continue;
             }
+            let p = entry.path();
             let name = entry.file_name().to_string_lossy();
             if name == "kotlin" || name == "java" {
-                let p = entry.path();
-                let path_str = p.to_string_lossy();
-                let kind = if path_str.contains("AndroidTest") || path_str.contains("androidTest") {
-                    SourceSetKind::AndroidTest
-                } else if path_str.contains("UnitTest") || path_str.contains("Test") {
-                    SourceSetKind::Test
-                } else {
-                    SourceSetKind::Main
-                };
-                gen_dirs.insert((kind, p.to_path_buf()));
+                gen_dirs.insert(p.to_path_buf());
+                continue;
+            }
+            if let Some(root) = generated_source_root(&gen_root, p) {
+                gen_dirs.insert(root);
+            } else if dir_has_direct_source_file(p) {
+                // Unknown generator: keep the package directory itself as a source root.
+                gen_dirs.insert(p.to_path_buf());
             }
         }
-        for (kind, d) in gen_dirs {
-            let ss = by_kind.entry(kind).or_insert_with(|| SourceSet {
-                name: format!("{kind:?}").to_lowercase(),
-                kind,
-                source_dirs: Vec::new(),
-                generated_dirs: Vec::new(),
-                resource_dirs: Vec::new(),
-            });
-            ss.generated_dirs.push(d);
+        // Coalesce nested roots: an ancestor source root already indexes all descendants.
+        let mut roots: Vec<PathBuf> = gen_dirs.into_iter().collect();
+        roots.sort();
+        let mut coalesced: Vec<PathBuf> = Vec::new();
+        for root in roots {
+            if !coalesced.iter().any(|kept| root.starts_with(kept)) {
+                coalesced.push(root);
+            }
+        }
+        for d in coalesced {
+            let kind = classify_generated_path(&gen_root, &d);
+            ensure_set(&mut by_kind, kind).generated_dirs.push(d);
         }
     }
 
     let mut out: Vec<SourceSet> = by_kind.into_values().collect();
     for ss in &mut out {
         ss.source_dirs.sort();
+        ss.source_dirs.dedup();
         ss.generated_dirs.sort();
+        ss.generated_dirs.dedup();
         ss.resource_dirs.sort();
+        ss.resource_dirs.dedup();
     }
     out.sort_by_key(|s| match s.kind {
         SourceSetKind::Main => 0,
@@ -810,6 +1116,123 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
     });
     out
 }
+
+/// Directories under a module that never represent a KMP source set.
+fn is_non_source_set_container(name: &str) -> bool {
+    name.starts_with('.')
+        || matches!(
+            name,
+            "src" | "build" | "gradle" | "target" | "node_modules"
+        )
+}
+
+fn contains_source_file(dir: &Path) -> bool {
+    WalkDir::new(dir)
+        .max_depth(16)
+        .into_iter()
+        .flatten()
+        .any(|e| {
+            e.file_type().is_file()
+                && matches!(
+                    e.path().extension().and_then(|x| x.to_str()),
+                    Some("kt" | "java")
+                )
+        })
+}
+
+fn dir_has_direct_source_file(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        e.path().is_file()
+            && matches!(
+                e.path().extension().and_then(|x| x.to_str()),
+                Some("kt" | "java")
+            )
+    })
+}
+
+/// Marker directories emitted by annotation processors / Android codegen whose
+/// child directory is the per-variant source root.
+fn generated_source_root(gen_root: &Path, dir: &Path) -> Option<PathBuf> {
+    let rel = dir.strip_prefix(gen_root).ok()?;
+    let comps: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    let marker = comps.iter().position(|c| {
+        let norm = c.replace(['_', '-'], "");
+        norm.starts_with("kapt")
+            || norm == "componentsources"
+            || norm == "componenttrees"
+            || norm == "buildconfig"
+            || norm == "viewbinding"
+            || norm == "databinding"
+            || norm == "apgeneratedsources"
+    })?;
+    let variant = comps.get(marker + 1)?;
+    if variant == "kotlin" || variant == "java" {
+        return None;
+    }
+    // Rebuild with the original (non-lowercased) path components.
+    let mut original = gen_root.to_path_buf();
+    for c in rel.components().take(marker + 2) {
+        original.push(c.as_os_str());
+    }
+    Some(original)
+}
+
+fn classify_generated_path(gen_root: &Path, dir: &Path) -> SourceSetKind {
+    let rel = dir.strip_prefix(gen_root).unwrap_or(dir);
+    let mut kind = SourceSetKind::Main;
+    for comp in rel.components() {
+        let name = comp.as_os_str().to_string_lossy();
+        match classify_source_set(&name) {
+            SourceSetKind::AndroidTest => return SourceSetKind::AndroidTest,
+            SourceSetKind::Test => kind = SourceSetKind::Test,
+            SourceSetKind::TestFixtures => {
+                if kind == SourceSetKind::Main {
+                    kind = SourceSetKind::TestFixtures;
+                }
+            }
+            SourceSetKind::Main => {}
+        }
+    }
+    kind
+}
+
+/// `sourceSets.<name>.kotlin.srcDir("...")` declarations, tagged with the enclosing
+/// source-set kind.
+fn declared_source_dirs(text: &str) -> Vec<(SourceSetKind, String)> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r#"srcDirs?\s*\(\s*["']([^"']+)["']"#).unwrap());
+    let blocks = named_brace_blocks(text);
+    let structural = |name: &str| {
+        matches!(
+            name,
+            "sourceSets" | "kotlin" | "java" | "dependencies" | "compilations" | "android"
+        )
+    };
+    let mut out = Vec::new();
+    for cap in re.captures_iter(text) {
+        let pos = cap.get(0).map(|m| m.start()).unwrap_or(0);
+        let mut containing: Vec<&(String, usize, usize)> = blocks
+            .iter()
+            .filter(|(_, open, close)| *open < pos && pos < *close)
+            .collect();
+        containing.sort_by_key(|(_, open, close)| close - open);
+        let name = containing
+            .iter()
+            .map(|(n, _, _)| n.as_str())
+            .find(|n| !structural(n) && !n.is_empty());
+        if let Some(name) = name {
+            out.push((classify_source_set(name), cap[1].to_string()));
+        }
+    }
+    out
+}
+
 
 fn classify_source_set(name: &str) -> SourceSetKind {
     let lower = name.to_ascii_lowercase();
@@ -832,7 +1255,22 @@ fn classify_source_set(name: &str) -> SourceSetKind {
 /// declared inside them are classified as `is_test` even when the configuration name
 /// (`implementation`, `api`) carries no test marker.
 fn test_source_set_ranges(text: &str) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
+    named_brace_blocks(text)
+        .into_iter()
+        .filter(|(name, _, _)| {
+            matches!(
+                classify_source_set(name),
+                SourceSetKind::Test | SourceSetKind::AndroidTest | SourceSetKind::TestFixtures
+            )
+        })
+        .map(|(_, open, close)| (open, close))
+        .collect()
+}
+
+/// All `name { ... }` brace blocks in a Gradle script, with byte ranges. Strings and
+/// comments (already stripped) are skipped so braces inside literals never confuse it.
+fn named_brace_blocks(text: &str) -> Vec<(String, usize, usize)> {
+    let mut blocks = Vec::new();
     let mut stack: Vec<(String, usize)> = Vec::new();
     let mut last_ident: Option<String> = None;
     let mut i = 0usize;
@@ -884,14 +1322,7 @@ fn test_source_set_ranges(text: &str) -> Vec<(usize, usize)> {
             '{' => stack.push((last_ident.take().unwrap_or_default(), i)),
             '}' => {
                 if let Some((name, open)) = stack.pop() {
-                    if matches!(
-                        classify_source_set(&name),
-                        SourceSetKind::Test
-                            | SourceSetKind::AndroidTest
-                            | SourceSetKind::TestFixtures
-                    ) {
-                        ranges.push((open, i));
-                    }
+                    blocks.push((name, open, i));
                 }
             }
             ')' | '(' | ',' | ';' => last_ident = None,
@@ -899,7 +1330,96 @@ fn test_source_set_ranges(text: &str) -> Vec<(usize, usize)> {
         }
         i += c.len_utf8();
     }
-    ranges
+    blocks
+}
+
+/// Apply `project(":old").name = "new"` renames to a Gradle project path, preserving any
+/// suffix below the renamed project. Longest-prefix match keeps this deterministic.
+fn apply_project_renames(p: &str, rename_map: &FxHashMap<String, String>) -> String {
+    let mut best: Option<(&String, &String)> = None;
+    for (old, new) in rename_map {
+        let matches = p == old || p.starts_with(&format!("{old}:"));
+        if matches && best.map_or(true, |(bo, _)| old.len() > bo.len()) {
+            best = Some((old, new));
+        }
+    }
+    if let Some((old, new)) = best {
+        if p == old {
+            return format!(":{new}");
+        }
+        return format!(":{new}:{}", &p[old.len() + 1..]);
+    }
+    p.to_string()
+}
+
+/// Projects declared through a custom settings DSL built on Kotlin operators, e.g. ktor:
+///
+/// ```text
+/// projects {
+///     server {
+///         +"ktor-server-core"
+///         +"ktor-server-jetty" including { +"ktor-server-jetty-test-http2" }
+///         nested("ktor-server-plugins") { +"ktor-server-auth" }
+///     }
+/// }
+/// ```
+///
+/// Returns `(project name, nested directory prefix)` pairs. The Gradle project path is the flat
+/// `:<name>` because the common `operator fun String.unaryPlus()` idiom forwards the bare name to
+/// `Settings.include(...)`; the prefix only hints at where the project directory lives.
+fn parse_custom_settings_projects(text: &str) -> Vec<(String, String)> {
+    let blocks = named_brace_blocks(text);
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: FxHashSet<String> = FxHashSet::default();
+    for cap in regex_plus_project().captures_iter(text) {
+        // Use the name's position: the match may start on the preceding `{`, which would
+        // otherwise exclude the very block the declaration lives in.
+        let pos = cap.get(1).map(|m| m.start()).unwrap_or(0);
+        let name = cap[1].to_string();
+        let mut enclosing: Vec<&(String, usize, usize)> = blocks
+            .iter()
+            .filter(|(_, open, close)| *open < pos && pos < *close)
+            .collect();
+        enclosing.sort_by_key(|(_, open, close)| close - open);
+        enclosing.reverse();
+        let mut prefix: Vec<String> = Vec::new();
+        for (bname, open, _) in enclosing {
+            match bname.as_str() {
+                // `nested("prefix") { ... }` blocks have no identifier name.
+                "" => {
+                    if let Some(arg) = last_nested_arg(&text[..*open]) {
+                        prefix.push(arg);
+                    }
+                }
+                "projects" | "include" => {}
+                // `+"parent" including { +"child" }` nests the child under the parent dir.
+                "including" => {
+                    if let Some(parent) = last_plus_name(&text[..*open]) {
+                        prefix.push(parent);
+                    }
+                }
+                other => prefix.push(other.to_string()),
+            }
+        }
+        if seen.insert(name.clone()) {
+            out.push((name, prefix.join("/")));
+        }
+    }
+    out
+}
+
+fn last_plus_name(text: &str) -> Option<String> {
+    regex_plus_project()
+        .captures_iter(text)
+        .last()
+        .map(|c| c[1].to_string())
+}
+
+fn last_nested_arg(text: &str) -> Option<String> {
+    regex_nested_arg()
+        .captures_iter(text)
+        .last()
+        .map(|c| c[1].to_string())
 }
 
 fn parse_version_catalogs(root: &Path) -> VersionCatalog {
@@ -1284,6 +1804,26 @@ fn regex_project_name() -> &'static Regex {
     })
 }
 
+fn regex_plus_project() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"(?m)(?:^|[;{}])\s*\+\s*["']([^"']+)["']"#).unwrap())
+}
+
+fn regex_nested_arg() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"\bnested\s*\(\s*["']([^"']+)["']"#).unwrap())
+}
+
+fn regex_build_const() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r#"\bconst\s+val\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String\s*)?=\s*"([^"]*)""#,
+        )
+        .unwrap()
+    })
+}
+
 fn regex_quoted_str() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r#"["']([^"']+)["']"#).unwrap())
@@ -1291,7 +1831,71 @@ fn regex_quoted_str() -> &'static Regex {
 
 fn regex_namespace() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r#"\bnamespace\s*(?:=|\s)\s*["']([A-Za-z0-9_.]+)["']"#).unwrap())
+    R.get_or_init(|| Regex::new(r#"\bnamespace\s+["']([A-Za-z0-9_.]+)["']"#).unwrap())
+}
+
+fn regex_namespace_assign() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"\bnamespace\s*="#).unwrap())
+}
+
+/// Resolve `namespace = <expr>` where `<expr>` is a concatenation of string literals and
+/// (possibly qualified) `buildSrc` constants: `APP_ID + ".feature"`, `Config.APP_ID`.
+/// Returns `None` for anything it cannot evaluate exactly - a truncated namespace is worse
+/// than falling back to AndroidManifest.xml.
+fn resolve_namespace_expr(text: &str, consts: &FxHashMap<String, String>) -> Option<String> {
+    if let Some(m) = regex_namespace_assign().find(text) {
+        let bytes = text.as_bytes();
+        let mut i = m.end();
+        let mut out = String::new();
+        loop {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            if bytes[i] == b'"' {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    if i < bytes.len() {
+                        out.push(bytes[i] as char);
+                    }
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            } else if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+                let start = i;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+                {
+                    i += 1;
+                }
+                let ident = &text[start..i];
+                let simple = ident.rsplit('.').next().unwrap_or(ident);
+                out.push_str(consts.get(simple)?);
+            } else {
+                break;
+            }
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'+' {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        return (!out.is_empty()).then_some(out);
+    }
+    regex_namespace()
+        .captures(text)
+        .and_then(|cap| cap.get(1).map(|m| m.as_str().to_string()))
 }
 
 fn regex_compile_sdk() -> &'static Regex {
@@ -1334,20 +1938,26 @@ fn regex_dep_maven() -> &'static Regex {
 fn regex_res_value() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r#"resValue\s*\(\s*["']([A-Za-z0-9_]+)["']\s*,\s*["']([^"']+)["']"#).unwrap()
+        Regex::new(
+            r#"resValue\s*(?:\(\s*)?["']([A-Za-z0-9_]+)["']\s*,\s*["']([^"']+)["']"#,
+        )
+        .unwrap()
     })
 }
 
 fn regex_build_config_field() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r#"buildConfigField\s*\(\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']"#).unwrap()
+        Regex::new(
+            r#"buildConfigField\s*(?:\(\s*)?["']([^"']+)["']\s*,\s*["']([^"']+)["']"#,
+        )
+        .unwrap()
     })
 }
 
 fn regex_view_binding() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r#"viewBinding\s*=\s*true"#).unwrap())
+    R.get_or_init(|| Regex::new(r#"viewBinding\s*(?:=\s*)?true\b"#).unwrap())
 }
 
 fn regex_plugin_apply() -> &'static Regex {
@@ -1360,6 +1970,11 @@ fn regex_plugin_apply() -> &'static Regex {
 fn regex_plugin_alias() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r#"alias\s*\(\s*libs\.plugins\.([A-Za-z0-9_.\-]+)\s*\)"#).unwrap())
+}
+
+fn regex_package_decl() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?m)^\s*package\s+([A-Za-z0-9_.]+)").unwrap())
 }
 
 fn regex_java_class_name() -> &'static Regex {
@@ -1460,6 +2075,168 @@ mod tests {
         assert_eq!(
             model.module(fy_id).unwrap().namespace.as_deref(),
             Some("com.example.feature.foryou")
+        );
+    }
+
+    #[test]
+    fn namespace_defined_by_buildsrc_const_is_resolved() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("buildSrc/src/main/kotlin")).unwrap();
+        std::fs::write(
+            root.join("buildSrc/src/main/kotlin/ProjectConfig.kt"),
+            "package config\n\nconst val APP_ID = \"org.example.app\"\nconst val UNUSED = \"nope\"\n",
+        )
+        .unwrap();
+
+        let app = root.join("app");
+        std::fs::create_dir_all(app.join("src/main/kotlin")).unwrap();
+        std::fs::write(
+            app.join("build.gradle.kts"),
+            "android {\n    namespace = APP_ID\n    compileSdk = 35\n}\n",
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let app_id = model.path_to_id[":app"];
+        assert_eq!(
+            model.module(app_id).unwrap().namespace.as_deref(),
+            Some("org.example.app")
+        );
+    }
+
+    #[test]
+    fn nested_gradle_project_sources_belong_to_the_child_module() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":samples", ":samples:android-app")"#,
+        )
+        .unwrap();
+
+        let parent = root.join("samples");
+        std::fs::create_dir_all(parent.join("src/main/kotlin")).unwrap();
+        std::fs::write(parent.join("build.gradle.kts"), "").unwrap();
+
+        let child = parent.join("android-app");
+        std::fs::create_dir_all(child.join("src/main/kotlin")).unwrap();
+        std::fs::write(
+            child.join("build.gradle.kts"),
+            r#"android { namespace = "dev.child" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            child.join("src/main/kotlin/Main.kt"),
+            "package dev.child\nclass Main\n",
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let parent_id = model.path_to_id[":samples"];
+        let child_id = model.path_to_id[":samples:android-app"];
+        let dirs = |id| -> Vec<PathBuf> {
+            model
+                .module(id)
+                .unwrap()
+                .source_sets
+                .iter()
+                .flat_map(|s| s.source_dirs.iter().cloned())
+                .collect()
+        };
+        let child = std::fs::canonicalize(&child).unwrap();
+        assert!(
+            dirs(parent_id).iter().all(|d| !d.starts_with(&child)),
+            "parent module claimed child project sources: {:?}",
+            dirs(parent_id)
+        );
+        assert!(
+            dirs(child_id).iter().any(|d| d.starts_with(&child)),
+            "child project lost its sources: {:?}",
+            dirs(child_id)
+        );
+    }
+
+    #[test]
+    fn nested_settings_only_build_root_sources_are_still_indexed() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":parent")"#,
+        )
+        .unwrap();
+        let parent = root.join("parent");
+        std::fs::create_dir_all(parent.join("src/main/kotlin")).unwrap();
+        std::fs::write(parent.join("build.gradle.kts"), "").unwrap();
+        // A nested build ROOT (settings only, no build script) is not a project module.
+        let nested = parent.join("nested");
+        std::fs::create_dir_all(nested.join("src/main/kotlin")).unwrap();
+        std::fs::write(nested.join("settings.gradle.kts"), "include(\":x\")").unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let parent_id = model.path_to_id[":parent"];
+        let dirs: Vec<PathBuf> = model
+            .module(parent_id)
+            .unwrap()
+            .source_sets
+            .iter()
+            .flat_map(|s| s.source_dirs.iter().cloned())
+            .collect();
+        assert!(
+            dirs.iter().any(|d| d.ends_with("nested/src/main/kotlin")),
+            "settings-only nested sources were dropped: {dirs:?}"
+        );
+    }
+
+    #[test]
+    fn namespace_expression_and_ambiguous_constants() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":app", ":qual", ":amb")"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("buildSrc/src/main/kotlin")).unwrap();
+        std::fs::write(
+            root.join("buildSrc/src/main/kotlin/A.kt"),
+            "const val APP_ID = \"org.example\"\nconst val DUP = \"first\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("buildSrc/src/main/kotlin/B.kt"),
+            "const val DUP = \"second\"\n",
+        )
+        .unwrap();
+        for (dir, build, manifest) in [
+            ("app", r#"android { namespace = APP_ID + ".feature" }"#, None),
+            ("qual", r#"android { namespace = Config.APP_ID }"#, None),
+            (
+                "amb",
+                r#"android { namespace = DUP }"#,
+                Some(r#"<manifest package="com.fallback"/>"#),
+            ),
+        ] {
+            let d = root.join(dir);
+            std::fs::create_dir_all(d.join("src/main/kotlin")).unwrap();
+            std::fs::write(d.join("build.gradle.kts"), build).unwrap();
+            if let Some(m) = manifest {
+                std::fs::create_dir_all(d.join("src/main")).unwrap();
+                std::fs::write(d.join("src/main/AndroidManifest.xml"), m).unwrap();
+            }
+        }
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let ns = |path: &str| model.module(model.path_to_id[path]).unwrap().namespace.clone();
+        assert_eq!(ns(":app").as_deref(), Some("org.example.feature"));
+        assert_eq!(ns(":qual").as_deref(), Some("org.example"));
+        assert_eq!(
+            ns(":amb").as_deref(),
+            Some("com.fallback"),
+            "an ambiguous constant must not silently pick one value"
         );
     }
 
@@ -1755,6 +2532,310 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
                 Some("1.7.0".to_string())
             )),
             "compose-ui library after quoted bracket range should parse cleanly"
+        );
+    }
+    #[test]
+    fn kmp_source_sets_live_under_module_root_are_discovered() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        for p in [
+            "common/src/kotlinx/Foo.kt",
+            "common/src/Dispatchers.common.kt",
+            "jvm/src/kotlinx/Jvm.kt",
+            "commonMain/kotlin/kotlinx/Flat.kt",
+            "commonTest/src/kotlinx/CommonTest.kt",
+            "androidDeviceTest/kotlin/kotlinx/DeviceTest.kt",
+        ] {
+            let f = module.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "class X").unwrap();
+        }
+        let mut is_android = false;
+        let sets = discover_source_sets(module, &mut is_android);
+        let dirs_for = |kind: SourceSetKind| {
+            sets.iter()
+                .filter(|s| s.kind == kind)
+                .flat_map(|s| s.source_dirs.iter().cloned())
+                .collect::<Vec<_>>()
+        };
+        let main = dirs_for(SourceSetKind::Main);
+        assert!(main.contains(&module.join("common/src")), "main: {main:?}");
+        assert!(main.contains(&module.join("jvm/src")), "main: {main:?}");
+        assert!(
+            main.contains(&module.join("commonMain/kotlin")),
+            "flat KMP layout: {main:?}"
+        );
+        let test = dirs_for(SourceSetKind::Test);
+        assert!(
+            test.contains(&module.join("commonTest/src")),
+            "test: {test:?}"
+        );
+        let android_test = dirs_for(SourceSetKind::AndroidTest);
+        assert!(
+            android_test.contains(&module.join("androidDeviceTest/kotlin")),
+            "androidTest: {android_test:?}"
+        );
+    }
+
+    #[test]
+    fn kotlin_source_sets_src_dir_declarations_are_indexed() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        for p in ["shared/main/kotlin", "shared/test/kotlin"] {
+            std::fs::create_dir_all(module.join(p)).unwrap();
+        }
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            kotlin {
+                sourceSets {
+                    commonMain { kotlin.srcDir("shared/main/kotlin") }
+                    commonTest { kotlin.srcDirs("shared/test/kotlin") }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        let mut is_android = false;
+        let sets = discover_source_sets(module, &mut is_android);
+        let main: Vec<_> = sets
+            .iter()
+            .filter(|s| s.kind == SourceSetKind::Main)
+            .flat_map(|s| &s.source_dirs)
+            .collect();
+        let test: Vec<_> = sets
+            .iter()
+            .filter(|s| s.kind == SourceSetKind::Test)
+            .flat_map(|s| &s.source_dirs)
+            .collect();
+        assert!(
+            main.contains(&&module.join("shared/main/kotlin")),
+            "main: {main:?}"
+        );
+        assert!(
+            test.contains(&&module.join("shared/test/kotlin")),
+            "test: {test:?}"
+        );
+    }
+
+    #[test]
+    fn generated_non_language_dirs_kapt_hilt_buildconfig_are_indexed() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        for p in [
+            "build/generated/source/kapt/debug/com/ex/KaptGen.java",
+            "build/generated/source/kapt/debugUnitTest/com/ex/KaptTest.java",
+            "build/generated/hilt/component_sources/debug/com/ex/HiltGen.java",
+            "build/generated/source/buildConfig/debug/com/ex/BuildConfig.java",
+            "build/generated/source/viewBinding/debug/com/ex/MainBinding.java",
+            "build/generated/ksp/debug/kotlin/com/ex/KspGen.kt",
+        ] {
+            let f = module.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "class X").unwrap();
+        }
+        let mut is_android = false;
+        let sets = discover_source_sets(module, &mut is_android);
+        let gen_for = |kind: SourceSetKind| {
+            sets.iter()
+                .filter(|s| s.kind == kind)
+                .flat_map(|s| s.generated_dirs.iter().cloned())
+                .collect::<Vec<_>>()
+        };
+        let main = gen_for(SourceSetKind::Main);
+        for p in [
+            "build/generated/source/kapt/debug",
+            "build/generated/hilt/component_sources/debug",
+            "build/generated/source/buildConfig/debug",
+            "build/generated/source/viewBinding/debug",
+            "build/generated/ksp/debug/kotlin",
+        ] {
+            assert!(
+                main.contains(&module.join(p)),
+                "missing {p} in {main:?}"
+            );
+        }
+        let test = gen_for(SourceSetKind::Test);
+        assert!(
+            test.contains(&module.join("build/generated/source/kapt/debugUnitTest")),
+            "test generated: {test:?}"
+        );
+    }
+
+    #[test]
+    fn groovy_dsl_space_form_generated_artifacts_are_parsed() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        std::fs::write(
+            module.join("build.gradle"),
+            r#"
+            android {
+                buildTypes {
+                    debug {
+                        buildConfigField "boolean", "IS_PERFORMANCE_TEST", "true"
+                        buildConfigField "long", "BUILD_DATE_MILLIS", "${System.currentTimeMillis()}"
+                        resValue "string", "app_name", "My App"
+                        viewBinding true
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        let (res_values, fields, view_binding) = parse_generated_artifacts(module);
+        assert_eq!(
+            fields,
+            vec!["BUILD_DATE_MILLIS".to_string(), "IS_PERFORMANCE_TEST".to_string()]
+        );
+        assert!(res_values.iter().any(|r| r.kind == "string" && r.name == "app_name"));
+        assert!(view_binding, "Groovy `viewBinding true` must enable binding");
+
+        // Parenthesized Kotlin DSL keeps working, and `viewBinding = false` stays false.
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"android { buildConfigField("String", "KOTLIN_FIELD", ""); resValue("string", "k_name", "K"); viewBinding = false }"#,
+        )
+        .unwrap();
+        let (res_values, fields, view_binding) = parse_generated_artifacts(module);
+        assert_eq!(fields, vec!["KOTLIN_FIELD".to_string()]);
+        assert!(res_values.iter().any(|r| r.name == "k_name"));
+        assert!(!view_binding);
+    }
+
+
+    #[test]
+    fn kmp_module_without_top_level_src_is_discovered() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "rootProject.name = \"probe\"\n").unwrap();
+        let module = root.join("kmp-only");
+        std::fs::create_dir_all(module.join("commonMain/src/kotlinx")).unwrap();
+        std::fs::write(module.join("commonMain/src/kotlinx/Foo.kt"), "class Foo").unwrap();
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            "plugins { kotlin(\"multiplatform\") }",
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let id = *model
+            .path_to_id
+            .get(":kmp-only")
+            .expect("KMP module without a top-level src/ must be discovered");
+        let dirs: Vec<_> = model
+            .module(id)
+            .unwrap()
+            .source_sets
+            .iter()
+            .flat_map(|s| &s.source_dirs)
+            .collect();
+        let expected = std::fs::canonicalize(module.join("commonMain/src")).unwrap();
+        assert!(dirs.contains(&&expected), "source dirs: {dirs:?}");
+    }
+
+    #[test]
+    fn custom_settings_project_dsl_uses_flat_gradle_paths() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"
+            include(":plain")
+            projects {
+                ktor-server {
+                    +"server-core"
+                    +"server-jetty" including {
+                        +"server-jetty-test-http2"
+                    }
+                    nested("plugins") {
+                        +"server-auth"
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        // KMP layout (`<module>/<sourceSet>/src`), no top-level `src/`.
+        for p in [
+            "plain",
+            "ktor-server/server-core",
+            "ktor-server/server-jetty",
+            "ktor-server/server-jetty/server-jetty-test-http2",
+            "ktor-server/plugins/server-auth",
+            // Decoy: same basename as `server-core`, so only the nested DSL prefix can
+            // pick the right directory.
+            "other/server-core",
+        ] {
+            let d = root.join(p);
+            std::fs::create_dir_all(d.join("common/src/kotlin")).unwrap();
+            std::fs::write(d.join("build.gradle.kts"), "").unwrap();
+            std::fs::write(d.join("common/src/kotlin/Foo.kt"), "class Foo").unwrap();
+        }
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let dir_of = |p: &str| {
+            model
+                .path_to_id
+                .get(p)
+                .map(|id| model.module(*id).unwrap().dir.clone())
+        };
+        let canon = |p: &str| std::fs::canonicalize(root.join(p)).unwrap();
+
+        assert_eq!(dir_of(":plain"), Some(canon("plain")));
+        assert_eq!(
+            dir_of(":server-core"),
+            Some(canon("ktor-server/server-core")),
+            "custom DSL project must use the flat Gradle path"
+        );
+        assert_eq!(
+            dir_of(":server-jetty-test-http2"),
+            Some(canon("ktor-server/server-jetty/server-jetty-test-http2")),
+            "`including {{ ... }}` nests only the directory"
+        );
+        assert_eq!(
+            dir_of(":server-auth"),
+            Some(canon("ktor-server/plugins/server-auth")),
+            "`nested(\"prefix\")` nests only the directory"
+        );
+        assert!(
+            !model.path_to_id.contains_key(":ktor-server:server-core"),
+            "directory-derived path must not shadow the Gradle path"
+        );
+    }
+
+    #[test]
+    fn precompiled_script_convention_plugin_deps_are_applied() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":app", ":core:nav")"#,
+        )
+        .unwrap();
+        for p in ["app", "core/nav"] {
+            std::fs::create_dir_all(root.join(p).join("src/main/kotlin")).unwrap();
+            std::fs::write(root.join(p).join("build.gradle.kts"), "").unwrap();
+        }
+        let cb = root.join("build-logic/convention/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(&cb).unwrap();
+        std::fs::write(
+            cb.join("feature.gradle.kts"),
+            "package com.ex\ndependencies { \"api\"(project(\":core:nav\")) }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"plugins { id("com.ex.feature") }"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let app = model.path_to_id[":app"];
+        let nav = model.path_to_id[":core:nav"];
+        let deps = &model.module(app).unwrap().deps;
+        assert!(
+            deps.iter().any(|d| d.target == nav && d.is_api),
+            "precompiled script convention plugin deps must be applied: {deps:?}"
         );
     }
 }
