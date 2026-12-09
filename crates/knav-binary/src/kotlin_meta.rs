@@ -36,6 +36,10 @@ pub struct DecodedKotlinFunction {
     pub param_count: usize,
     pub params: Vec<DecodedKotlinParam>,
     pub is_suspend: bool,
+    /// Function-level type parameters (needed to tell reified inline generics from helpers).
+    pub type_params: Vec<String>,
+    pub is_public: bool,
+    pub is_protected: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -630,7 +634,7 @@ fn parse_function_proto(
     type_table: &RawTypeTable<'_>,
     outer_tps: &FxHashMap<u32, String>,
 ) -> Option<DecodedKotlinFunction> {
-    let (tps, _) = collect_type_params(bytes, 4, strings, outer_tps);
+    let (tps, tp_names) = collect_type_params(bytes, 4, strings, outer_tps);
     let mut pos = 0;
     let mut flags = 0u64;
     let mut name_idx: Option<usize> = None;
@@ -693,6 +697,11 @@ fn parse_function_proto(
         return None;
     }
     let is_suspend = ((flags >> 13) & 1) == 1;
+    // Visibility lives in bits 1..3 (metadata.proto: INTERNAL=0, PRIVATE=1, PROTECTED=2,
+    // PUBLIC=3). An absent flags field (flags == 0) is treated as public for compatibility.
+    let vis = (flags >> 1) & 0x7;
+    let is_public = flags == 0 || vis == 3;
+    let is_protected = vis == 2;
     Some(DecodedKotlinFunction {
         name,
         jvm_name,
@@ -702,6 +711,9 @@ fn parse_function_proto(
         param_count,
         params,
         is_suspend,
+        type_params: tp_names,
+        is_public,
+        is_protected,
     })
 }
 

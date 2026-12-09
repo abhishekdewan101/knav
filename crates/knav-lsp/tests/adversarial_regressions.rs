@@ -8059,6 +8059,230 @@ fun useOnly() {
     );
 }
 
+/// #115 follow-up: when the receiver type cannot be inferred, the Strict guard must still fire
+/// even though a receiver-typed candidate was examined first (`recv_names` becomes `Some(None)`).
+/// Otherwise the first same-name extension wins and rename crosses unrelated receivers.
+#[test]
+fn pkg_strict_extension_lookup_guards_when_receiver_inference_fails() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/p/Only.kt");
+    let src = r#"package p
+
+fun Int.only(): Int = this
+fun String.only(): Int = length
+
+fun useOnly(cond: Boolean) {
+    val x = if (cond) "a" else "b"
+    x.only()
+}
+"#;
+    let path = root.join("app/src/main/kotlin/p/Only.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (xl, xc) = pos_in(src, "x.only()", "only");
+    assert!(
+        resolve_at_with_mode(&engine.index, fid, xl, xc, ResolveMode::Strict).is_none(),
+        "unknown receiver must not bind an arbitrary same-name extension"
+    );
+    let (il, ic) = pos_in(src, "fun Int.only", "only");
+    let edits = plan_rename(&engine.index, fid, il, ic, "intOnly").unwrap();
+    assert!(
+        edits.iter().all(|e| e.span.start_line != xl),
+        "Int.only rename crossed an unknown-receiver call: {edits:?}"
+    );
+}
+
+/// Boolean `isFoo` Kotlin properties use `isFoo()` / `setFoo()` from Java. References must
+/// include the setter, and rename must map both call sites to the renamed JVM accessors.
+#[test]
+fn java_boolean_is_property_accessors_rename_correctly() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        jv.join("User.java"),
+        r#"package com.ex;
+public class User {
+    void use(Holder h) {
+        if (h.isActive()) { h.setActive(false); }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let kt_src = r#"package com.ex
+class Holder {
+    var isActive: Boolean = true
+}
+"#;
+    std::fs::write(kt.join("Holder.kt"), kt_src).unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Holder.kt")).unwrap();
+    let java_fid = engine
+        .index
+        .file_id_for_path(&jv.join("User.java"))
+        .unwrap();
+    let (l, c) = pos_in(kt_src, "var isActive", "isActive");
+
+    let refs = find_references(&engine.index, fid, l, c, true);
+    let java_refs: Vec<_> = refs.iter().filter(|r| r.file_id == java_fid).collect();
+    assert_eq!(
+        java_refs.len(),
+        2,
+        "Java getter and setter must both be references: {refs:?}"
+    );
+
+    let edits = plan_rename(&engine.index, fid, l, c, "isEnabled").unwrap();
+    let java_edits: Vec<&str> = edits
+        .iter()
+        .filter(|e| e.path.ends_with("User.java"))
+        .map(|e| e.new_text.as_str())
+        .collect();
+    assert!(java_edits.contains(&"isEnabled"), "{java_edits:?}");
+    assert!(java_edits.contains(&"setEnabled"), "{java_edits:?}");
+    assert!(!java_edits.contains(&"setIsEnabled"), "{java_edits:?}");
+}
+
+/// A `@JvmName` accessor is pinned by its annotation, which rename does not rewrite: even when
+/// the annotation equals the default accessor name, a Java call site must block the rename.
+#[test]
+fn java_jvmname_accessor_blocks_rename_even_when_equal_to_default() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        jv.join("User.java"),
+        r#"package com.ex;
+public class User {
+    void use(Holder h) { int v = h.getValue(); }
+}
+"#,
+    )
+    .unwrap();
+    let kt_src = r#"package com.ex
+class Holder {
+    @get:JvmName("getValue")
+    val value: Int = 1
+}
+"#;
+    std::fs::write(kt.join("Holder.kt"), kt_src).unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Holder.kt")).unwrap();
+    let (l, c) = pos_in(kt_src, "val value", "value");
+    assert!(
+        plan_rename(&engine.index, fid, l, c, "amount").is_err(),
+        "@JvmName accessor used from Java must block rename"
+    );
+}
+
+/// Operator-rename guard must not slice stale on-disk text with in-memory spans: an unsaved
+/// edit that shifts offsets used to panic (non-char boundary) or silently allow the rename.
+#[test]
+fn operator_rename_guard_is_robust_to_unsaved_edits() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/p");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let disk = "package p\n\nclass C {\n    operator fun plus(x: C): C = this\n    // é\n}\n";
+    let path = kt.join("A.kt");
+    std::fs::write(&path, disk).unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    // Sanity: with disk and buffer in sync the operator rename is refused.
+    assert!(knav_resolve::can_rename_at(&engine.index, fid, 3, 17).is_err());
+
+    // didChange: prepend 9 ASCII bytes so every in-memory span shifts past the on-disk `é`.
+    let edited = format!("{}x{}", "x".repeat(9), disk);
+    engine.index.update_file(&path, &edited).unwrap();
+    // Must neither panic nor admit the rename.
+    assert!(knav_resolve::can_rename_at(&engine.index, fid, 3, 17).is_err());
+}
+
+/// Kotlin overrides need not repeat `operator`, but convention call sites still exist: the
+/// operator guard must inspect the whole override family.
+#[test]
+fn operator_rename_guard_checks_override_family() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/p");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = r#"package p
+interface Base {
+    operator fun get(i: Int): Int
+}
+class Impl : Base {
+    override fun get(i: Int): Int = i
+}
+"#;
+    let path = kt.join("A.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (l, c) = pos_in(src, "override fun get", "get");
+    assert!(
+        knav_resolve::can_rename_at(&engine.index, fid, l, c).is_err(),
+        "override inheriting `operator` must still block rename"
+    );
+}
+
 /// #19: named-argument lookup must use the resolved receiver, never a disjoint-receiver sibling.
 #[test]
 fn pkg_named_arg_uses_resolved_receiver() {
@@ -8649,6 +8873,7 @@ fun demo() {
     val h = Handler()
     h(1)
     ééé<Int>(1)
+    target(1<2, "s", true)
 }
 "#;
     let demo_path = kt.join("Demo.kt");
@@ -8759,6 +8984,13 @@ fun demo() {
     // #75 must not panic on a non-ASCII identifier immediately before `<Type>(`.
     let p = at(18, "ééé<Int>(");
     let _ = sig(p.line, p.character);
+
+    // An unspaced comparison (`1<2`) must not be mistaken for an unterminated generic list,
+    // which used to swallow the following comma and hide signature help entirely.
+    let cmp_line = src.lines().position(|l| l.contains("1<2")).unwrap();
+    let p = at(cmp_line, "target(1<2,");
+    let sh = sig(p.line, p.character).expect("signature help after unspaced comparison");
+    assert_eq!(sh.active_parameter, Some(1), "comparison comma must count");
 }
 
 /// #72: the alias token of `import p.Widget as W` is itself a navigable reference.

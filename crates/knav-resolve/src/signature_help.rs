@@ -773,6 +773,12 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                 }
             }
             b',' => {
+                // `<` may have started an unspaced comparison rather than a generic list
+                // (`two(x<y, 3`): if no closing `>` remains, unwind the speculative angles.
+                while matches!(stack.last(), Some(Delim::Angle)) && !has_angle_close_ahead(bytes, i + 1)
+                {
+                    stack.pop();
+                }
                 if let Some(Delim::Paren {
                     comma_count,
                     cur_arg_start,
@@ -816,6 +822,28 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
         active_arg_index: comma_count,
         active_named_arg,
     })
+}
+
+/// True when a `>` closing the speculative generic list opened before `from` still appears
+/// ahead, before the enclosing call closes. Used to abandon `<` misparses at a comma.
+fn has_angle_close_ahead(bytes: &[u8], from: usize) -> bool {
+    let mut depth = 0usize;
+    let mut j = from;
+    while j < bytes.len() {
+        match bytes[j] {
+            b'<' => depth += 1,
+            b'>' if !(j > 0 && bytes[j - 1] == b'-') => {
+                if depth == 0 {
+                    return true;
+                }
+                depth -= 1;
+            }
+            b')' | b'}' | b'{' | b';' => return false,
+            _ => {}
+        }
+        j += 1;
+    }
+    false
 }
 
 /// Conservative heuristic for `<` starting a generic type-argument list rather than a

@@ -281,10 +281,8 @@ impl CompletionIndex {
 
     fn add_name(&mut self, name: &str, did: DeclId) {
         let lower = name.to_lowercase();
-        self.names
-            .entry(lower.as_str().into())
-            .or_default()
-            .push(did);
+        // Every posting removed via binary search must stay sorted on insert.
+        Self::push_sorted(self.names.entry(lower.as_str().into()).or_default(), did);
         for bg in Self::unique_bigrams(&lower) {
             Self::push_sorted(self.name_bigrams.entry(bg).or_default(), did);
         }
@@ -377,6 +375,13 @@ impl CompletionIndex {
             posting.dedup();
         }
         for posting in self.name_chars.values_mut() {
+            posting.sort_unstable();
+            posting.dedup();
+        }
+        // `remove_name` binary-searches the plain-name postings too, so they must obey the
+        // same sorted+deduplicated invariant after a bulk rebuild (extend_from_slice above
+        // appends in hash-map iteration order, which is not sorted by DeclId).
+        for posting in self.names.values_mut() {
             posting.sort_unstable();
             posting.dedup();
         }
@@ -1916,6 +1921,51 @@ mod tests {
 
         index.remove_file(&file);
         assert!(index.search_symbols("Omega", 10).is_empty());
+    }
+
+    /// Regression: `CompletionIndex::names` postings are removed with `binary_search`, so they
+    /// must stay sorted across incremental edits. Appending unsorted left stale `DeclIds` that
+    /// pointed past a file's declaration array and panicked completion.
+    #[test]
+    fn completion_name_postings_stay_sorted_across_incremental_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let a = src.join("A.kt");
+        let b = src.join("B.kt");
+        let c = src.join("C.kt");
+        fs::write(&a, "class Foo\n").unwrap();
+        fs::write(&b, "class Foo\n").unwrap();
+        fs::write(&c, "class Foo\n").unwrap();
+
+        let model = single_module_model(&root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut index = WorkspaceIndex::build_from_model(model, opts).unwrap();
+
+        // Two edits that grow then shrink A's declaration list. The old postings must be
+        // removed exactly, even though other files' ids sit around them.
+        index
+            .update_file(&a, "class Foo\nclass Foo\n")
+            .unwrap();
+        index.update_file(&a, "class Foo\n").unwrap();
+
+        let posting = &index.completion_index.names["foo"];
+        let mut expected: Vec<DeclId> = Vec::new();
+        for fid in [FileId(0), FileId(1), FileId(2)] {
+            expected.push(DeclId { file: fid, idx: 0 });
+        }
+        expected.sort_unstable();
+        assert_eq!(posting, &expected, "stale or missing name postings");
+        // Every posting must point at an existing declaration (no out-of-bounds).
+        for did in index.completion_index.names.values().flatten() {
+            let file = index.get_file(did.file).unwrap();
+            assert!((did.idx as usize) < file.summary.decls.len(), "dangling {did:?}");
+        }
     }
 
     /// Regression for #73: a same-byte-length rewrite inside the same mtime tick must not

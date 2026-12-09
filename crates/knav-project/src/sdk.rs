@@ -570,6 +570,11 @@ fn gradle_subset_includes(kind: GradleSubset, name: &str) -> bool {
     }
 }
 
+/// Bump whenever `gradle_subset_includes` changes: the materialized subset JAR is cached on disk
+/// under a key that must encode the filter version, or an upgraded knav keeps reusing an old subset
+/// forever (the source jar's size/mtime never change).
+const GRADLE_SUBSET_FILTER_VERSION: u32 = 2;
+
 fn materialize_gradle_subset(root: &Path, src: &Path, kind: GradleSubset) -> Option<PathBuf> {
     let stem = src.file_stem()?.to_string_lossy().to_string();
     let meta = std::fs::metadata(src).ok()?;
@@ -580,7 +585,10 @@ fn materialize_gradle_subset(root: &Path, src: &Path, kind: GradleSubset) -> Opt
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let cache = root.join(".knav/cache");
-    let dest = cache.join(format!("{stem}-{}-{mtime}-subset.jar", meta.len()));
+    let dest = cache.join(format!(
+        "{stem}-{}-{mtime}-v{GRADLE_SUBSET_FILTER_VERSION}-subset.jar",
+        meta.len()
+    ));
     if dest.is_file() {
         return Some(dest);
     }
@@ -1045,6 +1053,31 @@ mod tests {
         );
         assert!(z.by_name("org/gradle/StartParameter.class").is_ok());
         assert!(z.by_name("org/gradle/api/internal/Internal.class").is_err());
+
+        // The cache key must encode the filter version: a subset materialized by an older
+        // filter must never be reused just because the source jar's size/mtime are unchanged.
+        let src = gh.join("caches/8.10/generated-gradle-jars/gradle-api-8.10.jar");
+        let meta = std::fs::metadata(&src).unwrap();
+        let mtime = meta
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let stale = root.join(format!(
+            ".knav/cache/gradle-api-8.10-{}-{mtime}-subset.jar",
+            meta.len()
+        ));
+        write_zip(&stale, &[("org/gradle/api/Project.class", b"stale")]);
+        let jars = discover_gradle_api_jars(root, &gh);
+        assert_ne!(jars[0], stale, "unversioned subset was reused");
+        let file = std::fs::File::open(&jars[0]).unwrap();
+        let mut z = zip::ZipArchive::new(file).unwrap();
+        assert!(
+            z.by_name("org/gradle/work/DisableCachingByDefault.class")
+                .is_ok(),
+            "reused a subset built with a stale filter"
+        );
 
         let tmp2 = tempfile::tempdir().unwrap();
         assert!(discover_gradle_api_jars(tmp2.path(), &gh).is_empty());

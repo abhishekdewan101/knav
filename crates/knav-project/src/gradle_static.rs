@@ -539,6 +539,15 @@ fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bo
     map
 }
 
+/// True when `dir` is itself a Gradle project root. Such a directory must never be treated as a
+/// KMP source-set container of its parent module (its `src` belongs to the child project).
+fn is_nested_gradle_project(dir: &Path) -> bool {
+    dir.join("build.gradle.kts").is_file()
+        || dir.join("build.gradle").is_file()
+        || dir.join("settings.gradle.kts").is_file()
+        || dir.join("settings.gradle").is_file()
+}
+
 /// True when a module directory contains any recognized source layout: the classic
 /// `src/`, a KMP source set directly under the module (`common/src`, `jvm/kotlin`, ...),
 /// or a root-level language directory.
@@ -556,6 +565,10 @@ fn has_source_layout(dir: &Path) -> bool {
         }
         let name = e.file_name().to_string_lossy().to_string();
         if is_non_source_set_container(&name) {
+            return false;
+        }
+        // A nested Gradle project's `src` is not this module's source set.
+        if is_nested_gradle_project(&p) {
             return false;
         }
         p.join("src").is_dir() || p.join("kotlin").is_dir() || p.join("java").is_dir()
@@ -952,6 +965,10 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
             if is_non_source_set_container(&name) {
+                continue;
+            }
+            // Nested Gradle projects under this module own their own `src` trees.
+            if is_nested_gradle_project(&base) {
                 continue;
             }
             let kind = classify_source_set(&name);
@@ -1992,6 +2009,58 @@ mod tests {
         assert_eq!(
             model.module(app_id).unwrap().namespace.as_deref(),
             Some("org.example.app")
+        );
+    }
+
+    #[test]
+    fn nested_gradle_project_sources_belong_to_the_child_module() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":samples", ":samples:android-app")"#,
+        )
+        .unwrap();
+
+        let parent = root.join("samples");
+        std::fs::create_dir_all(parent.join("src/main/kotlin")).unwrap();
+        std::fs::write(parent.join("build.gradle.kts"), "").unwrap();
+
+        let child = parent.join("android-app");
+        std::fs::create_dir_all(child.join("src/main/kotlin")).unwrap();
+        std::fs::write(
+            child.join("build.gradle.kts"),
+            r#"android { namespace = "dev.child" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            child.join("src/main/kotlin/Main.kt"),
+            "package dev.child\nclass Main\n",
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let parent_id = model.path_to_id[":samples"];
+        let child_id = model.path_to_id[":samples:android-app"];
+        let dirs = |id| -> Vec<PathBuf> {
+            model
+                .module(id)
+                .unwrap()
+                .source_sets
+                .iter()
+                .flat_map(|s| s.source_dirs.iter().cloned())
+                .collect()
+        };
+        let child = std::fs::canonicalize(&child).unwrap();
+        assert!(
+            dirs(parent_id).iter().all(|d| !d.starts_with(&child)),
+            "parent module claimed child project sources: {:?}",
+            dirs(parent_id)
+        );
+        assert!(
+            dirs(child_id).iter().any(|d| d.starts_with(&child)),
+            "child project lost its sources: {:?}",
+            dirs(child_id)
         );
     }
 

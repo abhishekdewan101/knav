@@ -458,7 +458,7 @@ struct CachedJarDataRef<'a> {
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 17;
+const CACHE_FORMAT_VERSION: u32 = 18;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -1115,6 +1115,21 @@ fn merge_mapped_jvm_members(classes: &mut [BinaryClass]) {
             queue.extend(cls.interfaces.iter().cloned());
         }
         if !real_members.is_empty() {
+            // Kotlin's read-only builtins must never expose the JDK's mutators or static
+            // factories: `List<Int>.add(1)` would otherwise resolve. Only Mutable* keeps them.
+            let read_only = matches!(
+                kt_fqn,
+                "kotlin.collections.Iterable"
+                    | "kotlin.collections.Collection"
+                    | "kotlin.collections.List"
+                    | "kotlin.collections.Set"
+                    | "kotlin.collections.Map"
+            );
+            real_members.retain(|m| {
+                !m.is_static() && !(read_only && is_jvm_mutator_member(&m.name))
+            });
+        }
+        if !real_members.is_empty() {
             additions.push((builtin_idx, real_members));
         }
     }
@@ -1135,6 +1150,31 @@ fn merge_mapped_jvm_members(classes: &mut [BinaryClass]) {
             }
         }
     }
+}
+
+/// JDK methods that mutate a collection/map and therefore must not leak into Kotlin's
+/// read-only `List`/`Set`/`Map`/`Collection`/`Iterable` builtins.
+fn is_jvm_mutator_member(name: &str) -> bool {
+    matches!(
+        name,
+        "add" | "addAll"
+            | "remove"
+            | "removeAll"
+            | "removeIf"
+            | "retainAll"
+            | "clear"
+            | "set"
+            | "sort"
+            | "replaceAll"
+            | "put"
+            | "putAll"
+            | "putIfAbsent"
+            | "merge"
+            | "compute"
+            | "computeIfAbsent"
+            | "computeIfPresent"
+            | "replace"
+    )
 }
 
 fn load_or_index_jar(
@@ -1603,6 +1643,13 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                 if used_kt_funcs.contains(&fi) || kf.name.contains('$') || kf.name.starts_with('<') {
                     continue;
                 }
+                // Only public API (or protected members, never file-facade functions) may be
+                // materialized: private/internal implementation helpers are not callable.
+                if !(kf.is_public
+                    || (kind != BinaryClassKind::FileFacade && kf.is_protected))
+                {
+                    continue;
+                }
                 let jvm_name = kf.jvm_name.as_deref().unwrap_or(&kf.name);
                 let expected_arity = kf.param_count + usize::from(kf.receiver_type.is_some());
                 let jvm_method = parsed.methods.iter().find(|m| {
@@ -1622,8 +1669,14 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                     arity == expected_arity
                 });
                 let Some(jm) = jvm_method else { continue };
-                // A public JVM method is indexed by the loop above already.
-                if (jm.access_flags & ACC_PUBLIC) != 0 {
+                // A public non-synthetic JVM method is indexed by the loop above already; a public
+                // *synthetic* one (inline/reified stdlib functions like `filterIsInstance`) is not,
+                // because that loop skips ACC_SYNTHETIC. Bridges are compiler artifacts, not API.
+                if (jm.access_flags & ACC_PUBLIC) != 0 && (jm.access_flags & ACC_SYNTHETIC) == 0 {
+                    continue;
+                }
+                if (jm.access_flags & 0x0040) != 0 {
+                    // ACC_BRIDGE
                     continue;
                 }
                 // Reified inline functions are generic by construction. Requiring an undeclared
@@ -1637,7 +1690,12 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                 if let Some(r) = kf.return_type.as_deref() {
                     sig_parts.push(r);
                 }
-                if collect_stub_type_params(&sig_parts, &km.type_params).is_empty() {
+                // Generic by construction (reified inline functions always are): either the
+                // function declares type parameters, or its signature mentions a type variable
+                // inherited from the enclosing generic scope.
+                if kf.type_params.is_empty()
+                    && collect_stub_type_params(&sig_parts, &kf.type_params).is_empty()
+                {
                     continue;
                 }
                 let param_types: Vec<String> = kf
@@ -3176,6 +3234,9 @@ mod tests {
                 })
                 .collect(),
             is_suspend: false,
+            type_params: Vec::new(),
+            is_public: true,
+            is_protected: false,
         }
     }
 
@@ -3660,6 +3721,17 @@ mod tests {
                 .as_deref()
                 .map_or(false, |r| r.contains("Iterable"))),
             "expected Iterable.forEach in kotlin-stdlib FileFacade"
+        );
+
+        // Public *synthetic* generic methods (inline/reified) must not be dropped: the facade
+        // loop skips ACC_SYNTHETIC, so the metadata materialization loop has to index them.
+        let filter_is_instance = idx.lookup_facade_member("kotlin.collections", "filterIsInstance");
+        assert!(
+            filter_is_instance.iter().any(|(_, m)| m
+                .receiver_type
+                .as_deref()
+                .map_or(false, |r| r.contains("Iterable"))),
+            "expected Iterable.filterIsInstance in kotlin-stdlib FileFacade"
         );
 
         // #9: `kotlin.math.max` must retain distinct Int, Long, and Double overloads (not collapse to Int!)

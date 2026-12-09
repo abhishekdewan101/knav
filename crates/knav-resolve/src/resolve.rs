@@ -4904,7 +4904,10 @@ fn resolve_extension_by_name(
 
     // When the receiver type is unknown, Strict mode must not bind an arbitrary same-name
     // extension among several distinct receiver types (would cross unrelated symbols on rename).
-    if mode == ResolveMode::Strict && recv_names.is_none() {
+    // `recv_names` is `Some(None)` once a receiver-typed candidate was seen, so testing
+    // `recv_names.is_none()` would never fire afterwards; the receiver's knownness is exactly
+    // `recv_type.is_some()`.
+    if mode == ResolveMode::Strict && recv_type.is_none() {
         let mut recv_bases: FxHashSet<String> = FxHashSet::default();
         for &(cid, _, _) in &matching {
             if let Some(ref rt) = idx.decl(cid).receiver_type {
@@ -5058,23 +5061,27 @@ pub(crate) fn enclosing_implicit_receiver_types(
     // 1. Enclosing lambda scopes covering `at_byte` (innermost first!)
     if let Some(byte) = at_byte {
         let file = idx.file(file_id);
-        let mut lambdas: Vec<(u32, &[String])> = Vec::new();
+        let mut lambdas: Vec<(u32, u32, &[String])> = Vec::new();
         for lb in &file.summary.locals {
             if lb.scope_span.contains_byte(byte) {
                 if let Some(InitExprHint::LambdaParam {
                     ref callee_chain, ..
                 }) = lb.init_hint
                 {
-                    if !lambdas.iter().any(|(len, cc)| {
+                    if !lambdas.iter().any(|(len, _, cc)| {
                         *len == lb.scope_span.len() && *cc == callee_chain.as_slice()
                     }) {
-                        lambdas.push((lb.scope_span.len(), callee_chain.as_slice()));
+                        lambdas.push((
+                            lb.scope_span.len(),
+                            lb.scope_span.start_byte,
+                            callee_chain.as_slice(),
+                        ));
                     }
                 }
             }
         }
-        lambdas.sort_by_key(|(len, _)| *len);
-        for (_, cc) in lambdas {
+        lambdas.sort_by_key(|(len, _, _)| *len);
+        for (_, lambda_start, cc) in lambdas {
             let Some(callee) = cc.last().map(|s| s.as_str()) else {
                 continue;
             };
@@ -5099,7 +5106,7 @@ pub(crate) fn enclosing_implicit_receiver_types(
             // 1a-bis. `with(x) { ... }`: receiver is the first argument, not the callee chain.
             if callee == "with" {
                 if let Some(rty) =
-                    infer_with_receiver_type(idx, file_id, byte, from_enclosing, mode)
+                    infer_with_receiver_type(idx, file_id, lambda_start, from_enclosing, mode)
                 {
                     push_receiver_type(
                         &mut out,
@@ -5268,9 +5275,24 @@ fn infer_with_receiver_type(
     mode: ResolveMode,
 ) -> Option<TypeExpr> {
     let file = idx.file(file_id);
+    // The receiver of `with(x) { ... }` is `x`, the first argument. Bound the search to the
+    // occurrences between the `with` callee and the lambda body: picking "the last occurrence
+    // before the cursor" hijacked unrelated statements inside the lambda (`with(h) { val o = ...; member() }`).
+    let with_end = file
+        .summary
+        .occurrences
+        .iter()
+        .filter(|occ| {
+            occ.enclosing_decl == enclosing
+                && occ.name == "with"
+                && occ.span.end_byte <= lambda_start
+        })
+        .map(|occ| occ.span.end_byte)
+        .max()?;
     let mut best: Option<&IdentOccurrence> = None;
     for occ in &file.summary.occurrences {
         if occ.enclosing_decl != enclosing
+            || occ.span.start_byte < with_end
             || occ.span.end_byte > lambda_start
             || occ.span.start_byte == occ.span.end_byte
             || matches!(
@@ -6004,6 +6026,12 @@ fn java_accessor_property_names(name: &str) -> Vec<String> {
     if let Some(rest) = name.strip_prefix("get").or_else(|| name.strip_prefix("set")) {
         if !rest.is_empty() {
             out.push(decap(rest));
+            // `getActive`/`setActive` is also the JVM accessor pair of the Boolean
+            // property `isActive` (Kotlin drops the `is` from the setter name).
+            let is_name = format!("is{rest}");
+            if !out.contains(&is_name) {
+                out.push(is_name);
+            }
         }
     } else if let Some(rest) = name.strip_prefix("is") {
         if !rest.is_empty() {

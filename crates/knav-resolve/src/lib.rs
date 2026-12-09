@@ -1192,6 +1192,40 @@ fun use(h: Host) {
         resolve_ws(&idx, fid, 17, 8, "p.extMember");
     }
 
+    /// Regression: the `with(x)` dispatch receiver must come from `x`, not from the last
+    /// occurrence before the cursor. `val x = o` inside the lambda used to hijack the receiver
+    /// and make `member()` resolve to `Other.member` (which also corrupted rename).
+    #[test]
+    fn with_receiver_is_not_hijacked_by_lambda_body_statements() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Host {
+    fun member(): Int = 1
+}
+class Other {
+    fun member(): Int = 2
+}
+fun use(h: Host, o: Other) {
+    with(h) {
+        val x = o
+        member()
+    }
+    with(o) {
+        val y = h
+        member()
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 11, 8, "p.Host.member");
+        resolve_ws(&idx, fid, 15, 8, "p.Other.member");
+    }
+
     /// #65: a user-defined receiver-lambda parameter is a dispatch scope and wins over an outer
     /// receiver with a same-named member.
     #[test]

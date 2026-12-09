@@ -6,7 +6,9 @@ use crate::resolve::{
 };
 use crate::types::TypeExpr;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
-use knav_syntax::{DeclKind, IdentOccurrence, OccKind, ParamSummary, TextSpan, Visibility};
+use knav_syntax::{
+    DeclKind, IdentOccurrence, OccKind, ParamSummary, SourceLanguage, TextSpan, Visibility,
+};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::PathBuf;
@@ -379,6 +381,13 @@ pub fn find_references_for_decl(
             to_java_is_getter(&target_name),
             to_java_setter(&target_name),
         ] {
+            if !search_names.contains(&n) {
+                search_names.push(n);
+            }
+        }
+        // Boolean `isFoo` properties expose the setter `setFoo`, not `setIsFoo`.
+        if target_name.starts_with("is") && target_name.len() > 2 {
+            let n = to_java_setter(&target_name[2..]);
             if !search_names.contains(&n) {
                 search_names.push(n);
             }
@@ -1496,13 +1505,18 @@ fn java_synthetic_call_site_left_behind(idx: &WorkspaceIndex, did: DeclId) -> Op
     let d = idx.decl(did);
     let family = collect_override_family(idx, did);
     let mut names: Vec<String> = Vec::new();
+    let jvm_names = if matches!(d.kind, DeclKind::Property | DeclKind::Field) {
+        property_jvm_names(idx, did)
+    } else {
+        Vec::new()
+    };
     match d.kind {
         DeclKind::Object | DeclKind::CompanionObject => names.push("INSTANCE".to_string()),
         DeclKind::Property | DeclKind::Field => {
             for n in 1..=9 {
                 names.push(format!("component{n}"));
             }
-            names.extend(property_jvm_names(idx, did));
+            names.extend(jvm_names.iter().cloned());
         }
         _ => return None,
     }
@@ -1513,7 +1527,9 @@ fn java_synthetic_call_site_left_behind(idx: &WorkspaceIndex, did: DeclId) -> Op
                 || name == to_java_setter(&d.name))
     };
     for name in names {
-        if renameable(&name) {
+        // An explicit `@JvmName` pins the JVM accessor name even when it happens to equal the
+        // default one: renaming the property would leave the annotation (and its callers) stale.
+        if renameable(&name) && !jvm_names.contains(&name) {
             continue;
         }
         let Some(files) = idx.ident_to_files.get(name.as_str()) else {
@@ -1687,14 +1703,18 @@ pub fn can_rename_at(
             // Operator/convention functions are also referenced by syntax that carries no
             // identifier occurrence (`a + b`, `a[0]`, destructuring, `for (x in y)`), so a
             // rename can never be complete. Reject instead of silently breaking call sites.
-            if d.kind == DeclKind::Function
-                && is_operator_convention_name(&d.name)
-                && decl_source_has_operator_modifier(idx, *did)
-            {
-                return Err(format!(
-                    "Cannot safely rename operator/convention function `{}` because convention call sites are not tracked",
-                    d.name
-                ));
+            // Check the whole override family: Kotlin overrides need not repeat `operator`.
+            if d.kind == DeclKind::Function && is_operator_convention_name(&d.name) {
+                let operator_family = collect_override_family(idx, *did);
+                if operator_family
+                    .iter()
+                    .any(|m| decl_source_has_operator_modifier(idx, *m))
+                {
+                    return Err(format!(
+                        "Cannot safely rename operator/convention function `{}` because convention call sites are not tracked",
+                        d.name
+                    ));
+                }
             }
             if d.kind == DeclKind::Function && has_same_arity_sibling_overload(idx, *did) {
                 return Err(format!(
@@ -2012,6 +2032,25 @@ pub fn plan_rename(
             .find(|o| o.span == r.span)
             .map(|o| o.name.clone());
         let new_text = match occ_name.as_deref() {
+            // Java call sites name the JVM accessor (`getValue`, `isActive`, `setActive`), not the
+            // Kotlin property, so map them to the renamed accessor instead of the bare new name.
+            // A `@JvmName` accessor is pinned by its annotation, which is not renamed: reject.
+            Some(n) if target_is_property && f.summary.language == SourceLanguage::Java => {
+                let ResolvedTarget::WorkspaceDecl(did) = target else {
+                    continue;
+                };
+                if property_jvm_names(idx, did).iter().any(|j| j == n) {
+                    return Err(format!(
+                        "Cannot safely rename `{target_orig_name}`: a Java call site uses @JvmName accessor `{n}`"
+                    ));
+                }
+                match java_accessor_rename(idx, did, &target_orig_name, new_name, n) {
+                    Some(t) => t,
+                    // Not an accessor name: fall through to plain identifier handling.
+                    None if n == target_orig_name => new_name.to_string(),
+                    None => continue,
+                }
+            }
             Some(n) if n == target_orig_name => new_name.to_string(),
             Some(n) if target_is_property && n == to_java_getter(&target_orig_name) => {
                 to_java_getter(new_name)
@@ -2722,11 +2761,24 @@ fn decl_source_has_operator_modifier(idx: &WorkspaceIndex, did: DeclId) -> bool 
     let d = idx.decl(did);
     let f = idx.file(did.file);
     let Ok(src) = std::fs::read_to_string(&f.path) else {
-        return false;
+        // Cannot inspect the source: stay conservative for convention-named functions.
+        return true;
     };
     let (start, end) = (d.full_span.start_byte as usize, d.full_span.end_byte as usize);
-    if start >= end || end > src.len() {
-        return false;
+    let (ns, ne) = (d.name_span.start_byte as usize, d.name_span.end_byte as usize);
+    // The spans come from the in-memory summary, which after a didChange may not match the
+    // on-disk text. Only trust the slice when the disk copy still has this declaration's name at
+    // the recorded span and every boundary is a valid UTF-8 boundary (otherwise slicing panics).
+    if start >= end
+        || end > src.len()
+        || ne > src.len()
+        || !src.is_char_boundary(start)
+        || !src.is_char_boundary(end)
+        || !src.is_char_boundary(ns)
+        || !src.is_char_boundary(ne)
+        || &src[ns..ne] != d.name.as_str()
+    {
+        return true;
     }
     src[start..end]
         .split("fun")
@@ -2734,6 +2786,46 @@ fn decl_source_has_operator_modifier(idx: &WorkspaceIndex, did: DeclId) -> bool 
         .unwrap_or("")
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .any(|w| w == "operator")
+}
+
+/// Map a Java call-site name of a Kotlin property accessor to the accessor name after the
+/// property is renamed to `new`. Kotlin's JVM naming is special for Boolean `isFoo` properties:
+/// the getter is `isFoo` and the setter is `setFoo` (the `is` is dropped).
+fn java_accessor_rename(
+    idx: &WorkspaceIndex,
+    did: DeclId,
+    old: &str,
+    new: &str,
+    occ: &str,
+) -> Option<String> {
+    let bool_known: Option<bool> = idx.decl(did).return_type.as_deref().map(|t| {
+        matches!(TypeExpr::parse(t).simple_base(), "Boolean" | "boolean")
+    });
+    let prefers_is =
+        |name: &str| name.starts_with("is") && name.len() > 2 && bool_known != Some(false);
+    let getter = |name: &str| {
+        if prefers_is(name) {
+            name.to_string()
+        } else {
+            to_java_getter(name)
+        }
+    };
+    let setter = |name: &str| {
+        if prefers_is(name) {
+            to_java_setter(&name[2..])
+        } else {
+            to_java_setter(name)
+        }
+    };
+    if occ == to_java_is_getter(old) || occ == to_java_getter(old) {
+        return Some(getter(new));
+    }
+    if occ == to_java_setter(old)
+        || (old.starts_with("is") && old.len() > 2 && occ == to_java_setter(&old[2..]))
+    {
+        return Some(setter(new));
+    }
+    None
 }
 
 fn is_operator_convention_name(name: &str) -> bool {
