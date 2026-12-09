@@ -1140,13 +1140,30 @@ fn merge_mapped_jvm_members(classes: &mut [BinaryClass]) {
             if rm.name.starts_with('<') || rm.name.contains('$') {
                 continue;
             }
-            match cls.members.iter_mut().find(|m| m.name == rm.name) {
-                Some(existing) => {
-                    if existing.param_types().is_empty() && !rm.param_types().is_empty() {
-                        *existing = rm;
-                    }
+            // Replace the synthetic placeholder (same name, no params) with the first real
+            // signature, but keep every arity/type-distinct JDK overload: `MutableList` needs
+            // both `add(element)` and `add(index, element)`, and both `remove(index)` /
+            // `remove(element)`.
+            let mut handled = false;
+            for existing in cls.members.iter_mut().filter(|m| m.name == rm.name) {
+                if existing.param_types().is_empty() && !rm.param_types().is_empty() {
+                    *existing = rm.clone();
+                    handled = true;
+                    break;
                 }
-                None => cls.members.push(rm),
+                if existing.param_types().len() == rm.param_types().len()
+                    && existing
+                        .param_types()
+                        .iter()
+                        .zip(rm.param_types().iter())
+                        .all(|(a, b)| a == b)
+                {
+                    handled = true;
+                    break;
+                }
+            }
+            if !handled {
+                cls.members.push(rm);
             }
         }
     }
@@ -1158,7 +1175,11 @@ fn is_jvm_mutator_member(name: &str) -> bool {
     matches!(
         name,
         "add" | "addAll"
+            | "addFirst"
+            | "addLast"
             | "remove"
+            | "removeFirst"
+            | "removeLast"
             | "removeAll"
             | "removeIf"
             | "retainAll"
@@ -3502,20 +3523,64 @@ mod tests {
             kind: BinaryClassKind::Interface,
             super_fqn: None,
             interfaces: Vec::new(),
-            members: vec![BinaryMember::new(
-                "get",
-                true,
-                false,
-                false,
-                false,
-                false,
-                false,
-                None,
-                vec!["Int".to_string()],
-                vec!["index".to_string()],
-                &[],
-                "Any",
-            )],
+            members: vec![
+                BinaryMember::new(
+                    "get",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    vec!["Int".to_string()],
+                    vec!["index".to_string()],
+                    &[],
+                    "Any",
+                ),
+                BinaryMember::new(
+                    "add",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    vec!["Any".to_string()],
+                    vec!["element".to_string()],
+                    &[],
+                    "Boolean",
+                ),
+                BinaryMember::new(
+                    "add",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    vec!["Int".to_string(), "Any".to_string()],
+                    vec!["index".to_string(), "element".to_string()],
+                    &[],
+                    "Unit",
+                ),
+                BinaryMember::new(
+                    "addFirst",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    vec!["Any".to_string()],
+                    vec!["element".to_string()],
+                    &[],
+                    "Unit",
+                ),
+            ],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
@@ -3533,6 +3598,21 @@ mod tests {
             1,
             "real java.util.List.get(index) must replace the 0-arg synthetic member"
         );
+        // Read-only List must not gain JDK mutators (including JDK 21 SequencedCollection ones).
+        assert!(
+            !list.members.iter().any(|m| matches!(&*m.name, "add" | "addFirst")),
+            "read-only List exposed a mutator: {:?}",
+            list.members.iter().map(|m| &*m.name).collect::<Vec<_>>()
+        );
+        // MutableList keeps every arity-distinct overload of a merged JDK member.
+        let mutable = idx.lookup_fqn("kotlin.collections.MutableList").unwrap();
+        let add_arities: Vec<usize> = mutable
+            .members
+            .iter()
+            .filter(|m| &*m.name == "add")
+            .map(|m| m.param_types().len())
+            .collect();
+        assert!(add_arities.contains(&1) && add_arities.contains(&2), "{add_arities:?}");
     }
 
     #[test]

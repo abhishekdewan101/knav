@@ -1,6 +1,34 @@
 use crate::model::*;
 use tree_sitter::{Node, Parser};
 
+// CST recursion depth guard shared by the extractors. Deeply nested but legal source
+// (`((((...))))` thousands deep) would otherwise overflow the stack and abort the process.
+thread_local! {
+    static CST_WALK_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+const MAX_CST_WALK_DEPTH: u32 = 128;
+
+struct CstDepthGuard;
+
+impl CstDepthGuard {
+    fn enter() -> Option<Self> {
+        CST_WALK_DEPTH.with(|d| {
+            if d.get() >= MAX_CST_WALK_DEPTH {
+                None
+            } else {
+                d.set(d.get() + 1);
+                Some(CstDepthGuard)
+            }
+        })
+    }
+}
+
+impl Drop for CstDepthGuard {
+    fn drop(&mut self) {
+        CST_WALK_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
 pub fn parse_java(source: &str) -> ParsedFileSummary {
     let has_non_ascii = !source.is_ascii();
     let mut parser = Parser::new();
@@ -86,6 +114,9 @@ impl<'a> JavaCtx<'a> {
     }
 
     fn walk_node(&mut self, node: Node, enclosing: Option<u32>) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         match node.kind() {
             "package_declaration" => {
                 let mut c = node.walk();
@@ -213,6 +244,9 @@ impl<'a> JavaCtx<'a> {
         enclosing: Option<u32>,
         out: &mut Vec<(String, TextSpan)>,
     ) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         match node.kind() {
             "scoped_type_identifier" => {
                 let mut c = node.walk();
@@ -243,6 +277,9 @@ impl<'a> JavaCtx<'a> {
     }
 
     fn collect_scoped_ident_segments<'b>(&self, node: Node<'b>, out: &mut Vec<Node<'b>>) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         match node.kind() {
             "scoped_identifier" => {
                 if let Some(scope) = node.child_by_field_name("scope") {
@@ -807,6 +844,9 @@ impl<'a> JavaCtx<'a> {
     }
 
     fn collect_java_type_segments(&self, node: Node, out: &mut Vec<(String, TextSpan)>) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         match node.kind() {
             "scoped_type_identifier" => {
                 let mut c = node.walk();
@@ -1577,6 +1617,9 @@ impl<'a> JavaCtx<'a> {
     }
 
     fn extract_java_chain(&self, node: Node) -> Option<Vec<String>> {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return None;
+        };
         match node.kind() {
             "identifier" | "type_identifier" => Some(vec![self.text(node).to_string()]),
             "this" => Some(vec!["this".to_string()]),

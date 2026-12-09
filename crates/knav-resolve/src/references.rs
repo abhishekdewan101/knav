@@ -2780,12 +2780,77 @@ fn decl_source_has_operator_modifier(idx: &WorkspaceIndex, did: DeclId) -> bool 
     {
         return true;
     }
-    src[start..end]
-        .split("fun")
-        .next()
-        .unwrap_or("")
+    // Strip string literals and comments first: an annotation like
+    // `@Deprecated("use fun add instead")` must not truncate the modifier prefix, and
+    // `@Suppress("operator")` must not fake an operator modifier.
+    strip_literals_and_comments(&src[start..end])
         .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .take_while(|w| *w != "fun")
         .any(|w| w == "operator")
+}
+
+/// Replace string/char literal contents and comments with spaces, keeping code tokens intact.
+fn strip_literals_and_comments(src: &str) -> String {
+    let b = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let triple = b.get(i + 1) == Some(&b'"') && b.get(i + 2) == Some(&b'"');
+                i += if triple { 3 } else { 1 };
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if triple {
+                        if b[i] == b'"' && b.get(i + 1) == Some(&b'"') && b.get(i + 2) == Some(&b'"') {
+                            i += 3;
+                            break;
+                        }
+                    } else if b[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                out.push(' ');
+            }
+            b'\'' => {
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == b'\'' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                out.push(' ');
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(b.len());
+            }
+            _ => {
+                out.push(b[i] as char);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// Map a Java call-site name of a Kotlin property accessor to the accessor name after the
@@ -2798,32 +2863,25 @@ fn java_accessor_rename(
     new: &str,
     occ: &str,
 ) -> Option<String> {
-    let bool_known: Option<bool> = idx.decl(did).return_type.as_deref().map(|t| {
-        matches!(TypeExpr::parse(t).simple_base(), "Boolean" | "boolean")
-    });
-    let prefers_is =
-        |name: &str| name.starts_with("is") && name.len() > 2 && bool_known != Some(false);
-    let getter = |name: &str| {
-        if prefers_is(name) {
-            name.to_string()
-        } else {
-            to_java_getter(name)
-        }
-    };
-    let setter = |name: &str| {
-        if prefers_is(name) {
-            to_java_setter(&name[2..])
-        } else {
-            to_java_setter(name)
-        }
-    };
-    if occ == to_java_is_getter(old) || occ == to_java_getter(old) {
-        return Some(getter(new));
+    let decl = idx.decl(did);
+    // Fields (`@JvmField`, `const val`, Java fields) are accessed by their own name from Java,
+    // so the accessor mapping must not apply.
+    if decl.kind == DeclKind::Field {
+        return None;
     }
-    if occ == to_java_setter(old)
-        || (old.starts_with("is") && old.len() > 2 && occ == to_java_setter(&old[2..]))
-    {
-        return Some(setter(new));
+    let has_jvm_field = idx.file(did.file).summary.occurrences.iter().any(|o| {
+        o.enclosing_decl == Some(did.idx)
+            && o.name == "JvmField"
+            && o.kind == OccKind::AnnotationRef
+    });
+    if has_jvm_field {
+        return None;
+    }
+    if occ == to_java_getter(old) || occ == to_java_is_getter(old) {
+        return Some(to_java_getter(new));
+    }
+    if occ == to_java_setter(old) {
+        return Some(to_java_setter(new));
     }
     None
 }

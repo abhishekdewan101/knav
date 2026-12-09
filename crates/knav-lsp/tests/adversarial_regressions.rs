@@ -8246,6 +8246,49 @@ fn operator_rename_guard_is_robust_to_unsaved_edits() {
     assert!(knav_resolve::can_rename_at(&engine.index, fid, 3, 17).is_err());
 }
 
+/// Annotation text must not influence the operator-rename guard: a `"fun"` inside an
+/// annotation string used to truncate the modifier prefix (unsafe rename admitted), and an
+/// `"operator"` inside one used to reject a safe rename.
+#[test]
+fn operator_guard_ignores_annotation_text() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/p");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = r#"package p
+class A {
+    @Deprecated("use fun add instead")
+    operator fun plus(o: A): A = this
+    @Suppress("operator")
+    fun get(i: Int): Int = i
+}
+"#;
+    let path = kt.join("A.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (pl, pc) = pos_in(src, "operator fun plus", "plus");
+    assert!(
+        knav_resolve::can_rename_at(&engine.index, fid, pl, pc).is_err(),
+        "annotation containing `fun` must not hide the operator modifier"
+    );
+    let (gl, gc) = pos_in(src, "fun get", "get");
+    assert!(
+        knav_resolve::can_rename_at(&engine.index, fid, gl, gc).is_ok(),
+        "annotation containing `operator` must not reject a safe rename"
+    );
+}
+
 /// Kotlin overrides need not repeat `operator`, but convention call sites still exist: the
 /// operator guard must inspect the whole override family.
 #[test]
@@ -8874,6 +8917,7 @@ fun demo() {
     h(1)
     ééé<Int>(1)
     target(1<2, "s", true)
+    target(pairOf<Int, () -> Unit>(1, {}), "x", true)
 }
 "#;
     let demo_path = kt.join("Demo.kt");
@@ -8991,6 +9035,12 @@ fun demo() {
     let p = at(cmp_line, "target(1<2,");
     let sh = sig(p.line, p.character).expect("signature help after unspaced comparison");
     assert_eq!(sh.active_parameter, Some(1), "comparison comma must count");
+
+    // A `)` inside a function type in a generic argument list must not end the lookahead.
+    let fn_type_line = src.lines().position(|l| l.contains("() -> Unit>(1,")).unwrap();
+    let p = at(fn_type_line, r#"target(pairOf<Int, () -> Unit>(1, {}),"#);
+    let sh = sig(p.line, p.character).expect("signature help after generic with function type");
+    assert_eq!(sh.active_parameter, Some(1), "inner generic comma must not count");
 }
 
 /// #72: the alias token of `import p.Widget as W` is itself a navigable reference.

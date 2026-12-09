@@ -1226,6 +1226,68 @@ fun use(h: Host, o: Other) {
         resolve_ws(&idx, fid, 15, 8, "p.Other.member");
     }
 
+    /// The `with(x)` receiver is the argument EXPRESSION, not its last identifier:
+    /// `with(make(o))` dispatches on `make`'s return type.
+    #[test]
+    fn with_receiver_uses_the_whole_argument_expression() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Host {
+    fun alpha(): Int = 1
+}
+class Other {
+    fun alpha(): Int = 2
+}
+fun make(x: Other): Host = Host()
+fun use(o: Other) {
+    with(make(o)) {
+        alpha()
+    }
+    with(o) {
+        alpha()
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 11, 8, "p.Host.alpha");
+        resolve_ws(&idx, fid, 14, 8, "p.Other.alpha");
+    }
+
+    /// The Strict unknown-receiver guard must not reject an arity-unambiguous extension.
+    #[test]
+    fn strict_unknown_receiver_keeps_arity_unambiguous_extension() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun <T> T.tag(): Int = 1
+fun String.tag(x: Int): Int = x
+
+fun use(v: Opaque) {
+    v.tag()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at_with_mode(&idx, fid, 6, 6, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                let recv = idx.decl(did).receiver_type.clone().unwrap_or_default();
+                assert!(
+                    recv.contains('T'),
+                    "expected the 0-arg generic extension, got receiver {recv}"
+                );
+            }
+            other => panic!("expected a workspace decl, got {other:?}"),
+        }
+    }
+
     /// #65: a user-defined receiver-lambda parameter is a dispatch scope and wins over an outer
     /// receiver with a same-named member.
     #[test]

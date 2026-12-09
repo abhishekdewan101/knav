@@ -4239,6 +4239,9 @@ fn lookup_member_in_workspace_type_ex(
 
         let mut exact_matches = Vec::new();
         let mut getter_matches = Vec::new();
+        // Accessor-derived getter matches, with their priority within `accessor_props`
+        // (`getActive` must prefer property `active` over the unrelated `isActive`).
+        let mut accessor_rank: rustc_hash::FxHashMap<DeclId, u8> = rustc_hash::FxHashMap::default();
         let mut companions = Vec::new();
         for &m in idx.members_of(curr) {
             let md = idx.decl(m);
@@ -4262,11 +4265,13 @@ fn lookup_member_in_workspace_type_ex(
                 exact_matches.push(m);
             } else if arg_count.is_none() && (md.name == getter_name || md.name == is_getter_name) {
                 getter_matches.push(m);
-            } else if is_property
-                && arg_count.map_or(true, |a| a <= 1)
-                && accessor_props.iter().any(|p| p == &md.name)
-            {
-                getter_matches.push(m);
+            } else if is_property && arg_count.map_or(true, |a| a <= 1) {
+                if let Some(rank) = accessor_props.iter().position(|p| p == &md.name) {
+                    getter_matches.push(m);
+                    accessor_rank.insert(m, rank as u8);
+                } else if property_jvm_names(idx, m).iter().any(|n| n == member_name) {
+                    getter_matches.push(m);
+                }
             } else if is_property
                 && arg_count.map_or(true, |a| a <= 1)
                 && property_jvm_names(idx, m).iter().any(|n| n == member_name)
@@ -4284,7 +4289,17 @@ fn lookup_member_in_workspace_type_ex(
             }
         }
         if best_getter.is_none() {
-            if let Some(best) = pick_best_decl(idx, from_mod, &getter_matches, arg_count) {
+            let min_rank = accessor_rank.values().copied().min();
+            let ranked: Vec<DeclId> = if let Some(min_rank) = min_rank {
+                getter_matches
+                    .iter()
+                    .copied()
+                    .filter(|m| accessor_rank.get(m).is_none_or(|r| *r == min_rank))
+                    .collect()
+            } else {
+                getter_matches.clone()
+            };
+            if let Some(best) = pick_best_decl(idx, from_mod, &ranked, arg_count) {
                 best_getter = Some((depth, best));
             }
         }
@@ -4915,7 +4930,18 @@ fn resolve_extension_by_name(
             }
         }
         if recv_bases.len() > 1 {
-            return None;
+            // Arity can still make the choice unambiguous (`v.tag()` with only a 0-arg
+            // `T.tag` and a 1-arg `String.tag`): keep that one instead of rejecting.
+            let exact: Vec<DeclId> = matching
+                .iter()
+                .filter(|(d, _, _)| arg_count_penalty(idx.decl(*d), arg_count) == 0)
+                .map(|(d, _, _)| *d)
+                .collect();
+            if exact.len() == 1 {
+                matching.retain(|(d, _, _)| *d == exact[0]);
+            } else {
+                return None;
+            }
         }
     }
 
@@ -5289,6 +5315,13 @@ fn infer_with_receiver_type(
         })
         .map(|occ| occ.span.end_byte)
         .max()?;
+    // Prefer an exact parse of the first argument from the on-disk text: among the argument's
+    // occurrences, take the outermost one (the one at parenthesis depth 0, latest in source).
+    // `with(make(o))` must infer `make`'s return type, not `o`'s parameter type.
+    if let Some(chain) = with_first_argument_chain(file, with_end, lambda_start) {
+        return infer_chain_type_with_mode(idx, file_id, &chain, lambda_start, enclosing, mode, 0);
+    }
+    // Fallback (disk copy stale/unreadable): latest occurrence inside the call, as before.
     let mut best: Option<&IdentOccurrence> = None;
     for occ in &file.summary.occurrences {
         if occ.enclosing_decl != enclosing
@@ -5310,6 +5343,114 @@ fn infer_with_receiver_type(
     let mut chain = occ.qualifier_chain.clone();
     chain.push(occ.name.clone());
     infer_chain_type_with_mode(idx, file_id, &chain, lambda_start, enclosing, mode, 0)
+}
+
+/// Resolve the chain of `with(<first argument>)` from the on-disk source, keeping only the
+/// outermost occurrence of the argument expression. Returns `None` when the disk text no longer
+/// matches the in-memory index (unsaved edits), so callers can fall back conservatively.
+fn with_first_argument_chain(
+    file: &knav_index::IndexedFile,
+    with_end: u32,
+    lambda_start: u32,
+) -> Option<Vec<String>> {
+    let src = std::fs::read_to_string(&file.path).ok()?;
+    let bytes = src.as_bytes();
+    let we = with_end as usize;
+    if we > src.len() || !src.is_char_boundary(we) || !src[..we].ends_with("with") {
+        return None;
+    }
+    let mut i = we;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'(') {
+        return None;
+    }
+    i += 1;
+    let arg_start = i;
+    let mut depth = 0i32;
+    let mut arg_end = None;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                if depth == 0 {
+                    arg_end = Some(i);
+                    break;
+                }
+                depth -= 1;
+            }
+            b',' if depth == 0 => {
+                arg_end = Some(i);
+                break;
+            }
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != q {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let arg_end = arg_end?;
+    if arg_end > lambda_start as usize || arg_start >= arg_end {
+        return None;
+    }
+    let depth_at = |pos: usize| -> i32 {
+        let mut d = 0i32;
+        let mut j = arg_start;
+        while j < pos {
+            match bytes[j] {
+                b'(' | b'[' | b'{' => d += 1,
+                b')' | b']' | b'}' => d -= 1,
+                q @ (b'"' | b'\'') => {
+                    j += 1;
+                    while j < pos && bytes[j] != q {
+                        if bytes[j] == b'\\' {
+                            j += 1;
+                        }
+                        j += 1;
+                    }
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        d
+    };
+    let mut best: Option<&IdentOccurrence> = None;
+    for occ in &file.summary.occurrences {
+        let (s, e) = (occ.span.start_byte as usize, occ.span.end_byte as usize);
+        if s < arg_start || e > arg_end || s == e {
+            continue;
+        }
+        if matches!(
+            occ.kind,
+            OccKind::DeclName | OccKind::ImportRef | OccKind::AnnotationRef | OccKind::NamedArg
+        ) {
+            continue;
+        }
+        if e > src.len()
+            || !src.is_char_boundary(s)
+            || !src.is_char_boundary(e)
+            || &src[s..e] != occ.name.as_str()
+            || depth_at(s) != 0
+        {
+            continue;
+        }
+        if best.map_or(true, |b| occ.span.end_byte > b.span.end_byte) {
+            best = Some(occ);
+        }
+    }
+    let occ = best?;
+    let mut chain = occ.qualifier_chain.clone();
+    chain.push(occ.name.clone());
+    Some(chain.to_vec())
 }
 
 /// Collect context parameter (`context(c: Ctx)`) and legacy context receiver (`context(Ctx)`)
@@ -6023,11 +6164,15 @@ fn java_accessor_property_names(name: &str) -> Vec<String> {
         }
     };
     let mut out = Vec::new();
-    if let Some(rest) = name.strip_prefix("get").or_else(|| name.strip_prefix("set")) {
+    if let Some(rest) = name.strip_prefix("get") {
         if !rest.is_empty() {
             out.push(decap(rest));
-            // `getActive`/`setActive` is also the JVM accessor pair of the Boolean
-            // property `isActive` (Kotlin drops the `is` from the setter name).
+        }
+    } else if let Some(rest) = name.strip_prefix("set") {
+        if !rest.is_empty() {
+            out.push(decap(rest));
+            // `setActive` is also the JVM setter of the Boolean property `isActive`
+            // (Kotlin drops the `is` from the setter name). `getActive` is NOT its getter.
             let is_name = format!("is{rest}");
             if !out.contains(&is_name) {
                 out.push(is_name);
@@ -6080,8 +6225,22 @@ pub(crate) fn property_jvm_names(idx: &WorkspaceIndex, decl: DeclId) -> Vec<Stri
     out
 }
 
+/// Kotlin's `JvmAbi.startsWithIsPrefix`: the `is` getter convention applies when the third
+/// character is not lowercase (`isActive`, not `issue`), independent of the property type.
+pub(crate) fn starts_with_is_prefix(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some('i'))
+        && matches!(chars.next(), Some('s'))
+        && chars.next().is_some_and(|c| !c.is_lowercase())
+}
+
 pub(crate) fn to_java_setter(prop: &str) -> String {
-    let mut chars = prop.chars();
+    let base = if starts_with_is_prefix(prop) {
+        &prop[2..]
+    } else {
+        prop
+    };
+    let mut chars = base.chars();
     match chars.next() {
         Some(c) => format!("set{}{}", c.to_uppercase(), chars.as_str()),
         None => String::new(),
@@ -6089,6 +6248,9 @@ pub(crate) fn to_java_setter(prop: &str) -> String {
 }
 
 pub(crate) fn to_java_getter(prop: &str) -> String {
+    if starts_with_is_prefix(prop) {
+        return prop.to_string();
+    }
     let mut chars = prop.chars();
     match chars.next() {
         Some(c) => format!("get{}{}", c.to_uppercase(), chars.as_str()),
@@ -6097,7 +6259,7 @@ pub(crate) fn to_java_getter(prop: &str) -> String {
 }
 
 pub(crate) fn to_java_is_getter(prop: &str) -> String {
-    if prop.starts_with("is") {
+    if starts_with_is_prefix(prop) {
         prop.to_string()
     } else {
         let mut chars = prop.chars();

@@ -1023,4 +1023,15 @@ public interface Consts {
 
 
 
+    /// Deeply nested (but legal) source must not overflow the stack and abort the process.
+    #[test]
+    fn deeply_nested_source_does_not_overflow_the_stack() {
+        let depth = 4000;
+        let kt = format!("package p\nval x = {}{}\n", "(".repeat(depth), ")".repeat(depth));
+        let summary = crate::kotlin::parse_kotlin(&kt);
+        assert_eq!(summary.language, SourceLanguage::Kotlin);
+        let jv = format!("package p; class A {{ int x = {}{}; }}\n", "(".repeat(depth), ")".repeat(depth));
+        let summary = crate::java::parse_java(&jv);
+        assert_eq!(summary.language, SourceLanguage::Java);
+    }
 }

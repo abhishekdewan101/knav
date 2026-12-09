@@ -1,6 +1,34 @@
 use crate::model::*;
 use tree_sitter::{Node, Parser};
 
+// CST recursion depth guard shared by the extractors. Deeply nested but legal source
+// (`((((...))))` thousands deep) would otherwise overflow the stack and abort the process.
+thread_local! {
+    static CST_WALK_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+const MAX_CST_WALK_DEPTH: u32 = 128;
+
+struct CstDepthGuard;
+
+impl CstDepthGuard {
+    fn enter() -> Option<Self> {
+        CST_WALK_DEPTH.with(|d| {
+            if d.get() >= MAX_CST_WALK_DEPTH {
+                None
+            } else {
+                d.set(d.get() + 1);
+                Some(CstDepthGuard)
+            }
+        })
+    }
+}
+
+impl Drop for CstDepthGuard {
+    fn drop(&mut self) {
+        CST_WALK_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
 pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
     let has_non_ascii = !source.is_ascii();
     let mut parser = Parser::new();
@@ -194,6 +222,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn walk_node(&mut self, node: Node, enclosing: Option<u32>) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         match node.kind() {
             "class_declaration" => self.handle_class(node, enclosing),
             "object_declaration" => self.handle_object(node, enclosing, false, false),
@@ -1611,6 +1642,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn collect_positive_type_checks(&mut self, node: Node, body_span: TextSpan) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         match node.kind() {
             "check_expression" => {
                 if let Some((vn, ct, false)) = self.extract_check_expr(node) {
@@ -1634,6 +1668,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn collect_negative_type_checks(&mut self, node: Node, target_span: TextSpan) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         match node.kind() {
             "check_expression" => {
                 if let Some((vn, ct, true)) = self.extract_check_expr(node) {
@@ -2359,6 +2396,9 @@ impl<'a> KtCtx<'a> {
 
     /// Extract Kotlin 2.2 `context(name: Type, _: Type)` parameters and legacy `context(Type)` receivers (#13).
     fn extract_context_params(&mut self, node: Node, enclosing: Option<u32>, owner_span: TextSpan) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             match ch.kind() {
@@ -2677,6 +2717,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn has_vararg_modifier(&self, node: Node) -> bool {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return false;
+        };
         match node.kind() {
             "parameter_modifier" => self.text(node).trim() == "vararg",
             "parameter_modifiers"
@@ -2703,6 +2746,9 @@ impl<'a> KtCtx<'a> {
         ptype: &mut Option<String>,
         has_default: &mut bool,
     ) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         let mut pc = node.walk();
         for sub in node.children(&mut pc) {
             match sub.kind() {
@@ -2718,6 +2764,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn walk_fn_params_refs(&mut self, node: Node, enclosing: Option<u32>) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             match ch.kind() {
@@ -2760,6 +2809,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn walk_var_decl_types(&mut self, node: Node, enclosing: Option<u32>) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             match ch.kind() {
@@ -2771,6 +2823,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn extract_chain_segments(&self, node: Node) -> Option<Vec<String>> {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return None;
+        };
         match node.kind() {
             "simple_identifier" | "type_identifier" => Some(vec![self.text(node).to_string()]),
             "this_expression" => {
@@ -2930,6 +2985,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn extract_init_hint(&self, node: Node) -> Option<InitExprHint> {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return None;
+        };
         if let Some(hint) = self.extract_operator_init_hint(node) {
             return Some(hint);
         }
@@ -3178,6 +3236,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn infer_simple_expr_type(&self, node: Node) -> Option<String> {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return None;
+        };
         match node.kind() {
             "string_literal" => Some("String".to_string()),
             "integer_literal" | "hex_literal" | "bin_literal" => Some("Int".to_string()),

@@ -828,17 +828,38 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
 /// ahead, before the enclosing call closes. Used to abandon `<` misparses at a comma.
 fn has_angle_close_ahead(bytes: &[u8], from: usize) -> bool {
     let mut depth = 0usize;
+    // Parentheses opened inside the argument (e.g. `() -> Unit` in a type argument list) do not
+    // close the enclosing call, so only a `)` at paren depth 0 ends the search.
+    let mut paren = 0usize;
     let mut j = from;
     while j < bytes.len() {
         match bytes[j] {
+            b'"' | b'\'' => {
+                let quote = bytes[j];
+                j += 1;
+                while j < bytes.len() && bytes[j] != quote {
+                    if bytes[j] == b'\\' {
+                        j += 1;
+                    }
+                    j += 1;
+                }
+            }
+            b'(' => paren += 1,
+            b')' => {
+                if paren == 0 {
+                    return false;
+                }
+                paren -= 1;
+            }
             b'<' => depth += 1,
             b'>' if !(j > 0 && bytes[j - 1] == b'-') => {
                 if depth == 0 {
-                    return true;
+                    // `a>b` is a comparison: a generic list is never followed by an operand.
+                    return bytes.get(j + 1).map_or(true, |&n| !is_ident_byte(n));
                 }
                 depth -= 1;
             }
-            b')' | b'}' | b'{' | b';' => return false,
+            b'}' | b'{' | b';' => return false,
             _ => {}
         }
         j += 1;

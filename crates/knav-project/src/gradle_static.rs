@@ -347,6 +347,7 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
 /// `namespace = APP_ID` can be resolved without running Gradle.
 fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
     let mut map: FxHashMap<String, String> = FxHashMap::default();
+    let mut ambiguous: FxHashSet<String> = FxHashSet::default();
     let dirs: Vec<PathBuf> = [
         "buildSrc",
         "build-logic",
@@ -380,10 +381,25 @@ fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
             };
             let text = strip_comments(&raw);
             for cap in regex_build_const().captures_iter(&text) {
-                map.entry(cap[1].to_string())
-                    .or_insert_with(|| cap[2].to_string());
+                let name = cap[1].to_string();
+                let value = cap[2].to_string();
+                match map.entry(name.clone()) {
+                    std::collections::hash_map::Entry::Occupied(e) => {
+                        if e.get() != &value {
+                            // Two different constants share a simple name: neither can be
+                            // resolved unambiguously from an unqualified reference.
+                            ambiguous.insert(name);
+                        }
+                    }
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(value);
+                    }
+                }
             }
         }
+    }
+    for name in ambiguous {
+        map.remove(&name);
     }
     map
 }
@@ -539,13 +555,12 @@ fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bo
     map
 }
 
-/// True when `dir` is itself a Gradle project root. Such a directory must never be treated as a
-/// KMP source-set container of its parent module (its `src` belongs to the child project).
+/// True when `dir` is itself a Gradle project root (has a build script). Such a directory must
+/// never be treated as a KMP source-set container of its parent module: its `src` belongs to the
+/// child project. A directory with only `settings.gradle(.kts)` is a build *root*, not a project,
+/// so its sources still need to be indexed somewhere.
 fn is_nested_gradle_project(dir: &Path) -> bool {
-    dir.join("build.gradle.kts").is_file()
-        || dir.join("build.gradle").is_file()
-        || dir.join("settings.gradle.kts").is_file()
-        || dir.join("settings.gradle").is_file()
+    dir.join("build.gradle.kts").is_file() || dir.join("build.gradle").is_file()
 }
 
 /// True when a module directory contains any recognized source layout: the classic
@@ -655,18 +670,9 @@ fn parse_module(
                 is_android = true;
             }
 
-            if let Some(cap) = regex_namespace().captures(&text) {
-                let resolved = cap
-                    .get(1)
-                    .map(|m| m.as_str().to_string())
-                    .or_else(|| {
-                        cap.get(2)
-                            .and_then(|m| build_constants.get(m.as_str()).cloned())
-                    });
-                if resolved.is_some() {
-                    namespace = resolved;
-                    is_android = true;
-                }
+            if let Some(resolved) = resolve_namespace_expr(&text, build_constants) {
+                namespace = Some(resolved);
+                is_android = true;
             }
 
             if let Some(cap) = regex_compile_sdk().captures(&text) {
@@ -993,6 +999,36 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
                 }
                 if src.join("AndroidManifest.xml").is_file() {
                     *is_android = true;
+                }
+                // A nested build ROOT (settings.gradle, no build script) is not a project
+                // module, so its standard `<root>/src/<sourceSet>/<lang>` layout would be
+                // dropped entirely. Attribute it to the parent instead of losing the files.
+                if base.join("settings.gradle.kts").is_file()
+                    || base.join("settings.gradle").is_file()
+                {
+                    if let Ok(ss_entries) = std::fs::read_dir(&src) {
+                        for ss in ss_entries.flatten() {
+                            let ssp = ss.path();
+                            if !ssp.is_dir() {
+                                continue;
+                            }
+                            let ss_kind = classify_source_set(&ss.file_name().to_string_lossy());
+                            for lang in ["kotlin", "java"] {
+                                let d = ssp.join(lang);
+                                if d.is_dir() {
+                                    add_source_dir(&mut by_kind, ss_kind, d);
+                                }
+                            }
+                            let r = ssp.join("res");
+                            if r.is_dir() {
+                                *is_android = true;
+                                ensure_set(&mut by_kind, ss_kind).resource_dirs.push(r);
+                            }
+                            if ssp.join("AndroidManifest.xml").is_file() {
+                                *is_android = true;
+                            }
+                        }
+                    }
                 }
             }
             for lang in ["kotlin", "java"] {
@@ -1795,12 +1831,71 @@ fn regex_quoted_str() -> &'static Regex {
 
 fn regex_namespace() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| {
-        Regex::new(
-            r#"\bnamespace\s*(?:=|\s)\s*(?:["']([A-Za-z0-9_.]+)["']|([A-Za-z_][A-Za-z0-9_]*))"#,
-        )
-        .unwrap()
-    })
+    R.get_or_init(|| Regex::new(r#"\bnamespace\s+["']([A-Za-z0-9_.]+)["']"#).unwrap())
+}
+
+fn regex_namespace_assign() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"\bnamespace\s*="#).unwrap())
+}
+
+/// Resolve `namespace = <expr>` where `<expr>` is a concatenation of string literals and
+/// (possibly qualified) `buildSrc` constants: `APP_ID + ".feature"`, `Config.APP_ID`.
+/// Returns `None` for anything it cannot evaluate exactly - a truncated namespace is worse
+/// than falling back to AndroidManifest.xml.
+fn resolve_namespace_expr(text: &str, consts: &FxHashMap<String, String>) -> Option<String> {
+    if let Some(m) = regex_namespace_assign().find(text) {
+        let bytes = text.as_bytes();
+        let mut i = m.end();
+        let mut out = String::new();
+        loop {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            if bytes[i] == b'"' {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    if i < bytes.len() {
+                        out.push(bytes[i] as char);
+                    }
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            } else if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+                let start = i;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+                {
+                    i += 1;
+                }
+                let ident = &text[start..i];
+                let simple = ident.rsplit('.').next().unwrap_or(ident);
+                out.push_str(consts.get(simple)?);
+            } else {
+                break;
+            }
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'+' {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        return (!out.is_empty()).then_some(out);
+    }
+    regex_namespace()
+        .captures(text)
+        .and_then(|cap| cap.get(1).map(|m| m.as_str().to_string()))
 }
 
 fn regex_compile_sdk() -> &'static Regex {
@@ -2061,6 +2156,87 @@ mod tests {
             dirs(child_id).iter().any(|d| d.starts_with(&child)),
             "child project lost its sources: {:?}",
             dirs(child_id)
+        );
+    }
+
+    #[test]
+    fn nested_settings_only_build_root_sources_are_still_indexed() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":parent")"#,
+        )
+        .unwrap();
+        let parent = root.join("parent");
+        std::fs::create_dir_all(parent.join("src/main/kotlin")).unwrap();
+        std::fs::write(parent.join("build.gradle.kts"), "").unwrap();
+        // A nested build ROOT (settings only, no build script) is not a project module.
+        let nested = parent.join("nested");
+        std::fs::create_dir_all(nested.join("src/main/kotlin")).unwrap();
+        std::fs::write(nested.join("settings.gradle.kts"), "include(\":x\")").unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let parent_id = model.path_to_id[":parent"];
+        let dirs: Vec<PathBuf> = model
+            .module(parent_id)
+            .unwrap()
+            .source_sets
+            .iter()
+            .flat_map(|s| s.source_dirs.iter().cloned())
+            .collect();
+        assert!(
+            dirs.iter().any(|d| d.ends_with("nested/src/main/kotlin")),
+            "settings-only nested sources were dropped: {dirs:?}"
+        );
+    }
+
+    #[test]
+    fn namespace_expression_and_ambiguous_constants() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":app", ":qual", ":amb")"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("buildSrc/src/main/kotlin")).unwrap();
+        std::fs::write(
+            root.join("buildSrc/src/main/kotlin/A.kt"),
+            "const val APP_ID = \"org.example\"\nconst val DUP = \"first\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("buildSrc/src/main/kotlin/B.kt"),
+            "const val DUP = \"second\"\n",
+        )
+        .unwrap();
+        for (dir, build, manifest) in [
+            ("app", r#"android { namespace = APP_ID + ".feature" }"#, None),
+            ("qual", r#"android { namespace = Config.APP_ID }"#, None),
+            (
+                "amb",
+                r#"android { namespace = DUP }"#,
+                Some(r#"<manifest package="com.fallback"/>"#),
+            ),
+        ] {
+            let d = root.join(dir);
+            std::fs::create_dir_all(d.join("src/main/kotlin")).unwrap();
+            std::fs::write(d.join("build.gradle.kts"), build).unwrap();
+            if let Some(m) = manifest {
+                std::fs::create_dir_all(d.join("src/main")).unwrap();
+                std::fs::write(d.join("src/main/AndroidManifest.xml"), m).unwrap();
+            }
+        }
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let ns = |path: &str| model.module(model.path_to_id[path]).unwrap().namespace.clone();
+        assert_eq!(ns(":app").as_deref(), Some("org.example.feature"));
+        assert_eq!(ns(":qual").as_deref(), Some("org.example"));
+        assert_eq!(
+            ns(":amb").as_deref(),
+            Some("com.fallback"),
+            "an ambiguous constant must not silently pick one value"
         );
     }
 
