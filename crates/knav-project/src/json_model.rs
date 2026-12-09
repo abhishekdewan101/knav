@@ -277,3 +277,154 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
         reverse_dependents: Vec::new(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SourceSetKind;
+    use std::fs;
+
+    fn write(root: &Path, rel: &str, body: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+
+    /// Round-trip regression for #8: a Tier-1 export containing main + test + KMP source sets
+    /// and `api` project dependencies must load with every source set and `isApi: true` intact.
+    #[test]
+    fn loads_multi_source_set_and_api_visibility() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for d in [
+            "app/src/main/kotlin",
+            "app/src/test/kotlin",
+            "app/src/commonMain/kotlin",
+            "core/src/main/kotlin",
+            "shared/src/commonMain/kotlin",
+        ] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        write(
+            root,
+            ".knav/project.json",
+            r#"{
+              "version": 1,
+              "jdk": { "home": null },
+              "modules": [
+                {
+                  "path": ":app",
+                  "directory": "app",
+                  "namespace": "com.example.app",
+                  "isAndroid": false,
+                  "sourceSets": [
+                    {
+                      "name": "main", "kind": "main",
+                      "sourceDirectories": ["app/src/main/kotlin"],
+                      "generatedDirectories": [], "resourceDirectories": [],
+                      "moduleDependencies": [{ "module": ":core", "isApi": true }],
+                      "libraries": []
+                    },
+                    {
+                      "name": "test", "kind": "test",
+                      "sourceDirectories": ["app/src/test/kotlin"],
+                      "moduleDependencies": [{ "module": ":core", "isApi": false }],
+                      "libraries": []
+                    },
+                    {
+                      "name": "commonMain", "kind": "main",
+                      "sourceDirectories": ["app/src/commonMain/kotlin"],
+                      "moduleDependencies": [{ "module": ":shared", "isApi": true }],
+                      "libraries": []
+                    }
+                  ]
+                },
+                {
+                  "path": ":core", "directory": "core",
+                  "sourceSets": [{ "name": "main", "sourceDirectories": ["core/src/main/kotlin"] }]
+                },
+                {
+                  "path": ":shared", "directory": "shared",
+                  "sourceSets": [{ "name": "commonMain", "sourceDirectories": ["shared/src/commonMain/kotlin"] }]
+                }
+              ]
+            }"#,
+        );
+
+        let model = load_model_json(root, &root.join(".knav/project.json")).unwrap();
+        assert_eq!(model.tier, ModelTier::GradleJson);
+        assert_eq!(model.modules.len(), 3);
+
+        let app = model
+            .modules
+            .iter()
+            .find(|m| m.gradle_path == ":app")
+            .unwrap();
+        assert_eq!(app.source_sets.len(), 3);
+        assert!(
+            app.source_sets
+                .iter()
+                .any(|s| s.name == "test" && s.kind == SourceSetKind::Test)
+        );
+        assert!(app.source_sets.iter().any(|s| s.name == "commonMain"));
+
+        let core_main = app
+            .deps
+            .iter()
+            .find(|d| d.target == ModuleId(1) && !d.is_test)
+            .expect("main dependency on :core");
+        assert!(
+            core_main.is_api,
+            "api(project(\":core\")) must stay isApi: true"
+        );
+        let core_test = app
+            .deps
+            .iter()
+            .find(|d| d.target == ModuleId(1) && d.is_test)
+            .expect("test dependency on :core");
+        assert!(!core_test.is_api);
+        let shared = app
+            .deps
+            .iter()
+            .find(|d| d.target == ModuleId(2) && !d.is_test)
+            .expect("KMP dependency on :shared");
+        assert!(shared.is_api);
+    }
+
+    /// Existing `.knav/project.json` files (and `.kotlin-analyzer/project.json`) omit newer
+    /// fields; loading must keep working with serde defaults.
+    #[test]
+    fn loads_legacy_json_with_missing_optional_fields() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("legacy/src/main/kotlin")).unwrap();
+        write(
+            root,
+            ".kotlin-analyzer/project.json",
+            r#"{
+              "version": 1,
+              "modules": [{
+                "path": ":legacy",
+                "directory": "legacy",
+                "sourceSets": [{
+                  "name": "main",
+                  "sourceDirectories": ["legacy/src/main/kotlin"]
+                }]
+              }]
+            }"#,
+        );
+
+        let model = load_model_json(root, &root.join(".kotlin-analyzer/project.json")).unwrap();
+        assert_eq!(model.modules.len(), 1);
+        let legacy = &model.modules[0];
+        assert!(legacy.namespace.is_none());
+        assert!(!legacy.is_android);
+        assert_eq!(legacy.source_sets.len(), 1);
+        assert_eq!(legacy.source_sets[0].kind, SourceSetKind::Main);
+        assert!(legacy.deps.is_empty());
+        assert_eq!(
+            find_model_json(root),
+            Some(root.join(".kotlin-analyzer/project.json"))
+        );
+    }
+}

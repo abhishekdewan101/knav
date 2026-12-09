@@ -16,7 +16,7 @@ use std::time::Instant;
 )]
 struct Cli {
     /// Run LSP server directly over stdio (compatibility flag for editors passing `--stdio`)
-    #[arg(long)]
+    #[arg(long, global = true)]
     stdio: bool,
 
     #[command(subcommand)]
@@ -320,4 +320,34 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_from(args).expect("arguments should parse")
+    }
+
+    /// Regression for #74: `--stdio` must be accepted before AND after the subcommand,
+    /// because editors commonly invoke `knav serve --stdio`.
+    #[test]
+    fn stdio_flag_accepted_before_and_after_subcommand() {
+        let bare = parse(&["knav", "--stdio"]);
+        assert!(bare.stdio);
+        assert!(bare.command.is_none());
+
+        let before = parse(&["knav", "--stdio", "serve"]);
+        assert!(before.stdio);
+        assert!(matches!(before.command, Some(Commands::Serve { .. })));
+
+        let after = parse(&["knav", "serve", "--stdio"]);
+        assert!(after.stdio);
+        assert!(matches!(after.command, Some(Commands::Serve { .. })));
+
+        let plain = parse(&["knav", "serve"]);
+        assert!(!plain.stdio);
+        assert!(matches!(plain.command, Some(Commands::Serve { .. })));
+    }
 }
