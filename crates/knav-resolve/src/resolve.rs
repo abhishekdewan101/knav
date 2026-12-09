@@ -55,7 +55,7 @@ pub enum ResolvedTarget {
 pub enum TargetIdentity {
     WorkspaceDecl(DeclId),
     LocalVar(FileId, TextSpan),
-    AndroidResource(Option<String>, ResourceKind, String),
+    AndroidResource(ResourceKind, String),
     BinarySymbol(String, Option<String>),
     AndroidNamespace(String),
     TypeParam(FileId, TextSpan),
@@ -66,16 +66,9 @@ impl ResolvedTarget {
         match self {
             Self::WorkspaceDecl(d) => Some(TargetIdentity::WorkspaceDecl(*d)),
             Self::LocalVar { file, span, .. } => Some(TargetIdentity::LocalVar(*file, *span)),
-            Self::AndroidResource {
-                namespace,
-                kind,
-                name,
-                ..
-            } => Some(TargetIdentity::AndroidResource(
-                namespace.clone(),
-                *kind,
-                name.clone(),
-            )),
+            Self::AndroidResource { kind, name, .. } => {
+                Some(TargetIdentity::AndroidResource(*kind, name.clone()))
+            }
             Self::BinarySymbol { fqn, member_name } => Some(TargetIdentity::BinarySymbol(
                 fqn.clone(),
                 member_name.clone(),
@@ -179,7 +172,19 @@ pub fn resolve_occurrence_with_mode(
 
     // 1. Import line navigation
     if occ.kind == OccKind::ImportRef {
-        let fqn = if occ.qualifier_chain.is_empty() {
+        // The alias token of `import a.Widget as W` refers to the imported path, not to `W`.
+        let aliased_path = file
+            .summary
+            .imports
+            .iter()
+            .find(|imp| {
+                imp.alias.as_deref() == Some(occ.name.as_str())
+                    && imp.span.contains_byte(occ.span.start_byte)
+            })
+            .map(|imp| imp.path.clone());
+        let fqn = if let Some(path) = aliased_path {
+            path
+        } else if occ.qualifier_chain.is_empty() {
             occ.name.clone()
         } else {
             format!("{}.{}", occ.qualifier_chain.join("."), occ.name)

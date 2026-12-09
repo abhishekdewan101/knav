@@ -2420,4 +2420,251 @@ fun use(a: Vec, b: Vec) {
             vec!["this@Outer".to_string(), "x".to_string()]
         );
     }
+
+    fn decl_named(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        name: &str,
+        nth: usize,
+    ) -> knav_index::DeclId {
+        idx.file(fid)
+            .summary
+            .decls
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.name == name)
+            .nth(nth)
+            .map(|(i, _)| knav_index::DeclId {
+                file: fid,
+                idx: i as u32,
+            })
+            .unwrap_or_else(|| panic!("missing declaration {name}#{nth}"))
+    }
+
+    /// #117: `actual typealias Clock = RealClock` unifies Clock/RealClock members, and
+    /// `actual class Widget` is an implementation of `expect class Widget`.
+    #[test]
+    fn kmp_actual_typealias_and_actual_members_unify() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/commonMain/kotlin/p/Clock.kt",
+                r#"package p
+
+expect class Clock {
+    fun tick(): Long
+}
+
+fun readClock(c: Clock): Long = c.tick()
+
+expect class Widget {
+    fun draw(): String
+}
+"#,
+            ),
+            (
+                "app/src/jvmMain/kotlin/p/ClockJvm.kt",
+                r#"package p
+
+class RealClock {
+    fun tick(): Long = 7L
+}
+
+actual typealias Clock = RealClock
+
+actual class Widget {
+    actual fun draw(): String = "w"
+}
+"#,
+            ),
+        ]);
+        let common = idx
+            .file_id_for_path(&tmp.path().join("app/src/commonMain/kotlin/p/Clock.kt"))
+            .unwrap();
+        let jvm = idx
+            .file_id_for_path(&tmp.path().join("app/src/jvmMain/kotlin/p/ClockJvm.kt"))
+            .unwrap();
+        let expect_tick = decl_named(&idx, common, "tick", 0);
+        let real_tick = decl_named(&idx, jvm, "tick", 0);
+        let expect_draw = decl_named(&idx, common, "draw", 0);
+        let actual_draw = decl_named(&idx, jvm, "draw", 0);
+
+        assert!(
+            find_implementations_for_decl(&idx, expect_tick).contains(&real_tick),
+            "expect Clock.tick must be implemented by RealClock.tick"
+        );
+        let refs = find_references_for_decl(&idx, real_tick, false);
+        assert!(
+            refs.iter().any(|r| r.file_id == common),
+            "RealClock.tick references must include commonMain c.tick(): {refs:?}"
+        );
+        assert!(
+            find_implementations_for_decl(&idx, expect_draw).contains(&actual_draw),
+            "expect Widget.draw must be implemented by actual Widget.draw"
+        );
+    }
+
+    /// #118: hierarchy and implementation on a typealias follow the alias target.
+    #[test]
+    fn typealias_root_hierarchy_and_implementations_follow_target() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Alias.kt",
+            r#"package p
+
+interface Named {
+    fun render(): String
+}
+
+typealias NamedAlias = Named
+
+class AliasNamed : NamedAlias {
+    override fun render(): String = "a"
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Alias.kt"))
+            .unwrap();
+        let named = decl_named(&idx, fid, "Named", 0);
+        let alias = decl_named(&idx, fid, "NamedAlias", 0);
+        let alias_named = decl_named(&idx, fid, "AliasNamed", 0);
+
+        assert!(
+            type_hierarchy_supertypes(&idx, alias).contains(&named),
+            "typealias supertypes must expand to Named"
+        );
+        assert!(
+            type_hierarchy_subtypes(&idx, alias).contains(&alias_named),
+            "typealias subtypes must include AliasNamed"
+        );
+        assert!(
+            find_implementations_for_decl(&idx, alias)
+                .iter()
+                .any(|d| idx.decl(*d).name == "render"),
+            "typealias implementations must include Named.render overrides"
+        );
+    }
+
+    /// #124: R references are one global namespace per resource name, not per caller module.
+    #[test]
+    fn android_resource_references_are_not_partitioned_by_namespace() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app", ":lib")"#)
+            .unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/a")).unwrap();
+        std::fs::create_dir_all(root.join("lib/src/main/kotlin/b")).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::create_dir_all(root.join("lib/src/main/res/values")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { namespace = "com.example.app" }
+dependencies { implementation(project(":lib")) }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("lib/build.gradle.kts"),
+            r#"android { namespace = "com.example.lib" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values/strings.xml"),
+            r#"<resources><string name="cancel">Cancel</string></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("lib/src/main/res/values/strings.xml"),
+            r#"<resources><string name="cancel">Cancel</string></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/kotlin/a/A.kt"),
+            "package a\nfun use() = R.string.cancel\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("lib/src/main/kotlin/b/B.kt"),
+            "package b\nfun use() = R.string.cancel\n",
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let app = idx
+            .file_id_for_path(&root.join("app/src/main/kotlin/a/A.kt"))
+            .unwrap();
+        let lib = idx
+            .file_id_for_path(&root.join("lib/src/main/kotlin/b/B.kt"))
+            .unwrap();
+        let (al, ac) = occ_pos(&idx, app, "cancel", None, None, 0);
+        let from_app = find_references(&idx, app, al, ac, false);
+        assert!(
+            from_app.iter().any(|r| r.file_id == lib),
+            "references from app must include lib: {from_app:?}"
+        );
+        let (ll, lc) = occ_pos(&idx, lib, "cancel", None, None, 0);
+        let from_lib = find_references(&idx, lib, ll, lc, false);
+        assert!(
+            from_lib.iter().any(|r| r.file_id == app),
+            "references from lib must include app: {from_lib:?}"
+        );
+    }
+
+    /// #103: rename is refused when a Java call site uses a JVM name rename cannot update.
+    #[test]
+    fn rename_refuses_java_synthetic_call_sites_it_cannot_update() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Model.kt",
+                r#"package p
+
+data class Data(val a: Int)
+object Singleton { fun hello(): Int = 1 }
+"#,
+            ),
+            (
+                "app/src/main/java/p/User.java",
+                r#"package p;
+public class User {
+    int use() {
+        Data d = new Data(1);
+        int c = d.component1();
+        int h = Singleton.INSTANCE.hello();
+        return c + h;
+    }
+}
+"#,
+            ),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Model.kt"))
+            .unwrap();
+        let (dl, dc) = occ_pos(&idx, fid, "Data", Some(knav_syntax::OccKind::DeclName), None, 0);
+        let (al, ac) = occ_pos(&idx, fid, "a", Some(knav_syntax::OccKind::DeclName), None, 0);
+        let (sl, sc) = occ_pos(
+            &idx,
+            fid,
+            "Singleton",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        assert!(can_rename_at(&idx, fid, dl, dc).is_ok());
+        assert!(
+            can_rename_at(&idx, fid, al, ac).is_err(),
+            "data class property with Java component1() must not be renamed"
+        );
+        assert!(plan_rename(&idx, fid, al, ac, "amount").is_err());
+        assert!(
+            can_rename_at(&idx, fid, sl, sc).is_err(),
+            "object accessed as Java INSTANCE must not be renamed"
+        );
+    }
+
 }
