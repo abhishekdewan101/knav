@@ -25,6 +25,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
         decls: Vec::new(),
         occurrences: Vec::new(),
         locals: Vec::new(),
+        anon_counter: 0,
     };
     ctx.walk_node(tree.root_node(), None);
 
@@ -47,6 +48,8 @@ struct JavaCtx<'a> {
     decls: Vec<DeclSummary>,
     occurrences: Vec<IdentOccurrence>,
     locals: Vec<LocalBinding>,
+    /// Monotonic counter for unique synthetic names of anonymous class bodies.
+    anon_counter: usize,
 }
 
 impl<'a> JavaCtx<'a> {
@@ -100,6 +103,7 @@ impl<'a> JavaCtx<'a> {
             | "record_declaration"
             | "annotation_type_declaration" => self.handle_type_decl(node, enclosing),
             "enum_constant" => self.handle_enum_constant(node, enclosing),
+            "object_creation_expression" => self.handle_object_creation(node, enclosing),
             "method_declaration" => self.handle_method(node, enclosing),
             "constructor_declaration" => self.handle_constructor(node, enclosing),
             "field_declaration" => self.handle_field(node, enclosing),
@@ -691,6 +695,82 @@ impl<'a> JavaCtx<'a> {
             if ch.id() != nn.id() {
                 self.walk_node(ch, Some(decl_idx));
             }
+        }
+    }
+
+    /// `new SomeType(args) { ... }` introduces an anonymous class whose body members belong to
+    /// that anonymous type (subtype of the instantiated type), NOT to the enclosing method.
+    fn handle_object_creation(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut type_node = None;
+        let mut body = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "class_body" => body = Some(ch),
+                k if type_node.is_none()
+                    && (k == "type_identifier"
+                        || k == "generic_type"
+                        || k == "scoped_type_identifier") =>
+                {
+                    type_node = Some(ch)
+                }
+                _ => {}
+            }
+        }
+        let (Some(ty), Some(body)) = (type_node, body) else {
+            // No anonymous body: ordinary `new Foo(args)` expression.
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                self.walk_node(ch, enclosing);
+            }
+            return;
+        };
+
+        let mut supertypes = Vec::new();
+        collect_java_type_names(ty, self.bytes, &mut supertypes);
+        let base = supertypes
+            .last()
+            .map(|s| s.rsplit('.').next().unwrap_or(s).to_string())
+            .unwrap_or_else(|| "Anonymous".to_string());
+        self.anon_counter += 1;
+        let name = format!("{base}$anon{}", self.anon_counter);
+        let fqn = self.make_fqn(enclosing, &name);
+        let decl_idx = self.decls.len() as u32;
+        let body_span = self.span(body);
+        self.decls.push(DeclSummary {
+            name,
+            fqn,
+            kind: DeclKind::Class,
+            visibility: Visibility::Public,
+            modifiers: DeclModifiers {
+                is_inner: true,
+                ..DeclModifiers::default()
+            },
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params: Vec::new(),
+            type_param_spans: Vec::new(),
+            params: Vec::new(),
+            return_type: None,
+            init_hint: None,
+            supertypes,
+            doc: None,
+            name_span: body_span,
+            full_span: self.span(node),
+        });
+
+        // Walk the instantiated type & constructor arguments in the anonymous type's context,
+        // then the body members as members of the anonymous type.
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.id() == body.id() {
+                continue;
+            }
+            self.walk_node(ch, Some(decl_idx));
+        }
+        let mut bc = body.walk();
+        for member in body.children(&mut bc) {
+            self.walk_node(member, Some(decl_idx));
         }
     }
 

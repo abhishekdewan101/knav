@@ -415,6 +415,23 @@ fn resolve_named_arg_target(
         // 2. Chained call `getGreeter()(greeting = "hi")` where `getGreeter` returns a type defining `invoke`!
         let cd = idx.decl(callee_did);
         if cd.kind.is_type() {
+            // Secondary-constructor parameters are not on the type declaration itself:
+            // `class Sec { constructor(name: String) }; Sec(name = "x")`.
+            let ctor_cands: Vec<DeclId> = idx
+                .members_of(callee_did)
+                .iter()
+                .copied()
+                .filter(|&m| {
+                    let md = idx.decl(m);
+                    md.kind == DeclKind::Constructor
+                        && md.params.iter().any(|p| p.name == *param_name)
+                })
+                .collect();
+            if let Some(best) = pick_best_decl(idx, file.module_id, &ctor_cands, occ.arg_count) {
+                if let Some(p) = idx.decl(best).params.iter().find(|p| p.name == *param_name) {
+                    return Some((best, p.span));
+                }
+            }
             if let Some(inv_did) = lookup_member_in_workspace_type(
                 idx,
                 file_id,
@@ -1076,6 +1093,39 @@ fn resolve_qualified(
             recv_static_only,
             Some(occ.span.start_byte),
         ) {
+            // A zero-argument member call (`c.isDark()`) is parsed as a navigation suffix with no
+            // arg-count, so it looks like a property access. If we bound a non-callable property
+            // but a same-named function exists, prefer the function.
+            if let ResolvedTarget::WorkspaceDecl(did) = &target {
+                let d = idx.decl(*did);
+                let prop_is_fn_typed = d.return_type.as_deref().map_or(false, |rt| {
+                    rt.contains("->") || rt.trim_start().starts_with("Function")
+                });
+                if matches!(d.kind, DeclKind::Property | DeclKind::Field)
+                    && !prop_is_fn_typed
+                    && occ.arg_count.is_none()
+                    && occ_followed_by_call_paren(idx, file_id, occ)
+                {
+                    if let Some(ext) = resolve_extension_by_name(
+                        idx,
+                        file_id,
+                        occ.enclosing_decl,
+                        Some(rt),
+                        &occ.name,
+                        Some(0),
+                        mode == ResolveMode::Strict,
+                        recv_is_type_ref,
+                        mode,
+                    ) {
+                        if matches!(
+                            idx.decl(ext).kind,
+                            DeclKind::Function | DeclKind::Constructor
+                        ) {
+                            return Some(ResolvedTarget::WorkspaceDecl(ext));
+                        }
+                    }
+                }
+            }
             return Some(target);
         }
     }
@@ -1092,6 +1142,7 @@ fn resolve_qualified(
             occ.arg_count,
             mode == ResolveMode::Strict,
             recv_is_type_ref,
+            mode,
         ) {
             if step2_fallback.is_none() || arg_count_penalty(idx.decl(ext), occ.arg_count) == 0 {
                 return Some(ResolvedTarget::WorkspaceDecl(ext));
@@ -1514,6 +1565,7 @@ fn resolve_unqualified_expr(
             occ.arg_count,
             true,
             true,
+            mode,
         ) {
             if enclosing_fallback.is_none() || arg_count_penalty(idx.decl(ext), occ.arg_count) == 0
             {
@@ -1559,6 +1611,26 @@ fn resolve_unqualified_expr(
             ) {
                 return Some(t);
             }
+        }
+    }
+
+    // Literal receivers (`"x".only()`, `1.only()`) are not part of the qualifier chain, so the
+    // chain-based inference above cannot type them. Recover the literal type from the source text
+    // immediately before the occurrence and use it to disambiguate same-name extensions.
+    let literal_recv = infer_literal_receiver_from_source(idx, file_id, occ.span.start_byte);
+    if let Some(ref lr) = literal_recv {
+        if let Some(ext) = resolve_extension_by_name(
+            idx,
+            file_id,
+            occ.enclosing_decl,
+            Some(lr),
+            &occ.name,
+            occ.arg_count,
+            mode == ResolveMode::Strict,
+            false,
+            mode,
+        ) {
+            return Some(ResolvedTarget::WorkspaceDecl(ext));
         }
     }
 
@@ -2412,6 +2484,66 @@ fn is_bare_type_param_type(ty: &str) -> bool {
     t.len() == 1 || t[1..].bytes().all(|b| b.is_ascii_digit())
 }
 
+/// True when the occurrence is immediately followed by a call parenthesis in source.
+fn occ_followed_by_call_paren(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+) -> bool {
+    let f = idx.file(file_id);
+    let Ok(src) = std::fs::read_to_string(&f.path) else {
+        return false;
+    };
+    let end = occ.span.end_byte as usize;
+    if end > src.len() {
+        return false;
+    }
+    src[end..].trim_start().starts_with('(')
+}
+
+/// Infer the Kotlin type of a literal receiver written immediately before `.name`
+/// (`"x".name`, `1.name`, `true.name`, `'c'.name`, `1.5f.name`).
+fn infer_literal_receiver_from_source(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    start_byte: u32,
+) -> Option<TypeExpr> {
+    let f = idx.file(file_id);
+    let src = std::fs::read_to_string(&f.path).ok()?;
+    let start = start_byte as usize;
+    if start > src.len() {
+        return None;
+    }
+    let prefix = src[..start].trim_end();
+    let before_dot = prefix.strip_suffix('.')?.trim_end();
+    if before_dot.is_empty() {
+        return None;
+    }
+    let token_start = before_dot
+        .rfind(|c: char| c.is_whitespace() || matches!(c, '(' | ',' | '=' | '+' | '-' | '*' | '/'))
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let token = &before_dot[token_start..];
+    let ty = if token.starts_with('"') || token.starts_with("\"\"\"") {
+        "String"
+    } else if token.starts_with('\'') {
+        "Char"
+    } else if token == "true" || token == "false" {
+        "Boolean"
+    } else if token.ends_with('L') && token[..token.len() - 1].chars().all(|c| c.is_ascii_digit()) {
+        "Long"
+    } else if token.ends_with('f') || token.ends_with('F') {
+        "Float"
+    } else if token.ends_with('d') || token.ends_with('D') || token.contains('.') {
+        "Double"
+    } else if token.chars().all(|c| c.is_ascii_digit()) && !token.is_empty() {
+        "Int"
+    } else {
+        return None;
+    };
+    Some(TypeExpr::parse(ty))
+}
+
 fn infer_root_segment_type(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -3171,6 +3303,7 @@ fn extract_destructured_component_type(
         Some(0),
         mode == ResolveMode::Strict,
         false,
+        mode,
     ) {
         if let Some(rt) = infer_decl_type_with_mode(idx, ext_did, mode, depth + 1) {
             return Some(rt);
@@ -3481,6 +3614,7 @@ fn resolve_member_on_type_ex(
             arg_count,
             mode == ResolveMode::Strict,
             include_companion,
+            mode,
         ) {
             if (fallback_ws_member.is_none() && fallback_bin_member.is_none())
                 || arg_count_penalty(idx.decl(ext), arg_count) == 0
@@ -4121,6 +4255,7 @@ fn resolve_extension_by_name(
     arg_count: Option<u16>,
     strict_import: bool,
     allow_companion_ext: bool,
+    mode: ResolveMode,
 ) -> Option<DeclId> {
     let file = idx.file(file_id);
     let cands = idx.extension_by_name.get(name)?;
@@ -4209,6 +4344,20 @@ fn resolve_extension_by_name(
         matching.push((cid, match_rank, is_in_dispatch_scope));
     }
 
+    // When the receiver type is unknown, Strict mode must not bind an arbitrary same-name
+    // extension among several distinct receiver types (would cross unrelated symbols on rename).
+    if mode == ResolveMode::Strict && recv_names.is_none() {
+        let mut recv_bases: FxHashSet<String> = FxHashSet::default();
+        for &(cid, _, _) in &matching {
+            if let Some(ref rt) = idx.decl(cid).receiver_type {
+                recv_bases.insert(TypeExpr::parse(rt).simple_base().to_string());
+            }
+        }
+        if recv_bases.len() > 1 {
+            return None;
+        }
+    }
+
     matching.sort_by_key(|&(d, match_rank, in_dispatch)| {
         let df = idx.file(d.file);
         let decl = idx.decl(d);
@@ -4219,10 +4368,22 @@ fn resolve_extension_by_name(
         let same_pkg = df.summary.package == file.summary.package;
         let vis_rank = idx.project.module_rank(file.module_id, df.module_id);
         let arity_penalty = arg_count_penalty(decl, arg_count);
+        // A call `c.isDark()` is never satisfied by a non-callable extension property when a
+        // same-named extension function is available.
+        let callable_rank = if arg_count.is_some() {
+            match decl.kind {
+                DeclKind::Function | DeclKind::Constructor => 0u8,
+                DeclKind::Property | DeclKind::Field => 2,
+                _ => 1,
+            }
+        } else {
+            0
+        };
         (
             arity_penalty > 0,
             !in_dispatch,
             match_rank,
+            callable_rank,
             !imported,
             !same_pkg,
             vis_rank,
@@ -5160,7 +5321,19 @@ fn pick_best_decl(
         let mod_rank = idx.project.module_rank(from_mod, f.module_id);
         let gen_rank = if f.is_generated { 1 } else { 0 };
         let arity = arg_count_penalty(d, arg_count);
-        (arity, mod_rank, gen_rank)
+        // Call syntax prefers actual callables over a same-named non-callable property
+        // (`foo()` must bind `fun foo()`, never `val foo`).
+        let kind_rank = if arg_count.is_some() {
+            match d.kind {
+                DeclKind::Function | DeclKind::Constructor => 0u8,
+                k if k.is_type() => 1,
+                DeclKind::Property | DeclKind::Field => 2,
+                _ => 1,
+            }
+        } else {
+            0
+        };
+        (arity, kind_rank, mod_rank, gen_rank)
     })
 }
 
