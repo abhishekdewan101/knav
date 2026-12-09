@@ -8,14 +8,30 @@ pub struct TypeExpr {
     /// Top-level generic type arguments (e.g. `["List<UserNewsResource>"]`)
     pub args: Vec<String>,
     pub nullable: bool,
+    /// True for JVM/Kotlin array types written with a `[]`/`...` suffix (`String[]`, `int[]`).
+    pub is_array: bool,
 }
 
 impl TypeExpr {
     pub fn parse(raw: &str) -> Self {
         let mut s = raw.trim();
-        let nullable = s.ends_with('?');
-        if nullable {
-            s = s.trim_end_matches('?').trim();
+        let mut nullable = false;
+        let mut is_array = false;
+        // Strip trailing nullability and Java/Kotlin array suffixes in any order
+        // (`String[]`, `int[]?`, `String?[]`, `T...`).
+        loop {
+            if let Some(rest) = s.strip_suffix('?') {
+                nullable = true;
+                s = rest.trim_end();
+            } else if let Some(rest) = s.strip_suffix("[]") {
+                is_array = true;
+                s = rest.trim_end();
+            } else if let Some(rest) = s.strip_suffix("...") {
+                is_array = true;
+                s = rest.trim_end();
+            } else {
+                break;
+            }
         }
         // Handle Kotlin function types `(A) -> B`, `((A) -> B)?`, `suspend (A) -> B`, or `Receiver.(A) -> B`
         if s.starts_with('(') || has_top_level_arrow(s) {
@@ -23,6 +39,7 @@ impl TypeExpr {
                 base: s.to_string(),
                 args: Vec::new(),
                 nullable,
+                is_array,
             };
         }
 
@@ -56,6 +73,7 @@ impl TypeExpr {
                 base: base_parts.join("."),
                 args: last_args,
                 nullable,
+                is_array,
             };
         }
 
@@ -63,6 +81,7 @@ impl TypeExpr {
             base: s.to_string(),
             args: Vec::new(),
             nullable,
+            is_array,
         }
     }
 
@@ -77,6 +96,9 @@ impl TypeExpr {
         } else {
             format!("{}<{}>", self.base, self.args.join(", "))
         };
+        if self.is_array {
+            out.push_str("[]");
+        }
         if self.nullable {
             out.push('?');
         }
@@ -123,12 +145,21 @@ impl TypeExpr {
             base: self.base.clone(),
             args: new_args,
             nullable: self.nullable,
+            is_array: self.is_array,
         }
     }
 
     /// Extract the element/value type argument for common container/reactive types:
     /// `List<T>`, `Set<T>`, `Flow<T>`, `StateFlow<T>`, `State<T>`, `MutableState<T>`, `Result<T>`, `Lazy<T>`, `Sequence<T>`, `Array<T>`.
     pub fn unwrap_element_type(&self) -> Option<TypeExpr> {
+        if self.is_array {
+            return Some(TypeExpr {
+                base: self.base.clone(),
+                args: self.args.clone(),
+                nullable: false,
+                is_array: false,
+            });
+        }
         let b = self.simple_base();
         match b {
             "List" | "MutableList" | "Set" | "MutableSet" | "Collection" | "Iterable"
@@ -413,6 +444,19 @@ fn strip_param_label(p: &str) -> &str {
 /// Apply standard Kotlin / Coroutines / Compose stdlib member type rules when transforming
 /// a receiver type through a well-known method/property name.
 pub fn infer_stdlib_step(recv: &TypeExpr, member: &str) -> Option<TypeExpr> {
+    if recv.is_array {
+        match member {
+            "length" | "size" | "count" => return Some(TypeExpr::parse("Int")),
+            "get" | "first" | "last" | "single" => return recv.unwrap_element_type(),
+            "iterator" | "asList" | "toList" | "filter" | "map" | "forEach" => {
+                return Some(recv.clone());
+            }
+            "isEmpty" | "isNotEmpty" | "contains" => return Some(TypeExpr::parse("Boolean")),
+            "toString" => return Some(TypeExpr::parse("String")),
+            "hashCode" => return Some(TypeExpr::parse("Int")),
+            _ => {}
+        }
+    }
     match member {
         "value" => recv.unwrap_element_type(),
         "collectAsState" | "collectAsStateWithLifecycle" => {
@@ -421,6 +465,7 @@ pub fn infer_stdlib_step(recv: &TypeExpr, member: &str) -> Option<TypeExpr> {
                 base: "State".to_string(),
                 args: vec![elem.format()],
                 nullable: false,
+                is_array: false,
             })
         }
         "stateIn" | "asStateFlow" => {
@@ -429,6 +474,7 @@ pub fn infer_stdlib_step(recv: &TypeExpr, member: &str) -> Option<TypeExpr> {
                 base: "StateFlow".to_string(),
                 args: vec![elem.format()],
                 nullable: false,
+                is_array: false,
             })
         }
         "first" | "firstOrNull" | "last" | "lastOrNull" | "single" | "singleOrNull" | "get"
@@ -445,11 +491,13 @@ pub fn infer_stdlib_step(recv: &TypeExpr, member: &str) -> Option<TypeExpr> {
             base: "Set".to_string(),
             args: vec![k.clone()],
             nullable: false,
+            is_array: false,
         }),
         "values" => recv.args.get(1).map(|v| TypeExpr {
             base: "Collection".to_string(),
             args: vec![v.clone()],
             nullable: false,
+            is_array: false,
         }),
         _ => None,
     }

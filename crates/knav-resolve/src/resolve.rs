@@ -843,6 +843,51 @@ pub(crate) fn find_enclosing_type_param(
     None
 }
 
+/// Declared upper bounds of type parameter `name` on `decl`, recovered from the existing
+/// summary: bound type references are emitted between this parameter's name span and the next
+/// parameter's span (or the declaration name). Only the root bound is returned.
+fn type_param_upper_bounds(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    decl: DeclId,
+    name: &str,
+) -> Vec<TypeExpr> {
+    let d = idx.decl(decl);
+    let Some(pos) = d.type_param_spans.iter().position(|(n, _)| n == name) else {
+        return Vec::new();
+    };
+    let span = d.type_param_spans[pos].1;
+    let next_start = d
+        .type_param_spans
+        .get(pos + 1)
+        .map(|(_, s)| s.start_byte)
+        .unwrap_or(d.name_span.start_byte);
+    let file = idx.file(file_id);
+    let mut best: Option<&IdentOccurrence> = None;
+    for occ in &file.summary.occurrences {
+        if occ.enclosing_decl != Some(decl.idx)
+            || occ.kind != OccKind::TypeRef
+            || occ.span.start_byte <= span.end_byte
+            || occ.span.start_byte >= next_start
+        {
+            continue;
+        }
+        if best.map_or(true, |b| occ.span.start_byte < b.span.start_byte) {
+            best = Some(occ);
+        }
+    }
+    best.map(|occ| {
+        let mut full = occ.qualifier_chain.join(".");
+        if !full.is_empty() {
+            full.push('.');
+        }
+        full.push_str(&occ.name);
+        TypeExpr::parse(&full)
+    })
+    .into_iter()
+    .collect()
+}
+
 fn resolve_fqn_target(
     idx: &WorkspaceIndex,
     from_file: FileId,
@@ -914,6 +959,86 @@ fn resolve_fqn_target(
     None
 }
 
+/// Resolve a member of a workspace Kotlin file facade (`ContextKt.navigateTo` for
+/// `Context.kt`). Java sees top-level Kotlin declarations through `<FileName>Kt`; the workspace
+/// index stores them as ordinary top-level declarations, not as a facade class.
+fn lookup_workspace_file_facade_member(
+    idx: &WorkspaceIndex,
+    from_file: FileId,
+    from_enclosing: Option<u32>,
+    facade_name: &str,
+    member_name: &str,
+    arg_count: Option<u16>,
+) -> Option<DeclId> {
+    let file = idx.file(from_file);
+    let mut packages: Vec<String> = Vec::new();
+    let mut push_pkg = |pkg: &str| {
+        if !pkg.is_empty() && !packages.iter().any(|p| p == pkg) {
+            packages.push(pkg.to_string());
+        }
+    };
+    push_pkg(&file.summary.package);
+    for imp in &file.summary.imports {
+        if imp.is_wildcard {
+            push_pkg(&imp.path);
+            continue;
+        }
+        let segs: Vec<&str> = imp.path.split('.').collect();
+        if segs.last() == Some(&facade_name) {
+            push_pkg(&segs[..segs.len() - 1].join("."));
+        } else if segs.len() >= 2 && segs[segs.len() - 2] == facade_name {
+            push_pkg(&segs[..segs.len() - 2].join("."));
+        }
+    }
+
+    let from_mod = file.module_id;
+    let mut best: Option<(u32, DeclId)> = None;
+    for fid in 0..idx.files.len() {
+        let fid = FileId(fid as u32);
+        let f = idx.file(fid);
+        if f.is_external || f.is_deleted || f.summary.language != knav_syntax::SourceLanguage::Kotlin
+        {
+            continue;
+        }
+        if !packages.iter().any(|p| p == &f.summary.package) {
+            continue;
+        }
+        let stem = f
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if format!("{stem}Kt") != facade_name {
+            continue;
+        }
+        let accessor_props = java_accessor_property_names(member_name);
+        let cands: Vec<DeclId> = f
+            .summary
+            .decls
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| {
+                d.parent_idx.is_none()
+                    && (d.name == member_name
+                        || (matches!(d.kind, DeclKind::Property | DeclKind::Field)
+                            && accessor_props.iter().any(|p| p == &d.name)))
+            })
+            .map(|(i, _)| DeclId {
+                file: fid,
+                idx: i as u32,
+            })
+            .filter(|&d| is_decl_visible_from(idx, from_file, from_enclosing, d))
+            .collect();
+        if let Some(did) = pick_best_decl(idx, from_mod, &cands, arg_count) {
+            let rank = idx.project.module_rank(from_mod, idx.file(did.file).module_id);
+            if best.as_ref().map_or(true, |(r, _)| rank < *r) {
+                best = Some((rank, did));
+            }
+        }
+    }
+    best.map(|(_, d)| d)
+}
+
 fn resolve_qualified(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -969,6 +1094,22 @@ fn resolve_qualified(
                     return Some(target);
                 }
             }
+        }
+    }
+
+    // 0b. Java -> Kotlin file-facade call: `ContextKt.navigateTo(...)` where `Context.kt` is a
+    // workspace Kotlin file. Workspace facades are not indexed under their JVM `<File>Kt` name, so
+    // a same-named binary facade from a dependency would otherwise win.
+    if occ.qualifier_chain.len() == 1 && occ.qualifier_chain[0].ends_with("Kt") {
+        if let Some(did) = lookup_workspace_file_facade_member(
+            idx,
+            file_id,
+            occ.enclosing_decl,
+            &occ.qualifier_chain[0],
+            &occ.name,
+            occ.arg_count,
+        ) {
+            return Some(ResolvedTarget::WorkspaceDecl(did));
         }
     }
 
@@ -1273,6 +1414,39 @@ fn resolve_qualifier_as_type_target(
     }
     match resolve_type_target_with_mode(idx, file_id, first, enclosing, mode)? {
         ResolvedTarget::WorkspaceDecl(mut curr) => {
+            // `expect class Date` + `actual typealias Date = GregorianCalendar`:
+            // static/companion access must go through the alias RHS (#59).
+            let alias_did = if idx.decl(curr).kind == DeclKind::TypeAlias {
+                Some(curr)
+            } else {
+                actual_typealias_for(idx, file_id, curr)
+            };
+            if let Some(alias) = alias_did {
+                if let Some(ref rhs) = idx.decl(alias).return_type {
+                    match resolve_type_target_with_mode(
+                        idx,
+                        alias.file,
+                        rhs,
+                        idx.decl(alias).parent_idx,
+                        mode,
+                    ) {
+                        Some(ResolvedTarget::WorkspaceDecl(td)) => curr = td,
+                        Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
+                            let mut cur = fqn;
+                            for seg in &chain[1..] {
+                                let next = format!("{cur}.{seg}");
+                                if idx.binary.lookup_fqn(&next).is_some() {
+                                    cur = next;
+                                } else {
+                                    return None;
+                                }
+                            }
+                            return Some(QualifierTypeTarget::Binary(cur));
+                        }
+                        _ => {}
+                    }
+                }
+            }
             for seg in &chain[1..] {
                 curr = idx
                     .members_of(curr)
@@ -1708,8 +1882,10 @@ fn resolve_unqualified_expr(
         }
     }
 
-    // 7 & 8: Lenient-only global fallbacks (never used in Strict mode for rename/references!)
-    if mode == ResolveMode::Lenient {
+    // 7 & 8: Lenient-only fallbacks (never used in Strict mode for rename/references!)
+    // An explicit import is authoritative: if it failed above, do not guess a global
+    // same-named symbol from an unrelated package (#60).
+    if mode == ResolveMode::Lenient && !has_explicit_import_for(file, &occ.name) {
         if let Some(decl_id) = resolve_unqualified_workspace_decl(
             idx,
             file_id,
@@ -1721,13 +1897,23 @@ fn resolve_unqualified_expr(
             return Some(ResolvedTarget::WorkspaceDecl(decl_id));
         }
 
-        if let Some(bcls) = idx.binary.lookup_simple(&occ.name).first() {
+        if let Some(bcls) = idx
+            .binary
+            .lookup_simple(&occ.name)
+            .into_iter()
+            .find(|c| binary_package_in_unqualified_scope(idx, file_id, &c.package))
+        {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
                 member_name: None,
             });
         }
-        if let Some((bcls, bmem)) = idx.binary.lookup_facade_by_name(&occ.name).first() {
+        if let Some((bcls, bmem)) = idx
+            .binary
+            .lookup_facade_by_name(&occ.name)
+            .into_iter()
+            .find(|(c, _)| binary_package_in_unqualified_scope(idx, file_id, &c.package))
+        {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
                 member_name: Some(bmem.name.to_string()),
@@ -1860,7 +2046,7 @@ pub fn resolve_type_target_with_mode(
         }
     }
 
-    if mode == ResolveMode::Lenient {
+    if mode == ResolveMode::Lenient && !has_explicit_import_for(file, simple) {
         if let Some(decl_id) =
             resolve_unqualified_workspace_decl(idx, file_id, simple, enclosing, None, true)
         {
@@ -1875,6 +2061,65 @@ pub fn resolve_type_target_with_mode(
     }
 
     None
+}
+
+/// True when the file has an explicit non-wildcard import for `name`. Such an import is
+/// authoritative: if it cannot be resolved, Lenient mode must NOT fall back to an unrelated
+/// same-named symbol elsewhere in the workspace/binary index.
+fn has_explicit_import_for(file: &knav_index::IndexedFile, name: &str) -> bool {
+    file.summary.imports.iter().any(|imp| {
+        !imp.is_wildcard
+            && imp
+                .alias
+                .as_deref()
+                .or_else(|| imp.path.rsplit('.').next())
+                == Some(name)
+    })
+}
+
+/// Is a declaration nameable without qualification from `file_id` (same package, explicit or
+/// wildcard import, or a Kotlin/Java default-import package)? Used to keep Lenient fallbacks
+/// from jumping into unrelated packages.
+fn decl_in_unqualified_scope(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    d: DeclId,
+) -> bool {
+    let file = idx.file(file_id);
+    let decl = idx.decl(d);
+    let df = idx.file(d.file);
+    if df.summary.package == file.summary.package {
+        return true;
+    }
+    if crate::completion::KOTLIN_DEFAULT_IMPORT_PACKAGES.contains(&df.summary.package.as_str()) {
+        return true;
+    }
+    file.summary.imports.iter().any(|imp| {
+        if imp.is_wildcard {
+            imp.path == df.summary.package
+        } else {
+            imp.path == decl.fqn
+                || imp.path == format!("{}.{}", df.summary.package, decl.name)
+        }
+    })
+}
+
+fn binary_package_in_unqualified_scope(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    package: &str,
+) -> bool {
+    let file = idx.file(file_id);
+    if package == file.summary.package {
+        return true;
+    }
+    if crate::completion::KOTLIN_DEFAULT_IMPORT_PACKAGES.contains(&package) {
+        return true;
+    }
+    file.summary
+        .imports
+        .iter()
+        .any(|imp| imp.is_wildcard && imp.path == package)
 }
 
 fn resolve_unqualified_workspace_decl(
@@ -1900,6 +2145,7 @@ fn resolve_unqualified_workspace_decl(
                 return false;
             }
             is_decl_visible_from(idx, file_id, enclosing, d)
+                && decl_in_unqualified_scope(idx, file_id, d)
         })
         .collect();
     pick_best_decl(idx, file.module_id, &filtered, arg_count)
@@ -2987,6 +3233,29 @@ pub fn active_smart_cast<'a>(
     }
 }
 
+/// For an `expect class Foo` (or any declaration resolved to the expect side), find the
+/// matching `actual typealias Foo = ...` in the same FQN bucket. KMP allows the actual side to be
+/// a typealias, and static/companion members must be looked up on the alias RHS.
+fn actual_typealias_for(
+    idx: &WorkspaceIndex,
+    from_file: FileId,
+    decl: DeclId,
+) -> Option<DeclId> {
+    let d = idx.decl(decl);
+    let cands = idx.fqn_to_decls.get(&d.fqn)?;
+    let filtered: Vec<DeclId> = cands
+        .iter()
+        .copied()
+        .filter(|&c| {
+            c != decl
+                && idx.decl(c).kind == DeclKind::TypeAlias
+                && idx.decl(c).modifiers.is_actual
+                && is_decl_visible_from(idx, from_file, None, c)
+        })
+        .collect();
+    pick_best_decl(idx, idx.file(from_file).module_id, &filtered, None)
+}
+
 pub(crate) fn expand_typealias(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -3002,9 +3271,15 @@ pub(crate) fn expand_typealias(
         resolve_type_target_with_mode(idx, file_id, &ty.base, enclosing, mode)
     {
         let d = idx.decl(did);
-        if d.kind == DeclKind::TypeAlias {
-            if let Some(ref rhs) = d.return_type {
-                let mapping: Vec<(String, String)> = d
+        let alias_did = if d.kind == DeclKind::TypeAlias {
+            Some(did)
+        } else {
+            actual_typealias_for(idx, file_id, did)
+        };
+        if let Some(alias_did) = alias_did {
+            let ad = idx.decl(alias_did);
+            if let Some(ref rhs) = ad.return_type {
+                let mapping: Vec<(String, String)> = ad
                     .type_params
                     .iter()
                     .zip(ty.args.iter())
@@ -3014,7 +3289,7 @@ pub(crate) fn expand_typealias(
                 if ty.nullable {
                     expanded.nullable = true;
                 }
-                return expand_typealias(idx, did.file, &expanded, d.parent_idx, mode, depth + 1);
+                return expand_typealias(idx, alias_did.file, &expanded, ad.parent_idx, mode, depth + 1);
             }
         }
     }
@@ -3508,6 +3783,15 @@ fn resolve_member_on_type_ex(
 ) -> Option<ResolvedTarget> {
     let expanded = expand_typealias(idx, file_id, recv_type, enclosing, mode, 0);
 
+    // JVM array members: Java arrays expose `length: Int` (and Kotlin arrays `size`).
+    // The array element type is still used for member lookup on the element itself.
+    if (recv_type.is_array || expanded.is_array) && member_name == "length" {
+        return Some(ResolvedTarget::BinarySymbol {
+            fqn: "kotlin.Array".to_string(),
+            member_name: Some("size".to_string()),
+        });
+    }
+
     // 1 + 2. Single-pass target lookup for `expanded.base` (workspace OR binary!)
     let mut fallback_ws_member: Option<DeclId> = None;
     let mut fallback_bin_member: Option<ResolvedTarget> = None;
@@ -3598,6 +3882,46 @@ fn resolve_member_on_type_ex(
                 // `xs.map { }`): keep as a fallback and consult extensions first, mirroring the
                 // workspace-member rule above!
                 fallback_bin_member = Some(target);
+            }
+        }
+        Some(ResolvedTarget::TypeParam { decl, name, .. }) => {
+            // A member on a generic type parameter is looked up on its declared upper
+            // bound (`A : Animal`, `P : GuiceProvider<T>`), falling back to `Any?`.
+            for bound in type_param_upper_bounds(idx, file_id, decl, &name) {
+                if bound.base == name {
+                    continue;
+                }
+                if find_enclosing_type_param(idx, file_id, Some(decl.idx), &bound.base).is_some() {
+                    continue;
+                }
+                if let Some(target) = resolve_member_on_type_ex(
+                    idx,
+                    file_id,
+                    &bound,
+                    member_name,
+                    arg_count,
+                    enclosing,
+                    mode,
+                    allow_getter_fallback,
+                    include_companion,
+                    static_only,
+                    at_byte,
+                ) {
+                    return Some(target);
+                }
+            }
+            for any_fqn in ["kotlin.Any", "java.lang.Object"] {
+                if let Some(target) = lookup_member_in_binary_type(
+                    idx,
+                    any_fqn,
+                    member_name,
+                    allow_getter_fallback,
+                    false,
+                    static_only,
+                    arg_count,
+                ) {
+                    return Some(target);
+                }
             }
         }
         _ => {}
@@ -3693,9 +4017,11 @@ fn lookup_member_in_workspace_type_ex(
     let mut visited = FxHashSet::default();
     let mut queue = std::collections::VecDeque::from([(type_decl, 0usize)]);
 
-    // Java bean getter equivalent (`foo` -> `getFoo` / `isFoo`)
+    // Java bean getter equivalent (`foo` -> `getFoo` / `isFoo`) and its inverse
+    // (`getFoo` / `setFoo` / `isFoo` -> `foo`) for Java call sites of Kotlin properties (#102).
     let getter_name = to_java_getter(member_name);
     let is_getter_name = to_java_is_getter(member_name);
+    let accessor_props = java_accessor_property_names(member_name);
 
     let mut best_exact: Option<(u32, usize, DeclId)> = None;
     let mut best_getter: Option<(usize, DeclId)> = None;
@@ -3722,6 +4048,13 @@ fn lookup_member_in_workspace_type_ex(
         // The root qualifier decides: `Singleton.hello()` keeps inherited instance members.
         let filter_instance_members = static_only && !root_allows_instance_members;
 
+        // Java `Singleton.INSTANCE` refers to the Kotlin `object` itself (#102).
+        if member_name == "INSTANCE"
+            && matches!(cdecl.kind, DeclKind::Object | DeclKind::CompanionObject)
+        {
+            return Some(curr);
+        }
+
         let mut exact_matches = Vec::new();
         let mut getter_matches = Vec::new();
         let mut companions = Vec::new();
@@ -3742,9 +4075,20 @@ fn lookup_member_in_workspace_type_ex(
             {
                 continue;
             }
+            let is_property = matches!(md.kind, DeclKind::Property | DeclKind::Field);
             if md.name == member_name {
                 exact_matches.push(m);
             } else if arg_count.is_none() && (md.name == getter_name || md.name == is_getter_name) {
+                getter_matches.push(m);
+            } else if is_property
+                && arg_count.map_or(true, |a| a <= 1)
+                && accessor_props.iter().any(|p| p == &md.name)
+            {
+                getter_matches.push(m);
+            } else if is_property
+                && arg_count.map_or(true, |a| a <= 1)
+                && property_jvm_names(idx, m).iter().any(|n| n == member_name)
+            {
                 getter_matches.push(m);
             }
         }
@@ -3760,6 +4104,23 @@ fn lookup_member_in_workspace_type_ex(
         if best_getter.is_none() {
             if let Some(best) = pick_best_decl(idx, from_mod, &getter_matches, arg_count) {
                 best_getter = Some((depth, best));
+            }
+        }
+
+        // Synthetic `data class` members used from Java: `componentN()` maps to the N-th
+        // constructor property (#102).
+        if let Some(n) = member_name
+            .strip_prefix("component")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            if cdecl.modifiers.is_data && n >= 1 {
+                if let Some(prop) = idx.members_of(curr).iter().copied().find(|&m| {
+                    let md = idx.decl(m);
+                    md.kind == DeclKind::Property
+                        && cdecl.params.get(n - 1).map(|p| p.span == md.name_span).unwrap_or(false)
+                }) {
+                    return Some(prop);
+                }
             }
         }
 
@@ -3901,6 +4262,10 @@ fn collect_binary_supertypes(
         let cdecl = idx.decl(curr);
         if cdecl.kind == DeclKind::EnumClass && !out.iter().any(|f| f == "java.lang.Enum") {
             out.push("java.lang.Enum".to_string());
+        }
+        // Every Kotlin type has the implicit `Any` supertype (`hashCode`, `toString`, `equals`).
+        if !out.iter().any(|f| f == "kotlin.Any") {
+            out.push("kotlin.Any".to_string());
         }
         if cdecl.kind == DeclKind::EnumEntry {
             if let Some(pidx) = cdecl.parent_idx {
@@ -5362,7 +5727,86 @@ fn arg_count_penalty(d: &DeclSummary, arg_count: Option<u16>) -> u32 {
     }
 }
 
-fn to_java_getter(prop: &str) -> String {
+/// Inverse of `to_java_getter`/`to_java_is_getter` for Java call sites of Kotlin properties:
+/// `getValue` -> `value`, `setMut` -> `mut`, `isActive` -> `active` (and `isActive`).
+fn java_accessor_property_names(name: &str) -> Vec<String> {
+    let decap = |s: &str| -> String {
+        let mut chars = s.chars();
+        match chars.next() {
+            Some(c) => {
+                // JavaBeans: `getURL` -> `URL`, `getValue` -> `value`.
+                if s.len() >= 2 && s.as_bytes()[0].is_ascii_uppercase()
+                    && s.as_bytes()[1].is_ascii_uppercase()
+                {
+                    s.to_string()
+                } else {
+                    format!("{}{}", c.to_lowercase(), chars.as_str())
+                }
+            }
+            None => String::new(),
+        }
+    };
+    let mut out = Vec::new();
+    if let Some(rest) = name.strip_prefix("get").or_else(|| name.strip_prefix("set")) {
+        if !rest.is_empty() {
+            out.push(decap(rest));
+        }
+    } else if let Some(rest) = name.strip_prefix("is") {
+        if !rest.is_empty() {
+            out.push(decap(rest));
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+/// JVM names declared through `@get:JvmName("...")` / `@set:JvmName` / `@JvmName` on a property.
+/// Only reads source when the occurrence index shows a `JvmName` annotation on this declaration.
+pub(crate) fn property_jvm_names(idx: &WorkspaceIndex, decl: DeclId) -> Vec<String> {
+    let f = idx.file(decl.file);
+    let d = idx.decl(decl);
+    let has_annotation = f.summary.occurrences.iter().any(|o| {
+        o.enclosing_decl == Some(decl.idx) && o.name == "JvmName"
+    });
+    if !has_annotation {
+        return Vec::new();
+    }
+    let Ok(src) = std::fs::read_to_string(&f.path) else {
+        return Vec::new();
+    };
+    let start = d.full_span.start_byte as usize;
+    let end = (d.full_span.end_byte as usize).min(src.len());
+    if start >= end || !src.is_char_boundary(start) || !src.is_char_boundary(end) {
+        return Vec::new();
+    }
+    let snippet = &src[start..end];
+    let mut out = Vec::new();
+    let mut rest = snippet;
+    while let Some(pos) = rest.find("JvmName") {
+        rest = &rest[pos + "JvmName".len()..];
+        let Some(open) = rest.find('(') else { continue };
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(')') else { continue };
+        let inner = after[..close].trim();
+        if let Some(name) = inner.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            if !name.is_empty() && !out.iter().any(|n| n == name) {
+                out.push(name.to_string());
+            }
+        }
+        rest = &after[close + 1..];
+    }
+    out
+}
+
+pub(crate) fn to_java_setter(prop: &str) -> String {
+    let mut chars = prop.chars();
+    match chars.next() {
+        Some(c) => format!("set{}{}", c.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+pub(crate) fn to_java_getter(prop: &str) -> String {
     let mut chars = prop.chars();
     match chars.next() {
         Some(c) => format!("get{}{}", c.to_uppercase(), chars.as_str()),
@@ -5370,7 +5814,7 @@ fn to_java_getter(prop: &str) -> String {
     }
 }
 
-fn to_java_is_getter(prop: &str) -> String {
+pub(crate) fn to_java_is_getter(prop: &str) -> String {
     if prop.starts_with("is") {
         prop.to_string()
     } else {
