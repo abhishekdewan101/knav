@@ -8,9 +8,15 @@ set -euo pipefail
 #   - ZacSweers/CatchUp      (Production Android app built on Circuit + Metro + Compose)
 #   - coil-kt/coil           (KMP + Android + Compose image loader)
 #   - square/okhttp          (Large Kotlin + Java interop multi-module library)
+#   - cashapp/sqldelight     (KMP compiler plugin + SQL codegen)
+#   - detekt/detekt         (Large multi-module Kotlin static analysis)
+#   - arrow-kt/arrow        (Heavy generics / functional Kotlin)
+#   - duckduckgo/Android    (Large production Android app, heavy XML resources)
+#   - thunderbird/thunderbird-android (Multi-module mail app, huge XML resources)
+#   - TeamNewPipe/NewPipe   (Java/Kotlin interop media app)
 #
 # Usage:
-#   ./scripts/bench-corpus.sh              # Build release & benchmark all 6 repos
+#   ./scripts/bench-corpus.sh              # Build release & benchmark all 12 repos
 #   ./scripts/bench-corpus.sh circuit coil # Benchmark specific repos only
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,7 +28,7 @@ KNAV="$ROOT_DIR/target/release/knav"
 CORPUS_DIR="$ROOT_DIR/.bench/corpus"
 mkdir -p "$CORPUS_DIR"
 
-ALL_REPOS=(nowinandroid circuit metro catchup coil okhttp)
+ALL_REPOS=(nowinandroid circuit metro catchup coil okhttp sqldelight detekt arrow duckduckgo thunderbird newpipe)
 if [ "$#" -gt 0 ]; then
   TARGETS=("$@")
 else
@@ -37,6 +43,12 @@ repo_url() {
     catchup)      echo "https://github.com/ZacSweers/CatchUp.git" ;;
     coil)         echo "https://github.com/coil-kt/coil.git" ;;
     okhttp)       echo "https://github.com/square/okhttp.git" ;;
+    sqldelight)   echo "https://github.com/cashapp/sqldelight.git" ;;
+    detekt)       echo "https://github.com/detekt/detekt.git" ;;
+    arrow)        echo "https://github.com/arrow-kt/arrow.git" ;;
+    duckduckgo)   echo "https://github.com/duckduckgo/Android.git" ;;
+    thunderbird)  echo "https://github.com/thunderbird/thunderbird-android.git" ;;
+    newpipe)      echo "https://github.com/TeamNewPipe/NewPipe.git" ;;
     *) echo "Unknown corpus repo: $1 (expected one of: ${ALL_REPOS[*]})" >&2; return 1 ;;
   esac
 }

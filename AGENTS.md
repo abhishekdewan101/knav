@@ -180,7 +180,7 @@ cargo test -p knav-resolve                                  # Multi-module resol
 cargo test -p knav-binary                                   # Bytecode + Kotlin @Metadata + stdlib/android.jar tests
 ```
 
-### Real-world 6-repo corpus suite (Circuit, Metro, CatchUp, Coil, OkHttp, NowInAndroid)
+### Real-world 12-repo corpus suite (Circuit, Metro, CatchUp, Coil, OkHttp, NowInAndroid, Arrow, Detekt, SQLDelight, DuckDuckGo, Thunderbird, NewPipe)
 ```bash
 ./scripts/bench-corpus.sh                  # Auto-clones into gitignored .bench/corpus/ and enforces benchmarks/corpus/*_gate.json
 ./scripts/bench-corpus.sh circuit metro    # Run a subset of repos

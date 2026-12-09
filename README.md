@@ -4,9 +4,9 @@
 
 # knav
 
-**A blazing-fast, zero-JVM Language Server (LSP) & Zed syntax-highlighting suite for multi-module Kotlin, Jetpack Compose, Java, and Android codebases.**
+**A fast, zero-JVM language server for Kotlin, Java, Jetpack Compose and Android.**
 
-*Unshackle code inspection and agent-PR review from Android Studio — built in Rust for Zed and Neovim.*
+Instant navigation, semantic highlighting, safe rename and code review across 100+ module Android projects in **Zed** and **Neovim** — no Gradle sync, no JVM, no Android Studio.
 
 [![Rust](https://img.shields.io/badge/rust-1.85%2B-orange?logo=rust)](https://www.rust-lang.org)
 [![LSP 3.17](https://img.shields.io/badge/LSP-3.17-7F52FF)](https://microsoft.github.io/language-server-protocol/)
@@ -16,71 +16,73 @@
 
 ---
 
-## Why `knav`?
+## Why knav
 
-Reviewing code across 100+ module Android/Kotlin repositories in **Zed** or **Neovim** usually forces a painful choice: wait minutes for a heavyweight JVM compiler/Gradle sync that still breaks on multi-module Android projects, or fly blind with grep.
+Opening a large Android repository in a lightweight editor usually means choosing between a heavyweight JVM language server that waits on Gradle, and no code intelligence at all. `knav` is the third option: a pure-Rust LSP that reads your Gradle files, source tree, Android SDK and cached `.jar`/`.aar` libraries directly, and is answering queries in milliseconds.
 
-`knav` takes a different path: it is purpose-built for **instant code navigation, rich semantic highlighting, inspection, and safe small refactorings** with **zero JVM** and **zero Gradle sync wait**.
+It is built for **reading, navigating and reviewing code**, not for compiling it.
 
-### What `knav` does
+## What you get
 
-- **Zero-wait multi-module discovery:** Tier-0 static discovery parses `settings.gradle(.kts)`, `includeBuild`, `libs.versions.toml`, `build.gradle(.kts)` (including type-safe `projects.*` accessors), Android namespaces, `build/generated/`, `$ANDROID_HOME/platforms/android-*/android.jar`, and cached AndroidX/Compose/Coroutines `.aar`/`.jar` libraries (plus `kotlin-stdlib`) in milliseconds. Optional Tier-1 Gradle export ([`scripts/knav-export.init.gradle`](scripts/knav-export.init.gradle)) is supported for exact transitive classpaths.
-- **Native `.class` + Kotlin `@Metadata` decoding:** Pure-Rust JVMS Ch. 4 bytecode reader and Kotlin `@Metadata` protobuf decoder (including `ValueParameter` names, default-argument flags, constructor parameters, and inline/value-class types like `Dp`, `Color`, `TextUnit`) — inspect `Modifier.padding(horizontal: Dp = ..., vertical: Dp = ...)`, `RowScope.weight`, `BoxScope.align`, `8.dp`, `WindowInsets.safeDrawing`, `Flow.collectAsState`, `Color.Transparent`, `suspend fun delay`, and `kotlin-stdlib` extensions, jumping straight into extracted `*-sources.jar` files or synthesized Kotlin stubs.
-- **Rich Kotlin / Jetpack Compose / Android Semantic Highlighting (Zed):** Full LSP 3.17 `textDocument/semanticTokens/full` paired with upgraded Tree-sitter `highlights.scm` ([`editors/zed-extension/`](editors/zed-extension/)) — highlights `@Composable` calls/properties, `suspend` functions, extension functions/properties (including Compose scope modifiers like `Modifier.weight(1f)` and `Modifier.align(...)`), Android `R.*` resources, mutable `var` underlines, `@Deprecated` strikethrough, smart casts, and named arguments.
-- **Android resource navigation (`R.*` → XML):** Go to definition, `findReferences`, and hover previews (string/color values, namespaces, resource variants) across `R.string`, `R.drawable`, `R.color`, `R.id`, `R.dimen`, and aliased `R` imports, with live XML re-indexing on save.
-- **Jetpack Compose & Kotlin idioms:** Type inference through `StateFlow` / `collectAsState` / `remember { mutableStateOf(...) }` delegates (`by`), destructuring (`val (a, b) = pair`), `when`/`if`/early-return smart casts, multi-parameter generics (including function-typed args like `Map<(Int) -> Unit, Item>`), generic `typealias`, extension & companion-object extensions, callable references (`::`), `operator fun invoke`, Kotlin↔Java bean getters (`tag.label` → `getLabel()`), and `$ident` string templates.
-- **Semantically verified References, Hierarchies & Safe Rename:** O(1) inverted posting list (`ident_to_files`) paired with strict semantic verification (`ResolveMode::Strict`), diamond override hierarchies, cross-file named arguments, `prepareRename`/`rename` parity, and comprehensive safety guards against ambiguous overloads, callable references, shared imports, external library symbols, import aliases, and implicit `it`.
-- **Fast zero-JVM autocomplete, signature help & quick-fixes:**
-  - **`textDocument/completion`**: Fuzzy / camelCase ranking, type-position filtering (`val x: `, `List<`, `is `), expected-type enum/sealed/local boosting, dot/member/cast chains (`(state as Success).`), Compose `Modifier` & scope extensions (`Row { Modifier.weight }`, `Box { Modifier.align }`), Android `R.*` & `R.string.*` with XML value previews, Kotlin named arguments across workspace & binary Compose/Java-annotation APIs (`Modifier.padding(horizontal = )`, `@Config(application = )`), smart trailing-lambda snippets (`Row { $0 }`, `map { $0 }`), `override ` stub generation, `@Annotation` & package-first `import` completions, and one-keypress auto-import `additionalTextEdits`.
-  - **`textDocument/signatureHelp`**: Live parameter tooltips triggered on `(` and `,` across workspace overloads, constructors, and binary Compose/stdlib `@Metadata` APIs with positional & out-of-order named-argument highlighting.
-  - **`textDocument/codeAction`**: `Cmd+.` quick-fixes for **auto-importing** unresolved symbols (`Import com.foo.Bar` / `Import androidx.compose...`) and **implementing missing interface/abstract members** (`Implement missing members (N)`).
-- **Full inspection & editing LSP surface:**
-  - `textDocument/completion` (fuzzy/camelCase, type-position & expected-type, Compose scopes, `R.*`, workspace & binary `@Metadata` named args, trailing-lambda & `override` snippets, `@Annotation`, `import`, auto-import)
-  - `textDocument/signatureHelp` (multi-overload, positional & named-arg active parameter highlighting)
-  - `textDocument/codeAction` (auto-import quick-fixes & implement missing interface/abstract members)
-  - `textDocument/definition` & `textDocument/typeDefinition` (smart-cast & named-param aware)
-  - `textDocument/implementation` (interfaces, sealed classes, enum entries, overrides across modules)
-  - `textDocument/references` (including KMP `expect`/`actual` unification across source sets)
-  - `textDocument/semanticTokens/full`
-  - `callHierarchy/incomingCalls` & `callHierarchy/outgoingCalls` (including `::callableRef`)
-  - `typeHierarchy/supertypes` & `typeHierarchy/subtypes` (including `typealias` & enum entries)
-  - `textDocument/hover` (inferred types, Kotlin `@Metadata` binary signatures, KDoc, module path, library coordinates, XML previews)
-  - `textDocument/inlayHint` (inferred local variable types + positional call parameter-name hints for workspace & binary `@Metadata` APIs)
-  - `textDocument/documentSymbol` & `workspace/symbol`
-  - `textDocument/prepareRename` & `textDocument/rename`
+| Area | Highlights |
+| --- | --- |
+| **Navigation** | Go to definition / type definition / implementation, references, call and type hierarchies, document & workspace symbols. |
+| **Kotlin & Compose** | Type inference through `StateFlow`/`collectAsState`, `by` delegates, destructuring, smart casts, generics and function-typed args, typealiases, companion extensions, callable references, `operator fun invoke`. |
+| **Binary libraries** | Pure-Rust `.class` reader and Kotlin `@Metadata` decoder: parameter names, defaults, value classes (`Dp`, `Color`), `RowScope.weight`, `BoxScope.align`, `8.dp`, stdlib extensions — with `*-sources.jar` or synthesized stubs. |
+| **Android** | `R.string` / `R.drawable` / `R.color` / `R.id` / `R.dimen` navigation and references into XML, hover previews, live re-indexing on save. |
+| **Editing** | Completion (fuzzy/camelCase, expected type, Compose scopes, `R.*`, named args, trailing-lambda and `override` snippets, auto-import), signature help, code actions, inlay hints, hover. |
+| **Safe refactoring** | Semantically verified rename and references with `prepareRename`/`rename` parity and guards for ambiguous overloads, callable refs, shared imports, aliases, implicit `it` and external symbols. |
 
-### Explicit trade-offs (what `knav` intentionally skips)
+See [Supported LSP features](#supported-lsp-features) for the full list.
 
-To stay well under half a second for warm startup and sub-millisecond median query latency without running `kotlinc` or a JVM:
-- No full compiler diagnostics / red squiggles or build execution (use Gradle / CI for compilation checks).
-- No heavy compiler refactorings like extract-method / change-signature.
-- Type inference is fast and structural rather than a full Hindley-Milner / Kotlin K2 constraint solver (so unbuilt KSP/Hilt generated classes and full overload constraint solving are out of scope).
+## Supported LSP features
+
+| | |
+| --- | --- |
+| `textDocument/definition` · `typeDefinition` | `textDocument/completion` |
+| `textDocument/implementation` · `references` | `textDocument/signatureHelp` |
+| `callHierarchy/incomingCalls` · `outgoingCalls` | `textDocument/codeAction` |
+| `typeHierarchy/supertypes` · `subtypes` | `textDocument/inlayHint` |
+| `textDocument/semanticTokens/full` | `textDocument/hover` |
+| `textDocument/documentSymbol` · `workspace/symbol` | `textDocument/prepareRename` · `rename` |
+
+## What knav deliberately skips
+
+To stay under half a second for warm startup and sub-millisecond median queries:
+
+- **No compiler diagnostics or build execution.** Use Gradle and CI for that.
+- **No heavy compiler refactorings** (extract method, change signature).
+- **Fast structural inference, not a full K2 constraint solver.** Unbuilt KSP/Hilt generated classes and full overload constraint solving are out of scope.
 
 ---
 
-## Performance Benchmarks
+## Performance
 
-Measured on Apple Silicon (M-series) across **6 real-world open-source Android / Kotlin / Compose / KMP repositories** (`./scripts/bench-corpus.sh`) plus a generated 250-module Compose + Java + Android monorepo (`./scripts/run-regression.sh`):
+Measured on Apple Silicon across twelve real-world Android / Kotlin / Compose / KMP repositories plus a generated 250-module monorepo:
 
 | Target Workspace | Ecosystem | Modules | Files | Binary Classes | Resolution | Completion Top-5 / Any (p50) | Warm Startup | Peak RSS | Go-to-Def (p50 / p95) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **[Coil](https://github.com/coil-kt/coil)** | KMP + Compose + Android | 29 | 474 | 32,939 | **93.99%** | **85.8%** / 95.8% (0.33 ms) | **209 ms** | 230 MB | 0.088 ms / 1.55 ms |
+| **[DuckDuckGo](https://github.com/duckduckgo/Android)** | Large production Android app | 202 | 7,011 | 20,125 | **89.52%** | **91.7%** / 99.2% (11.99 ms) | **673 ms** | 1,039 MB | 0.072 ms / 0.69 ms |
 | **[CatchUp](https://github.com/ZacSweers/CatchUp)** | Android (Circuit + Metro + Compose) | 34 | 210 | 22,083 | **88.76%** | **94.2%** / 100.0% (0.25 ms) | **178 ms** | 156 MB | 0.164 ms / 1.58 ms |
+| **[Thunderbird](https://github.com/thunderbird/thunderbird-android)** | Multi-module mail app | 157 | 3,850 | 21,170 | **88.71%** | **91.7%** / 98.3% (2.78 ms) | **565 ms** | 451 MB | 0.053 ms / 1.80 ms |
 | **[Circuit](https://github.com/slackhq/circuit)** | Compose + KMP Presenter/UI | 45 | 561 | 49,032 | **88.18%** | **87.5%** / 99.2% (0.51 ms) | **360 ms** | 322 MB | 0.349 ms / 1.66 ms |
 | **[OkHttp](https://github.com/square/okhttp)** | Large Kotlin + Java Interop | 35 | 631 | 30,151 | **87.98%** | **94.2%** / 99.2% (0.79 ms) | **184 ms** | 264 MB | 0.075 ms / 1.30 ms |
+| **[Arrow](https://github.com/arrow-kt/arrow)** | Functional Kotlin, heavy generics | 37 | 776 | 24,862 | **87.97%** | **90.8%** / 95.0% (0.46 ms) | **260 ms** | 258 MB | 0.004 ms / 2.33 ms |
 | **[NowInAndroid](https://github.com/android/nowinandroid)** | Official Compose + Hilt App | 36 | 309 | 26,314 | **87.01%** | **85.8%** / 88.3% (0.23 ms) | **195 ms** | 181 MB | 0.046 ms / 1.32 ms |
+| **[NewPipe](https://github.com/TeamNewPipe/NewPipe)** | Java/Kotlin interop media app | 4 | 668 | 17,971 | **84.61%** | **80.0%** / 89.2% (0.85 ms) | **338 ms** | 199 MB | 0.066 ms / 0.75 ms |
 | **[Metro](https://github.com/ZacSweers/metro)** | Kotlin DI + Compiler Plugin + KMP | 55 | 976 | 32,044 | **84.58%** | **88.3%** / 96.7% (1.46 ms) | **298 ms** | 391 MB | 0.003 ms / 5.42 ms |
+| **[Detekt](https://github.com/detekt/detekt)** | Large multi-module Kotlin analysis | 41 | 1,073 | 29,743 | **80.26%** | **99.2%** / 99.2% (1.15 ms) | **206 ms** | 250 MB | 0.002 ms / 0.91 ms |
+| **[SQLDelight](https://github.com/cashapp/sqldelight)** | KMP compiler plugin + SQL codegen | 43 | 653 | 28,083 | **72.82%** | **82.5%** / 82.5% (0.48 ms) | **218 ms** | 211 MB | 0.001 ms / 0.10 ms |
 | **Synth250** (synthetic) | 250-Module Compose + Java Monorepo | 250 | 1,794 | 13,831 | **100.00%** | **100.0%** / 100.0% (0.30 ms) | **139 ms** | 108 MB | 0.005 ms / 0.06 ms |
+
+Reproduce with `./scripts/bench-corpus.sh` and `./scripts/run-regression.sh`.
 
 ---
 
 ## Installation
 
-### Prerequisites
-- [Rust toolchain](https://rustup.rs/) (`cargo` / `rustc` 1.85+)
-- Optional: `ANDROID_HOME` set (for `android.jar` and SDK sources) and `~/.gradle/caches` (automatically picked up if you've built Gradle projects on this machine)
-
-### Build & Install
+**Prerequisites:** a [Rust toolchain](https://rustup.rs/) (1.85+). `ANDROID_HOME` and an existing `~/.gradle/caches` are picked up automatically if present.
 
 ```bash
 git clone https://github.com/abhishekdewan101/knav.git
@@ -88,44 +90,48 @@ cd knav
 cargo build --release
 ```
 
-Install the binary onto your `$PATH`:
+Install onto your `PATH`:
 
 ```bash
-# macOS (Apple Silicon note: always rm -f before cp to avoid Mach-O code-signature SIGKILL)
+# macOS Apple Silicon: always unlink first. Overwriting a running Mach-O binary
+# in place can make the kernel SIGKILL it on next launch (cached code signature).
 rm -f /opt/homebrew/bin/knav ~/.local/bin/knav
 cp target/release/knav /opt/homebrew/bin/knav
 cp target/release/knav ~/.local/bin/knav
 chmod +x /opt/homebrew/bin/knav ~/.local/bin/knav
 ```
 
-Or install via Cargo:
-
-```bash
-cargo install --path crates/knav-cli
-```
+Or: `cargo install --path crates/knav-cli`.
 
 ---
 
-## Editor Setup
+## Editor setup
+
+`knav` speaks standard LSP over stdio. Any client works; tested configs live in [`editors/`](editors/).
 
 ### Zed
 
-1. Install the official **Kotlin** (and optionally **Java**) extensions in Zed for Tree-sitter syntax highlighting.
-2. Install the upgraded Kotlin/Compose/Gradle KTS Tree-sitter queries:
-   ```bash
-   ./scripts/install-zed-highlights.sh
-   ```
-3. Merge [`editors/zed/settings.json`](editors/zed/settings.json) into `~/.config/zed/settings.json` so Zed launches `knav serve` for Kotlin and Java files with `"semantic_tokens": "combined"` and Compose/Android token rules.
-4. Optionally copy the Android Studio–style navigation keybindings from [`editors/zed/keymap.json`](editors/zed/keymap.json) into `~/.config/zed/keymap.json`.
-5. See [`editors/zed/README.md`](editors/zed/README.md) for details.
+1. Install Zed's **Kotlin** (and optionally **Java**) extensions for Tree-sitter highlighting.
+2. Apply the upgraded Kotlin/Compose/Gradle-KTS queries: `./scripts/install-zed-highlights.sh`
+3. Merge [`editors/zed/settings.json`](editors/zed/settings.json) into `~/.config/zed/settings.json`. It registers `knav serve`, enables combined semantic tokens, and maps Compose/Android token modifiers to colors.
+4. Optional: copy [`editors/zed/keymap.json`](editors/zed/keymap.json) for Android Studio-style navigation keys.
 
-### Neovim (0.11+ / 0.12)
+More detail in [`editors/zed/README.md`](editors/zed/README.md).
 
-Copy or source [`editors/neovim/knav.lua`](editors/neovim/knav.lua) in your Neovim config. It registers `knav serve` for `kotlin` and `java` buffers rooted at `settings.gradle.kts`, `settings.gradle`, or `.git`.
+### Neovim (0.11+)
 
-### Optional Tier-1 Exact Gradle Export
+Source [`editors/neovim/knav.lua`](editors/neovim/knav.lua) (or drop it in `~/.config/nvim/lua/plugins/`). It registers `knav serve` for `kotlin` and `java`, roots on `settings.gradle(.kts)`, `.knav` or `.git`, and installs review-friendly keymaps.
 
-`knav` works immediately out-of-the-box with Tier-0 static discovery. If a project uses complex custom Gradle convention plugins and you want exact resolved module dependencies and transitive JAR/sources paths, run once in your Android repo:
+### Any other LSP client
+
+Point the client at `knav serve` over stdio with:
+
+- **Filetypes:** `kotlin`, `java` (Gradle KTS also works)
+- **Root markers:** `settings.gradle.kts`, `settings.gradle`, `.knav`, `.git`
+
+### Optional: exact Gradle export (Tier 1)
+
+Tier-0 static discovery works out of the box. For exact resolved module dependencies and transitive JAR/`sources.jar` paths from custom convention plugins, run once:
 
 ```bash
 ./gradlew --no-configuration-cache \
@@ -133,54 +139,52 @@ Copy or source [`editors/neovim/knav.lua`](editors/neovim/knav.lua) in your Neov
   knavExportModel
 ```
 
-This writes `.knav/project.json`, which `knav` detects and loads automatically on startup.
+This writes `.knav/project.json`, which `knav` loads automatically.
 
 ---
 
-## CLI Commands
+## CLI
 
 ```bash
-knav serve                                  # Start LSP 3.17 server over stdio
-knav inspect /path/to/android-repo          # Print discovered multi-module graph & SDKs
-knav index /path/to/android-repo            # Measure cold/warm indexing and pre-warm .knav/cache disk caches
-knav stats /path/to/android-repo            # Measure semantic resolution rate & top unresolved symbols
-knav bench /path/to/android-repo [--gate g]  # Measure startup, RSS, accuracy, and p50/p95/p99 latencies
-knav verify /path/to/repo truth.json        # Verify ground-truth navigation assertions
-knav gen-synth ./synth250 --modules 250     # Generate an N-module Compose+Java+Android benchmark repo
+knav serve                                   # LSP 3.17 server over stdio
+knav inspect /path/to/repo                   # Discovered module graph, SDKs, libraries
+knav index /path/to/repo                     # Cold/warm indexing speed and memory
+knav stats /path/to/repo                     # Resolution rate and top unresolved symbols
+knav bench /path/to/repo [--gate gate.json]  # Startup, RSS, accuracy, p50/p95/p99 latency
+knav verify /path/to/repo truth.json         # Ground-truth navigation/references/rename suite
+knav gen-synth ./synth250 --modules 250      # Generate an N-module Compose+Java+Android repo
 ```
 
 ---
 
-## Regression & Performance Gate
+## How we ensure coverage
 
-Before and after any change, run the 5-stage automated regression gate:
+Resolution is measured, not assumed. `knav stats` walks every reference in the workspace (declaration names excluded) and reports the share that resolves to a workspace declaration, local, binary symbol or Android resource. That number is a **coverage** metric: it says a target was found, not that it was the right one. Correctness is checked separately.
+
+Four layers keep us honest:
+
+1. **Ground-truth suites** — hand-written Definition / Implementation / References / Rename assertions, run with `knav verify` against real repositories ([`benchmarks/nowinandroid_ground_truth.json`](benchmarks/nowinandroid_ground_truth.json)) and the synthetic 250-module repo.
+2. **Adversarial regression tests** — 60 LSP-level tests for rename safety, references, semantic tokens, protocol compliance and completion, alongside unit and E2E tests (`cargo test --workspace`).
+3. **Performance & accuracy gates** — per-repo JSON gates enforce minimum resolution, completion accuracy, startup time, RSS and p95 latencies ([`benchmarks/`](benchmarks)).
+4. **A real-world corpus** — twelve open-source Android/Kotlin/KMP repositories spanning production Compose apps, KMP libraries, Java interop, compiler plugins, DI, SQL codegen and large-scale analysis, plus a generated 250-module monorepo.
+
+The full gate:
 
 ```bash
 ./scripts/run-regression.sh
 ```
 
-This verifies:
-1. All 98 unit, E2E LSP, Zed query compile, autocomplete, and adversarial regression tests (`cargo test --workspace`)
-2. Clean release build (`cargo build --release`)
-3. Real `android/nowinandroid` ground-truth navigation assertions (9/9) + performance/memory/accuracy gate ([`benchmarks/nowinandroid_gate.json`](benchmarks/nowinandroid_gate.json))
-4. Generation of a 250-module Compose + Java + Android synthetic monorepo
-5. 250-module scale ground-truth verification (7/7) + performance gate ([`benchmarks/synth250_gate.json`](benchmarks/synth250_gate.json))
-
-### Multi-Repo Real-World Corpus Suite
-
-Run `knav` against all 6 open-source Android / Kotlin / KMP repos (**NowInAndroid**, **Circuit**, **Metro**, **CatchUp**, **Coil**, **OkHttp**) with per-repo accuracy, startup, RSS, and latency gates:
+runs the workspace tests, a clean release build, NowInAndroid ground truth + performance gate, synthetic generation, and the 250-module scale gate. The multi-repo corpus gate is separate:
 
 ```bash
-./scripts/bench-corpus.sh                  # All 6 repos (auto-clones into gitignored .bench/corpus/)
-./scripts/bench-corpus.sh circuit metro    # Specific repos only
+./scripts/bench-corpus.sh                  # All repos (auto-clones into gitignored .bench/corpus/)
+./scripts/bench-corpus.sh circuit metro    # A subset
 ```
 
----
+## Documentation
 
-## Documentation for Contributors & AI Agents
-
-- **[`AGENTS.md`](AGENTS.md)** — Authoritative engineering & handoff guide for AI coding agents and contributors: crate map, semantic/rename invariants, autocomplete engine, cache versioning (`WORKSPACE_CACHE_VERSION = 12`, `CACHE_FORMAT_VERSION = 14`), Tree-sitter CST & Kotlin `@Metadata` quirks, macOS ARM64 reinstall rule, known boundaries / future roadmap, and test/gate workflows.
-- **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Deep-dive architecture and data flow across all 8 crates and editor integrations.
+- **[`AGENTS.md`](AGENTS.md)** — engineering and handoff guide: crate map, resolution/rename invariants, cache versioning, Tree-sitter and Kotlin `@Metadata` quirks, known boundaries and test workflows.
+- **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — architecture and data flow across the eight crates and editor integrations.
 
 ## License
 
