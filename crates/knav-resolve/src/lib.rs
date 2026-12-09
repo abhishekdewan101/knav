@@ -2400,4 +2400,24 @@ fun use(a: Vec, b: Vec) {
         }
     }
 
+    /// #75: the backward qualifier scanner must be UTF-8-safe when a non-ASCII identifier
+    /// immediately precedes `<...>` or `@label` (previously panicked on a non-char boundary).
+    #[test]
+    fn qualifier_scanner_is_utf8_safe_before_angle_and_at() {
+        // `ééé<Int>(` -- the `super` lookback is 5 bytes wide, which used to land inside `é`.
+        let chain = crate::completion::scan_qualifier_chain_backward("ééé<Int>(", 11);
+        assert!(chain.is_empty(), "unexpected chain: {chain:?}");
+        // `éés@x(` -- the `this@` lookback is 4 bytes wide, which used to land inside `é`.
+        let chain = crate::completion::scan_qualifier_chain_backward("éés@x(", 7);
+        assert_eq!(chain, vec!["x".to_string()]);
+        // Sanity: ASCII forms still work.
+        assert_eq!(
+            crate::completion::scan_qualifier_chain_backward("super<Base>(", 11),
+            vec!["super<Base>".to_string()]
+        );
+        assert_eq!(
+            crate::completion::scan_qualifier_chain_backward("this@Outer.x(", 12),
+            vec!["this@Outer".to_string(), "x".to_string()]
+        );
+    }
 }

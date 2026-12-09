@@ -8405,3 +8405,148 @@ fun use(c: Config): Boolean {
         "shared-import property rename must be rejected instead of half-renaming"
     );
 }
+
+/// Package for `textDocument/signatureHelp`:
+/// #75 UTF-8-safe scanner, #76 generic commas, #77 string templates, #78 binary typealias,
+/// #79 direct invocation of function-typed values.
+#[test]
+fn signature_help_scanner_templates_typealias_and_function_values() {
+    use knav_binary::{BUILTIN_JAR_ID, BinaryClass, BinaryClassKind, BinaryParam};
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/app");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    let src = r#"package com.app
+class Widget(val x: Int)
+typealias W = Widget
+typealias SB = StringBuilder
+class Handler { operator fun invoke(a: Int): String = "" }
+val callback: (Int, String) -> Unit = { _, _ -> }
+fun <A, B> pairOf(a: A, b: B): Pair<A, B> = a to b
+fun target(a: Int, b: String, c: Boolean) {}
+fun valueAndClass(v: Any): String = ""
+fun demo() {
+    target(pairOf<Int, String>(1, "s"), "x", true)
+    target(pairOf<Int, String>(1, "s"), b = "x", c = true)
+    throw AssertionError("expected: ${valueAndClass(1)}")
+    W()
+    SB()
+    callback(1, "s")
+    val h = Handler()
+    h(1)
+    ééé<Int>(1)
+}
+"#;
+    let demo_path = kt.join("Demo.kt");
+    std::fs::write(&demo_path, src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    engine.index.binary.classes.push(BinaryClass {
+        fqn: "java.lang.StringBuilder".to_string(),
+        simple_name: "StringBuilder".to_string(),
+        package: "java.lang".to_string(),
+        kind: BinaryClassKind::Class,
+        super_fqn: None,
+        interfaces: Vec::new(),
+        members: Vec::new(),
+        ctor_params: vec![
+            vec![],
+            vec![BinaryParam {
+                name: String::new(),
+                ty: "String".to_string(),
+                has_default: false,
+                is_vararg: false,
+            }],
+        ],
+        type_params: Vec::new(),
+        typealiases: Vec::new(),
+        jar_id: BUILTIN_JAR_ID,
+    });
+    engine.index.binary.rebuild_maps();
+
+    let uri = path_to_uri(&demo_path).unwrap();
+    let at = |li: usize, needle: &str| -> Position {
+        let line = src.lines().nth(li).unwrap();
+        let bi = line
+            .find(needle)
+            .unwrap_or_else(|| panic!("needle {needle:?} not on line {li}: {line:?}"))
+            + needle.len();
+        Position::new(li as u32, line[..bi].encode_utf16().count() as u32)
+    };
+    let mut sig = |line: u32, character: u32| -> Option<SignatureHelp> {
+        engine.handle_signature_help(SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(line, character),
+            },
+            work_done_progress_params: Default::default(),
+            context: None,
+        })
+    };
+
+    // #76 positional + named: the comma inside `pairOf<Int, String>` must not shift the index.
+    let p = at(10, r#"target(pairOf<Int, String>(1, "s"),"#);
+    let sh = sig(p.line, p.character).expect("positional signature help");
+    assert_eq!(sh.active_parameter, Some(1), "positional active parameter");
+    assert_eq!(
+        sh.signatures[sh.active_signature.unwrap() as usize].label,
+        "fun target(a: Int, b: String, c: Boolean)"
+    );
+
+    let p = at(11, r#"target(pairOf<Int, String>(1, "s"), b ="#);
+    let sh = sig(p.line, p.character).expect("named signature help");
+    assert_eq!(sh.active_parameter, Some(1), "named active parameter");
+
+    // #77 a call inside `${...}` must be the innermost call, not the enclosing AssertionError.
+    let p = at(12, "valueAndClass(");
+    let sh = sig(p.line, p.character).expect("template signature help");
+    assert!(
+        sh.signatures[0].label.contains("valueAndClass"),
+        "expected valueAndClass, got {:?}",
+        sh.signatures[0].label
+    );
+
+    // #78 typealias to workspace and to a binary/JDK type.
+    let p = at(13, "W(");
+    let sh = sig(p.line, p.character).expect("workspace typealias signature help");
+    assert!(sh.signatures[0].label.contains("Widget"));
+    let p = at(14, "SB(");
+    let sh = sig(p.line, p.character).expect("binary typealias signature help");
+    assert!(
+        sh.signatures
+            .iter()
+            .any(|s| s.label.contains("StringBuilder")),
+        "expected StringBuilder constructors, got {:?}",
+        sh.signatures.iter().map(|s| &s.label).collect::<Vec<_>>()
+    );
+
+    // #79 direct invocation of function-typed values.
+    let p = at(15, "callback(");
+    let sh = sig(p.line, p.character).expect("function value signature help");
+    assert!(sh.signatures[0].label.contains("invoke"));
+    assert_eq!(sh.signatures[0].parameters.as_ref().unwrap().len(), 2);
+    let p = at(17, "h(");
+    let sh = sig(p.line, p.character).expect("operator invoke signature help");
+    assert!(
+        sh.signatures[0].label.contains("invoke"),
+        "got {:?}",
+        sh.signatures[0].label
+    );
+
+    // #75 must not panic on a non-ASCII identifier immediately before `<Type>(`.
+    let p = at(18, "ééé<Int>(");
+    let _ = sig(p.line, p.character);
+}

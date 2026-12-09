@@ -1046,7 +1046,7 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
                     before_lt -= 1;
                 }
                 if before_lt >= 5
-                    && &before[before_lt - 5..before_lt] == "super"
+                    && before.get(before_lt - 5..before_lt) == Some("super")
                     && (before_lt == 5 || !is_ident_byte(bytes[before_lt - 6]))
                 {
                     super_angle = Some(format!("super<{inner}>"));
@@ -1076,7 +1076,7 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
         if pos >= 5 && bytes[pos - 1] == b'@' && pos >= 5 {
             let at_pos = pos - 1;
             if at_pos >= 4
-                && &before[at_pos - 4..at_pos] == "this"
+                && before.get(at_pos - 4..at_pos) == Some("this")
                 && (at_pos == 4 || !is_ident_byte(bytes[at_pos - 5]))
             {
                 seg = format!("this@{seg}");
