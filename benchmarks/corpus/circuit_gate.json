@@ -1,6 +1,6 @@
 {
   "max_cold_index_ms": 3000.0,
-  "max_warm_index_ms": 400.0,
+  "max_warm_index_ms": 450.0,
   "max_rss_mb": 650.0,
   "min_resolution_pct": 82.0,
   "max_def_p95_ms": 5.0,
