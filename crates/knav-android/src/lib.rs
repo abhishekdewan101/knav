@@ -1,8 +1,12 @@
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
+
+const ANDROID_NS: &str = "http://schemas.android.com/apk/res/android";
+const TOOLS_NS: &str = "http://schemas.android.com/tools";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ResourceKind {
@@ -107,9 +111,33 @@ pub struct ResourceEntry {
     pub value_preview: Option<String>,
 }
 
+/// A reference to an Android resource from XML (`@string/foo`, `@drawable/bar`, `?attr/baz`,
+/// `@+id/qux`), including `AndroidManifest.xml` and `res/**/*.xml`.
+///
+/// `start_byte..end_byte` covers the whole reference token (e.g. `@string/app_name`) so
+/// `textDocument/references` and go-to-definition can map it back to a precise LSP range.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceReference {
+    pub module_id: u32,
+    pub namespace: Option<String>,
+    pub kind: ResourceKind,
+    pub name: String,
+    pub file: PathBuf,
+    /// 0-based line and column of the reference token.
+    pub line: u32,
+    pub col: u32,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    /// `true` for `@+id/...` declarations.
+    pub is_declaration: bool,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AndroidResourceIndex {
     pub entries: Vec<ResourceEntry>,
+    /// XML references (`@string/foo`, `?attr/bar`, manifest usages, ...), sorted by file/offset.
+    #[serde(default)]
+    pub references: Vec<ResourceReference>,
     /// (kind, name) -> indices into `entries`
     #[serde(skip)]
     by_kind_name: FxHashMap<(ResourceKind, String), Vec<usize>>,
@@ -119,26 +147,63 @@ pub struct AndroidResourceIndex {
     /// All indexed namespaces for O(1) `has_namespace`.
     #[serde(skip)]
     namespaces: FxHashSet<String>,
+    /// (kind, name) -> indices into `references`
+    #[serde(skip)]
+    refs_by_kind_name: FxHashMap<(ResourceKind, String), Vec<usize>>,
+    /// (namespace, kind, name) -> indices into `references`
+    #[serde(skip)]
+    refs_by_ns_kind_name: FxHashMap<(String, ResourceKind, String), Vec<usize>>,
+    /// file -> indices into `references` (sorted by `start_byte`)
+    #[serde(skip)]
+    refs_by_file: FxHashMap<PathBuf, Vec<usize>>,
 }
 
 impl AndroidResourceIndex {
     pub fn build(inputs: &[(u32, Option<String>, Vec<PathBuf>)]) -> Self {
-        let entries: Vec<ResourceEntry> = inputs
+        let collected: Vec<(Vec<ResourceEntry>, Vec<ResourceReference>)> = inputs
             .par_iter()
-            .flat_map(|(mod_id, ns, res_dirs)| {
-                let mut local = Vec::new();
+            .map(|(mod_id, ns, res_dirs)| {
+                let mut entries = Vec::new();
+                let mut references = Vec::new();
                 for res_dir in res_dirs {
-                    index_res_dir(*mod_id, ns.as_deref(), res_dir, &mut local);
+                    index_res_dir(
+                        *mod_id,
+                        ns.as_deref(),
+                        res_dir,
+                        &mut entries,
+                        &mut references,
+                    );
                 }
-                local
+                (entries, references)
             })
             .collect();
 
+        let mut entries = Vec::new();
+        let mut references = Vec::new();
+        for (e, r) in collected {
+            entries.extend(e);
+            references.extend(r);
+        }
+        // The same manifest can be reached from several resource dirs of one module.
+        references.sort_by(|a, b| {
+            a.file
+                .cmp(&b.file)
+                .then(a.start_byte.cmp(&b.start_byte))
+                .then(a.name.cmp(&b.name))
+        });
+        references.dedup_by(|a, b| {
+            a.file == b.file && a.start_byte == b.start_byte && a.kind == b.kind && a.name == b.name
+        });
+
         let mut idx = Self {
             entries,
+            references,
             by_kind_name: FxHashMap::default(),
             by_ns_kind_name: FxHashMap::default(),
             namespaces: FxHashSet::default(),
+            refs_by_kind_name: FxHashMap::default(),
+            refs_by_ns_kind_name: FxHashMap::default(),
+            refs_by_file: FxHashMap::default(),
         };
         idx.rebuild_maps();
         idx
@@ -160,6 +225,26 @@ impl AndroidResourceIndex {
                     .or_default()
                     .push(i);
             }
+        }
+
+        self.refs_by_kind_name.clear();
+        self.refs_by_ns_kind_name.clear();
+        self.refs_by_file.clear();
+        for (i, r) in self.references.iter().enumerate() {
+            self.refs_by_kind_name
+                .entry((r.kind, r.name.clone()))
+                .or_default()
+                .push(i);
+            if let Some(ref ns) = r.namespace {
+                self.refs_by_ns_kind_name
+                    .entry((ns.clone(), r.kind, r.name.clone()))
+                    .or_default()
+                    .push(i);
+            }
+            self.refs_by_file.entry(r.file.clone()).or_default().push(i);
+        }
+        for indices in self.refs_by_file.values_mut() {
+            indices.sort_by_key(|&i| self.references[i].start_byte);
         }
     }
 
@@ -228,6 +313,49 @@ impl AndroidResourceIndex {
         self.entries.len()
     }
 
+    pub fn reference_count(&self) -> usize {
+        self.references.len()
+    }
+
+    /// XML references to `(kind, name)` (`@string/foo`, `?attr/foo`, ...).
+    /// When `strict_namespace` is true only references from that exact namespace are returned.
+    pub fn references_to(
+        &self,
+        namespace: Option<&str>,
+        kind: ResourceKind,
+        name: &str,
+        strict_namespace: bool,
+    ) -> Vec<&ResourceReference> {
+        let indices = if let Some(ns) = namespace {
+            let exact = self
+                .refs_by_ns_kind_name
+                .get(&(ns.to_string(), kind, name.to_string()));
+            if strict_namespace {
+                exact
+            } else {
+                exact.or_else(|| self.refs_by_kind_name.get(&(kind, name.to_string())))
+            }
+        } else {
+            self.refs_by_kind_name.get(&(kind, name.to_string()))
+        };
+        indices
+            .map(|v| v.iter().map(|&i| &self.references[i]).collect())
+            .unwrap_or_default()
+    }
+
+    /// The XML reference covering `byte` in `path` (for go-to-definition from XML).
+    pub fn reference_at(&self, path: &Path, byte: usize) -> Option<&ResourceReference> {
+        let indices = self.refs_by_file.get(path).or_else(|| {
+            let canon = canon_best_effort(path);
+            self.refs_by_file.get(&canon)
+        })?;
+        // Last reference starting at or before `byte` (list is sorted by start offset).
+        let pos = indices.partition_point(|&i| self.references[i].start_byte <= byte);
+        let &i = indices.get(pos.checked_sub(1)?)?;
+        let r = &self.references[i];
+        (byte < r.end_byte).then_some(r)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -236,8 +364,11 @@ impl AndroidResourceIndex {
     pub fn remove_file(&mut self, path: &Path) {
         let canon = canon_best_effort(path);
         let before = self.entries.len();
+        let before_refs = self.references.len();
         self.entries.retain(|e| e.file != path && e.file != canon);
-        if self.entries.len() != before {
+        self.references
+            .retain(|r| r.file != path && r.file != canon);
+        if self.entries.len() != before || self.references.len() != before_refs {
             self.rebuild_maps();
         }
     }
@@ -258,14 +389,19 @@ impl AndroidResourceIndex {
     ) {
         let canon = canon_best_effort(path);
         self.entries.retain(|e| e.file != path && e.file != canon);
+        self.references
+            .retain(|r| r.file != path && r.file != canon);
         if text_override.is_some() || canon.is_file() {
+            let mut new_refs = Vec::new();
             index_single_res_file(
                 module_id,
                 namespace,
                 &canon,
                 text_override,
                 &mut self.entries,
+                &mut new_refs,
             );
+            self.references.extend(new_refs);
         }
         self.rebuild_maps();
     }
@@ -295,14 +431,34 @@ fn canon_best_effort(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+fn read_text<'a>(path: &Path, text_override: Option<&'a str>) -> Option<Cow<'a, str>> {
+    match text_override {
+        Some(t) => Some(Cow::Borrowed(t)),
+        None => std::fs::read_to_string(path).ok().map(Cow::Owned),
+    }
+}
+
 fn index_single_res_file(
     module_id: u32,
     namespace: Option<&str>,
     path: &Path,
     text_override: Option<&str>,
     out: &mut Vec<ResourceEntry>,
+    refs: &mut Vec<ResourceReference>,
 ) {
     let canon = canon_best_effort(path);
+    let is_xml = canon.extension().and_then(|e| e.to_str()) == Some("xml");
+    let file_name = canon.file_name().and_then(|f| f.to_str()).unwrap_or("");
+
+    // Manifest values are references, not resource definitions, but they must be indexed so
+    // `findReferences` on `R.string.app_name` sees `android:label="@string/app_name"`.
+    if file_name == "AndroidManifest.xml" {
+        if let Some(text) = read_text(&canon, text_override) {
+            parse_xml_references(module_id, namespace, &canon, &text, refs);
+        }
+        return;
+    }
+
     let Some(parent_name) = canon.parent().and_then(|p| p.file_name()) else {
         return;
     };
@@ -310,8 +466,11 @@ fn index_single_res_file(
     let base_folder = folder.split('-').next().unwrap_or(&folder);
 
     if base_folder == "values" {
-        if canon.extension().and_then(|e| e.to_str()) == Some("xml") {
-            parse_values_xml(module_id, namespace, &canon, text_override, out);
+        if is_xml {
+            if let Some(text) = read_text(&canon, text_override) {
+                parse_values_xml(module_id, namespace, &canon, &text, out);
+                parse_xml_references(module_id, namespace, &canon, &text, refs);
+            }
         }
         return;
     }
@@ -335,10 +494,15 @@ fn index_single_res_file(
                 });
             }
         }
-        if matches!(base_folder, "layout" | "menu" | "navigation" | "drawable")
-            && canon.extension().and_then(|e| e.to_str()) == Some("xml")
-        {
-            parse_xml_ids(module_id, namespace, &canon, text_override, out);
+    }
+
+    // `@+id/` and `@type/name` references are legal in any XML resource directory
+    // (`layout`, `menu`, `navigation`, `drawable`, `xml`, `animator`, `anim`, `transition`,
+    // `interpolator`, `font`, ...), not just the four originally special-cased folders.
+    if is_xml {
+        if let Some(text) = read_text(&canon, text_override) {
+            parse_xml_ids(module_id, namespace, &canon, &text, out);
+            parse_xml_references(module_id, namespace, &canon, &text, refs);
         }
     }
 }
@@ -348,6 +512,7 @@ fn index_res_dir(
     namespace: Option<&str>,
     res_dir: &Path,
     out: &mut Vec<ResourceEntry>,
+    refs: &mut Vec<ResourceReference>,
 ) {
     if !res_dir.is_dir() {
         return;
@@ -362,7 +527,13 @@ fn index_res_dir(
         if !entry.file_type().is_file() {
             continue;
         }
-        index_single_res_file(module_id, namespace, entry.path(), None, out);
+        index_single_res_file(module_id, namespace, entry.path(), None, out, refs);
+    }
+    // The manifest sits next to `res/` (`.../src/main/res` -> `.../src/main/AndroidManifest.xml`).
+    if let Some(manifest) = res_dir.parent().map(|p| p.join("AndroidManifest.xml")) {
+        if manifest.is_file() {
+            index_single_res_file(module_id, namespace, &manifest, None, out, refs);
+        }
     }
 }
 
@@ -370,24 +541,13 @@ fn parse_values_xml(
     module_id: u32,
     namespace: Option<&str>,
     path: &Path,
-    text_override: Option<&str>,
+    text: &str,
     out: &mut Vec<ResourceEntry>,
 ) {
-    let owned;
-    let text = match text_override {
-        Some(t) => t,
-        None => {
-            let Ok(s) = std::fs::read_to_string(path) else {
-                return;
-            };
-            owned = s;
-            &owned
-        }
-    };
-    let Ok(doc) = roxmltree::Document::parse(&text) else {
+    let Ok(doc) = roxmltree::Document::parse(text) else {
         return;
     };
-    let line_starts = compute_line_starts(&text);
+    let line_starts = compute_line_starts(text);
 
     for node in doc.root_element().children().filter(|n| n.is_element()) {
         let tag = node.tag_name().name();
@@ -489,37 +649,35 @@ fn parse_xml_ids(
     module_id: u32,
     namespace: Option<&str>,
     path: &Path,
-    text_override: Option<&str>,
+    text: &str,
     out: &mut Vec<ResourceEntry>,
 ) {
-    let owned;
-    let text = match text_override {
-        Some(t) => t,
-        None => {
-            let Ok(s) = std::fs::read_to_string(path) else {
-                return;
-            };
-            owned = s;
-            &owned
-        }
-    };
     // Avoid a full XML parse when the file cannot declare any id.
     if !text.contains("@+id/") {
         return;
     }
-    let Ok(doc) = roxmltree::Document::parse(&text) else {
+    let Ok(doc) = roxmltree::Document::parse(text) else {
         return;
     };
-    let line_starts = compute_line_starts(&text);
+    let line_starts = compute_line_starts(text);
 
     for node in doc.descendants().filter(|n| n.is_element()) {
         for attr in node.attributes() {
             // Design-time `tools:` namespace attributes are not real resources.
-            if attr.namespace() == Some("http://schemas.android.com/tools") {
+            if attr.namespace() == Some(TOOLS_NS) {
                 continue;
             }
-            // `@+id/` may appear on ANY attribute (`android:id`, `android:layout_below`, ...)
+            // A bare `id="..."` (or `app:id`) is not the Android id attribute; only
+            // `android:id` declares `R.id`. Other namespaced attributes may still carry
+            // `@+id/` (`android:layout_below="@+id/header"`, `app:...="@+id/x"`).
+            if attr.name() == "id" && attr.namespace() != Some(ANDROID_NS) {
+                continue;
+            }
             if let Some(id_name) = attr.value().strip_prefix("@+id/") {
+                let id_name = id_name.trim();
+                if id_name.is_empty() {
+                    continue;
+                }
                 let (line, col) = offset_to_line_col(&line_starts, node.range().start);
                 out.push(ResourceEntry {
                     module_id,
@@ -534,6 +692,206 @@ fn parse_xml_ids(
             }
         }
     }
+}
+
+/// Index `@type/name`, `@+id/name` and `?attr/name` references in XML text (manifest, layouts,
+/// menus, values, preferences, ...). Framework (`@android:...`) and foreign-package references
+/// are skipped: they cannot resolve to this workspace's `R`.
+fn parse_xml_references(
+    module_id: u32,
+    namespace: Option<&str>,
+    path: &Path,
+    text: &str,
+    out: &mut Vec<ResourceReference>,
+) {
+    if !text.contains('@') && !text.contains('?') {
+        return;
+    }
+    let line_starts = compute_line_starts(text);
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut in_comment = false;
+    while i < bytes.len() {
+        if in_comment {
+            if bytes[i..].starts_with(b"-->") {
+                in_comment = false;
+                i += 3;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i..].starts_with(b"<!--") {
+            in_comment = true;
+            i += 4;
+            continue;
+        }
+        if bytes[i..].starts_with(b"<![CDATA[") {
+            i = text[i + 9..]
+                .find("]]>")
+                .map(|p| i + 9 + p + 3)
+                .unwrap_or(bytes.len());
+            continue;
+        }
+        let b = bytes[i];
+        if b == b'@' || b == b'?' {
+            let prev = if i == 0 { b'>' } else { bytes[i - 1] };
+            let prev_ok = matches!(
+                prev,
+                b'"' | b'\''
+                    | b'>'
+                    | b' '
+                    | b'\t'
+                    | b'\n'
+                    | b'\r'
+                    | b'{'
+                    | b'('
+                    | b','
+                    | b'='
+                    | b'['
+            );
+            // `\@string/foo` is an escaped literal, not a resource reference.
+            let escaped = i > 0 && bytes[i - 1] == b'\\';
+            if prev_ok && !escaped {
+                if let Some((end, kind, name, is_decl)) = scan_reference_token(text, i, namespace) {
+                    // `tools:` design-time attributes are not real resource references.
+                    if enclosing_attribute_name(text, i).is_some_and(|n| n.starts_with("tools:")) {
+                        i = end;
+                        continue;
+                    }
+                    let (line, col) = offset_to_line_col(&line_starts, i);
+                    out.push(ResourceReference {
+                        module_id,
+                        namespace: namespace.map(|s| s.to_string()),
+                        kind,
+                        name,
+                        file: path.to_path_buf(),
+                        line,
+                        col,
+                        start_byte: i,
+                        end_byte: end,
+                        is_declaration: is_decl,
+                    });
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+}
+
+/// Name of the XML attribute whose quoted value contains `pos`, if any.
+fn enclosing_attribute_name(text: &str, pos: usize) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let mut i = pos;
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let between = &text[i + 1..pos];
+                if between.contains('<') || between.contains('>') {
+                    return None;
+                }
+                let mut start = i;
+                // `attr="value"`: skip the `=` (and whitespace) between name and quote.
+                while start > 0
+                    && (bytes[start - 1] == b'=' || bytes[start - 1].is_ascii_whitespace())
+                {
+                    start -= 1;
+                }
+                let name_end = start;
+                while start > 0
+                    && (bytes[start - 1].is_ascii_alphanumeric()
+                        || matches!(bytes[start - 1], b'_' | b':' | b'.' | b'-'))
+                {
+                    start -= 1;
+                }
+                return Some(&text[start..name_end]);
+            }
+            b'<' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parse one `@...` / `?...` token starting at `start`.
+/// Returns `(end_byte, kind, name, is_declaration)` for references that target this workspace.
+fn scan_reference_token(
+    text: &str,
+    start: usize,
+    namespace: Option<&str>,
+) -> Option<(usize, ResourceKind, String, bool)> {
+    let bytes = text.as_bytes();
+    let mut j = start + 1;
+    let mut is_decl = false;
+    if bytes.get(j) == Some(&b'+') {
+        is_decl = true;
+        j += 1;
+    }
+    while j < bytes.len() {
+        let b = bytes[j];
+        if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'/' | b'-' | b'*') {
+            j += 1;
+        } else {
+            break;
+        }
+    }
+    // Trim trailing separator punctuation (e.g. `@string/foo.` at the end of a sentence).
+    while j > start + 1 && matches!(bytes[j - 1], b'.' | b'-' | b':' | b'/') {
+        j -= 1;
+    }
+    let token = &text[start..j];
+    let prefix = token.chars().next()?;
+    let body = &token[1..];
+    if body.is_empty() {
+        return None;
+    }
+
+    if prefix == '@' {
+        let body = body.strip_prefix('+').unwrap_or(body);
+        if body == "null" || body == "empty" || body == "id" {
+            return None;
+        }
+        let (type_part, name) = body.split_once('/')?;
+        let (package, type_name) = match type_part.split_once(':') {
+            Some((pkg, ty)) => (Some(pkg.trim_start_matches('*')), ty),
+            None => (None, type_part),
+        };
+        if let Some(pkg) = package {
+            if pkg == "android" || pkg == "*android" {
+                return None;
+            }
+            if namespace != Some(pkg) {
+                return None;
+            }
+        }
+        if name.is_empty() {
+            return None;
+        }
+        let kind = ResourceKind::from_r_class_name(type_name)?;
+        return Some((j, kind, name.to_string(), is_decl));
+    }
+
+    // `?attr/foo`, `?foo`, `?android:attr/foo`, `?com.example:attr/foo`
+    let (package, rest) = match body.split_once(':') {
+        Some((pkg, rest)) => (Some(pkg.trim_start_matches('*')), rest),
+        None => (None, body),
+    };
+    if let Some(pkg) = package {
+        if pkg == "android" || pkg == "*android" {
+            return None;
+        }
+        if namespace != Some(pkg) {
+            return None;
+        }
+    }
+    let name = rest.strip_prefix("attr/").unwrap_or(rest);
+    if name.is_empty() {
+        return None;
+    }
+    Some((j, ResourceKind::Attr, name.to_string(), false))
 }
 
 fn compute_line_starts(text: &str) -> Vec<usize> {
@@ -710,5 +1068,233 @@ mod tests {
             1
         );
         assert_eq!(idx.lookup(None, ResourceKind::Anim, "fade", &[0]).len(), 1);
+    }
+
+    #[test]
+    fn indexes_ids_from_every_xml_resource_dir() {
+        // Regression for #42: aapt collects `@+id` from any XML resource, not just
+        // layout/menu/navigation/drawable (e.g. preferences in `res/xml` or `res/animator`).
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        for d in [
+            "xml",
+            "animator",
+            "anim",
+            "transition",
+            "interpolator",
+            "font",
+        ] {
+            std::fs::create_dir_all(res.join(d)).unwrap();
+        }
+        std::fs::write(
+            res.join("xml/prefs.xml"),
+            r#"<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+    <Preference android:id="@+id/pref_id" android:key="k"/>
+</PreferenceScreen>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("animator/with_id.xml"),
+            r#"<objectAnimator xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/anim_id"/>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("anim/with_id.xml"),
+            r#"<alpha xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/anim_res_id"/>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("transition/with_id.xml"),
+            r#"<transitionSet xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/transition_id"/>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("interpolator/with_id.xml"),
+            r#"<accelerateInterpolator xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/interpolator_id"/>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("font/font_family.xml"),
+            r#"<font-family xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/font_id"/>"#,
+        )
+        .unwrap();
+
+        let idx = AndroidResourceIndex::build(&[(0, None, vec![res.clone()])]);
+
+        for id in [
+            "pref_id",
+            "anim_id",
+            "anim_res_id",
+            "transition_id",
+            "interpolator_id",
+            "font_id",
+        ] {
+            assert_eq!(
+                idx.lookup(None, ResourceKind::Id, id, &[0]).len(),
+                1,
+                "R.id.{id} must be indexed"
+            );
+        }
+        // `res/animator/with_id.xml` must not leak into R.anim and vice versa.
+        assert!(
+            idx.lookup(None, ResourceKind::Anim, "anim_id", &[0])
+                .is_empty()
+        );
+        assert!(
+            idx.lookup(None, ResourceKind::Animator, "anim_res_id", &[0])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn id_attributes_respect_xml_namespaces() {
+        // Regression for #6: `tools:id` and a bare `id=` are not `R.id`, while `@+id/` on
+        // app-namespace (and other android-namespaced) attributes is a real id declaration.
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        std::fs::create_dir_all(res.join("layout")).unwrap();
+        std::fs::write(
+            res.join("layout/main.xml"),
+            r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/android_id"
+    app:customAttr="@+id/app_id"
+    android:layout_below="@+id/below_id"
+    tools:id="@+id/tools_id"
+    id="@+id/bare_id"/>"#,
+        )
+        .unwrap();
+
+        let idx = AndroidResourceIndex::build(&[(0, None, vec![res.clone()])]);
+        for id in ["android_id", "app_id", "below_id"] {
+            assert_eq!(idx.lookup(None, ResourceKind::Id, id, &[0]).len(), 1);
+        }
+        assert!(
+            idx.lookup(None, ResourceKind::Id, "tools_id", &[0])
+                .is_empty()
+        );
+        assert!(
+            idx.lookup(None, ResourceKind::Id, "bare_id", &[0])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn indexes_xml_resource_references_from_manifest_and_resources() {
+        // Regression for #43: `@string/app_name` in AndroidManifest.xml and layouts must be
+        // part of the reference index so findReferences on R.string.app_name is bidirectional.
+        let tmp = tempdir().unwrap();
+        let main = tmp.path().join("app/src/main");
+        let res = main.join("res");
+        for d in ["values", "layout"] {
+            std::fs::create_dir_all(res.join(d)).unwrap();
+        }
+        let manifest_text = r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher"/>
+</manifest>"#;
+        std::fs::write(main.join("AndroidManifest.xml"), manifest_text).unwrap();
+        std::fs::write(
+            res.join("values/strings.xml"),
+            r#"<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="app_name">Now in Android</string>
+    <color name="brand_alias">@color/brand</color>
+    <string name="tools_only" tools:ignore="@string/ignored_by_tools">x</string>
+</resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("layout/main.xml"),
+            r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:text="@string/app_name"
+    android:background="?attr/colorPrimary"
+    tools:text="@string/tools_fake"
+    android:hint="@android:string/ok"/>"#,
+        )
+        .unwrap();
+
+        let idx = AndroidResourceIndex::build(&[(0, Some("com.example".to_string()), vec![res])]);
+
+        let app_name =
+            idx.references_to(Some("com.example"), ResourceKind::String, "app_name", true);
+        assert_eq!(app_name.len(), 2, "manifest + layout: {app_name:?}");
+        assert!(
+            app_name
+                .iter()
+                .any(|r| r.file.ends_with("AndroidManifest.xml"))
+        );
+        assert!(app_name.iter().any(|r| r.file.ends_with("layout/main.xml")));
+        assert!(
+            app_name
+                .iter()
+                .all(|r| r.namespace.as_deref() == Some("com.example"))
+        );
+
+        let manifest_ref = app_name
+            .iter()
+            .find(|r| r.file.ends_with("AndroidManifest.xml"))
+            .unwrap();
+        assert_eq!(manifest_ref.line, 1);
+        assert_eq!(
+            &manifest_text[manifest_ref.start_byte..manifest_ref.end_byte],
+            "@string/app_name"
+        );
+        let at = idx
+            .reference_at(&manifest_ref.file, manifest_ref.start_byte + 2)
+            .expect("go-to-definition from an XML reference");
+        assert_eq!(at.kind, ResourceKind::String);
+        assert_eq!(at.name, "app_name");
+
+        assert_eq!(
+            idx.references_to(None, ResourceKind::Color, "brand", false)
+                .len(),
+            1
+        );
+        assert_eq!(
+            idx.references_to(None, ResourceKind::Attr, "colorPrimary", false)
+                .len(),
+            1
+        );
+        assert_eq!(
+            idx.references_to(None, ResourceKind::Mipmap, "ic_launcher", false)
+                .len(),
+            1
+        );
+        // `tools:` attributes are design-time only; framework refs are not workspace refs.
+        assert!(
+            idx.references_to(None, ResourceKind::String, "tools_fake", false)
+                .is_empty()
+        );
+        assert!(
+            idx.references_to(None, ResourceKind::String, "ignored_by_tools", false)
+                .is_empty()
+        );
+        assert!(
+            idx.references_to(None, ResourceKind::String, "ok", false)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn namespaces_are_indexed_for_root_and_aliased_r() {
+        // Regression for #7: root `R` / `import ... R as AppR` need O(1) has_namespace.
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        std::fs::create_dir_all(res.join("values")).unwrap();
+        std::fs::write(
+            res.join("values/strings.xml"),
+            "<resources><string name=\"x\">x</string></resources>",
+        )
+        .unwrap();
+        let idx =
+            AndroidResourceIndex::build(&[(0, Some("com.example.app".to_string()), vec![res])]);
+        assert!(idx.has_namespace("com.example.app"));
+        assert!(!idx.has_namespace("com.other"));
+        // Non-transitive namespace lookup keeps `com.other` from seeing `com.example.app`.
+        assert!(
+            idx.lookup_with_mode(Some("com.other"), ResourceKind::String, "x", &[0], true)
+                .is_empty()
+        );
     }
 }
