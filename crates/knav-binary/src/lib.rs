@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use zip::ZipArchive;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,15 +51,15 @@ pub const BUILTIN_JAR_ID: u32 = u32::MAX;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BinaryMemberParams {
-    pub types: Box<[Box<str>]>,
-    pub names: Box<[Box<str>]>,
+    pub types: Box<[Arc<str>]>,
+    pub names: Box<[Arc<str>]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BinaryMember {
-    pub name: Box<str>,
-    pub return_type: Box<str>,
-    pub receiver_type: Option<Box<str>>,
+    pub name: Arc<str>,
+    pub return_type: Arc<str>,
+    pub receiver_type: Option<Arc<str>>,
     pub params: Option<Box<BinaryMemberParams>>,
     #[serde(default)]
     pub param_defaults_mask: u64,
@@ -71,7 +72,7 @@ pub struct BinaryMember {
 impl BinaryMember {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        name: impl Into<Box<str>>,
+        name: impl Into<Arc<str>>,
         is_method: bool,
         is_static: bool,
         is_suspend: bool,
@@ -82,7 +83,7 @@ impl BinaryMember {
         param_types: Vec<String>,
         param_names: Vec<String>,
         param_defaults: &[bool],
-        return_type: impl Into<Box<str>>,
+        return_type: impl Into<Arc<str>>,
     ) -> Self {
         let mut flags = 0u8;
         if is_method {
@@ -115,18 +116,18 @@ impl BinaryMember {
             Some(Box::new(BinaryMemberParams {
                 types: param_types
                     .into_iter()
-                    .map(String::into_boxed_str)
+                    .map(Arc::<str>::from)
                     .collect(),
                 names: param_names
                     .into_iter()
-                    .map(String::into_boxed_str)
+                    .map(Arc::<str>::from)
                     .collect(),
             }))
         };
         Self {
             name: name.into(),
             return_type: return_type.into(),
-            receiver_type: receiver_type.map(String::into_boxed_str),
+            receiver_type: receiver_type.map(Arc::<str>::from),
             params,
             param_defaults_mask: mask,
             vararg_mask: 0,
@@ -178,12 +179,12 @@ impl BinaryMember {
     }
 
     #[inline]
-    pub fn param_types(&self) -> &[Box<str>] {
+    pub fn param_types(&self) -> &[Arc<str>] {
         self.params.as_deref().map_or(&[], |p| &p.types)
     }
 
     #[inline]
-    pub fn param_names(&self) -> &[Box<str>] {
+    pub fn param_names(&self) -> &[Arc<str>] {
         self.params.as_deref().map_or(&[], |p| &p.names)
     }
 
@@ -457,7 +458,7 @@ struct CachedJarDataRef<'a> {
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 16;
+const CACHE_FORMAT_VERSION: u32 = 17;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -581,6 +582,7 @@ impl BinaryIndex {
         // Merge members of the real JDK/stdlib classes mapped onto synthetic Kotlin builtins
         // (`kotlin.collections.List` <- `java.util.List`) instead of shadowing them (#47).
         merge_mapped_jvm_members(&mut self.classes);
+        intern_member_strings(&mut self.classes);
 
         let mut top_pkgs: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
         let mut sub_pkgs_set: FxHashMap<String, rustc_hash::FxHashSet<String>> =
@@ -1789,7 +1791,46 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
         });
     }
 
+    // Deduplicate the heavily repeated member type/name strings (`Unit`, `Int`, `String`,
+    // `Modifier`, `Composer`, parameter names, ...) inside this JAR before handing the
+    // classes back to the parallel collector, keeping the cold-index peak footprint low.
+    intern_member_strings(&mut out);
+
     out
+}
+
+/// Deduplicate `BinaryMember` strings via reference-counted interning.
+///
+/// A typical Android/Compose classpath has ~700k parameters but only tens of thousands
+/// of distinct type spellings, so sharing one `Arc<str>` per distinct spelling removes
+/// millions of duplicate heap allocations without changing any lookup semantics.
+fn intern_member_strings(classes: &mut [BinaryClass]) {
+    let mut pool: FxHashMap<Arc<str>, Arc<str>> = FxHashMap::default();
+    fn intern(pool: &mut FxHashMap<Arc<str>, Arc<str>>, s: &mut Arc<str>) {
+        match pool.get(s.as_ref()) {
+            Some(existing) => *s = existing.clone(),
+            None => {
+                pool.insert(s.clone(), s.clone());
+            }
+        }
+    }
+    for cls in classes {
+        for m in &mut cls.members {
+            intern(&mut pool, &mut m.name);
+            intern(&mut pool, &mut m.return_type);
+            if let Some(recv) = &mut m.receiver_type {
+                intern(&mut pool, recv);
+            }
+            if let Some(params) = &mut m.params {
+                for ty in params.types.iter_mut() {
+                    intern(&mut pool, ty);
+                }
+                for name in params.names.iter_mut() {
+                    intern(&mut pool, name);
+                }
+            }
+        }
+    }
 }
 
 fn erased_simple_name(ty: &str) -> &str {
@@ -3478,6 +3519,65 @@ mod tests {
             idx.lookup_subpackages("android")
                 .iter()
                 .any(|p| &**p == "app")
+        );
+    }
+
+    #[test]
+    fn binary_member_strings_are_interned() {
+        let member = || {
+            BinaryMember::new(
+                "padding",
+                true,
+                false,
+                false,
+                true,
+                false,
+                false,
+                Some("androidx.compose.ui.Modifier".to_string()),
+                vec!["androidx.compose.ui.unit.Dp".to_string()],
+                vec!["all".to_string()],
+                &[],
+                "androidx.compose.ui.Modifier",
+            )
+        };
+        let cls = BinaryClass {
+            fqn: "androidx.compose.foundation.layout.PaddingKt".to_string(),
+            simple_name: "PaddingKt".to_string(),
+            package: "androidx.compose.foundation.layout".to_string(),
+            kind: BinaryClassKind::FileFacade,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![member(), member()],
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: BUILTIN_JAR_ID,
+        };
+        let mut idx = BinaryIndex {
+            classes: vec![cls],
+            ..BinaryIndex::default()
+        };
+        idx.rebuild_maps();
+        let (a, b) = (&idx.classes[0].members[0], &idx.classes[0].members[1]);
+        assert!(
+            Arc::ptr_eq(&a.name, &b.name),
+            "member names must share one allocation"
+        );
+        assert!(
+            Arc::ptr_eq(&a.return_type, &b.return_type),
+            "member return types must share one allocation"
+        );
+        assert!(
+            Arc::ptr_eq(a.receiver_type.as_ref().unwrap(), b.receiver_type.as_ref().unwrap()),
+            "receiver types must share one allocation"
+        );
+        assert!(
+            Arc::ptr_eq(&a.param_types()[0], &b.param_types()[0]),
+            "parameter types must share one allocation"
+        );
+        assert!(
+            Arc::ptr_eq(&a.param_names()[0], &b.param_names()[0]),
+            "parameter names must share one allocation"
         );
     }
 
