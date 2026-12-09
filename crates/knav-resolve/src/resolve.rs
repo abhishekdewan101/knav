@@ -182,6 +182,21 @@ pub fn resolve_occurrence_with_mode(
                     && imp.span.contains_byte(occ.span.start_byte)
             })
             .map(|imp| imp.path.clone());
+        // `R` segments of imports (`import pkg.R`, `import pkg.R as AppR`) navigate to the
+        // Android namespace instead of an unindexed generated class.
+        if occ.name == "R" && !occ.qualifier_chain.is_empty() {
+            let ns = occ.qualifier_chain.join(".");
+            if let Some(ns) = android_r_namespace(idx, &ns) {
+                return Some(ResolvedTarget::AndroidNamespace { namespace: ns });
+            }
+        }
+        if let Some(path) = aliased_path.as_deref() {
+            if let Some(ns) = path.strip_suffix(".R") {
+                if let Some(ns) = android_r_namespace(idx, ns) {
+                    return Some(ResolvedTarget::AndroidNamespace { namespace: ns });
+                }
+            }
+        }
         let fqn = if let Some(path) = aliased_path {
             path
         } else if occ.qualifier_chain.is_empty() {
@@ -632,6 +647,25 @@ fn lenient_binary_named_arg_fallback(
     None
 }
 
+/// Resolve `R` for `ns` without hijacking a real `R` class. Only namespaces that belong to a
+/// workspace Android module (or have indexed resources) qualify, so `android.R` is never chosen.
+fn android_r_namespace(idx: &WorkspaceIndex, ns: &str) -> Option<String> {
+    if ns.is_empty() {
+        return None;
+    }
+    let r_fqn = format!("{ns}.R");
+    if idx.binary.lookup_fqn(&r_fqn).is_some() || idx.fqn_to_decls.contains_key(&r_fqn) {
+        return None;
+    }
+    let known = idx.android_res.has_namespace(ns)
+        || idx
+            .project
+            .modules
+            .iter()
+            .any(|m| m.namespace.as_deref() == Some(ns));
+    known.then(|| ns.to_string())
+}
+
 fn try_resolve_android_resource(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -698,6 +732,14 @@ fn try_resolve_android_resource(
         return None;
     }
 
+    // Case R-root: the `R` segment of a fully-qualified chain (`com.ex.R.string.foo`).
+    if occ.name == "R" {
+        let ns = chain.join(".");
+        if let Some(ns) = android_r_namespace(idx, &ns) {
+            return Some(ResolvedTarget::AndroidNamespace { namespace: ns });
+        }
+    }
+
     // Case A: `R.<kind>` itself (e.g. hovering on `string` in `R.string.app_name`)
     if chain.len() >= 1 && ResourceKind::from_r_class_name(&occ.name).is_some() {
         let prev = chain.last().map(|s| s.as_str()).unwrap_or("");
@@ -740,7 +782,7 @@ fn try_resolve_android_resource(
                             kind,
                             &occ.name,
                             &preferred,
-                            true,
+                            idx.android_res.has_namespace(prefix),
                         );
                         if !entries.is_empty() {
                             return Some(ResolvedTarget::AndroidResource {
@@ -781,7 +823,11 @@ fn try_resolve_android_resource(
         return None;
     }
 
-    let strict_ns = explicit_ns.is_some();
+    // Stay strict only when the namespace actually owns indexed resources; otherwise the
+    // module namespace is not statically known and entries carry `namespace: None`.
+    let strict_ns = explicit_ns
+        .as_deref()
+        .is_some_and(|ns| idx.android_res.has_namespace(ns));
     let ns = explicit_ns.as_deref().or_else(|| {
         idx.project
             .module(file.module_id)

@@ -2744,4 +2744,203 @@ public class User {
         );
     }
 
+    /// #41: `R` import segments and fully-qualified `pkg.R` chains resolve to the Android
+    /// namespace instead of staying unresolved (generated `R` classes are not indexed).
+    #[test]
+    fn qualified_and_imported_r_resolve_to_android_namespace() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/com/ex/app");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { namespace = "com.ex.app" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values/strings.xml"),
+            r#"<resources><string name="app_name">App</string></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            kt.join("Imported.kt"),
+            "package com.ex.app.ui\nimport com.ex.app.R\nfun a() = R.string.app_name\n",
+        )
+        .unwrap();
+        std::fs::write(
+            kt.join("Qualified.kt"),
+            "package com.ex.app.ui\nfun b() = com.ex.app.R.string.app_name\n",
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let imported = idx
+            .file_id_for_path(&kt.join("Imported.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            imported,
+            "R",
+            Some(knav_syntax::OccKind::ImportRef),
+            Some("com"),
+            0,
+        );
+        assert!(
+            matches!(resolve_at(&idx, imported, line, col), Some(ResolvedTarget::AndroidNamespace { ref namespace }) if namespace == "com.ex.app"),
+            "import R: {:?}",
+            resolve_at(&idx, imported, line, col)
+        );
+
+        let qualified = idx
+            .file_id_for_path(&kt.join("Qualified.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(&idx, qualified, "R", None, Some("com"), 0);
+        assert!(
+            matches!(resolve_at(&idx, qualified, line, col), Some(ResolvedTarget::AndroidNamespace { ref namespace }) if namespace == "com.ex.app"),
+            "fully-qualified R: {:?}",
+            resolve_at(&idx, qualified, line, col)
+        );
+    }
+
+    /// #58: with `import pkg.R` and a module whose Gradle namespace is not statically known,
+    /// `R.string.<name>` must still find the module's XML resources (never `android.R`).
+    #[test]
+    fn imported_r_leaves_resolve_when_module_namespace_is_unknown() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/org/schabi/newpipe");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { compileSdk = 35 }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values/strings.xml"),
+            r#"<resources><string name="ok">OK</string><string name="missions_header_pending">Pending</string></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            kt.join("MissionAdapter.kt"),
+            "package org.schabi.newpipe.ui\nimport org.schabi.newpipe.R\nfun f() = R.string.ok\nfun g() = R.string.missions_header_pending\n",
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx
+            .file_id_for_path(&kt.join("MissionAdapter.kt"))
+            .unwrap();
+
+        for name in ["ok", "missions_header_pending"] {
+            let (line, col) = occ_pos(&idx, fid, name, None, Some("R"), 0);
+            match resolve_at(&idx, fid, line, col) {
+                Some(ResolvedTarget::AndroidResource { entries, .. }) => {
+                    assert!(
+                        entries.iter().any(|e| e.file.ends_with("strings.xml")),
+                        "{name} did not resolve to strings.xml: {entries:?}"
+                    );
+                }
+                other => panic!("expected AndroidResource for {name}, got {other:?}"),
+            }
+        }
+
+        // #7: an aliased `R` root (`import ...R as AppR`) navigates to the namespace, and its
+        // resource leaves resolve even when the module namespace is unknown.
+        std::fs::write(
+            kt.join("Aliased.kt"),
+            "package org.schabi.newpipe.ui\nimport org.schabi.newpipe.R as AppR\nfun h() = AppR.string.ok\n",
+        )
+        .unwrap();
+        let aidx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let afid = aidx
+            .file_id_for_path(&kt.join("Aliased.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(&aidx, afid, "AppR", None, None, 1);
+        assert!(
+            matches!(resolve_at(&aidx, afid, line, col), Some(ResolvedTarget::AndroidNamespace { ref namespace }) if namespace == "org.schabi.newpipe"),
+            "aliased R root: {:?}",
+            resolve_at(&aidx, afid, line, col)
+        );
+        let (line, col) = occ_pos(&aidx, afid, "ok", None, Some("AppR"), 0);
+        assert!(
+            matches!(resolve_at(&aidx, afid, line, col), Some(ResolvedTarget::AndroidResource { ref entries, .. }) if entries.iter().any(|e| e.file.ends_with("strings.xml"))),
+            "aliased R.string.ok: {:?}",
+            resolve_at(&aidx, afid, line, col)
+        );
+    }
+
+    /// #122: AGP's built-in `BuildConfig` fields exist even with no custom `buildConfigField`s.
+    #[test]
+    fn build_config_builtin_fields_resolve() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/com/ex/app");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { namespace = "com.ex.app" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            kt.join("UsesBuildConfig.kt"),
+            "package com.ex.app\nfun f() = BuildConfig.DEBUG\nfun g() = BuildConfig.VERSION_NAME\n",
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx
+            .file_id_for_path(&kt.join("UsesBuildConfig.kt"))
+            .unwrap();
+
+        let (line, col) = occ_pos(&idx, fid, "BuildConfig", None, None, 0);
+        assert!(
+            matches!(resolve_at(&idx, fid, line, col), Some(ResolvedTarget::BinarySymbol { ref fqn, .. }) if fqn == "com.ex.app.BuildConfig"),
+            "BuildConfig root: {:?}",
+            resolve_at(&idx, fid, line, col)
+        );
+        for name in ["DEBUG", "VERSION_NAME"] {
+            let (line, col) = occ_pos(&idx, fid, name, None, Some("BuildConfig"), 0);
+            assert!(
+                matches!(resolve_at(&idx, fid, line, col), Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name }) if fqn == "com.ex.app.BuildConfig" && member_name.as_deref() == Some(name)),
+                "BuildConfig.{name}: {:?}",
+                resolve_at(&idx, fid, line, col)
+            );
+        }
+    }
+
 }
