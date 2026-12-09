@@ -2929,6 +2929,11 @@ fn infer_root_segment_type(
         return Some((TypeExpr::parse(inner), false));
     }
 
+    // Synthetic literal receiver segment from `scan_qualifier_chain_backward` (`"x".`, `'c'.`).
+    if let Some(lit_ty) = seg.strip_prefix("(lit:").and_then(|s| s.strip_suffix(')')) {
+        return Some((TypeExpr::parse(lit_ty), false));
+    }
+
     // 0 & 1. Local variable / parameter / smart-cast narrowing (respecting inner shadowing & ctor-param scope!)
     let local_in_scope = find_local_in_scope_for(file, seg, at_byte, enclosing);
     if let Some(sc) = find_smart_cast(&file.summary.smart_casts, seg, at_byte) {
