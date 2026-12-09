@@ -1780,6 +1780,37 @@ fun use() { Date.getInstance() }
         );
     }
 
+    /// #24: an unimported cross-package extension `fun <T> T.check(...)` must never shadow an
+    /// explicitly imported `check(...)` inside a class (enclosing-type extension lookup must
+    /// enforce strict imports).
+    #[test]
+    fn unimported_extension_does_not_shadow_imported_function_in_class() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/q/Checks.kt",
+                "package q\n\nfun check(flag: Boolean): Int = if (flag) 1 else 0\n",
+            ),
+            (
+                "app/src/main/kotlin/r/Ext.kt",
+                "package r\n\nfun <T> T.check(flag: Boolean) {}\n",
+            ),
+            (
+                "app/src/main/kotlin/p/Host.kt",
+                "package p\n\nimport q.check\n\nclass Host {\n    fun use() {\n        check(true)\n    }\n}\n",
+            ),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Host.kt"))
+            .unwrap();
+        // Occurrence 0 is the `check` import reference, occurrence 1 is the call site.
+        match resolve_nth(&idx, fid, "check", 1) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "q.check", "unimported r.check shadowed q.check")
+            }
+            other => panic!("expected q.check, got {other:?}"),
+        }
+    }
+
     /// #60: an explicit import that cannot be resolved must not fall back to an unrelated
     /// same-named binary symbol in another package.
     #[test]

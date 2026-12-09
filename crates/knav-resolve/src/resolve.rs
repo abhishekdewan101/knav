@@ -1268,10 +1268,10 @@ fn resolve_qualified(
         mode,
         0,
     );
-    let recv_type = recv_info.as_ref().map(|(t, _)| t.clone());
+    let recv_type = recv_info.as_ref().map(|(t, _)| t);
     let recv_is_type_ref = recv_info.as_ref().map_or(false, |(_, is_tr)| *is_tr);
     let recv_static_only = recv_is_type_ref && occ.kind != OccKind::CallableRef;
-    if let Some(ref rt) = recv_type {
+    if let Some(rt) = recv_type {
         if let Some(target) = resolve_member_on_type_ex(
             idx,
             file_id,
@@ -4791,10 +4791,10 @@ fn resolve_extension_by_name(
 ) -> Option<DeclId> {
     let file = idx.file(file_id);
     let cands = idx.extension_by_name.get(name)?;
-    let recv_names =
-        recv_type.map(|t| collect_receiver_simple_names(idx, file_id, from_enclosing, t));
-    let inst_chain = enclosing_instance_type_chain(idx, file_id, from_enclosing);
-    let all_enc_types = enclosing_type_chain(idx, file_id, from_enclosing);
+    // These are only needed for receiver-typed / member extensions. Compute them lazily so
+    // plain top-level extension lookups do not walk the enclosing-type chain on every call.
+    let mut recv_names: Option<Option<Vec<String>>> = None;
+    let mut scope_chains: Option<(Vec<DeclId>, Vec<DeclId>)> = None;
 
     let mut matching: Vec<(DeclId, u8, bool)> = Vec::new();
     for &cid in cands {
@@ -4812,6 +4812,12 @@ fn resolve_extension_by_name(
         let mut is_in_dispatch_scope = false;
         let mut owner_fqn_for_wildcard: Option<&str> = None;
         if let Some(pidx) = d.parent_idx {
+            let (inst_chain, all_enc_types) = scope_chains.get_or_insert_with(|| {
+                (
+                    enclosing_instance_type_chain(idx, file_id, from_enclosing),
+                    enclosing_type_chain(idx, file_id, from_enclosing),
+                )
+            });
             let owner = DeclId {
                 file: cid.file,
                 idx: pidx,
@@ -4847,8 +4853,13 @@ fn resolve_extension_by_name(
         }
 
         let mut match_rank = 0u8;
-        if let Some(ref rnames) = recv_names {
-            if let Some(ref ext_recv) = d.receiver_type {
+        if let Some(ext_recv) = d.receiver_type.as_ref() {
+            let rnames = recv_names
+                .get_or_insert_with(|| {
+                    recv_type.map(|t| collect_receiver_simple_names(idx, file_id, from_enclosing, t))
+                })
+                .as_ref();
+            if let Some(rnames) = rnames {
                 let Some(rank) = ext_receiver_matches(
                     idx,
                     Some(cid.file),
