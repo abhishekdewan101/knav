@@ -7899,3 +7899,509 @@ fun test() {
         "invoke named arg missed: {ilabels:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Rename-safety / reference-correctness package (#19 #20 #107 #108 #109 #112
+// #115 #116 #119)
+// ---------------------------------------------------------------------------
+
+fn pos_in(src: &str, line_substr: &str, needle: &str) -> (u32, u32) {
+    for (i, line) in src.lines().enumerate() {
+        if line.contains(line_substr) {
+            let col = line.find(needle).unwrap_or_else(|| {
+                panic!("needle {needle:?} not on line {line:?}")
+            });
+            return (i as u32, col as u32);
+        }
+    }
+    panic!("line containing {line_substr:?} not found")
+}
+
+fn open_single(root: &std::path::Path, rel: &str) -> LspEngine {
+    std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/p")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/java/p")).unwrap();
+    let _ = rel;
+    LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap()
+}
+
+/// #20: a generic supertype's override family must not absorb a non-override sibling overload,
+/// so rename is rejected instead of renaming both methods together.
+#[test]
+fn pkg_generic_supertype_override_family_does_not_merge_sibling_overload() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let _engine = open_single(root, "app/src/main/kotlin/p/Handler.kt");
+    let src = r#"package p
+
+interface Handler<T> { fun handle(v: T) }
+class StringHandler : Handler<String> {
+    override fun handle(v: String) {}
+    fun handle(v: Int) {}
+}
+"#;
+    let path = root.join("app/src/main/kotlin/p/Handler.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (l, c) = pos_in(src, "override fun handle", "handle");
+    assert!(
+        plan_rename(&engine.index, fid, l, c, "handleString").is_err(),
+        "same-arity sibling overload must block rename"
+    );
+}
+
+/// #119/#108: call syntax must bind a function (not a same-named non-callable property), and
+/// renaming the property must never rewrite the call site.
+#[test]
+fn pkg_call_prefers_function_over_property() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/p/Collide.kt");
+    let src = r#"package p
+
+val foo = 1
+fun foo() = 2
+
+fun useFoo() {
+    val a = foo
+    val b = foo()
+}
+"#;
+    let path = root.join("app/src/main/kotlin/p/Collide.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (cl, cc) = pos_in(src, "val b = foo()", "foo");
+    match resolve_at_with_mode(&engine.index, fid, cl, cc, ResolveMode::Strict) {
+        Some(ResolvedTarget::WorkspaceDecl(did)) => {
+            assert_eq!(engine.index.decl(did).kind, DeclKind::Function)
+        }
+        other => panic!("expected function call target, got {other:?}"),
+    }
+    let (pl, pc) = pos_in(src, "val foo = 1", "foo");
+    let edits = plan_rename(&engine.index, fid, pl, pc, "bar").unwrap();
+    assert!(
+        edits.iter().all(|e| e.span.start_line != cl),
+        "property rename rewrote the call: {edits:?}"
+    );
+}
+
+/// #115: Strict extension lookup must not bind an arbitrary same-name extension when the
+/// receiver type is unknown; rename of `Int.only` must not touch `"x".only()`.
+#[test]
+fn pkg_strict_extension_lookup_does_not_cross_unknown_receivers() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/p/Only.kt");
+    let src = r#"package p
+
+fun Int.only(): Int = this
+fun String.only(): Int = length
+
+fun useOnly() {
+    val a = "x".only()
+    val b = 1.only()
+    val c = 2.only()
+}
+"#;
+    let path = root.join("app/src/main/kotlin/p/Only.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (sl, sc) = pos_in(src, "val a = \"x\".only()", "only");
+    match resolve_at_with_mode(&engine.index, fid, sl, sc, ResolveMode::Strict) {
+        Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+            engine.index.decl(did).receiver_type.as_deref(),
+            Some("String"),
+            "String literal call must bind String.only"
+        ),
+        other => panic!("unexpected String-literal target: {other:?}"),
+    }
+    let (il, ic) = pos_in(src, "fun Int.only", "only");
+    let edits = plan_rename(&engine.index, fid, il, ic, "intOnly").unwrap();
+    assert!(
+        edits.iter().all(|e| e.span.start_line != sl),
+        "Int.only rename crossed the String receiver: {edits:?}"
+    );
+}
+
+/// #19: named-argument lookup must use the resolved receiver, never a disjoint-receiver sibling.
+#[test]
+fn pkg_named_arg_uses_resolved_receiver() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/p/Fmt.kt");
+    let src = r#"package p
+
+fun Int.fmt(width: Int) = width
+fun String.fmt(width: Int) = width
+fun useString(s: String) { s.fmt(width = 4) }
+fun useInt(i: Int) { i.fmt(width = 5) }
+"#;
+    let path = root.join("app/src/main/kotlin/p/Fmt.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (al, ac) = pos_in(src, "fun Int.fmt", "width");
+    let edits = plan_rename(&engine.index, fid, al, ac, "pad").unwrap();
+    let string_line = src
+        .lines()
+        .position(|l| l.contains("s.fmt(width"))
+        .unwrap() as u32;
+    assert!(
+        edits.iter().all(|e| e.span.start_line != string_line),
+        "Int.fmt parameter rename corrupted String.fmt call: {edits:?}"
+    );
+}
+
+/// #109: secondary-constructor named arguments resolve in Strict mode and participate in rename.
+#[test]
+fn pkg_secondary_constructor_named_arg_rename() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/p/Sec.kt");
+    let src = r#"package p
+
+class Sec {
+    constructor(name: String) {
+        println(name)
+    }
+}
+
+fun makeSec() = Sec(name = "x")
+"#;
+    let path = root.join("app/src/main/kotlin/p/Sec.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    let (nl, nc) = pos_in(src, "Sec(name =", "name");
+    assert!(
+        knav_resolve::can_rename_at(&engine.index, fid, nl, nc).is_ok(),
+        "prepareRename at a secondary-ctor named argument must be non-null"
+    );
+    let (pl, pc) = pos_in(src, "constructor(name", "name");
+    let edits = plan_rename(&engine.index, fid, pl, pc, "label").unwrap();
+    assert!(
+        edits.iter().any(|e| e.span.start_line == nl),
+        "named argument site was not renamed: {edits:?}"
+    );
+}
+
+/// #112: operator/convention functions cannot be renamed safely (convention call sites are
+/// invisible to the occurrence graph), so rename must be rejected for `plus`, `get`,
+/// `component1`, and `iterator`.
+#[test]
+fn pkg_operator_function_rename_is_rejected() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/p/Vec.kt");
+    let src = r#"package p
+
+class Vec(val x: Int, val y: Int) {
+    operator fun plus(o: Vec): Vec = Vec(x + o.x, y + o.y)
+    operator fun get(i: Int): Int = if (i == 0) x else y
+    operator fun component1(): Int = x
+    operator fun iterator(): Iterator<Int> = listOf(x, y).iterator()
+}
+
+fun use(a: Vec, b: Vec) {
+    val c = a + b
+    val d = a[0]
+    val (p, q) = a
+    for (item in a) { println(item) }
+}
+"#;
+    let path = root.join("app/src/main/kotlin/p/Vec.kt");
+    std::fs::write(&path, src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    for (line_substr, needle) in [
+        ("operator fun plus", "plus"),
+        ("operator fun get", "get"),
+        ("operator fun component1", "component1"),
+        ("operator fun iterator", "iterator"),
+    ] {
+        let (l, c) = pos_in(src, line_substr, needle);
+        assert!(
+            plan_rename(&engine.index, fid, l, c, "renamed").is_err(),
+            "operator `{needle}` rename must be rejected"
+        );
+    }
+}
+
+/// #116: Java anonymous class body members belong to an anonymous subtype, so references,
+/// implementations, and rename all see the anonymous override.
+#[test]
+fn pkg_java_anonymous_class_body_is_a_type() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/java/p/JavaAnon.java");
+    std::fs::write(
+        root.join("app/src/main/java/p/JavaShape.java"),
+        r#"package p;
+
+public interface JavaShape {
+    double area();
+}
+"#,
+    )
+    .unwrap();
+    let anon = r#"package p;
+
+public class JavaAnon {
+    public JavaShape make() {
+        return new JavaShape() {
+            @Override
+            public double area() { return 3.0; }
+        };
+    }
+}
+"#;
+    let anon_path = root.join("app/src/main/java/p/JavaAnon.java");
+    std::fs::write(&anon_path, anon).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let shape_path = root.join("app/src/main/java/p/JavaShape.java");
+    let sfid = engine.index.file_id_for_path(&shape_path).unwrap();
+    let afid = engine.index.file_id_for_path(&anon_path).unwrap();
+    let shape_src = "package p;\n\npublic interface JavaShape {\n    double area();\n}\n";
+    let (sl, sc) = pos_in(shape_src, "double area", "area");
+    let refs = find_references(&engine.index, sfid, sl, sc, true);
+    assert!(
+        refs.iter().any(|r| r.file_id == afid),
+        "anonymous override missing from references: {refs:?}"
+    );
+    let impls = find_implementations(&engine.index, sfid, sl, sc);
+    assert!(
+        impls.iter().any(|&d| {
+            engine.index.decl(d).name == "area" && d.file == afid
+        }),
+        "anonymous override missing from implementations: {impls:?}"
+    );
+    let edits = plan_rename(&engine.index, sfid, sl, sc, "size").unwrap();
+    assert!(
+        edits
+            .iter()
+            .any(|e| e.path.file_name() == anon_path.file_name()),
+        "anonymous override not renamed: {edits:?}"
+    );
+}
+
+/// #107: the requested new name is checked for capture at the declaration and every reference
+/// site: same-scope local, shadowing local, same-arity member overload, and conflicting import.
+#[test]
+fn pkg_rename_new_name_capture_is_rejected() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/p/Local.kt");
+    let local = r#"package p
+
+fun compute() {
+    val a = 1
+    val b = 2
+    println(a + b)
+}
+"#;
+    let lp = root.join("app/src/main/kotlin/p/Local.kt");
+    std::fs::write(&lp, local).unwrap();
+
+    let shadow = r#"package p
+
+class Holder {
+    val name = "prop"
+    fun render(): String {
+        val title = "local"
+        return name + title
+    }
+}
+"#;
+    let sp = root.join("app/src/main/kotlin/p/Shadow.kt");
+    std::fs::write(&sp, shadow).unwrap();
+
+    let ops = r#"package p
+
+class Ops {
+    fun foo(x: Int): Int = x
+    fun bar(x: Int): Int = x + 1
+    fun use(): Int = foo(1) + bar(2)
+}
+"#;
+    let op = root.join("app/src/main/kotlin/p/Ops.kt");
+    std::fs::write(&op, ops).unwrap();
+
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/a")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/b")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/c")).unwrap();
+    let fo = r#"package a
+class Foo
+"#;
+    let fp = root.join("app/src/main/kotlin/a/Foo.kt");
+    std::fs::write(&fp, fo).unwrap();
+    std::fs::write(root.join("app/src/main/kotlin/b/Bar.kt"), "package b\nclass Bar\n").unwrap();
+    std::fs::write(
+        root.join("app/src/main/kotlin/c/Uses.kt"),
+        "package c\n\nimport a.Foo\nimport b.Bar\n\nfun uses(f: Foo, b: Bar) = f\n",
+    )
+    .unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let lfid = engine.index.file_id_for_path(&lp).unwrap();
+    let sfid = engine.index.file_id_for_path(&sp).unwrap();
+    let ofid = engine.index.file_id_for_path(&op).unwrap();
+    let ffid = engine.index.file_id_for_path(&fp).unwrap();
+
+    let (l, c) = pos_in(local, "val a =", "a");
+    assert!(
+        plan_rename(&engine.index, lfid, l, c, "b").is_err(),
+        "local rename into an existing same-scope declaration must be rejected"
+    );
+    let (l, c) = pos_in(shadow, "val name", "name");
+    assert!(
+        plan_rename(&engine.index, sfid, l, c, "title").is_err(),
+        "property rename captured by a local at a reference site must be rejected"
+    );
+    let (l, c) = pos_in(ops, "fun foo", "foo");
+    assert!(
+        plan_rename(&engine.index, ofid, l, c, "bar").is_err(),
+        "member rename colliding with a same-arity overload must be rejected"
+    );
+    let (l, c) = pos_in(fo, "class Foo", "Foo");
+    assert!(
+        plan_rename(&engine.index, ffid, l, c, "Bar").is_err(),
+        "type rename that conflicts with a referencing file's import must be rejected"
+    );
+}
+
+/// #108: extension property vs same-named function: the call binds the function, and renaming
+/// the property is rejected when the shared import would be left dangling.
+#[test]
+fn pkg_extension_property_vs_function_shared_import() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    open_single(root, "app/src/main/kotlin/a/Dark.kt");
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/a")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/b")).unwrap();
+    let dark = r#"package a
+
+class Config
+
+val Config.isDark: Boolean get() = true
+
+fun Config.isDark(): Boolean = false
+"#;
+    let dp = root.join("app/src/main/kotlin/a/Dark.kt");
+    std::fs::write(&dp, dark).unwrap();
+    let use_src = r#"package b
+
+import a.Config
+import a.isDark
+
+fun use(c: Config): Boolean {
+    return c.isDark && c.isDark()
+}
+"#;
+    let up = root.join("app/src/main/kotlin/b/Use.kt");
+    std::fs::write(&up, use_src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let ufid = engine.index.file_id_for_path(&up).unwrap();
+    let call_line = use_src.lines().position(|l| l.contains("c.isDark()")).unwrap();
+    let (cl, cc) = (
+        call_line as u32,
+        use_src.lines().nth(call_line).unwrap().rfind("isDark").unwrap() as u32,
+    );
+    match resolve_at_with_mode(&engine.index, ufid, cl, cc, ResolveMode::Strict) {
+        Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+            engine.index.decl(did).kind,
+            DeclKind::Function,
+            "call must bind the extension function, not the property"
+        ),
+        other => panic!("expected extension function, got {other:?}"),
+    }
+    let dfid = engine.index.file_id_for_path(&dp).unwrap();
+    let (pl, pc) = pos_in(dark, "val Config.isDark", "isDark");
+    assert!(
+        plan_rename(&engine.index, dfid, pl, pc, "isNight").is_err(),
+        "shared-import property rename must be rejected instead of half-renaming"
+    );
+}

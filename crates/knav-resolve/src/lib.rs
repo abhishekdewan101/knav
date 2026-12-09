@@ -1016,4 +1016,74 @@ fun f() {
         }
     }
 
+    /// Rename/reference correctness package: secondary-constructor named arguments and Java
+    /// anonymous class bodies (subtype of the instantiated type).
+    #[test]
+    fn rename_package_secondary_ctor_named_args_and_java_anonymous_body() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/p");
+        let jv = root.join("app/src/main/java/p");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::create_dir_all(&jv).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let sec = r#"package p
+
+class Sec {
+    constructor(name: String) {
+        println(name)
+    }
+}
+
+fun makeSec() = Sec(name = "x")
+"#;
+        std::fs::write(kt.join("Sec.kt"), sec).unwrap();
+        std::fs::write(
+            jv.join("JavaShape.java"),
+            "package p;\n\npublic interface JavaShape {\n    double area();\n}\n",
+        )
+        .unwrap();
+        let anon = r#"package p;
+
+public class JavaAnon {
+    public JavaShape make() {
+        return new JavaShape() {
+            @Override
+            public double area() { return 3.0; }
+        };
+    }
+}
+"#;
+        std::fs::write(jv.join("JavaAnon.java"), anon).unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let sfid = idx.file_id_for_path(&kt.join("Sec.kt")).unwrap();
+        let afid = idx.file_id_for_path(&jv.join("JavaAnon.java")).unwrap();
+
+        // Secondary-constructor named argument is renamed together with the parameter.
+        let edits = plan_rename(&idx, sfid, 3, 16, "label").expect("secondary ctor param rename");
+        assert!(
+            edits.iter().any(|e| e.span.start_line == 8),
+            "named argument site missing: {edits:?}"
+        );
+
+        // Java anonymous class body is a subtype of JavaShape, so its override is referenced.
+        let shape_fid = idx.file_id_for_path(&jv.join("JavaShape.java")).unwrap();
+        let refs = find_references(&idx, shape_fid, 3, 11, true);
+        assert!(
+            refs.iter().any(|r| r.file_id == afid),
+            "anonymous Java override missing: {refs:?}"
+        );
+    }
+
+
 }

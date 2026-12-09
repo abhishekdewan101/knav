@@ -5,7 +5,7 @@ use crate::resolve::{
 };
 use crate::types::TypeExpr;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
-use knav_syntax::{DeclKind, OccKind, ParamSummary, TextSpan, Visibility};
+use knav_syntax::{DeclKind, IdentOccurrence, OccKind, ParamSummary, TextSpan, Visibility};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::PathBuf;
@@ -1471,6 +1471,18 @@ pub fn can_rename_at(
                     }
                 }
             }
+            // Operator/convention functions are also referenced by syntax that carries no
+            // identifier occurrence (`a + b`, `a[0]`, destructuring, `for (x in y)`), so a
+            // rename can never be complete. Reject instead of silently breaking call sites.
+            if d.kind == DeclKind::Function
+                && is_operator_convention_name(&d.name)
+                && decl_source_has_operator_modifier(idx, *did)
+            {
+                return Err(format!(
+                    "Cannot safely rename operator/convention function `{}` because convention call sites are not tracked",
+                    d.name
+                ));
+            }
             if d.kind == DeclKind::Function && has_same_arity_sibling_overload(idx, *did) {
                 return Err(format!(
                     "Cannot safely rename `{}` because another overload with overlapping arity exists",
@@ -1687,6 +1699,11 @@ pub fn plan_rename(
         return Err("No references found to rename".to_string());
     }
 
+    // Renaming must never capture an existing symbol at the declaration or at any reference site
+    // (e.g. `val a` -> `b` when `b` already exists in the same scope, or a property renamed to a
+    // local that shadows it at a use site). Prefer rejecting over producing silently rebinding code.
+    check_new_name_capture(idx, &target, &target_orig_name, new_name, &refs)?;
+
     // Renaming a type parameter must not capture an existing type in scope at the cursor OR at
     // any reference site (e.g. `T` -> `State` while `State` is imported, or an inner `<State>`).
     if let ResolvedTarget::TypeParam { name, .. } = &target {
@@ -1735,6 +1752,24 @@ pub fn plan_rename(
         _ => false,
     };
 
+    // Never silently drop a shared `import` edit: if a sibling declaration shares this FQN,
+    // renaming the import would break the sibling, so reject the whole rename instead.
+    if has_sibling_overload {
+        for r in &refs {
+            let f = idx.file(r.file_id);
+            if f.summary
+                .occurrences
+                .iter()
+                .any(|o| o.span == r.span && o.kind == OccKind::ImportRef)
+            {
+                return Err(
+                    "Cannot safely rename a declaration sharing an import with a same-named sibling"
+                        .to_string(),
+                );
+            }
+        }
+    }
+
     // Do not overwrite aliased usages (`import Foo as Bar`), external library files,
     // or shared `import` lines when other overloads of the same FQN still exist.
     let mut raw_edits: Vec<RenameEdit> = refs
@@ -1746,9 +1781,6 @@ pub fn plan_rename(
             }
             if let Some(occ) = f.summary.occurrences.iter().find(|o| o.span == r.span) {
                 if occ.name != target_orig_name {
-                    return false;
-                }
-                if has_sibling_overload && occ.kind == OccKind::ImportRef {
                     return false;
                 }
             }
@@ -1782,6 +1814,134 @@ pub fn plan_rename(
         return Err("No references found to rename".to_string());
     }
     Ok(edits)
+}
+
+/// Reject a rename when the requested new name is already bound to a different symbol at the
+/// declaration or at any reference site (or would conflict with an existing import).
+fn check_new_name_capture(
+    idx: &WorkspaceIndex,
+    target: &ResolvedTarget,
+    orig_name: &str,
+    new_name: &str,
+    refs: &[ReferenceLocation],
+) -> Result<(), String> {
+    if new_name == orig_name {
+        return Ok(());
+    }
+
+    let family: FxHashSet<DeclId> = match target {
+        ResolvedTarget::WorkspaceDecl(did) => collect_override_family(idx, *did),
+        _ => FxHashSet::default(),
+    };
+
+    // Same-scope local conflict: a local declared *after* the renamed one is not visible at the
+    // declaration byte, but Kotlin/Java still reject the duplicate (`val a = 1; val b = 2` -> `b`).
+    if let ResolvedTarget::LocalVar { file, span, .. } = target {
+        let f = idx.file(*file);
+        let Some(lb) = f.summary.locals.iter().find(|l| l.decl_span == *span) else {
+            return Ok(());
+        };
+        for other in &f.summary.locals {
+            if other.name != new_name || other.decl_span == *span {
+                continue;
+            }
+            if other.scope_span.contains_byte(span.start_byte)
+                || lb.scope_span.contains_byte(other.decl_span.start_byte)
+            {
+                return Err(format!(
+                    "Cannot rename `{orig_name}` to `{new_name}`: `{new_name}` is already declared in the same scope"
+                ));
+            }
+        }
+    }
+
+    for r in refs {
+        let f = idx.file(r.file_id);
+
+        // A referencing file already importing a *different* symbol under `new_name` would gain a
+        // conflicting import once the renamed declaration is updated.
+        if let ResolvedTarget::WorkspaceDecl(did) = target {
+            let d = idx.decl(*did);
+            for imp in &f.summary.imports {
+                let local = imp
+                    .alias
+                    .as_deref()
+                    .or_else(|| imp.path.rsplit('.').next());
+                if local == Some(new_name) && imp.path != d.fqn {
+                    return Err(format!(
+                        "Cannot rename `{orig_name}` to `{new_name}`: `{}` already imports `{}`",
+                        f.path.display(),
+                        imp.path
+                    ));
+                }
+            }
+        }
+
+        let Some(occ) = f.summary.occurrences.iter().find(|o| o.span == r.span) else {
+            continue;
+        };
+        if occ.kind == OccKind::ImportRef {
+            continue;
+        }
+        let probe = IdentOccurrence {
+            name: new_name.to_string(),
+            span: occ.span,
+            // At the declaration itself, probe ordinary name lookup rather than the DeclName
+            // fast path (which matches purely by span and would ignore the new name).
+            kind: if occ.kind == OccKind::DeclName {
+                OccKind::SimpleRef
+            } else {
+                occ.kind
+            },
+            qualifier_chain: occ.qualifier_chain.clone(),
+            enclosing_decl: occ.enclosing_decl,
+            arg_count: occ.arg_count,
+            callee_hint: occ.callee_hint.clone(),
+        };
+        if let Some(res) = resolve_occurrence_with_mode(idx, r.file_id, &probe, ResolveMode::Strict) {
+            if !resolved_matches_rename_target(idx, target, &family, &res) {
+                return Err(format!(
+                    "Cannot rename `{orig_name}` to `{new_name}`: the new name is already bound to another symbol"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resolved_matches_rename_target(
+    idx: &WorkspaceIndex,
+    target: &ResolvedTarget,
+    family: &FxHashSet<DeclId>,
+    resolved: &ResolvedTarget,
+) -> bool {
+    match (target, resolved) {
+        (ResolvedTarget::WorkspaceDecl(_), ResolvedTarget::WorkspaceDecl(r)) => {
+            family.contains(r)
+        }
+        (
+            ResolvedTarget::LocalVar { file, span, .. },
+            ResolvedTarget::LocalVar {
+                file: rf, span: rs, ..
+            },
+        ) => file == rf && span == rs,
+        (
+            ResolvedTarget::NamedParam { decl, span, .. },
+            ResolvedTarget::NamedParam {
+                decl: rd,
+                span: rs,
+                ..
+            },
+        ) => decl == rd && span == rs,
+        (ResolvedTarget::NamedParam { span, .. }, ResolvedTarget::WorkspaceDecl(r)) => {
+            idx.decl(*r).name_span == *span
+        }
+        (
+            ResolvedTarget::TypeParam { span, .. },
+            ResolvedTarget::TypeParam { span: rs, .. },
+        ) => span == rs,
+        _ => false,
+    }
 }
 
 fn arity_range(params: &[ParamSummary]) -> (usize, usize) {
@@ -2309,6 +2469,65 @@ fn has_same_arity_sibling_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
         }
     }
     false
+}
+
+fn decl_source_has_operator_modifier(idx: &WorkspaceIndex, did: DeclId) -> bool {
+    let d = idx.decl(did);
+    let f = idx.file(did.file);
+    let Ok(src) = std::fs::read_to_string(&f.path) else {
+        return false;
+    };
+    let (start, end) = (d.full_span.start_byte as usize, d.full_span.end_byte as usize);
+    if start >= end || end > src.len() {
+        return false;
+    }
+    src[start..end]
+        .split("fun")
+        .next()
+        .unwrap_or("")
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|w| w == "operator")
+}
+
+fn is_operator_convention_name(name: &str) -> bool {
+    if let Some(n) = name.strip_prefix("component") {
+        if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    matches!(
+        name,
+        "plus"
+            | "minus"
+            | "times"
+            | "div"
+            | "rem"
+            | "mod"
+            | "unaryPlus"
+            | "unaryMinus"
+            | "not"
+            | "inc"
+            | "dec"
+            | "get"
+            | "set"
+            | "contains"
+            | "rangeTo"
+            | "rangeUntil"
+            | "compareTo"
+            | "equals"
+            | "invoke"
+            | "iterator"
+            | "next"
+            | "hasNext"
+            | "getValue"
+            | "setValue"
+            | "provideDelegate"
+            | "plusAssign"
+            | "minusAssign"
+            | "timesAssign"
+            | "divAssign"
+            | "remAssign"
+    )
 }
 
 fn is_valid_identifier(s: &str) -> bool {
