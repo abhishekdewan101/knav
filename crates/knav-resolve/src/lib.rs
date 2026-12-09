@@ -1909,4 +1909,495 @@ public class User {
         );
     }
 
+    fn occ_pos(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        name: &str,
+        kind: Option<knav_syntax::OccKind>,
+        qual: Option<&str>,
+        nth: usize,
+    ) -> (u32, u32) {
+        idx.file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| {
+                o.name == name
+                    && kind.map_or(true, |k| o.kind == k)
+                    && qual.map_or(true, |q| {
+                        o.qualifier_chain.first().map(String::as_str) == Some(q)
+                    })
+            })
+            .nth(nth)
+            .map(|o| (o.span.start_line, o.span.start_col))
+            .unwrap_or_else(|| panic!("missing occurrence {name} kind={kind:?} qual={qual:?}"))
+    }
+
+    fn resolve_occ(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        name: &str,
+        kind: Option<knav_syntax::OccKind>,
+        qual: Option<&str>,
+        nth: usize,
+        mode: ResolveMode,
+    ) -> Option<ResolvedTarget> {
+        let (line, col) = occ_pos(idx, fid, name, kind, qual, nth);
+        resolve_at_with_mode(idx, fid, line, col, mode)
+    }
+
+    fn local_type(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        name: &str,
+    ) -> Option<TypeExpr> {
+        let file = idx.file(fid);
+        let lb = file.summary.locals.iter().rev().find(|l| l.name == name)?;
+        let enclosing = file
+            .summary
+            .decls
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.full_span.contains_byte(lb.decl_span.start_byte))
+            .min_by_key(|(_, d)| d.full_span.len())
+            .map(|(i, _)| i as u32);
+        resolve::infer_local_binding_type(idx, fid, lb, enclosing, 0)
+    }
+
+    /// #113: star projections erase to `Any?` instead of leaking the literal `*`.
+    #[test]
+    fn star_projection_members_erase_to_any() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Box<out T>(val value: T)
+fun use(b: Box<*>) {
+    val sv = b.value
+    sv.toString()
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "kotlin.Any",
+                BinaryClassKind::Class,
+                vec![
+                    mk_binary_member("toString", true, None, &[], &[], "String"),
+                    mk_binary_member("hashCode", true, None, &[], &[], "Int"),
+                ],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let ty = local_type(&idx, fid, "sv").expect("sv inferred type");
+        assert_eq!(ty.simple_base(), "Any");
+        assert!(ty.nullable, "star projection should be Any?: {}", ty.format());
+        assert!(!ty.format().contains('*'));
+        assert_eq!(TypeExpr::parse("*").format(), "Any?");
+        assert_eq!(
+            TypeExpr::parse("List<*>").unwrap_element_type().unwrap().format(),
+            "Any?"
+        );
+        assert_eq!(
+            TypeExpr::parse("Map<*, *>").unwrap_element_type().unwrap().format(),
+            "Any?"
+        );
+        match resolve_occ(
+            &idx,
+            fid,
+            "toString",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("sv"),
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::BinarySymbol { member_name, .. }) => {
+                assert_eq!(member_name.as_deref(), Some("toString"))
+            }
+            other => panic!("expected Any.toString, got {other:?}"),
+        }
+    }
+
+    /// #69: an explicit receiver argument counts toward the arity of `Receiver.() -> A`.
+    #[test]
+    fn receiver_function_type_call_counts_receiver_arity() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Rec
+fun call(fa: Rec.() -> Int) {
+    fa(Rec())
+}
+fun call2(fb: Rec.(Int) -> String) {
+    fb(Rec(), 1)
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for name in ["fa", "fb"] {
+            match resolve_occ(
+                &idx,
+                fid,
+                name,
+                Some(knav_syntax::OccKind::Call),
+                None,
+                0,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::LocalVar { name: n, .. }) => assert_eq!(n, name),
+                other => panic!("expected local {name}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #71: `nullable ?: fallback` infers the non-null left type, never an unrelated global.
+    #[test]
+    fn elvis_initializer_infers_non_null_receiver() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Account { val id: String = "a" }
+class Other { val id: Int = 0 }
+class Holder {
+    val account: Account? = null
+    fun f() {
+        val a = account ?: return
+        println(a.id)
+        val b = account ?: Other()
+        println(b.id)
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for local in ["a", "b"] {
+            let ty = local_type(&idx, fid, local).expect("elvis local type");
+            assert_eq!(ty.simple_base(), "Account", "{local}: {}", ty.format());
+            assert!(!ty.nullable, "{local} should be non-null: {}", ty.format());
+            match resolve_occ(
+                &idx,
+                fid,
+                "id",
+                Some(knav_syntax::OccKind::MemberAccess),
+                Some(local),
+                0,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, "p.Account.id")
+                }
+                other => panic!("expected Account.id for {local}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #68: a bean-getter alias must never shadow an exact same-package declaration.
+    #[test]
+    fn bean_getter_fallback_does_not_shadow_real_declarations() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Option {
+    fun isNone(): Boolean = true
+    fun f() { println(None) }
+}
+object None
+class Result {
+    companion object { val failure: Result = Result() }
+    fun isFailure(): Boolean = false
+    fun g() { println(failure) }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "None",
+            Some(knav_syntax::OccKind::SimpleRef),
+            None,
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "p.None"),
+            other => panic!("None must resolve to p.None, got {other:?}"),
+        }
+        match resolve_occ(
+            &idx,
+            fid,
+            "failure",
+            Some(knav_syntax::OccKind::SimpleRef),
+            None,
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "failure")
+            }
+            other => panic!("failure must resolve to the companion property, got {other:?}"),
+        }
+    }
+
+    /// #70: Strict mode resolves `it.member()` inside `also { }` exactly like Lenient.
+    #[test]
+    fn strict_resolves_implicit_it_of_also() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Option {
+    fun isNone(): Boolean = true
+    fun f() { also { it.isNone() } }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let strict = resolve_occ(
+            &idx,
+            fid,
+            "isNone",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("it"),
+            0,
+            ResolveMode::Strict,
+        );
+        let lenient = resolve_occ(
+            &idx,
+            fid,
+            "isNone",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("it"),
+            0,
+            ResolveMode::Lenient,
+        );
+        match (strict, lenient) {
+            (Some(ResolvedTarget::WorkspaceDecl(a)), Some(ResolvedTarget::WorkspaceDecl(b))) => {
+                assert_eq!(a, b);
+                assert_eq!(idx.decl(a).fqn, "p.Option.isNone");
+            }
+            other => panic!("Strict/Lenient mismatch for also {{ it.isNone() }}: {other:?}"),
+        }
+    }
+
+    /// #48: local function calls resolve, so references/rename include every call site.
+    #[test]
+    fn local_function_calls_resolve_and_rename() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+fun host(): Int {
+    fun compute(a: Int): Int = a + 1
+    return compute(1)
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "compute",
+            Some(knav_syntax::OccKind::Call),
+            None,
+            0,
+            ResolveMode::Strict,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "compute")
+            }
+            other => panic!("local function call unresolved: {other:?}"),
+        }
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "compute",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let edits = plan_rename(&idx, fid, line, col, "compute2").expect("rename local fn");
+        assert!(edits.len() >= 2, "rename missed call site: {edits:?}");
+        assert!(
+            edits.iter().any(|e| e.new_text == "compute2" && e.span.start_line != line),
+            "rename did not touch the call site: {edits:?}"
+        );
+    }
+
+    /// #66: labeled `this@Label` references resolve to their labeled declaration/receiver.
+    #[test]
+    fn labeled_this_references_resolve() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Outer {
+    inner class Inner {
+        fun f() {
+            println(this@Outer)
+            println(this@Inner)
+        }
+    }
+    fun g() { println(this@Outer) }
+}
+fun String.ext() { println(this@ext) }
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (label, expected) in [
+            ("this@Outer", "p.Outer"),
+            ("this@Inner", "p.Outer.Inner"),
+            ("this@ext", "p.ext"),
+        ] {
+            match resolve_occ(
+                &idx,
+                fid,
+                label,
+                Some(knav_syntax::OccKind::SimpleRef),
+                None,
+                0,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, expected, "{label}")
+                }
+                other => panic!("{label} unresolved: {other:?}"),
+            }
+        }
+    }
+
+    /// #114: `this(...)` / `super(...)` constructor delegation keywords are references.
+    #[test]
+    fn constructor_delegation_keywords_resolve() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Person(val name: String) {
+    val age: Int
+    constructor(name: String, age: Int) : this(name) {
+        this.age = age
+    }
+}
+open class B0 { constructor(x: Int) {} constructor() {} }
+class S0 : B0 {
+    constructor(y: Int) : super(y)
+    constructor() : super()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "this",
+            Some(knav_syntax::OccKind::Call),
+            None,
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "Person"),
+            other => panic!("this(...) delegation unresolved: {other:?}"),
+        }
+        for nth in [0, 1] {
+            match resolve_occ(
+                &idx,
+                fid,
+                "super",
+                Some(knav_syntax::OccKind::Call),
+                None,
+                nth,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).name, "B0")
+                }
+                other => panic!("super(...) delegation {nth} unresolved: {other:?}"),
+            }
+        }
+    }
+
+    /// #111: operator conventions (`plus`, `get`, `compareTo`, `unaryMinus`, `iterator`/`next`)
+    /// are inferred from their convention member's result type.
+    #[test]
+    fn operator_convention_results_are_inferred() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Vec(val x: Int, val y: Int) {
+    operator fun plus(o: Vec): Vec = this
+    operator fun get(i: Int): Int = i
+    operator fun compareTo(o: Vec): Int = 0
+    operator fun unaryMinus(): Vec = this
+    operator fun iterator(): Iter = Iter()
+}
+class Iter {
+    fun hasNext(): Boolean = false
+    fun next(): Int = 0
+}
+fun Int.describe(): String = "i"
+fun Boolean.flip(): Boolean = !this
+fun use(a: Vec, b: Vec) {
+    val c = a + b
+    val d = a[0]
+    val f = a < b
+    val g = -a
+    for (item in a) {
+        item.describe()
+    }
+    c.y
+    d.describe()
+    f.flip()
+    g.x
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (local, expected) in [
+            ("c", "Vec"),
+            ("d", "Int"),
+            ("f", "Boolean"),
+            ("g", "Vec"),
+            ("item", "Int"),
+        ] {
+            let ty = local_type(&idx, fid, local)
+                .unwrap_or_else(|| panic!("{local} type not inferred"));
+            assert_eq!(ty.simple_base(), expected, "{local}: {}", ty.format());
+        }
+        for (member, qual, expected) in [
+            ("y", "c", "y"),
+            ("describe", "d", "describe"),
+            ("flip", "f", "flip"),
+            ("x", "g", "x"),
+        ] {
+            match resolve_occ(
+                &idx,
+                fid,
+                member,
+                None,
+                Some(qual),
+                0,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).name, expected, "{qual}.{member}")
+                }
+                other => panic!("{qual}.{member} unresolved: {other:?}"),
+            }
+        }
+    }
+
 }

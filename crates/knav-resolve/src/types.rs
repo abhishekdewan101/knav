@@ -33,6 +33,16 @@ impl TypeExpr {
                 break;
             }
         }
+        // Star projections have no usable type: erase to the declared upper bound `Any?`
+        // instead of leaking the literal `*` into hover/inference (#113).
+        if s == "*" {
+            return Self {
+                base: "Any".to_string(),
+                args: Vec::new(),
+                nullable: true,
+                is_array,
+            };
+        }
         // Handle Kotlin function types `(A) -> B`, `((A) -> B)?`, `suspend (A) -> B`, or `Receiver.(A) -> B`
         if s.starts_with('(') || has_top_level_arrow(s) {
             return Self {

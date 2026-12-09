@@ -233,6 +233,28 @@ impl<'a> KtCtx<'a> {
                     }
                 }
             }
+            "this_expression" => {
+                // Bare/labeled `this@Outer` (not the LHS of a navigation expression, which is
+                // handled via the qualifier chain): keep the label attached to `this` so the
+                // resolver can find the labeled enclosing declaration (#66).
+                let raw = self.text(node).trim();
+                if raw.contains('@') {
+                    self.occurrences.push(IdentOccurrence {
+                        name: raw.replace(char::is_whitespace, ""),
+                        span: self.span(node),
+                        kind: OccKind::SimpleRef,
+                        qualifier_chain: Vec::new(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                } else {
+                    let mut cursor = node.walk();
+                    for child in node.children(&mut cursor) {
+                        self.walk_node(child, enclosing);
+                    }
+                }
+            }
             "line_comment" | "multiline_comment" => {}
             _ => {
                 let mut cursor = node.walk();
@@ -1010,11 +1032,15 @@ impl<'a> KtCtx<'a> {
                 "constructor_delegation_call" => {
                     // `: this(name = x)` or `: super(name = x)` -> emit NamedArg with parent/super callee hint!
                     let mut is_super = false;
+                    let mut kw_node = None;
                     let mut val_args = None;
                     let mut dc = ch.walk();
                     for sub in ch.children(&mut dc) {
                         if sub.kind() == "super" {
                             is_super = true;
+                            kw_node = Some(sub);
+                        } else if sub.kind() == "this" {
+                            kw_node = Some(sub);
                         } else if sub.kind() == "value_arguments" {
                             val_args = Some(sub);
                         }
@@ -1024,25 +1050,36 @@ impl<'a> KtCtx<'a> {
                     } else {
                         Some(parent_name.as_str())
                     };
-                    if let Some(va) = val_args {
-                        let mut ac = va.walk();
-                        let args: Vec<Node> = va
-                            .children(&mut ac)
-                            .filter(|a| a.kind() == "value_argument")
-                            .collect();
-                        let argc = Some(args.len() as u16);
-                        for a in args {
-                            self.walk_value_argument(
-                                a,
-                                Some(decl_idx),
-                                target_name,
-                                &[],
-                                None,
-                                argc,
-                            );
-                        }
-                    } else {
-                        self.walk_node(ch, Some(decl_idx));
+                    let args: Vec<Node> = val_args
+                        .map(|va| {
+                            let mut ac = va.walk();
+                            va.children(&mut ac)
+                                .filter(|a| a.kind() == "value_argument")
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let argc = Some(args.len() as u16);
+                    // The delegation keyword itself is a reference to the delegated constructor (#114).
+                    if let Some(kw) = kw_node {
+                        self.occurrences.push(IdentOccurrence {
+                            name: if is_super { "super" } else { "this" }.to_string(),
+                            span: self.span(kw),
+                            kind: OccKind::Call,
+                            qualifier_chain: Vec::new(),
+                            enclosing_decl: Some(decl_idx),
+                            arg_count: argc,
+                            callee_hint: target_name.map(|s| s.to_string()),
+                        });
+                    }
+                    for a in args {
+                        self.walk_value_argument(
+                            a,
+                            Some(decl_idx),
+                            target_name,
+                            &[],
+                            None,
+                            argc,
+                        );
                     }
                 }
                 _ => self.walk_node(ch, Some(decl_idx)),
@@ -2882,6 +2919,9 @@ impl<'a> KtCtx<'a> {
     }
 
     fn extract_init_hint(&self, node: Node) -> Option<InitExprHint> {
+        if let Some(hint) = self.extract_operator_init_hint(node) {
+            return Some(hint);
+        }
         if node.kind() == "property_delegate" {
             let mut c = node.walk();
             for ch in node.children(&mut c) {
@@ -2941,6 +2981,104 @@ impl<'a> KtCtx<'a> {
                 segments,
                 last_is_call,
             })
+    }
+
+    fn code_children<'b>(&self, node: Node<'b>) -> Vec<Node<'b>> {
+        let mut out = Vec::new();
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if is_code_node(ch) {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    fn binary_operator_text(&self, node: Node) -> Option<String> {
+        let ops = self.code_children(node);
+        if ops.len() < 2 {
+            return None;
+        }
+        let raw = self.text(node);
+        let start = (ops[0].end_byte() - node.start_byte()) as usize;
+        let end = (ops[1].start_byte() - node.start_byte()) as usize;
+        raw.get(start..end)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Infer the result of Kotlin operator conventions from the syntax shape alone, keeping the
+    /// initializer hint schema unchanged: `a + b` becomes the member chain `a.plus`, `a[0]` becomes
+    /// `a.get`, `-a` becomes `a.unaryMinus`, while comparisons are statically `Boolean` (#111).
+    fn extract_operator_init_hint(&self, node: Node) -> Option<InitExprHint> {
+        match node.kind() {
+            "comparison_expression" | "equality_expression" | "conjunction_expression"
+            | "disjunction_expression" | "check_expression" => {
+                Some(InitExprHint::KnownType("Boolean".to_string()))
+            }
+            "elvis_expression" => {
+                let ops = self.code_children(node);
+                let left = ops.first().and_then(|n| self.extract_init_hint(*n));
+                let right = ops.get(1).and_then(|n| self.extract_init_hint(*n));
+                match left {
+                    Some(InitExprHint::Chain {
+                        mut segments,
+                        last_is_call,
+                    }) => {
+                        // Sentinel segment: the resolver strips nullability at this point.
+                        segments.push("?:".to_string());
+                        Some(InitExprHint::Chain {
+                            segments,
+                            last_is_call,
+                        })
+                    }
+                    Some(h) => Some(h),
+                    None => right,
+                }
+            }
+            "indexing_expression" => {
+                let base = self
+                    .code_children(node)
+                    .into_iter()
+                    .find(|n| n.kind() != "indexing_suffix")?;
+                let mut segments = self.extract_chain_segments(base)?;
+                segments.push("get".to_string());
+                Some(InitExprHint::Chain {
+                    segments,
+                    last_is_call: true,
+                })
+            }
+            "prefix_expression" => {
+                let operand = *self.code_children(node).first()?;
+                let raw = self.text(node);
+                let off = (operand.start_byte() - node.start_byte()) as usize;
+                let op = raw.get(..off)?.trim();
+                match op {
+                    "!" => Some(InitExprHint::KnownType("Boolean".to_string())),
+                    "-" | "+" => {
+                        let mut segments = self.extract_chain_segments(operand)?;
+                        segments.push(if op == "-" { "unaryMinus" } else { "unaryPlus" }.to_string());
+                        Some(InitExprHint::Chain {
+                            segments,
+                            last_is_call: true,
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            "additive_expression" | "multiplicative_expression" | "range_expression" => {
+                let op = self.binary_operator_text(node)?;
+                let convention = operator_convention(&op)?;
+                let base = *self.code_children(node).first()?;
+                let mut segments = self.extract_chain_segments(base)?;
+                segments.push(convention.to_string());
+                Some(InitExprHint::Chain {
+                    segments,
+                    last_is_call: true,
+                })
+            }
+            _ => None,
+        }
     }
 
     fn extract_remember_body_hint(&self, call_node: Node) -> Option<InitExprHint> {
@@ -3077,6 +3215,19 @@ impl<'a> KtCtx<'a> {
             }
         }
         count
+    }
+}
+
+fn operator_convention(op: &str) -> Option<&'static str> {
+    match op {
+        "+" => Some("plus"),
+        "-" => Some("minus"),
+        "*" => Some("times"),
+        "/" => Some("div"),
+        "%" => Some("rem"),
+        ".." => Some("rangeTo"),
+        "..<" => Some("rangeUntil"),
+        _ => None,
     }
 }
 
