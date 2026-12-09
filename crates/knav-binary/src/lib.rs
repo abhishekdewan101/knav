@@ -582,7 +582,6 @@ impl BinaryIndex {
         // Merge members of the real JDK/stdlib classes mapped onto synthetic Kotlin builtins
         // (`kotlin.collections.List` <- `java.util.List`) instead of shadowing them (#47).
         merge_mapped_jvm_members(&mut self.classes);
-        intern_member_strings(&mut self.classes);
 
         let mut top_pkgs: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
         let mut sub_pkgs_set: FxHashMap<String, rustc_hash::FxHashSet<String>> =
@@ -3557,7 +3556,9 @@ mod tests {
             classes: vec![cls],
             ..BinaryIndex::default()
         };
-        idx.rebuild_maps();
+        // Interning happens when classes are indexed (`index_jar_or_aar`), not on every
+        // `rebuild_maps` (that re-intern was a warm-startup hot spot with no RSS benefit).
+        intern_member_strings(&mut idx.classes);
         let (a, b) = (&idx.classes[0].members[0], &idx.classes[0].members[1]);
         assert!(
             Arc::ptr_eq(&a.name, &b.name),
