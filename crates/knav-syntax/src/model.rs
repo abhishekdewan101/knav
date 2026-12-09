@@ -10,17 +10,28 @@ use std::sync::{OnceLock, RwLock};
 // Interned identifier names
 // ---------------------------------------------------------------------------
 
-/// An interned identifier string.
+/// An interned identifier string (4-byte id).
 ///
-/// Occurrence-heavy summaries store a 4-byte id instead of an owned `String`, so a name
-/// that appears thousands of times (e.g. `it`, `get`, `R`) has exactly one heap allocation
-/// for the whole process. Interned strings live for the process lifetime.
+/// Occurrence-heavy summaries store a 4-byte id instead of an owned `String`, so a name that
+/// appears thousands of times has exactly one heap allocation for the whole process. Reads are
+/// lock-free: strings live in append-only chunks published through `OnceLock`, so `as_str` (and
+/// therefore hashing, comparison and formatting) never takes a global lock. An earlier design
+/// used a single `RwLock<Vec<_>>`, which showed up as a 10x references p95 regression under the
+/// parallel resolver.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Symbol(NonZeroU32);
 
+const SYMBOL_CHUNK_BITS: usize = 12;
+const SYMBOL_CHUNK_SIZE: usize = 1 << SYMBOL_CHUNK_BITS;
+const SYMBOL_MAX_CHUNKS: usize = 256;
+
+/// `chunk[id >> BITS][id & (SIZE - 1)]` is the interned string for `id`. Chunks are allocated
+/// lazily and entries are written once before the id escapes the interner.
+static SYMBOL_CHUNKS: [OnceLock<Box<[OnceLock<&'static str>]>>; SYMBOL_MAX_CHUNKS] =
+    [const { OnceLock::new() }; SYMBOL_MAX_CHUNKS];
+
 struct StringInterner {
     map: HashMap<&'static str, Symbol>,
-    strings: Vec<&'static str>,
 }
 
 static STRING_INTERNER: OnceLock<RwLock<StringInterner>> = OnceLock::new();
@@ -29,7 +40,6 @@ fn string_interner() -> &'static RwLock<StringInterner> {
     STRING_INTERNER.get_or_init(|| {
         RwLock::new(StringInterner {
             map: HashMap::new(),
-            strings: Vec::new(),
         })
     })
 }
@@ -47,15 +57,26 @@ impl Symbol {
             return sym;
         }
         let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
-        let sym = Symbol(NonZeroU32::new(guard.strings.len() as u32 + 1).unwrap());
-        guard.strings.push(leaked);
+        let id = guard.map.len();
+        let chunk = SYMBOL_CHUNKS[id >> SYMBOL_CHUNK_BITS].get_or_init(|| {
+            (0..SYMBOL_CHUNK_SIZE)
+                .map(|_| OnceLock::new())
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        });
+        let _ = chunk[id & (SYMBOL_CHUNK_SIZE - 1)].set(leaked);
+        let sym = Symbol(NonZeroU32::new(id as u32 + 1).unwrap());
         guard.map.insert(leaked, sym);
         sym
     }
 
     pub fn as_str(self) -> &'static str {
-        let guard = string_interner().read().unwrap_or_else(|e| e.into_inner());
-        guard.strings[(self.0.get() - 1) as usize]
+        let id = (self.0.get() - 1) as usize;
+        SYMBOL_CHUNKS[id >> SYMBOL_CHUNK_BITS]
+            .get()
+            .and_then(|chunk| chunk[id & (SYMBOL_CHUNK_SIZE - 1)].get())
+            .copied()
+            .unwrap_or("")
     }
 }
 
