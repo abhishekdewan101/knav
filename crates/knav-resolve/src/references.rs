@@ -5,6 +5,7 @@ use crate::resolve::{
     resolve_type_target_with_mode, to_java_getter, to_java_is_getter, to_java_setter,
 };
 use crate::types::TypeExpr;
+use knav_android::{ResourceEntry, ResourceKind, ResourceReference};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
 use knav_syntax::{
     DeclKind, IdentOccurrence, OccKind, ParamSummary, SourceLanguage, TextSpan, Visibility,
@@ -15,7 +16,8 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceLocation {
-    pub file_id: FileId,
+    /// `None` for locations in files that are not part of the workspace index (Android XML).
+    pub file_id: Option<FileId>,
     pub path: PathBuf,
     pub span: TextSpan,
     pub is_declaration: bool,
@@ -70,7 +72,11 @@ pub fn find_references(
         ResolvedTarget::AndroidNamespace { .. } => Vec::new(),
 
         ResolvedTarget::AndroidResource {
-            namespace: _, kind, name, ..
+            namespace: _,
+            kind,
+            name,
+            is_kind,
+            ..
         } => {
             let candidate_files: Vec<FileId> = idx
                 .ident_to_files
@@ -97,7 +103,7 @@ pub fn find_references(
                             }) if k == kind && n == &name
                         ) {
                             local.push(ReferenceLocation {
-                                file_id: fid,
+                                file_id: Some(fid),
                                 path: f.path.clone(),
                                 span: occ.span,
                                 is_declaration: false,
@@ -107,11 +113,33 @@ pub fn find_references(
                     local
                 })
                 .collect();
+
+            // XML usages (`@string/foo` in layouts, menus, manifests, ...) are not part of the
+            // Kotlin/Java occurrence index, so merge them from the Android resource index.
+            // #124 keeps R references global per `(kind, name)` rather than per caller module.
+            if !is_kind {
+                out.extend(
+                    idx.android_res
+                        .references_to(None, kind, &name, false)
+                        .into_iter()
+                        .map(xml_reference_location),
+                );
+                if include_declaration {
+                    out.extend(
+                        idx.android_res
+                            .entries
+                            .iter()
+                            .filter(|e| e.kind == kind && e.name == name)
+                            .map(resource_entry_location),
+                    );
+                }
+            }
             out.sort_by(|a, b| {
                 a.path
                     .cmp(&b.path)
                     .then(a.span.start_byte.cmp(&b.span.start_byte))
             });
+            out.dedup_by(|a, b| a.path == b.path && a.span == b.span);
             out
         }
 
@@ -169,7 +197,7 @@ pub fn find_references(
                             == Some(expected.clone())
                         {
                             local.push(ReferenceLocation {
-                                file_id: fid,
+                                file_id: Some(fid),
                                 path: f.path.clone(),
                                 span: occ.span,
                                 is_declaration: false,
@@ -212,6 +240,135 @@ pub fn find_references(
                 Vec::new()
             }
         }
+    }
+}
+
+fn line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    for (i, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            starts.push(i + 1);
+        }
+    }
+    starts
+}
+
+fn offset_line_col(starts: &[usize], offset: usize) -> (u32, u32) {
+    let line = match starts.binary_search(&offset) {
+        Ok(i) => i,
+        Err(i) => i.saturating_sub(1),
+    };
+    (line as u32, (offset - starts[line]) as u32)
+}
+
+fn span_from_bytes(_text: &str, starts: &[usize], start: usize, end: usize) -> TextSpan {
+    let (start_line, start_col) = offset_line_col(starts, start);
+    let (end_line, end_col) = offset_line_col(starts, end);
+    TextSpan {
+        start_byte: start as u32,
+        end_byte: end as u32,
+        start_line,
+        start_col,
+        end_line,
+        end_col,
+    }
+}
+
+fn xml_reference_location(r: &ResourceReference) -> ReferenceLocation {
+    let len = r.end_byte.saturating_sub(r.start_byte) as u32;
+    ReferenceLocation {
+        file_id: None,
+        path: r.file.clone(),
+        span: TextSpan {
+            start_byte: r.start_byte as u32,
+            end_byte: r.end_byte as u32,
+            start_line: r.line,
+            start_col: r.col,
+            end_line: r.line,
+            end_col: r.col + len,
+        },
+        is_declaration: r.is_declaration,
+    }
+}
+
+/// Best-effort span of the `name="..."` (values) or `@+id/...` (layout) token that declares
+/// `entry`, so the declaration location lands on the resource name rather than the tag start.
+fn resource_entry_span(entry: &ResourceEntry) -> Option<TextSpan> {
+    let text = std::fs::read_to_string(&entry.file).ok()?;
+    let starts = line_starts(&text);
+    let line_start = *starts.get(entry.line as usize)?;
+    let offset = line_start + entry.col as usize;
+    if offset > text.len() {
+        return None;
+    }
+    let window_end = text[offset..]
+        .find('>')
+        .map(|p| offset + p + 1)
+        .unwrap_or_else(|| (offset + 512).min(text.len()));
+    let window = &text[offset..window_end];
+
+    if entry.kind == ResourceKind::Id {
+        let needle = format!("@+id/{}", entry.name);
+        if let Some(rel) = window.find(&needle) {
+            let start = offset + rel;
+            return Some(span_from_bytes(&text, &starts, start, start + needle.len()));
+        }
+    }
+
+    let mut search = 0usize;
+    while let Some(rel) = window[search..].find("name=") {
+        let attr = search + rel;
+        let mut value_start = offset + attr + "name=".len();
+        while text
+            .as_bytes()
+            .get(value_start)
+            .is_some_and(|b| *b == b' ' || *b == b'\t')
+        {
+            value_start += 1;
+        }
+        let Some(quote) = text.as_bytes().get(value_start).copied() else {
+            break;
+        };
+        if quote == b'"' || quote == b'\'' {
+            let value_start = value_start + 1;
+            if let Some(vend) = text[value_start..].find(quote as char) {
+                let value_end = value_start + vend;
+                let value = &text[value_start..value_end];
+                if value.replace('.', "_") == entry.name {
+                    return Some(span_from_bytes(&text, &starts, value_start, value_end));
+                }
+            }
+        }
+        search = attr + "name=".len();
+    }
+
+    // Fallback: the element tag name (`<string`, `<item`, ...).
+    let tag_start = offset + window.find(|c: char| c.is_ascii_alphabetic())?;
+    let tag_len = text[tag_start..]
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .unwrap_or(1);
+    Some(span_from_bytes(
+        &text,
+        &starts,
+        tag_start,
+        tag_start + tag_len,
+    ))
+}
+
+fn resource_entry_location(entry: &ResourceEntry) -> ReferenceLocation {
+    let span = resource_entry_span(entry).unwrap_or(TextSpan {
+        start_byte: 0,
+        end_byte: 0,
+        start_line: entry.line,
+        start_col: entry.col,
+        end_line: entry.line,
+        end_col: entry.col,
+    });
+    ReferenceLocation {
+        file_id: None,
+        path: entry.file.clone(),
+        span,
+        is_declaration: true,
     }
 }
 
@@ -272,7 +429,7 @@ fn find_references_for_type_param(
             )
         {
             out.push(ReferenceLocation {
-                file_id: file,
+                file_id: Some(file),
                 path: f.path.clone(),
                 span: occ.span,
                 is_declaration: is_decl,
@@ -308,7 +465,7 @@ fn find_references_for_local(
             )
         {
             out.push(ReferenceLocation {
-                file_id: file,
+                file_id: Some(file),
                 path: f.path.clone(),
                 span: occ.span,
                 is_declaration: is_decl,
@@ -364,7 +521,7 @@ fn find_references_for_local(
                                 )
                             {
                                 out.push(ReferenceLocation {
-                                    file_id: fam_did.file,
+                                    file_id: Some(fam_did.file),
                                     path: ff.path.clone(),
                                     span: occ.span,
                                     is_declaration: is_decl,
@@ -392,7 +549,7 @@ fn find_references_for_local(
                                     if fam_param_spans.contains(&(decl, span))
                             ) {
                                 local.push(ReferenceLocation {
-                                    file_id: fid,
+                                    file_id: Some(fid),
                                     path: cf.path.clone(),
                                     span: occ.span,
                                     is_declaration: false,
@@ -611,7 +768,7 @@ fn classify_reference_occurrence(
             .any(|&eq| eq.file == fid && idx.decl(eq).name_span == occ.span);
     if is_decl {
         return include_declaration.then(|| ReferenceLocation {
-            file_id: fid,
+            file_id: Some(fid),
             path: f.path.clone(),
             span: occ.span,
             is_declaration: true,
@@ -622,7 +779,7 @@ fn classify_reference_occurrence(
         && equivalent_decls.contains(&resolved_id)
     {
         return Some(ReferenceLocation {
-            file_id: fid,
+            file_id: Some(fid),
             path: f.path.clone(),
             span: occ.span,
             is_declaration: false,
@@ -692,10 +849,10 @@ pub fn find_references_for_decl(
     if include_declaration {
         let d = idx.decl(target_decl);
         if !out.iter().any(|r| {
-            r.is_declaration && r.file_id == target_decl.file && r.span == d.name_span
+            r.is_declaration && r.file_id == Some(target_decl.file) && r.span == d.name_span
         }) {
             out.push(ReferenceLocation {
-                file_id: target_decl.file,
+                file_id: Some(target_decl.file),
                 path: idx.file(target_decl.file).path.clone(),
                 span: d.name_span,
                 is_declaration: true,
@@ -1608,7 +1765,8 @@ pub fn call_hierarchy_incoming(
     let mut grouped: FxHashMap<DeclId, Vec<TextSpan>> = FxHashMap::default();
 
     for r in refs {
-        let f = idx.file(r.file_id);
+        let Some(fid) = r.file_id else { continue };
+        let f = idx.file(fid);
         if let Some((_, occ)) = f
             .summary
             .occurrences
@@ -1628,7 +1786,7 @@ pub fn call_hierarchy_incoming(
             }
             if let Some(enc_idx) = occ.enclosing_decl {
                 let caller = DeclId {
-                    file: r.file_id,
+                    file: fid,
                     idx: enc_idx,
                 };
                 if caller != target_decl {
@@ -1862,7 +2020,8 @@ pub fn can_rename_at(
                         let refs = find_references_for_decl(idx, *did, false);
                         let decl_pkg = &idx.file(did.file).summary.package;
                         for r in &refs {
-                            let rf = idx.file(r.file_id);
+                            let Some(rfid) = r.file_id else { continue };
+                            let rf = idx.file(rfid);
                             if let Some(rocc) =
                                 rf.summary.occurrences.iter().find(|o| o.span == r.span)
                             {
@@ -1983,7 +2142,8 @@ pub fn can_rename_at(
                 let refs = find_references_for_decl(idx, *did, false);
                 let decl_pkg = &idx.file(did.file).summary.package;
                 for r in &refs {
-                    let rf = idx.file(r.file_id);
+                    let Some(rfid) = r.file_id else { continue };
+                    let rf = idx.file(rfid);
                     if let Some(rocc) = rf.summary.occurrences.iter().find(|o| o.span == r.span) {
                         let relies_on_explicit_import = rocc.kind != OccKind::ImportRef
                             && (rocc.qualifier_chain.is_empty() || d.receiver_type.is_some())
@@ -2308,8 +2468,9 @@ pub fn plan_rename(
                 .and_then(|(_, o)| o.enclosing_decl);
             let mut scopes: Vec<Option<u32>> = vec![cursor_enclosing];
             for r in &refs {
+                let Some(rfid) = r.file_id else { continue };
                 if let Some(o) = idx
-                    .file(r.file_id)
+                    .file(rfid)
                     .summary
                     .occurrences
                     .iter()
@@ -2349,7 +2510,8 @@ pub fn plan_rename(
     // renaming the import would break the sibling, so reject the whole rename instead.
     if has_sibling_overload {
         for r in &refs {
-            let f = idx.file(r.file_id);
+            let Some(fid) = r.file_id else { continue };
+            let f = idx.file(fid);
             if f.summary
                 .occurrences
                 .iter()
@@ -2375,7 +2537,8 @@ pub fn plan_rename(
     };
     let mut raw_edits: Vec<RenameEdit> = Vec::new();
     for r in refs {
-        let f = idx.file(r.file_id);
+        let Some(fid) = r.file_id else { continue };
+        let f = idx.file(fid);
         if f.is_external {
             continue;
         }
@@ -2490,15 +2653,16 @@ fn check_label_capture(
     let target_label = orig_name.strip_prefix("this@").unwrap_or(orig_name);
     let mut referencing_files: FxHashSet<FileId> = FxHashSet::default();
     for r in refs {
+        let Some(fid) = r.file_id else { continue };
         if let Some(occ) = idx
-            .file(r.file_id)
+            .file(fid)
             .summary
             .occurrences
             .iter()
             .find(|o| o.span == r.span)
             && occ.name.strip_prefix("this@") == Some(target_label)
         {
-            referencing_files.insert(r.file_id);
+            referencing_files.insert(fid);
         }
     }
     for fid in referencing_files {
@@ -2563,7 +2727,8 @@ fn check_new_name_capture(
 
     let mut capture_checked_files: FxHashSet<FileId> = FxHashSet::default();
     for r in refs {
-        let f = idx.file(r.file_id);
+        let Some(fid) = r.file_id else { continue };
+        let f = idx.file(fid);
 
         // A referencing file already importing a *different* symbol under `new_name` would gain a
         // conflicting import once the renamed declaration is updated.
@@ -2587,7 +2752,7 @@ fn check_new_name_capture(
             // package). If it already binds `new_name` to something else - directly or through a
             // wildcard import - the rename would silently shadow those references. Refuse unless
             // every existing `new_name` occurrence already belongs to the rename target.
-            if capture_checked_files.insert(r.file_id) {
+            if capture_checked_files.insert(fid) {
                 let sees_unqualified = f
                     .summary
                     .imports
@@ -2602,13 +2767,13 @@ fn check_new_name_capture(
                         }
                         if refs
                             .iter()
-                            .any(|rr| rr.file_id == r.file_id && rr.span == other.span)
+                            .any(|rr| rr.file_id == Some(fid) && rr.span == other.span)
                         {
                             continue;
                         }
                         match resolve_occurrence_with_mode(
                             idx,
-                            r.file_id,
+                            fid,
                             other,
                             ResolveMode::Strict,
                         ) {
@@ -2656,7 +2821,7 @@ fn check_new_name_capture(
             arg_count: occ.arg_count,
             callee_hint: occ.callee_hint,
         };
-        if let Some(res) = resolve_occurrence_with_mode(idx, r.file_id, &probe, ResolveMode::Strict) {
+        if let Some(res) = resolve_occurrence_with_mode(idx, fid, &probe, ResolveMode::Strict) {
             if !resolved_matches_rename_target(idx, target, &family, &res) {
                 return Err(format!(
                     "Cannot rename `{orig_name}` to `{new_name}`: the new name is already bound to another symbol"

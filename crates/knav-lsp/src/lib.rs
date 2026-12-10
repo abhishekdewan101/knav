@@ -458,7 +458,10 @@ impl LspEngine {
             .filter_map(|r| {
                 Some(Location {
                     uri: path_to_uri(&r.path)?,
-                    range: self.span_to_lsp_range_cached(r.file_id, r.span, &mut cache),
+                    range: match r.file_id {
+                        Some(fid) => self.span_to_lsp_range_cached(fid, r.span, &mut cache),
+                        None => self.span_to_lsp_range_path_cached(&r.path, r.span, &mut cache),
+                    },
                 })
             })
             .collect();
@@ -1062,7 +1065,16 @@ impl LspEngine {
                     range: self.span_to_lsp_range(decl.file, span),
                 }))
             }
-            ResolvedTarget::AndroidResource { entries, .. } => {
+            ResolvedTarget::AndroidResource {
+                entries, is_kind, ..
+            } => {
+                // `R.<kind>` has no single declaration: point at its first (default-qualifier)
+                // resource instead of dumping every member of the kind.
+                let entries = if is_kind {
+                    entries.into_iter().take(1).collect::<Vec<_>>()
+                } else {
+                    entries
+                };
                 let locs: Vec<Location> = entries
                     .into_iter()
                     .filter_map(|e| {

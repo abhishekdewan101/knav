@@ -36,6 +36,9 @@ pub enum ResolvedTarget {
         kind: ResourceKind,
         name: String,
         entries: Vec<ResourceEntry>,
+        /// True when the target is the `R.<kind>` object itself (`import pkg.R.string`,
+        /// `string.foo`) rather than one concrete resource (`R.string.foo`).
+        is_kind: bool,
     },
     BinarySymbol {
         fqn: String,
@@ -197,14 +200,22 @@ pub fn resolve_occurrence_with_mode(
                 }
             }
         }
-        let fqn = if let Some(path) = aliased_path {
-            path
-        } else if occ.qualifier_chain.is_empty() {
-            occ.name.to_string()
-        } else {
-            format!("{}.{}", occ.qualifier_chain.join("."), occ.name)
-        };
-        return resolve_fqn_target(idx, file_id, occ.enclosing_decl, &fqn, None, &[], false);
+        let import_path = aliased_path.unwrap_or_else(|| {
+            if occ.qualifier_chain.is_empty() {
+                occ.name.to_string()
+            } else {
+                format!("{}.{}", occ.qualifier_chain.join("."), occ.name)
+            }
+        });
+        // `import pkg.R.<kind>` imports the generated `R.<kind>` object, not a workspace class.
+        if let Some((prefix, kind_str)) = import_path.rsplit_once(".R.") {
+            if let Some(kind) = ResourceKind::from_r_class_name(kind_str) {
+                if let Some(ns) = android_r_namespace(idx, prefix) {
+                    return Some(android_kind_target(idx, &ns, kind));
+                }
+            }
+        }
+        return resolve_fqn_target(idx, file_id, occ.enclosing_decl, &import_path, None, &[], false);
     }
 
     // 2. Android R.<kind>.<name> or imported `drawable.<name>` navigation into XML resources
@@ -838,6 +849,39 @@ fn android_r_namespace(idx: &WorkspaceIndex, ns: &str) -> Option<String> {
     known.then(|| ns.to_string())
 }
 
+/// The `R.<kind>` object for an Android namespace: every indexed entry of that kind (preferring
+/// the namespace's default, non-localized declarations) so hover/definition have a real XML target.
+fn android_kind_target(
+    idx: &WorkspaceIndex,
+    namespace: &str,
+    kind: ResourceKind,
+) -> ResolvedTarget {
+    let strict = idx.android_res.has_namespace(namespace);
+    let mut entries: Vec<ResourceEntry> = idx
+        .android_res
+        .entries
+        .iter()
+        .filter(|e| e.kind == kind && (!strict || e.namespace.as_deref() == Some(namespace)))
+        .cloned()
+        .collect();
+    entries.sort_by_key(|e| {
+        let qualified = e
+            .file
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().contains('-'))
+            .unwrap_or(false);
+        (qualified, e.file.clone(), e.line, e.col)
+    });
+    ResolvedTarget::AndroidResource {
+        namespace: Some(namespace.to_string()),
+        kind,
+        name: format!("R.{}", kind.as_r_class_name()),
+        entries,
+        is_kind: true,
+    }
+}
+
 fn try_resolve_android_resource(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -901,6 +945,25 @@ fn try_resolve_android_resource(
                 return Some(ResolvedTarget::AndroidNamespace { namespace: ns });
             }
         }
+        // Bare `<kind>` qualifier from `import pkg.R.<kind>`: `string.foo`.
+        if !shadowed_by_scope && !shadowed_by_type {
+            for imp in &file.summary.imports {
+                if imp.is_wildcard {
+                    continue;
+                }
+                let local = imp.alias.as_deref().or_else(|| imp.path.rsplit('.').next());
+                if local != Some(occ.name.as_str()) {
+                    continue;
+                }
+                if let Some((prefix, kind_str)) = imp.path.rsplit_once(".R.") {
+                    if let Some(kind) = ResourceKind::from_r_class_name(kind_str) {
+                        if let Some(ns) = android_r_namespace(idx, prefix) {
+                            return Some(android_kind_target(idx, &ns, kind));
+                        }
+                    }
+                }
+            }
+        }
         return None;
     }
 
@@ -928,6 +991,7 @@ fn try_resolve_android_resource(
                 kind,
                 name: format!("R.{}", kind.as_r_class_name()),
                 entries: Vec::new(),
+                is_kind: true,
             });
         }
     }
@@ -962,6 +1026,7 @@ fn try_resolve_android_resource(
                                 kind,
                                 name: occ.name.to_string(),
                                 entries: entries.into_iter().cloned().collect(),
+                                is_kind: false,
                             });
                         }
                     }
@@ -1027,6 +1092,7 @@ fn try_resolve_android_resource(
         kind,
         name: occ.name.to_string(),
         entries: entries.into_iter().cloned().collect(),
+        is_kind: false,
     })
 }
 

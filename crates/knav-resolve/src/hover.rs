@@ -102,12 +102,14 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
             kind,
             name,
             entries,
+            is_kind,
             ..
         } => {
-            let mut sb = format!(
-                "```kotlin\nR.{}.{name}\n```\n",
-                kind.as_r_class_name()
-            );
+            let mut sb = if *is_kind {
+                format!("```kotlin\nR.{}\n```\n", kind.as_r_class_name())
+            } else {
+                format!("```kotlin\nR.{}.{name}\n```\n", kind.as_r_class_name())
+            };
             if let Some(first) = entries.first() {
                 if let Some(ref val) = first.value_preview {
                     sb.push_str(&format!("Value: `{val}`\n\n"));

@@ -8149,7 +8149,7 @@ class Holder {
     let (l, c) = pos_in(kt_src, "var isActive", "isActive");
 
     let refs = find_references(&engine.index, fid, l, c, true);
-    let java_refs: Vec<_> = refs.iter().filter(|r| r.file_id == java_fid).collect();
+    let java_refs: Vec<_> = refs.iter().filter(|r| r.file_id == Some(java_fid)).collect();
     assert_eq!(
         java_refs.len(),
         2,
@@ -8617,7 +8617,7 @@ public class JavaAnon {
     let (sl, sc) = pos_in(shape_src, "double area", "area");
     let refs = find_references(&engine.index, sfid, sl, sc, true);
     assert!(
-        refs.iter().any(|r| r.file_id == afid),
+        refs.iter().any(|r| r.file_id == Some(afid)),
         "anonymous override missing from references: {refs:?}"
     );
     let impls = find_implementations(&engine.index, sfid, sl, sc);
@@ -10343,5 +10343,91 @@ class Impl : Base<String>() {
     assert!(
         rename_before.len() >= 2,
         "rename must cover the override too: {rename_before:?}"
+    );
+}
+
+/// #147: `textDocument/references` on `R.string.*` returns XML usages (converted from UTF-8 byte
+/// columns to UTF-16 through the path-only converter) and the values declaration on request.
+#[test]
+fn android_r_references_include_xml_locations_with_utf16_ranges() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let layout = root.join("app/src/main/res/layout");
+    let values = root.join("app/src/main/res/values");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&layout).unwrap();
+    std::fs::create_dir_all(&values).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        values.join("strings.xml"),
+        r#"<resources><string name="app_name">App</string></resources>"#,
+    )
+    .unwrap();
+    let layout_line = r#"<TextView android:text="😀" android:contentDescription="@string/app_name" />"#;
+    std::fs::write(layout.join("main.xml"), format!("{layout_line}\n")).unwrap();
+    std::fs::write(
+        kt.join("Screen.kt"),
+        "package com.ex\nval label = R.string.app_name\n",
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Screen.kt")).unwrap();
+    let (line, col) = engine
+        .index
+        .file(fid)
+        .summary
+        .occurrences
+        .iter()
+        .find(|o| o.name == "app_name" && o.qualifier_chain.first().map(String::as_str) == Some("R"))
+        .map(|o| (o.span.start_line, o.span.start_col))
+        .expect("R.string.app_name occurrence");
+
+    let refs = engine
+        .handle_references(ReferenceParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: path_to_uri(&kt.join("Screen.kt")).unwrap(),
+                },
+                position: Position::new(line, col),
+            },
+            context: ReferenceContext {
+                include_declaration: true,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("references");
+
+    let xml = refs
+        .iter()
+        .find(|l| l.uri.to_string().ends_with("/layout/main.xml"))
+        .expect("layout XML usage");
+    let byte_col = layout_line.find("@string/app_name").unwrap();
+    let expected_col = layout_line[..byte_col].encode_utf16().count() as u32;
+    assert_eq!(xml.range.start.line, 0);
+    assert_eq!(xml.range.start.character, expected_col);
+    assert_eq!(
+        xml.range.end.character,
+        expected_col + "@string/app_name".encode_utf16().count() as u32
+    );
+    assert!(
+        refs.iter()
+            .any(|l| l.uri.to_string().ends_with("/values/strings.xml")),
+        "declaration missing: {refs:?}"
     );
 }
