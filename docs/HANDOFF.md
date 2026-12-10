@@ -4,23 +4,25 @@ You are taking over a task in `/Users/adewan/Documents/workspace/knav`, a pure-R
 zero-JVM Kotlin/Android LSP. Read this whole document before acting. Then read
 `AGENTS.md`, `benchmarks/README.md`, and `docs/BENCHMARK_REWORK_PLAN.md`.
 
-Git: branch `main`. The benchmark rework is **already committed** as the commit titled
-`bench: bucketed scoring, correctness invariants, and a monotone ratchet`, on top of
-`79ee8cf` - start from a clean working tree (`git log --oneline -2` to see it).
+Git: branch `main`, clean working tree. The benchmark rework is **committed and
+validated**: `./scripts/run-regression.sh` and `./scripts/bench-corpus.sh` both pass (12/12
+corpus repos). `git log --oneline` shows the `bench:` commits on top of `79ee8cf`. The
+handoff document itself may be one commit newer than the benchmark commit.
 
 ## Mission
 
-1. Finish validating the benchmark rework (section 4).
-2. Commit it if the user asks (do not commit unprompted).
-3. Run the staggered 20-agent issue sweep (section 5) - **4 agents per wave, wait for each
+1. Run the staggered 20-agent issue sweep (section 5) - **4 agents per wave, wait for each
    wave to finish before the next.** Never launch 20 at once: the user was rate-limited and
    explicitly asked for staggering.
-4. Re-audit GitHub issues afterwards (section 7).
-5. Fix the final issue set on a new branch `improvements-v3`, again spread across staggered
+2. Re-audit GitHub issues afterwards (section 7).
+3. Fix the final issue set on a new branch `improvements-v3`, again spread across staggered
    subagents, one branch per subagent, merging into `improvements-v3` (section 6).
-6. Run a 10-subagent adversarial review of `improvements-v3` and fix confirmed findings
+4. Run a 10-subagent adversarial review of `improvements-v3` and fix confirmed findings
    before merging to `main` (section 6).
-7. Run the full regression gate and report (section 8).
+5. Run the full regression gate and report (section 8).
+
+Section 4 lists the validation commands; they already pass on main, re-run them only if you
+change the benchmark.
 
 ## 1. What the benchmark now is (already implemented)
 
