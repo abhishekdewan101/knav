@@ -6324,7 +6324,7 @@ fn enclosing_lambda_receiver_types(
                                     mode,
                                     0,
                                 );
-                                if let Some(lrecv) = expanded.function_receiver_type() {
+                                for lrecv in expanded.function_receiver_types() {
                                     push_receiver_type(
                                         &mut out,
                                         normalize_receiver_type(
@@ -6507,7 +6507,9 @@ fn push_lambda_receiver_from_type_text(
         mode,
         0,
     );
-    if let Some(lrecv) = expanded.function_receiver_type() {
+    // The explicit extension receiver, then context parameters (`context(Raise<E>) () -> A`)
+    // are implicit receiver scopes: the lambda body can call members of all of them.
+    for lrecv in expanded.function_receiver_types() {
         // Normalize in the *declaration's* file scope, not the call site's: the receiver
         // type need not be imported where the lambda is passed (`buildMarkdown { text() }`
         // imports only `buildMarkdown`, not `Document`).

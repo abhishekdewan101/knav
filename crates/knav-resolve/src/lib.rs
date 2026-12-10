@@ -2863,6 +2863,38 @@ fun legacyContextReceivers() {
         resolve_ws(&idx, fid, 13, 4, "p.Ctx.hi");
     }
 
+    /// #161: a `context(...)` lambda parameter type (`context(Raise<E>) () -> A`) is an
+    /// implicit receiver scope, so `either { bind() }` resolves `Raise.bind`.
+    #[test]
+    fn context_parameter_lambda_type_is_dispatch_scope() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Raise<E> {
+    fun bind(): E = TODO()
+    fun raise(e: E): Nothing = TODO()
+}
+
+fun <E> either(block: context(Raise<E>) () -> Unit) {
+    block()
+}
+
+fun use() {
+    either {
+        bind()
+        raise(TODO())
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 13, 8, "p.Raise.bind");
+        resolve_ws_strict(&idx, fid, 14, 8, "p.Raise.raise");
+    }
+
     /// #105: regular members (not only member extensions) of a receiver-lambda scope resolve.
     #[test]
     fn regular_members_of_receiver_lambda_scope_resolve() {
