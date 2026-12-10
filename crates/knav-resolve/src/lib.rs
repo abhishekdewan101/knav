@@ -3678,6 +3678,49 @@ fun use() { Date.getInstance() }
         }
     }
 
+    /// A local `val transformations` shadowing the name of an imported extension must not make
+    /// `transformations(transformations)` bind to an unrelated, non-imported generic extension
+    /// `fun <T> T.invoke(...)` (Gradle Kotlin DSL jars ship exactly such an extension). Strict and
+    /// Lenient resolution must agree on the imported `q.transformations`.
+    #[test]
+    fn non_imported_generic_invoke_does_not_hijack_shadowed_extension_call() {
+        let source = r#"package p
+
+import q.Builder
+import q.transformations
+
+fun Builder.use() {
+    val transformations = listOf(1)
+    transformations(transformations)
+}
+"#;
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/q/Ext.kt",
+                "package q\n\nclass Builder\n\nfun Builder.transformations(x: List<Int>) {}\n",
+            ),
+            (
+                "app/src/main/kotlin/r/Generic.kt",
+                "package r\n\nfun <T> T.invoke(x: Int) {}\n",
+            ),
+            ("app/src/main/kotlin/p/Use.kt", source),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(source, "transformations(transformations)", 0);
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_at_with_mode(&idx, fid, line, col, mode) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                    idx.decl(did).fqn,
+                    "q.transformations",
+                    "{mode:?} bound the call to the wrong declaration"
+                ),
+                other => panic!("{mode:?}: expected q.transformations, got {other:?}"),
+            }
+        }
+    }
+
     /// #60: an explicit import that cannot be resolved must not fall back to an unrelated
     /// same-named binary symbol in another package.
     #[test]

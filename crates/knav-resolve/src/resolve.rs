@@ -2160,6 +2160,11 @@ fn resolve_unqualified_expr_inner(
                         });
                     }
                 } else {
+                    // Scope the `invoke` lookup strictly even in Lenient mode: a non-imported
+                    // generic extension (`fun <T> T.invoke(...)` from an unrelated dependency)
+                    // matches every receiver and would otherwise hijack a call that is really the
+                    // imported same-name extension (`transformations(transformations)` where a
+                    // local `val transformations` shadows the imported `Builder.transformations`).
                     if let Some(inv) = resolve_member_on_type_with_mode(
                         idx,
                         file_id,
@@ -2167,7 +2172,7 @@ fn resolve_unqualified_expr_inner(
                         "invoke",
                         occ.arg_count,
                         occ.enclosing_decl,
-                        mode,
+                        ResolveMode::Strict,
                         true,
                         false,
                     ) {
