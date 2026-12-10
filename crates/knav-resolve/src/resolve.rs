@@ -6228,78 +6228,46 @@ fn java_accessor_property_names(name: &str) -> Vec<String> {
     out
 }
 
-/// JVM names declared through `@get:JvmName("...")` / `@set:JvmName` / `@JvmName` on a property.
-/// Only reads source when the occurrence index shows a `JvmName` annotation on this declaration.
-fn jvm_name_annotation_spans(idx: &WorkspaceIndex, decl: DeclId) -> Vec<TextSpan> {
+/// JVM accessor names pinned by `@JvmName` annotations on this property. Recorded by the
+/// extractor while parsing (`ParsedFileSummary::jvm_name_annotations`), so this is O(annotations)
+/// and never reads stale on-disk text.
+fn jvm_name_annotations_for(idx: &WorkspaceIndex, decl: DeclId) -> Vec<String> {
     let f = idx.file(decl.file);
     let d = idx.decl(decl);
-    let mut spans = Vec::new();
-    for o in &f.summary.occurrences {
-        if o.name != "JvmName" || o.kind != OccKind::AnnotationRef {
-            continue;
-        }
-        if o.enclosing_decl == Some(decl.idx) {
-            spans.push(o.span);
-        } else if let Some(pidx) = d.parent_idx {
-            // Annotations on primary-constructor parameters are owned by the class: attribute
-            // them to the property they immediately precede.
-            if o.enclosing_decl == Some(pidx) && o.span.end_byte <= d.name_span.start_byte {
-                let next_decl_name = f
-                    .summary
-                    .occurrences
-                    .iter()
-                    .filter(|n| {
-                        n.kind == OccKind::DeclName && n.span.start_byte >= o.span.end_byte
-                    })
-                    .min_by_key(|n| n.span.start_byte);
-                if next_decl_name.is_some_and(|n| n.span == d.name_span) {
-                    spans.push(o.span);
-                }
-            }
-        }
-    }
-    spans
-}
-
-/// True when a `@JvmName` pins a JVM accessor of this property. Rename refuses such properties
-/// because the annotation itself is never rewritten (and its literal may not be trustable).
-pub(crate) fn property_has_jvm_name_annotation(idx: &WorkspaceIndex, decl: DeclId) -> bool {
-    !jvm_name_annotation_spans(idx, decl).is_empty()
-}
-
-pub(crate) fn property_jvm_names(idx: &WorkspaceIndex, decl: DeclId) -> Vec<String> {
-    let spans = jvm_name_annotation_spans(idx, decl);
-    if spans.is_empty() {
+    let anns = &f.summary.jvm_name_annotations;
+    if anns.is_empty() {
         return Vec::new();
     }
-    let f = idx.file(decl.file);
-    let Ok(src) = std::fs::read_to_string(&f.path) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
-    for span in spans {
-        // Trust the span only when the on-disk copy still has the annotation there: spans come
-        // from the in-memory buffer and may be stale after unsaved edits.
-        if src.get(span.start_byte as usize..span.end_byte as usize) != Some("JvmName") {
-            continue;
-        }
-        let Some(rest) = src.get(span.end_byte as usize..) else {
-            continue;
-        };
-        let Some(open) = rest.find('(') else { continue };
-        let after = &rest[open + 1..];
-        let Some(close) = after.find(')') else { continue };
-        let inner = after[..close].trim();
-        // Accept both `"fetch"` and the named-argument form `name = "fetch"`.
-        let mut parts = inner.split('"');
-        parts.next();
-        if let Some(name) = parts.next() {
-            if !name.is_empty() && !out.iter().any(|n| n == name) {
-                out.push(name.to_string());
-            }
+    for (span, name) in anns {
+        let within_decl =
+            span.start_byte >= d.full_span.start_byte && span.end_byte <= d.full_span.end_byte;
+        // Annotations on primary-constructor parameters are owned by the class: attribute them
+        // to the property they immediately precede.
+        let ctor_owned = !within_decl
+            && d.parent_idx.is_some()
+            && f
+                .summary
+                .occurrences
+                .iter()
+                .filter(|n| n.kind == OccKind::DeclName && n.span.start_byte >= span.end_byte)
+                .min_by_key(|n| n.span.start_byte)
+                .is_some_and(|n| n.span == d.name_span);
+        if (within_decl || ctor_owned) && !out.iter().any(|n| n == name) {
+            out.push(name.clone());
         }
     }
     out
+}
+
+/// True when a `@JvmName` pins a JVM accessor of this property. Rename refuses such properties
+/// because the annotation itself is never rewritten.
+pub(crate) fn property_has_jvm_name_annotation(idx: &WorkspaceIndex, decl: DeclId) -> bool {
+    !jvm_name_annotations_for(idx, decl).is_empty()
+}
+
+pub(crate) fn property_jvm_names(idx: &WorkspaceIndex, decl: DeclId) -> Vec<String> {
+    jvm_name_annotations_for(idx, decl)
 }
 
 /// Kotlin's `JvmAbi.startsWithIsPrefix`: the `is` getter convention applies when the third

@@ -43,6 +43,7 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
             locals: Vec::new(),
             smart_casts: Vec::new(),
             has_non_ascii,
+            jvm_name_annotations: Vec::new(),
         };
     };
 
@@ -54,6 +55,7 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
         occurrences: Vec::new(),
         locals: Vec::new(),
         smart_casts: Vec::new(),
+        jvm_name_annotations: Vec::new(),
     };
     ctx.walk_root(tree.root_node());
 
@@ -66,6 +68,7 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
         locals: ctx.locals,
         smart_casts: ctx.smart_casts,
         has_non_ascii,
+        jvm_name_annotations: ctx.jvm_name_annotations,
     }
 }
 
@@ -77,6 +80,7 @@ struct KtCtx<'a> {
     occurrences: Vec<IdentOccurrence>,
     locals: Vec<LocalBinding>,
     smart_casts: Vec<SmartCast>,
+    jvm_name_annotations: Vec<(TextSpan, String)>,
 }
 
 impl<'a> KtCtx<'a> {
@@ -2372,6 +2376,24 @@ impl<'a> KtCtx<'a> {
     }
 
     fn handle_annotation(&mut self, node: Node, enclosing: Option<u32>) {
+        // Record `@JvmName(...)` while parsing: it pins a JVM accessor name that rename cannot
+        // rewrite, and the literal is only reliably available from the buffer being parsed.
+        let raw = self.text(node);
+        if annotation_simple_name(raw)
+            .split_whitespace()
+            .any(|t| t == "JvmName")
+        {
+            if let Some(name) = parse_jvm_name_literal(raw) {
+                let span = self.span(node);
+                if !self
+                    .jvm_name_annotations
+                    .iter()
+                    .any(|(s, n)| *s == span && n == &name)
+                {
+                    self.jvm_name_annotations.push((span, name));
+                }
+            }
+        }
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             match ch.kind() {
@@ -3315,6 +3337,17 @@ fn is_code_node(node: Node) -> bool {
 
 fn clean_type_text(s: &str) -> String {
     s.trim().replace('\n', " ")
+}
+
+/// Extract the pinned name from `@JvmName("x")` / `@get:JvmName(name = "x")`.
+fn parse_jvm_name_literal(raw: &str) -> Option<String> {
+    let open = raw.find('(')?;
+    let after = &raw[open + 1..];
+    let close = after.find(')')?;
+    let inner = after[..close].trim();
+    let mut parts = inner.split('"');
+    parts.next();
+    parts.next().filter(|n| !n.is_empty()).map(|n| n.to_string())
 }
 
 fn annotation_simple_name(raw: &str) -> &str {

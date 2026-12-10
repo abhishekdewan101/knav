@@ -73,7 +73,7 @@ struct WorkspaceFileCacheRef<'a> {
 }
 
 // v14: `CachedFileEntry` gained `mtime_nanos` and a content `hash`.
-const WORKSPACE_CACHE_VERSION: u32 = 17;
+const WORKSPACE_CACHE_VERSION: u32 = 18;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -1074,6 +1074,7 @@ impl WorkspaceIndex {
             locals: Vec::new(),
             smart_casts: Vec::new(),
             has_non_ascii: false,
+            jvm_name_annotations: Vec::new(),
         };
         self.path_to_file.remove(&canon);
         self.path_to_file.remove(path);

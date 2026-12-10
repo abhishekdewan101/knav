@@ -565,6 +565,10 @@ pub struct ParsedFileSummary {
     pub smart_casts: Vec<SmartCast>,
     /// False for pure-ASCII files, enabling O(1) zero-disk-read LSP UTF-16 <-> UTF-8 mapping.
     pub has_non_ascii: bool,
+    /// `@JvmName(...)` annotations with their span and pinned JVM name, recorded while parsing so
+    /// rename safety never has to rescan the file (or read stale disk text).
+    #[serde(default)]
+    pub jvm_name_annotations: Vec<(TextSpan, String)>,
 }
 
 impl ParsedFileSummary {
