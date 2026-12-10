@@ -3260,6 +3260,8 @@ fun String.ext(): String = this@ext
 
         // Both the bare `this@Outer` and the `this@Outer` qualifier of `this@Outer.member`
         // are emitted as occurrences with a span covering exactly `this@Outer`.
+        // Both the bare `this@Outer` and the `this@Outer` qualifier of `this@Outer.member`
+        // are emitted as occurrences whose span covers only the label `Outer` (#165).
         let outer_spans: Vec<_> = idx
             .file(fid)
             .summary
@@ -3269,6 +3271,14 @@ fun String.ext(): String = this@ext
             .map(|o| o.span)
             .collect();
         assert_eq!(outer_spans.len(), 2, "expected bare + qualified this@Outer");
+        for span in &outer_spans {
+            let text = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/A.kt")).unwrap();
+            assert_eq!(
+                &text[span.start_byte as usize..span.end_byte as usize],
+                "Outer",
+                "labeled this occurrence must span only the label"
+            );
+        }
 
         let (line, col) = occ_pos(
             &idx,
@@ -3289,14 +3299,10 @@ fun String.ext(): String = this@ext
         let edits = plan_rename(&idx, fid, line, col, "Renamed").expect("rename Outer");
         for span in &outer_spans {
             assert!(
-                edits.iter().any(|e| e.span.start_byte == span.start_byte + "this@".len() as u32
-                    && e.span.end_byte == span.end_byte
-                    && e.new_text == "Renamed"),
-                "rename must replace only the label of this@Outer: {edits:?}"
-            );
-            assert!(
-                !edits.iter().any(|e| e.span == *span),
-                "rename replaced the whole this@Outer instead of just the label: {edits:?}"
+                edits
+                    .iter()
+                    .any(|e| e.span == *span && e.new_text == "Renamed"),
+                "rename must replace exactly the label of this@Outer: {edits:?}"
             );
         }
 
@@ -3324,10 +3330,85 @@ fun String.ext(): String = this@ext
         );
         let eedits = plan_rename(&idx, fid, eline, ecol, "ext2").expect("rename ext");
         assert!(
-            eedits.iter().any(|e| e.span.start_byte == ext_span.start_byte + "this@".len() as u32
-                && e.span.end_byte == ext_span.end_byte
-                && e.new_text == "ext2"),
-            "rename must replace only the label of this@ext: {eedits:?}"
+            eedits
+                .iter()
+                .any(|e| e.span == ext_span && e.new_text == "ext2"),
+            "rename must replace exactly the label of this@ext: {eedits:?}"
+        );
+    }
+
+    /// #165 (NowInAndroid): `this@Outer` inside a MEMBER EXTENSION of `Outer` (the
+    /// `Synchronizer` shape) must belong to `Outer`'s references and rename only its label.
+    #[test]
+    fn labeled_this_in_member_extension_is_referenced() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+interface Synchronizer {
+    suspend fun Syncable.sync() = this@sync.syncWith(this@Synchronizer)
+}
+interface Syncable {
+    suspend fun syncWith(synchronizer: Synchronizer): Boolean
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+
+        let label_span = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "this@Synchronizer")
+            .map(|o| o.span)
+            .expect("this@Synchronizer occurrence");
+        // The occurrence span is the label itself, not the `this@` syntax: references and
+        // rename both target it, matching the completeness oracle's word hit (#165).
+        let src = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/A.kt")).unwrap();
+        assert_eq!(
+            &src[label_span.start_byte as usize..label_span.end_byte as usize],
+            "Synchronizer",
+            "this@Synchronizer occurrence must span only the label"
+        );
+
+        // It Strict-resolves to the interface...
+        match resolve_occ(
+            &idx,
+            fid,
+            "this@Synchronizer",
+            Some(knav_syntax::OccKind::SimpleRef),
+            None,
+            0,
+            ResolveMode::Strict,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Synchronizer")
+            }
+            other => panic!("this@Synchronizer unresolved in Strict mode: {other:?}"),
+        }
+
+        // ...and references/rename on the interface must include it.
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "Synchronizer",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let refs = find_references(&idx, fid, line, col, true);
+        assert!(
+            refs.iter().any(|r| r.span == label_span),
+            "references missed this@Synchronizer at {label_span:?}: {refs:?}"
+        );
+        let edits = plan_rename(&idx, fid, line, col, "Sync").expect("rename Synchronizer");
+        assert!(
+            edits
+                .iter()
+                .any(|e| e.span == label_span && e.new_text == "Sync"),
+            "rename must replace exactly the label of this@Synchronizer: {edits:?}"
         );
     }
 
@@ -4093,7 +4174,8 @@ fun String.ext(): String = this@ext
                     .unwrap_or_else(|e| panic!("prepare rename at {label} failed: {e}"));
             assert!(matches!(target, ResolvedTarget::WorkspaceDecl(_)));
             assert_eq!(placeholder, decl);
-            assert_eq!(span.start_byte, use_span.start_byte + "this@".len() as u32);
+            // The occurrence span is the label itself, so prepareRename reports it unchanged.
+            assert_eq!(span.start_byte, use_span.start_byte);
             assert_eq!(span.end_byte, use_span.end_byte);
 
             let edits = plan_rename(&idx, fid, use_span.start_line, use_span.start_col, new_name)
@@ -4105,14 +4187,14 @@ fun String.ext(): String = this@ext
                 "rename from {label} dropped the declaration edit: {edits:?}"
             );
             assert!(
-                edits.iter().any(|e| e.span.start_byte
-                    == use_span.start_byte + "this@".len() as u32
-                    && e.span.end_byte == use_span.end_byte
-                    && e.new_text == new_name),
+                edits
+                    .iter()
+                    .any(|e| e.span == use_span && e.new_text == new_name),
                 "rename from {label} must rewrite only the label suffix: {edits:?}"
             );
             assert!(
-                !edits.iter().any(|e| e.span == use_span),
+                !edits.iter().any(|e| e.span.start_byte < use_span.start_byte
+                    && e.span.end_byte >= use_span.end_byte),
                 "rename from {label} replaced the whole occurrence: {edits:?}"
             );
         }

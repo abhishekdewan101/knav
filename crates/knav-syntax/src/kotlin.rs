@@ -289,9 +289,20 @@ impl<'a> KtCtx<'a> {
                 // resolver can find the labeled enclosing declaration (#66).
                 let raw = self.text(node).trim();
                 if raw.contains('@') {
+                    let name = raw.replace(char::is_whitespace, "");
+                    // The referenced identifier is only the label after `@`: `this@` is syntax
+                    // that rename preserves. Report the label's own span so references, rename
+                    // edits and the completeness oracle all agree (#165).
+                    let mut span = self.span(node);
+                    let label_len = name.strip_prefix("this@").map_or(0, |l| l.len() as u32);
+                    if label_len > 0 && label_len <= span.end_byte - span.start_byte {
+                        span.start_byte = span.end_byte - label_len;
+                        span.start_col = span.end_col - label_len;
+                        span.start_line = span.end_line;
+                    }
                     self.occurrences.push(IdentOccurrence {
-                        name: (raw.replace(char::is_whitespace, "")).into(),
-                        span: self.span(node),
+                        name: name.into(),
+                        span,
                         kind: OccKind::SimpleRef,
                         qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
