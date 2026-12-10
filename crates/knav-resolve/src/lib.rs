@@ -1103,6 +1103,117 @@ fun use() {
         );
     }
 
+    /// #94: string/char literal receivers - plain, escaped, interpolated, raw and
+    /// `!!`-asserted - must resolve like a `String`/`Char` receiver instead of falling back
+    /// to the unqualified top-level symbol list.
+    #[test]
+    fn completion_literal_receivers_resolve_stdlib_members() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            concat!(
+                "package p\n",
+                "fun f() {\n",
+                "    \"x\".\n",
+                "    \"x\".len\n",
+                "    'c'.\n",
+                "    \"a\\\"b\".\n",
+                "    \"${1}\".\n",
+                "    \"\"\"raw\"\"\".\n",
+                "    \"x\"!!.\n",
+                "}\n",
+            ),
+        )]);
+        let source =
+            std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+
+        for marker in [
+            "    \"x\".",
+            "    \"a\\\"b\".",
+            "    \"${1}\".",
+            "    \"\"\"raw\"\"\".",
+            "    \"x\"!!.",
+        ] {
+            let labels = complete_after_marker(&idx, "p/Use.kt", &source, marker);
+            assert!(labels.iter().any(|l| l == "length"), "{marker}: {labels:?}");
+            assert!(
+                labels.iter().any(|l| l == "substring"),
+                "{marker}: {labels:?}"
+            );
+        }
+
+        let prefixed = complete_after_marker(&idx, "p/Use.kt", &source, "    \"x\".len");
+        assert!(prefixed.iter().any(|l| l == "length"), "{prefixed:?}");
+
+        let char_members = complete_after_marker(&idx, "p/Use.kt", &source, "    'c'.");
+        assert!(
+            char_members.iter().any(|l| l == "toInt"),
+            "{char_members:?}"
+        );
+        assert!(
+            char_members.iter().any(|l| l == "toString"),
+            "{char_members:?}"
+        );
+    }
+
+    /// #97: expected-type completion for expression-bodied functions and property getters
+    /// (single line, multi-line, annotated getter and prefixed), while `val x: T = ` and
+    /// `return ` keep working.
+    #[test]
+    fn completion_expected_type_for_expression_body_and_getter() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            (
+                "fun f(): ZqE = ",
+                "fun f(): ZqE = ",
+                &["ZqE.AAA", "ZqE.BBB"],
+            ),
+            (
+                "val p: ZqE get() = ",
+                "val p: ZqE get() = ",
+                &["ZqE.AAA", "ZqE.BBB"],
+            ),
+            (
+                "fun f(): ZqE =\n    \n",
+                "fun f(): ZqE =",
+                &["ZqE.AAA", "ZqE.BBB"],
+            ),
+            (
+                "val p: ZqE\n    get() = \n",
+                "    get() = ",
+                &["ZqE.AAA", "ZqE.BBB"],
+            ),
+            (
+                "val p: ZqE @Composable get() = ",
+                "val p: ZqE @Composable get() = ",
+                &["ZqE.AAA", "ZqE.BBB"],
+            ),
+            ("fun f(): ZqE = AA", "fun f(): ZqE = AA", &["ZqE.AAA"]),
+            (
+                "fun f(): Boolean = ",
+                "fun f(): Boolean = ",
+                &["true", "false"],
+            ),
+            (
+                "fun f(): ZqE { return  }",
+                "return  ",
+                &["ZqE.AAA", "ZqE.BBB"],
+            ),
+            ("val x: ZqE = ", "val x: ZqE = ", &["ZqE.AAA", "ZqE.BBB"]),
+        ];
+        for (body, marker, expected) in cases {
+            let src = format!("package p\nenum class ZqE {{ AAA, BBB }}\n{body}");
+            let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Use.kt", src.as_str())]);
+            let source =
+                std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+            let labels = complete_after_marker(&idx, "p/Use.kt", &source, marker);
+            for exp in *expected {
+                assert!(
+                    labels.iter().any(|l| l == exp),
+                    "{marker:?} missing {exp}: {labels:?}"
+                );
+            }
+        }
+    }
+
     fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
