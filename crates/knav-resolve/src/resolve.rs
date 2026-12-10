@@ -1520,9 +1520,10 @@ fn resolve_qualified(
             recv_static_only,
             Some(occ.span.start_byte),
         ) {
-            // A zero-argument member call (`c.isDark()`) is parsed as a navigation suffix with no
-            // arg-count, so it looks like a property access. If we bound a non-callable property
-            // but a same-named function exists, prefer the function.
+            // A zero-argument member call (`c.isDark()`) is parsed either as a navigation suffix
+            // with no arg-count or as a call with `arg_count == Some(0)`, so it looks like a
+            // property access. If we bound a non-callable property but a same-named function
+            // exists, prefer the function.
             if let ResolvedTarget::WorkspaceDecl(did) = &target {
                 let d = idx.decl(*did);
                 let prop_is_fn_typed = d.return_type.as_deref().map_or(false, |rt| {
@@ -1530,7 +1531,7 @@ fn resolve_qualified(
                 });
                 if matches!(d.kind, DeclKind::Property | DeclKind::Field)
                     && !prop_is_fn_typed
-                    && occ.arg_count.is_none()
+                    && matches!(occ.arg_count, None | Some(0))
                     && occ_followed_by_call_paren(idx, file_id, occ)
                 {
                     if let Some(ext) = resolve_extension_by_name(

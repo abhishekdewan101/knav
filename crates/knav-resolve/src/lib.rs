@@ -5534,4 +5534,195 @@ class Target {
         );
     }
 
+    /// #107: a rename that introduces a new explicit import must not silently shadow an
+    /// existing symbol that a referencing file obtains through a wildcard import.
+    #[test]
+    fn rename_does_not_rebind_existing_wildcard_import() {
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/a/Foo.kt", "package a\nclass Foo\n"),
+            ("app/src/main/kotlin/b/Bar.kt", "package b\nclass Bar\n"),
+            (
+                "app/src/main/kotlin/c/Uses.kt",
+                "package c\n\nimport a.Foo\nimport b.*\n\nfun uses(bar: Bar) = bar\n",
+            ),
+        ]);
+        let ffid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/a/Foo.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            ffid,
+            "Foo",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let res = plan_rename(&idx, ffid, line, col, "Bar");
+        assert!(
+            res.is_err(),
+            "rename would shadow b.Bar through the wildcard import: {res:?}"
+        );
+    }
+
+    /// #109: rename started from the named-argument cursor (not the declaration) must reach the
+    /// secondary-constructor parameter and rename every site.
+    #[test]
+    fn secondary_ctor_param_rename_from_named_arg_cursor() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Sec.kt",
+            r#"package p
+
+class Sec {
+    constructor(name: String) {
+        println(name)
+    }
+}
+
+fun makeSec() = Sec(name = "x")
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Sec.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "name",
+            Some(knav_syntax::OccKind::NamedArg),
+            None,
+            0,
+        );
+        assert!(
+            matches!(
+                resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Strict),
+                Some(ResolvedTarget::NamedParam { .. })
+            ),
+            "strict resolution at the named argument must reach the ctor parameter"
+        );
+        assert!(
+            can_rename_at(&idx, fid, line, col).is_ok(),
+            "prepareRename at the named argument must be admissible"
+        );
+        let edits = plan_rename(&idx, fid, line, col, "label").expect("rename from named arg");
+        assert_eq!(
+            edits.len(),
+            3,
+            "declaration, body use and named argument: {edits:?}"
+        );
+    }
+
+    /// #108: a zero-argument call (`c.isDark()`, `arg_count == Some(0)`) must bind the
+    /// same-named extension function, never a non-callable member property.
+    #[test]
+    fn extension_call_binds_function_not_member_property() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/a/Dark.kt",
+                r#"package a
+
+class Config {
+    val isDark: Boolean = true
+}
+
+fun Config.isDark(): Boolean = false
+"#,
+            ),
+            (
+                "app/src/main/kotlin/b/Use.kt",
+                r#"package b
+
+import a.Config
+import a.isDark
+
+fun use(c: Config): Boolean {
+    return c.isDark && c.isDark()
+}
+"#,
+            ),
+        ]);
+        let ufid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/b/Use.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            ufid,
+            "isDark",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("c"),
+            0,
+        );
+        match resolve_at_with_mode(&idx, ufid, line, col, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                idx.decl(did).kind,
+                knav_syntax::DeclKind::Function,
+                "call must bind the function, got {}",
+                idx.decl(did).fqn
+            ),
+            other => panic!("expected function, got {other:?}"),
+        }
+    }
+
+    /// #109: two secondary constructors share a parameter name; renaming one must only touch
+    /// that constructor's declaration, body and named-argument call site.
+    #[test]
+    fn secondary_ctor_param_rename_does_not_cross_overloads() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Sec.kt",
+            r#"package p
+
+class Sec {
+    constructor(name: String) {
+        println(name)
+    }
+    constructor(name: Int, x: Int) {
+        println(name + x)
+    }
+}
+
+fun a() = Sec(name = "x")
+fun b() = Sec(name = 1, x = 2)
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Sec.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "name",
+            Some(knav_syntax::OccKind::NamedArg),
+            None,
+            0,
+        );
+        assert!(
+            matches!(
+                resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Strict),
+                Some(ResolvedTarget::NamedParam { .. })
+            ),
+            "first named arg"
+        );
+        let (line2, col2) = occ_pos(
+            &idx,
+            fid,
+            "name",
+            Some(knav_syntax::OccKind::NamedArg),
+            None,
+            1,
+        );
+        assert!(
+            matches!(
+                resolve_at_with_mode(&idx, fid, line2, col2, ResolveMode::Strict),
+                Some(ResolvedTarget::NamedParam { .. })
+            ),
+            "second named arg"
+        );
+        let edits = plan_rename(&idx, fid, line, col, "label").expect("rename first ctor param");
+        let lines: Vec<u32> = edits.iter().map(|e| e.span.start_line).collect();
+        assert_eq!(
+            lines,
+            vec![3, 4, 11],
+            "only the String ctor and its call site: {edits:?}"
+        );
+    }
+
 }
