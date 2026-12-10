@@ -8,23 +8,23 @@
     "decls": 2046,
     "binary_classes": 25848,
     "android_resources": 115,
-    "cold_index_ms": 1145.79,
-    "warm_index_ms": 215.75,
-    "rss_mb": 184.53,
+    "cold_index_ms": 1167.91,
+    "warm_index_ms": 207.81,
+    "rss_mb": 185.84,
     "resolution": {
       "total_occurrences": 27417,
-      "resolved_total": 23790,
-      "resolution_pct": 86.77,
-      "workspace_hits": 9281,
+      "resolved_total": 23861,
+      "resolution_pct": 87.03,
+      "workspace_hits": 9286,
       "local_hits": 2867,
-      "binary_hits": 11236,
+      "binary_hits": 11302,
       "android_res_hits": 406,
       "type_refs_total": 3650,
       "type_refs_resolved": 3270,
       "calls_total": 3262,
-      "calls_resolved": 2841,
+      "calls_resolved": 2878,
       "member_refs_total": 6039,
-      "member_refs_resolved": 4787,
+      "member_refs_resolved": 4813,
       "top_unresolved": [
         [
           "onNodeWithText",
@@ -115,18 +115,18 @@
         },
         "calls": {
           "total": 3176,
-          "resolved": 2755,
-          "pct": 86.74
+          "resolved": 2792,
+          "pct": 87.91
         },
         "members": {
           "total": 6039,
-          "resolved": 4787,
-          "pct": 79.27
+          "resolved": 4813,
+          "pct": 79.7
         },
         "named_args": {
           "total": 3784,
-          "resolved": 3434,
-          "pct": 90.75
+          "resolved": 3436,
+          "pct": 90.8
         },
         "refs": {
           "total": 4170,
@@ -135,14 +135,14 @@
         },
         "imports": {
           "total": 3770,
-          "resolved": 3019,
-          "pct": 80.08
+          "resolved": 3025,
+          "pct": 80.24
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 86.56,
-        "bottleneck": 79.27,
+        "knav_score": 86.97,
+        "bottleneck": 79.7,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -163,10 +163,10 @@
       "mrr": 0.81,
       "latency": {
         "count": 400,
-        "p50_ms": 0.194,
-        "p95_ms": 0.455,
-        "p99_ms": 0.557,
-        "max_ms": 0.904
+        "p50_ms": 0.191,
+        "p95_ms": 0.463,
+        "p99_ms": 0.565,
+        "max_ms": 0.901
       },
       "sample_misses": [
         "MemberCall:apply (prefix=ap)",
@@ -189,44 +189,44 @@
     "definition": {
       "count": 250,
       "p50_ms": 0.05,
-      "p95_ms": 1.8,
-      "p99_ms": 2.575,
-      "max_ms": 2.648
+      "p95_ms": 1.744,
+      "p99_ms": 2.358,
+      "max_ms": 2.604
     },
     "references": {
       "count": 200,
       "p50_ms": 0.088,
-      "p95_ms": 0.566,
-      "p99_ms": 1.381,
-      "max_ms": 3.361
+      "p95_ms": 0.619,
+      "p99_ms": 1.248,
+      "max_ms": 2.884
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.01,
-      "p95_ms": 0.08,
-      "p99_ms": 0.234,
-      "max_ms": 0.339
+      "p50_ms": 0.009,
+      "p95_ms": 0.071,
+      "p99_ms": 0.229,
+      "max_ms": 0.347
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.192,
-      "p95_ms": 0.3,
-      "p99_ms": 0.338,
-      "max_ms": 0.35
+      "p50_ms": 0.197,
+      "p95_ms": 0.301,
+      "p99_ms": 0.348,
+      "max_ms": 0.379
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.004,
       "p95_ms": 0.037,
-      "p99_ms": 0.041,
-      "max_ms": 0.047
+      "p99_ms": 0.04,
+      "max_ms": 0.051
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.327,
-      "p95_ms": 1.501,
-      "p99_ms": 2.546,
-      "max_ms": 2.973
+      "p50_ms": 0.337,
+      "p95_ms": 1.485,
+      "p99_ms": 2.561,
+      "max_ms": 3.089
     },
     "invariants": {
       "invariants": [
@@ -239,11 +239,9 @@
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 59,
+          "passed": 60,
           "total": 60,
-          "failures": [
-            "core/data/src/test/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/OfflineFirstTopicsRepositoryTest.kt: `Synchronizer` missing=1 checked=26 first=core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/SyncUtilities.kt:35:58"
-          ],
+          "failures": [],
           "notes": []
         },
         {

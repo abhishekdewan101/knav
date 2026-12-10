@@ -8,23 +8,23 @@
     "decls": 39192,
     "binary_classes": 20262,
     "android_resources": 72681,
-    "cold_index_ms": 1366.29,
-    "warm_index_ms": 611.55,
-    "rss_mb": 390.52,
+    "cold_index_ms": 1393.59,
+    "warm_index_ms": 636.13,
+    "rss_mb": 381.44,
     "resolution": {
       "total_occurrences": 434446,
-      "resolved_total": 389315,
-      "resolution_pct": 89.61,
-      "workspace_hits": 199483,
+      "resolved_total": 389908,
+      "resolution_pct": 89.75,
+      "workspace_hits": 199476,
       "local_hits": 73910,
-      "binary_hits": 108511,
+      "binary_hits": 109111,
       "android_res_hits": 7411,
       "type_refs_total": 66788,
       "type_refs_resolved": 62067,
       "calls_total": 58117,
-      "calls_resolved": 45470,
+      "calls_resolved": 45578,
       "member_refs_total": 97478,
-      "member_refs_resolved": 81012,
+      "member_refs_resolved": 81462,
       "top_unresolved": [
         [
           "assertThat",
@@ -115,34 +115,34 @@
         },
         "calls": {
           "total": 57430,
-          "resolved": 44783,
-          "pct": 77.98
+          "resolved": 44891,
+          "pct": 78.17
         },
         "members": {
           "total": 97475,
-          "resolved": 81009,
-          "pct": 83.11
+          "resolved": 81459,
+          "pct": 83.57
         },
         "named_args": {
           "total": 40144,
-          "resolved": 38692,
-          "pct": 96.38
+          "resolved": 38713,
+          "pct": 96.44
         },
         "refs": {
           "total": 63830,
-          "resolved": 60958,
+          "resolved": 60959,
           "pct": 95.5
         },
         "imports": {
           "total": 35946,
-          "resolved": 28973,
-          "pct": 80.6
+          "resolved": 28986,
+          "pct": 80.64
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 87.57,
-        "bottleneck": 77.98,
+        "knav_score": 87.75,
+        "bottleneck": 78.17,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
           "types",
@@ -163,10 +163,10 @@
       "mrr": 0.831,
       "latency": {
         "count": 400,
-        "p50_ms": 0.841,
-        "p95_ms": 1.562,
-        "p99_ms": 2.126,
-        "max_ms": 9.881
+        "p50_ms": 0.821,
+        "p95_ms": 1.532,
+        "p99_ms": 1.954,
+        "max_ms": 9.855
       },
       "sample_misses": [
         "MemberCall:isNull (prefix=isN)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.02,
-      "p95_ms": 1.396,
-      "p99_ms": 2.096,
-      "max_ms": 2.719
+      "p50_ms": 0.022,
+      "p95_ms": 1.419,
+      "p99_ms": 2.093,
+      "max_ms": 2.692
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.15,
-      "p95_ms": 4.664,
-      "p99_ms": 11.072,
-      "max_ms": 16.935
+      "p50_ms": 0.153,
+      "p95_ms": 4.6,
+      "p99_ms": 11.091,
+      "max_ms": 18.02
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.012,
-      "p95_ms": 0.089,
+      "p50_ms": 0.013,
+      "p95_ms": 0.087,
       "p99_ms": 0.11,
-      "max_ms": 0.213
+      "max_ms": 0.208
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.485,
-      "p95_ms": 0.799,
-      "p99_ms": 1.031,
-      "max_ms": 1.162
+      "p50_ms": 0.473,
+      "p95_ms": 0.747,
+      "p99_ms": 0.898,
+      "max_ms": 0.981
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.007,
       "p95_ms": 0.03,
-      "p99_ms": 0.036,
-      "max_ms": 0.037
+      "p99_ms": 0.039,
+      "max_ms": 0.049
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.668,
-      "p95_ms": 4.651,
-      "p99_ms": 11.274,
-      "max_ms": 14.12
+      "p50_ms": 0.67,
+      "p95_ms": 4.61,
+      "p99_ms": 11.279,
+      "max_ms": 14.43
     },
     "invariants": {
       "invariants": [
@@ -239,11 +239,9 @@
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 59,
+          "passed": 60,
           "total": 60,
-          "failures": [
-            "core/common/src/commonTest/kotlin/net/thunderbird/core/common/state/StateMachineTest.kt: `State` missing=15 checked=438 first=core/featureflag/src/commonMain/kotlin/net/thunderbird/core/featureflag/ui/RemoteFeatureFlagScreen.kt:85:39"
-          ],
+          "failures": [],
           "notes": []
         },
         {

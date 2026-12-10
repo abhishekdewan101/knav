@@ -8,23 +8,23 @@
     "decls": 8115,
     "binary_classes": 24665,
     "android_resources": 0,
-    "cold_index_ms": 1184.36,
-    "warm_index_ms": 177.3,
-    "rss_mb": 240.25,
+    "cold_index_ms": 1186.74,
+    "warm_index_ms": 179.22,
+    "rss_mb": 238.11,
     "resolution": {
       "total_occurrences": 159106,
-      "resolved_total": 137867,
-      "resolution_pct": 86.65,
-      "workspace_hits": 31547,
+      "resolved_total": 139411,
+      "resolution_pct": 87.62,
+      "workspace_hits": 31487,
       "local_hits": 79663,
-      "binary_hits": 26657,
+      "binary_hits": 28261,
       "android_res_hits": 0,
       "type_refs_total": 60721,
       "type_refs_resolved": 57110,
       "calls_total": 16260,
-      "calls_resolved": 12773,
+      "calls_resolved": 14169,
       "member_refs_total": 25306,
-      "member_refs_resolved": 17795,
+      "member_refs_resolved": 17876,
       "top_unresolved": [
         [
           "Arb",
@@ -45,14 +45,6 @@
         [
           "checkAll",
           1055
-        ],
-        [
-          "callsInPlace",
-          996
-        ],
-        [
-          "contract",
-          392
         ],
         [
           "boolean",
@@ -105,6 +97,14 @@
         [
           "orNull",
           75
+        ],
+        [
+          "Name",
+          70
+        ],
+        [
+          "arbitrary",
+          69
         ]
       ],
       "buckets": {
@@ -115,13 +115,13 @@
         },
         "calls": {
           "total": 15049,
-          "resolved": 11562,
-          "pct": 76.83
+          "resolved": 12958,
+          "pct": 86.11
         },
         "members": {
           "total": 25306,
-          "resolved": 17795,
-          "pct": 70.32
+          "resolved": 17876,
+          "pct": 70.64
         },
         "named_args": {
           "total": 1183,
@@ -135,14 +135,14 @@
         },
         "imports": {
           "total": 5116,
-          "resolved": 3022,
-          "pct": 59.07
+          "resolved": 3089,
+          "pct": 60.38
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 78.58,
-        "bottleneck": 70.32,
+        "knav_score": 80.98,
+        "bottleneck": 70.64,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -154,19 +154,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 242,
+      "top1_hits": 241,
       "top5_hits": 290,
       "any_hits": 295,
-      "top1_pct": 60.5,
+      "top1_pct": 60.25,
       "top5_pct": 72.5,
       "any_pct": 73.75,
-      "mrr": 0.661,
+      "mrr": 0.66,
       "latency": {
         "count": 400,
-        "p50_ms": 0.246,
-        "p95_ms": 2.491,
-        "p99_ms": 4.821,
-        "max_ms": 5.122
+        "p50_ms": 0.247,
+        "p95_ms": 2.521,
+        "p99_ms": 4.723,
+        "max_ms": 5.058
       },
       "sample_misses": [
         "SimpleRef:new (prefix=n)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.038,
-      "p95_ms": 2.285,
-      "p99_ms": 2.404,
-      "max_ms": 2.612
+      "p50_ms": 0.04,
+      "p95_ms": 2.222,
+      "p99_ms": 2.416,
+      "max_ms": 2.609
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.2,
-      "p95_ms": 29.165,
-      "p99_ms": 60.969,
-      "max_ms": 453.507
+      "p50_ms": 0.191,
+      "p95_ms": 29.009,
+      "p99_ms": 60.816,
+      "max_ms": 452.771
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.025,
-      "p95_ms": 0.169,
-      "p99_ms": 0.286,
-      "max_ms": 2.348
+      "p50_ms": 0.024,
+      "p95_ms": 0.174,
+      "p99_ms": 0.276,
+      "max_ms": 2.319
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.237,
-      "p95_ms": 0.382,
-      "p99_ms": 0.412,
-      "max_ms": 0.422
+      "p50_ms": 0.235,
+      "p95_ms": 0.381,
+      "p99_ms": 0.424,
+      "max_ms": 0.438
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.018,
-      "p95_ms": 0.345,
-      "p99_ms": 0.351,
-      "max_ms": 0.391
+      "p95_ms": 0.368,
+      "p99_ms": 0.381,
+      "max_ms": 0.433
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.827,
-      "p95_ms": 7.267,
-      "p99_ms": 10.078,
-      "max_ms": 11.014
+      "p50_ms": 0.843,
+      "p95_ms": 7.283,
+      "p99_ms": 10.176,
+      "max_ms": 11.155
     },
     "invariants": {
       "invariants": [
@@ -239,20 +239,9 @@
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 48,
+          "passed": 60,
           "total": 60,
-          "failures": [
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: `Either` missing=20 checked=500 first=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt:494:34",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: `Either` missing=20 checked=500 first=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt:494:34",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: `Either` missing=20 checked=500 first=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt:494:34",
-            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IorTest.kt: `Ior` missing=26 checked=500 first=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt:55:34",
-            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/IorAccumulateSpec.kt: `Ior` missing=26 checked=500 first=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt:55:34",
-            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/IorSpec.kt: `Ior` missing=26 checked=500 first=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt:55:34",
-            "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-map-06.kt: `Ior` missing=26 checked=500 first=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt:55:34",
-            "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/Sequence.kt: `zip` missing=1 checked=422 first=arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/Sequence.kt:203:25",
-            "arrow-libs/core/arrow-eval/src/commonTest/kotlin/arrow/eval/EvalTest.kt: `Eval` missing=4 checked=247 first=arrow-libs/core/arrow-eval/src/commonMain/kotlin/arrow/eval/Eval.kt:270:50",
-            "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ParZip6Test.kt: `shouldBeTypeOf` missing=1 checked=177 first=arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/KotestInlineUtils.kt:17:28"
-          ],
+          "failures": [],
           "notes": [
             "arrow-libs/core/arrow-atomic/src/commonMain/kotlin/arrow/atomic/AtomicLong.kt: hit cap reached (500) while checking `value`",
             "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Either`",
@@ -281,8 +270,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 35,
-          "total": 35,
+          "passed": 34,
+          "total": 34,
           "failures": [],
           "notes": []
         },
@@ -297,9 +286,9 @@
       "lenient_strict_divergence": 0
     },
     "seed": 0,
-    "sample_fingerprint": "7caae25baebaeb44",
+    "sample_fingerprint": "06d6b8b3a660ce6b",
     "completion_fingerprint": "01bfb6692b27adfe",
-    "correctness_fingerprint": "5c8fae75561fa592",
+    "correctness_fingerprint": "075387afa1ef9123",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

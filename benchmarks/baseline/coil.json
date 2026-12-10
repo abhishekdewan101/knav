@@ -8,23 +8,23 @@
     "decls": 4524,
     "binary_classes": 30409,
     "android_resources": 44,
-    "cold_index_ms": 1121.61,
-    "warm_index_ms": 199.61,
-    "rss_mb": 212.44,
+    "cold_index_ms": 1208.75,
+    "warm_index_ms": 200.54,
+    "rss_mb": 203.61,
     "resolution": {
       "total_occurrences": 50750,
-      "resolved_total": 47355,
-      "resolution_pct": 93.31,
-      "workspace_hits": 22177,
+      "resolved_total": 47481,
+      "resolution_pct": 93.56,
+      "workspace_hits": 22167,
       "local_hits": 9602,
-      "binary_hits": 15331,
+      "binary_hits": 15467,
       "android_res_hits": 245,
       "type_refs_total": 8336,
       "type_refs_resolved": 7777,
       "calls_total": 6730,
-      "calls_resolved": 6376,
+      "calls_resolved": 6387,
       "member_refs_total": 11713,
-      "member_refs_resolved": 10142,
+      "member_refs_resolved": 10248,
       "top_unresolved": [
         [
           "Test",
@@ -40,10 +40,6 @@
         ],
         [
           "FakeFileSystem",
-          46
-        ],
-        [
-          "toInt",
           46
         ],
         [
@@ -105,6 +101,10 @@
         [
           "index",
           22
+        ],
+        [
+          "R",
+          20
         ]
       ],
       "buckets": {
@@ -115,13 +115,13 @@
         },
         "calls": {
           "total": 6669,
-          "resolved": 6315,
-          "pct": 94.69
+          "resolved": 6326,
+          "pct": 94.86
         },
         "members": {
           "total": 11709,
-          "resolved": 10138,
-          "pct": 86.58
+          "resolved": 10244,
+          "pct": 87.49
         },
         "named_args": {
           "total": 2691,
@@ -135,14 +135,14 @@
         },
         "imports": {
           "total": 4650,
-          "resolved": 4217,
-          "pct": 90.69
+          "resolved": 4226,
+          "pct": 90.88
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 92.74,
-        "bottleneck": 86.58,
+        "knav_score": 93.01,
+        "bottleneck": 87.49,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -154,19 +154,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 319,
+      "top1_hits": 320,
       "top5_hits": 361,
       "any_hits": 363,
-      "top1_pct": 79.75,
+      "top1_pct": 80.0,
       "top5_pct": 90.25,
       "any_pct": 90.75,
-      "mrr": 0.847,
+      "mrr": 0.848,
       "latency": {
         "count": 400,
-        "p50_ms": 0.211,
-        "p95_ms": 0.452,
-        "p99_ms": 0.54,
-        "max_ms": 0.638
+        "p50_ms": 0.213,
+        "p95_ms": 0.45,
+        "p99_ms": 0.56,
+        "max_ms": 0.646
       },
       "sample_misses": [
         "SimpleRef:executable (prefix=exe)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.02,
-      "p95_ms": 1.463,
-      "p99_ms": 2.309,
-      "max_ms": 5.184
+      "p50_ms": 0.021,
+      "p95_ms": 1.488,
+      "p99_ms": 2.373,
+      "max_ms": 5.075
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.143,
-      "p95_ms": 1.354,
-      "p99_ms": 2.402,
-      "max_ms": 3.088
+      "p50_ms": 0.137,
+      "p95_ms": 1.347,
+      "p99_ms": 2.25,
+      "max_ms": 3.026
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.008,
+      "p50_ms": 0.007,
       "p95_ms": 0.077,
-      "p99_ms": 0.132,
-      "max_ms": 0.22
+      "p99_ms": 0.133,
+      "max_ms": 0.219
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.159,
-      "p95_ms": 0.248,
-      "p99_ms": 0.278,
-      "max_ms": 0.311
+      "p50_ms": 0.16,
+      "p95_ms": 0.247,
+      "p99_ms": 0.297,
+      "max_ms": 0.359
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.012,
-      "p95_ms": 0.047,
-      "p99_ms": 0.052,
-      "max_ms": 0.06
+      "p95_ms": 0.048,
+      "p99_ms": 0.053,
+      "max_ms": 0.064
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.621,
-      "p95_ms": 3.427,
-      "p99_ms": 6.621,
-      "max_ms": 7.897
+      "p50_ms": 0.62,
+      "p95_ms": 3.442,
+      "p99_ms": 6.454,
+      "max_ms": 7.763
     },
     "invariants": {
       "invariants": [
@@ -239,11 +239,9 @@
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 59,
+          "passed": 60,
           "total": 60,
-          "failures": [
-            "coil-core/src/androidDeviceTest/kotlin/coil3/util/SystemCallbacksTest.kt: `AndroidSystemCallbacks` missing=2 checked=8 first=coil-core/src/androidMain/kotlin/coil3/util/SystemCallbacks.kt:115:66"
-          ],
+          "failures": [],
           "notes": [
             "coil-compose-core/src/commonMain/kotlin/coil3/compose/AsyncImagePainter.kt: hit cap reached (500) while checking `request`"
           ]
@@ -257,8 +255,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 24,
-          "total": 24,
+          "passed": 23,
+          "total": 23,
           "failures": [],
           "notes": []
         },

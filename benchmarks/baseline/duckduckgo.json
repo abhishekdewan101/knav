@@ -8,23 +8,23 @@
     "decls": 129935,
     "binary_classes": 19003,
     "android_resources": 75609,
-    "cold_index_ms": 2232.17,
-    "warm_index_ms": 1213.62,
-    "rss_mb": 873.47,
+    "cold_index_ms": 2317.76,
+    "warm_index_ms": 1250.67,
+    "rss_mb": 865.78,
     "resolution": {
       "total_occurrences": 1384403,
-      "resolved_total": 1228661,
-      "resolution_pct": 88.75,
-      "workspace_hits": 698697,
+      "resolved_total": 1231245,
+      "resolution_pct": 88.94,
+      "workspace_hits": 698663,
       "local_hits": 145341,
-      "binary_hits": 360943,
+      "binary_hits": 363561,
       "android_res_hits": 23680,
       "type_refs_total": 174181,
       "type_refs_resolved": 165638,
       "calls_total": 233090,
-      "calls_resolved": 174951,
+      "calls_resolved": 176299,
       "member_refs_total": 361332,
-      "member_refs_resolved": 304493,
+      "member_refs_resolved": 305661,
       "top_unresolved": [
         [
           "whenever",
@@ -64,15 +64,11 @@
         ],
         [
           "value",
-          966
+          969
         ],
         [
           "verifyNoInteractions",
           964
-        ],
-        [
-          "times",
-          948
         ],
         [
           "lifecycleScope",
@@ -105,6 +101,10 @@
         [
           "doReturn",
           602
+        ],
+        [
+          "InstrumentationRegistry",
+          596
         ]
       ],
       "buckets": {
@@ -115,18 +115,18 @@
         },
         "calls": {
           "total": 232467,
-          "resolved": 174328,
-          "pct": 74.99
+          "resolved": 175676,
+          "pct": 75.57
         },
         "members": {
           "total": 361324,
-          "resolved": 304485,
-          "pct": 84.27
+          "resolved": 305653,
+          "pct": 84.59
         },
         "named_args": {
           "total": 86335,
-          "resolved": 83096,
-          "pct": 96.25
+          "resolved": 83104,
+          "pct": 96.26
         },
         "refs": {
           "total": 270510,
@@ -135,14 +135,14 @@
         },
         "imports": {
           "total": 114708,
-          "resolved": 97000,
-          "pct": 84.56
+          "resolved": 97060,
+          "pct": 84.61
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 87.65,
-        "bottleneck": 74.99,
+        "knav_score": 87.88,
+        "bottleneck": 75.57,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
           "types",
@@ -154,19 +154,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 301,
-      "top5_hits": 346,
-      "any_hits": 350,
-      "top1_pct": 75.25,
-      "top5_pct": 86.5,
-      "any_pct": 87.5,
-      "mrr": 0.805,
+      "top1_hits": 300,
+      "top5_hits": 347,
+      "any_hits": 351,
+      "top1_pct": 75.0,
+      "top5_pct": 86.75,
+      "any_pct": 87.75,
+      "mrr": 0.804,
       "latency": {
         "count": 400,
-        "p50_ms": 2.527,
-        "p95_ms": 5.751,
-        "p99_ms": 6.542,
-        "max_ms": 7.599
+        "p50_ms": 2.595,
+        "p95_ms": 5.967,
+        "p99_ms": 7.023,
+        "max_ms": 8.12
       },
       "sample_misses": [
         "MemberAccess:privatePlayerMode (prefix=pri)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.066,
-      "p95_ms": 1.413,
-      "p99_ms": 2.092,
-      "max_ms": 2.686
+      "p50_ms": 0.065,
+      "p95_ms": 1.41,
+      "p99_ms": 2.141,
+      "max_ms": 2.649
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.185,
-      "p95_ms": 4.379,
-      "p99_ms": 25.014,
-      "max_ms": 35.995
+      "p50_ms": 0.187,
+      "p95_ms": 4.288,
+      "p99_ms": 23.92,
+      "max_ms": 35.439
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.027,
-      "p95_ms": 0.222,
-      "p99_ms": 0.871,
-      "max_ms": 1.859
+      "p95_ms": 0.217,
+      "p99_ms": 0.873,
+      "max_ms": 1.862
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.768,
-      "p95_ms": 2.299,
-      "p99_ms": 2.488,
-      "max_ms": 2.673
+      "p50_ms": 0.786,
+      "p95_ms": 2.371,
+      "p99_ms": 2.618,
+      "max_ms": 2.878
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.012,
-      "p95_ms": 0.068,
-      "p99_ms": 0.119,
-      "max_ms": 0.268
+      "p95_ms": 0.07,
+      "p99_ms": 0.115,
+      "max_ms": 0.277
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 4.229,
-      "p95_ms": 17.989,
-      "p99_ms": 35.03,
-      "max_ms": 39.695
+      "p50_ms": 4.094,
+      "p95_ms": 18.095,
+      "p99_ms": 35.658,
+      "max_ms": 39.3
     },
     "invariants": {
       "invariants": [
@@ -239,11 +239,9 @@
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 59,
+          "passed": 60,
           "total": 60,
-          "failures": [
-            "app/src/test/java/com/duckduckgo/app/browser/BrowserWebViewClientTest.kt: `TestBackForwardList` missing=1 checked=50 first=app/src/test/java/com/duckduckgo/app/browser/TestBackForwardList.kt:21:6"
-          ],
+          "failures": [],
           "notes": [
             "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/RealScriptletUpdaterTest.kt: hit cap reached (500) while checking `repository`",
             "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/segmentskip/SegmentSkipBinaryStoreTest.kt: hit cap reached (500) while checking `store`",
