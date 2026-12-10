@@ -496,6 +496,20 @@ pub struct BinaryIndex {
     pub android_sources_dir: Option<PathBuf>,
 }
 
+/// Whether two packages can both contribute unqualified top-level declarations to the
+/// same implicit-import scope: identical package, or one is a sub-package of the other
+/// (`kotlin` vs `kotlin.io`). Unrelated packages (e.g. `com.android.tools.profgen`)
+/// never shadow each other's fallback stubs.
+fn packages_share_implicit_scope(a: &str, b: &str) -> bool {
+    a == b
+        || a
+            .strip_prefix(b)
+            .is_some_and(|rest| rest.starts_with('.'))
+        || b
+            .strip_prefix(a)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
 impl BinaryIndex {
     /// Index a list of `(jar_or_aar_path, optional_sources_jar)` in parallel, using a persistent on-disk cache.
     pub fn build(
@@ -588,16 +602,27 @@ impl BinaryIndex {
             FxHashMap::default();
 
         // Synthetic builtin stubs are a last-resort fallback for workspaces that index no
-        // stdlib JAR. They must never shadow a real jar-backed declaration of the same name
-        // (#151): the zero-parameter `kotlin.println` stub otherwise wins over
-        // `kotlin.io.println(message: Any?)` because `kotlin` is checked before `kotlin.io` in
-        // the implicit-import order (same for `print`, `require`, `repeat`, ...).
-        let jar_backed_facade_names: rustc_hash::FxHashSet<&str> = self
-            .classes
-            .iter()
-            .filter(|c| c.kind == BinaryClassKind::FileFacade && c.jar_id != BUILTIN_JAR_ID)
-            .flat_map(|c| c.members.iter().map(|m| &*m.name))
-            .collect();
+        // stdlib JAR. They must never shadow a real jar-backed declaration in the same
+        // implicit-import scope (#151): the zero-parameter `kotlin.println` stub otherwise
+        // wins over `kotlin.io.println(message: Any?)` because `kotlin` is checked before
+        // `kotlin.io` in the implicit-import order (same for `print`, `require`, ...).
+        //
+        // The package matters! A third-party facade such as
+        // `com.android.tools.profgen.EncodingKt.byteArrayOf` is NOT in the implicit-import
+        // scope of the `kotlin.byteArrayOf` stub, so a name-only match would delete a
+        // perfectly valid fallback (follow-up to #151). Only same/sub/super-package facades shadow.
+        let jar_backed_facade_packages: FxHashMap<&str, Vec<&str>> = {
+            let mut map: FxHashMap<&str, Vec<&str>> = FxHashMap::default();
+            for c in &self.classes {
+                if c.kind != BinaryClassKind::FileFacade || c.jar_id == BUILTIN_JAR_ID {
+                    continue;
+                }
+                for m in &c.members {
+                    map.entry(&*m.name).or_default().push(&*c.package);
+                }
+            }
+            map
+        };
 
         for (ci_usize, cls) in self.classes.iter().enumerate() {
             let ci = ci_usize as u32;
@@ -657,7 +682,14 @@ impl BinaryIndex {
                     .entry(cls.package.clone())
                     .or_default();
                 for (mi_usize, mem) in cls.members.iter().enumerate() {
-                    if cls.jar_id == BUILTIN_JAR_ID && jar_backed_facade_names.contains(&*mem.name)
+                    if cls.jar_id == BUILTIN_JAR_ID
+                        && jar_backed_facade_packages
+                            .get(&*mem.name)
+                            .is_some_and(|pkgs| {
+                                pkgs.iter().any(|p| {
+                                    packages_share_implicit_scope(&cls.package, p)
+                                })
+                            })
                     {
                         continue;
                     }
@@ -4329,6 +4361,59 @@ mod tests {
                 .is_empty(),
             "builtin stubs must remain available when no stdlib JAR is indexed"
         );
+    }
+
+    #[test]
+    fn unrelated_package_facade_does_not_shadow_builtin_fallback() {
+        // Follow-up to #151: `com.android.tools.profgen.EncodingKt.byteArrayOf` is not in the
+        // implicit-import scope of the synthetic `kotlin.byteArrayOf` stub. Matching by
+        // member name alone deleted the stub and left every `byteArrayOf(...)` call in
+        // okhttp unresolved. Facades only shadow stubs in a shared package scope.
+        let facade = |pkg: &str, simple: &str, name: &str| BinaryClass {
+            fqn: format!("{pkg}.{simple}"),
+            simple_name: simple.to_string(),
+            package: pkg.to_string(),
+            kind: BinaryClassKind::FileFacade,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember::new(
+                name,
+                true,
+                true,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "Unit",
+            )],
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: 1,
+        };
+
+        let mut classes = builtin_kotlin_classes();
+        classes.push(facade("com.android.tools.profgen", "EncodingKt", "byteArrayOf"));
+        classes.push(facade("kotlin.io", "ConsoleKt", "println"));
+        let mut idx = BinaryIndex {
+            classes,
+            ..BinaryIndex::default()
+        };
+        idx.rebuild_maps();
+
+        assert!(
+            !idx.lookup_facade_member("kotlin", "byteArrayOf").is_empty(),
+            "an unrelated package's byteArrayOf must not delete the kotlin.byteArrayOf fallback"
+        );
+        assert!(
+            idx.lookup_facade_member("kotlin", "println").is_empty(),
+            "kotlin.io.println must still shadow the synthetic kotlin.println stub"
+        );
+        assert!(!idx.lookup_facade_member("kotlin.io", "println").is_empty());
     }
 }
 
