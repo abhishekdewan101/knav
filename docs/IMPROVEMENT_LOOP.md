@@ -95,3 +95,15 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
 - Always `git cat-file -t <sha>` before trusting an agent's reported commit.
 - The I2 oracle false-failure class was invisible in the pass-count ratchet because the
   failures were deterministic; only fixing the measurement revealed it.
+- A fix that corrects resolution can still LOWER a bucket rate if it removes wrong
+  bindings - bisect the wave, then have the follow-up agent classify the delta as
+  correctness vs regression. Two follow-ups so far (ae8c9a7, adad2b1) were real regressions.
+- Rebuild the release binary after every merge before running benches - a stale binary
+  looks exactly like an unfixed regression.
+
+- 2026-12-10 (iteration 2 DONE, improvements-v5): merged #182 (synth named_args fixture:
+  named_args 2838 occurrences at 100%, ground truth 13 -> 19 cases), #155/#156
+  (completion ranks match quality before scope tier), #150/#151 (kotlin.math facade +
+  builtin stub shadowing) + follow-up adad2b1 (byteArrayOf regression on okhttp), and
+  #168/#169/#170 (generic bounds/substitution/outer type args). All 12 corpus repos and
+  NIA/synth pass gate + ratchet after re-recording synth250.
