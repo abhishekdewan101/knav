@@ -1386,6 +1386,9 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
         }
     }
 
+    // One text cache for the whole family walk so each file is read at most once per request
+    // and open-document overlays are always preferred over stale disk text (#139).
+    let mut sup_text_cache: FxHashMap<FileId, Option<String>> = FxHashMap::default();
     while let Some(origin) = type_queue.pop() {
         let origin_member = member_on_type.get(&origin).copied().unwrap_or(target);
         let origin_md = idx.decl(origin_member);
@@ -1399,7 +1402,7 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
         // without `override`, which can never override a supertype member!).
         if !origin_is_kt_non_override {
             let mut up_q: Vec<(DeclId, Vec<(String, String)>)> =
-                direct_supertypes_with_subst(idx, origin);
+                direct_supertypes_with_subst(idx, origin, &mut sup_text_cache);
             let mut up_seen = FxHashSet::default();
             up_seen.insert(origin);
             while let Some((sup, subst)) = up_q.pop() {
@@ -1418,7 +1421,7 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
                 if matched_here && expanded_types.insert(sup) {
                     type_queue.push(sup);
                 }
-                for (next_sup, next_subst) in direct_supertypes_with_subst(idx, sup) {
+                for (next_sup, next_subst) in direct_supertypes_with_subst(idx, sup, &mut sup_text_cache) {
                     let composed = compose_type_subst(&next_subst, &subst);
                     up_q.push((next_sup, composed));
                 }
@@ -1430,7 +1433,7 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
             if sub == parent_id {
                 continue;
             }
-            let subst = compute_supertype_subst(idx, sub, origin);
+            let subst = compute_supertype_subst(idx, sub, origin, &mut sup_text_cache);
             let mut matched_here = false;
             for &m in idx.members_of(sub) {
                 let require_kt_override = !origin_kmp_peers.contains(&sub);
@@ -1452,11 +1455,11 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
 fn direct_supertypes_with_subst(
     idx: &WorkspaceIndex,
     sub_id: DeclId,
+    text_cache: &mut FxHashMap<FileId, Option<String>>,
 ) -> Vec<(DeclId, Vec<(String, String)>)> {
     let sub_d = idx.decl(sub_id);
-    let mut text_cache = FxHashMap::default();
     let mut out = Vec::new();
-    for sup_str in crate::code_actions::supertype_exprs_with_args(idx, sub_id, &mut text_cache) {
+    for sup_str in crate::code_actions::supertype_exprs_with_args(idx, sub_id, text_cache) {
         let sup_ty = TypeExpr::parse(&sup_str);
         if let Some(ResolvedTarget::WorkspaceDecl(mut sup_did)) = resolve_type_target_with_mode(
             idx,
@@ -1517,8 +1520,10 @@ fn compute_supertype_subst(
     idx: &WorkspaceIndex,
     sub_id: DeclId,
     target_super: DeclId,
+    text_cache: &mut FxHashMap<FileId, Option<String>>,
 ) -> Vec<(String, String)> {
-    let mut q: Vec<(DeclId, Vec<(String, String)>)> = direct_supertypes_with_subst(idx, sub_id);
+    let mut q: Vec<(DeclId, Vec<(String, String)>)> =
+        direct_supertypes_with_subst(idx, sub_id, text_cache);
     let mut seen = FxHashSet::default();
     seen.insert(sub_id);
     while let Some((curr, subst)) = q.pop() {
@@ -1528,7 +1533,7 @@ fn compute_supertype_subst(
         if !seen.insert(curr) {
             continue;
         }
-        for (next_sup, next_subst) in direct_supertypes_with_subst(idx, curr) {
+        for (next_sup, next_subst) in direct_supertypes_with_subst(idx, curr, text_cache) {
             q.push((next_sup, compose_type_subst(&next_subst, &subst)));
         }
     }

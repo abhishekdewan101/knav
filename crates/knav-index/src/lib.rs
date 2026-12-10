@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, BTreeMap};
 use std::path::{Path, PathBuf};
@@ -272,6 +273,9 @@ pub struct WorkspaceIndex {
     pub ident_to_files: FxHashMap<Symbol, FxHashSet<FileId>>,
     /// Import target simple name -> files that import it under an alias (deduplicated)
     pub alias_to_files: FxHashMap<String, FxHashSet<FileId>>,
+    /// Latest buffer text for open/edited documents. Resolvers must read source through
+    /// [`WorkspaceIndex::file_text`] so an unsaved edit is never mistaken for on-disk text.
+    pub text_overlays: FxHashMap<FileId, String>,
     symbol_index: SymbolSearchIndex,
     /// Sorted/auxiliary indexes used by completion to avoid linear scans over the maps above.
     pub completion_index: CompletionIndex,
@@ -836,6 +840,7 @@ impl WorkspaceIndex {
             subtypes_by_super: FxHashMap::default(),
             ident_to_files: FxHashMap::default(),
             alias_to_files: FxHashMap::default(),
+            text_overlays: FxHashMap::default(),
             symbol_index: SymbolSearchIndex::default(),
             completion_index: CompletionIndex::default(),
             last_stats: IndexStats {
@@ -1145,6 +1150,9 @@ impl WorkspaceIndex {
         if !self.files[file_id.0 as usize].is_external {
             self.insert_file_into_tables(file_id);
         }
+        // The caller just told us this is the current content: keep it as the text overlay so
+        // resolvers never pair the new summary's spans with stale on-disk text (#138/#139).
+        self.text_overlays.insert(file_id, content.to_string());
         Some(file_id)
     }
 
@@ -1162,6 +1170,7 @@ impl WorkspaceIndex {
             self.remove_file_from_tables(fid);
         }
         self.files[fid.0 as usize].is_deleted = true;
+        self.text_overlays.remove(&fid);
         self.files[fid.0 as usize].summary = ParsedFileSummary {
             language: SourceLanguage::Kotlin,
             package: String::new(),
@@ -1414,6 +1423,26 @@ impl WorkspaceIndex {
 
     pub fn file(&self, id: FileId) -> &IndexedFile {
         &self.files[id.0 as usize]
+    }
+
+    /// Store the current buffer text for an open document (unsaved edits included).
+    pub fn set_text_overlay(&mut self, id: FileId, text: String) {
+        self.text_overlays.insert(id, text);
+    }
+
+    /// Drop the overlay so subsequent reads see on-disk text again.
+    pub fn clear_text_overlay(&mut self, id: FileId) {
+        self.text_overlays.remove(&id);
+    }
+
+    /// Source text for `id`: the unsaved buffer overlay when present, otherwise the file on disk.
+    /// Never returns stale disk text for a document with an overlay.
+    pub fn file_text(&self, id: FileId) -> Option<Cow<'_, str>> {
+        if let Some(text) = self.text_overlays.get(&id) {
+            return Some(Cow::Borrowed(text.as_str()));
+        }
+        let file = self.get_file(id)?;
+        std::fs::read_to_string(&file.path).ok().map(Cow::Owned)
     }
 
     pub fn get_file(&self, id: FileId) -> Option<&IndexedFile> {

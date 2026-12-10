@@ -947,7 +947,21 @@ fn find_top_level_body_braces(cls_slice: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// Returns the on-disk source slice for `decl` only when it is safe: valid UTF-8 boundaries
+/// Per-request source text for `file`, preferring the live buffer overlay from
+/// [`WorkspaceIndex::file_text`] over stale on-disk content (#139). The cache guarantees at most
+/// one read per distinct [`FileId`] for the duration of a request.
+pub(crate) fn cached_file_text<'a>(
+    idx: &WorkspaceIndex,
+    cache: &'a mut FxHashMap<FileId, Option<String>>,
+    file: FileId,
+) -> Option<&'a str> {
+    cache
+        .entry(file)
+        .or_insert_with(|| idx.file_text(file).map(|t| t.into_owned()))
+        .as_deref()
+}
+
+/// Returns the source slice for `decl` only when it is safe: valid UTF-8 boundaries
 /// and the declaration's name really sits at its recorded span (otherwise the buffer changed).
 fn trusted_disk_slice<'a>(text: &'a str, decl: &knav_syntax::DeclSummary) -> Option<&'a str> {
     let s = (decl.full_span.start_byte as usize).min(text.len());
@@ -981,14 +995,11 @@ pub(crate) fn supertype_exprs_with_args(
         return Vec::new();
     }
     let lang = idx.file(did.file).summary.language;
-    let text_opt = cache
-        .entry(did.file)
-        .or_insert_with(|| std::fs::read_to_string(&idx.file(did.file).path).ok());
-    let Some(text) = text_opt.as_deref() else {
+    let Some(text) = cached_file_text(idx, cache, did.file) else {
         return decl.supertypes.clone();
     };
     let Some(slice) = trusted_disk_slice(text, &decl) else {
-        // The on-disk copy no longer matches the in-memory spans (unsaved edits): fall back.
+        // The buffer text no longer matches the in-memory spans (unsaved edits): fall back.
         return decl.supertypes.clone();
     };
     let extracted = extract_header_supertypes(slice, lang);
@@ -1216,10 +1227,7 @@ fn workspace_member_has_default_body(
     if md.init_hint.is_some() {
         return true;
     }
-    let text_opt = cache
-        .entry(mid.file)
-        .or_insert_with(|| std::fs::read_to_string(&idx.file(mid.file).path).ok());
-    let Some(text) = text_opt.as_deref() else {
+    let Some(text) = cached_file_text(idx, cache, mid.file) else {
         // Unreadable (unsaved/deleted) source: assume a default body so we never offer a
         // duplicate override for a member that already has one.
         return true;

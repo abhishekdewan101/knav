@@ -6730,4 +6730,40 @@ val ktx = libs.androidx.core.ktx
         );
     }
 
+    /// #139: generic supertype arguments must be recovered from the live buffer text. An unsaved
+    /// edit shifts every span, so reading disk without an overlay used to fall back to the bare
+    /// supertype and silently drop `T -> String` substitution.
+    #[test]
+    fn supertype_args_come_from_buffer_after_unsaved_edit() {
+        let src = r#"package p
+
+class Base<T> {
+    fun put(v: T) = Unit
+}
+
+class Impl : Base<String>() {
+    override fun put(v: String) = Unit
+}
+"#;
+        let (tmp, mut idx) =
+            build_single_file(&[("app/src/main/kotlin/p/Gen.kt", src)]);
+        let path = tmp.path().join("app/src/main/kotlin/p/Gen.kt");
+        let impl_did = *idx
+            .fqn_to_decls
+            .get("p.Impl")
+            .and_then(|v| v.first())
+            .expect("Impl indexed");
+
+        // didChange without saving: the index summary now has shifted spans, disk is unchanged.
+        let edited = format!("// unsaved edit shifts every span\n{src}");
+        idx.update_file(&path, &edited).unwrap();
+
+        let mut cache = rustc_hash::FxHashMap::default();
+        let sups = crate::code_actions::supertype_exprs_with_args(&idx, impl_did, &mut cache);
+        assert!(
+            sups.iter().any(|s| s.contains("Base<String>")),
+            "generic supertype arguments must survive an unsaved edit: {sups:?}"
+        );
+    }
+
 }
