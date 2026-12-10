@@ -6424,4 +6424,98 @@ val ktx = libs.androidx.core.ktx
             "reference family must contain the declaration: {refs:?}"
         );
     }
+
+    /// #193: Kotlin default imports are Kotlin-only. In a Java file `Int`/`Unit`/`List` may
+    /// only be offered together with an explicit auto-import, and Kotlin's synthetic `Any`
+    /// scope functions (`let`, `run`, `apply`, ...) must not appear as implicit members.
+    #[test]
+    fn completion_java_does_not_treat_kotlin_defaults_as_implicit() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/java/p/Use.java",
+            "package p;\npublic class Use {\n    void f(String s) {\n        Object a = Int;\n        Object b = Unit;\n        Object c = List;\n        s.\n    }\n}\n",
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class("kotlin.Int", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class("kotlin.Unit", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class(
+                    "kotlin.collections.List",
+                    BinaryClassKind::Class,
+                    Vec::new(),
+                ),
+                mk_binary_class("java.lang.String", BinaryClassKind::Class, Vec::new()),
+            ],
+        );
+        let path = tmp.path().join("app/src/main/java/p/Use.java");
+        let source = std::fs::read_to_string(&path).unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+
+        for (line, prefix) in [(3u32, "Int"), (4, "Unit"), (5, "List")] {
+            let col = source.lines().nth(line as usize).unwrap().find(prefix).unwrap() as u32
+                + prefix.len() as u32;
+            let items = complete_at(&idx, fid, &source, line, col).items;
+            let hits: Vec<_> = items.iter().filter(|i| i.label == prefix).collect();
+            assert!(!hits.is_empty(), "{prefix} must still be offered: {items:?}");
+            assert!(
+                hits.iter().all(|i| i.auto_import.is_some()),
+                "{prefix} is not implicitly imported in Java: {hits:?}"
+            );
+        }
+
+        let line = 6u32;
+        let col = source.lines().nth(line as usize).unwrap().find("s.").unwrap() as u32 + 2;
+        let labels: Vec<_> = complete_at(&idx, fid, &source, line, col)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        for kotlin_only in ["let", "run", "apply", "also", "takeIf", "takeUnless"] {
+            assert!(
+                !labels.iter().any(|l| l == kotlin_only),
+                "Kotlin Any member `{kotlin_only}` leaked into Java completion: {labels:?}"
+            );
+        }
+    }
+
+    /// #193 counterpart: Kotlin files keep the implicit stdlib behavior.
+    #[test]
+    fn completion_kotlin_still_treats_defaults_as_implicit() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            "package p\nfun f(s: String) {\n    Int\n    s.\n}\n",
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class("kotlin.Int", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class("kotlin.String", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class("java.lang.String", BinaryClassKind::Class, Vec::new()),
+            ],
+        );
+        let path = tmp.path().join("app/src/main/kotlin/p/Use.kt");
+        let source = std::fs::read_to_string(&path).unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+
+        let items = complete_at(&idx, fid, &source, 2, 7).items;
+        let int = items
+            .iter()
+            .find(|i| i.label == "Int")
+            .unwrap_or_else(|| panic!("Int missing: {items:?}"));
+        assert!(
+            int.auto_import.is_none(),
+            "kotlin.Int needs no import in Kotlin: {int:?}"
+        );
+
+        let labels: Vec<_> = complete_at(&idx, fid, &source, 3, 6)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert!(
+            labels.iter().any(|l| l == "let"),
+            "Kotlin Any scope functions must stay available: {labels:?}"
+        );
+    }
+
 }
