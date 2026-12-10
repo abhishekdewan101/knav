@@ -356,13 +356,15 @@ impl<'a> KtCtx<'a> {
                         },
                         "annotation" => {
                             let ann_name = annotation_simple_name(self.text(m));
-                            if ann_name == "Composable" {
+                            let tokens: Vec<&str> = ann_name.split_whitespace().collect();
+                            if tokens.contains(&"Composable") {
                                 mods.is_composable = true;
                             }
-                            if ann_name == "Deprecated" || ann_name == "DeprecatedSinceKotlin" {
+                            if tokens.contains(&"Deprecated") || tokens.contains(&"DeprecatedSinceKotlin")
+                            {
                                 mods.is_deprecated = true;
                             }
-                            if ann_name == "JvmField" {
+                            if tokens.contains(&"JvmField") {
                                 mods.is_jvm_field = true;
                             }
                         }
@@ -3326,6 +3328,8 @@ fn annotation_simple_name(raw: &str) -> &str {
         _ => s,
     };
     let s = s.split(|c| c == '(' || c == '<').next().unwrap_or(s).trim();
+    // Grouped annotations: `@[JvmField]`, `@field:[JvmField VisibleForTesting]`.
+    let s = s.trim_matches(|c| c == '[' || c == ']');
     s.rsplit('.').next().unwrap_or(s)
 }
 

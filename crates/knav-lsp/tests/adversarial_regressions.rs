@@ -8167,6 +8167,48 @@ class Holder {
     assert!(!java_edits.contains(&"setIsEnabled"), "{java_edits:?}");
 }
 
+/// `@get:JvmName` on a primary-constructor property is owned by the class occurrence-wise;
+/// rename safety must still see it and refuse to rename the pinned accessor.
+#[test]
+fn java_jvmname_on_primary_ctor_property_blocks_rename() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        jv.join("User.java"),
+        r#"package com.ex;
+public class User {
+    void use(Pinned p) { int v = p.getPinned(); }
+}
+"#,
+    )
+    .unwrap();
+    let kt_src = r#"package com.ex
+class Pinned(@get:JvmName("getPinned") val pinned: Int)
+"#;
+    std::fs::write(kt.join("Pinned.kt"), kt_src).unwrap();
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Pinned.kt")).unwrap();
+    let (l, c) = pos_in(kt_src, "val pinned", "pinned");
+    assert!(
+        plan_rename(&engine.index, fid, l, c, "locked").is_err(),
+        "@get:JvmName accessor on a ctor property must block rename"
+    );
+}
+
 /// `@JvmField` (including on primary-constructor properties) and `const val` expose a JVM field
 /// under the property name: Java call sites must be renamed to the field name, not an accessor.
 #[test]
@@ -8186,13 +8228,14 @@ public class User {
     void use(Holder h) {
         boolean b = h.isActive;
         boolean c = Consts.isEnabled;
+        boolean d = h.isVisible;
     }
 }
 "#,
     )
     .unwrap();
     let kt_src = r#"package com.ex
-class Holder(@JvmField val isActive: Boolean)
+class Holder(@JvmField val isActive: Boolean, @[JvmField] val isVisible: Boolean)
 object Consts { const val isEnabled = true }
 "#;
     std::fs::write(kt.join("Holder.kt"), kt_src).unwrap();
@@ -8220,6 +8263,8 @@ object Consts { const val isEnabled = true }
     assert_eq!(jvm_field, vec!["active".to_string()], "@JvmField ctor property");
     let const_val = java_edits("const val isEnabled", "enabled");
     assert_eq!(const_val, vec!["enabled".to_string()], "const val");
+    let grouped = java_edits("val isVisible", "visible");
+    assert_eq!(grouped, vec!["visible".to_string()], "grouped @[JvmField]");
 }
 
 /// A `@JvmName` accessor is pinned by its annotation, which rename does not rewrite: even when

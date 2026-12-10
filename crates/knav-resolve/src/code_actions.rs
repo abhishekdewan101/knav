@@ -1188,7 +1188,9 @@ fn workspace_member_has_default_body(
         .entry(mid.file)
         .or_insert_with(|| std::fs::read_to_string(&idx.file(mid.file).path).ok());
     let Some(text) = text_opt.as_deref() else {
-        return false;
+        // Unreadable (unsaved/deleted) source: assume a default body so we never offer a
+        // duplicate override for a member that already has one.
+        return true;
     };
     let Some(slice) = trusted_disk_slice(text, &md) else {
         // Cannot trust the on-disk text; assume a default body so we never suggest a

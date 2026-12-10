@@ -860,9 +860,9 @@ fn has_angle_close_ahead(bytes: &[u8], from: usize) -> bool {
                     while k < bytes.len() && bytes[k].is_ascii_whitespace() {
                         k += 1;
                     }
-                    if bytes.get(k).map_or(true, |&n| !is_ident_byte(n)) {
-                        return true;
-                    }
+                    // The first depth-0 `>` decides: if an operand follows, the original `<`
+                    // was a comparison, not a generic list (do not keep scanning for a later `>`).
+                    return bytes.get(k).map_or(true, |&n| !is_ident_byte(n));
                 } else {
                     depth -= 1;
                 }

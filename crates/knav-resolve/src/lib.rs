@@ -1249,6 +1249,32 @@ fun use(h: Host, o: Other) {
         }
     }
 
+    /// On-disk text sliced with in-memory spans must never panic when an unsaved edit shifts
+    /// offsets across a multi-byte character.
+    #[test]
+    fn stale_buffer_with_non_ascii_does_not_panic_during_resolution() {
+        let src = "package p\nclass Lit { fun name(): Int = 1 }\nfun use() { val é = 1; true.name(); \"x\".name() }\n";
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+        for k in 1..=10 {
+            for edited in [
+                // Shift every later span left by deleting ASCII bytes before it.
+                src.replace("package p\n", &format!("package {}\n", "p".repeat(1))),
+                src.replace("class Lit ", &format!("class L{}it ", "x".repeat(k))),
+                src.replace("val é", &format!("v{}al é", "x".repeat(k))),
+                // Shift right by inserting ASCII bytes.
+                src.replace("fun use()", &format!("fun use{}()", " ".repeat(k))),
+            ] {
+                idx.update_file(&path, &edited).unwrap();
+                let occs: Vec<_> = idx.file(fid).summary.occurrences.clone();
+                for occ in &occs {
+                    let _ = resolve_occurrence(&idx, fid, occ);
+                }
+            }
+        }
+    }
+
     /// The `with(x)` receiver is the argument EXPRESSION, not its last identifier:
     /// `with(make(o))` dispatches on `make`'s return type.
     #[test]

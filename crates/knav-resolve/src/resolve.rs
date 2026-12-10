@@ -2886,7 +2886,9 @@ fn occ_followed_by_call_paren(
         return false;
     };
     let end = occ.span.end_byte as usize;
-    if end > src.len() {
+    // Spans come from the in-memory buffer; the text from disk. After an unsaved edit the
+    // offset may not even be a char boundary, so slicing must be guarded.
+    if end > src.len() || !src.is_char_boundary(end) {
         return false;
     }
     src[end..].trim_start().starts_with('(')
@@ -2902,7 +2904,7 @@ fn infer_literal_receiver_from_source(
     let f = idx.file(file_id);
     let src = std::fs::read_to_string(&f.path).ok()?;
     let start = start_byte as usize;
-    if start > src.len() {
+    if start > src.len() || !src.is_char_boundary(start) {
         return None;
     }
     let prefix = src[..start].trim_end();
@@ -6204,25 +6206,43 @@ fn java_accessor_property_names(name: &str) -> Vec<String> {
 pub(crate) fn property_jvm_names(idx: &WorkspaceIndex, decl: DeclId) -> Vec<String> {
     let f = idx.file(decl.file);
     let d = idx.decl(decl);
-    let has_annotation = f.summary.occurrences.iter().any(|o| {
-        o.enclosing_decl == Some(decl.idx) && o.name == "JvmName"
-    });
-    if !has_annotation {
+    let mut spans: Vec<TextSpan> = Vec::new();
+    for o in &f.summary.occurrences {
+        if o.name != "JvmName" || o.kind != OccKind::AnnotationRef {
+            continue;
+        }
+        if o.enclosing_decl == Some(decl.idx) {
+            spans.push(o.span);
+        } else if let Some(pidx) = d.parent_idx {
+            // Annotations on primary-constructor parameters are owned by the class, not the
+            // property: attribute them to the property they immediately precede.
+            if o.enclosing_decl == Some(pidx) && o.span.end_byte <= d.name_span.start_byte {
+                let next_decl_name = f
+                    .summary
+                    .occurrences
+                    .iter()
+                    .filter(|n| {
+                        n.kind == OccKind::DeclName && n.span.start_byte >= o.span.end_byte
+                    })
+                    .min_by_key(|n| n.span.start_byte);
+                if next_decl_name.is_some_and(|n| n.span == d.name_span) {
+                    spans.push(o.span);
+                }
+            }
+        }
+    }
+    if spans.is_empty() {
         return Vec::new();
     }
     let Ok(src) = std::fs::read_to_string(&f.path) else {
         return Vec::new();
     };
-    let start = d.full_span.start_byte as usize;
-    let end = (d.full_span.end_byte as usize).min(src.len());
-    if start >= end || !src.is_char_boundary(start) || !src.is_char_boundary(end) {
-        return Vec::new();
-    }
-    let snippet = &src[start..end];
     let mut out = Vec::new();
-    let mut rest = snippet;
-    while let Some(pos) = rest.find("JvmName") {
-        rest = &rest[pos + "JvmName".len()..];
+    for span in spans {
+        // `src.get` is None when the span is not on a char boundary (unsaved edit).
+        let Some(rest) = src.get(span.end_byte as usize..) else {
+            continue;
+        };
         let Some(open) = rest.find('(') else { continue };
         let after = &rest[open + 1..];
         let Some(close) = after.find(')') else { continue };
@@ -6232,7 +6252,6 @@ pub(crate) fn property_jvm_names(idx: &WorkspaceIndex, decl: DeclId) -> Vec<Stri
                 out.push(name.to_string());
             }
         }
-        rest = &after[close + 1..];
     }
     out
 }

@@ -346,8 +346,6 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
 /// declarations from `buildSrc`/`build-logic` Kotlin sources so build-script expressions like
 /// `namespace = APP_ID` can be resolved without running Gradle.
 fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
-    let mut map: FxHashMap<String, String> = FxHashMap::default();
-    let mut ambiguous: FxHashSet<String> = FxHashSet::default();
     let dirs: Vec<PathBuf> = [
         "buildSrc",
         "build-logic",
@@ -358,6 +356,7 @@ fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
     .map(|rel| root.join(rel))
     .filter(|d| d.is_dir())
     .collect();
+    let mut sources: Vec<PathBuf> = Vec::new();
     for d in dirs {
         for entry in WalkDir::new(&d)
             .into_iter()
@@ -368,34 +367,64 @@ fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
             .flatten()
         {
             let path = entry.path();
-            if !path.is_file()
-                || !matches!(
+            if path.is_file()
+                && matches!(
                     path.extension().and_then(|e| e.to_str()),
                     Some("kt") | Some("kts")
                 )
             {
-                continue;
+                sources.push(path.to_path_buf());
             }
-            let Ok(raw) = std::fs::read_to_string(path) else {
+        }
+    }
+    // Deterministic order: duplicate simple names must not depend on filesystem traversal.
+    sources.sort();
+
+    // Collect every `const val NAME = <expr>` first, then evaluate to a fixpoint so
+    // constants may reference constants declared in other files.
+    let mut decls: Vec<(String, String)> = Vec::new();
+    for p in sources {
+        let Ok(raw) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let text = strip_comments(&raw);
+        for cap in regex_build_const().captures_iter(&text) {
+            let name = cap[1].to_string();
+            let after = cap.get(0).map(|m| m.end()).unwrap_or(0);
+            let expr = text[after..]
+                .split(['\n', ';'])
+                .next()
+                .unwrap_or("")
+                .to_string();
+            decls.push((name, expr));
+        }
+    }
+
+    let mut map: FxHashMap<String, String> = FxHashMap::default();
+    let mut ambiguous: FxHashSet<String> = FxHashSet::default();
+    for _ in 0..4 {
+        let mut changed = false;
+        for (name, expr) in &decls {
+            let Some((value, end)) = eval_gradle_string_expr(expr, 0, &map) else {
                 continue;
             };
-            let text = strip_comments(&raw);
-            for cap in regex_build_const().captures_iter(&text) {
-                let name = cap[1].to_string();
-                let value = cap[2].to_string();
-                match map.entry(name.clone()) {
-                    std::collections::hash_map::Entry::Occupied(e) => {
-                        if e.get() != &value {
-                            // Two different constants share a simple name: neither can be
-                            // resolved unambiguously from an unqualified reference.
-                            ambiguous.insert(name);
-                        }
-                    }
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        e.insert(value);
-                    }
-                }
+            if !expr[end..].trim().is_empty() {
+                continue;
             }
+            match map.get(name) {
+                None => {
+                    map.insert(name.clone(), value);
+                    changed = true;
+                }
+                Some(old) if old != &value => {
+                    // Two different declarations share a simple name with different values.
+                    ambiguous.insert(name.clone());
+                }
+                _ => {}
+            }
+        }
+        if !changed {
+            break;
         }
     }
     for name in ambiguous {
@@ -1817,10 +1846,8 @@ fn regex_nested_arg() -> &'static Regex {
 fn regex_build_const() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(
-            r#"\bconst\s+val\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String\s*)?=\s*"([^"]*)""#,
-        )
-        .unwrap()
+        Regex::new(r"\bconst\s+val\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String\s*)?=")
+            .unwrap()
     })
 }
 
@@ -1845,74 +1872,93 @@ fn regex_namespace_assign() -> &'static Regex {
 /// than falling back to AndroidManifest.xml.
 fn resolve_namespace_expr(text: &str, consts: &FxHashMap<String, String>) -> Option<String> {
     if let Some(m) = regex_namespace_assign().find(text) {
+        let (value, end) = eval_gradle_string_expr(text, m.end(), consts)?;
         let bytes = text.as_bytes();
-        let mut i = m.end();
-        let mut out = String::new();
-        loop {
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            if i >= bytes.len() {
-                break;
-            }
-            match bytes[i] {
-                q @ (b'"' | b'\'') => {
-                    i += 1;
-                    while i < bytes.len() && bytes[i] != q {
-                        // `"$APP_ID.feature"` is a template, not a literal: bail rather than
-                        // inventing a truncated namespace.
-                        if q == b'"' && bytes[i] == b'$' {
-                            return None;
-                        }
-                        if q == b'"' && bytes[i] == b'\\' {
-                            i += 1;
-                        }
-                        if i < bytes.len() {
-                            out.push(bytes[i] as char);
-                            i += 1;
-                        }
-                    }
-                    if i >= bytes.len() || bytes[i] != q {
-                        return None;
-                    }
-                    i += 1;
-                }
-                b if b.is_ascii_alphabetic() || b == b'_' => {
-                    let start = i;
-                    while i < bytes.len()
-                        && (bytes[i].is_ascii_alphanumeric()
-                            || bytes[i] == b'_'
-                            || bytes[i] == b'.')
-                    {
-                        i += 1;
-                    }
-                    let ident = &text[start..i];
-                    let simple = ident.rsplit('.').next().unwrap_or(ident);
-                    out.push_str(consts.get(simple)?);
-                }
-                _ => return None,
-            }
-            // Only horizontal whitespace may continue the expression; a newline terminates it.
-            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
-                i += 1;
-            }
-            if i < bytes.len() && bytes[i] == b'+' {
-                i += 1;
-                continue;
-            }
-            // Anything but a statement terminator after the expression means we cannot
-            // evaluate it exactly: never return a truncated prefix.
-            if i < bytes.len() && !matches!(bytes[i], b'}' | b';' | b'\n' | b'\r' | b')') {
-                return None;
-            }
-            break;
+        let mut i = end;
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
         }
-        return (!out.is_empty()).then_some(out);
+        // Anything but a statement terminator after the expression means it cannot be
+        // evaluated exactly: never return a truncated prefix.
+        if i < bytes.len() && !matches!(bytes[i], b'}' | b';' | b'\n' | b'\r' | b')') {
+            return None;
+        }
+        return Some(value);
     }
     // Groovy `namespace 'com.example'` (no `=`).
     regex_namespace()
         .captures(text)
         .and_then(|cap| cap.get(1).map(|m| m.as_str().to_string()))
+}
+
+/// Evaluate a Gradle-style string expression starting at `start`: a sequence of string
+/// literals and (possibly qualified) constants joined by `+`. Returns the value and the end
+/// offset, or `None` if any part is unknown or interpolated. Never yields a partial value.
+fn eval_gradle_string_expr(
+    text: &str,
+    start: usize,
+    consts: &FxHashMap<String, String>,
+) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let mut i = start;
+    let mut out = String::new();
+    loop {
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        match bytes[i] {
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                let mut buf: Vec<u8> = Vec::new();
+                while i < bytes.len() && bytes[i] != q {
+                    // `"$APP_ID.feature"` is a template, not a literal.
+                    if q == b'"' && bytes[i] == b'$' {
+                        return None;
+                    }
+                    if q == b'"' && bytes[i] == b'\\' {
+                        i += 1;
+                        if i < bytes.len() {
+                            buf.push(bytes[i]);
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    buf.push(bytes[i]);
+                    i += 1;
+                }
+                if i >= bytes.len() || bytes[i] != q {
+                    return None;
+                }
+                i += 1;
+                out.push_str(std::str::from_utf8(&buf).ok()?);
+            }
+            b if b.is_ascii_alphabetic() || b == b'_' => {
+                let st = i;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+                {
+                    i += 1;
+                }
+                let ident = &text[st..i];
+                let simple = ident.rsplit('.').next().unwrap_or(ident);
+                out.push_str(consts.get(simple)?);
+            }
+            _ => break,
+        }
+        let mut j = i;
+        while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b'+' {
+            i = j + 1;
+            continue;
+        }
+        break;
+    }
+    (!out.is_empty()).then_some((out, i))
 }
 
 fn regex_compile_sdk() -> &'static Regex {
@@ -2214,13 +2260,13 @@ mod tests {
         let root = tmp.path();
         std::fs::write(
             root.join("settings.gradle.kts"),
-            r#"include(":app", ":qual", ":amb", ":interp", ":groovy", ":trunc")"#,
+            r#"include(":app", ":qual", ":amb", ":interp", ":groovy", ":trunc", ":concat", ":uni")"#,
         )
         .unwrap();
         std::fs::create_dir_all(root.join("buildSrc/src/main/kotlin")).unwrap();
         std::fs::write(
             root.join("buildSrc/src/main/kotlin/A.kt"),
-            "const val APP_ID = \"org.example\"\nconst val DUP = \"first\"\n",
+            "const val APP_ID = \"org.example\"\nconst val SUFFIX = \".feature\"\nconst val FULL = APP_ID + SUFFIX\nconst val UNI = \"com.exämple\"\nconst val DUP = \"first\"\n",
         )
         .unwrap();
         std::fs::write(
@@ -2242,6 +2288,8 @@ mod tests {
                 Some(r#"<manifest package="com.interp.fallback"/>"#),
             ),
             ("groovy", r#"android { namespace = 'com.single.quoted' }"#, None),
+            ("concat", r#"android { namespace = FULL }"#, None),
+            ("uni", r#"android { namespace = UNI }"#, None),
             (
                 "trunc",
                 r#"android { namespace = APP_ID + NOPE }"#,
@@ -2272,6 +2320,12 @@ mod tests {
             "an interpolated namespace must not be taken literally"
         );
         assert_eq!(ns(":groovy").as_deref(), Some("com.single.quoted"));
+        assert_eq!(
+            ns(":concat").as_deref(),
+            Some("org.example.feature"),
+            "constants must be evaluated, not truncated at the first literal"
+        );
+        assert_eq!(ns(":uni").as_deref(), Some("com.exämple"));
         assert_eq!(
             ns(":trunc").as_deref(),
             Some("com.trunc.fallback"),
