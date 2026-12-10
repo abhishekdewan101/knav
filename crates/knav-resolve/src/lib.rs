@@ -1348,6 +1348,8 @@ public class UseColor {
             edits.iter().any(|e| e.path.ends_with("UseColor.java")),
             "Java case RED not renamed: {edits:?}"
         );
+    }
+
     /// Resolve at the first occurrence of `marker` in `source` (the marker's start column).
     fn resolve_at_marker(
         idx: &WorkspaceIndex,
