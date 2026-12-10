@@ -37,7 +37,7 @@ knav-cli  ──► knav-lsp ──► knav-resolve ──► knav-index ──�
 | `knav-syntax` | `crates/knav-syntax` | Parallel Tree-sitter CST extractors (`kotlin.rs` using `brokk-tree-sitter-kotlin`, `java.rs` using `tree-sitter-java`) emitting `ParsedFileSummary` (`decls`, `occurrences`, `locals`, `smart_casts`, `has_non_ascii`), plus compile-time validation test `zed_kotlin_highlights_query_compiles_cleanly` for `editors/zed-extension/languages/kotlin/highlights.scm`. |
 | `knav-index` | `crates/knav-index` | `WorkspaceIndex` holding `files`, `path_to_file`, `fqn_to_decls`, `name_to_decls`, `pkg_to_decls`, `extension_by_name`, `members_by_parent`, `subtypes_by_super` (including import-aliased & typealias supertypes), O(1) `FxHashSet<FileId>` inverted posting lists (`ident_to_files`, `alias_to_files`), persistent `.knav/cache/workspace_files.bin` (`WORKSPACE_CACHE_VERSION = 19`), `canonicalize_best_effort`, and clean incremental `update_file`/`remove_file` (with full cleanup in `remove_file_from_tables`). |
 | `knav-resolve` | `crates/knav-resolve` | `ResolveMode::{Lenient, Strict}` semantic resolver (`resolve.rs`), `TypeExpr` arrow-safe generic parser/formatter/substitutor + stdlib reactive steps (`types.rs`), semantically verified `find_references`, `find_implementations`, `call_hierarchy_{incoming,outgoing}`, `type_hierarchy_{supertypes,subtypes}`, KMP `expect`/`actual` unification, shared `can_rename_at`, `plan_rename` (`references.rs`), `hover_at`/`inlay_hints_with_source` (inferred types + positional param hints, `hover.rs`), `complete_at` autocomplete engine (fuzzy/camelCase, type-position, expected-type, trailing-lambda & `override` stubs, `completion.rs`), `signature_help_at` (`signature_help.rs`), `code_actions_at` (auto-import & implement missing members, `code_actions.rs`), and LSP 3.17 `collect_semantic_tokens` (`semantic_tokens.rs`). |
-| `knav-lsp` | `crates/knav-lsp` | Transport-independent `LspEngine` + `lsp-server` stdio loop (`lib.rs`, including `completion`, `signatureHelp`, `codeAction`, and `inlayHint`), URI codec (`uri.rs`), bidirectional UTF-16↔UTF-8 codec + `LineIndex` (`utf16.rs`), E2E tests (`tests/lsp_e2e.rs`), and 60-test adversarial/LSP regression suite (`tests/adversarial_regressions.rs`). |
+| `knav-lsp` | `crates/knav-lsp` | Transport-independent `LspEngine` + `lsp-server` stdio loop (`lib.rs`, including `completion`, `signatureHelp`, `codeAction`, and `inlayHint`), URI codec (`uri.rs`), bidirectional UTF-16↔UTF-8 codec + `LineIndex` (`utf16.rs`), E2E tests (`tests/lsp_e2e.rs`), and 90-test adversarial/LSP regression suite (`tests/adversarial_regressions.rs`). |
 | `knav-cli` | `crates/knav-cli` | `knav` CLI binary (`serve`, `--stdio`, `inspect`, `index`, `stats`, `bench --gate`, `verify`, `gen-synth`). |
 | Zed Extension & Highlighting | `editors/zed-extension/`, `editors/zed/`, `scripts/install-zed-highlights.sh` | Upgraded Tree-sitter `highlights.scm` (Kotlin + Gradle KTS), `semantic_token_rules.json` (Jetpack Compose `@Composable` magenta/pink, `suspend`, extensions, Android `R.*`, mutable `var` underline, `@Deprecated` strikethrough, smart casts, named args), and installer script into Zed's installed extensions directory. |
 
@@ -55,7 +55,7 @@ knav-cli  ──► knav-lsp ──► knav-resolve ──► knav-index ──�
 - In `Strict` mode:
   - Never perform global workspace-wide fallback across unrelated types/packages.
   - Preserve `LocalVar` / `Property` identity on `operator fun invoke` calls (`localGreeter("a")` stays bound to `localGreeter` so `references`/`rename` unify cleanly; `resolve_named_arg_target` still resolves `invoke` on `LocalVar`/`Property` for named arguments like `g(greeting = "hi")`).
-  - Only match extensions that are in enclosing dispatch scope, explicitly/wildcard imported, same-package, or implicit Kotlin stdlib (`kotlin.*`, `kotlin.collections.*`, `kotlin.text.*`, `kotlin.sequences.*`, `kotlin.ranges.*`, `kotlin.io.*`).
+  - Only match extensions that are in enclosing dispatch scope, explicitly/wildcard imported, same-package, or implicit Kotlin stdlib (the single default-import list in `crates/knav-resolve/src/imports.rs`).
 
 ### 3.2 Rename Safety & `prepareRename` / `rename` Parity
 - Both `LspEngine::handle_prepare_rename` and `plan_rename` call **`knav_resolve::can_rename_at`**. Never duplicate admissibility checks between them.
@@ -156,7 +156,7 @@ Double-check field numbers against official `org.jetbrains.kotlin.metadata` (`me
 
 ## 5. Known Boundaries & High-Value Future Work
 
-`knav` has passed 8 full adversarial review rounds (reaching **0 Critical** findings in Round 8, 98 tests, 87.01% resolution on `nowinandroid`, 100% on `synth250`). If you pick this repo up later, here are the highest-leverage next improvements:
+`knav` has passed 8 full adversarial review rounds (reaching **0 Critical** findings in Round 8, 268 tests, 87.01% resolution on `nowinandroid`, 100% on `synth250`). If you pick this repo up later, here are the highest-leverage next improvements:
 
 1. **Binary lambda-receiver decoding in `kotlin_meta.rs`:**
    - Currently `enclosing_binary_dispatch_scopes` in `crates/knav-resolve/src/resolve.rs` maps standard Compose DSL builders (`Row`, `Column`, `Box`, `LazyColumn`, `AnimatedVisibility`, etc.) plus workspace receiver-lambda functions and `apply`/`run`.
@@ -176,8 +176,8 @@ Double-check field numbers against official `org.jetbrains.kotlin.metadata` (`me
 
 ### Fast inner loop
 ```bash
-cargo test --workspace                                      # All 98 unit, E2E, completion, and adversarial tests
-cargo test -p knav-lsp --test adversarial_regressions       # 60-test adversarial & completion regression suite
+cargo test --workspace                                      # All 268 unit, E2E, completion, and adversarial tests
+cargo test -p knav-lsp --test adversarial_regressions       # 90-test adversarial & completion regression suite
 cargo test -p knav-syntax                                   # Tree-sitter extractors + Zed highlights.scm query compile test
 cargo test -p knav-resolve                                  # Multi-module resolution tests
 cargo test -p knav-binary                                   # Bytecode + Kotlin @Metadata + stdlib/android.jar tests
