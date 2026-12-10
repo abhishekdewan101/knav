@@ -6,25 +6,25 @@
     "modules": 41,
     "files": 1074,
     "decls": 13416,
-    "binary_classes": 29735,
+    "binary_classes": 30610,
     "android_resources": 0,
-    "cold_index_ms": 1222.13,
-    "warm_index_ms": 217.87,
-    "rss_mb": 248.41,
+    "cold_index_ms": 1638.43,
+    "warm_index_ms": 220.57,
+    "rss_mb": 256.73,
     "resolution": {
       "total_occurrences": 112663,
-      "resolved_total": 82719,
-      "resolution_pct": 73.42,
-      "workspace_hits": 44062,
+      "resolved_total": 82711,
+      "resolution_pct": 73.41,
+      "workspace_hits": 44046,
       "local_hits": 19183,
-      "binary_hits": 19474,
+      "binary_hits": 19482,
       "android_res_hits": 0,
       "type_refs_total": 17817,
       "type_refs_resolved": 8010,
       "calls_total": 16072,
-      "calls_resolved": 12576,
+      "calls_resolved": 12579,
       "member_refs_total": 33300,
-      "member_refs_resolved": 22945,
+      "member_refs_resolved": 22928,
       "top_unresolved": [
         [
           "Test",
@@ -91,11 +91,11 @@
           193
         ],
         [
-          "ParameterizedTest",
-          185
+          "name",
+          188
         ],
         [
-          "name",
+          "ParameterizedTest",
           185
         ],
         [
@@ -115,13 +115,13 @@
         },
         "calls": {
           "total": 16005,
-          "resolved": 12509,
-          "pct": 78.16
+          "resolved": 12512,
+          "pct": 78.18
         },
         "members": {
           "total": 33295,
-          "resolved": 22940,
-          "pct": 68.9
+          "resolved": 22923,
+          "pct": 68.85
         },
         "named_args": {
           "total": 2185,
@@ -135,13 +135,13 @@
         },
         "imports": {
           "total": 9679,
-          "resolved": 5266,
-          "pct": 54.41
+          "resolved": 5272,
+          "pct": 54.47
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 69.98,
+        "knav_score": 69.97,
         "bottleneck": 44.42,
         "bottleneck_bucket": "types",
         "contributing_buckets": [
@@ -164,9 +164,9 @@
       "latency": {
         "count": 400,
         "p50_ms": 0.361,
-        "p95_ms": 0.78,
-        "p99_ms": 1.004,
-        "max_ms": 2.692
+        "p95_ms": 0.834,
+        "p99_ms": 1.25,
+        "max_ms": 2.892
       },
       "sample_misses": [
         "MemberAccess:second (prefix=sec)",
@@ -179,54 +179,54 @@
         "MemberCall:subConfig (prefix=sub)",
         "MemberCall:isFalse (prefix=isF)",
         "SimpleRef:outputChannel (prefix=out)",
+        "MemberCall:getPlainValue (prefix=get)",
         "MemberCall:isThrownBy (prefix=isT)",
         "MemberCall:contains (prefix=con)",
         "MemberAccess:output (prefix=out)",
-        "Call:addSubmodule (prefix=add)",
-        "MemberCall:startsWith (prefix=sta)"
+        "Call:addSubmodule (prefix=add)"
       ]
     },
     "definition": {
       "count": 250,
       "p50_ms": 0.01,
-      "p95_ms": 1.538,
-      "p99_ms": 2.05,
-      "max_ms": 2.157
+      "p95_ms": 1.535,
+      "p99_ms": 2.084,
+      "max_ms": 2.181
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.101,
-      "p95_ms": 1.007,
-      "p99_ms": 2.625,
-      "max_ms": 18.232
+      "p50_ms": 0.068,
+      "p95_ms": 0.862,
+      "p99_ms": 1.641,
+      "max_ms": 13.377
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.011,
-      "p95_ms": 0.102,
-      "p99_ms": 0.195,
-      "max_ms": 0.552
+      "p95_ms": 0.137,
+      "p99_ms": 0.282,
+      "max_ms": 0.614
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.409,
-      "p95_ms": 0.621,
-      "p99_ms": 0.723,
-      "max_ms": 0.726
+      "p50_ms": 0.402,
+      "p95_ms": 0.665,
+      "p99_ms": 0.691,
+      "max_ms": 0.729
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.011,
-      "p95_ms": 0.027,
-      "p99_ms": 0.046,
+      "p50_ms": 0.012,
+      "p95_ms": 0.033,
+      "p99_ms": 0.052,
       "max_ms": 0.066
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.543,
-      "p95_ms": 1.912,
-      "p99_ms": 8.751,
-      "max_ms": 13.444
+      "p50_ms": 0.552,
+      "p95_ms": 1.935,
+      "p99_ms": 8.797,
+      "max_ms": 13.803
     },
     "invariants": {
       "invariants": [

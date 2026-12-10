@@ -8,17 +8,17 @@
     "decls": 2880,
     "binary_classes": 21334,
     "android_resources": 199,
-    "cold_index_ms": 494.0,
-    "warm_index_ms": 179.07,
-    "rss_mb": 155.45,
+    "cold_index_ms": 508.24,
+    "warm_index_ms": 179.14,
+    "rss_mb": 164.98,
     "resolution": {
       "total_occurrences": 24621,
-      "resolved_total": 21696,
-      "resolution_pct": 88.12,
+      "resolved_total": 21698,
+      "resolution_pct": 88.13,
       "workspace_hits": 6033,
       "local_hits": 3805,
       "binary_hits": 11518,
-      "android_res_hits": 340,
+      "android_res_hits": 342,
       "type_refs_total": 4570,
       "type_refs_resolved": 4017,
       "calls_total": 2422,
@@ -130,13 +130,13 @@
         },
         "refs": {
           "total": 3328,
-          "resolved": 2916,
-          "pct": 87.62
+          "resolved": 2917,
+          "pct": 87.65
         },
         "imports": {
           "total": 3426,
-          "resolved": 2891,
-          "pct": 84.38
+          "resolved": 2892,
+          "pct": 84.41
         }
       },
       "score": {
@@ -163,10 +163,10 @@
       "mrr": 0.848,
       "latency": {
         "count": 400,
-        "p50_ms": 0.183,
-        "p95_ms": 0.448,
-        "p99_ms": 0.659,
-        "max_ms": 1.125
+        "p50_ms": 0.194,
+        "p95_ms": 0.709,
+        "p99_ms": 1.24,
+        "max_ms": 4.049
       },
       "sample_misses": [
         "Call:h4 (prefix=h)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.091,
-      "p95_ms": 2.05,
-      "p99_ms": 2.721,
-      "max_ms": 2.91
+      "p50_ms": 0.126,
+      "p95_ms": 2.144,
+      "p99_ms": 2.736,
+      "max_ms": 2.859
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.12,
-      "p95_ms": 0.645,
-      "p99_ms": 1.321,
-      "max_ms": 1.812
+      "p50_ms": 0.137,
+      "p95_ms": 0.746,
+      "p99_ms": 1.751,
+      "max_ms": 1.997
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.016,
-      "p95_ms": 0.102,
-      "p99_ms": 0.192,
-      "max_ms": 0.257
+      "p50_ms": 0.018,
+      "p95_ms": 0.229,
+      "p99_ms": 1.109,
+      "max_ms": 1.83
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.135,
-      "p95_ms": 0.251,
-      "p99_ms": 0.292,
-      "max_ms": 0.325
+      "p50_ms": 0.138,
+      "p95_ms": 0.256,
+      "p99_ms": 0.312,
+      "max_ms": 0.357
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.011,
-      "p95_ms": 0.105,
-      "p99_ms": 0.113,
-      "max_ms": 0.132
+      "p50_ms": 0.013,
+      "p95_ms": 0.106,
+      "p99_ms": 0.114,
+      "max_ms": 0.14
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.643,
-      "p95_ms": 2.997,
-      "p99_ms": 4.596,
-      "max_ms": 5.421
+      "p50_ms": 0.642,
+      "p95_ms": 3.149,
+      "p99_ms": 4.523,
+      "max_ms": 5.381
     },
     "invariants": {
       "invariants": [

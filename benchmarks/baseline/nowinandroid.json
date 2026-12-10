@@ -6,25 +6,25 @@
     "modules": 36,
     "files": 310,
     "decls": 2310,
-    "binary_classes": 25848,
+    "binary_classes": 26723,
     "android_resources": 115,
-    "cold_index_ms": 1140.76,
-    "warm_index_ms": 205.27,
-    "rss_mb": 194.27,
+    "cold_index_ms": 1549.57,
+    "warm_index_ms": 210.5,
+    "rss_mb": 211.44,
     "resolution": {
       "total_occurrences": 27417,
-      "resolved_total": 23909,
-      "resolution_pct": 87.21,
+      "resolved_total": 24027,
+      "resolution_pct": 87.64,
       "workspace_hits": 9315,
       "local_hits": 2867,
-      "binary_hits": 11321,
-      "android_res_hits": 406,
+      "binary_hits": 11411,
+      "android_res_hits": 434,
       "type_refs_total": 3650,
       "type_refs_resolved": 3270,
       "calls_total": 3262,
-      "calls_resolved": 2881,
+      "calls_resolved": 2884,
       "member_refs_total": 6039,
-      "member_refs_resolved": 4839,
+      "member_refs_resolved": 4841,
       "top_unresolved": [
         [
           "onNodeWithText",
@@ -115,34 +115,34 @@
         },
         "calls": {
           "total": 3176,
-          "resolved": 2795,
-          "pct": 88.0
+          "resolved": 2798,
+          "pct": 88.1
         },
         "members": {
           "total": 6039,
-          "resolved": 4839,
-          "pct": 80.13
+          "resolved": 4841,
+          "pct": 80.16
         },
         "named_args": {
           "total": 3803,
-          "resolved": 3472,
-          "pct": 91.3
+          "resolved": 3502,
+          "pct": 92.09
         },
         "refs": {
           "total": 4151,
-          "resolved": 3679,
-          "pct": 88.63
+          "resolved": 3702,
+          "pct": 89.18
         },
         "imports": {
           "total": 3770,
-          "resolved": 3026,
-          "pct": 80.27
+          "resolved": 3086,
+          "pct": 81.86
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 87.23,
-        "bottleneck": 80.13,
+        "knav_score": 87.46,
+        "bottleneck": 80.16,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -163,10 +163,10 @@
       "mrr": 0.854,
       "latency": {
         "count": 400,
-        "p50_ms": 0.189,
-        "p95_ms": 0.394,
-        "p99_ms": 0.523,
-        "max_ms": 0.736
+        "p50_ms": 0.198,
+        "p95_ms": 0.524,
+        "p99_ms": 0.956,
+        "max_ms": 2.003
       },
       "sample_misses": [
         "MemberCall:apply (prefix=ap)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.046,
-      "p95_ms": 1.706,
-      "p99_ms": 2.422,
-      "max_ms": 2.481
+      "p50_ms": 0.065,
+      "p95_ms": 1.804,
+      "p99_ms": 2.354,
+      "max_ms": 2.514
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.123,
-      "p95_ms": 0.492,
-      "p99_ms": 0.978,
-      "max_ms": 1.496
+      "p50_ms": 0.143,
+      "p95_ms": 0.569,
+      "p99_ms": 1.045,
+      "max_ms": 2.897
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.009,
-      "p95_ms": 0.075,
-      "p99_ms": 0.134,
-      "max_ms": 0.493
+      "p95_ms": 0.142,
+      "p99_ms": 0.571,
+      "max_ms": 1.08
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.212,
-      "p95_ms": 0.329,
-      "p99_ms": 0.374,
-      "max_ms": 0.401
+      "p50_ms": 0.208,
+      "p95_ms": 0.313,
+      "p99_ms": 0.367,
+      "max_ms": 0.391
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.005,
-      "p95_ms": 0.037,
-      "p99_ms": 0.051,
-      "max_ms": 0.054
+      "p95_ms": 0.036,
+      "p99_ms": 0.042,
+      "max_ms": 0.049
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.346,
-      "p95_ms": 1.522,
-      "p99_ms": 2.666,
-      "max_ms": 2.994
+      "p50_ms": 0.341,
+      "p95_ms": 1.535,
+      "p99_ms": 2.794,
+      "max_ms": 3.04
     },
     "invariants": {
       "invariants": [
