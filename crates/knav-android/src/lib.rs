@@ -97,6 +97,15 @@ impl ResourceKind {
     }
 }
 
+/// Byte range of a resource declaration's `name` attribute value inside its XML file.
+/// Values resources carry this so rename can edit the declaration atomically without
+/// re-parsing the file; file-backed resources have no `name` attribute and leave it `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceNameSpan {
+    pub start_byte: usize,
+    pub end_byte: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResourceEntry {
     pub module_id: u32,
@@ -109,6 +118,10 @@ pub struct ResourceEntry {
     pub col: u32,
     /// Optional value preview (e.g., string literal or hex color) for hover tooltips
     pub value_preview: Option<String>,
+    /// Exact byte range of the declaring `name="..."` value (values XML) or the name part of
+    /// `@+id/...` (layout ids). `None` for file-backed resources and synthesized entries.
+    #[serde(default)]
+    pub name_span: Option<ResourceNameSpan>,
 }
 
 /// A reference to an Android resource from XML (`@string/foo`, `@drawable/bar`, `?attr/baz`,
@@ -761,6 +774,7 @@ fn index_single_res_file(
                     line: 0,
                     col: 0,
                     value_preview: None,
+                    name_span: None,
                 });
             }
         }
@@ -821,9 +835,15 @@ fn parse_values_xml(
 
     for node in doc.root_element().children().filter(|n| n.is_element()) {
         let tag = node.tag_name().name();
-        let Some(raw_name) = node.attribute("name") else {
+        let Some(name_attr) = node.attributes().find(|a| a.name() == "name") else {
             continue;
         };
+        let raw_name = name_attr.value();
+        let name_range = name_attr.range_value();
+        let name_span = Some(ResourceNameSpan {
+            start_byte: name_range.start,
+            end_byte: name_range.end,
+        });
         let kind = match tag {
             "string" => Some(ResourceKind::String),
             "color" => Some(ResourceKind::Color),
@@ -871,6 +891,7 @@ fn parse_values_xml(
             line,
             col,
             value_preview: preview,
+            name_span,
         });
 
         // `<declare-styleable name="Badge"><attr name="badgeColor" format="color"/></declare-styleable>`
@@ -897,6 +918,13 @@ fn parse_values_xml(
                     line: cline,
                     col: ccol,
                     value_preview: None,
+                    name_span: child.attributes().find(|a| a.name() == "name").map(|a| {
+                        let r = a.range_value();
+                        ResourceNameSpan {
+                            start_byte: r.start,
+                            end_byte: r.end,
+                        }
+                    }),
                 });
                 if child.attribute("format").is_some() && !attr_name.starts_with("android:") {
                     out.push(ResourceEntry {
@@ -908,6 +936,13 @@ fn parse_values_xml(
                         line: cline,
                         col: ccol,
                         value_preview: None,
+                        name_span: child.attributes().find(|a| a.name() == "name").map(|a| {
+                            let r = a.range_value();
+                            ResourceNameSpan {
+                                start_byte: r.start,
+                                end_byte: r.end,
+                            }
+                        }),
                     });
                 }
             }
@@ -949,6 +984,8 @@ fn parse_xml_ids(
                     continue;
                 }
                 let (line, col) = offset_to_line_col(&line_starts, node.range().start);
+                let value_range = attr.range_value();
+                let name_start = value_range.start + "@+id/".len();
                 out.push(ResourceEntry {
                     module_id,
                     namespace: namespace.map(|s| s.to_string()),
@@ -958,6 +995,10 @@ fn parse_xml_ids(
                     line,
                     col,
                     value_preview: None,
+                    name_span: Some(ResourceNameSpan {
+                        start_byte: name_start,
+                        end_byte: name_start + id_name.len(),
+                    }),
                 });
             }
         }

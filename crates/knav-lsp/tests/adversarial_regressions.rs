@@ -2368,6 +2368,178 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
     }
 }
 
+/// #148: `textDocument/rename` on `R.string.app_name` returns one atomic WorkspaceEdit that
+/// includes the values declaration, XML usages and Kotlin usages (never a partial edit).
+#[test]
+fn android_resource_rename_emits_atomic_workspace_edit() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex/app");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/res/layout")).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex.app" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/src/main/res/values/strings.xml"),
+        r#"<resources><string name="app_name">App</string></resources>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/src/main/res/layout/main.xml"),
+        r#"<TextView xmlns:android="http://schemas.android.com/apk/res/android" android:text="@string/app_name" />"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/src/main/AndroidManifest.xml"),
+        r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="@string/app_name" /></manifest>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kt.join("Screen.kt"),
+        "package com.ex.app\nimport com.ex.app.R\nval label = R.string.app_name\n",
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine
+        .index
+        .file_id_for_path(&kt.join("Screen.kt"))
+        .unwrap();
+    let occ = engine
+        .index
+        .file(fid)
+        .summary
+        .occurrences
+        .iter()
+        .find(|o| o.name == "app_name")
+        .expect("app_name occurrence");
+    let uri = path_to_uri(&std::fs::canonicalize(kt.join("Screen.kt")).unwrap()).unwrap();
+
+    let edit = engine
+        .handle_rename(RenameParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position: Position::new(occ.span.start_line, occ.span.start_col),
+            },
+            new_name: "app_title".to_string(),
+            work_done_progress_params: Default::default(),
+        })
+        .expect("Android resource rename");
+    let changes = edit.changes.expect("WorkspaceEdit.changes");
+    for suffix in [
+        "app/src/main/res/values/strings.xml",
+        "app/src/main/res/layout/main.xml",
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/kotlin/com/ex/app/Screen.kt",
+    ] {
+        let (_, edits) = changes
+            .iter()
+            .find(|(uri, _)| uri.as_str().ends_with(suffix))
+            .unwrap_or_else(|| panic!("missing WorkspaceEdit for {suffix}: {changes:?}"));
+        assert!(!edits.is_empty(), "empty edits for {suffix}");
+        assert!(
+            edits.iter().all(|e| e.new_text == "app_title"),
+            "unexpected edit text for {suffix}: {edits:?}"
+        );
+    }
+}
+
+/// #148: a resource referenced only from XML (no Kotlin/Java site) can be renamed from its
+/// values declaration, producing edits for the declaration and every XML usage.
+#[test]
+fn android_resource_rename_from_xml_declaration_handles_xml_only_resource() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/res/layout")).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex.app" }"#,
+    )
+    .unwrap();
+    let values = root.join("app/src/main/res/values/strings.xml");
+    let values_text = r#"<resources><string name="app_name">App</string></resources>"#;
+    std::fs::write(&values, values_text).unwrap();
+    std::fs::write(
+        root.join("app/src/main/res/layout/main.xml"),
+        r#"<TextView xmlns:android="http://schemas.android.com/apk/res/android" android:text="@string/app_name" />"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/src/main/AndroidManifest.xml"),
+        r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="@string/app_name" /></manifest>"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&std::fs::canonicalize(&values).unwrap()).unwrap();
+    let byte = values_text.find("app_name").unwrap();
+    let position = Position::new(0, byte as u32);
+
+    let prep = engine
+        .handle_prepare_rename(TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            position,
+        })
+        .expect("prepareRename on values declaration");
+    match prep {
+        PrepareRenameResponse::RangeWithPlaceholder { range, placeholder } => {
+            assert_eq!(placeholder, "app_name");
+            assert_eq!(range.start.character, byte as u32);
+            assert_eq!(range.end.character, (byte + "app_name".len()) as u32);
+        }
+        other => panic!("expected RangeWithPlaceholder, got {other:?}"),
+    }
+
+    let edit = engine
+        .handle_rename(RenameParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position,
+            },
+            new_name: "app_title".to_string(),
+            work_done_progress_params: Default::default(),
+        })
+        .expect("rename from XML declaration");
+    let changes = edit.changes.expect("WorkspaceEdit.changes");
+    for suffix in [
+        "app/src/main/res/values/strings.xml",
+        "app/src/main/res/layout/main.xml",
+        "app/src/main/AndroidManifest.xml",
+    ] {
+        let (_, edits) = changes
+            .iter()
+            .find(|(uri, _)| uri.as_str().ends_with(suffix))
+            .unwrap_or_else(|| panic!("missing WorkspaceEdit for {suffix}: {changes:?}"));
+        assert!(
+            edits.iter().all(|e| e.new_text == "app_title"),
+            "unexpected edits for {suffix}: {edits:?}"
+        );
+    }
+}
+
 /// R5-C2 + C3 + M12: Inherited same-arity overload & default-param overlap rename guards;
 /// `internal class Impl(override val title: String) : PublicNamed` multi-module rename;
 /// `find_references(..., include_declaration = false)` excludes overriding/overridden declarations.

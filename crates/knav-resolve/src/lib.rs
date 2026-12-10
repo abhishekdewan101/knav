@@ -19,10 +19,10 @@ pub use hover::{
     HoverInfo, InlayTypeHint, format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source,
 };
 pub use references::{
-    CallHierarchyEdge, ReferenceLocation, RenameEdit, call_hierarchy_incoming,
-    call_hierarchy_outgoing, can_rename_at, find_implementations, find_implementations_for_decl,
-    find_references, find_references_for_decl, plan_rename, type_hierarchy_subtypes,
-    type_hierarchy_supertypes,
+    CallHierarchyEdge, ReferenceLocation, RenameEdit, android_resource_at_xml,
+    android_xml_rename_span, call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at,
+    find_implementations, find_implementations_for_decl, find_references, find_references_for_decl,
+    plan_android_resource_rename, plan_rename, type_hierarchy_subtypes, type_hierarchy_supertypes,
 };
 pub use resolve::{
     ResolveMode, ResolvedTarget, TargetIdentity, resolve_at, resolve_at_with_mode,
@@ -5476,6 +5476,209 @@ dependencies { implementation(project(":lib")) }
                 .iter()
                 .any(|r| r.path.ends_with("layout/main.xml")),
             "XML usage must survive include_declaration=false: {without_decl:?}"
+        );
+    }
+
+    /// #148: renaming a values-backed Android resource plans the declaration in every
+    /// `values-*` file plus every XML and Kotlin/Java usage, scoped to the owning namespace.
+    #[test]
+    fn android_resource_rename_is_atomic_and_namespace_scoped() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":app", ":lib")"#,
+        )
+        .unwrap();
+        let app_kt = root.join("app/src/main/kotlin/com/ex/app");
+        let lib_kt = root.join("lib/src/main/kotlin/com/ex/lib");
+        std::fs::create_dir_all(&app_kt).unwrap();
+        std::fs::create_dir_all(&lib_kt).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values-fr")).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/layout")).unwrap();
+        std::fs::create_dir_all(root.join("lib/src/main/res/values")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { namespace = "com.ex.app" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("lib/build.gradle.kts"),
+            r#"android { namespace = "com.ex.lib" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values/strings.xml"),
+            r#"<resources><string name="app_name">App</string><string name="other">Other</string></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values-fr/strings.xml"),
+            r#"<resources><string name="app_name">Appli</string></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/layout/main.xml"),
+            r#"<TextView xmlns:android="http://schemas.android.com/apk/res/android" android:text="@string/app_name" android:contentDescription="@string/app_name" />"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/AndroidManifest.xml"),
+            r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="@string/app_name" /></manifest>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            app_kt.join("Screen.kt"),
+            "package com.ex.app\nimport com.ex.app.R\nval label = R.string.app_name\nval other = R.string.other\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("lib/src/main/res/values/strings.xml"),
+            r#"<resources><string name="app_name">Lib</string></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            lib_kt.join("Other.kt"),
+            "package com.ex.lib\nval label = R.string.app_name\n",
+        )
+        .unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&app_kt.join("Screen.kt")).unwrap();
+        let (line, col) = occ_pos(&idx, fid, "app_name", None, Some("R"), 0);
+
+        let edits = plan_rename(&idx, fid, line, col, "app_title").expect("rename app_name");
+        assert!(!edits.is_empty(), "rename produced no edits");
+        assert!(
+            edits.iter().all(|e| !e.path.starts_with(root.join("lib"))),
+            "rename leaked into another namespace: {edits:?}"
+        );
+        for suffix in [
+            "app/src/main/res/values/strings.xml",
+            "app/src/main/res/values-fr/strings.xml",
+            "app/src/main/res/layout/main.xml",
+            "app/src/main/AndroidManifest.xml",
+            "app/src/main/kotlin/com/ex/app/Screen.kt",
+        ] {
+            assert!(
+                edits.iter().any(|e| e.path.ends_with(suffix)),
+                "missing edit for {suffix}: {edits:?}"
+            );
+        }
+        assert!(edits.iter().all(|e| e.new_text == "app_title"));
+
+        // Every edit must replace exactly the old resource name, and per-file edits must be
+        // strictly sorted and non-overlapping so applying them can never corrupt the file.
+        let mut by_file: std::collections::BTreeMap<std::path::PathBuf, Vec<&RenameEdit>> =
+            Default::default();
+        for e in &edits {
+            let text = std::fs::read_to_string(&e.path).unwrap();
+            assert_eq!(
+                &text[e.span.start_byte as usize..e.span.end_byte as usize],
+                "app_name",
+                "edit does not replace the resource name in {}: {e:?}",
+                e.path.display()
+            );
+            by_file.entry(e.path.clone()).or_default().push(e);
+        }
+        for (path, file_edits) in by_file {
+            for pair in file_edits.windows(2) {
+                assert!(
+                    pair[0].span.end_byte <= pair[1].span.start_byte,
+                    "overlapping edits in {}: {pair:?}",
+                    path.display()
+                );
+            }
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            for e in file_edits.iter().rev() {
+                text.replace_range(
+                    e.span.start_byte as usize..e.span.end_byte as usize,
+                    &e.new_text,
+                );
+            }
+            assert!(
+                !text.contains("app_name"),
+                "stale app_name left in {}:\n{text}",
+                path.display()
+            );
+        }
+    }
+
+    /// #148: unsafe Android renames are refused atomically with a specific reason, never a
+    /// partial edit: file-backed resources, name collisions, kind objects and getIdentifier.
+    #[test]
+    fn android_resource_rename_refuses_unsafe_targets() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/com/ex/app");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/drawable")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { namespace = "com.ex.app" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values/strings.xml"),
+            r#"<resources><string name="app_name">App</string><string name="app_title">Title</string><string name="dyn_name">Dyn</string></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/drawable/icon.xml"),
+            "<vector/>",
+        )
+        .unwrap();
+        std::fs::write(
+            kt.join("Screen.kt"),
+            "package com.ex.app\nimport com.ex.app.R\nval a = R.string.app_name\nval b = R.drawable.icon\nval c = R.string\nval d = R.string.dyn_name\nfun f(ctx: android.content.Context) = ctx.resources.getIdentifier(\"dyn_name\", \"string\", ctx.packageName)\n",
+        )
+        .unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&kt.join("Screen.kt")).unwrap();
+
+        let (line, col) = occ_pos(&idx, fid, "app_name", None, Some("R"), 0);
+        let err = plan_rename(&idx, fid, line, col, "app_title").unwrap_err();
+        assert!(err.contains("already exists"), "unexpected collision error: {err}");
+
+        let (line, col) = occ_pos(&idx, fid, "icon", None, Some("R"), 0);
+        let err = plan_rename(&idx, fid, line, col, "new_icon").unwrap_err();
+        assert!(
+            err.contains("file-backed"),
+            "unexpected file-backed error: {err}"
+        );
+
+        let (line, col) = occ_pos(&idx, fid, "string", None, Some("R"), 0);
+        let err = plan_rename(&idx, fid, line, col, "text").unwrap_err();
+        assert!(
+            err.contains("kind"),
+            "unexpected R.string kind error: {err}"
+        );
+
+        let (line, col) = occ_pos(&idx, fid, "dyn_name", None, Some("R"), 0);
+        let err = plan_rename(&idx, fid, line, col, "dyn_other").unwrap_err();
+        assert!(
+            err.contains("getIdentifier"),
+            "unexpected dynamic-name error: {err}"
         );
     }
 

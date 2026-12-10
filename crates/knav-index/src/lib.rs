@@ -113,7 +113,8 @@ const WORKSPACE_CACHE_VERSION: u32 = 25;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference` or the manifest stamp layout changes.
-const ANDROID_RES_CACHE_VERSION: u32 = 1;
+/// v2: `ResourceEntry::name_span` records the declaration's `name` attribute range (#148).
+const ANDROID_RES_CACHE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -700,6 +701,7 @@ impl WorkspaceIndex {
                     line: rv.line,
                     col: 0,
                     value_preview: None,
+                    name_span: None,
                 });
             }
         }
@@ -2771,6 +2773,7 @@ mod tests {
             line: 0,
             col: 0,
             value_preview: None,
+            name_span: None,
         });
         save_android_res_cache(&cache_dir, &manifest, &sentinel);
 
