@@ -1699,6 +1699,125 @@ fun f() {
         }
     }
 
+    /// #149: same-arity workspace overloads must be chosen by argument expression types,
+    /// never by declaration/insertion order.
+    #[test]
+    fn workspace_same_arity_overloads_use_argument_types() {
+        for int_first in [true, false] {
+            let convs = if int_first {
+                "fun conv(x: Int) = x\nfun conv(x: String) = x\n"
+            } else {
+                "fun conv(x: String) = x\nfun conv(x: Int) = x\n"
+            };
+            let src = format!(
+                "package p\n{convs}fun probe() {{\n    val a = conv(1)\n    val b = conv(\"s\")\n}}\n"
+            );
+            let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src.as_str())]);
+            let fid = idx
+                .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+                .unwrap();
+            for (line, expected) in [(4u32, "Int"), (5, "String")] {
+                let hover = hover_at(&idx, fid, line, 14).expect("conv call");
+                assert!(
+                    hover.markdown.contains(&format!("x: {expected}")),
+                    "int_first={int_first}: conv at line {line} must pick {expected}, got {}",
+                    hover.markdown
+                );
+            }
+        }
+    }
+
+    /// #149: same-arity binary facade overloads (`maxOf(1L, 2L)`) and member overloads
+    /// (`String.substring(1)`) must be chosen by argument expression types.
+    #[test]
+    fn binary_same_arity_overloads_use_argument_types() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun probe() {
+    val a = maxOf(1L, 2L)
+    val s: p.Str = TODO()
+    val b = s.substring(1)
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "kotlin.comparisons.ComparisonsKt",
+                    BinaryClassKind::FileFacade,
+                    vec![
+                        mk_binary_member(
+                            "maxOf",
+                            true,
+                            None,
+                            &[("a", "kotlin.Double"), ("b", "kotlin.Double")],
+                            &[false, false],
+                            "kotlin.Double",
+                        ),
+                        mk_binary_member(
+                            "maxOf",
+                            true,
+                            None,
+                            &[("a", "kotlin.Long"), ("b", "kotlin.Long")],
+                            &[false, false],
+                            "kotlin.Long",
+                        ),
+                        mk_binary_member(
+                            "maxOf",
+                            true,
+                            None,
+                            &[("a", "kotlin.Int"), ("b", "kotlin.Int")],
+                            &[false, false],
+                            "kotlin.Int",
+                        ),
+                    ],
+                ),
+                mk_binary_class(
+                    "p.Str",
+                    BinaryClassKind::Class,
+                    vec![
+                        mk_binary_member(
+                            "substring",
+                            true,
+                            None,
+                            &[("range", "kotlin.ranges.IntRange")],
+                            &[false],
+                            "kotlin.String",
+                        ),
+                        mk_binary_member(
+                            "substring",
+                            true,
+                            None,
+                            &[("startIndex", "kotlin.Int")],
+                            &[false],
+                            "kotlin.String",
+                        ),
+                    ],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let max_hover = hover_at(&idx, fid, 3, 14).expect("maxOf call");
+        assert!(
+            max_hover.markdown.contains("Long"),
+            "maxOf(1L, 2L) must pick the Long overload, got {}",
+            max_hover.markdown
+        );
+        let sub_target = resolve_at(&idx, fid, 5, 16);
+        let sub_hover =
+            hover_at(&idx, fid, 5, 16).unwrap_or_else(|| panic!("substring call: {sub_target:?}"));
+        assert!(
+            sub_hover.markdown.contains("startIndex"),
+            "substring(1) must pick startIndex: Int, got {}",
+            sub_hover.markdown
+        );
+    }
+
     /// #176: Kotlin default imports (`kotlin.sequences`, `kotlin.comparisons`,
     /// `kotlin.ranges`, ...) must resolve identically in Strict and Lenient modes.
     #[test]
@@ -4008,6 +4127,111 @@ class S0 : B0 {
         }
     }
 
+    /// I1: `super(...)` / `this(...)` constructor delegation sites are references to the
+    /// delegated type, so `findReferences` on that type must include them (Java & Kotlin).
+    #[test]
+    fn constructor_delegation_sites_are_references() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/java/p/Base.java",
+                r#"package p;
+public class Base {
+    public Base(int x) {}
+}
+"#,
+            ),
+            (
+                "app/src/main/java/p/Sub.java",
+                r#"package p;
+public class Sub extends Base {
+    public Sub(int x) {
+        super(x);
+    }
+}
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/K.kt",
+                r#"package p
+open class KBase { constructor(x: Int) {} constructor() {} }
+class KSub : KBase {
+    constructor(y: Int) : super(y)
+    constructor() : super()
+}
+class KThis {
+    constructor(x: Int) {}
+    constructor() : this(0)
+}
+"#,
+            ),
+        ]);
+        let sub = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Sub.java"))
+            .unwrap();
+        let kt = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/K.kt"))
+            .unwrap();
+
+        let assert_delegation_is_reference =
+            |fid, name: &str, nth: usize, owner: &str| -> knav_syntax::TextSpan {
+                let (line, col) =
+                    occ_pos(&idx, fid, name, Some(knav_syntax::OccKind::Call), None, nth);
+                let occ_span = idx
+                    .file(fid)
+                    .summary
+                    .occurrences
+                    .iter()
+                    .filter(|o| o.name == name && o.kind == knav_syntax::OccKind::Call)
+                    .nth(nth)
+                    .unwrap()
+                    .span;
+                let target = resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Strict)
+                    .unwrap_or_else(|| panic!("{name}(...) {nth} unresolved in {fid:?}"));
+                let ResolvedTarget::WorkspaceDecl(d) = target else {
+                    panic!("{name}(...) {nth} did not resolve to a workspace decl: {target:?}");
+                };
+                assert_eq!(idx.decl(d).name, owner);
+                let refs = find_references(&idx, fid, line, col, false);
+                assert!(
+                    refs.iter().any(|r| r.file_id == fid && r.span == occ_span),
+                    "{name}(...) at {occ_span:?} missing from references of {owner}: {refs:?}"
+                );
+                occ_span
+            };
+
+        let java_super = assert_delegation_is_reference(sub, "super", 0, "Base");
+        let kotlin_super = assert_delegation_is_reference(kt, "super", 0, "KBase");
+        let kotlin_this = assert_delegation_is_reference(kt, "this", 0, "KThis");
+
+        // Rename must never rewrite the delegation keyword itself (`super`/`this` are not the
+        // type's name) even though the sites are now references of the type.
+        let base = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Base.java"))
+            .unwrap();
+        let (line, col) =
+            occ_pos(&idx, base, "Base", Some(knav_syntax::OccKind::DeclName), None, 0);
+        let edits = plan_rename(&idx, base, line, col, "RenamedBase").expect("class rename");
+        assert!(
+            !edits
+                .iter()
+                .any(|e| e.path == idx.file(sub).path && e.span == java_super),
+            "rename rewrote the super(...) keyword: {edits:?}"
+        );
+
+        let k_this = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/K.kt"))
+            .unwrap();
+        let (line, col) =
+            occ_pos(&idx, k_this, "KThis", Some(knav_syntax::OccKind::DeclName), None, 0);
+        let edits = plan_rename(&idx, k_this, line, col, "RenamedThis").expect("class rename");
+        for span in [kotlin_super, kotlin_this] {
+            assert!(
+                !edits.iter().any(|e| e.path == idx.file(k_this).path && e.span == span),
+                "rename rewrote a constructor delegation keyword at {span:?}: {edits:?}"
+            );
+        }
+    }
+
     /// #111: operator conventions (`plus`, `get`, `compareTo`, `unaryMinus`, `iterator`/`next`)
     /// are inferred from their convention member's result type.
     #[test]
@@ -4623,6 +4847,103 @@ public class User {
         }
     }
 
+    /// #143: prefiltering binary-symbol reference candidates must never lose a reference.
+    /// The optimized path is compared against a brute-force Strict resolution of every
+    /// occurrence named like the binary type.
+    #[test]
+    fn binary_type_reference_prefilter_preserves_exact_reference_set() {
+        let (tmp, mut idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/a/Use.kt",
+                "package a\nimport com.lib.Name\nfun f(): Name = TODO()\n",
+            ),
+            (
+                "app/src/main/kotlin/b/Unrelated.kt",
+                "package b\nclass Name\nfun g(): Name = Name()\n",
+            ),
+            (
+                "app/src/main/kotlin/c/SamePkg.kt",
+                "package com.lib\nfun h(): Name = TODO()\n",
+            ),
+            (
+                "app/src/main/kotlin/d/Star.kt",
+                "package d\nimport com.lib.*\nfun i(): Name = TODO()\n",
+            ),
+            (
+                "app/src/main/kotlin/e/Fqn.kt",
+                "package e\nfun j(): com.lib.Name = TODO()\n",
+            ),
+            (
+                "app/src/main/kotlin/f/Alias.kt",
+                "package f\nimport com.lib.Name\ntypealias N = Name\n",
+            ),
+            (
+                "app/src/main/kotlin/g/NoImport.kt",
+                "package g\nclass Other { fun Name() = 1 }\n",
+            ),
+        ]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "com.lib.Name",
+                BinaryClassKind::Class,
+                Vec::new(),
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/a/Use.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "Name",
+            Some(knav_syntax::OccKind::TypeRef),
+            None,
+            0,
+        );
+        let target = resolve_at(&idx, fid, line, col).expect("binary type target");
+        assert!(
+            matches!(target, ResolvedTarget::BinarySymbol { ref fqn, .. } if fqn == "com.lib.Name")
+        );
+        let identity = target.identity().expect("identity");
+
+        // Brute force: no prefilter, resolve every same-named occurrence.
+        let mut expected: Vec<(std::path::PathBuf, u32)> = Vec::new();
+        for f in &idx.files {
+            for occ in &f.summary.occurrences {
+                if occ.name != "Name" {
+                    continue;
+                }
+                if resolve_occurrence_with_mode(&idx, f.id, occ, ResolveMode::Strict)
+                    .and_then(|t| t.identity())
+                    == Some(identity.clone())
+                {
+                    expected.push((f.path.clone(), occ.span.start_byte));
+                }
+            }
+        }
+        expected.sort();
+
+        let mut actual: Vec<(std::path::PathBuf, u32)> =
+            find_references(&idx, fid, line, col, true)
+                .into_iter()
+                .map(|r| (r.path, r.span.start_byte))
+                .collect();
+        actual.sort();
+        assert!(
+            !expected.is_empty(),
+            "fixture must contain binary references"
+        );
+        assert_eq!(actual, expected, "prefilter changed the reference set");
+        assert!(
+            actual.iter().any(|(p, _)| p.ends_with("e/Fqn.kt")),
+            "fully-qualified reference lost: {actual:?}"
+        );
+        assert!(
+            !actual.iter().any(|(p, _)| p.ends_with("b/Unrelated.kt")),
+            "unrelated workspace Name leaked: {actual:?}"
+        );
+    }
 
     /// Regression: refining a single-argument generic call result must not re-enter resolution
     /// forever. Chained `append(...).append(...)` calls inside a `buildString` receiver lambda

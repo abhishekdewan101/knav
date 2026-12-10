@@ -3,8 +3,8 @@ use knav_android::{ResourceEntry, ResourceKind};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
 use knav_project::ModuleId;
 use knav_syntax::{
-    DeclKind, DeclSummary, IdentOccurrence, InitExprHint, LocalBinding, OccKind, SmartCast,
-    TextSpan, Visibility,
+    ArgTypeHint, DeclKind, DeclSummary, IdentOccurrence, InitExprHint, LocalBinding, OccKind,
+    SmartCast, TextSpan, Visibility,
 };
 use rustc_hash::FxHashSet;
 
@@ -204,7 +204,7 @@ pub fn resolve_occurrence_with_mode(
         } else {
             format!("{}.{}", occ.qualifier_chain.join("."), occ.name)
         };
-        return resolve_fqn_target(idx, file_id, occ.enclosing_decl, &fqn, None, false);
+        return resolve_fqn_target(idx, file_id, occ.enclosing_decl, &fqn, None, &[], false);
     }
 
     // 2. Android R.<kind>.<name> or imported `drawable.<name>` navigation into XML resources
@@ -428,7 +428,7 @@ fn resolve_named_arg_target(
                         .collect()
                 })
                 .unwrap_or_default();
-            if let Some(best) = pick_best_decl(idx, file.module_id, &siblings, occ.arg_count) {
+            if let Some(best) = pick_best_decl(idx, file.module_id, &siblings, occ.arg_count, &[]) {
                 if let Some(p) = idx.decl(best).params.iter().find(|p| p.name == *param_name) {
                     return Some((best, p.span));
                 }
@@ -458,7 +458,8 @@ fn resolve_named_arg_target(
                         && md.params.iter().any(|p| p.name == *param_name)
                 })
                 .collect();
-            if let Some(best) = pick_best_decl(idx, file.module_id, &ctor_cands, occ.arg_count) {
+            if let Some(best) = pick_best_decl(idx, file.module_id, &ctor_cands, occ.arg_count, &[])
+            {
                 if let Some(p) = idx.decl(best).params.iter().find(|p| p.name == *param_name) {
                     return Some((best, p.span));
                 }
@@ -529,7 +530,7 @@ fn resolve_named_arg_target(
                     && idx.decl(d).params.iter().any(|p| p.name == *param_name)
             })
             .collect();
-        let best = pick_best_decl(idx, file.module_id, &with_param, occ.arg_count)?;
+        let best = pick_best_decl(idx, file.module_id, &with_param, occ.arg_count, &[])?;
         let p = idx
             .decl(best)
             .params
@@ -1163,6 +1164,7 @@ fn resolve_fqn_target(
     from_enclosing: Option<u32>,
     fqn: &str,
     arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
     types_only: bool,
 ) -> Option<ResolvedTarget> {
     let from_mod = idx.file(from_file).module_id;
@@ -1175,7 +1177,7 @@ fn resolve_fqn_target(
                     && is_decl_visible_from(idx, from_file, from_enclosing, d)
             })
             .collect();
-        if let Some(best) = pick_best_decl(idx, from_mod, &visible, arg_count) {
+        if let Some(best) = pick_best_decl(idx, from_mod, &visible, arg_count, arg_hints) {
             return Some(ResolvedTarget::WorkspaceDecl(best));
         }
     }
@@ -1193,8 +1195,7 @@ fn resolve_fqn_target(
     // `java.lang.Math.max`, `java.util.Collections.emptyList`).
     if let Some((owner_or_pkg, member)) = fqn.rsplit_once('.') {
         if let Some((bcls, bmem)) =
-            idx.binary
-                .lookup_facade_member_best(owner_or_pkg, member, arg_count)
+            pick_facade_member_best(idx, owner_or_pkg, member, arg_count, arg_hints)
         {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
@@ -1202,9 +1203,16 @@ fn resolve_fqn_target(
             });
         }
         if idx.binary.lookup_fqn(owner_or_pkg).is_some() {
-            if let Some(target) =
-                lookup_member_in_binary_type(idx, owner_or_pkg, member, true, true, true, arg_count)
-            {
+            if let Some(target) = lookup_member_in_binary_type(
+                idx,
+                owner_or_pkg,
+                member,
+                true,
+                true,
+                true,
+                arg_count,
+                arg_hints,
+            ) {
                 return Some(target);
             }
         }
@@ -1298,8 +1306,10 @@ fn lookup_workspace_file_facade_member(
             })
             .filter(|&d| is_decl_visible_from(idx, from_file, from_enclosing, d))
             .collect();
-        if let Some(did) = pick_best_decl(idx, from_mod, &cands, arg_count) {
-            let rank = idx.project.module_rank(from_mod, idx.file(did.file).module_id);
+        if let Some(did) = pick_best_decl(idx, from_mod, &cands, arg_count, &[]) {
+            let rank = idx
+                .project
+                .module_rank(from_mod, idx.file(did.file).module_id);
             if best.as_ref().map_or(true, |(r, _)| rank < *r) {
                 best = Some((rank, did));
             }
@@ -1315,6 +1325,7 @@ fn resolve_qualified(
     mode: ResolveMode,
 ) -> Option<ResolvedTarget> {
     let file = idx.file(file_id);
+    let arg_hints = file.summary.call_arg_hints(occ.span);
     let full_chain_fqn = format!("{}.{}", occ.qualifier_chain.join("."), occ.name);
     let is_type_occ = matches!(
         occ.kind,
@@ -1339,6 +1350,7 @@ fn resolve_qualified(
                         parent_enum,
                         &occ.name,
                         occ.arg_count,
+                        arg_hints,
                         mode,
                         false,
                         false,
@@ -1389,6 +1401,7 @@ fn resolve_qualified(
         occ.enclosing_decl,
         &full_chain_fqn,
         if is_type_occ { None } else { occ.arg_count },
+        arg_hints,
         is_type_occ,
     ) {
         return Some(t);
@@ -1433,6 +1446,7 @@ fn resolve_qualified(
                     qual_type_decl,
                     &occ.name,
                     occ.arg_count,
+                    arg_hints,
                     mode,
                     !is_instance_kw,
                     static_only,
@@ -1460,6 +1474,7 @@ fn resolve_qualified(
                     !is_type_occ,
                     occ.kind != OccKind::CallableRef,
                     occ.arg_count,
+                    arg_hints,
                 ) {
                     if is_type_occ || binary_target_arity_penalty(idx, &target, occ.arg_count) == 0
                     {
@@ -1491,12 +1506,13 @@ fn resolve_qualified(
     let recv_is_type_ref = recv_info.as_ref().map_or(false, |(_, is_tr)| *is_tr);
     let recv_static_only = recv_is_type_ref && occ.kind != OccKind::CallableRef;
     if let Some(rt) = recv_type {
-        if let Some(target) = resolve_member_on_type_ex(
+        if let Some(target) = resolve_member_on_type_ex_h(
             idx,
             file_id,
             rt,
             &occ.name,
             occ.arg_count,
+            arg_hints,
             occ.enclosing_decl,
             mode,
             !is_type_occ,
@@ -1524,6 +1540,7 @@ fn resolve_qualified(
                         Some(rt),
                         &occ.name,
                         Some(0),
+                        arg_hints,
                         mode == ResolveMode::Strict,
                         recv_is_type_ref,
                         mode,
@@ -1551,6 +1568,7 @@ fn resolve_qualified(
             None,
             &occ.name,
             occ.arg_count,
+            arg_hints,
             mode == ResolveMode::Strict,
             recv_is_type_ref,
             mode,
@@ -1576,6 +1594,7 @@ fn resolve_qualified(
                 None,
                 &occ.name,
                 occ.arg_count,
+                arg_hints,
                 mode,
                 recv_is_type_ref,
             ) {
@@ -1606,7 +1625,9 @@ fn resolve_qualified(
                     kind_ok && is_decl_visible_from(idx, file_id, occ.enclosing_decl, d)
                 })
                 .collect();
-            if let Some(best) = pick_best_decl(idx, file.module_id, &member_cands, occ.arg_count) {
+            if let Some(best) =
+                pick_best_decl(idx, file.module_id, &member_cands, occ.arg_count, &[])
+            {
                 return Some(ResolvedTarget::WorkspaceDecl(best));
             }
         }
@@ -1785,6 +1806,7 @@ fn resolve_unqualified_expr(
     mode: ResolveMode,
 ) -> Option<ResolvedTarget> {
     let file = idx.file(file_id);
+    let arg_hints = file.summary.call_arg_hints(occ.span);
 
     // Labeled `this@Outer` / `this@ext` references (#66).
     if let Some(label) = occ.name.strip_prefix("this@") {
@@ -1939,12 +1961,13 @@ fn resolve_unqualified_expr(
         Some(occ.span.start_byte),
         mode,
     ) {
-        let Some(target) = resolve_member_on_type_ex(
+        let Some(target) = resolve_member_on_type_ex_h(
             idx,
             file_id,
             &recv_ty,
             &occ.name,
             occ.arg_count,
+            arg_hints,
             occ.enclosing_decl,
             mode,
             true,
@@ -2051,6 +2074,7 @@ fn resolve_unqualified_expr(
                 true,
                 false,
                 occ.arg_count,
+                arg_hints,
             ) {
                 let penalty = match &target {
                     ResolvedTarget::BinarySymbol {
@@ -2086,6 +2110,7 @@ fn resolve_unqualified_expr(
             Some(&enc_ty),
             &occ.name,
             occ.arg_count,
+            arg_hints,
             true,
             true,
             mode,
@@ -2130,6 +2155,7 @@ fn resolve_unqualified_expr(
                 occ.enclosing_decl,
                 &imp.path,
                 occ.arg_count,
+                arg_hints,
                 false,
             ) {
                 return Some(t);
@@ -2155,6 +2181,7 @@ fn resolve_unqualified_expr(
             Some(lr),
             &occ.name,
             occ.arg_count,
+            arg_hints,
             mode == ResolveMode::Strict,
             false,
             mode,
@@ -2173,7 +2200,8 @@ fn resolve_unqualified_expr(
             .copied()
             .filter(|&d| is_decl_visible_from(idx, file_id, occ.enclosing_decl, d))
             .collect();
-        if let Some(best) = pick_best_decl(idx, file.module_id, &visible, occ.arg_count) {
+        if let Some(best) = pick_best_decl(idx, file.module_id, &visible, occ.arg_count, arg_hints)
+        {
             return Some(ResolvedTarget::WorkspaceDecl(best));
         }
     }
@@ -2183,25 +2211,35 @@ fn resolve_unqualified_expr(
         if !imp.is_wildcard {
             continue;
         }
-        if let Some(decls) = idx.pkg_to_decls.get(&(imp.path.clone(), occ.name.to_string())) {
+        if let Some(decls) = idx
+            .pkg_to_decls
+            .get(&(imp.path.clone(), occ.name.to_string()))
+        {
             let visible: Vec<DeclId> = decls
                 .iter()
                 .copied()
                 .filter(|&d| is_decl_visible_from(idx, file_id, occ.enclosing_decl, d))
                 .collect();
-            if let Some(best) = pick_best_decl(idx, file.module_id, &visible, occ.arg_count) {
+            if let Some(best) =
+                pick_best_decl(idx, file.module_id, &visible, occ.arg_count, arg_hints)
+            {
                 return Some(ResolvedTarget::WorkspaceDecl(best));
             }
         }
         let fqn = format!("{}.{}", imp.path, occ.name);
-        if let Some(t) =
-            resolve_fqn_target(idx, file_id, occ.enclosing_decl, &fqn, occ.arg_count, false)
-        {
+        if let Some(t) = resolve_fqn_target(
+            idx,
+            file_id,
+            occ.enclosing_decl,
+            &fqn,
+            occ.arg_count,
+            arg_hints,
+            false,
+        ) {
             return Some(t);
         }
         if let Some((bcls, bmem)) =
-            idx.binary
-                .lookup_facade_member_best(&imp.path, &occ.name, occ.arg_count)
+            pick_facade_member_best(idx, &imp.path, &occ.name, occ.arg_count, arg_hints)
         {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
@@ -2224,8 +2262,7 @@ fn resolve_unqualified_expr(
             });
         }
         if let Some((bcls, bmem)) =
-            idx.binary
-                .lookup_facade_member_best(pkg, &occ.name, occ.arg_count)
+            pick_facade_member_best(idx, pkg, &occ.name, occ.arg_count, arg_hints)
         {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
@@ -2308,7 +2345,7 @@ pub fn resolve_type_target_with_mode(
     }
 
     if clean.base.contains('.') {
-        if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &clean.base, None, true) {
+        if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &clean.base, None, &[], true) {
             return Some(t);
         }
         // Handle nested class path like `NewsFeedUiState.Success` or `AlertDialog.Builder`!
@@ -2346,7 +2383,8 @@ pub fn resolve_type_target_with_mode(
         }
         let local_name = imp.alias.as_deref().or_else(|| imp.path.rsplit('.').next());
         if local_name == Some(simple) {
-            if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &imp.path, None, true) {
+            if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &imp.path, None, &[], true)
+            {
                 return Some(t);
             }
         }
@@ -2363,7 +2401,7 @@ pub fn resolve_type_target_with_mode(
                 idx.decl(d).kind.is_type() && is_decl_visible_from(idx, file_id, enclosing, d)
             })
             .collect();
-        if let Some(best) = pick_best_decl(idx, file.module_id, &types, None) {
+        if let Some(best) = pick_best_decl(idx, file.module_id, &types, None, &[]) {
             return Some(ResolvedTarget::WorkspaceDecl(best));
         }
     }
@@ -2383,7 +2421,7 @@ pub fn resolve_type_target_with_mode(
             continue;
         }
         let fqn = format!("{}.{simple}", imp.path);
-        if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &fqn, None, true) {
+        if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &fqn, None, &[], true) {
             return Some(t);
         }
     }
@@ -2500,7 +2538,7 @@ fn resolve_unqualified_workspace_decl(
                 && decl_in_unqualified_scope(idx, file_id, d)
         })
         .collect();
-    pick_best_decl(idx, file.module_id, &filtered, arg_count)
+    pick_best_decl(idx, file.module_id, &filtered, arg_count, &[])
 }
 
 /// Infer the Kotlin/Java type of a qualified expression chain `["viewModel", "uiState", "value"]`.
@@ -3376,7 +3414,7 @@ fn infer_root_segment_type(
             if let Some(ResolvedTarget::BinarySymbol {
                 fqn,
                 member_name: Some(mname),
-            }) = lookup_member_in_binary_type(idx, &bfqn, seg, true, true, false, None)
+            }) = lookup_member_in_binary_type(idx, &bfqn, seg, true, true, false, None, &[])
             {
                 if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
                     if let Some(bmem) = bcls.members.iter().find(|m| &*m.name == mname) {
@@ -3468,7 +3506,7 @@ fn infer_root_segment_type(
         }
         let local_name = imp.alias.as_deref().or_else(|| imp.path.rsplit('.').next());
         if local_name == Some(seg) {
-            match resolve_fqn_target(idx, file_id, enclosing, &imp.path, None, false) {
+            match resolve_fqn_target(idx, file_id, enclosing, &imp.path, None, &[], false) {
                 Some(ResolvedTarget::WorkspaceDecl(did)) => {
                     if let Some(ty) = infer_decl_type_with_mode(idx, did, mode, depth + 1) {
                         return Some((ty, idx.decl(did).kind.is_type()));
@@ -3502,7 +3540,7 @@ fn infer_root_segment_type(
             .copied()
             .filter(|&d| is_decl_visible_from(idx, file_id, enclosing, d))
             .collect();
-        if let Some(best) = pick_best_decl(idx, file.module_id, &visible, None) {
+        if let Some(best) = pick_best_decl(idx, file.module_id, &visible, None, &[]) {
             if let Some(ty) = infer_decl_type_with_mode(idx, best, mode, depth + 1) {
                 return Some((ty, idx.decl(best).kind.is_type()));
             }
@@ -3518,7 +3556,7 @@ fn infer_root_segment_type(
                 .copied()
                 .filter(|&d| is_decl_visible_from(idx, file_id, enclosing, d))
                 .collect();
-            if let Some(best) = pick_best_decl(idx, file.module_id, &visible, None) {
+            if let Some(best) = pick_best_decl(idx, file.module_id, &visible, None, &[]) {
                 if let Some(ty) = infer_decl_type_with_mode(idx, best, mode, depth + 1) {
                     return Some((ty, idx.decl(best).kind.is_type()));
                 }
@@ -3691,7 +3729,7 @@ fn actual_typealias_for(
                 && is_decl_visible_from(idx, from_file, None, c)
         })
         .collect();
-    pick_best_decl(idx, idx.file(from_file).module_id, &filtered, None)
+    pick_best_decl(idx, idx.file(from_file).module_id, &filtered, None, &[])
 }
 
 pub(crate) fn expand_typealias(
@@ -4052,6 +4090,7 @@ fn extract_destructured_component_type(
         Some(&expanded),
         &comp_name,
         Some(0),
+        &[],
         mode == ResolveMode::Strict,
         false,
         mode,
@@ -4401,9 +4440,16 @@ fn resolve_enum_member(
         _ => {}
     }
     for base in ["java.lang.Enum", "kotlin.Any", "java.lang.Object"] {
-        if let Some(target) =
-            lookup_member_in_binary_type(idx, base, member_name, false, false, false, arg_count)
-        {
+        if let Some(target) = lookup_member_in_binary_type(
+            idx,
+            base,
+            member_name,
+            false,
+            false,
+            false,
+            arg_count,
+            &[],
+        ) {
             return Some(target);
         }
     }
@@ -4434,6 +4480,37 @@ fn resolve_member_on_type_ex(
     static_only: bool,
     at_byte: Option<u32>,
 ) -> Option<ResolvedTarget> {
+    resolve_member_on_type_ex_h(
+        idx,
+        file_id,
+        recv_type,
+        member_name,
+        arg_count,
+        &[],
+        enclosing,
+        mode,
+        allow_getter_fallback,
+        include_companion,
+        static_only,
+        at_byte,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_member_on_type_ex_h(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    recv_type: &TypeExpr,
+    member_name: &str,
+    arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    allow_getter_fallback: bool,
+    include_companion: bool,
+    static_only: bool,
+    at_byte: Option<u32>,
+) -> Option<ResolvedTarget> {
     let expanded = expand_typealias(idx, file_id, recv_type, enclosing, mode, 0);
 
     // JVM array members: Java arrays expose `length: Int` (and Kotlin arrays `size`).
@@ -4457,6 +4534,7 @@ fn resolve_member_on_type_ex(
                 type_decl,
                 member_name,
                 arg_count,
+                arg_hints,
                 mode,
                 include_companion,
                 static_only,
@@ -4492,6 +4570,7 @@ fn resolve_member_on_type_ex(
                     include_companion && !static_only,
                     static_only,
                     arg_count,
+                    arg_hints,
                 ) {
                     let penalty = binary_target_arity_penalty(idx, &target, arg_count);
                     if penalty == 0 {
@@ -4521,6 +4600,7 @@ fn resolve_member_on_type_ex(
                 include_companion,
                 static_only,
                 arg_count,
+                arg_hints,
             ) {
                 if binary_target_arity_penalty(idx, &target, arg_count) == 0 {
                     return Some(target);
@@ -4541,12 +4621,13 @@ fn resolve_member_on_type_ex(
                 if find_enclosing_type_param(idx, file_id, Some(decl.idx), &bound.base).is_some() {
                     continue;
                 }
-                if let Some(target) = resolve_member_on_type_ex(
+                if let Some(target) = resolve_member_on_type_ex_h(
                     idx,
                     file_id,
                     &bound,
                     member_name,
                     arg_count,
+                    arg_hints,
                     enclosing,
                     mode,
                     allow_getter_fallback,
@@ -4566,6 +4647,7 @@ fn resolve_member_on_type_ex(
                     false,
                     static_only,
                     arg_count,
+                    arg_hints,
                 ) {
                     return Some(target);
                 }
@@ -4583,6 +4665,7 @@ fn resolve_member_on_type_ex(
             Some(&expanded),
             member_name,
             arg_count,
+            arg_hints,
             mode == ResolveMode::Strict,
             include_companion,
             mode,
@@ -4604,6 +4687,7 @@ fn resolve_member_on_type_ex(
                 Some(&expanded),
                 member_name,
                 arg_count,
+                arg_hints,
                 mode,
                 include_companion,
             ) {
@@ -4641,6 +4725,7 @@ fn lookup_member_in_workspace_type(
         type_decl,
         member_name,
         arg_count,
+        &[],
         mode,
         include_companion,
         false,
@@ -4655,6 +4740,7 @@ fn lookup_member_in_workspace_type_ex(
     type_decl: DeclId,
     member_name: &str,
     arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
     mode: ResolveMode,
     include_companion: bool,
     static_only: bool,
@@ -4751,7 +4837,7 @@ fn lookup_member_in_workspace_type_ex(
                 getter_matches.push(m);
             }
         }
-        if let Some(best) = pick_best_decl(idx, from_mod, &exact_matches, arg_count) {
+        if let Some(best) = pick_best_decl(idx, from_mod, &exact_matches, arg_count, arg_hints) {
             let pen = arg_count_penalty(idx.decl(best), arg_count);
             if pen == 0 {
                 return Some(best);
@@ -4771,7 +4857,7 @@ fn lookup_member_in_workspace_type_ex(
             } else {
                 getter_matches.clone()
             };
-            if let Some(best) = pick_best_decl(idx, from_mod, &ranked, arg_count) {
+            if let Some(best) = pick_best_decl(idx, from_mod, &ranked, arg_count, arg_hints) {
                 best_getter = Some((depth, best));
             }
         }
@@ -4817,7 +4903,8 @@ fn lookup_member_in_workspace_type_ex(
                         comp_getter.push(cm);
                     }
                 }
-                if let Some(best) = pick_best_decl(idx, from_mod, &comp_exact, arg_count) {
+                if let Some(best) = pick_best_decl(idx, from_mod, &comp_exact, arg_count, arg_hints)
+                {
                     let pen = arg_count_penalty(idx.decl(best), arg_count);
                     if pen == 0 {
                         return Some(best);
@@ -4827,7 +4914,9 @@ fn lookup_member_in_workspace_type_ex(
                     }
                 }
                 if best_getter.is_none() {
-                    if let Some(best) = pick_best_decl(idx, from_mod, &comp_getter, arg_count) {
+                    if let Some(best) =
+                        pick_best_decl(idx, from_mod, &comp_getter, arg_count, arg_hints)
+                    {
                         best_getter = Some((depth, best));
                     }
                 }
@@ -4841,6 +4930,7 @@ fn lookup_member_in_workspace_type_ex(
                         comp,
                         member_name,
                         arg_count,
+                        arg_hints,
                         mode,
                         false,
                         false,
@@ -4880,6 +4970,38 @@ fn lookup_member_in_workspace_type_ex(
 
 /// Collect the FQNs of binary classes/interfaces reachable through the supertype graph of a
 /// workspace declaration (`class MyEx : RuntimeException()`, `class MainActivity : ComponentActivity()`).
+/// Arity-aware facade member selection with argument-type tie-breaking (the binary index
+/// itself stays independent of syntax hints).
+fn pick_facade_member_best<'a>(
+    idx: &'a WorkspaceIndex,
+    pkg: &str,
+    name: &str,
+    arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
+) -> Option<(&'a knav_binary::BinaryClass, &'a knav_binary::BinaryMember)> {
+    let ac = arg_count.map(usize::from);
+    idx.binary
+        .lookup_facade_member(pkg, name)
+        .into_iter()
+        .min_by_key(|(_, m)| {
+            let Some(ac) = ac else {
+                return (0u8, 0u8, 0usize, 0u32);
+            };
+            let accepts = u8::from(!m.accepts_arg_count(ac));
+            let vararg_penalty = match m.vararg_index() {
+                Some(_) if ac > m.param_types().len() => 0,
+                Some(_) => 1,
+                None => 0,
+            };
+            (
+                accepts,
+                vararg_penalty,
+                m.param_types().len().abs_diff(ac),
+                binary_arg_type_penalty(m, arg_hints),
+            )
+        })
+}
+
 fn binary_arity_penalty(m: &knav_binary::BinaryMember, arg_count: Option<u16>) -> u32 {
     let Some(ac) = arg_count else {
         return 0;
@@ -4988,7 +5110,7 @@ fn lookup_static_or_nested_member_in_workspace_type(
         }
     }
     if !matches.is_empty() {
-        return pick_best_decl(idx, from_mod, &matches, arg_count);
+        return pick_best_decl(idx, from_mod, &matches, arg_count, &[]);
     }
     for comp in companions {
         let mut comp_matches = Vec::new();
@@ -5001,7 +5123,7 @@ fn lookup_static_or_nested_member_in_workspace_type(
             }
         }
         if !comp_matches.is_empty() {
-            return pick_best_decl(idx, from_mod, &comp_matches, arg_count);
+            return pick_best_decl(idx, from_mod, &comp_matches, arg_count, &[]);
         }
     }
     None
@@ -5015,6 +5137,7 @@ fn lookup_member_in_binary_type(
     include_companion: bool,
     static_only: bool,
     arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
 ) -> Option<ResolvedTarget> {
     let getter = to_java_getter(member_name);
     let is_getter = to_java_is_getter(member_name);
@@ -5050,11 +5173,34 @@ fn lookup_member_in_binary_type(
         // Binary member extensions (`RowScope.weight(Modifier, Float)`) have `receiver_type.is_some()`
         // and are resolved via `resolve_binary_extension` on their receiver type (`Modifier`), NOT as
         // regular members of `RowScope`!
+        // #220: exit the BFS as soon as an exact-arity member is found. Only an arity mismatch
+        // keeps walking the supertype/interface graph (#173: a deeper exact overload still wins).
+        if let Some(m) = cls
+            .members
+            .iter()
+            .filter(|m| {
+                &*m.name == member_name
+                    && member_allowed(m)
+                    && binary_arity_penalty(m, arg_count) == 0
+            })
+            .min_by_key(|m| (m.is_method(), binary_arg_type_penalty(m, arg_hints)))
+        {
+            return Some(ResolvedTarget::BinarySymbol {
+                fqn: cls.fqn.clone(),
+                member_name: Some(m.name.to_string()),
+            });
+        }
         let best_member = cls
             .members
             .iter()
             .filter(|m| &*m.name == member_name && member_allowed(m))
-            .min_by_key(|m| (binary_arity_penalty(m, arg_count), m.is_method()));
+            .min_by_key(|m| {
+                (
+                    binary_arity_penalty(m, arg_count),
+                    m.is_method(),
+                    binary_arg_type_penalty(m, arg_hints),
+                )
+            });
         if let Some(m) = best_member {
             let target = ResolvedTarget::BinarySymbol {
                 fqn: cls.fqn.clone(),
@@ -5074,7 +5220,13 @@ fn lookup_member_in_binary_type(
                 .members
                 .iter()
                 .filter(|m| (&*m.name == getter || &*m.name == is_getter) && member_allowed(m))
-                .min_by_key(|m| (binary_arity_penalty(m, arg_count), m.is_method()))
+                .min_by_key(|m| {
+                    (
+                        binary_arity_penalty(m, arg_count),
+                        m.is_method(),
+                        binary_arg_type_penalty(m, arg_hints),
+                    )
+                })
             {
                 let target = ResolvedTarget::BinarySymbol {
                     fqn: cls.fqn.clone(),
@@ -5308,6 +5460,7 @@ fn resolve_extension_by_name(
     recv_type: Option<&TypeExpr>,
     name: &str,
     arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
     strict_import: bool,
     allow_companion_ext: bool,
     mode: ResolveMode,
@@ -5468,6 +5621,7 @@ fn resolve_extension_by_name(
             !same_pkg,
             vis_rank,
             arity_penalty,
+            arg_type_penalty(decl, arg_hints),
         )
     });
 
@@ -6251,6 +6405,7 @@ fn resolve_binary_extension(
     recv_type: Option<&TypeExpr>,
     name: &str,
     arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
     mode: ResolveMode,
     allow_companion_ext: bool,
 ) -> Option<ResolvedTarget> {
@@ -6268,6 +6423,7 @@ fn resolve_binary_extension(
             recv_names.as_deref(),
             allow_companion_ext,
             arg_count,
+                arg_hints,
         ) {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
@@ -6284,6 +6440,7 @@ fn resolve_binary_extension(
                 recv_names.as_deref(),
                 allow_companion_ext,
                 arg_count,
+                        arg_hints,
             ) {
                 return Some(ResolvedTarget::BinarySymbol {
                     fqn: bcls.fqn.clone(),
@@ -6298,6 +6455,7 @@ fn resolve_binary_extension(
                 recv_names.as_deref(),
                 allow_companion_ext,
                 arg_count,
+            arg_hints,
             ) {
                 return Some(ResolvedTarget::BinarySymbol {
                     fqn: bcls.fqn.clone(),
@@ -6316,6 +6474,7 @@ fn resolve_binary_extension(
                         recv_names.as_deref(),
                         allow_companion_ext,
                         arg_count,
+                arg_hints,
                     ) {
                         return Some(ResolvedTarget::BinarySymbol {
                             fqn: bcls.fqn.clone(),
@@ -6331,6 +6490,7 @@ fn resolve_binary_extension(
                         recv_names.as_deref(),
                         allow_companion_ext,
                         arg_count,
+                arg_hints,
                     ) {
                         return Some(ResolvedTarget::BinarySymbol {
                             fqn: bcls.fqn.clone(),
@@ -6353,6 +6513,7 @@ fn resolve_binary_extension(
                 recv_names.as_deref(),
                 allow_companion_ext,
                 arg_count,
+                        arg_hints,
             ) {
                 return Some(ResolvedTarget::BinarySymbol {
                     fqn: bcls.fqn.clone(),
@@ -6365,9 +6526,14 @@ fn resolve_binary_extension(
     if mode == ResolveMode::Lenient {
         if let Some(ref rnames) = recv_names {
             let all = idx.binary.lookup_facade_by_name(name);
-            if let Some((bcls, bmem)) =
-                pick_binary_ext(idx, &all, Some(rnames), allow_companion_ext, arg_count)
-            {
+            if let Some((bcls, bmem)) = pick_binary_ext(
+                idx,
+                &all,
+                Some(rnames),
+                allow_companion_ext,
+                arg_count,
+                arg_hints,
+            ) {
                 return Some(ResolvedTarget::BinarySymbol {
                     fqn: bcls.fqn.clone(),
                     member_name: Some(bmem.name.to_string()),
@@ -6384,6 +6550,7 @@ fn pick_binary_ext<'a>(
     recv_names: Option<&[String]>,
     allow_companion_ext: bool,
     arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
 ) -> Option<(&'a knav_binary::BinaryClass, &'a knav_binary::BinaryMember)> {
     // Only true extension functions/properties (with a non-None `receiver_type`) are eligible!
     let exts: Vec<_> = hits
@@ -6400,6 +6567,7 @@ fn pick_binary_ext<'a>(
         let mut best: Option<(
             bool,
             u8,
+            u32,
             bool,
             (&'a knav_binary::BinaryClass, &'a knav_binary::BinaryMember),
         )> = None;
@@ -6411,16 +6579,27 @@ fn pick_binary_ext<'a>(
             else {
                 continue;
             };
-            // Prefer exact arity, then receiver rank, then properties over synthetic `getXxx`.
-            let key = (arity_key(mem), rank, mem.is_method());
-            if best.as_ref().map_or(true, |b| key < (b.0, b.1, b.2)) {
-                best = Some((key.0, key.1, key.2, (cls, mem)));
+            // Prefer exact arity, then receiver rank, then argument types, then properties
+            // over synthetic `getXxx`.
+            let key = (
+                arity_key(mem),
+                rank,
+                binary_arg_type_penalty(mem, arg_hints),
+                mem.is_method(),
+            );
+            if best.as_ref().map_or(true, |b| key < (b.0, b.1, b.2, b.3)) {
+                best = Some((key.0, key.1, key.2, key.3, (cls, mem)));
             }
         }
-        return best.map(|(_, _, _, hit)| hit);
+        return best.map(|(_, _, _, _, hit)| hit);
     }
-    exts.into_iter()
-        .min_by_key(|(_, m)| (arity_key(m), m.is_method()))
+    exts.into_iter().min_by_key(|(_, m)| {
+        (
+            arity_key(m),
+            binary_arg_type_penalty(m, arg_hints),
+            m.is_method(),
+        )
+    })
 }
 
 /// Resolve the **type definition** of the symbol under `(line, col)` (for `textDocument/typeDefinition`).
@@ -6819,6 +6998,7 @@ fn pick_best_decl(
     from_mod: ModuleId,
     cands: &[DeclId],
     arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
 ) -> Option<DeclId> {
     if cands.is_empty() {
         return None;
@@ -6832,6 +7012,7 @@ fn pick_best_decl(
         let mod_rank = idx.project.module_rank(from_mod, f.module_id);
         let gen_rank = if f.is_generated { 1 } else { 0 };
         let arity = arg_count_penalty(d, arg_count);
+        let type_penalty = arg_type_penalty(d, arg_hints);
         // Call syntax prefers actual callables over a same-named non-callable property
         // (`foo()` must bind `fun foo()`, never `val foo`).
         let kind_rank = if arg_count.is_some() {
@@ -6844,8 +7025,121 @@ fn pick_best_decl(
         } else {
             0
         };
-        (arity, kind_rank, mod_rank, gen_rank)
+        // Final tie-break on stable source identity so equal candidates never depend on
+        // hash-map / insertion order.
+        (
+            arity,
+            type_penalty,
+            kind_rank,
+            mod_rank,
+            gen_rank,
+            f.path.as_path(),
+            d.name_span.start_byte,
+            d.name_span.end_byte,
+        )
     })
+}
+
+/// Simple base type name: strips generics, qualifiers, nullability and JVM markers.
+fn simple_type_name(t: &str) -> &str {
+    let t = t.trim();
+    let t = t.split('<').next().unwrap_or(t);
+    let t = t.rsplit('.').next().unwrap_or(t);
+    t.trim_end_matches('?').trim_end_matches('!').trim()
+}
+
+fn is_numeric_type(t: &str) -> bool {
+    matches!(
+        t,
+        "Int" | "Long" | "Short" | "Byte" | "Float" | "Double" | "Number"
+    )
+}
+
+/// Penalty of one argument hint against one declared parameter type:
+/// `0` compatible, `1` unknown, `2` definite mismatch.
+fn hint_param_penalty(hint: &ArgTypeHint, param: &str, type_params: &[String]) -> u32 {
+    let param = param.trim();
+    if param.is_empty() {
+        return 1;
+    }
+    let ps = simple_type_name(param);
+    match hint {
+        ArgTypeHint::Unknown => 1,
+        ArgTypeHint::Null => {
+            if param.ends_with('?') || ps == "Any" {
+                0
+            } else {
+                2
+            }
+        }
+        ArgTypeHint::Type(h) => {
+            // Function types / generics we cannot evaluate: stay neutral.
+            if param.contains("->") || (param.starts_with('(') && param.contains(')')) {
+                return 1;
+            }
+            if type_params.iter().any(|t| t == ps) {
+                return 1;
+            }
+            let hs = simple_type_name(h);
+            if ps == "Any" {
+                return 0;
+            }
+            if hs == ps {
+                return 0;
+            }
+            // Integer literals can be typed as a wider numeric type when expected.
+            if hs == "Int" && matches!(ps, "Long" | "Short" | "Byte" | "Double" | "Float") {
+                return 1;
+            }
+            if hs == "Double" && ps == "Float" {
+                return 1;
+            }
+            if ps == "Number" && is_numeric_type(hs) {
+                return 0;
+            }
+            2
+        }
+    }
+}
+
+fn arg_type_penalty(d: &DeclSummary, hints: &[ArgTypeHint]) -> u32 {
+    if hints.is_empty() {
+        return 0;
+    }
+    let mut score = 0u32;
+    for (i, hint) in hints.iter().enumerate() {
+        let Some(p) = d.params.get(i) else {
+            // Extra args are only legal for a vararg parameter.
+            score += u32::from(!d.params.last().is_some_and(|p| p.is_vararg));
+            continue;
+        };
+        if p.is_vararg {
+            score += 1;
+            continue;
+        }
+        score += hint_param_penalty(hint, p.type_ref.as_deref().unwrap_or(""), &d.type_params);
+    }
+    score
+}
+
+pub(crate) fn binary_arg_type_penalty(m: &knav_binary::BinaryMember, hints: &[ArgTypeHint]) -> u32 {
+    if hints.is_empty() {
+        return 0;
+    }
+    let params = m.param_types();
+    let mut score = 0u32;
+    for (i, hint) in hints.iter().enumerate() {
+        let Some(p) = params.get(i) else {
+            score += u32::from(m.vararg_index().is_none());
+            continue;
+        };
+        if m.param_is_vararg(i) {
+            score += 1;
+            continue;
+        }
+        score += hint_param_penalty(hint, p, &[]);
+    }
+    score
 }
 
 fn arg_count_penalty(d: &DeclSummary, arg_count: Option<u16>) -> u32 {

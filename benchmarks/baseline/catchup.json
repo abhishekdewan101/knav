@@ -8,23 +8,23 @@
     "decls": 2592,
     "binary_classes": 21334,
     "android_resources": 199,
-    "cold_index_ms": 539.54,
-    "warm_index_ms": 176.99,
-    "rss_mb": 150.95,
+    "cold_index_ms": 514.1,
+    "warm_index_ms": 177.05,
+    "rss_mb": 151.03,
     "resolution": {
-      "total_occurrences": 24619,
-      "resolved_total": 21683,
-      "resolution_pct": 88.07,
-      "workspace_hits": 6028,
+      "total_occurrences": 24621,
+      "resolved_total": 21691,
+      "resolution_pct": 88.1,
+      "workspace_hits": 6030,
       "local_hits": 3805,
-      "binary_hits": 11510,
+      "binary_hits": 11516,
       "android_res_hits": 340,
       "type_refs_total": 4570,
       "type_refs_resolved": 4017,
-      "calls_total": 2423,
-      "calls_resolved": 2195,
-      "member_refs_total": 5316,
-      "member_refs_resolved": 4405,
+      "calls_total": 2422,
+      "calls_resolved": 2199,
+      "member_refs_total": 5319,
+      "member_refs_resolved": 4407,
       "top_unresolved": [
         [
           "Timber",
@@ -114,14 +114,14 @@
           "pct": 87.58
         },
         "calls": {
-          "total": 2362,
-          "resolved": 2134,
-          "pct": 90.35
+          "total": 2361,
+          "resolved": 2138,
+          "pct": 90.55
         },
         "members": {
-          "total": 5316,
-          "resolved": 4405,
-          "pct": 82.86
+          "total": 5319,
+          "resolved": 4407,
+          "pct": 82.85
         },
         "named_args": {
           "total": 1928,
@@ -135,14 +135,14 @@
         },
         "imports": {
           "total": 3426,
-          "resolved": 2889,
-          "pct": 84.33
+          "resolved": 2891,
+          "pct": 84.38
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 86.37,
-        "bottleneck": 82.86,
+        "knav_score": 86.42,
+        "bottleneck": 82.85,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -154,79 +154,79 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 292,
-      "top5_hits": 337,
-      "any_hits": 340,
-      "top1_pct": 73.0,
-      "top5_pct": 84.25,
-      "any_pct": 85.0,
-      "mrr": 0.781,
+      "top1_hits": 333,
+      "top5_hits": 345,
+      "any_hits": 345,
+      "top1_pct": 83.25,
+      "top5_pct": 86.25,
+      "any_pct": 86.25,
+      "mrr": 0.848,
       "latency": {
         "count": 400,
-        "p50_ms": 0.184,
-        "p95_ms": 0.484,
-        "p99_ms": 0.697,
-        "max_ms": 1.588
+        "p50_ms": 0.173,
+        "p95_ms": 0.433,
+        "p99_ms": 0.647,
+        "max_ms": 1.102
       },
       "sample_misses": [
-        "MemberCall:create (prefix=cre)",
-        "MemberCall:drop (prefix=dr)",
-        "MemberCall:setImageLoader (prefix=set)",
-        "MemberCall:toString (prefix=toS)",
-        "SimpleRef:type (prefix=ty)",
-        "SimpleRef:flags (prefix=fl)",
-        "MemberCall:setToolbarColor (prefix=set)",
-        "NamedArg:content = (prefix=con)",
+        "Call:h4 (prefix=h)",
+        "SimpleRef:typedElement (prefix=typ)",
+        "MemberAccess:dp (prefix=d)",
+        "MemberAccess:timestamp (prefix=tim)",
+        "MemberCall:pxOrElse (prefix=pxO)",
+        "MemberCall:build (prefix=bu)",
+        "MemberCall:withIndex (prefix=wit)",
+        "NamedArg:model = (prefix=mo)",
         "MemberAccess:statusBarDarkContentEnabled (prefix=sta)",
-        "MemberCall:toHttpUrl (prefix=toH)",
-        "MemberAccess:themeColor (prefix=the)",
-        "SimpleRef:loadState (prefix=loa)",
-        "MemberAccess:append (prefix=app)",
-        "MemberCall:toDrawable (prefix=toD)",
-        "Call:curveToRelative (prefix=cur)"
+        "MemberCall:toLong (prefix=toL)",
+        "MemberCall:itemKey (prefix=ite)",
+        "MemberAccess:dp (prefix=d)",
+        "MemberCall:toString (prefix=toS)",
+        "MemberCall:from (prefix=fr)",
+        "TypeRef:Error (prefix=Er)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.071,
-      "p95_ms": 1.787,
-      "p99_ms": 2.356,
-      "max_ms": 2.999
+      "p50_ms": 0.091,
+      "p95_ms": 2.009,
+      "p99_ms": 2.783,
+      "max_ms": 2.877
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.09,
-      "p95_ms": 0.855,
-      "p99_ms": 1.745,
-      "max_ms": 2.281
+      "p50_ms": 0.11,
+      "p95_ms": 0.617,
+      "p99_ms": 0.935,
+      "max_ms": 2.581
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.014,
-      "p95_ms": 0.098,
-      "p99_ms": 0.154,
-      "max_ms": 2.174
+      "p50_ms": 0.015,
+      "p95_ms": 0.095,
+      "p99_ms": 0.182,
+      "max_ms": 0.242
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.123,
-      "p95_ms": 0.226,
-      "p99_ms": 0.279,
-      "max_ms": 0.301
+      "p50_ms": 0.124,
+      "p95_ms": 0.228,
+      "p99_ms": 0.274,
+      "max_ms": 0.349
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.013,
-      "p95_ms": 0.03,
-      "p99_ms": 0.042,
-      "max_ms": 0.055
+      "p95_ms": 0.032,
+      "p99_ms": 0.045,
+      "max_ms": 0.057
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.634,
-      "p95_ms": 2.906,
-      "p99_ms": 4.389,
-      "max_ms": 5.183
+      "p50_ms": 0.651,
+      "p95_ms": 3.196,
+      "p99_ms": 4.538,
+      "max_ms": 5.318
     },
     "invariants": {
       "invariants": [
@@ -253,15 +253,15 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 35,
-          "total": 35,
+          "passed": 38,
+          "total": 38,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 42,
-          "total": 42,
+          "passed": 43,
+          "total": 43,
           "failures": [],
           "notes": []
         }
@@ -269,9 +269,9 @@
       "lenient_strict_divergence": 0
     },
     "seed": 0,
-    "sample_fingerprint": "0f36e9c060b3f020",
-    "completion_fingerprint": "ae1883dc4db4b6df",
-    "correctness_fingerprint": "bf27322ac4fb6ea6",
+    "sample_fingerprint": "15477939e14851b9",
+    "completion_fingerprint": "032fc5646e0332cf",
+    "correctness_fingerprint": "04fc73b4f79cf774",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

@@ -43,7 +43,7 @@ Parallel Tree-sitter CST extractors (`brokk-tree-sitter-kotlin` + `tree-sitter-j
 - `has_non_ascii` flag enabling O(1) zero-disk-read LSP position mapping on ASCII files
 
 ### 5. `knav-index`
-In-memory workspace graph + persistent cache (`.knav/cache/workspace_files.bin`, `WORKSPACE_CACHE_VERSION = 21`):
+In-memory workspace graph + persistent cache (`.knav/cache/workspace_files.bin`, `WORKSPACE_CACHE_VERSION = 22`):
 - Fast lookup maps (`fqn_to_decls`, `name_to_decls`, `pkg_to_decls`, `extension_by_name`, `members_by_parent`, `subtypes_by_super` including import-aliased & typealias supertypes)
 - O(1) `FxHashSet<FileId>` inverted posting lists (`ident_to_files`, `alias_to_files`) for sub-millisecond workspace-wide reference pre-filtering
 - Strict `is_external` isolation (extracted library sources/stubs never pollute workspace symbol or rename tables) and `is_deleted` tombstones

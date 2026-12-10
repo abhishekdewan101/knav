@@ -42,9 +42,11 @@ struct CachedFileEntry {
     size: u64,
     mtime_secs: u64,
     mtime_nanos: u32,
-    /// SHA-256 of the file bytes the summary was parsed from. This is the authoritative
-    /// change detector: `(size, mtime)` alone silently misses same-size edits within the
-    /// same mtime tick (or any filesystem with coarse timestamps).
+    ctime_secs: u64,
+    ctime_nanos: u32,
+    inode: u64,
+    /// SHA-256 of the file bytes the summary was parsed from. Kept as a fallback change
+    /// detector on platforms without ctime/inode; on Unix the stat stamp is authoritative.
     hash: [u8; 32],
     summary: ParsedFileSummary,
 }
@@ -55,6 +57,19 @@ struct WorkspaceFileCache {
     entries: Vec<CachedFileEntry>,
 }
 
+impl CachedFileEntry {
+    fn stamp(&self) -> FileStamp {
+        FileStamp {
+            size: self.size,
+            mtime_secs: self.mtime_secs,
+            mtime_nanos: self.mtime_nanos,
+            ctime_secs: self.ctime_secs,
+            ctime_nanos: self.ctime_nanos,
+            inode: self.inode,
+        }
+    }
+}
+
 /// Zero-copy borrowing serializer matching `CachedFileEntry`'s exact postcard wire layout.
 #[derive(Serialize)]
 struct CachedFileEntryRef<'a> {
@@ -62,6 +77,9 @@ struct CachedFileEntryRef<'a> {
     size: u64,
     mtime_secs: u64,
     mtime_nanos: u32,
+    ctime_secs: u64,
+    ctime_nanos: u32,
+    inode: u64,
     hash: [u8; 32],
     summary: &'a ParsedFileSummary,
 }
@@ -80,7 +98,16 @@ struct WorkspaceFileCacheRef<'a> {
 // v21: labeled `this@Label` occurrences now span only the label (#165), and
 //      `InitExprHint::LambdaParam` gained `arg_index` / `arg_name` plus the new
 //      `LambdaReceiver` variant (#172, #175).
-const WORKSPACE_CACHE_VERSION: u32 = 21;
+// v22: cache validation stores ctime + inode so warm startup can trust the stat stamp
+//      instead of re-reading and SHA-256-hashing every source file (#142), and the
+//      Android resource index is persisted alongside it.
+// v23: `ParsedFileSummary::call_arg_type_hints` records argument-expression hints for
+//      same-arity overload selection (#149).
+const WORKSPACE_CACHE_VERSION: u32 = 23;
+
+/// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
+/// `ResourceReference` or the manifest stamp layout changes.
+const ANDROID_RES_CACHE_VERSION: u32 = 1;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -541,7 +568,16 @@ impl WorkspaceIndex {
             || {
                 rayon::join(
                     || parse_all_files(&raw_files, cached_map),
-                    || AndroidResourceIndex::build(&res_inputs),
+                    || {
+                        android_resource_index(
+                            if opts.use_disk_cache {
+                                Some(cache_dir.as_path())
+                            } else {
+                                None
+                            },
+                            &res_inputs,
+                        )
+                    },
                 )
             },
             || {
@@ -1127,6 +1163,7 @@ impl WorkspaceIndex {
             has_non_ascii: false,
             jvm_name_annotations: Vec::new(),
             labels: Vec::new(),
+            call_arg_type_hints: Vec::new(),
         };
         self.path_to_file.remove(&canon);
         self.path_to_file.remove(path);
@@ -1643,11 +1680,51 @@ fn collect_workspace_files(project: &WorkspaceModel) -> Vec<RawSourceFile> {
     out
 }
 
-#[derive(Debug, Clone, Copy)]
-struct FileMeta {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct FileStamp {
     size: u64,
     mtime_secs: u64,
     mtime_nanos: u32,
+    /// Change time: unlike mtime it cannot be set back by userspace, so a same-size
+    /// rewrite inside one mtime tick is still visible without re-reading the file.
+    ctime_secs: u64,
+    ctime_nanos: u32,
+    inode: u64,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let (mtime_secs, mtime_nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+        .unwrap_or((0, 0));
+    let (ctime_secs, ctime_nanos, inode) = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            (meta.ctime().max(0) as u64, meta.ctime_nsec().max(0) as u32, meta.ino())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = &meta;
+            (0, 0, 0)
+        }
+    };
+    Some(FileStamp {
+        size: meta.len(),
+        mtime_secs,
+        mtime_nanos,
+        ctime_secs,
+        ctime_nanos,
+        inode,
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FileMeta {
+    stamp: FileStamp,
     hash: [u8; 32],
 }
 
@@ -1665,8 +1742,13 @@ fn hash_bytes(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+#[cfg(test)]
+static HASH_FILE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Stream a file through SHA-256 without loading it fully into memory.
 fn hash_file(path: &Path) -> Option<[u8; 32]> {
+    #[cfg(test)]
+    HASH_FILE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     use std::io::Read;
     let mut file = std::fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();
@@ -1685,35 +1767,23 @@ fn parse_all_files(
     raw: &[RawSourceFile],
     mut cached: FxHashMap<PathBuf, CachedFileEntry>,
 ) -> Vec<ParsedWorkItem> {
-    // 1. Stat files in parallel (sub-second mtime: seconds + nanos).
-    let stats: Vec<Option<(u64, u64, u32)>> = raw
-        .par_iter()
-        .map(|rf| {
-            let meta = std::fs::metadata(&rf.path).ok()?;
-            let size = meta.len();
-            let (mtime_secs, mtime_nanos) = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| (d.as_secs(), d.subsec_nanos()))
-                .unwrap_or((0, 0));
-            Some((size, mtime_secs, mtime_nanos))
-        })
-        .collect();
+    // 1. Stat files in parallel (sub-second mtime + ctime: seconds + nanos).
+    let stats: Vec<Option<FileStamp>> = raw.par_iter().map(|rf| file_stamp(&rf.path)).collect();
 
     // 2. Move cache hits out of `cached` without cloning `ParsedFileSummary`, then drop `cached` immediately.
-    // A metadata match is not sufficient: verify the content hash so same-size/same-timestamp
-    // rewrites are re-parsed instead of serving a stale summary.
+    // The stamp (size, mtime, ctime, inode) is the change detector: a rewrite updates ctime even
+    // when the writer pins mtime back, so the cached summary is safe to reuse without re-reading
+    // the file. Platforms without ctime/inode fall back to the content hash.
     let mut results: Vec<Option<ParsedWorkItem>> = (0..raw.len()).map(|_| None).collect();
-    let mut misses: Vec<(usize, u64, u64, u32)> = Vec::new();
+    let mut misses: Vec<(usize, FileStamp)> = Vec::new();
     for (idx, (rf, st)) in raw.iter().zip(stats.into_iter()).enumerate() {
-        let Some((size, mtime_secs, mtime_nanos)) = st else {
+        let Some(stamp) = st else {
             continue;
         };
-        let metadata_matches = cached.get(&rf.path).map_or(false, |h| {
-            h.size == size && h.mtime_secs == mtime_secs && h.mtime_nanos == mtime_nanos
-        });
-        if metadata_matches && hash_file(&rf.path) == cached.get(&rf.path).map(|h| h.hash) {
+        let metadata_matches = cached.get(&rf.path).map_or(false, |h| h.stamp() == stamp);
+        let trusted = metadata_matches
+            && (cfg!(unix) || hash_file(&rf.path) == cached.get(&rf.path).map(|h| h.hash));
+        if trusted {
             if let Some(hit) = cached.remove(&rf.path) {
                 results[idx] = Some(ParsedWorkItem {
                     path: hit.path,
@@ -1721,9 +1791,7 @@ fn parse_all_files(
                     source_set: rf.source_set,
                     is_generated: rf.is_generated,
                     meta: FileMeta {
-                        size,
-                        mtime_secs,
-                        mtime_nanos,
+                        stamp,
                         hash: hit.hash,
                     },
                     summary: hit.summary,
@@ -1732,14 +1800,14 @@ fn parse_all_files(
                 continue;
             }
         }
-        misses.push((idx, size, mtime_secs, mtime_nanos));
+        misses.push((idx, stamp));
     }
     drop(cached);
 
     // 3. Parse only cache misses in parallel.
     let parsed_misses: Vec<(usize, Option<ParsedWorkItem>)> = misses
         .into_par_iter()
-        .map(|(idx, size, mtime_secs, mtime_nanos)| {
+        .map(|(idx, stamp)| {
             let rf = &raw[idx];
             let item = std::fs::read_to_string(&rf.path).ok().and_then(|content| {
                 parse_file(&rf.path, &content).map(|summary| ParsedWorkItem {
@@ -1748,9 +1816,7 @@ fn parse_all_files(
                     source_set: rf.source_set,
                     is_generated: rf.is_generated,
                     meta: FileMeta {
-                        size,
-                        mtime_secs,
-                        mtime_nanos,
+                        stamp,
                         hash: hash_bytes(content.as_bytes()),
                     },
                     summary,
@@ -1766,6 +1832,116 @@ fn parse_all_files(
     }
 
     results.into_iter().flatten().collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ResFileStamp {
+    path: PathBuf,
+    module_id: u32,
+    namespace: Option<String>,
+    stamp: FileStamp,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AndroidResCache {
+    format_version: u32,
+    files: Vec<ResFileStamp>,
+    index: AndroidResourceIndex,
+}
+
+/// The exact set of files (and owning module/namespace) `AndroidResourceIndex::build`
+/// would read for these resource inputs. Any difference invalidates the cached index.
+fn collect_res_manifest(inputs: &[(u32, Option<String>, Vec<PathBuf>)]) -> Vec<ResFileStamp> {
+    let mut out = Vec::new();
+    for (module_id, namespace, res_dirs) in inputs {
+        for res_dir in res_dirs {
+            if !res_dir.is_dir() {
+                continue;
+            }
+            for entry in WalkDir::new(res_dir)
+                .follow_links(true)
+                .min_depth(2)
+                .max_depth(2)
+                .into_iter()
+                .flatten()
+            {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                if let Some(stamp) = file_stamp(entry.path()) {
+                    out.push(ResFileStamp {
+                        path: entry.path().to_path_buf(),
+                        module_id: *module_id,
+                        namespace: namespace.clone(),
+                        stamp,
+                    });
+                }
+            }
+            // The manifest sits next to `res/` and is indexed by the same pass.
+            if let Some(manifest) = res_dir.parent().map(|p| p.join("AndroidManifest.xml")) {
+                if manifest.is_file() {
+                    if let Some(stamp) = file_stamp(&manifest) {
+                        out.push(ResFileStamp {
+                            path: manifest,
+                            module_id: *module_id,
+                            namespace: namespace.clone(),
+                            stamp,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path).then(a.module_id.cmp(&b.module_id)));
+    out.dedup();
+    out
+}
+
+fn load_android_res_cache(cache_dir: &Path, manifest: &[ResFileStamp]) -> Option<AndroidResourceIndex> {
+    let bytes = std::fs::read(cache_dir.join("android_res.bin")).ok()?;
+    let (cache, rest) = postcard::take_from_bytes::<AndroidResCache>(&bytes).ok()?;
+    if !rest.is_empty()
+        || cache.format_version != ANDROID_RES_CACHE_VERSION
+        || cache.files != manifest
+    {
+        return None;
+    }
+    let mut index = cache.index;
+    index.rebuild_maps();
+    Some(index)
+}
+
+fn save_android_res_cache(cache_dir: &Path, manifest: &[ResFileStamp], index: &AndroidResourceIndex) {
+    let cache = AndroidResCache {
+        format_version: ANDROID_RES_CACHE_VERSION,
+        files: manifest.to_vec(),
+        index: index.clone(),
+    };
+    if let Ok(bytes) = postcard::to_allocvec(&cache) {
+        let tmp = cache_dir.join("android_res.bin.tmp");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, cache_dir.join("android_res.bin"));
+        }
+    }
+}
+
+/// Load the Android resource index from disk when every input file is unchanged,
+/// otherwise re-index and persist the result. Avoids re-walking, re-reading and
+/// roxmltree-parsing every XML resource on warm startup (#142).
+fn android_resource_index(
+    cache_dir: Option<&Path>,
+    inputs: &[(u32, Option<String>, Vec<PathBuf>)],
+) -> AndroidResourceIndex {
+    let Some(cache_dir) = cache_dir else {
+        return AndroidResourceIndex::build(inputs);
+    };
+    let manifest = collect_res_manifest(inputs);
+    if let Some(index) = load_android_res_cache(cache_dir, &manifest) {
+        return index;
+    }
+    let index = AndroidResourceIndex::build(inputs);
+    save_android_res_cache(cache_dir, &manifest, &index);
+    index
 }
 
 fn load_file_cache(cache_dir: &Path) -> Vec<CachedFileEntry> {
@@ -1794,9 +1970,12 @@ fn save_file_cache(cache_dir: &Path, files: &[IndexedFile], file_meta: &[FileMet
         .zip(file_meta.iter())
         .map(|(f, meta)| CachedFileEntryRef {
             path: f.path.as_path(),
-            size: meta.size,
-            mtime_secs: meta.mtime_secs,
-            mtime_nanos: meta.mtime_nanos,
+            size: meta.stamp.size,
+            mtime_secs: meta.stamp.mtime_secs,
+            mtime_nanos: meta.stamp.mtime_nanos,
+            ctime_secs: meta.stamp.ctime_secs,
+            ctime_nanos: meta.stamp.ctime_nanos,
+            inode: meta.stamp.inode,
             hash: meta.hash,
             summary: &f.summary,
         })
@@ -2067,6 +2246,108 @@ mod tests {
         assert!(!third.name_to_decls.contains_key("alphaOne"));
     }
 
+    /// #142: a warm build must trust the cached stat stamp (size, mtime, ctime, inode)
+    /// instead of re-opening and SHA-256-hashing every source file, and a real edit must
+    /// still re-parse exactly that file.
+    #[test]
+    fn warm_cache_hit_does_not_rehash_unchanged_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("A.kt");
+        fs::write(&file, "fun unchangedOne(): Int = 1\n").unwrap();
+
+        let model = single_module_model(root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: true,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let first = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        assert_eq!(first.last_stats.parsed_fresh, 1);
+
+        HASH_FILE_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+        let second = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        assert_eq!(second.last_stats.cache_hits, 1);
+        assert_eq!(second.last_stats.parsed_fresh, 0);
+        assert!(second.name_to_decls.contains_key("unchangedOne"));
+        #[cfg(unix)]
+        assert_eq!(
+            HASH_FILE_CALLS.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "warm cache hits must not hash/read the file"
+        );
+
+        // A real edit changes the stamp and must re-parse exactly that file.
+        fs::write(&file, "fun changedTwo(): Int = 2\n").unwrap();
+        let third = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        assert_eq!(third.last_stats.cache_hits, 0);
+        assert_eq!(third.last_stats.parsed_fresh, 1);
+        assert!(third.name_to_decls.contains_key("changedTwo"));
+        assert!(!third.name_to_decls.contains_key("unchangedOne"));
+    }
+
+    /// #142: the Android resource index is persisted and reused while every input file
+    /// is unchanged; touching one XML file forces a rebuild from disk.
+    #[test]
+    fn android_resource_cache_is_reused_until_a_file_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let res = root.join("src/main/res");
+        let values = res.join("values");
+        fs::create_dir_all(&values).unwrap();
+        let strings = values.join("strings.xml");
+        fs::write(
+            &strings,
+            "<resources><string name=\"hello\">Hi</string></resources>\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/main/AndroidManifest.xml"),
+            "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n  <application android:label=\"@string/hello\" />\n</manifest>\n",
+        )
+        .unwrap();
+
+        let inputs = vec![(0u32, Some("com.example".to_string()), vec![res.clone()])];
+        let cache_dir = root.join(".knav/cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+
+        let first = android_resource_index(Some(&cache_dir), &inputs);
+        assert!(first.entries.iter().any(|e| e.name == "hello"));
+
+        // Seed the cache with a sentinel: if the warm call rebuilds instead of loading,
+        // the sentinel disappears.
+        let manifest = collect_res_manifest(&inputs);
+        let mut sentinel = AndroidResourceIndex::default();
+        sentinel.entries.push(knav_android::ResourceEntry {
+            module_id: 0,
+            namespace: Some("com.example".to_string()),
+            kind: knav_android::ResourceKind::String,
+            name: "sentinel".to_string(),
+            file: res.join("sentinel.xml"),
+            line: 0,
+            col: 0,
+            value_preview: None,
+        });
+        save_android_res_cache(&cache_dir, &manifest, &sentinel);
+
+        let warm = android_resource_index(Some(&cache_dir), &inputs);
+        assert!(warm.entries.iter().any(|e| e.name == "sentinel"));
+        assert!(!warm.entries.iter().any(|e| e.name == "hello"));
+
+        // A real edit invalidates the manifest and rebuilds from the XML.
+        fs::write(
+            &strings,
+            "<resources><string name=\"hello\">Hello again</string><string name=\"other\">O</string></resources>\n",
+        )
+        .unwrap();
+        let rebuilt = android_resource_index(Some(&cache_dir), &inputs);
+        assert!(!rebuilt.entries.iter().any(|e| e.name == "sentinel"));
+        assert!(rebuilt.entries.iter().any(|e| e.name == "hello"));
+        assert!(rebuilt.entries.iter().any(|e| e.name == "other"));
+    }
+
     /// #217: a cache written by an older `ParsedFileSummary` layout carries an older
     /// format version and must be rejected before postcard can misinterpret the summary.
     /// Trailing bytes after a valid payload must also be rejected.
@@ -2089,6 +2370,9 @@ mod tests {
                 size: 8,
                 mtime_secs: 0,
                 mtime_nanos: 0,
+                ctime_secs: 0,
+                ctime_nanos: 0,
+                inode: 0,
                 hash: [0u8; 32],
                 summary: &summary,
             }],
@@ -2106,6 +2390,9 @@ mod tests {
                 size: 8,
                 mtime_secs: 0,
                 mtime_nanos: 0,
+                ctime_secs: 0,
+                ctime_nanos: 0,
+                inode: 0,
                 hash: [0u8; 32],
                 summary: &summary,
             }],

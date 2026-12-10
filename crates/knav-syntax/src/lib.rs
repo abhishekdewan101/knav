@@ -1021,7 +1021,134 @@ public interface Consts {
         assert!(nested.modifiers.is_static && !nested.modifiers.is_mutable);
     }
 
+    #[test]
+    fn java_cast_receiver_keeps_the_cast_type() {
+        let src = r#"package p;
+class A {
+    int f(Object o) { return ((Foo) o).bar(); }
+    int g(Object o) { return ((com.example.Foo) o).baz(); }
+}
+"#;
+        let p = parse_java(src);
+        let bar = p.occurrences.iter().find(|o| o.name == "bar").unwrap();
+        assert_eq!(
+            bar.kind,
+            OccKind::MemberCall,
+            "cast receiver must be a member call"
+        );
+        assert_eq!(bar.qualifier_chain, vec!["Foo()"]);
+        let baz = p.occurrences.iter().find(|o| o.name == "baz").unwrap();
+        assert_eq!(baz.kind, OccKind::MemberCall);
+        assert_eq!(
+            baz.qualifier_chain,
+            vec!["Foo()"],
+            "package qualifiers must be stripped from the cast type"
+        );
+    }
 
+    #[test]
+    fn java_negated_pattern_guard_scopes_the_binding_after_the_if() {
+        let src = r#"package p;
+class A {
+    int f(Object o) {
+        if (!(o instanceof Foo f)) return 0;
+        return f.bar();
+    }
+    int g(Object o) {
+        if (!(o instanceof Foo f)) throw new IllegalStateException();
+        return f.bar();
+    }
+}
+"#;
+        let p = parse_java(src);
+        let use_byte = src.find("f.bar()").unwrap() as u32;
+        let f = p
+            .locals
+            .iter()
+            .find(|l| l.name == "f")
+            .expect("pattern binding f");
+        assert!(
+            f.scope_span.contains_byte(use_byte),
+            "negated guard binding must be in scope after the if: {:?}",
+            f.scope_span
+        );
+        assert!(
+            f.scope_span.start_byte >= src.find("if (").unwrap() as u32,
+            "scope must not start before the guard"
+        );
+    }
+
+    #[test]
+    fn java_record_compact_constructor_binds_record_components() {
+        let src = r#"package p;
+record Data(int a, String b) {
+    public Data {
+        if (a < 0) throw new IllegalArgumentException();
+        b = b.trim();
+    }
+}
+"#;
+        let p = parse_java(src);
+        let rec_idx = p
+            .decls
+            .iter()
+            .position(|d| d.name == "Data" && d.kind == DeclKind::Class)
+            .unwrap() as u32;
+        let ctor = p
+            .decls
+            .iter()
+            .find(|d| d.kind == DeclKind::Constructor && d.parent_idx == Some(rec_idx))
+            .expect("compact constructor decl");
+        assert_eq!(ctor.params.len(), 2);
+        let a = p
+            .locals
+            .iter()
+            .find(|l| l.name == "a")
+            .expect("compact ctor parameter a");
+        assert!(a.is_param);
+        assert_eq!(a.declared_type.as_deref(), Some("int"));
+        let a_use = src.find("a < 0").unwrap() as u32;
+        assert!(a.scope_span.contains_byte(a_use));
+        let b = p.locals.iter().find(|l| l.name == "b").unwrap();
+        let b_use = src.rfind("b.trim()").unwrap() as u32;
+        assert!(b.scope_span.contains_byte(b_use));
+    }
+
+    #[test]
+    fn java_constructor_delegation_and_method_reference_are_indexed() {
+        let src = r#"package p;
+class Base { Base(int x) {} }
+class Sub extends Base {
+    Sub(int x) { super(x); }
+    Sub() { this(1); }
+    void f() { java.util.function.Supplier<Sub> s = Sub::new; }
+}
+"#;
+        let p = parse_java(src);
+        let sup = p
+            .occurrences
+            .iter()
+            .find(|o| o.name == "super")
+            .expect("super(...) occurrence");
+        assert_eq!(sup.kind, OccKind::Call);
+        assert_eq!(sup.arg_count, Some(1));
+        let thi = p
+            .occurrences
+            .iter()
+            .find(|o| o.name == "this")
+            .expect("this(...) occurrence");
+        assert_eq!(thi.kind, OccKind::Call);
+        assert_eq!(thi.arg_count, Some(1));
+        let ctor_ref = p
+            .occurrences
+            .iter()
+            .find(|o| o.kind == OccKind::CallableRef && o.name == "Sub")
+            .expect("Sub::new constructor reference");
+        assert_eq!(
+            &src[ctor_ref.span.start_byte as usize..ctor_ref.span.end_byte as usize],
+            "new"
+        );
+    }
 
     /// Deeply nested (but legal) source must not overflow the stack and abort the process.
     #[test]

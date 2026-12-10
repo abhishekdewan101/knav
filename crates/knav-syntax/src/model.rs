@@ -496,6 +496,18 @@ pub struct IdentOccurrence {
     pub callee_hint: Option<Symbol>,
 }
 
+/// Lightweight static type of a call argument expression, used only to rank same-arity
+/// overloads. `Unknown` never affects ordering.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArgTypeHint {
+    /// Simple type name (`Int`, `Long`, `String`, `Foo`), possibly fully qualified.
+    Type(String),
+    /// The `null` literal: only compatible with nullable parameters.
+    Null,
+    /// Unrecognized expression (lambda, arbitrary call, receiver chain, ...).
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InitExprHint {
     /// Direct type annotation or literal type
@@ -587,9 +599,23 @@ pub struct ParsedFileSummary {
     /// parsing so rename safety can detect a label that would be captured or retargeted.
     #[serde(default)]
     pub labels: Vec<(String, TextSpan)>,
+    /// Argument-expression type hints for calls, keyed by the callee occurrence span and
+    /// sorted by `(start_byte, end_byte)` for O(log n) lookup during overload selection.
+    #[serde(default)]
+    pub call_arg_type_hints: Vec<(TextSpan, Vec<ArgTypeHint>)>,
 }
 
 impl ParsedFileSummary {
+    /// Argument type hints recorded for a call occurrence (empty when none were inferred).
+    pub fn call_arg_hints(&self, span: TextSpan) -> &[ArgTypeHint] {
+        let key = (span.start_byte, span.end_byte);
+        self.call_arg_type_hints
+            .binary_search_by_key(&key, |(s, _)| (s.start_byte, s.end_byte))
+            .ok()
+            .map(|i| self.call_arg_type_hints[i].1.as_slice())
+            .unwrap_or(&[])
+    }
+
     /// Find the innermost occurrence covering `(line, col)` (0-based).
     pub fn occurrence_at(&self, line: u32, col: u32) -> Option<(usize, &IdentOccurrence)> {
         let mut best: Option<(usize, &IdentOccurrence)> = None;

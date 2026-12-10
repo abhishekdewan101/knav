@@ -8,9 +8,9 @@
     "decls": 4340,
     "binary_classes": 14227,
     "android_resources": 249,
-    "cold_index_ms": 423.62,
-    "warm_index_ms": 176.36,
-    "rss_mb": 123.72,
+    "cold_index_ms": 399.58,
+    "warm_index_ms": 142.19,
+    "rss_mb": 132.19,
     "resolution": {
       "total_occurrences": 22215,
       "resolved_total": 22215,
@@ -82,10 +82,10 @@
       "mrr": 0.963,
       "latency": {
         "count": 400,
-        "p50_ms": 0.14,
-        "p95_ms": 0.309,
-        "p99_ms": 0.354,
-        "max_ms": 0.686
+        "p50_ms": 0.139,
+        "p95_ms": 0.307,
+        "p99_ms": 0.369,
+        "max_ms": 0.559
       },
       "sample_misses": [
         "NamedArg:endIndex = (prefix=end)",
@@ -106,44 +106,44 @@
     "definition": {
       "count": 250,
       "p50_ms": 0.003,
-      "p95_ms": 1.372,
-      "p99_ms": 2.064,
-      "max_ms": 2.322
+      "p95_ms": 1.37,
+      "p99_ms": 2.0,
+      "max_ms": 2.314
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.086,
-      "p95_ms": 3.488,
-      "p99_ms": 3.716,
-      "max_ms": 6.173
+      "p50_ms": 0.057,
+      "p95_ms": 1.173,
+      "p99_ms": 2.359,
+      "max_ms": 2.454
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.003,
-      "p95_ms": 0.03,
-      "p99_ms": 0.041,
-      "max_ms": 0.043
+      "p50_ms": 0.002,
+      "p95_ms": 0.018,
+      "p99_ms": 0.022,
+      "max_ms": 0.025
     },
     "workspace_symbol": {
       "count": 100,
       "p50_ms": 0.064,
-      "p95_ms": 0.092,
-      "p99_ms": 0.115,
-      "max_ms": 0.123
+      "p95_ms": 0.082,
+      "p99_ms": 0.108,
+      "max_ms": 0.125
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.001,
       "p95_ms": 0.006,
-      "p99_ms": 0.01,
+      "p99_ms": 0.008,
       "max_ms": 0.01
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.146,
-      "p95_ms": 0.446,
-      "p99_ms": 0.478,
-      "max_ms": 0.563
+      "p50_ms": 0.143,
+      "p95_ms": 0.456,
+      "p99_ms": 0.47,
+      "max_ms": 0.572
     },
     "invariants": {
       "invariants": [

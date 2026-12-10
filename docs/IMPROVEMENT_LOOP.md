@@ -114,3 +114,12 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   builtin stub shadowing) + follow-up adad2b1 (byteArrayOf regression on okhttp), and
   #168/#169/#170 (generic bounds/substitution/outer type args). All 12 corpus repos and
   NIA/synth pass gate + ratchet after re-recording synth250.
+
+- 2026-12-10 (iteration 4 DONE, improvements-v7): merged #143 (binary-symbol reference
+  prefilter), #142 (warm startup trusts stat stamp incl. ctime+inode; Android resource
+  cache), #101/#196-#199 (Java interface members, casts, negated patterns, record
+  compact constructors, super/this/Foo::new targets), #149/#220 (argument-type overload
+  disambiguation + binary BFS early exit) and a follow-up 8b0a6dd (super/this constructor
+  delegation sites were missing from references; newpipe I1 failures 2 -> 1). Completion
+  top1 rose 8-13pp on most repos after the ranking fixes; all 12 corpus repos + NIA +
+  synth pass gate + ratchet after re-recording.

@@ -45,6 +45,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
             has_non_ascii,
             jvm_name_annotations: Vec::new(),
             labels: Vec::new(),
+            call_arg_type_hints: Vec::new(),
         };
     };
 
@@ -70,6 +71,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
         has_non_ascii,
         jvm_name_annotations: Vec::new(),
         labels: Vec::new(),
+        call_arg_type_hints: Vec::new(),
     }
 }
 
@@ -141,6 +143,10 @@ impl<'a> JavaCtx<'a> {
             "object_creation_expression" => self.handle_object_creation(node, enclosing),
             "method_declaration" => self.handle_method(node, enclosing),
             "constructor_declaration" => self.handle_constructor(node, enclosing),
+            "compact_constructor_declaration" => self.handle_compact_constructor(node, enclosing),
+            "explicit_constructor_invocation" => {
+                self.handle_explicit_constructor_invocation(node, enclosing)
+            }
             "field_declaration" => self.handle_field(node, enclosing),
             // Interface / `@interface` members use different node kinds than class fields.
             "constant_declaration" => self.handle_constant(node, enclosing),
@@ -531,18 +537,111 @@ impl<'a> JavaCtx<'a> {
         }
     }
 
-    fn pattern_scope_span(&self, node: Node) -> TextSpan {
+    /// True when the pattern at `node` sits under a `!` (e.g. `if (!(o instanceof Foo f))`).
+    fn pattern_is_negated(&self, node: Node) -> bool {
         let mut cur = node.parent();
         while let Some(p) = cur {
-            if p.kind() == "if_statement" {
-                if let Some(cons) = p.child_by_field_name("consequence") {
-                    return self.span(cons);
+            if p.kind() == "unary_expression" {
+                let mut c = p.walk();
+                if p.children(&mut c).any(|ch| ch.kind() == "!") {
+                    return true;
                 }
             }
             if matches!(
                 p.kind(),
                 "if_statement"
                     | "while_statement"
+                    | "do_statement"
+                    | "for_statement"
+                    | "enhanced_for_statement"
+                    | "switch_rule"
+                    | "switch_block_statement_group"
+                    | "switch_expression"
+                    | "guard"
+                    | "block"
+                    | "method_declaration"
+                    | "constructor_declaration"
+                    | "lambda_expression"
+            ) {
+                return false;
+            }
+            cur = p.parent();
+        }
+        false
+    }
+
+    /// Conservative JLS 16 "cannot complete normally" check used for flow-scoped patterns.
+    fn statement_cannot_complete_normally(&self, node: Node) -> bool {
+        match node.kind() {
+            "return_statement" | "throw_statement" | "break_statement" | "continue_statement"
+            | "yield_statement" => true,
+            "block" => {
+                let mut c = node.walk();
+                let last = node
+                    .children(&mut c)
+                    .filter(|ch| {
+                        ch.is_named() && !matches!(ch.kind(), "line_comment" | "block_comment")
+                    })
+                    .last();
+                last.map_or(false, |l| self.statement_cannot_complete_normally(l))
+            }
+            "if_statement" => {
+                let cons = node.child_by_field_name("consequence");
+                let alt = node.child_by_field_name("alternative");
+                match (cons, alt) {
+                    (Some(c), Some(a)) => {
+                        self.statement_cannot_complete_normally(c)
+                            && self.statement_cannot_complete_normally(a)
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Span from the end of `after` to the end of `container` (rest of the enclosing block).
+    fn remainder_span(&self, after: Node, container: Node) -> TextSpan {
+        let start = after.end_position();
+        let end = container.end_position();
+        TextSpan {
+            start_byte: after.end_byte() as u32,
+            end_byte: container.end_byte() as u32,
+            start_line: start.row as u32,
+            start_col: start.column as u32,
+            end_line: end.row as u32,
+            end_col: end.column as u32,
+        }
+    }
+
+    fn pattern_scope_span(&self, node: Node) -> TextSpan {
+        let negated = self.pattern_is_negated(node);
+        let mut cur = node.parent();
+        while let Some(p) = cur {
+            if p.kind() == "if_statement" {
+                let cons = p.child_by_field_name("consequence");
+                if negated {
+                    // `if (!(x instanceof T t)) return; ... t ...`: the pattern is definitely
+                    // matched for the rest of the block (JLS 16), not just the then-branch.
+                    if let Some(cons) = cons {
+                        if self.statement_cannot_complete_normally(cons) {
+                            if let Some(container) = p.parent() {
+                                if container.kind() == "block" {
+                                    return self.remainder_span(p, container);
+                                }
+                            }
+                            return self.span(p);
+                        }
+                    }
+                    if let Some(alt) = p.child_by_field_name("alternative") {
+                        return self.span(alt);
+                    }
+                }
+                return cons.map(|c| self.span(c)).unwrap_or_else(|| self.span(p));
+            }
+            if matches!(
+                p.kind(),
+                "while_statement"
                     | "do_statement"
                     | "for_statement"
                     | "enhanced_for_statement"
@@ -1050,6 +1149,124 @@ impl<'a> JavaCtx<'a> {
         }
     }
 
+    /// `record Data(int a, String b) { public Data { ... } }`: the compact constructor has no
+    /// parameter list in the CST, but its body can see all record components as parameters.
+    fn handle_compact_constructor(&mut self, node: Node, enclosing: Option<u32>) {
+        let full_span = self.span(node);
+        let nn = node.child_by_field_name("name");
+        let name = nn
+            .map(|n| self.text(n).to_string())
+            .or_else(|| {
+                enclosing
+                    .and_then(|p| self.decls.get(p as usize))
+                    .map(|d| d.name.clone())
+            })
+            .unwrap_or_else(|| "constructor".to_string());
+        let name_span = nn.map(|n| self.span(n)).unwrap_or(full_span);
+        let fqn = enclosing
+            .and_then(|p| self.decls.get(p as usize))
+            .map(|d| d.fqn.clone())
+            .unwrap_or_else(|| self.make_fqn(enclosing, &name));
+        let params = enclosing
+            .and_then(|p| self.decls.get(p as usize))
+            .map(|d| d.params.clone())
+            .unwrap_or_default();
+        let (type_params, type_param_spans) = self.extract_java_type_params(node);
+        let decl_idx = self.decls.len() as u32;
+        self.decls.push(DeclSummary {
+            name: name.clone(),
+            fqn,
+            kind: DeclKind::Constructor,
+            visibility: Visibility::Public,
+            modifiers: DeclModifiers::default(),
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params,
+            type_param_spans,
+            params: params.clone(),
+            return_type: Some(name.clone()),
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc: None,
+            name_span,
+            full_span,
+        });
+        if nn.is_some() {
+            self.occurrences.push(IdentOccurrence {
+                name: name.into(),
+                span: name_span,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new().into(),
+                enclosing_decl: Some(decl_idx),
+                arg_count: None,
+                callee_hint: None,
+            });
+        }
+        // Bind the implicit parameters in the compact constructor body. The declaration site is
+        // the record component in the header (there is no separate parameter token in the body).
+        if let Some(body) = node.child_by_field_name("body") {
+            let body_span = self.span(body);
+            for p in &params {
+                self.locals.push(LocalBinding {
+                    name: p.name.clone(),
+                    decl_span: p.span,
+                    scope_span: body_span,
+                    visible_from_byte: body_span.start_byte,
+                    declared_type: p.type_ref.clone(),
+                    init_hint: None,
+                    is_param: true,
+                    // The binding has no parameter token of its own in the body; its declaration
+                    // is the record component. Mark it implicit so rename refuses instead of
+                    // renaming only the body uses and leaving the component/accessor behind.
+                    is_implicit: true,
+                    is_mutable: false,
+                    allowed_spans: Vec::new(),
+                });
+            }
+        }
+        let nn_id = nn.map(|n| n.id());
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if Some(ch.id()) == nn_id {
+                continue;
+            }
+            self.walk_node(ch, Some(decl_idx));
+        }
+    }
+
+    /// `super(x)` / `this(x)` constructor delegation. The existing resolver already handles
+    /// `Call` occurrences named `super`/`this` (Kotlin #114), so emit the Java keyword occurrence.
+    fn handle_explicit_constructor_invocation(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut ctor_kw = None;
+        let mut args = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "super" | "this" => ctor_kw = Some(ch),
+                "argument_list" => args = Some(ch),
+                _ => {}
+            }
+        }
+        if let Some(kw) = ctor_kw {
+            self.occurrences.push(IdentOccurrence {
+                name: (self.text(kw).to_string()).into(),
+                span: self.span(kw),
+                kind: OccKind::Call,
+                qualifier_chain: Vec::new().into(),
+                enclosing_decl: enclosing,
+                arg_count: args.map(count_java_args),
+                callee_hint: None,
+            });
+        }
+        let kw_id = ctor_kw.map(|k| k.id());
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if Some(ch.id()) != kw_id {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
     fn walk_formal_params_refs(&mut self, node: Node, enclosing: Option<u32>) {
         let mut c = node.walk();
         for ch in node.children(&mut c) {
@@ -1524,6 +1741,7 @@ impl<'a> JavaCtx<'a> {
         // `Foo::bar` or `obj::run` or `Foo::new`
         let mut lhs = None;
         let mut rhs = None;
+        let mut new_token = None;
         let mut seen_colons = false;
         let mut c = node.walk();
         for ch in node.children(&mut c) {
@@ -1531,6 +1749,8 @@ impl<'a> JavaCtx<'a> {
                 seen_colons = true;
             } else if !seen_colons && ch.is_named() {
                 lhs = Some(ch);
+            } else if seen_colons && ch.kind() == "new" {
+                new_token = Some(ch);
             } else if seen_colons && ch.is_named() {
                 rhs = Some(ch);
             }
@@ -1540,6 +1760,38 @@ impl<'a> JavaCtx<'a> {
             .unwrap_or_default();
         if let Some(l) = lhs {
             self.walk_node(l, enclosing);
+        }
+        // `Foo::new`: the constructor reference lives on the type path, and `new` is an
+        // anonymous token, so emit a CallableRef at the `new` span named after the type.
+        if let Some(nt) = new_token {
+            if let Some(l) = lhs {
+                let mut segs: Vec<(String, TextSpan)> = Vec::new();
+                self.collect_java_type_segments(l, &mut segs);
+                if segs.is_empty() {
+                    if let Some(chain) = self.extract_java_chain(l) {
+                        segs = chain.into_iter().map(|n| (n, self.span(l))).collect();
+                    }
+                }
+                // Drop package qualifiers (`java.util.function.Supplier::new`).
+                let start = segs
+                    .iter()
+                    .position(|(n, _)| n.chars().next().map_or(false, |c| c.is_ascii_uppercase()))
+                    .unwrap_or(0);
+                let mut segs: Vec<(String, TextSpan)> = segs.split_off(start.min(segs.len()));
+                if let Some((name, _)) = segs.pop() {
+                    let qualifier_chain: Vec<String> = segs.into_iter().map(|(n, _)| n).collect();
+                    self.occurrences.push(IdentOccurrence {
+                        name: name.into(),
+                        span: self.span(nt),
+                        kind: OccKind::CallableRef,
+                        qualifier_chain: (qualifier_chain).into(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                    });
+                }
+            }
+            return;
         }
         if let Some(r) = rhs {
             let name = self.text(r).to_string();
@@ -1676,6 +1928,28 @@ impl<'a> JavaCtx<'a> {
                     }
                 }
                 None
+            }
+            "cast_expression" => {
+                // `((Foo) o).bar()`: the cast narrows the receiver to the cast type (#196).
+                let ty = node.child_by_field_name("type")?;
+                let mut segs: Vec<(String, TextSpan)> = Vec::new();
+                self.collect_java_type_segments(ty, &mut segs);
+                let parts: Vec<String> = segs.into_iter().map(|(n, _)| n).collect();
+                // Drop package qualifiers (`com.example`) and keep the type path (`Outer.Inner`).
+                let start = parts
+                    .iter()
+                    .position(|s| s.chars().next().map_or(false, |c| c.is_ascii_uppercase()))
+                    .unwrap_or(0);
+                if start >= parts.len() {
+                    return None;
+                }
+                let mut segs = parts[start..].to_vec();
+                // Mark the cast as a type (not a variable) so members resolve on the instance
+                // type, matching the Kotlin `as_expression` convention (#56).
+                if let Some(last) = segs.last_mut() {
+                    last.push_str("()");
+                }
+                Some(segs)
             }
             _ => None,
         }

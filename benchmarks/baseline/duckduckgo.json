@@ -8,23 +8,23 @@
     "decls": 129935,
     "binary_classes": 19003,
     "android_resources": 75609,
-    "cold_index_ms": 2317.76,
-    "warm_index_ms": 1250.67,
-    "rss_mb": 865.78,
+    "cold_index_ms": 2253.01,
+    "warm_index_ms": 961.38,
+    "rss_mb": 939.75,
     "resolution": {
-      "total_occurrences": 1384403,
-      "resolved_total": 1231245,
+      "total_occurrences": 1384404,
+      "resolved_total": 1231305,
       "resolution_pct": 88.94,
-      "workspace_hits": 698663,
+      "workspace_hits": 698666,
       "local_hits": 145341,
-      "binary_hits": 363561,
+      "binary_hits": 363618,
       "android_res_hits": 23680,
       "type_refs_total": 174181,
       "type_refs_resolved": 165638,
-      "calls_total": 233090,
-      "calls_resolved": 176299,
-      "member_refs_total": 361332,
-      "member_refs_resolved": 305661,
+      "calls_total": 233088,
+      "calls_resolved": 176324,
+      "member_refs_total": 361335,
+      "member_refs_resolved": 305675,
       "top_unresolved": [
         [
           "whenever",
@@ -114,14 +114,14 @@
           "pct": 95.08
         },
         "calls": {
-          "total": 232467,
-          "resolved": 175676,
-          "pct": 75.57
+          "total": 232465,
+          "resolved": 175701,
+          "pct": 75.58
         },
         "members": {
-          "total": 361324,
-          "resolved": 305653,
-          "pct": 84.59
+          "total": 361327,
+          "resolved": 305667,
+          "pct": 84.6
         },
         "named_args": {
           "total": 86335,
@@ -135,14 +135,14 @@
         },
         "imports": {
           "total": 114708,
-          "resolved": 97060,
-          "pct": 84.61
+          "resolved": 97081,
+          "pct": 84.63
         }
       },
       "score": {
         "score_version": 1,
         "knav_score": 87.88,
-        "bottleneck": 75.57,
+        "bottleneck": 75.58,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
           "types",
@@ -154,79 +154,79 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 300,
-      "top5_hits": 347,
-      "any_hits": 351,
-      "top1_pct": 75.0,
-      "top5_pct": 86.75,
-      "any_pct": 87.75,
-      "mrr": 0.804,
+      "top1_hits": 354,
+      "top5_hits": 361,
+      "any_hits": 361,
+      "top1_pct": 88.5,
+      "top5_pct": 90.25,
+      "any_pct": 90.25,
+      "mrr": 0.894,
       "latency": {
         "count": 400,
-        "p50_ms": 2.595,
-        "p95_ms": 5.967,
-        "p99_ms": 7.023,
-        "max_ms": 8.12
+        "p50_ms": 2.6,
+        "p95_ms": 5.496,
+        "p99_ms": 6.128,
+        "max_ms": 7.257
       },
       "sample_misses": [
-        "MemberAccess:privatePlayerMode (prefix=pri)",
-        "SimpleRef:parent (prefix=par)",
-        "MemberAccess:name (prefix=na)",
-        "MemberAccess:targetContext (prefix=tar)",
-        "MemberCall:filter (prefix=fil)",
-        "MemberAccess:value (prefix=va)",
-        "MemberCall:toUri (prefix=to)",
-        "MemberAccess:value (prefix=va)",
-        "NamedArg:isNavigationPendingCommit = (prefix=isN)",
-        "MemberCall:peek (prefix=pe)",
+        "MemberCall:bindViewToPosition (prefix=bin)",
+        "MemberCall:readInt (prefix=rea)",
+        "MemberCall:isRebrandAreaEnabled (prefix=isR)",
+        "MemberAccess:top (prefix=t)",
+        "MemberCall:thenThrow (prefix=the)",
+        "SimpleRef:paddingBottom (prefix=pad)",
+        "MemberAccess:pixelName (prefix=pix)",
+        "MemberCall:addTag (prefix=add)",
+        "Call:put (prefix=p)",
+        "Call:assertEquals (prefix=ass)",
+        "Call:WebViewNavigationState (prefix=Web)",
+        "MemberAccess:cacheDir (prefix=cac)",
         "MemberCall:thenReturn (prefix=the)",
-        "MemberCall:toUri (prefix=to)",
-        "MemberCall:thenReturn (prefix=the)",
-        "Call:expectMostRecentItem (prefix=exp)",
+        "Call:prepareSelectionMode (prefix=pre)",
         "MemberCall:thenReturn (prefix=the)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.065,
-      "p95_ms": 1.41,
-      "p99_ms": 2.141,
-      "max_ms": 2.649
+      "p50_ms": 0.045,
+      "p95_ms": 1.3,
+      "p99_ms": 1.806,
+      "max_ms": 2.294
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.187,
-      "p95_ms": 4.288,
-      "p99_ms": 23.92,
-      "max_ms": 35.439
+      "p50_ms": 0.207,
+      "p95_ms": 3.21,
+      "p99_ms": 20.922,
+      "max_ms": 29.683
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.027,
-      "p95_ms": 0.217,
-      "p99_ms": 0.873,
-      "max_ms": 1.862
+      "p50_ms": 0.028,
+      "p95_ms": 0.325,
+      "p99_ms": 0.571,
+      "max_ms": 1.47
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.786,
-      "p95_ms": 2.371,
-      "p99_ms": 2.618,
-      "max_ms": 2.878
+      "p50_ms": 1.006,
+      "p95_ms": 2.214,
+      "p99_ms": 2.548,
+      "max_ms": 2.774
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.012,
-      "p95_ms": 0.07,
-      "p99_ms": 0.115,
+      "p95_ms": 0.078,
+      "p99_ms": 0.114,
       "max_ms": 0.277
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 4.094,
-      "p95_ms": 18.095,
-      "p99_ms": 35.658,
-      "max_ms": 39.3
+      "p50_ms": 4.102,
+      "p95_ms": 18.054,
+      "p99_ms": 34.96,
+      "max_ms": 39.494
     },
     "invariants": {
       "invariants": [
@@ -243,37 +243,32 @@
           "total": 60,
           "failures": [],
           "notes": [
-            "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/RealScriptletUpdaterTest.kt: hit cap reached (500) while checking `repository`",
-            "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/segmentskip/SegmentSkipBinaryStoreTest.kt: hit cap reached (500) while checking `store`",
-            "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/segmentskip/SegmentSkipBinaryStoreTest.kt: hit cap reached (500) while checking `store`",
-            "app/src/androidTest/java/com/duckduckgo/app/browser/favicon/DuckDuckGoFaviconManagerTest.kt: hit cap reached (500) while checking `testee`",
-            "app/src/main/java/com/duckduckgo/app/browser/BrowserViewModel.kt: hit cap reached (500) while checking `TabEntity`",
-            "app/src/test/java/com/duckduckgo/app/autocomplete/api/AutoCompleteApiTest.kt: hit cap reached (500) while checking `bookmark`",
-            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `testee`",
-            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `DuckChatPixelName`",
-            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `testee`",
-            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `testee`",
-            "app/src/test/java/com/duckduckgo/app/browser/MajorWebViewVersionProviderTest.kt: hit cap reached (500) while checking `testee`"
+            "ad-click/ad-click-impl/src/test/java/com/duckduckgo/adclick/impl/pixels/RealAdClickPixelsTest.kt: hit cap reached (500) while checking `testee`",
+            "app/src/main/java/com/duckduckgo/app/browser/BrowserTabViewModel.kt: hit cap reached (500) while checking `site`",
+            "app/src/main/java/com/duckduckgo/app/browser/omnibar/Omnibar.kt: hit cap reached (500) while checking `binding`",
+            "app/src/test/java/com/duckduckgo/app/bookmarks/model/SyncSavedSitesRepositoryTest.kt: hit cap reached (500) while checking `id`",
+            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `subscriptions`",
+            "app/src/test/java/com/duckduckgo/app/browser/BrowserWebViewClientTest.kt: hit cap reached (500) while checking `testee`"
           ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 18,
-          "total": 18,
+          "passed": 20,
+          "total": 20,
           "failures": [],
           "notes": []
         },
         {
           "id": "I4_negative_control",
-          "passed": 35,
-          "total": 35,
+          "passed": 42,
+          "total": 42,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 40,
-          "total": 40,
+          "passed": 56,
+          "total": 56,
           "failures": [],
           "notes": []
         }
@@ -281,9 +276,9 @@
       "lenient_strict_divergence": 0
     },
     "seed": 0,
-    "sample_fingerprint": "00340372e0eb2795",
-    "completion_fingerprint": "ab3707735d7ba97b",
-    "correctness_fingerprint": "1499d2e772a0a8c8",
+    "sample_fingerprint": "dad14f1dfe8a0e4e",
+    "completion_fingerprint": "15ec4c9a2b79763f",
+    "correctness_fingerprint": "ba248c28dd18739a",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

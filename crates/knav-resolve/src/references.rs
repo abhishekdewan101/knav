@@ -125,11 +125,34 @@ pub fn find_references(
                 .or_else(|| fqn.rsplit('.').next())
                 .unwrap_or(&fqn)
                 .to_string();
-            let candidate_files: Vec<FileId> = idx
+            let mut candidate_files: Vec<FileId> = idx
                 .ident_to_files
                 .get(search_name.as_str())
                 .map(|s| s.iter().copied().collect())
                 .unwrap_or_default();
+
+            // Cheap necessary-condition prefilter (see `binary_type_reachable_from_file`):
+            // for a binary *type* target, an unqualified occurrence can only refer to it when
+            // the file can actually name that type. Import-qualified occurrences are kept as-is.
+            let filter_unqualified = member_name.is_none()
+                && !idx
+                    .name_to_decls
+                    .get(search_name.as_str())
+                    .is_some_and(|decls| {
+                        decls
+                            .iter()
+                            .any(|&d| idx.decl(d).kind == DeclKind::TypeAlias)
+                    });
+            if filter_unqualified {
+                candidate_files.retain(|&fid| {
+                    binary_type_reachable_from_file(idx, fid, &fqn)
+                        || idx.file(fid).summary.occurrences.iter().any(|occ| {
+                            occ.name == search_name
+                                && (!occ.qualifier_chain.is_empty()
+                                    || matches!(occ.kind, OccKind::ImportRef | OccKind::DeclName))
+                        })
+                });
+            }
 
             let expected = TargetIdentity::BinarySymbol(fqn, member_name);
             let mut out: Vec<ReferenceLocation> = candidate_files
@@ -190,6 +213,39 @@ pub fn find_references(
             }
         }
     }
+}
+
+/// Necessary-condition check for references to a binary *type*: can a file name `fqn` at all?
+///
+/// Mirrors the resolver's unqualified binary lookup order (explicit/wildcard imports, same
+/// package, then default imports). A `false` answer therefore proves that no unqualified
+/// occurrence in the file can resolve to `fqn`, so prefiltering on it cannot lose references.
+fn binary_type_reachable_from_file(idx: &WorkspaceIndex, fid: FileId, fqn: &str) -> bool {
+    let file = idx.file(fid);
+    let Some((pkg, simple)) = fqn.rsplit_once('.') else {
+        return true;
+    };
+    if file.summary.package == pkg {
+        return true;
+    }
+    // `import pkg.Name`, `import pkg.*`, `import pkg.Outer` (then `Outer.Name`) all bring the
+    // type into scope: the import path is a dot-boundary prefix of the FQN.
+    if file.summary.imports.iter().any(|imp| {
+        imp.path == fqn
+            || (fqn.starts_with(imp.path.as_str())
+                && fqn.as_bytes().get(imp.path.len()) == Some(&b'.'))
+    }) {
+        return true;
+    }
+    // Default imports are first-match: only the first default package that actually declares
+    // `simple` can be what an unqualified occurrence resolves to (`kotlin.String` before
+    // `java.lang.String` in Kotlin).
+    for &p in crate::imports::default_import_packages(file.summary.language) {
+        if idx.binary.lookup_fqn(&format!("{p}.{simple}")).is_some() {
+            return p == pkg;
+        }
+    }
+    false
 }
 
 fn find_references_for_type_param(
@@ -430,6 +486,19 @@ fn reference_search(idx: &WorkspaceIndex, target_decl: DeclId) -> ReferenceSearc
         for n in java_accessor_property_names(target_name) {
             if !search_names.contains(&n) {
                 search_names.push(n);
+            }
+        }
+    }
+    // `super(...)` / `this(...)` constructor delegation keywords are references to the
+    // delegated type: `super` resolves to a supertype and `this` to the enclosing type. They
+    // are emitted as `Call` occurrences named `super`/`this`, so a type or constructor search
+    // must consider those names. Strict verification in `classify_reference_occurrence`
+    // discards delegation sites whose resolved family is unrelated, and rename never rewrites
+    // the keyword itself (its occurrence name never equals the target name).
+    if decl.kind.is_type() || decl.kind == DeclKind::Constructor {
+        for n in ["super", "this"] {
+            if !search_names.iter().any(|s| s == n) {
+                search_names.push(n.to_string());
             }
         }
     }
