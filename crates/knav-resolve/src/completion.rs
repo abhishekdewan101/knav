@@ -2318,6 +2318,7 @@ fn complete_member(
     out: &mut CandidateCollector,
 ) {
     let file = idx.file(file_id);
+    let is_kotlin = file.summary.language == SourceLanguage::Kotlin;
     let prefix_lower = prefix.to_lowercase();
 
     // 0a. Parenthesized Kotlin cast receiver: `(expr as TargetType).<prefix>`
@@ -2352,6 +2353,8 @@ fn complete_member(
                 &prefix_lower,
                 true,
                 false,
+                false,
+                is_kotlin,
                 is_callable_ref,
                 1,
                 out,
@@ -2574,6 +2577,8 @@ fn complete_member(
             &prefix_lower,
             true,
             !is_callable_ref,
+            binary_root_is_object(idx, &bin_fqn),
+            is_kotlin,
             is_callable_ref,
             1,
             out,
@@ -2691,6 +2696,8 @@ fn collect_members_for_type(
                 prefix_lower,
                 include_companion,
                 static_only,
+                binary_root_is_object(idx, &fqn),
+                idx.file(file_id).summary.language == SourceLanguage::Kotlin,
                 is_callable_ref,
                 1,
                 out,
@@ -2727,6 +2734,13 @@ fn collect_workspace_type_members(
     out: &mut CandidateCollector,
 ) {
     let is_kotlin = idx.file(file_id).summary.language == SourceLanguage::Kotlin;
+    // On a type qualifier whose ROOT is an `object`/`companion object` (`Registry.toString()`),
+    // inherited instance members stay accessible. Mirrors `root_allows_instance_members` in
+    // `lookup_member_in_workspace_type_ex`.
+    let root_is_object = matches!(
+        idx.decl(type_decl).kind,
+        DeclKind::Object | DeclKind::CompanionObject
+    );
     let mut visited = FxHashSet::default();
     let mut queue = std::collections::VecDeque::from([type_decl]);
 
@@ -2862,6 +2876,8 @@ fn collect_workspace_type_members(
                         prefix_lower,
                         false,
                         static_only,
+                        root_is_object,
+                        is_kotlin,
                         is_callable_ref,
                         base_prio + 1,
                         out,
@@ -2882,6 +2898,8 @@ fn collect_workspace_type_members(
             prefix_lower,
             false,
             static_only,
+            root_is_object,
+            true,
             is_callable_ref,
             base_prio.saturating_add(2),
             out,
@@ -2893,6 +2911,8 @@ fn collect_workspace_type_members(
         prefix_lower,
         false,
         static_only,
+        root_is_object,
+        is_kotlin,
         is_callable_ref,
         base_prio.saturating_add(2),
         out,
@@ -2906,6 +2926,8 @@ fn collect_binary_type_members(
     prefix_lower: &str,
     include_companion: bool,
     static_only: bool,
+    root_is_object: bool,
+    is_kotlin: bool,
     is_callable_ref: bool,
     base_prio: u8,
     out: &mut CandidateCollector,
@@ -2951,24 +2973,17 @@ fn collect_binary_type_members(
         let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
             continue;
         };
-        let is_obj_or_comp = cls.kind == BinaryClassKind::Object || fqn.ends_with(".Companion");
-        for m in &cls.members {
-            if m.receiver_type.is_some() {
-                continue;
-            }
-            if static_only && !is_obj_or_comp && !m.is_static() {
-                continue;
-            }
-            if matches_prefix(&m.name, prefix_lower) {
-                out.push(make_binary_member_candidate(
-                    cls,
-                    m,
-                    member_prio,
-                    None,
-                    is_callable_ref,
-                ));
-            }
-        }
+        push_binary_members(
+            cls,
+            &fqn,
+            prefix_lower,
+            static_only,
+            root_is_object,
+            is_kotlin,
+            is_callable_ref,
+            member_prio,
+            out,
+        );
         if include_companion && !fqn.ends_with(".Companion") {
             let comp = format!("{fqn}.Companion");
             if idx.binary.lookup_fqn(&comp).is_some() {
@@ -2998,18 +3013,67 @@ fn collect_binary_type_members(
         let Some(cls) = idx.binary.lookup_fqn(fqn) else {
             continue;
         };
-        let prio = base_prio.saturating_add(2);
-        let is_obj_or_comp = cls.kind == BinaryClassKind::Object || fqn.ends_with(".Companion");
-        for m in &cls.members {
-            if m.receiver_type.is_some() {
-                continue;
-            }
-            if static_only && !is_obj_or_comp && !m.is_static() {
-                continue;
-            }
-            if matches_prefix(&m.name, prefix_lower) {
-                out.push(make_binary_member_candidate(cls, m, prio, None, is_callable_ref));
-            }
+        push_binary_members(
+            cls,
+            fqn,
+            prefix_lower,
+            static_only,
+            root_is_object,
+            is_kotlin,
+            is_callable_ref,
+            base_prio.saturating_add(2),
+            out,
+        );
+    }
+}
+
+/// Is a binary type qualifier rooted at an `object` (or a `Companion`)? Instance members inherited
+/// from its supertypes stay accessible on such a qualifier (`Registry.toString()`).
+fn binary_root_is_object(idx: &WorkspaceIndex, fqn: &str) -> bool {
+    fqn.ends_with(".Companion")
+        || idx
+            .binary
+            .lookup_fqn(fqn)
+            .is_some_and(|c| c.kind == BinaryClassKind::Object)
+}
+
+/// Emit the members of one binary class that are visible at a completion site.
+#[allow(clippy::too_many_arguments)]
+fn push_binary_members(
+    cls: &BinaryClass,
+    fqn: &str,
+    prefix_lower: &str,
+    static_only: bool,
+    root_is_object: bool,
+    is_kotlin: bool,
+    is_callable_ref: bool,
+    prio: u8,
+    out: &mut CandidateCollector,
+) {
+    let is_obj_or_comp = cls.kind == BinaryClassKind::Object || fqn.ends_with(".Companion");
+    // Kotlin's `Any` only exposes `equals`/`hashCode`/`toString`: the JVM `Object`-only members
+    // (`getClass`, `wait`, `notify`, `clone`, ...) are not callable from Kotlin source.
+    let hide_jvm_object_members = is_kotlin && fqn == "java.lang.Object";
+    for m in &cls.members {
+        if m.receiver_type.is_some() {
+            continue;
+        }
+        if hide_jvm_object_members && !matches!(&*m.name, "equals" | "hashCode" | "toString") {
+            continue;
+        }
+        // On a qualifier rooted at an `object`/`companion object`, inherited instance members
+        // stay accessible (mirrors `root_allows_instance_members` in the resolver).
+        if static_only && !root_is_object && !is_obj_or_comp && !m.is_static() {
+            continue;
+        }
+        if matches_prefix(&m.name, prefix_lower) {
+            out.push(make_binary_member_candidate(
+                cls,
+                m,
+                prio,
+                None,
+                is_callable_ref,
+            ));
         }
     }
 }

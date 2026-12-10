@@ -858,7 +858,8 @@ fun f(foo: Foo) {
     }
 
     /// #180: jar classes lose their `java/lang/Object` super during indexing, so binary
-    /// member completion must still offer `Any.toString` and `Object.getClass`.
+    /// member completion must still offer `Any.toString`/`hashCode`/`equals`. Kotlin source can
+    /// never call JVM `Object`-only members (`getClass`, `wait`, ...), so those stay hidden.
     #[test]
     fn completion_member_offers_universal_members_for_binary_types() {
         let (tmp, mut idx) = build_single_file(&[(
@@ -866,7 +867,83 @@ fun f(foo: Foo) {
             r#"package p
 fun g(sb: java.lang.StringBuilder) {
     sb.toStr
+    sb.hashC
+    sb.eq
     sb.getCl
+    sb.wai
+}
+"#,
+        )]);
+        let object = mk_binary_class(
+            "java.lang.Object",
+            BinaryClassKind::Class,
+            vec![
+                mk_binary_member("getClass", true, None, &[], &[], "java.lang.Class"),
+                mk_binary_member("wait", true, None, &[], &[], "Unit"),
+            ],
+        );
+        let builder = mk_binary_class("java.lang.StringBuilder", BinaryClassKind::Class, Vec::new());
+        add_binary_classes(&mut idx, vec![object, builder]);
+
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        for (marker, expected) in [
+            ("sb.toStr", "toString"),
+            ("sb.hashC", "hashCode"),
+            ("sb.eq", "equals"),
+        ] {
+            let labels = complete_after_marker(&idx, "p/Use.kt", &source, marker);
+            assert!(labels.iter().any(|l| l == expected), "{marker}: {labels:?}");
+        }
+        for (marker, hidden) in [("sb.getCl", "getClass"), ("sb.wai", "wait")] {
+            let labels = complete_after_marker(&idx, "p/Use.kt", &source, marker);
+            assert!(!labels.iter().any(|l| l == hidden), "{marker}: {labels:?}");
+        }
+    }
+
+    /// P2: the universal `java.lang.Object` pass is only valid for Java sources - a Kotlin
+    /// receiver sees `Any` members, never `Object.getClass`.
+    #[test]
+    fn completion_member_hides_jvm_object_members_from_kotlin_receivers() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+class Foo
+fun f(foo: Foo) {
+    foo.getCl
+    foo.toStr
+}
+"#,
+        )]);
+        let object = mk_binary_class(
+            "java.lang.Object",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "getClass",
+                true,
+                None,
+                &[],
+                &[],
+                "java.lang.Class",
+            )],
+        );
+        add_binary_classes(&mut idx, vec![object]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let gc = complete_after_marker(&idx, "p/Use.kt", &source, "foo.getCl");
+        assert!(!gc.iter().any(|l| l == "getClass"), "{gc:?}");
+        let ts = complete_after_marker(&idx, "p/Use.kt", &source, "foo.toStr");
+        assert!(ts.iter().any(|l| l == "toString"), "{ts:?}");
+    }
+
+    /// P2: a Java source keeps the full `java.lang.Object` surface.
+    #[test]
+    fn completion_member_keeps_jvm_object_members_for_java_sources() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/java/p/Use.java",
+            r#"package p;
+public class Use {
+    void f(java.lang.StringBuilder sb) {
+        sb.getCl
+    }
 }
 "#,
         )]);
@@ -885,11 +962,60 @@ fun g(sb: java.lang.StringBuilder) {
         let builder = mk_binary_class("java.lang.StringBuilder", BinaryClassKind::Class, Vec::new());
         add_binary_classes(&mut idx, vec![object, builder]);
 
-        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
-        let ts = complete_after_marker(&idx, "p/Use.kt", &source, "sb.toStr");
-        assert!(ts.iter().any(|l| l == "toString"), "{ts:?}");
-        let gc = complete_after_marker(&idx, "p/Use.kt", &source, "sb.getCl");
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/java/p/Use.java")).unwrap();
+        let gc = complete_after_marker(&idx, "p/Use.java", &source, "sb.getCl");
         assert!(gc.iter().any(|l| l == "getClass"), "{gc:?}");
+    }
+
+    /// P2: `object Registry` is an instance, so `Registry.toString()` is legal - the universal
+    /// `Any` pass must not filter its instance members away on an object type qualifier.
+    #[test]
+    fn completion_object_qualifier_offers_inherited_any_members() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Registry.kt",
+            r#"package p
+object Registry {
+    fun own() = 1
+}
+fun use() {
+    Registry.toStr
+    Registry.hashC
+    Registry.own
+}
+"#,
+        )]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Registry.kt"))
+            .unwrap();
+        let ts = complete_after_marker(&idx, "p/Registry.kt", &source, "Registry.toStr");
+        assert!(ts.iter().any(|l| l == "toString"), "{ts:?}");
+        let hc = complete_after_marker(&idx, "p/Registry.kt", &source, "Registry.hashC");
+        assert!(hc.iter().any(|l| l == "hashCode"), "{hc:?}");
+        let own = complete_after_marker(&idx, "p/Registry.kt", &source, "Registry.own");
+        assert!(own.iter().any(|l| l == "own"), "{own:?}");
+    }
+
+    /// P2: a plain *class* qualifier is not an instance - `Foo.toString` must stay out.
+    #[test]
+    fn completion_class_qualifier_hides_instance_any_members() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Foo.kt",
+            r#"package p
+class Foo {
+    companion object {
+        fun make() = Foo()
+    }
+}
+fun use() {
+    Foo.toStr
+    Foo.ma
+}
+"#,
+        )]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Foo.kt")).unwrap();
+        let ts = complete_after_marker(&idx, "p/Foo.kt", &source, "Foo.toStr");
+        assert!(!ts.iter().any(|l| l == "toString"), "{ts:?}");
+        let mk = complete_after_marker(&idx, "p/Foo.kt", &source, "Foo.ma");
+        assert!(mk.iter().any(|l| l == "make"), "{mk:?}");
     }
 
     /// #181: completing inside a word ranks the whole identifier under the caret first,
@@ -1077,6 +1203,51 @@ fun probe(s: Sub) = s.greet(1)
             .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
             .unwrap();
         match resolve_at(&idx, fid, 6, 22).expect("greet(1)") {
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                assert_eq!(fqn, "p.Base");
+                assert_eq!(member_name.as_deref(), Some("greet"));
+            }
+            other => panic!("expected p.Base.greet, got {other:?}"),
+        }
+    }
+
+    /// #173: when BOTH the workspace member and the inherited binary member have the wrong
+    /// arity, the better-arity binary candidate must win the fallback arbitration - this reaches
+    /// the penalty comparison, not the exact-arity early return.
+    #[test]
+    fn workspace_member_loses_fallback_arbitration_to_better_arity_binary() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+open class Sub : Base() {
+    fun greet(x: Int) = "one"
+}
+
+fun probe(s: Sub) = s.greet(1, 2, 3)
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "p.Base",
+                BinaryClassKind::Class,
+                vec![mk_binary_member(
+                    "greet",
+                    true,
+                    None,
+                    &[("a", "Int"), ("b", "Int"), ("c", "Int"), ("d", "Int")],
+                    &[false, false, false, false],
+                    "String",
+                )],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        // Workspace `Sub.greet` is 1-param (penalty 3 for 3 args); inherited `Base.greet` is
+        // 4-param (penalty 1) - both mismatch, so the fallback comparison decides.
+        match resolve_at(&idx, fid, 6, 22).expect("greet(1, 2, 3)") {
             ResolvedTarget::BinarySymbol { fqn, member_name } => {
                 assert_eq!(fqn, "p.Base");
                 assert_eq!(member_name.as_deref(), Some("greet"));
