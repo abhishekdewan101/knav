@@ -1,0 +1,289 @@
+{
+  "format_version": 1,
+  "machine": "aarch64/macos/Apple M1 Max",
+  "report": {
+    "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/okhttp",
+    "modules": 35,
+    "files": 631,
+    "decls": 13116,
+    "binary_classes": 29806,
+    "android_resources": 7,
+    "cold_index_ms": 1332.09,
+    "warm_index_ms": 262.69,
+    "rss_mb": 261.89,
+    "resolution": {
+      "total_occurrences": 165623,
+      "resolved_total": 143471,
+      "resolution_pct": 86.63,
+      "workspace_hits": 80621,
+      "local_hits": 27392,
+      "binary_hits": 35458,
+      "android_res_hits": 0,
+      "type_refs_total": 21231,
+      "type_refs_resolved": 17647,
+      "calls_total": 21819,
+      "calls_resolved": 14941,
+      "member_refs_total": 55606,
+      "member_refs_resolved": 46177,
+      "top_unresolved": [
+        [
+          "assertThat",
+          6564
+        ],
+        [
+          "isEqualTo",
+          4624
+        ],
+        [
+          "Test",
+          3109
+        ],
+        [
+          "build",
+          819
+        ],
+        [
+          "isNull",
+          451
+        ],
+        [
+          "isFalse",
+          350
+        ],
+        [
+          "isTrue",
+          334
+        ],
+        [
+          "containsExactly",
+          324
+        ],
+        [
+          "RegisterExtension",
+          197
+        ],
+        [
+          "i",
+          168
+        ],
+        [
+          "message",
+          152
+        ],
+        [
+          "isNotNull",
+          132
+        ],
+        [
+          "assertEquals",
+          120
+        ],
+        [
+          "BeforeEach",
+          104
+        ],
+        [
+          "isSameInstanceAs",
+          101
+        ],
+        [
+          "hasMessage",
+          100
+        ],
+        [
+          "Tag",
+          93
+        ],
+        [
+          "addHeader",
+          91
+        ],
+        [
+          "fail",
+          88
+        ],
+        [
+          "AfterEach",
+          80
+        ]
+      ],
+      "buckets": {
+        "types": {
+          "total": 21028,
+          "resolved": 17444,
+          "pct": 82.96
+        },
+        "calls": {
+          "total": 21783,
+          "resolved": 14905,
+          "pct": 68.42
+        },
+        "members": {
+          "total": 55599,
+          "resolved": 46170,
+          "pct": 83.04
+        },
+        "named_args": {
+          "total": 4568,
+          "resolved": 4526,
+          "pct": 99.08
+        },
+        "refs": {
+          "total": 26442,
+          "resolved": 25907,
+          "pct": 97.98
+        },
+        "imports": {
+          "total": 8811,
+          "resolved": 7127,
+          "pct": 80.89
+        }
+      },
+      "score": {
+        "score_version": 1,
+        "knav_score": 83.38,
+        "bottleneck": 68.42,
+        "bottleneck_bucket": "calls",
+        "contributing_buckets": [
+          "types",
+          "calls",
+          "members",
+          "named_args"
+        ]
+      }
+    },
+    "completion": {
+      "queries": 400,
+      "top1_hits": 253,
+      "top5_hits": 333,
+      "any_hits": 352,
+      "top1_pct": 63.25,
+      "top5_pct": 83.25,
+      "any_pct": 88.0,
+      "mrr": 0.717,
+      "latency": {
+        "count": 400,
+        "p50_ms": 0.327,
+        "p95_ms": 0.767,
+        "p99_ms": 0.983,
+        "max_ms": 1.159
+      },
+      "sample_misses": [
+        "MemberAccess:name (prefix=na)",
+        "MemberAccess:code (prefix=co)",
+        "MemberCall:isEqualTo (prefix=isE)",
+        "MemberCall:build (prefix=bu)",
+        "Call:apply (prefix=ap)",
+        "SimpleRef:this@DiskLruCache (prefix=thi)",
+        "MemberAccess:code (prefix=co)",
+        "MemberCall:priorResponse (prefix=pri)",
+        "MemberCall:flush (prefix=fl)",
+        "MemberCall:isEqualTo (prefix=isE)",
+        "SimpleRef:cache (prefix=ca)",
+        "SimpleRef:cache (prefix=ca)",
+        "MemberCall:build (prefix=bu)",
+        "MemberCall:build (prefix=bu)",
+        "MemberCall:isEqualTo (prefix=isE)"
+      ]
+    },
+    "definition": {
+      "count": 250,
+      "p50_ms": 0.041,
+      "p95_ms": 0.43,
+      "p99_ms": 1.781,
+      "max_ms": 2.46
+    },
+    "references": {
+      "count": 200,
+      "p50_ms": 0.19,
+      "p95_ms": 3.563,
+      "p99_ms": 10.573,
+      "max_ms": 26.775
+    },
+    "hover": {
+      "count": 250,
+      "p50_ms": 0.019,
+      "p95_ms": 0.187,
+      "p99_ms": 0.322,
+      "max_ms": 0.421
+    },
+    "workspace_symbol": {
+      "count": 100,
+      "p50_ms": 0.527,
+      "p95_ms": 0.867,
+      "p99_ms": 1.004,
+      "max_ms": 1.229
+    },
+    "document_symbol": {
+      "count": 100,
+      "p50_ms": 0.023,
+      "p95_ms": 0.154,
+      "p99_ms": 0.159,
+      "max_ms": 0.174
+    },
+    "incremental_edit": {
+      "count": 100,
+      "p50_ms": 0.648,
+      "p95_ms": 3.138,
+      "p99_ms": 9.931,
+      "max_ms": 10.966
+    },
+    "invariants": {
+      "invariants": [
+        {
+          "id": "I1_strict_definition_roundtrip",
+          "passed": 58,
+          "total": 60,
+          "failures": [
+            "mockwebserver/src/test/java/mockwebserver3/internal/http2/Http2Server.kt:151:8 `Header` def_ok=false in_refs=true",
+            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/cache/DiskLruCache.kt:863:26 `this@DiskLruCache` def_ok=true in_refs=false"
+          ],
+          "notes": []
+        },
+        {
+          "id": "I2_reference_completeness",
+          "passed": 58,
+          "total": 60,
+          "failures": [
+            "mockwebserver/src/main/kotlin/mockwebserver3/MockWebServer.kt: `Http2Stream` missing=1 checked=39 first=okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/http2/Http2Stream.kt:571:11",
+            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/cache/DiskLruCache.kt: `DiskLruCache` missing=11 checked=72 first=okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/cache/DiskLruCache.kt:190:26"
+          ],
+          "notes": [
+            "mockwebserver/src/main/kotlin/mockwebserver3/MockWebServer.kt: hit cap reached (500) while checking `connection`",
+            "mockwebserver/src/test/java/mockwebserver3/MockWebServerTest.kt: hit cap reached (500) while checking `server`",
+            "mockwebserver-deprecated/src/test/java/okhttp3/mockwebserver/MockWebServerTest.kt: hit cap reached (500) while checking `MockResponse`",
+            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/Cache.kt: hit cap reached (500) while checking `cache`",
+            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/connection/ConnectPlan.kt: hit cap reached (500) while checking `call`"
+          ]
+        },
+        {
+          "id": "I3_rename_contract",
+          "passed": 19,
+          "total": 19,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I4_negative_control",
+          "passed": 41,
+          "total": 41,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I5_utf16_position_roundtrip",
+          "passed": 56,
+          "total": 56,
+          "failures": [],
+          "notes": []
+        }
+      ],
+      "lenient_strict_divergence": 0
+    },
+    "seed": 0,
+    "sample_fingerprint": "80959fce18ad77b0",
+    "completion_fingerprint": "61fabd0d46534ae4",
+    "correctness_fingerprint": "6ffe64775add5a0d",
+    "machine": "aarch64/macos/Apple M1 Max"
+  }
+}

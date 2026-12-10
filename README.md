@@ -60,21 +60,21 @@ To stay under half a second for warm startup and sub-millisecond median queries:
 
 Measured on Apple Silicon across twelve real-world Android / Kotlin / Compose / KMP repositories plus a generated 250-module monorepo:
 
-| Target Workspace | Ecosystem | Modules | Files | Binary Classes | Resolution | Completion Top-5 / Any (p50) | Warm Startup | Peak RSS | Go-to-Def (p50 / p95) |
+| Target Workspace | Ecosystem | Modules | Files | Binary Classes | KNAV Score | Completion Top-1 / Top-5 | Warm Startup | RSS | Go-to-Def p95 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **[Coil](https://github.com/coil-kt/coil)** | KMP + Compose + Android | 29 | 474 | 30,409 | **93.30%** | **78.3%** / 90.8% (0.18 ms) | **204 ms** | 226 MB | 0.141 ms / 1.84 ms |
-| **[Thunderbird](https://github.com/thunderbird/thunderbird-android)** | Multi-module mail app | 157 | 3,865 | 20,262 | **89.56%** | **90.0%** / 98.3% (0.69 ms) | **638 ms** | 396 MB | 0.046 ms / 1.64 ms |
-| **[DuckDuckGo](https://github.com/duckduckgo/Android)** | Large production Android app | 202 | 7,011 | 19,003 | **88.71%** | **90.8%** / 97.5% (2.53 ms) | **1195 ms** | 944 MB | 0.068 ms / 0.63 ms |
-| **[CatchUp](https://github.com/ZacSweers/CatchUp)** | Android (Circuit + Metro + Compose) | 34 | 210 | 21,334 | **87.66%** | **94.2%** / 100.0% (0.13 ms) | **177 ms** | 156 MB | 0.197 ms / 1.61 ms |
-| **[NowInAndroid](https://github.com/android/nowinandroid)** | Official Compose + Hilt App | 36 | 309 | 25,848 | **86.73%** | **93.3%** / 95.0% (0.10 ms) | **202 ms** | 200 MB | 0.076 ms / 1.13 ms |
-| **[OkHttp](https://github.com/square/okhttp)** | Large Kotlin + Java Interop | 35 | 631 | 29,806 | **86.63%** | **90.0%** / 98.3% (0.20 ms) | **240 ms** | 266 MB | 0.065 ms / 1.88 ms |
-| **[Arrow](https://github.com/arrow-kt/arrow)** | Functional Kotlin, heavy generics | 37 | 776 | 24,665 | **86.63%** | **91.7%** / 96.7% (0.20 ms) | **179 ms** | 257 MB | 0.002 ms / 2.33 ms |
-| **[Circuit](https://github.com/slackhq/circuit)** | Compose + KMP Presenter/UI | 45 | 561 | 48,603 | **86.58%** | **86.7%** / 99.2% (0.22 ms) | **379 ms** | 335 MB | 0.350 ms / 1.93 ms |
-| **[NewPipe](https://github.com/TeamNewPipe/NewPipe)** | Java/Kotlin interop media app | 4 | 668 | 16,553 | **83.68%** | **85.8%** / 98.3% (0.27 ms) | **194 ms** | 195 MB | 0.022 ms / 0.49 ms |
-| **[Metro](https://github.com/ZacSweers/metro)** | Kotlin DI + Compiler Plugin + KMP | 55 | 976 | 31,676 | **80.18%** | **85.0%** / 96.7% (0.54 ms) | **362 ms** | 364 MB | 0.003 ms / 0.15 ms |
-| **[Detekt](https://github.com/detekt/detekt)** | Large multi-module Kotlin analysis | 41 | 1,073 | 29,735 | **73.08%** | **99.2%** / 99.2% (0.39 ms) | **214 ms** | 258 MB | 0.002 ms / 0.31 ms |
-| **[SQLDelight](https://github.com/cashapp/sqldelight)** | KMP compiler plugin + SQL codegen | 43 | 653 | 28,003 | **72.27%** | **81.7%** / 81.7% (0.22 ms) | **206 ms** | 222 MB | 0.001 ms / 0.09 ms |
-| **Synth250** (synthetic) | 250-Module Compose + Java Monorepo | 250 | 1,794 | 14,227 | **98.49%** | **100.0%** / 100.0% (0.13 ms) | **159 ms** | 124 MB | 0.006 ms / 0.41 ms |
+| **Synth250** (synthetic) | 250-Module Compose + Java Monorepo | 250 | 1,994 | 14,227 | **100.00** | **78.8%** / 95.0% | **158 ms** | 120 MB | 0.07 ms |
+| **[Coil](https://github.com/coil-kt/coil)** | KMP + Compose + Android | 29 | 474 | 30,409 | **92.73** | **62.0%** / 87.0% | **217 ms** | 219 MB | 1.45 ms |
+| **[DuckDuckGo](https://github.com/duckduckgo/Android)** | Large production Android app | 202 | 7,011 | 19,003 | **87.62** | **58.2%** / 80.8% | **1281 ms** | 894 MB | 1.46 ms |
+| **[Thunderbird](https://github.com/thunderbird/thunderbird-android)** | Multi-module mail app | 157 | 3,865 | 20,262 | **87.52** | **62.2%** / 83.0% | **638 ms** | 389 MB | 1.45 ms |
+| **[NowInAndroid](https://github.com/android/nowinandroid)** | Official Compose + Hilt App | 36 | 309 | 25,848 | **86.49** | **57.8%** / 80.0% | **221 ms** | 184 MB | 1.71 ms |
+| **[CatchUp](https://github.com/ZacSweers/CatchUp)** | Android (Circuit + Metro + Compose) | 34 | 210 | 21,334 | **85.87** | **49.8%** / 78.5% | **190 ms** | 155 MB | 1.78 ms |
+| **[Circuit](https://github.com/slackhq/circuit)** | Compose + KMP Presenter/UI | 45 | 561 | 48,603 | **83.58** | **55.5%** / 81.8% | **414 ms** | 322 MB | 1.73 ms |
+| **[OkHttp](https://github.com/square/okhttp)** | Large Kotlin + Java Interop | 35 | 631 | 29,806 | **83.38** | **63.2%** / 83.2% | **263 ms** | 262 MB | 0.43 ms |
+| **[NewPipe](https://github.com/TeamNewPipe/NewPipe)** | Java/Kotlin interop media app | 4 | 668 | 16,553 | **80.09** | **51.8%** / 76.8% | **206 ms** | 196 MB | 0.67 ms |
+| **[Metro](https://github.com/ZacSweers/metro)** | Kotlin DI + Compiler Plugin + KMP | 55 | 976 | 31,676 | **78.91** | **48.8%** / 69.2% | **369 ms** | 342 MB | 1.65 ms |
+| **[Arrow](https://github.com/arrow-kt/arrow)** | Functional Kotlin, heavy generics | 37 | 776 | 24,665 | **78.55** | **32.8%** / 58.0% | **192 ms** | 240 MB | 2.25 ms |
+| **[Detekt](https://github.com/detekt/detekt)** | Large multi-module Kotlin analysis | 41 | 1,073 | 29,735 | **69.61** | **53.5%** / 76.0% | **231 ms** | 240 MB | 1.55 ms |
+| **[SQLDelight](https://github.com/cashapp/sqldelight)** | KMP compiler plugin + SQL codegen | 43 | 653 | 28,003 | **69.10** | **50.0%** / 70.8% | **223 ms** | 213 MB | 0.76 ms |
 
 Reproduce with `./scripts/bench-corpus.sh` and `./scripts/run-regression.sh`.
 

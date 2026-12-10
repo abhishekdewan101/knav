@@ -1,0 +1,282 @@
+{
+  "format_version": 1,
+  "machine": "aarch64/macos/Apple M1 Max",
+  "report": {
+    "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/detekt",
+    "modules": 41,
+    "files": 1073,
+    "decls": 13341,
+    "binary_classes": 29735,
+    "android_resources": 0,
+    "cold_index_ms": 1255.46,
+    "warm_index_ms": 231.3,
+    "rss_mb": 239.56,
+    "resolution": {
+      "total_occurrences": 112663,
+      "resolved_total": 82332,
+      "resolution_pct": 73.08,
+      "workspace_hits": 44080,
+      "local_hits": 19183,
+      "binary_hits": 19069,
+      "android_res_hits": 0,
+      "type_refs_total": 17817,
+      "type_refs_resolved": 8004,
+      "calls_total": 16072,
+      "calls_resolved": 12511,
+      "member_refs_total": 33300,
+      "member_refs_resolved": 22714,
+      "top_unresolved": [
+        [
+          "Test",
+          5580
+        ],
+        [
+          "assertThat",
+          2622
+        ],
+        [
+          "isEmpty",
+          1647
+        ],
+        [
+          "hasSize",
+          1398
+        ],
+        [
+          "Nested",
+          1091
+        ],
+        [
+          "singleElement",
+          626
+        ],
+        [
+          "isEqualTo",
+          400
+        ],
+        [
+          "Assertions",
+          292
+        ],
+        [
+          "analyze",
+          279
+        ],
+        [
+          "KtExpression",
+          276
+        ],
+        [
+          "symbol",
+          258
+        ],
+        [
+          "KtNamedFunction",
+          251
+        ],
+        [
+          "KtCallExpression",
+          236
+        ],
+        [
+          "KtFile",
+          226
+        ],
+        [
+          "KtTokens",
+          208
+        ],
+        [
+          "PsiElement",
+          193
+        ],
+        [
+          "ParameterizedTest",
+          185
+        ],
+        [
+          "name",
+          185
+        ],
+        [
+          "KtClass",
+          179
+        ],
+        [
+          "DisplayName",
+          178
+        ]
+      ],
+      "buckets": {
+        "types": {
+          "total": 17646,
+          "resolved": 7833,
+          "pct": 44.39
+        },
+        "calls": {
+          "total": 16005,
+          "resolved": 12444,
+          "pct": 77.75
+        },
+        "members": {
+          "total": 33295,
+          "resolved": 22709,
+          "pct": 68.21
+        },
+        "named_args": {
+          "total": 2185,
+          "resolved": 1925,
+          "pct": 88.1
+        },
+        "refs": {
+          "total": 14670,
+          "resolved": 13047,
+          "pct": 88.94
+        },
+        "imports": {
+          "total": 9679,
+          "resolved": 5191,
+          "pct": 53.63
+        }
+      },
+      "score": {
+        "score_version": 1,
+        "knav_score": 69.61,
+        "bottleneck": 44.39,
+        "bottleneck_bucket": "types",
+        "contributing_buckets": [
+          "types",
+          "calls",
+          "members",
+          "named_args"
+        ]
+      }
+    },
+    "completion": {
+      "queries": 400,
+      "top1_hits": 214,
+      "top5_hits": 304,
+      "any_hits": 309,
+      "top1_pct": 53.5,
+      "top5_pct": 76.0,
+      "any_pct": 77.25,
+      "mrr": 0.625,
+      "latency": {
+        "count": 400,
+        "p50_ms": 0.356,
+        "p95_ms": 0.809,
+        "p99_ms": 1.011,
+        "max_ms": 2.077
+      },
+      "sample_misses": [
+        "MemberAccess:second (prefix=sec)",
+        "MemberCall:contains (prefix=con)",
+        "MemberCall:contains (prefix=con)",
+        "Call:register (prefix=reg)",
+        "Call:execution (prefix=exe)",
+        "MemberCall:containsAll (prefix=con)",
+        "MemberCall:to (prefix=t)",
+        "MemberCall:subConfig (prefix=sub)",
+        "MemberCall:isFalse (prefix=isF)",
+        "SimpleRef:outputChannel (prefix=out)",
+        "MemberCall:isThrownBy (prefix=isT)",
+        "MemberCall:contains (prefix=con)",
+        "MemberAccess:output (prefix=out)",
+        "Call:addSubmodule (prefix=add)",
+        "MemberCall:startsWith (prefix=sta)"
+      ]
+    },
+    "definition": {
+      "count": 250,
+      "p50_ms": 0.014,
+      "p95_ms": 1.555,
+      "p99_ms": 1.926,
+      "max_ms": 2.095
+    },
+    "references": {
+      "count": 200,
+      "p50_ms": 0.035,
+      "p95_ms": 1.23,
+      "p99_ms": 6.267,
+      "max_ms": 7.075
+    },
+    "hover": {
+      "count": 250,
+      "p50_ms": 0.013,
+      "p95_ms": 0.1,
+      "p99_ms": 0.18,
+      "max_ms": 0.454
+    },
+    "workspace_symbol": {
+      "count": 100,
+      "p50_ms": 0.395,
+      "p95_ms": 0.66,
+      "p99_ms": 0.709,
+      "max_ms": 0.738
+    },
+    "document_symbol": {
+      "count": 100,
+      "p50_ms": 0.009,
+      "p95_ms": 0.037,
+      "p99_ms": 0.053,
+      "max_ms": 0.085
+    },
+    "incremental_edit": {
+      "count": 100,
+      "p50_ms": 0.579,
+      "p95_ms": 1.89,
+      "p99_ms": 8.675,
+      "max_ms": 13.624
+    },
+    "invariants": {
+      "invariants": [
+        {
+          "id": "I1_strict_definition_roundtrip",
+          "passed": 60,
+          "total": 60,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I2_reference_completeness",
+          "passed": 60,
+          "total": 60,
+          "failures": [],
+          "notes": [
+            "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt: hit cap reached (500) while checking `lint`",
+            "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt: hit cap reached (500) while checking `subject`",
+            "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/UndocumentedPublicClassSpec.kt: hit cap reached (500) while checking `lint`",
+            "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/UndocumentedPublicPropertySpec.kt: hit cap reached (500) while checking `lint`"
+          ]
+        },
+        {
+          "id": "I3_rename_contract",
+          "passed": 17,
+          "total": 17,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I4_negative_control",
+          "passed": 88,
+          "total": 88,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I5_utf16_position_roundtrip",
+          "passed": 3,
+          "total": 3,
+          "failures": [],
+          "notes": []
+        }
+      ],
+      "lenient_strict_divergence": 0
+    },
+    "seed": 0,
+    "sample_fingerprint": "04d27a3f7867afa3",
+    "completion_fingerprint": "27db4fa0a71d5b49",
+    "correctness_fingerprint": "04e7baf59d03cd1e",
+    "machine": "aarch64/macos/Apple M1 Max"
+  }
+}

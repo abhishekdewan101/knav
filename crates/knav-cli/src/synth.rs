@@ -9,36 +9,75 @@ pub struct GroundTruthSuite {
     pub cases: Vec<GroundTruthCase>,
 }
 
+/// Anchor-based ground-truth position. `text` is searched literally in the file;
+/// `occurrence` is 1-based, and `offset` is a byte offset into the matched text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroundTruthAnchor {
+    pub text: String,
+    #[serde(default = "default_occurrence")]
+    pub occurrence: usize,
+    #[serde(default)]
+    pub offset: usize,
+}
+
+fn default_occurrence() -> usize {
+    1
+}
+
+fn anchored(text: &str, occurrence: usize, offset: usize) -> Option<GroundTruthAnchor> {
+    Some(GroundTruthAnchor {
+        text: text.to_string(),
+        occurrence,
+        offset,
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum GroundTruthCase {
     Definition {
         label: String,
         file: String,
-        line: u32,
-        col: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        col: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<GroundTruthAnchor>,
         expected_target_substring: String,
     },
     References {
         label: String,
         file: String,
-        line: u32,
-        col: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        col: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<GroundTruthAnchor>,
         min_refs: usize,
         max_refs: Option<usize>,
     },
     Implementation {
         label: String,
         file: String,
-        line: u32,
-        col: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        col: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<GroundTruthAnchor>,
         expected_impl_name: String,
     },
     Rename {
         label: String,
         file: String,
-        line: u32,
-        col: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        col: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<GroundTruthAnchor>,
         new_name: String,
         min_edits: usize,
     },
@@ -178,6 +217,20 @@ class Helper{i}_{f}(private val repo: Repository{i}) {{
             ),
         )?;
 
+        // Self-contained Compose stubs so `@Composable` and `stringResource(...)` resolve as
+        // workspace symbols without pulling a real Compose artifact into the fixture.
+        std::fs::write(
+            kt_dir.join("ComposeStubs.kt"),
+            format!(
+                r#"package com.synth.feature.feat{i}
+
+annotation class Composable
+
+fun stringResource(id: Int): String = id.toString()
+"#
+            ),
+        )?;
+
         std::fs::write(
             kt_dir.join(format!("Feature{i}Screen.kt")),
             format!(
@@ -205,6 +258,21 @@ fun Feature{i}Screen(repo: Repository{core_idx}, helper: JavaHelper{core_idx}) {
 "#
             ),
         )?;
+
+        if i == 0 {
+            std::fs::write(
+                kt_dir.join("Feature0Usage.kt"),
+                r#"package com.synth.feature.feat0
+
+import com.synth.core.mod0.DefaultRepository0
+
+fun feature0Usage() {
+    val ready: Feat0UiState.Ready? = null
+    val defaultRepo: DefaultRepository0? = null
+}
+"#,
+            )?;
+        }
 
         for f in 0..extra_files_per_module {
             std::fs::write(
@@ -255,57 +323,119 @@ class MainActivity {
                 label: "Cross-module R.string XML jump".to_string(),
                 file: "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Screen.kt"
                     .to_string(),
-                line: 14,
-                col: 45,
+                line: None,
+                col: None,
+                anchor: anchored("feat0_heading", 1, 0),
                 expected_target_substring: "strings.xml".to_string(),
             },
             GroundTruthCase::Definition {
                 label: "Cross-module interface method call".to_string(),
                 file: "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Screen.kt"
                     .to_string(),
-                line: 15,
-                col: 22,
+                line: None,
+                col: None,
+                anchor: anchored("fetchItems", 1, 0),
                 expected_target_substring: "Repository0.fetchItems".to_string(),
             },
             GroundTruthCase::Definition {
                 label: "Cross-module extension via inferred generic receiver".to_string(),
                 file: "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Screen.kt"
                     .to_string(),
-                line: 17,
-                col: 26,
+                line: None,
+                col: None,
+                anchor: anchored("first.formattedTitle", 1, "first.".len()),
                 expected_target_substring: "formattedTitle".to_string(),
             },
             GroundTruthCase::Definition {
                 label: "Cross-module Kotlin -> Java bean getter".to_string(),
                 file: "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Screen.kt"
                     .to_string(),
-                line: 19,
-                col: 24,
+                line: None,
+                col: None,
+                anchor: anchored("helper.badge", 1, "helper.".len()),
                 expected_target_substring: "JavaHelper0.getBadge".to_string(),
+            },
+            GroundTruthCase::Definition {
+                label: "Sealed UiState definition from Ready usage".to_string(),
+                file: "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Usage.kt"
+                    .to_string(),
+                line: None,
+                col: None,
+                anchor: anchored("Feat0UiState.Ready", 1, "Feat0UiState.".len()),
+                expected_target_substring: "Ready".to_string(),
+            },
+            GroundTruthCase::Definition {
+                label: "Binary list.first() member call".to_string(),
+                file: "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Screen.kt"
+                    .to_string(),
+                line: None,
+                col: None,
+                anchor: anchored("list.first", 1, "list.".len()),
+                expected_target_substring: "first".to_string(),
+            },
+            GroundTruthCase::Definition {
+                label: "Concrete repository type reference".to_string(),
+                file: "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Usage.kt"
+                    .to_string(),
+                line: None,
+                col: None,
+                anchor: anchored("defaultRepo: DefaultRepository0", 1, "defaultRepo: ".len()),
+                expected_target_substring: "DefaultRepository0".to_string(),
             },
             GroundTruthCase::Implementation {
                 label: "Interface -> concrete implementation".to_string(),
                 file: "core/mod0/src/main/kotlin/com/synth/core/mod0/Model0.kt".to_string(),
-                line: 4,
-                col: 12,
+                line: None,
+                col: None,
+                anchor: anchored("interface Repository0", 1, "interface ".len()),
                 expected_impl_name: "DefaultRepository0".to_string(),
             },
             GroundTruthCase::References {
                 label: "Cross-module find references on Entity0.title (no cross-entity leakage)"
                     .to_string(),
                 file: "core/mod0/src/main/kotlin/com/synth/core/mod0/Model0.kt".to_string(),
-                line: 2,
-                col: 40,
+                line: None,
+                col: None,
+                anchor: anchored("title: String", 1, 0),
+                min_refs: 2,
+                max_refs: None,
+            },
+            GroundTruthCase::References {
+                label: "Cross-module extension references on formattedTitle".to_string(),
+                file: "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Screen.kt"
+                    .to_string(),
+                line: None,
+                col: None,
+                anchor: anchored("first.formattedTitle", 1, "first.".len()),
+                min_refs: 2,
+                max_refs: None,
+            },
+            GroundTruthCase::References {
+                label: "Java helper class references".to_string(),
+                file: "core/mod0/src/main/java/com/synth/core/mod0/JavaHelper0.java".to_string(),
+                line: None,
+                col: None,
+                anchor: anchored("class JavaHelper0", 1, "class ".len()),
                 min_refs: 2,
                 max_refs: None,
             },
             GroundTruthCase::Rename {
                 label: "Cross-module rename on formattedTitle".to_string(),
                 file: "core/mod0/src/main/kotlin/com/synth/core/mod0/Model0.kt".to_string(),
-                line: 12,
-                col: 18,
+                line: None,
+                col: None,
+                anchor: anchored("formattedTitle", 1, 0),
                 new_name: "displayTitle".to_string(),
                 min_edits: 2,
+            },
+            GroundTruthCase::Rename {
+                label: "Cross-module rename on Entity0.title".to_string(),
+                file: "core/mod0/src/main/kotlin/com/synth/core/mod0/Model0.kt".to_string(),
+                line: None,
+                col: None,
+                anchor: anchored("title: String", 1, 0),
+                new_name: "heading".to_string(),
+                min_edits: 5,
             },
         ],
     };
@@ -315,6 +445,56 @@ class MainActivity {
     )?;
 
     Ok(())
+}
+
+/// Convert a byte offset into a 0-based line and UTF-8 byte column.
+fn byte_offset_to_line_col(src: &str, byte_offset: usize) -> Option<(u32, u32)> {
+    if byte_offset > src.len() || !src.is_char_boundary(byte_offset) {
+        return None;
+    }
+    let before = &src[..byte_offset];
+    let line = before.bytes().filter(|&b| b == b'\n').count() as u32;
+    let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    Some((line, (byte_offset - line_start) as u32))
+}
+
+/// Resolve an anchor to a 0-based (line, UTF-8 byte column) position.
+fn anchor_position(src: &str, anchor: &GroundTruthAnchor) -> Option<(u32, u32)> {
+    if anchor.text.is_empty() || anchor.occurrence == 0 || anchor.offset > anchor.text.len() {
+        return None;
+    }
+    let mut search_from = 0usize;
+    let mut match_start = None;
+    for _ in 0..anchor.occurrence {
+        let rel = src[search_from..].find(&anchor.text)?;
+        let abs = search_from + rel;
+        match_start = Some(abs);
+        search_from = abs + anchor.text.len();
+    }
+    byte_offset_to_line_col(src, match_start? + anchor.offset)
+}
+
+fn case_position(
+    root: &Path,
+    file: &str,
+    line: Option<u32>,
+    col: Option<u32>,
+    anchor: Option<&GroundTruthAnchor>,
+) -> Result<(u32, u32), String> {
+    if let Some(anchor) = anchor {
+        let src = std::fs::read_to_string(root.join(file))
+            .map_err(|e| format!("cannot read {file}: {e}"))?;
+        return anchor_position(&src, anchor).ok_or_else(|| {
+            format!(
+                "anchor {:?} occurrence {} offset {} not found in {file}",
+                anchor.text, anchor.occurrence, anchor.offset
+            )
+        });
+    }
+    match (line, col) {
+        (Some(line), Some(col)) => Ok((line, col)),
+        _ => Err(format!("neither anchor nor line/col provided for {file}")),
+    }
 }
 
 pub fn verify_ground_truth(
@@ -343,6 +523,7 @@ pub fn verify_ground_truth(
                 file,
                 line,
                 col,
+                anchor,
                 expected_target_substring,
             } => {
                 let fpath = root.join(file);
@@ -350,7 +531,14 @@ pub fn verify_ground_truth(
                     failures.push(format!("[FAIL] {label}: file not indexed: {file}"));
                     continue;
                 };
-                match resolve_at(&idx, fid, *line, *col) {
+                let (line, col) = match case_position(root, file, *line, *col, anchor.as_ref()) {
+                    Ok(pos) => pos,
+                    Err(e) => {
+                        failures.push(format!("[FAIL] {label}: {e}"));
+                        continue;
+                    }
+                };
+                match resolve_at(&idx, fid, line, col) {
                     Some(target) => {
                         let desc = match target {
                             ResolvedTarget::WorkspaceDecl(did) => idx.decl(did).fqn.clone(),
@@ -394,6 +582,7 @@ pub fn verify_ground_truth(
                 file,
                 line,
                 col,
+                anchor,
                 min_refs,
                 max_refs,
             } => {
@@ -402,7 +591,14 @@ pub fn verify_ground_truth(
                     failures.push(format!("[FAIL] {label}: file not indexed: {file}"));
                     continue;
                 };
-                let refs = find_references(&idx, fid, *line, *col, false);
+                let (line, col) = match case_position(root, file, *line, *col, anchor.as_ref()) {
+                    Ok(pos) => pos,
+                    Err(e) => {
+                        failures.push(format!("[FAIL] {label}: {e}"));
+                        continue;
+                    }
+                };
+                let refs = find_references(&idx, fid, line, col, false);
                 let ok_min = refs.len() >= *min_refs;
                 let ok_max = max_refs.map_or(true, |m| refs.len() <= m);
                 if ok_min && ok_max {
@@ -419,6 +615,7 @@ pub fn verify_ground_truth(
                 file,
                 line,
                 col,
+                anchor,
                 expected_impl_name,
             } => {
                 let fpath = root.join(file);
@@ -426,7 +623,14 @@ pub fn verify_ground_truth(
                     failures.push(format!("[FAIL] {label}: file not indexed: {file}"));
                     continue;
                 };
-                let impls = find_implementations(&idx, fid, *line, *col);
+                let (line, col) = match case_position(root, file, *line, *col, anchor.as_ref()) {
+                    Ok(pos) => pos,
+                    Err(e) => {
+                        failures.push(format!("[FAIL] {label}: {e}"));
+                        continue;
+                    }
+                };
+                let impls = find_implementations(&idx, fid, line, col);
                 let names: Vec<&str> = impls.iter().map(|d| idx.decl(*d).name.as_str()).collect();
                 if names.contains(&expected_impl_name.as_str()) {
                     passed += 1;
@@ -441,6 +645,7 @@ pub fn verify_ground_truth(
                 file,
                 line,
                 col,
+                anchor,
                 new_name,
                 min_edits,
             } => {
@@ -449,7 +654,14 @@ pub fn verify_ground_truth(
                     failures.push(format!("[FAIL] {label}: file not indexed: {file}"));
                     continue;
                 };
-                match plan_rename(&idx, fid, *line, *col, new_name) {
+                let (line, col) = match case_position(root, file, *line, *col, anchor.as_ref()) {
+                    Ok(pos) => pos,
+                    Err(e) => {
+                        failures.push(format!("[FAIL] {label}: {e}"));
+                        continue;
+                    }
+                };
+                match plan_rename(&idx, fid, line, col, new_name) {
                     Ok(edits) if edits.len() >= *min_edits => passed += 1,
                     Ok(edits) => failures.push(format!(
                         "[FAIL] {label}: got {} edits (expected >= {min_edits})",

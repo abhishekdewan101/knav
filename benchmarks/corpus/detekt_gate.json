@@ -3,10 +3,17 @@
   "max_warm_index_ms": 400.0,
   "max_rss_mb": 450.0,
   "min_resolution_pct": 70.0,
+  "min_score": 67.61,
+  "min_types_pct": 42.39,
+  "min_calls_pct": 75.75,
+  "min_members_pct": 66.21,
+  "min_named_args_pct": 86.1,
   "max_def_p95_ms": 5.0,
   "max_refs_p95_ms": 15.0,
   "max_hover_p95_ms": 5.0,
   "max_edit_p95_ms": 10.0,
-  "min_completion_top5_pct": 90.0,
+  "min_completion_top1_pct": 50.5,
+  "min_completion_top5_pct": 73.0,
+  "min_completion_mrr": 0.575,
   "max_completion_p95_ms": 5.0
 }

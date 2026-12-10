@@ -1,0 +1,292 @@
+{
+  "format_version": 1,
+  "machine": "aarch64/macos/Apple M1 Max",
+  "report": {
+    "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/metro",
+    "modules": 55,
+    "files": 976,
+    "decls": 20758,
+    "binary_classes": 31676,
+    "android_resources": 20,
+    "cold_index_ms": 1560.06,
+    "warm_index_ms": 369.06,
+    "rss_mb": 342.16,
+    "resolution": {
+      "total_occurrences": 296585,
+      "resolved_total": 237801,
+      "resolution_pct": 80.18,
+      "workspace_hits": 108304,
+      "local_hits": 78139,
+      "binary_hits": 51337,
+      "android_res_hits": 21,
+      "type_refs_total": 44614,
+      "type_refs_resolved": 32351,
+      "calls_total": 35973,
+      "calls_resolved": 27720,
+      "member_refs_total": 85148,
+      "member_refs_resolved": 64216,
+      "top_unresolved": [
+        [
+          "assertThat",
+          1945
+        ],
+        [
+          "project",
+          1516
+        ],
+        [
+          "ClassId",
+          1471
+        ],
+        [
+          "assertEquals",
+          1334
+        ],
+        [
+          "assertTrue",
+          984
+        ],
+        [
+          "isEqualTo",
+          843
+        ],
+        [
+          "myFixture",
+          708
+        ],
+        [
+          "IrClass",
+          643
+        ],
+        [
+          "Test",
+          642
+        ],
+        [
+          "asString",
+          557
+        ],
+        [
+          "session",
+          499
+        ],
+        [
+          "Name",
+          471
+        ],
+        [
+          "symbol",
+          421
+        ],
+        [
+          "name",
+          410
+        ],
+        [
+          "IrType",
+          388
+        ],
+        [
+          "FirSession",
+          370
+        ],
+        [
+          "KtFile",
+          359
+        ],
+        [
+          "IrExpression",
+          355
+        ],
+        [
+          "classId",
+          334
+        ],
+        [
+          "IrSimpleFunction",
+          308
+        ]
+      ],
+      "buckets": {
+        "types": {
+          "total": 42503,
+          "resolved": 30240,
+          "pct": 71.15
+        },
+        "calls": {
+          "total": 35567,
+          "resolved": 27314,
+          "pct": 76.8
+        },
+        "members": {
+          "total": 85144,
+          "resolved": 64212,
+          "pct": 75.42
+        },
+        "named_args": {
+          "total": 10734,
+          "resolved": 9905,
+          "pct": 92.28
+        },
+        "refs": {
+          "total": 29682,
+          "resolved": 20743,
+          "pct": 69.88
+        },
+        "imports": {
+          "total": 14816,
+          "resolved": 7248,
+          "pct": 48.92
+        }
+      },
+      "score": {
+        "score_version": 1,
+        "knav_score": 78.91,
+        "bottleneck": 71.15,
+        "bottleneck_bucket": "types",
+        "contributing_buckets": [
+          "types",
+          "calls",
+          "members",
+          "named_args"
+        ]
+      }
+    },
+    "completion": {
+      "queries": 400,
+      "top1_hits": 195,
+      "top5_hits": 277,
+      "any_hits": 300,
+      "top1_pct": 48.75,
+      "top5_pct": 69.25,
+      "any_pct": 75.0,
+      "mrr": 0.575,
+      "latency": {
+        "count": 400,
+        "p50_ms": 0.579,
+        "p95_ms": 1.462,
+        "p99_ms": 2.035,
+        "max_ms": 6.465
+      },
+      "sample_misses": [
+        "SimpleRef:symbol (prefix=sym)",
+        "MemberAccess:classId (prefix=cla)",
+        "MemberAccess:name (prefix=na)",
+        "MemberCall:getClassLikeSymbolByClassId (prefix=get)",
+        "SimpleRef:name (prefix=na)",
+        "MemberCall:substituteOrSelf (prefix=sub)",
+        "MemberAccess:source (prefix=sou)",
+        "MemberAccess:session (prefix=ses)",
+        "MemberAccess:valueParameterSymbols (prefix=val)",
+        "MemberAccess:diagnosticString (prefix=dia)",
+        "MemberAccess:CLASS (prefix=CL)",
+        "MemberCall:builder (prefix=bui)",
+        "MemberCall:hasOrigin (prefix=has)",
+        "Call:createMemberFunction (prefix=cre)",
+        "MemberCall:originalDeclarationIfOverride (prefix=ori)"
+      ]
+    },
+    "definition": {
+      "count": 250,
+      "p50_ms": 0.056,
+      "p95_ms": 1.654,
+      "p99_ms": 2.096,
+      "max_ms": 2.478
+    },
+    "references": {
+      "count": 200,
+      "p50_ms": 0.313,
+      "p95_ms": 12.809,
+      "p99_ms": 26.774,
+      "max_ms": 38.06
+    },
+    "hover": {
+      "count": 250,
+      "p50_ms": 0.05,
+      "p95_ms": 0.384,
+      "p99_ms": 0.73,
+      "max_ms": 1.177
+    },
+    "workspace_symbol": {
+      "count": 100,
+      "p50_ms": 0.815,
+      "p95_ms": 1.343,
+      "p99_ms": 1.425,
+      "max_ms": 1.474
+    },
+    "document_symbol": {
+      "count": 100,
+      "p50_ms": 0.036,
+      "p95_ms": 0.16,
+      "p99_ms": 0.247,
+      "max_ms": 0.269
+    },
+    "incremental_edit": {
+      "count": 100,
+      "p50_ms": 1.451,
+      "p95_ms": 7.547,
+      "p99_ms": 14.595,
+      "max_ms": 21.525
+    },
+    "invariants": {
+      "invariants": [
+        {
+          "id": "I1_strict_definition_roundtrip",
+          "passed": 59,
+          "total": 60,
+          "failures": [
+            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/transformers/AssistedFactoryTransformer.kt:32:81 `Companion` def_ok=false in_refs=true"
+          ],
+          "notes": []
+        },
+        {
+          "id": "I2_reference_completeness",
+          "passed": 58,
+          "total": 60,
+          "failures": [
+            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/transformers/BindingContainerTransformer.kt: `expectAsOrNull` missing=1 checked=86 first=compiler/src/main/kotlin/dev/zacsweers/metro/compiler/util.kt:39:44",
+            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/transformers/CreateGraphTransformer.kt: `expectAsOrNull` missing=1 checked=86 first=compiler/src/main/kotlin/dev/zacsweers/metro/compiler/util.kt:39:44"
+          ],
+          "notes": [
+            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/IrContextualTypeKey.kt: hit cap reached (500) while checking `type`",
+            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/IrPriorityProcessing.kt: hit cap reached (500) while checking `ir`",
+            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/graph/GraphNode.kt: hit cap reached (500) while checking `IrTypeKey`",
+            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/graph/IrBindingGraph.kt: hit cap reached (500) while checking `declaration`",
+            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/graph/IrGraphGenerator.kt: hit cap reached (500) while checking `key`",
+            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/graph/IrGraphGenerator.kt: hit cap reached (500) while checking `IrTypeKey`",
+            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/graph/IrSuspendBindingValidator.kt: hit cap reached (500) while checking `parameters`",
+            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/graph/expressions/GraphExpressionGenerator.kt: hit cap reached (500) while checking `IrTypeKey`",
+            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/graph/expressions/GraphExpressionGenerator.kt: hit cap reached (500) while checking `IrTypeKey`"
+          ]
+        },
+        {
+          "id": "I3_rename_contract",
+          "passed": 20,
+          "total": 20,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I4_negative_control",
+          "passed": 56,
+          "total": 56,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I5_utf16_position_roundtrip",
+          "passed": 91,
+          "total": 91,
+          "failures": [],
+          "notes": []
+        }
+      ],
+      "lenient_strict_divergence": 0
+    },
+    "seed": 0,
+    "sample_fingerprint": "1b94835281259c37",
+    "completion_fingerprint": "d95e74183690a128",
+    "correctness_fingerprint": "2ac1aff220ff21c3",
+    "machine": "aarch64/macos/Apple M1 Max"
+  }
+}

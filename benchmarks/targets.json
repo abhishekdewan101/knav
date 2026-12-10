@@ -1,0 +1,161 @@
+{
+  "_comment": "Target ladder for the benchmark forcing function. The ratchet prevents regressions; these targets point at the next hole. Buckets are the four scored ones (types, calls, members, named_args). Update deliberately as capability grows.",
+  "repos": {
+    "nowinandroid": {
+      "score": 92.0,
+      "bottleneck": 90.0,
+      "buckets": {
+        "types": 93.0,
+        "calls": 92.0,
+        "members": 90.0,
+        "named_args": 94.0
+      },
+      "completion_top1": 75.0,
+      "completion_top5": 92.0
+    },
+    "synth250": {
+      "score": 100.0,
+      "bottleneck": 100.0,
+      "buckets": {
+        "types": 100.0,
+        "calls": 100.0,
+        "members": 100.0,
+        "named_args": 100.0
+      },
+      "completion_top1": 90.0,
+      "completion_top5": 100.0
+    },
+    "arrow": {
+      "score": 83.55,
+      "bottleneck": 75.21,
+      "buckets": {
+        "types": 87.72,
+        "calls": 81.82,
+        "members": 75.21,
+        "named_args": 89.45
+      },
+      "completion_top1": 42.75,
+      "completion_top5": 63.0
+    },
+    "catchup": {
+      "score": 90.87,
+      "bottleneck": 86.26,
+      "buckets": {
+        "types": 92.58,
+        "calls": 94.97,
+        "members": 86.26,
+        "named_args": 89.65
+      },
+      "completion_top1": 59.75,
+      "completion_top5": 83.5
+    },
+    "circuit": {
+      "score": 88.58,
+      "bottleneck": 78.79,
+      "buckets": {
+        "types": 97.34,
+        "calls": 80.5,
+        "members": 78.79,
+        "named_args": 97.69
+      },
+      "completion_top1": 65.5,
+      "completion_top5": 86.75
+    },
+    "coil": {
+      "score": 95.0,
+      "bottleneck": 91.56,
+      "buckets": {
+        "types": 98.0,
+        "calls": 98.0,
+        "members": 91.56,
+        "named_args": 98.0
+      },
+      "completion_top1": 72.0,
+      "completion_top5": 92.0
+    },
+    "detekt": {
+      "score": 74.61,
+      "bottleneck": 49.39,
+      "buckets": {
+        "types": 49.39,
+        "calls": 82.75,
+        "members": 73.21,
+        "named_args": 93.1
+      },
+      "completion_top1": 63.5,
+      "completion_top5": 81.0
+    },
+    "duckduckgo": {
+      "score": 92.62,
+      "bottleneck": 79.96,
+      "buckets": {
+        "types": 98.0,
+        "calls": 79.96,
+        "members": 89.14,
+        "named_args": 98.0
+      },
+      "completion_top1": 68.25,
+      "completion_top5": 85.75
+    },
+    "metro": {
+      "score": 83.91,
+      "bottleneck": 76.15,
+      "buckets": {
+        "types": 76.15,
+        "calls": 81.8,
+        "members": 80.42,
+        "named_args": 97.28
+      },
+      "completion_top1": 58.75,
+      "completion_top5": 74.25
+    },
+    "newpipe": {
+      "score": 85.09,
+      "bottleneck": 79.97,
+      "buckets": {
+        "types": 87.06,
+        "calls": 82.13,
+        "members": 79.97,
+        "named_args": 91.2
+      },
+      "completion_top1": 61.75,
+      "completion_top5": 81.75
+    },
+    "okhttp": {
+      "score": 88.38,
+      "bottleneck": 73.42,
+      "buckets": {
+        "types": 87.96,
+        "calls": 73.42,
+        "members": 88.04,
+        "named_args": 98.0
+      },
+      "completion_top1": 73.25,
+      "completion_top5": 88.25
+    },
+    "sqldelight": {
+      "score": 74.1,
+      "bottleneck": 70.28,
+      "buckets": {
+        "types": 73.23,
+        "calls": 77.85,
+        "members": 70.28,
+        "named_args": 75.06
+      },
+      "completion_top1": 60.0,
+      "completion_top5": 75.75
+    },
+    "thunderbird": {
+      "score": 92.52,
+      "bottleneck": 83.0,
+      "buckets": {
+        "types": 97.81,
+        "calls": 83.0,
+        "members": 87.87,
+        "named_args": 98.0
+      },
+      "completion_top1": 72.25,
+      "completion_top5": 88.0
+    }
+  }
+}

@@ -1,0 +1,279 @@
+{
+  "format_version": 1,
+  "machine": "aarch64/macos/Apple M1 Max",
+  "report": {
+    "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/thunderbird",
+    "modules": 157,
+    "files": 3865,
+    "decls": 39192,
+    "binary_classes": 20262,
+    "android_resources": 72681,
+    "cold_index_ms": 1395.1,
+    "warm_index_ms": 638.31,
+    "rss_mb": 389.02,
+    "resolution": {
+      "total_occurrences": 434446,
+      "resolved_total": 389103,
+      "resolution_pct": 89.56,
+      "workspace_hits": 199496,
+      "local_hits": 73910,
+      "binary_hits": 108286,
+      "android_res_hits": 7411,
+      "type_refs_total": 66788,
+      "type_refs_resolved": 62066,
+      "calls_total": 58117,
+      "calls_resolved": 45483,
+      "member_refs_total": 97478,
+      "member_refs_resolved": 80783,
+      "top_unresolved": [
+        [
+          "assertThat",
+          6987
+        ],
+        [
+          "isEqualTo",
+          4412
+        ],
+        [
+          "Test",
+          2110
+        ],
+        [
+          "Outcome",
+          1163
+        ],
+        [
+          "isInstanceOf",
+          958
+        ],
+        [
+          "prop",
+          715
+        ],
+        [
+          "Logger",
+          597
+        ],
+        [
+          "mock",
+          556
+        ],
+        [
+          "isTrue",
+          466
+        ],
+        [
+          "containsExactly",
+          450
+        ],
+        [
+          "TestLogger",
+          448
+        ],
+        [
+          "assertFailure",
+          381
+        ],
+        [
+          "verify",
+          372
+        ],
+        [
+          "isNotNull",
+          368
+        ],
+        [
+          "isFalse",
+          352
+        ],
+        [
+          "doReturn",
+          351
+        ],
+        [
+          "on",
+          347
+        ],
+        [
+          "hasSize",
+          304
+        ],
+        [
+          "module",
+          294
+        ],
+        [
+          "inject",
+          280
+        ]
+      ],
+      "buckets": {
+        "types": {
+          "total": 65711,
+          "resolved": 60989,
+          "pct": 92.81
+        },
+        "calls": {
+          "total": 57430,
+          "resolved": 44796,
+          "pct": 78.0
+        },
+        "members": {
+          "total": 97475,
+          "resolved": 80780,
+          "pct": 82.87
+        },
+        "named_args": {
+          "total": 40144,
+          "resolved": 38692,
+          "pct": 96.38
+        },
+        "refs": {
+          "total": 63830,
+          "resolved": 60963,
+          "pct": 95.51
+        },
+        "imports": {
+          "total": 35946,
+          "resolved": 28973,
+          "pct": 80.6
+        }
+      },
+      "score": {
+        "score_version": 1,
+        "knav_score": 87.52,
+        "bottleneck": 78.0,
+        "bottleneck_bucket": "calls",
+        "contributing_buckets": [
+          "types",
+          "calls",
+          "members",
+          "named_args"
+        ]
+      }
+    },
+    "completion": {
+      "queries": 400,
+      "top1_hits": 249,
+      "top5_hits": 332,
+      "any_hits": 352,
+      "top1_pct": 62.25,
+      "top5_pct": 83.0,
+      "any_pct": 88.0,
+      "mrr": 0.704,
+      "latency": {
+        "count": 400,
+        "p50_ms": 0.864,
+        "p95_ms": 1.592,
+        "p99_ms": 2.012,
+        "max_ms": 11.492
+      },
+      "sample_misses": [
+        "MemberCall:isNull (prefix=isN)",
+        "Call:single (prefix=sin)",
+        "MemberCall:getResourceEntryName (prefix=get)",
+        "SimpleRef:targetCompatibility (prefix=tar)",
+        "MemberCall:contains (prefix=con)",
+        "MemberAccess:level1 (prefix=lev)",
+        "MemberAccess:Refresh (prefix=Ref)",
+        "Call:transition (prefix=tra)",
+        "MemberAccess:backend (prefix=bac)",
+        "MemberCall:isEnabled (prefix=isE)",
+        "MemberCall:isNotNull (prefix=isN)",
+        "Call:isNotValid (prefix=isN)",
+        "MemberCall:isEqualTo (prefix=isE)",
+        "Call:item (prefix=it)",
+        "MemberCall:create (prefix=cre)"
+      ]
+    },
+    "definition": {
+      "count": 250,
+      "p50_ms": 0.024,
+      "p95_ms": 1.449,
+      "p99_ms": 2.152,
+      "max_ms": 2.758
+    },
+    "references": {
+      "count": 200,
+      "p50_ms": 0.157,
+      "p95_ms": 4.342,
+      "p99_ms": 11.901,
+      "max_ms": 17.182
+    },
+    "hover": {
+      "count": 250,
+      "p50_ms": 0.013,
+      "p95_ms": 0.089,
+      "p99_ms": 0.112,
+      "max_ms": 0.203
+    },
+    "workspace_symbol": {
+      "count": 100,
+      "p50_ms": 0.477,
+      "p95_ms": 0.768,
+      "p99_ms": 0.911,
+      "max_ms": 1.031
+    },
+    "document_symbol": {
+      "count": 100,
+      "p50_ms": 0.009,
+      "p95_ms": 0.032,
+      "p99_ms": 0.042,
+      "max_ms": 0.043
+    },
+    "incremental_edit": {
+      "count": 100,
+      "p50_ms": 0.694,
+      "p95_ms": 4.687,
+      "p99_ms": 11.408,
+      "max_ms": 14.371
+    },
+    "invariants": {
+      "invariants": [
+        {
+          "id": "I1_strict_definition_roundtrip",
+          "passed": 60,
+          "total": 60,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I2_reference_completeness",
+          "passed": 59,
+          "total": 60,
+          "failures": [
+            "core/common/src/commonTest/kotlin/net/thunderbird/core/common/state/StateMachineTest.kt: `State` missing=15 checked=438 first=core/featureflag/src/commonMain/kotlin/net/thunderbird/core/featureflag/ui/RemoteFeatureFlagScreen.kt:85:39"
+          ],
+          "notes": []
+        },
+        {
+          "id": "I3_rename_contract",
+          "passed": 20,
+          "total": 20,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I4_negative_control",
+          "passed": 29,
+          "total": 29,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I5_utf16_position_roundtrip",
+          "passed": 10,
+          "total": 10,
+          "failures": [],
+          "notes": []
+        }
+      ],
+      "lenient_strict_divergence": 0
+    },
+    "seed": 0,
+    "sample_fingerprint": "1564e60ce756fcc2",
+    "completion_fingerprint": "e136577cf77c8242",
+    "correctness_fingerprint": "f781c98eb20f7ad2",
+    "machine": "aarch64/macos/Apple M1 Max"
+  }
+}

@@ -1,0 +1,307 @@
+{
+  "format_version": 1,
+  "machine": "aarch64/macos/Apple M1 Max",
+  "report": {
+    "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/arrow",
+    "modules": 37,
+    "files": 776,
+    "decls": 8115,
+    "binary_classes": 24665,
+    "android_resources": 0,
+    "cold_index_ms": 1210.82,
+    "warm_index_ms": 191.69,
+    "rss_mb": 239.75,
+    "resolution": {
+      "total_occurrences": 159106,
+      "resolved_total": 137837,
+      "resolution_pct": 86.63,
+      "workspace_hits": 31549,
+      "local_hits": 79663,
+      "binary_hits": 26625,
+      "android_res_hits": 0,
+      "type_refs_total": 60721,
+      "type_refs_resolved": 57110,
+      "calls_total": 16260,
+      "calls_resolved": 12771,
+      "member_refs_total": 25306,
+      "member_refs_resolved": 17767,
+      "top_unresolved": [
+        [
+          "Arb",
+          3733
+        ],
+        [
+          "shouldBe",
+          2240
+        ],
+        [
+          "Test",
+          2077
+        ],
+        [
+          "int",
+          1265
+        ],
+        [
+          "checkAll",
+          1055
+        ],
+        [
+          "callsInPlace",
+          996
+        ],
+        [
+          "contract",
+          392
+        ],
+        [
+          "boolean",
+          193
+        ],
+        [
+          "value",
+          160
+        ],
+        [
+          "arrow",
+          151
+        ],
+        [
+          "core",
+          146
+        ],
+        [
+          "shouldStartWith",
+          119
+        ],
+        [
+          "long",
+          106
+        ],
+        [
+          "curried",
+          88
+        ],
+        [
+          "this@parZip",
+          88
+        ],
+        [
+          "focus",
+          86
+        ],
+        [
+          "plus",
+          86
+        ],
+        [
+          "holdsIn",
+          81
+        ],
+        [
+          "writeValueAsString",
+          80
+        ],
+        [
+          "orNull",
+          75
+        ]
+      ],
+      "buckets": {
+        "types": {
+          "total": 20899,
+          "resolved": 17288,
+          "pct": 82.72
+        },
+        "calls": {
+          "total": 15049,
+          "resolved": 11560,
+          "pct": 76.82
+        },
+        "members": {
+          "total": 25306,
+          "resolved": 17767,
+          "pct": 70.21
+        },
+        "named_args": {
+          "total": 1183,
+          "resolved": 999,
+          "pct": 84.45
+        },
+        "refs": {
+          "total": 11890,
+          "resolved": 7538,
+          "pct": 63.4
+        },
+        "imports": {
+          "total": 5116,
+          "resolved": 3022,
+          "pct": 59.07
+        }
+      },
+      "score": {
+        "score_version": 1,
+        "knav_score": 78.55,
+        "bottleneck": 70.21,
+        "bottleneck_bucket": "members",
+        "contributing_buckets": [
+          "types",
+          "calls",
+          "members",
+          "named_args"
+        ]
+      }
+    },
+    "completion": {
+      "queries": 400,
+      "top1_hits": 131,
+      "top5_hits": 232,
+      "any_hits": 295,
+      "top1_pct": 32.75,
+      "top5_pct": 58.0,
+      "any_pct": 73.75,
+      "mrr": 0.438,
+      "latency": {
+        "count": 400,
+        "p50_ms": 0.254,
+        "p95_ms": 2.515,
+        "p99_ms": 4.698,
+        "max_ms": 4.961
+      },
+      "sample_misses": [
+        "SimpleRef:new (prefix=n)",
+        "MemberCall:holdsIn (prefix=hol)",
+        "Call:callsInPlace (prefix=cal)",
+        "Call:callsInPlace (prefix=cal)",
+        "MemberCall:shouldNotBeNull (prefix=sho)",
+        "MemberCall:int (prefix=i)",
+        "MemberCall:forEach (prefix=for)",
+        "MemberCall:zip (prefix=z)",
+        "MemberCall:onNone (prefix=onN)",
+        "MemberCall:map (prefix=m)",
+        "MemberCall:int (prefix=i)",
+        "MemberCall:int (prefix=i)",
+        "MemberCall:getOrNull (prefix=get)",
+        "MemberCall:either (prefix=eit)",
+        "MemberCall:forEach (prefix=for)"
+      ]
+    },
+    "definition": {
+      "count": 250,
+      "p50_ms": 0.039,
+      "p95_ms": 2.25,
+      "p99_ms": 2.514,
+      "max_ms": 2.716
+    },
+    "references": {
+      "count": 200,
+      "p50_ms": 0.201,
+      "p95_ms": 32.203,
+      "p99_ms": 68.923,
+      "max_ms": 567.124
+    },
+    "hover": {
+      "count": 250,
+      "p50_ms": 0.026,
+      "p95_ms": 0.143,
+      "p99_ms": 0.273,
+      "max_ms": 2.493
+    },
+    "workspace_symbol": {
+      "count": 100,
+      "p50_ms": 0.237,
+      "p95_ms": 0.397,
+      "p99_ms": 0.432,
+      "max_ms": 0.437
+    },
+    "document_symbol": {
+      "count": 100,
+      "p50_ms": 0.021,
+      "p95_ms": 0.395,
+      "p99_ms": 0.417,
+      "max_ms": 0.43
+    },
+    "incremental_edit": {
+      "count": 100,
+      "p50_ms": 0.841,
+      "p95_ms": 7.55,
+      "p99_ms": 10.442,
+      "max_ms": 12.48
+    },
+    "invariants": {
+      "invariants": [
+        {
+          "id": "I1_strict_definition_roundtrip",
+          "passed": 59,
+          "total": 60,
+          "failures": [
+            "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/Sequence.kt:203:20 `this@zip` def_ok=true in_refs=false"
+          ],
+          "notes": []
+        },
+        {
+          "id": "I2_reference_completeness",
+          "passed": 48,
+          "total": 60,
+          "failures": [
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: `Either` missing=20 checked=500 first=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt:494:34",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: `Either` missing=20 checked=500 first=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt:494:34",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: `Either` missing=20 checked=500 first=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt:494:34",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IorTest.kt: `Ior` missing=26 checked=500 first=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt:55:34",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/IorAccumulateSpec.kt: `Ior` missing=26 checked=500 first=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt:55:34",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/IorSpec.kt: `Ior` missing=26 checked=500 first=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt:55:34",
+            "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-map-06.kt: `Ior` missing=26 checked=500 first=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt:55:34",
+            "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/Sequence.kt: `zip` missing=1 checked=422 first=arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/Sequence.kt:203:25",
+            "arrow-libs/core/arrow-eval/src/commonTest/kotlin/arrow/eval/EvalTest.kt: `Eval` missing=4 checked=247 first=arrow-libs/core/arrow-eval/src/commonMain/kotlin/arrow/eval/Eval.kt:270:50",
+            "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ParZip6Test.kt: `shouldBeTypeOf` missing=1 checked=177 first=arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/KotestInlineUtils.kt:17:28"
+          ],
+          "notes": [
+            "arrow-libs/core/arrow-atomic/src/commonMain/kotlin/arrow/atomic/AtomicLong.kt: hit cap reached (500) while checking `value`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Either`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `value`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Right`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: hit cap reached (500) while checking `Either`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: hit cap reached (500) while checking `Either`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/NonEmptyList.kt: hit cap reached (500) while checking `NonEmptyList`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/Builders.kt: hit cap reached (500) while checking `raise`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/RaiseAccumulate.kt: hit cap reached (500) while checking `NonEmptyList`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/context/Builders.kt: hit cap reached (500) while checking `NonEmptyList`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IorTest.kt: hit cap reached (500) while checking `Ior`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/EffectSpec.kt: hit cap reached (500) while checking `raise`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/IorAccumulateSpec.kt: hit cap reached (500) while checking `Ior`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/IorSpec.kt: hit cap reached (500) while checking `Ior`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/StructuredConcurrencySpec.kt: hit cap reached (500) while checking `ExitCase`",
+            "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-map-06.kt: hit cap reached (500) while checking `Ior`"
+          ]
+        },
+        {
+          "id": "I3_rename_contract",
+          "passed": 18,
+          "total": 18,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I4_negative_control",
+          "passed": 36,
+          "total": 36,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I5_utf16_position_roundtrip",
+          "passed": 12,
+          "total": 12,
+          "failures": [],
+          "notes": []
+        }
+      ],
+      "lenient_strict_divergence": 0
+    },
+    "seed": 0,
+    "sample_fingerprint": "7caae25baebaeb44",
+    "completion_fingerprint": "01bfb6692b27adfe",
+    "correctness_fingerprint": "5c8fae75561fa592",
+    "machine": "aarch64/macos/Apple M1 Max"
+  }
+}

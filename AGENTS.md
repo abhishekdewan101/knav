@@ -193,9 +193,29 @@ cargo test -p knav-binary                                   # Bytecode + Kotlin 
 Stages:
 1. `cargo test --workspace` (zero warnings, all tests pass)
 2. `cargo build --release`
-3. `.bench/nowinandroid` ground-truth verification (9/9) + performance/accuracy gate (`benchmarks/nowinandroid_gate.json`)
+3. `.bench/nowinandroid` ground-truth verification (9/9) + performance/accuracy gate (`benchmarks/nowinandroid_gate.json`) + **ratchet** (`benchmarks/baseline/nowinandroid.json`)
 4. Generate 250-module synthetic Compose/Java/Android monorepo in `.bench/synth250`
-5. `.bench/synth250` ground-truth verification (7/7) + scale gate (`benchmarks/synth250_gate.json`)
+5. `.bench/synth250` ground-truth verification (13/13) + scale gate (`benchmarks/synth250_gate.json`) + **ratchet** (`benchmarks/baseline/synth250.json`)
+
+### Benchmark & ratchet (the forcing function)
+`knav bench` reports four scored buckets (`types`, `calls`, `members`, `named_args`), the
+**KNAV Score** (their equal-weight mean), the bottleneck (their min), completion top1/top5/MRR,
+and named correctness invariants (`I1`-`I5`). The headline is never the legacy micro-averaged
+`resolution_pct` - that field is kept only for the old gate files.
+
+- `benchmarks/baseline/<repo>.json` is the recorded baseline. `--ratchet <baseline>` fails on
+  any regression (bucket -0.25pp, score -0.25, completion -2pp, MRR -0.02, or losing a single
+  invariant pass).
+- `benchmarks/targets.json` is the target ladder; every check prints the gap table and the
+  next target.
+- After a real improvement: `knav bench <root> --queries 250 --ratchet <baseline> --update`.
+  `--update` is monotone and refuses to lower a number without `--force` - never use
+  `--force` without a written reason in the commit message.
+- Never edit a baseline by hand; never delete an invariant from the report to make the
+  ratchet pass. If an invariant is genuinely wrong, fix it in `bench.rs` with a test.
+- Corpus repos are pinned in `benchmarks/corpus.lock.json`; ground truth and baselines are
+  only valid for those revisions.
+- Full reference: [`benchmarks/README.md`](benchmarks/README.md).
 
 ### Reinstalling binaries & Zed highlights locally (macOS ARM64)
 ```bash

@@ -1,0 +1,283 @@
+{
+  "format_version": 1,
+  "machine": "aarch64/macos/Apple M1 Max",
+  "report": {
+    "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/coil",
+    "modules": 29,
+    "files": 474,
+    "decls": 4524,
+    "binary_classes": 30409,
+    "android_resources": 44,
+    "cold_index_ms": 1230.34,
+    "warm_index_ms": 217.42,
+    "rss_mb": 219.23,
+    "resolution": {
+      "total_occurrences": 50750,
+      "resolved_total": 47352,
+      "resolution_pct": 93.3,
+      "workspace_hits": 22187,
+      "local_hits": 9602,
+      "binary_hits": 15318,
+      "android_res_hits": 245,
+      "type_refs_total": 8336,
+      "type_refs_resolved": 7777,
+      "calls_total": 6730,
+      "calls_resolved": 6376,
+      "member_refs_total": 11713,
+      "member_refs_resolved": 10139,
+      "top_unresolved": [
+        [
+          "Test",
+          365
+        ],
+        [
+          "setContent",
+          61
+        ],
+        [
+          "build",
+          53
+        ],
+        [
+          "FakeFileSystem",
+          46
+        ],
+        [
+          "toInt",
+          46
+        ],
+        [
+          "source",
+          45
+        ],
+        [
+          "onNodeWithTag",
+          41
+        ],
+        [
+          "captureToImage",
+          37
+        ],
+        [
+          "Lifecycle",
+          35
+        ],
+        [
+          "bitmap",
+          35
+        ],
+        [
+          "AtomicInt",
+          34
+        ],
+        [
+          "assets",
+          34
+        ],
+        [
+          "assertIsDisplayed",
+          32
+        ],
+        [
+          "image",
+          27
+        ],
+        [
+          "decodeBitmapAsset",
+          26
+        ],
+        [
+          "MockResponse",
+          24
+        ],
+        [
+          "dataSource",
+          24
+        ],
+        [
+          "resources",
+          24
+        ],
+        [
+          "readAll",
+          23
+        ],
+        [
+          "index",
+          22
+        ]
+      ],
+      "buckets": {
+        "types": {
+          "total": 8137,
+          "resolved": 7578,
+          "pct": 93.13
+        },
+        "calls": {
+          "total": 6669,
+          "resolved": 6315,
+          "pct": 94.69
+        },
+        "members": {
+          "total": 11709,
+          "resolved": 10135,
+          "pct": 86.56
+        },
+        "named_args": {
+          "total": 2691,
+          "resolved": 2598,
+          "pct": 96.54
+        },
+        "refs": {
+          "total": 7292,
+          "resolved": 6907,
+          "pct": 94.72
+        },
+        "imports": {
+          "total": 4650,
+          "resolved": 4217,
+          "pct": 90.69
+        }
+      },
+      "score": {
+        "score_version": 1,
+        "knav_score": 92.73,
+        "bottleneck": 86.56,
+        "bottleneck_bucket": "members",
+        "contributing_buckets": [
+          "types",
+          "calls",
+          "members",
+          "named_args"
+        ]
+      }
+    },
+    "completion": {
+      "queries": 400,
+      "top1_hits": 248,
+      "top5_hits": 348,
+      "any_hits": 362,
+      "top1_pct": 62.0,
+      "top5_pct": 87.0,
+      "any_pct": 90.5,
+      "mrr": 0.724,
+      "latency": {
+        "count": 400,
+        "p50_ms": 0.238,
+        "p95_ms": 0.507,
+        "p99_ms": 0.623,
+        "max_ms": 0.701
+      },
+      "sample_misses": [
+        "SimpleRef:executable (prefix=exe)",
+        "MemberCall:set (prefix=s)",
+        "MemberAccess:value (prefix=va)",
+        "MemberCall:onNodeWithTag (prefix=onN)",
+        "SimpleRef:size (prefix=si)",
+        "MemberCall:onNodeWithTag (prefix=onN)",
+        "MemberCall:assertIsDisplayed (prefix=ass)",
+        "MemberCall:setContent (prefix=set)",
+        "NamedArg:modifier = (prefix=mod)",
+        "NamedArg:painter = (prefix=pai)",
+        "MemberCall:setContent (prefix=set)",
+        "MemberCall:assertWidthIsEqualTo (prefix=ass)",
+        "MemberCall:hashCode (prefix=has)",
+        "MemberAccess:scenario (prefix=sce)",
+        "MemberCall:isContactPhotoUri (prefix=isC)"
+      ]
+    },
+    "definition": {
+      "count": 250,
+      "p50_ms": 0.02,
+      "p95_ms": 1.45,
+      "p99_ms": 2.561,
+      "max_ms": 5.154
+    },
+    "references": {
+      "count": 200,
+      "p50_ms": 0.13,
+      "p95_ms": 1.36,
+      "p99_ms": 2.558,
+      "max_ms": 3.297
+    },
+    "hover": {
+      "count": 250,
+      "p50_ms": 0.008,
+      "p95_ms": 0.093,
+      "p99_ms": 0.154,
+      "max_ms": 0.229
+    },
+    "workspace_symbol": {
+      "count": 100,
+      "p50_ms": 0.166,
+      "p95_ms": 0.296,
+      "p99_ms": 0.307,
+      "max_ms": 0.341
+    },
+    "document_symbol": {
+      "count": 100,
+      "p50_ms": 0.013,
+      "p95_ms": 0.056,
+      "p99_ms": 0.06,
+      "max_ms": 0.07
+    },
+    "incremental_edit": {
+      "count": 100,
+      "p50_ms": 0.624,
+      "p95_ms": 3.524,
+      "p99_ms": 6.742,
+      "max_ms": 8.211
+    },
+    "invariants": {
+      "invariants": [
+        {
+          "id": "I1_strict_definition_roundtrip",
+          "passed": 59,
+          "total": 60,
+          "failures": [
+            "coil-core/src/androidHostTest/kotlin/coil3/drawable/CrossfadeDrawableTest.kt:96:34 `intrinsicHeight` def_ok=true in_refs=false"
+          ],
+          "notes": []
+        },
+        {
+          "id": "I2_reference_completeness",
+          "passed": 59,
+          "total": 60,
+          "failures": [
+            "coil-core/src/androidDeviceTest/kotlin/coil3/util/SystemCallbacksTest.kt: `AndroidSystemCallbacks` missing=2 checked=8 first=coil-core/src/androidMain/kotlin/coil3/util/SystemCallbacks.kt:115:66"
+          ],
+          "notes": [
+            "coil-compose-core/src/commonMain/kotlin/coil3/compose/AsyncImagePainter.kt: hit cap reached (500) while checking `request`"
+          ]
+        },
+        {
+          "id": "I3_rename_contract",
+          "passed": 15,
+          "total": 15,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I4_negative_control",
+          "passed": 25,
+          "total": 25,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I5_utf16_position_roundtrip",
+          "passed": 14,
+          "total": 14,
+          "failures": [],
+          "notes": []
+        }
+      ],
+      "lenient_strict_divergence": 0
+    },
+    "seed": 0,
+    "sample_fingerprint": "6e808094f483a5c6",
+    "completion_fingerprint": "a63e765022912141",
+    "correctness_fingerprint": "e0bb963cbdd7cc96",
+    "machine": "aarch64/macos/Apple M1 Max"
+  }
+}

@@ -1,17 +1,155 @@
 use anyhow::{bail, Result};
-use knav_index::{BuildOptions, WorkspaceIndex};
+use knav_index::{BuildOptions, FileId, WorkspaceIndex};
 use knav_lsp::{path_to_uri, LspEngine};
-use knav_resolve::{complete_at, resolve_occurrence, ResolvedTarget};
-use knav_syntax::OccKind;
+use knav_resolve::{
+    complete_at, find_references_for_decl, plan_rename, resolve_at_with_mode, resolve_occurrence,
+    resolve_occurrence_with_mode, ResolveMode, ResolvedTarget,
+};
+use knav_syntax::{OccKind, Symbol, TextSpan};
 use lsp_types::*;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+// ---------------------------------------------------------------------------
+// Metric types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+pub struct BucketStat {
+    pub total: usize,
+    pub resolved: usize,
+    pub pct: f64,
+}
+
+impl BucketStat {
+    fn finish(&mut self) {
+        self.pct = if self.total == 0 {
+            0.0
+        } else {
+            round2((self.resolved as f64 / self.total as f64) * 100.0)
+        };
+    }
+}
+
+/// Fixed bucket order, shared by the parallel accumulation and the score.
+pub const BUCKET_NAMES: [&str; 6] = ["types", "calls", "members", "named_args", "refs", "imports"];
+
+fn bucket_index(kind: OccKind) -> Option<usize> {
+    match kind {
+        OccKind::DeclName => None,
+        OccKind::TypeRef | OccKind::SupertypeRef | OccKind::AnnotationRef => Some(0),
+        OccKind::Call => Some(1),
+        OccKind::MemberCall | OccKind::MemberAccess | OccKind::CallableRef => Some(2),
+        OccKind::NamedArg => Some(3),
+        OccKind::ImportRef => Some(5),
+        OccKind::SimpleRef => Some(4),
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BucketSet {
+    pub types: BucketStat,
+    pub calls: BucketStat,
+    pub members: BucketStat,
+    pub named_args: BucketStat,
+    pub refs: BucketStat,
+    pub imports: BucketStat,
+}
+
+impl BucketSet {
+    fn from_array(a: &[BucketStat; 6]) -> Self {
+        Self {
+            types: a[0],
+            calls: a[1],
+            members: a[2],
+            named_args: a[3],
+            refs: a[4],
+            imports: a[5],
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<f64> {
+        Some(match name {
+            "types" => self.types.pct,
+            "calls" => self.calls.pct,
+            "members" => self.members.pct,
+            "named_args" => self.named_args.pct,
+            "refs" => self.refs.pct,
+            "imports" => self.imports.pct,
+            _ => return None,
+        })
+    }
+
+    fn scored(&self) -> Vec<(&'static str, f64, usize)> {
+        let all = [
+            (BUCKET_NAMES[0], self.types),
+            (BUCKET_NAMES[1], self.calls),
+            (BUCKET_NAMES[2], self.members),
+            (BUCKET_NAMES[3], self.named_args),
+        ];
+        all.into_iter()
+            .map(|(n, s)| (n, s.pct, s.total))
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScoreSummary {
+    pub score_version: u32,
+    /// Equal-weight mean of the scored buckets that have at least one occurrence.
+    pub knav_score: f64,
+    /// Minimum scored bucket rate: the next hole to attack.
+    pub bottleneck: f64,
+    pub bottleneck_bucket: String,
+    pub contributing_buckets: Vec<String>,
+}
+
+impl Default for ScoreSummary {
+    fn default() -> Self {
+        Self {
+            score_version: 1,
+            knav_score: 0.0,
+            bottleneck: 0.0,
+            bottleneck_bucket: "none".to_string(),
+            contributing_buckets: Vec::new(),
+        }
+    }
+}
+
+fn score_from_buckets(b: &BucketSet) -> ScoreSummary {
+    let items: Vec<(&str, f64)> = b
+        .scored()
+        .into_iter()
+        .filter(|(_, _, n)| *n > 0)
+        .map(|(n, p, _)| (n, p))
+        .collect();
+    let score = if items.is_empty() {
+        0.0
+    } else {
+        items.iter().map(|(_, p)| p).sum::<f64>() / items.len() as f64
+    };
+    let (bb, bp) = items
+        .iter()
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(n, p)| (n.to_string(), *p))
+        .unwrap_or_else(|| ("none".to_string(), 0.0));
+    ScoreSummary {
+        score_version: 1,
+        knav_score: round2(score),
+        bottleneck: round2(bp),
+        bottleneck_bucket: bb,
+        contributing_buckets: items.iter().map(|(n, _)| n.to_string()).collect(),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolutionStats {
+    // Legacy, micro-averaged coverage over every non-DeclName occurrence (imports and
+    // locals included). Unchanged on purpose: existing gate files enforce it.
     pub total_occurrences: usize,
     pub resolved_total: usize,
     pub resolution_pct: f64,
@@ -26,6 +164,11 @@ pub struct ResolutionStats {
     pub member_refs_total: usize,
     pub member_refs_resolved: usize,
     pub top_unresolved: Vec<(String, usize)>,
+    // New: per-kind buckets. Rates are Lenient-mode (matches go-to-definition).
+    #[serde(default)]
+    pub buckets: BucketSet,
+    #[serde(default)]
+    pub score: Option<ScoreSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +180,18 @@ pub struct LatencySummary {
     pub max_ms: f64,
 }
 
+impl Default for LatencySummary {
+    fn default() -> Self {
+        Self {
+            count: 0,
+            p50_ms: 0.0,
+            p95_ms: 0.0,
+            p99_ms: 0.0,
+            max_ms: 0.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompletionStats {
     pub queries: usize,
@@ -46,9 +201,30 @@ pub struct CompletionStats {
     pub top1_pct: f64,
     pub top5_pct: f64,
     pub any_pct: f64,
+    #[serde(default)]
+    pub mrr: f64,
     pub latency: LatencySummary,
     #[serde(default)]
     pub sample_misses: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InvariantStat {
+    pub id: String,
+    pub passed: usize,
+    pub total: usize,
+    #[serde(default)]
+    pub failures: Vec<String>,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InvariantReport {
+    pub invariants: Vec<InvariantStat>,
+    /// Lenient/Strict disagreement on sampled occurrences (reported, never failed).
+    #[serde(default)]
+    pub lenient_strict_divergence: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +237,7 @@ pub struct BenchmarkReport {
     pub android_resources: usize,
     pub cold_index_ms: f64,
     pub warm_index_ms: f64,
+    /// Warm resident RSS, measured right after the warm index and before any query.
     pub rss_mb: f64,
     pub resolution: ResolutionStats,
     pub completion: CompletionStats,
@@ -70,9 +247,21 @@ pub struct BenchmarkReport {
     pub workspace_symbol: LatencySummary,
     pub document_symbol: LatencySummary,
     pub incremental_edit: LatencySummary,
+    #[serde(default)]
+    pub invariants: InvariantReport,
+    #[serde(default)]
+    pub seed: u64,
+    #[serde(default)]
+    pub sample_fingerprint: String,
+    #[serde(default)]
+    pub completion_fingerprint: String,
+    #[serde(default)]
+    pub correctness_fingerprint: String,
+    #[serde(default)]
+    pub machine: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RegressionThresholds {
     pub max_cold_index_ms: Option<f64>,
     pub max_warm_index_ms: Option<f64>,
@@ -84,141 +273,449 @@ pub struct RegressionThresholds {
     pub max_edit_p95_ms: Option<f64>,
     pub min_completion_top5_pct: Option<f64>,
     pub max_completion_p95_ms: Option<f64>,
+    // v2 (all optional: existing gate files stay valid)
+    #[serde(default)]
+    pub min_score: Option<f64>,
+    #[serde(default)]
+    pub min_types_pct: Option<f64>,
+    #[serde(default)]
+    pub min_calls_pct: Option<f64>,
+    #[serde(default)]
+    pub min_members_pct: Option<f64>,
+    #[serde(default)]
+    pub min_named_args_pct: Option<f64>,
+    #[serde(default)]
+    pub min_completion_top1_pct: Option<f64>,
+    #[serde(default)]
+    pub min_completion_mrr: Option<f64>,
+    #[serde(default)]
+    pub min_invariant_rate: Option<f64>,
+}
+
+// ---------------------------------------------------------------------------
+// Resolution statistics
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct FileStats {
+    total: usize,
+    resolved: usize,
+    ws: usize,
+    loc: usize,
+    bin: usize,
+    ares: usize,
+    ty_t: usize,
+    ty_r: usize,
+    call_t: usize,
+    call_r: usize,
+    mem_t: usize,
+    mem_r: usize,
+    buckets: [BucketStat; 6],
+    unres: FxHashMap<String, usize>,
 }
 
 pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
-    let per_file: Vec<(usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, FxHashMap<String, usize>)> =
-        idx.files
-            .par_iter()
-            .map(|f| {
-                let mut total = 0usize;
-                let mut resolved = 0usize;
-                let mut ws = 0usize;
-                let mut loc = 0usize;
-                let mut bin = 0usize;
-                let mut ares = 0usize;
-                let mut ty_t = 0usize;
-                let mut ty_r = 0usize;
-                let mut call_t = 0usize;
-                let mut call_r = 0usize;
-                let mut mem_t = 0usize;
-                let mut mem_r = 0usize;
-                let mut unres: FxHashMap<String, usize> = FxHashMap::default();
-
-                for occ in &f.summary.occurrences {
-                    if occ.kind == OccKind::DeclName {
-                        continue;
+    let per_file: Vec<FileStats> = idx
+        .files
+        .par_iter()
+        .map(|f| {
+            let mut s = FileStats::default();
+            for occ in &f.summary.occurrences {
+                if occ.kind == OccKind::DeclName {
+                    continue;
+                }
+                s.total += 1;
+                match occ.kind {
+                    OccKind::TypeRef | OccKind::SupertypeRef | OccKind::AnnotationRef => {
+                        s.ty_t += 1
                     }
-                    total += 1;
+                    OccKind::Call => s.call_t += 1,
+                    OccKind::MemberCall | OccKind::MemberAccess | OccKind::CallableRef => {
+                        s.mem_t += 1
+                    }
+                    _ => {}
+                }
+
+                let target = resolve_occurrence(idx, f.id, occ);
+                let is_local = matches!(
+                    &target,
+                    Some(ResolvedTarget::LocalVar { .. }) | Some(ResolvedTarget::TypeParam { .. })
+                );
+                let bi = bucket_index(occ.kind);
+                if let Some(bi) = bi {
+                    if !is_local {
+                        s.buckets[bi].total += 1;
+                    }
+                }
+
+                if let Some(target) = target {
+                    s.resolved += 1;
                     match occ.kind {
-                        OccKind::TypeRef | OccKind::SupertypeRef | OccKind::AnnotationRef => {
-                            ty_t += 1
-                        }
-                        OccKind::Call => call_t += 1,
+                        OccKind::TypeRef
+                        | OccKind::SupertypeRef
+                        | OccKind::AnnotationRef => s.ty_r += 1,
+                        OccKind::Call => s.call_r += 1,
                         OccKind::MemberCall | OccKind::MemberAccess | OccKind::CallableRef => {
-                            mem_t += 1
+                            s.mem_r += 1
                         }
                         _ => {}
                     }
-
-                    if let Some(target) = resolve_occurrence(idx, f.id, occ) {
-                        resolved += 1;
-                        match occ.kind {
-                            OccKind::TypeRef | OccKind::SupertypeRef | OccKind::AnnotationRef => {
-                                ty_r += 1
-                            }
-                            OccKind::Call => call_r += 1,
-                            OccKind::MemberCall | OccKind::MemberAccess | OccKind::CallableRef => {
-                                mem_r += 1
-                            }
-                            _ => {}
+                    match target {
+                        ResolvedTarget::WorkspaceDecl(_) | ResolvedTarget::NamedParam { .. } => {
+                            s.ws += 1
                         }
-                        match target {
-                            ResolvedTarget::WorkspaceDecl(_) | ResolvedTarget::NamedParam { .. } => {
-                                ws += 1
-                            }
-                            ResolvedTarget::LocalVar { .. } => loc += 1,
-                            ResolvedTarget::TypeParam { .. } => loc += 1,
-                            ResolvedTarget::BinarySymbol { .. } => bin += 1,
-                            ResolvedTarget::AndroidResource { .. } => ares += 1,
-                            ResolvedTarget::AndroidNamespace { .. } => ares += 1,
+                        ResolvedTarget::LocalVar { .. } | ResolvedTarget::TypeParam { .. } => {
+                            s.loc += 1
                         }
-                    } else {
-                        *unres.entry(occ.name.to_string()).or_insert(0) += 1;
+                        ResolvedTarget::BinarySymbol { .. } => s.bin += 1,
+                        ResolvedTarget::AndroidResource { .. }
+                        | ResolvedTarget::AndroidNamespace { .. } => s.ares += 1,
                     }
+                    if let Some(bi) = bi {
+                        if !is_local {
+                            s.buckets[bi].resolved += 1;
+                        }
+                    }
+                } else {
+                    *s.unres.entry(occ.name.to_string()).or_insert(0) += 1;
                 }
-                (
-                    total, resolved, ws, loc, bin, ares, ty_t, ty_r, call_t, call_r, mem_t, mem_r,
-                    unres,
-                )
-            })
-            .collect();
+            }
+            s
+        })
+        .collect();
 
-    let mut total = 0;
-    let mut resolved = 0;
-    let mut ws = 0;
-    let mut loc = 0;
-    let mut bin = 0;
-    let mut ares = 0;
-    let mut ty_t = 0;
-    let mut ty_r = 0;
-    let mut call_t = 0;
-    let mut call_r = 0;
-    let mut mem_t = 0;
-    let mut mem_r = 0;
-    let mut unres_all: FxHashMap<String, usize> = FxHashMap::default();
-
-    for (t, r, w, l, b, a, tt, tr, ct, cr, mt, mr, u) in per_file {
-        total += t;
-        resolved += r;
-        ws += w;
-        loc += l;
-        bin += b;
-        ares += a;
-        ty_t += tt;
-        ty_r += tr;
-        call_t += ct;
-        call_r += cr;
-        mem_t += mt;
-        mem_r += mr;
-        for (k, v) in u {
-            *unres_all.entry(k).or_insert(0) += v;
+    let mut agg = FileStats::default();
+    for s in per_file {
+        agg.total += s.total;
+        agg.resolved += s.resolved;
+        agg.ws += s.ws;
+        agg.loc += s.loc;
+        agg.bin += s.bin;
+        agg.ares += s.ares;
+        agg.ty_t += s.ty_t;
+        agg.ty_r += s.ty_r;
+        agg.call_t += s.call_t;
+        agg.call_r += s.call_r;
+        agg.mem_t += s.mem_t;
+        agg.mem_r += s.mem_r;
+        for i in 0..6 {
+            agg.buckets[i].total += s.buckets[i].total;
+            agg.buckets[i].resolved += s.buckets[i].resolved;
+        }
+        for (k, v) in s.unres {
+            *agg.unres.entry(k).or_insert(0) += v;
         }
     }
 
-    let mut top_unresolved: Vec<(String, usize)> = unres_all.into_iter().collect();
-    top_unresolved.sort_by(|a, b| b.1.cmp(&a.1));
+    for b in agg.buckets.iter_mut() {
+        b.finish();
+    }
+    let buckets = BucketSet::from_array(&agg.buckets);
+
+    let mut top_unresolved: Vec<(String, usize)> = agg.unres.into_iter().collect();
+    top_unresolved.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     top_unresolved.truncate(20);
 
-    let pct = if total == 0 {
+    let pct = if agg.total == 0 {
         100.0
     } else {
-        (resolved as f64 / total as f64) * 100.0
+        (agg.resolved as f64 / agg.total as f64) * 100.0
     };
 
     ResolutionStats {
-        total_occurrences: total,
-        resolved_total: resolved,
-        resolution_pct: (pct * 100.0).round() / 100.0,
-        workspace_hits: ws,
-        local_hits: loc,
-        binary_hits: bin,
-        android_res_hits: ares,
-        type_refs_total: ty_t,
-        type_refs_resolved: ty_r,
-        calls_total: call_t,
-        calls_resolved: call_r,
-        member_refs_total: mem_t,
-        member_refs_resolved: mem_r,
+        total_occurrences: agg.total,
+        resolved_total: agg.resolved,
+        resolution_pct: round2(pct),
+        workspace_hits: agg.ws,
+        local_hits: agg.loc,
+        binary_hits: agg.bin,
+        android_res_hits: agg.ares,
+        type_refs_total: agg.ty_t,
+        type_refs_resolved: agg.ty_r,
+        calls_total: agg.call_t,
+        calls_resolved: agg.call_r,
+        member_refs_total: agg.mem_t,
+        member_refs_resolved: agg.mem_r,
         top_unresolved,
+        score: Some(score_from_buckets(&buckets)),
+        buckets,
     }
 }
+
+// ---------------------------------------------------------------------------
+// Deterministic sampling
+// ---------------------------------------------------------------------------
+
+/// SplitMix64: tiny, fast, fully deterministic PRNG (not a hash).
+pub struct SplitMix64(u64);
+
+impl SplitMix64 {
+    pub fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    pub fn below(&mut self, n: usize) -> usize {
+        if n <= 1 {
+            return 0;
+        }
+        (self.next_u64() % n as u64) as usize
+    }
+}
+
+/// Floyd's algorithm: k distinct uniform indices from 0..total, deterministic for a seed.
+pub fn sample_indices(total: usize, k: usize, rng: &mut SplitMix64) -> Vec<usize> {
+    let k = k.min(total);
+    if k == 0 {
+        return Vec::new();
+    }
+    let mut chosen = std::collections::BTreeSet::new();
+    for j in (total - k)..total {
+        let t = rng.below(j + 1);
+        if !chosen.insert(t) {
+            chosen.insert(j);
+        }
+    }
+    chosen.into_iter().collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SampleId {
+    pub path: String,
+    pub line: u32,
+    pub col: u32,
+    pub kind: String,
+    pub name: String,
+}
+
+pub fn sample_fingerprint(ids: &[SampleId]) -> String {
+    let mut sorted: Vec<&SampleId> = ids.iter().collect();
+    sorted.sort();
+    // FNV-1a 64 over the canonical rendering.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for id in sorted {
+        let s = format!(
+            "{}:{}:{}:{}:{}\n",
+            id.path, id.line, id.col, id.kind, id.name
+        );
+        for b in s.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    format!("{h:016x}")
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SamplePoint {
+    file: usize,
+    occ: usize,
+}
+
+fn sorted_file_order(idx: &WorkspaceIndex) -> Vec<usize> {
+    let mut v: Vec<usize> = (0..idx.files.len()).collect();
+    v.sort_by(|&a, &b| idx.files[a].path.cmp(&idx.files[b].path));
+    v
+}
+
+/// Uniform sample (occurrence-weighted) over every occurrence matching `pred`.
+fn sample_occurrences(
+    idx: &WorkspaceIndex,
+    order: &[usize],
+    k: usize,
+    seed: u64,
+    pred: impl Fn(&knav_syntax::IdentOccurrence) -> bool,
+) -> Vec<SamplePoint> {
+    let mut counts = Vec::with_capacity(order.len());
+    let mut total = 0usize;
+    for &fi in order {
+        let c = idx.files[fi]
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| pred(o))
+            .count();
+        counts.push(c);
+        total += c;
+    }
+    if total == 0 {
+        return Vec::new();
+    }
+    let mut prefix = Vec::with_capacity(order.len() + 1);
+    prefix.push(0usize);
+    for c in &counts {
+        prefix.push(prefix.last().unwrap() + c);
+    }
+    let mut rng = SplitMix64::new(seed);
+    let picks = sample_indices(total, k, &mut rng);
+    let mut out = Vec::with_capacity(picks.len());
+    for t in picks {
+        let fi = prefix.partition_point(|&p| p <= t) - 1;
+        let nth = t - prefix[fi];
+        let file = order[fi];
+        if let Some((oi, _)) = idx.files[file]
+            .summary
+            .occurrences
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| pred(o))
+            .nth(nth)
+        {
+            out.push(SamplePoint { file, occ: oi });
+        }
+    }
+    out
+}
+
+/// Uniform sample over declarations (name spans), for reference/rename queries.
+fn sample_decls(idx: &WorkspaceIndex, order: &[usize], k: usize, seed: u64) -> Vec<(usize, usize)> {
+    let counts: Vec<usize> = order
+        .iter()
+        .map(|&fi| idx.files[fi].summary.decls.len())
+        .collect();
+    let total: usize = counts.iter().sum();
+    if total == 0 {
+        return Vec::new();
+    }
+    let mut prefix = Vec::with_capacity(order.len() + 1);
+    prefix.push(0usize);
+    for c in &counts {
+        prefix.push(prefix.last().unwrap() + c);
+    }
+    let mut rng = SplitMix64::new(seed);
+    sample_indices(total, k, &mut rng)
+        .into_iter()
+        .map(|t| {
+            let fi = prefix.partition_point(|&p| p <= t) - 1;
+            (order[fi], t - prefix[fi])
+        })
+        .collect()
+}
+
+fn sample_ids(idx: &WorkspaceIndex, root: &Path, points: &[SamplePoint]) -> Vec<SampleId> {
+    points
+        .iter()
+        .filter_map(|p| {
+            let f = &idx.files[p.file];
+            let occ = f.summary.occurrences.get(p.occ)?;
+            Some(SampleId {
+                path: rel_path(root, &f.path),
+                line: occ.span.start_line,
+                col: occ.span.start_col,
+                kind: format!("{:?}", occ.kind),
+                name: occ.name.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn rel_path(root: &Path, p: &Path) -> String {
+    p.strip_prefix(root)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+// ---------------------------------------------------------------------------
+// UTF-16 position handling (TextSpan columns are UTF-8 byte columns)
+// ---------------------------------------------------------------------------
+
+type LineCache = FxHashMap<FileId, Option<knav_lsp::utf16::LineIndex>>;
+
+fn file_text_cached(
+    idx: &WorkspaceIndex,
+    fid: FileId,
+    cache: &mut FxHashMap<FileId, Option<String>>,
+) -> Option<String> {
+    if let Some(v) = cache.get(&fid) {
+        return v.clone();
+    }
+    let text = idx
+        .get_file(fid)
+        .and_then(|f| std::fs::read_to_string(&f.path).ok());
+    if cache.len() > 2000 {
+        // Bound memory: invariants only reuse text within a short window.
+        cache.clear();
+    }
+    cache.insert(fid, text.clone());
+    text
+}
+
+fn line_index_cached<'a>(
+    idx: &WorkspaceIndex,
+    fid: FileId,
+    cache: &'a mut LineCache,
+) -> Option<&'a knav_lsp::utf16::LineIndex> {
+    if !cache.contains_key(&fid) {
+        let text = idx
+            .get_file(fid)
+            .and_then(|f| std::fs::read_to_string(&f.path).ok())
+            .map(knav_lsp::utf16::LineIndex::new);
+        cache.insert(fid, text);
+    }
+    cache.get(&fid).and_then(|v| v.as_ref())
+}
+
+/// UTF-8 byte column -> LSP UTF-16 position.
+fn lsp_position(
+    idx: &WorkspaceIndex,
+    fid: FileId,
+    line: u32,
+    byte_col: u32,
+    cache: &mut LineCache,
+) -> Position {
+    if idx.get_file(fid).map_or(true, |f| !f.summary.has_non_ascii) {
+        return Position::new(line, byte_col);
+    }
+    match line_index_cached(idx, fid, cache) {
+        Some(li) => Position::new(line, li.utf8_to_utf16(line, byte_col)),
+        None => Position::new(line, byte_col),
+    }
+}
+
+fn span_range(
+    idx: &WorkspaceIndex,
+    fid: FileId,
+    span: TextSpan,
+    cache: &mut LineCache,
+) -> Range {
+    Range::new(
+        lsp_position(idx, fid, span.start_line, span.start_col, cache),
+        lsp_position(idx, fid, span.end_line, span.end_col, cache),
+    )
+}
+
+/// Independent UTF-16 encoder used by invariant I5 (does not share code with the LSP layer).
+fn standalone_utf16_col(line: &str, utf8_col: u32) -> u32 {
+    let mut bytes = 0usize;
+    let mut units = 0u32;
+    for ch in line.chars() {
+        if bytes >= utf8_col as usize {
+            break;
+        }
+        bytes += ch.len_utf8();
+        units += ch.len_utf16() as u32;
+    }
+    units
+}
+
+// ---------------------------------------------------------------------------
+// Main benchmark
+// ---------------------------------------------------------------------------
 
 pub fn run_benchmark(
     root: &Path,
     queries: usize,
     index_binaries: bool,
     static_only: bool,
+    seed: u64,
 ) -> Result<BenchmarkReport> {
     // 1. Cold index (clear disk cache first so we measure true cold start)
     let cache_dir = root.join(".knav/cache");
@@ -248,52 +745,131 @@ pub fn run_benchmark(
     )?;
     let warm_index_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
 
+    // Warm resident RSS: measured before any query or mutation phase.
+    let rss_mb = current_rss_mb();
+
     let resolution = compute_resolution_stats(&warm_idx);
-
     let stats = warm_idx.last_stats.clone();
-    let mut engine = LspEngine::from_index(warm_idx);
 
-    // Pick deterministic sample positions spread evenly across the workspace
-    let mut sample_positions: Vec<(Uri, Position, String)> = Vec::new();
-    let mut sample_decls: Vec<(Uri, Position)> = Vec::new();
-    let file_count = engine.index.files.len().max(1);
-    let step = (file_count / queries.max(1)).max(1);
-
-    for (fi, f) in engine.index.files.iter().enumerate().step_by(step) {
-        let Some(uri) = path_to_uri(&f.path) else {
-            continue;
-        };
-        for occ in f
-            .summary
-            .occurrences
-            .iter()
-            .filter(|o| o.kind != OccKind::DeclName)
-            .take(4)
-        {
-            sample_positions.push((
-                uri.clone(),
-                Position::new(occ.span.start_line, occ.span.start_col),
-                occ.name.to_string(),
-            ));
-            if sample_positions.len() >= queries {
-                break;
+    // ---- sampling (before the index moves into the engine) ----
+    let order = sorted_file_order(&warm_idx);
+    let accuracy_points = sample_occurrences(&warm_idx, &order, queries, seed ^ 0xA11CE, |o| {
+        o.kind != OccKind::DeclName
+    });
+    let completion_points =
+        sample_occurrences(&warm_idx, &order, (queries * 2).clamp(50, 400), seed ^ 0xC0B1E7, |o| {
+            matches!(
+                o.kind,
+                OccKind::MemberAccess
+                    | OccKind::MemberCall
+                    | OccKind::NamedArg
+                    | OccKind::AnnotationRef
+                    | OccKind::Call
+                    | OccKind::TypeRef
+                    | OccKind::SimpleRef
+            ) && o.name.len() >= 2
+                && o.name.is_ascii()
+        });
+    let decl_points = sample_decls(&warm_idx, &order, queries.min(200), seed ^ 0xDEC1);
+    let mut correctness_points = Vec::new();
+    {
+        let mut rng = SplitMix64::new(seed ^ 0x5EED);
+        let pool = sample_occurrences(&warm_idx, &order, 600, seed ^ 0x5EED0, |o| {
+            o.kind != OccKind::DeclName
+        });
+        for p in pool {
+            let f = &warm_idx.files[p.file];
+            let occ = &f.summary.occurrences[p.occ];
+            if matches!(
+                resolve_occurrence_with_mode(&warm_idx, f.id, occ, ResolveMode::Strict),
+                Some(ResolvedTarget::WorkspaceDecl(_))
+            ) {
+                correctness_points.push(p);
+                if correctness_points.len() >= 60 {
+                    break;
+                }
             }
-        }
-        if let Some(d) = f.summary.decls.first() {
-            sample_decls.push((
-                uri.clone(),
-                Position::new(d.name_span.start_line, d.name_span.start_col),
-            ));
-        }
-        let _ = fi;
-        if sample_positions.len() >= queries {
-            break;
+            let _ = rng.next_u64();
         }
     }
 
-    // Measure textDocument/definition
-    let mut def_times = Vec::with_capacity(sample_positions.len());
-    for (uri, pos, _) in &sample_positions {
+    let sample_fp = sample_fingerprint(&sample_ids(&warm_idx, root, &accuracy_points));
+    let completion_fp = sample_fingerprint(&sample_ids(&warm_idx, root, &completion_points));
+    let correctness_fp = sample_fingerprint(&sample_ids(&warm_idx, root, &correctness_points));
+
+    let mut engine = LspEngine::from_index(warm_idx);
+
+    // ---- latency phases ----
+    let mut line_cache: LineCache = FxHashMap::default();
+
+    // Build LSP query sets once, then warm up on the identical set before timing.
+    let def_queries: Vec<(Uri, Position)> = accuracy_points
+        .iter()
+        .filter_map(|p| {
+            let f = &engine.index.files[p.file];
+            let occ = f.summary.occurrences.get(p.occ)?;
+            let uri = path_to_uri(&f.path)?;
+            Some((
+                uri,
+                lsp_position(
+                    &engine.index,
+                    f.id,
+                    occ.span.start_line,
+                    occ.span.start_col,
+                    &mut line_cache,
+                ),
+            ))
+        })
+        .collect();
+
+    let hover_queries = def_queries.clone();
+
+    let ref_queries: Vec<(Uri, Position)> = decl_points
+        .iter()
+        .filter_map(|(fi, di)| {
+            let f = engine.index.files.get(*fi)?;
+            let d = f.summary.decls.get(*di)?;
+            let uri = path_to_uri(&f.path)?;
+            Some((
+                uri,
+                lsp_position(
+                    &engine.index,
+                    f.id,
+                    d.name_span.start_line,
+                    d.name_span.start_col,
+                    &mut line_cache,
+                ),
+            ))
+        })
+        .collect();
+
+    // Warmup pass over the identical query sets (discarded).
+    for (uri, pos) in def_queries.iter().take(50) {
+        let _ = engine.handle_definition(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: *pos,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+    }
+    for (uri, pos) in ref_queries.iter().take(20) {
+        let _ = engine.handle_references(ReferenceParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: *pos,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: ReferenceContext {
+                include_declaration: true,
+            },
+        });
+    }
+
+    let mut def_times = Vec::with_capacity(def_queries.len());
+    for (uri, pos) in &def_queries {
         let t = Instant::now();
         let _ = engine.handle_definition(GotoDefinitionParams {
             text_document_position_params: TextDocumentPositionParams {
@@ -306,9 +882,8 @@ pub fn run_benchmark(
         def_times.push(t.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // Measure textDocument/hover
-    let mut hover_times = Vec::with_capacity(sample_positions.len());
-    for (uri, pos, _) in &sample_positions {
+    let mut hover_times = Vec::with_capacity(hover_queries.len());
+    for (uri, pos) in &hover_queries {
         let t = Instant::now();
         let _ = engine.handle_hover(HoverParams {
             text_document_position_params: TextDocumentPositionParams {
@@ -320,9 +895,8 @@ pub fn run_benchmark(
         hover_times.push(t.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // Measure textDocument/references on declaration sites
-    let mut ref_times = Vec::with_capacity(sample_decls.len());
-    for (uri, pos) in sample_decls.iter().take(queries.min(60)) {
+    let mut ref_times = Vec::with_capacity(ref_queries.len());
+    for (uri, pos) in &ref_queries {
         let t = Instant::now();
         let _ = engine.handle_references(ReferenceParams {
             text_document_position: TextDocumentPositionParams {
@@ -338,9 +912,12 @@ pub fn run_benchmark(
         ref_times.push(t.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // Measure workspace/symbol
     let mut wsym_times = Vec::new();
-    for (_, _, q) in sample_positions.iter().take(25) {
+    for (_, _, q) in accuracy_points.iter().take(100).filter_map(|p| {
+        let f = &engine.index.files[p.file];
+        let occ = f.summary.occurrences.get(p.occ)?;
+        Some((p.file, p.occ, occ.name.to_string()))
+    }) {
         let prefix: String = q.chars().take(4).collect();
         let t = Instant::now();
         let _ = engine.handle_workspace_symbol(WorkspaceSymbolParams {
@@ -351,25 +928,31 @@ pub fn run_benchmark(
         wsym_times.push(t.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // Measure documentSymbol
     let mut dsym_times = Vec::new();
-    for (uri, _) in sample_decls.iter().take(30) {
+    for (fi, _) in decl_points.iter().take(100) {
+        let Some(f) = engine.index.files.get(*fi) else {
+            continue;
+        };
+        let Some(uri) = path_to_uri(&f.path) else {
+            continue;
+        };
         let t = Instant::now();
         let _ = engine.handle_document_symbol(DocumentSymbolParams {
-            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            text_document: TextDocumentIdentifier { uri },
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
         });
         dsym_times.push(t.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // Measure incremental single-file edit (`didChange` re-parse + index slot update)
+    // Incremental single-file edit (`didChange` re-parse + index slot update). Mutating, so
+    // it runs after every read-only latency phase.
     let mut edit_times = Vec::new();
-    let sample_edit_files: Vec<(std::path::PathBuf, String)> = engine
+    let sample_edit_files: Vec<(PathBuf, String)> = engine
         .index
         .files
         .iter()
-        .take(20)
+        .take(100)
         .filter_map(|f| {
             let content = std::fs::read_to_string(&f.path).ok()?;
             Some((f.path.clone(), content))
@@ -380,102 +963,88 @@ pub fn run_benchmark(
         let t = Instant::now();
         let _ = engine.index.update_file(&p, &edited);
         edit_times.push(t.elapsed().as_secs_f64() * 1000.0);
-        // Restore original summary
         let _ = engine.index.update_file(&p, &content);
     }
 
-    // Measure textDocument/completion recall & latency on sampled resolved occurrences
-    let comp_budget = queries.min(120);
-    let mut comp_times = Vec::with_capacity(comp_budget);
+    // ---- completion: every eligible occurrence counts, resolved or not ----
+    let mut comp_times = Vec::with_capacity(completion_points.len());
     let mut comp_top1 = 0usize;
     let mut comp_top5 = 0usize;
     let mut comp_any = 0usize;
     let mut comp_total = 0usize;
+    let mut comp_recip_rank = 0.0f64;
     let mut sample_misses = Vec::new();
-    'comp_files: for f in engine.index.files.iter().step_by(step) {
-        let Ok(content) = std::fs::read_to_string(&f.path) else {
+    let mut content_cache: FxHashMap<FileId, Option<String>> = FxHashMap::default();
+    for p in &completion_points {
+        let f = &engine.index.files[p.file];
+        let Some(occ) = f.summary.occurrences.get(p.occ) else {
             continue;
         };
-        let mut taken_in_file = 0usize;
-        for occ in &f.summary.occurrences {
-            if taken_in_file >= 4 {
-                break;
+        let Some(content) = file_text_cached(&engine.index, f.id, &mut content_cache) else {
+            continue;
+        };
+        let prefix_len = (occ.name.len() / 2).clamp(1, 3) as u32;
+        let expected = if occ.kind == OccKind::NamedArg {
+            format!("{} =", occ.name)
+        } else {
+            occ.name.to_string()
+        };
+        // complete_at takes a UTF-8 byte column and the name is ASCII, so this is exact.
+        let t = Instant::now();
+        let res = complete_at(
+            &engine.index,
+            f.id,
+            &content,
+            occ.span.start_line,
+            occ.span.start_col + prefix_len,
+        );
+        comp_times.push(t.elapsed().as_secs_f64() * 1000.0);
+        comp_total += 1;
+        if let Some(pos) = res.items.iter().position(|c| c.label == expected) {
+            comp_any += 1;
+            comp_recip_rank += 1.0 / (pos as f64 + 1.0);
+            if pos < 5 {
+                comp_top5 += 1;
             }
-            if !matches!(
+            if pos == 0 {
+                comp_top1 += 1;
+            }
+        } else if sample_misses.len() < 15 {
+            sample_misses.push(format!(
+                "{:?}:{} (prefix={})",
                 occ.kind,
-                OccKind::MemberAccess
-                    | OccKind::MemberCall
-                    | OccKind::NamedArg
-                    | OccKind::AnnotationRef
-                    | OccKind::Call
-                    | OccKind::TypeRef
-                    | OccKind::SimpleRef
-            ) || occ.name.len() < 2
-                || !occ.name.is_ascii()
-            {
-                continue;
-            }
-            if resolve_occurrence(&engine.index, f.id, occ).is_none() {
-                continue;
-            }
-            let prefix_len = (occ.name.len() / 2).clamp(1, 3) as u32;
-            let expected = if occ.kind == OccKind::NamedArg {
-                format!("{} =", occ.name)
-            } else {
-                occ.name.to_string()
-            };
-            let t = Instant::now();
-            let res = complete_at(
-                &engine.index,
-                f.id,
-                &content,
-                occ.span.start_line,
-                occ.span.start_col + prefix_len,
-            );
-            comp_times.push(t.elapsed().as_secs_f64() * 1000.0);
-            comp_total += 1;
-            taken_in_file += 1;
-            if let Some(pos) = res.items.iter().position(|c| c.label == expected) {
-                comp_any += 1;
-                if pos < 5 {
-                    comp_top5 += 1;
-                }
-                if pos == 0 {
-                    comp_top1 += 1;
-                }
-            } else if sample_misses.len() < 15 {
-                sample_misses.push(format!("{:?}:{} (prefix={})", occ.kind, expected, &occ.name[..prefix_len as usize]));
-            }
-            if comp_total >= comp_budget {
-                break 'comp_files;
-            }
+                expected,
+                &occ.name[..prefix_len as usize]
+            ));
         }
     }
+    let mrr = if comp_total == 0 {
+        0.0
+    } else {
+        comp_recip_rank / comp_total as f64
+    };
     let completion = CompletionStats {
         queries: comp_total,
         top1_hits: comp_top1,
         top5_hits: comp_top5,
         any_hits: comp_any,
-        top1_pct: if comp_total == 0 {
-            100.0
-        } else {
-            round2((comp_top1 as f64 / comp_total as f64) * 100.0)
-        },
-        top5_pct: if comp_total == 0 {
-            100.0
-        } else {
-            round2((comp_top5 as f64 / comp_total as f64) * 100.0)
-        },
-        any_pct: if comp_total == 0 {
-            100.0
-        } else {
-            round2((comp_any as f64 / comp_total as f64) * 100.0)
-        },
+        top1_pct: pct(comp_top1, comp_total),
+        top5_pct: pct(comp_top5, comp_total),
+        any_pct: pct(comp_any, comp_total),
+        mrr: round3(mrr),
         latency: summarize_latencies(&mut comp_times),
         sample_misses,
     };
 
-    let rss_mb = current_rss_mb();
+    // ---- correctness invariants ----
+    let invariants = run_invariants(
+        &mut engine,
+        root,
+        &accuracy_points,
+        &correctness_points,
+        &mut line_cache,
+        &mut content_cache,
+    );
 
     Ok(BenchmarkReport {
         root: root.display().to_string(),
@@ -495,89 +1064,556 @@ pub fn run_benchmark(
         workspace_symbol: summarize_latencies(&mut wsym_times),
         document_symbol: summarize_latencies(&mut dsym_times),
         incremental_edit: summarize_latencies(&mut edit_times),
+        invariants,
+        seed,
+        sample_fingerprint: sample_fp,
+        completion_fingerprint: completion_fp,
+        correctness_fingerprint: correctness_fp,
+        machine: machine_fingerprint(),
     })
 }
 
-pub fn check_regression_gate(
-    report: &BenchmarkReport,
-    gate: &RegressionThresholds,
-) -> Result<()> {
+fn pct(hits: usize, total: usize) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        round2((hits as f64 / total as f64) * 100.0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Correctness invariants
+// ---------------------------------------------------------------------------
+
+const I1: &str = "I1_strict_definition_roundtrip";
+const I2: &str = "I2_reference_completeness";
+const I3: &str = "I3_rename_contract";
+const I4: &str = "I4_negative_control";
+const I5: &str = "I5_utf16_position_roundtrip";
+
+struct InvAcc {
+    id: &'static str,
+    passed: usize,
+    total: usize,
+    failures: Vec<String>,
+    notes: Vec<String>,
+}
+
+impl InvAcc {
+    fn new(id: &'static str) -> Self {
+        Self {
+            id,
+            passed: 0,
+            total: 0,
+            failures: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    fn check(&mut self, ok: bool, label: impl FnOnce() -> String) {
+        self.total += 1;
+        if ok {
+            self.passed += 1;
+        } else if self.failures.len() < 10 {
+            self.failures.push(label());
+        }
+    }
+}
+
+fn same_span(a: &TextSpan, b: &TextSpan) -> bool {
+    a.start_byte == b.start_byte && a.end_byte == b.end_byte
+}
+
+fn span_in(list: &[(PathBuf, TextSpan)], path: &Path, span: TextSpan) -> bool {
+    list.iter().any(|(p, s)| p == path && same_span(s, &span))
+}
+
+fn refs_contain(refs: &[knav_resolve::ReferenceLocation], path: &Path, span: TextSpan) -> bool {
+    refs.iter()
+        .any(|r| r.path == path && same_span(&r.span, &span))
+}
+
+fn first_definition_location(resp: GotoDefinitionResponse) -> Option<Location> {
+    match resp {
+        GotoDefinitionResponse::Scalar(l) => Some(l),
+        GotoDefinitionResponse::Array(v) => v.into_iter().next(),
+        GotoDefinitionResponse::Link(v) => v.into_iter().next().map(|l| Location {
+            uri: l.target_uri,
+            range: l.target_range,
+        }),
+    }
+}
+
+fn word_boundary_hits(text: &str, name: &str) -> Vec<usize> {
+    if name.is_empty() {
+        return Vec::new();
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    while let Some(rel) = text[start..].find(name) {
+        let pos = start + rel;
+        let end = pos + name.len();
+        let before_ok = pos == 0 || {
+            let c = text[..pos].chars().next_back().unwrap_or(' ');
+            !(c.is_alphanumeric() || c == '_')
+        };
+        let after_ok = end >= bytes.len() || {
+            let c = text[end..].chars().next().unwrap_or(' ');
+            !(c.is_alphanumeric() || c == '_')
+        };
+        if before_ok && after_ok {
+            out.push(pos);
+        }
+        start = pos + name.len().max(1);
+    }
+    out
+}
+
+fn byte_to_line_col(text: &str, byte: usize) -> (u32, u32) {
+    let mut line = 0u32;
+    let mut last_nl = 0usize;
+    for (i, b) in text.as_bytes()[..byte.min(text.len())].iter().enumerate() {
+        if *b == b'\n' {
+            line += 1;
+            last_nl = i + 1;
+        }
+    }
+    (line, (byte - last_nl) as u32)
+}
+
+fn run_invariants(
+    engine: &mut LspEngine,
+    root: &Path,
+    accuracy_points: &[SamplePoint],
+    correctness_points: &[SamplePoint],
+    line_cache: &mut LineCache,
+    content_cache: &mut FxHashMap<FileId, Option<String>>,
+) -> InvariantReport {
+    let mut accs = vec![
+        InvAcc::new(I1),
+        InvAcc::new(I2),
+        InvAcc::new(I3),
+        InvAcc::new(I4),
+        InvAcc::new(I5),
+    ];
+    let mut divergence = 0usize;
+
+    // Collected reference spans for the negative control (I4).
+    let mut all_ref_spans: Vec<(PathBuf, TextSpan)> = Vec::new();
+    let mut unresolved_spans: Vec<(PathBuf, TextSpan)> = Vec::new();
+
+    for (n, p) in correctness_points.iter().enumerate() {
+        let f = &engine.index.files[p.file];
+        let Some(occ) = f.summary.occurrences.get(p.occ).cloned() else {
+            continue;
+        };
+        let fid = f.id;
+        let path = f.path.clone();
+        let ws_target = resolve_occurrence_with_mode(&engine.index, fid, &occ, ResolveMode::Strict);
+        let Some(ResolvedTarget::WorkspaceDecl(d)) = ws_target else {
+            continue;
+        };
+        let refs_all = find_references_for_decl(&engine.index, d, true);
+        let refs_nd = find_references_for_decl(&engine.index, d, false);
+        let family: Vec<(PathBuf, TextSpan)> = refs_all
+            .iter()
+            .filter(|r| r.is_declaration)
+            .map(|r| (r.path.clone(), r.span))
+            .collect();
+        all_ref_spans.extend(refs_all.iter().map(|r| (r.path.clone(), r.span)));
+
+        // Lenient/Strict divergence (reported only).
+        let lenient = resolve_occurrence(&engine.index, fid, &occ);
+        let diverged = match (&lenient, &ws_target) {
+            (Some(ResolvedTarget::WorkspaceDecl(a)), Some(ResolvedTarget::WorkspaceDecl(b))) => {
+                a != b
+            }
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if diverged {
+            divergence += 1;
+        }
+
+        // I1: strict round-trip, family-relative.
+        {
+            let uri = path_to_uri(&path);
+            let pos = lsp_position(
+                &engine.index,
+                fid,
+                occ.span.start_line,
+                occ.span.start_col,
+                line_cache,
+            );
+            let loc = uri.and_then(|uri| {
+                engine
+                    .handle_definition(GotoDefinitionParams {
+                        text_document_position_params: TextDocumentPositionParams {
+                            text_document: TextDocumentIdentifier { uri },
+                            position: pos,
+                        },
+                        work_done_progress_params: Default::default(),
+                        partial_result_params: Default::default(),
+                    })
+                    .and_then(first_definition_location)
+            });
+            let def_ok = loc.as_ref().map_or(false, |l| {
+                let Some(lp) = knav_lsp::uri_to_path(&l.uri) else {
+                    return false;
+                };
+                refs_all.iter().any(|r| {
+                    r.is_declaration
+                        && r.path == lp
+                        && span_range(&engine.index, r.file_id, r.span, line_cache) == l.range
+                })
+            });
+            let in_refs = refs_contain(&refs_nd, &path, occ.span);
+            let label = format!(
+                "{}:{}:{} `{}` def_ok={} in_refs={}",
+                rel_path(root, &path),
+                occ.span.start_line,
+                occ.span.start_col,
+                occ.name,
+                def_ok,
+                in_refs
+            );
+            accs[0].check(def_ok && in_refs, || label);
+        }
+
+        // I2: independent completeness oracle over candidate files.
+        {
+            let name = engine.index.decl(d).name.clone();
+            let mut candidates: Vec<FileId> = Vec::new();
+            if let Some(set) = engine.index.ident_to_files.get(&Symbol::intern(&name)) {
+                candidates.extend(set.iter().copied());
+            }
+            for r in &refs_all {
+                candidates.push(r.file_id);
+            }
+            candidates.push(fid);
+            candidates.sort_by_key(|c| c.0);
+            candidates.dedup();
+            let mut hits_checked = 0usize;
+            let mut missing = 0usize;
+            let mut missing_detail: Option<String> = None;
+            let mut truncated = false;
+            'files: for fid in candidates.into_iter().take(50) {
+                if engine.index.get_file(fid).map_or(true, |cf| cf.is_external) {
+                    continue;
+                }
+                let Some(text) = file_text_cached(&engine.index, fid, content_cache) else {
+                    continue;
+                };
+                for hit in word_boundary_hits(&text, &name) {
+                    if hits_checked >= 500 {
+                        truncated = true;
+                        break 'files;
+                    }
+                    hits_checked += 1;
+                    let (line, col) = byte_to_line_col(&text, hit);
+                    if let Some(ResolvedTarget::WorkspaceDecl(dd)) =
+                        resolve_at_with_mode(&engine.index, fid, line, col, ResolveMode::Strict)
+                    {
+                        let dd_span = engine.index.decl(dd).name_span;
+                        let in_family = family
+                            .iter()
+                            .any(|(_, s)| same_span(s, &dd_span));
+                        if in_family {
+                            let hit_span = TextSpan {
+                                start_byte: hit as u32,
+                                end_byte: (hit + name.len()) as u32,
+                                start_line: line,
+                                start_col: col,
+                                end_line: line,
+                                end_col: col + name.len() as u32,
+                            };
+                            if !refs_contain(&refs_all, &engine.index.file(fid).path, hit_span) {
+                                missing += 1;
+                                if missing_detail.is_none() {
+                                    missing_detail = Some(format!(
+                                        "{}:{}:{}",
+                                        rel_path(root, &engine.index.file(fid).path),
+                                        line,
+                                        col
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if truncated {
+                accs[1].notes.push(format!(
+                    "{}: hit cap reached (500) while checking `{name}`",
+                    rel_path(root, &path)
+                ));
+            }
+            let label = format!(
+                "{}: `{}` missing={} checked={} first={}",
+                rel_path(root, &path),
+                name,
+                missing,
+                hits_checked,
+                missing_detail.unwrap_or_default()
+            );
+            if hits_checked == 0 {
+                accs[1]
+                    .notes
+                    .push(format!("{}: no oracle hits for `{name}`", rel_path(root, &path)));
+            }
+            accs[1].check(missing == 0, || label);
+        }
+
+        // I3: rename contract on a bounded subset.
+        if n < 20 {
+            let name = engine.index.decl(d).name.clone();
+            let new_name = format!("{name}Renamed");
+            let cursor = (
+                engine.index.decl(d).name_span.start_line,
+                engine.index.decl(d).name_span.start_col,
+            );
+            match plan_rename(&engine.index, d.file, cursor.0, cursor.1, &new_name) {
+                Ok(edits) => {
+                    let mut unclassified = 0usize;
+                    let mut uncovered = 0usize;
+                    for r in &refs_all {
+                        if edits
+                            .iter()
+                            .any(|e| e.path == r.path && same_span(&e.span, &r.span))
+                        {
+                            continue;
+                        }
+                        uncovered += 1;
+                        let external = engine
+                            .index
+                            .file_id_for_path(&r.path)
+                            .map_or(false, |fid| engine.index.file(fid).is_external);
+                        let text = file_text_cached(
+                            &engine.index,
+                            engine.index.file_id_for_path(&r.path).unwrap_or(FileId(0)),
+                            content_cache,
+                        )
+                        .unwrap_or_default();
+                        let old = text
+                            .get(r.span.start_byte as usize..r.span.end_byte as usize)
+                            .unwrap_or("");
+                        let overlaps_edit = edits.iter().any(|e| {
+                            e.path == r.path
+                                && e.span.start_byte < r.span.end_byte
+                                && r.span.start_byte < e.span.end_byte
+                        });
+                        let classified = external || overlaps_edit || old != name;
+                        if !classified {
+                            unclassified += 1;
+                        }
+                    }
+                    let mut integrity_bad = 0usize;
+                    for e in &edits {
+                        let Some(fid) = engine.index.file_id_for_path(&e.path) else {
+                            integrity_bad += 1;
+                            continue;
+                        };
+                        let text = file_text_cached(&engine.index, fid, content_cache)
+                            .unwrap_or_default();
+                        let old = text
+                            .get(e.span.start_byte as usize..e.span.end_byte as usize)
+                            .unwrap_or("");
+                        let old_ok = old == name
+                            || old.trim_start_matches(|c: char| c.is_ascii_lowercase()) == name
+                            || old.to_ascii_lowercase().contains(&name.to_ascii_lowercase());
+                        let new_ok = e.new_text.contains(&new_name)
+                            || e.new_text
+                                .to_ascii_lowercase()
+                                .contains(&new_name.to_ascii_lowercase());
+                        if !(old_ok && new_ok) {
+                            integrity_bad += 1;
+                        }
+                    }
+                    let label = format!(
+                        "{}: rename `{}` edits={} uncovered={} unclassified={} integrity_bad={}",
+                        rel_path(root, &path),
+                        name,
+                        edits.len(),
+                        uncovered,
+                        unclassified,
+                        integrity_bad
+                    );
+                    accs[2].check(
+                        !edits.is_empty() && unclassified == 0 && integrity_bad == 0,
+                        || label,
+                    );
+                }
+                Err(_) => {
+                    // Not renameable: not applicable, do not count it.
+                }
+            }
+        }
+    }
+
+    // I4: unresolved sampled occurrences must not appear in any sampled declaration's refs.
+    for p in accuracy_points {
+        let f = &engine.index.files[p.file];
+        let Some(occ) = f.summary.occurrences.get(p.occ) else {
+            continue;
+        };
+        if resolve_occurrence_with_mode(&engine.index, f.id, occ, ResolveMode::Strict).is_none() {
+            unresolved_spans.push((f.path.clone(), occ.span));
+        }
+    }
+    for (path, span) in &unresolved_spans {
+        let leaked = span_in(&all_ref_spans, path, *span);
+        accs[3].check(!leaked, || {
+            format!("unresolved {}:{:?} appears in references", path.display(), span)
+        });
+    }
+
+    // I5: UTF-8 byte column -> UTF-16 -> back must round-trip on every sampled position.
+    for p in accuracy_points {
+        let f = &engine.index.files[p.file];
+        let Some(occ) = f.summary.occurrences.get(p.occ) else {
+            continue;
+        };
+        if !f.summary.has_non_ascii {
+            continue;
+        }
+        let Some(text) = file_text_cached(&engine.index, f.id, content_cache) else {
+            continue;
+        };
+        let Some(line_text) = text.lines().nth(occ.span.start_line as usize) else {
+            continue;
+        };
+        let u16col = standalone_utf16_col(line_text, occ.span.start_col);
+        let back = knav_lsp::utf16::utf16_to_utf8_col(line_text, u16col);
+        accs[4].check(back == occ.span.start_col, || {
+            format!(
+                "{}:{}:{} byte_col={} utf16={} roundtrip={}",
+                rel_path(root, &f.path),
+                occ.span.start_line,
+                occ.span.start_col,
+                occ.span.start_col,
+                u16col,
+                back
+            )
+        });
+    }
+
+    InvariantReport {
+        invariants: accs
+            .into_iter()
+            .map(|a| InvariantStat {
+                id: a.id.to_string(),
+                passed: a.passed,
+                total: a.total,
+                failures: a.failures,
+                notes: a.notes,
+            })
+            .collect(),
+        lenient_strict_divergence: divergence,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gates
+// ---------------------------------------------------------------------------
+
+pub fn check_regression_gate(report: &BenchmarkReport, gate: &RegressionThresholds) -> Result<()> {
     let mut failures = Vec::new();
-    if let Some(max) = gate.max_cold_index_ms {
-        if report.cold_index_ms > max {
-            failures.push(format!(
-                "cold_index_ms {:.2} > max {:.2}",
-                report.cold_index_ms, max
-            ));
+    let mut max = |name: &str, value: f64, limit: Option<f64>| {
+        if let Some(l) = limit {
+            if value > l {
+                failures.push(format!("{name} {value:.2} > max {l:.2}"));
+            }
         }
-    }
-    if let Some(max) = gate.max_warm_index_ms {
-        if report.warm_index_ms > max {
-            failures.push(format!(
-                "warm_index_ms {:.2} > max {:.2}",
-                report.warm_index_ms, max
-            ));
+    };
+    max("cold_index_ms", report.cold_index_ms, gate.max_cold_index_ms);
+    max("warm_index_ms", report.warm_index_ms, gate.max_warm_index_ms);
+    max("rss_mb", report.rss_mb, gate.max_rss_mb);
+    max(
+        "definition p95",
+        report.definition.p95_ms,
+        gate.max_def_p95_ms,
+    );
+    max(
+        "references p95",
+        report.references.p95_ms,
+        gate.max_refs_p95_ms,
+    );
+    max("hover p95", report.hover.p95_ms, gate.max_hover_p95_ms);
+    max(
+        "incremental_edit p95",
+        report.incremental_edit.p95_ms,
+        gate.max_edit_p95_ms,
+    );
+    max(
+        "completion p95",
+        report.completion.latency.p95_ms,
+        gate.max_completion_p95_ms,
+    );
+
+    let mut min = |name: &str, value: f64, limit: Option<f64>| {
+        if let Some(l) = limit {
+            if value < l {
+                failures.push(format!("{name} {value:.2} < min {l:.2}"));
+            }
         }
+    };
+    min(
+        "resolution_pct",
+        report.resolution.resolution_pct,
+        gate.min_resolution_pct,
+    );
+    min(
+        "completion top5_pct",
+        report.completion.top5_pct,
+        gate.min_completion_top5_pct,
+    );
+    if let Some(s) = &report.resolution.score {
+        min("knav_score", s.knav_score, gate.min_score);
     }
-    if let Some(max) = gate.max_rss_mb {
-        if report.rss_mb > max {
-            failures.push(format!("rss_mb {:.2} > max {:.2}", report.rss_mb, max));
-        }
-    }
-    if let Some(min) = gate.min_resolution_pct {
-        if report.resolution.resolution_pct < min {
-            failures.push(format!(
-                "resolution_pct {:.2}% < min {:.2}%",
-                report.resolution.resolution_pct, min
-            ));
-        }
-    }
-    if let Some(max) = gate.max_def_p95_ms {
-        if report.definition.p95_ms > max {
-            failures.push(format!(
-                "definition p95 {:.2}ms > max {:.2}ms",
-                report.definition.p95_ms, max
-            ));
-        }
-    }
-    if let Some(max) = gate.max_refs_p95_ms {
-        if report.references.p95_ms > max {
-            failures.push(format!(
-                "references p95 {:.2}ms > max {:.2}ms",
-                report.references.p95_ms, max
-            ));
-        }
-    }
-    if let Some(max) = gate.max_hover_p95_ms {
-        if report.hover.p95_ms > max {
-            failures.push(format!(
-                "hover p95 {:.2}ms > max {:.2}ms",
-                report.hover.p95_ms, max
-            ));
-        }
-    }
-    if let Some(max) = gate.max_edit_p95_ms {
-        if report.incremental_edit.p95_ms > max {
-            failures.push(format!(
-                "incremental_edit p95 {:.2}ms > max {:.2}ms",
-                report.incremental_edit.p95_ms, max
-            ));
-        }
-    }
-    if let Some(min) = gate.min_completion_top5_pct {
-        if report.completion.top5_pct < min {
-            failures.push(format!(
-                "completion top5_pct {:.2}% < min {:.2}%",
-                report.completion.top5_pct, min
-            ));
-        }
-    }
-    if let Some(max) = gate.max_completion_p95_ms {
-        if report.completion.latency.p95_ms > max {
-            failures.push(format!(
-                "completion p95 {:.2}ms > max {:.2}ms",
-                report.completion.latency.p95_ms, max
-            ));
+    min(
+        "types_pct",
+        report.resolution.buckets.types.pct,
+        gate.min_types_pct,
+    );
+    min(
+        "calls_pct",
+        report.resolution.buckets.calls.pct,
+        gate.min_calls_pct,
+    );
+    min(
+        "members_pct",
+        report.resolution.buckets.members.pct,
+        gate.min_members_pct,
+    );
+    min(
+        "named_args_pct",
+        report.resolution.buckets.named_args.pct,
+        gate.min_named_args_pct,
+    );
+    min(
+        "completion top1_pct",
+        report.completion.top1_pct,
+        gate.min_completion_top1_pct,
+    );
+    min(
+        "completion mrr",
+        report.completion.mrr,
+        gate.min_completion_mrr,
+    );
+    if let Some(r) = gate.min_invariant_rate {
+        for inv in &report.invariants.invariants {
+            let rate = if inv.total == 0 {
+                100.0
+            } else {
+                inv.passed as f64 / inv.total as f64 * 100.0
+            };
+            if rate < r {
+                failures.push(format!(
+                    "invariant {} {:.2}% < min {:.2}%",
+                    inv.id, rate, r
+                ));
+            }
         }
     }
 
@@ -587,15 +1623,377 @@ pub fn check_regression_gate(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Ratchet (baseline forcing function)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineFile {
+    pub format_version: u32,
+    pub machine: String,
+    pub report: BenchmarkReport,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RatchetOptions {
+    pub allow_machine_mismatch: bool,
+    pub perf: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RatchetOutcome {
+    pub failures: Vec<String>,
+    pub improvements: Vec<String>,
+    pub gap_table: String,
+}
+
+/// Flat projection of the gated metrics, so the comparison logic is testable in isolation.
+#[derive(Debug, Clone, Default)]
+pub struct RatchetMetrics {
+    pub score: f64,
+    pub buckets: Vec<(String, f64)>,
+    pub completion_top1: f64,
+    pub completion_top5: f64,
+    pub completion_mrr: f64,
+    pub legacy_resolution: f64,
+    pub invariants: Vec<(String, usize)>,
+}
+
+pub fn ratchet_metrics(r: &BenchmarkReport) -> RatchetMetrics {
+    RatchetMetrics {
+        score: r.resolution.score.as_ref().map_or(0.0, |s| s.knav_score),
+        buckets: BUCKET_NAMES[..4]
+            .iter()
+            .filter_map(|n| r.resolution.buckets.get(n).map(|v| (n.to_string(), v)))
+            .collect(),
+        completion_top1: r.completion.top1_pct,
+        completion_top5: r.completion.top5_pct,
+        completion_mrr: r.completion.mrr,
+        legacy_resolution: r.resolution.resolution_pct,
+        invariants: r
+            .invariants
+            .invariants
+            .iter()
+            .map(|i| (i.id.clone(), i.passed))
+            .collect(),
+    }
+}
+
+pub const TOL_BUCKET: f64 = 0.25;
+pub const TOL_SCORE: f64 = 0.25;
+pub const TOL_COMPLETION: f64 = 2.0;
+pub const TOL_MRR: f64 = 0.02;
+
+/// Returns the list of regressions (empty = pass) and the list of improvements.
+pub fn compare_ratchet(cur: &RatchetMetrics, base: &RatchetMetrics) -> (Vec<String>, Vec<String>) {
+    let mut fail = Vec::new();
+    let mut imp = Vec::new();
+    let mut cmp = |name: &str, c: f64, b: f64, tol: f64| {
+        if c < b - tol {
+            fail.push(format!("{name} {c:.2} < baseline {b:.2} (tol {tol:.2})"));
+        } else if c > b + tol {
+            imp.push(format!("{name} {c:.2} > baseline {b:.2}"));
+        }
+    };
+    cmp("knav_score", cur.score, base.score, TOL_SCORE);
+    for (name, b) in &base.buckets {
+        if let Some((_, c)) = cur.buckets.iter().find(|(n, _)| n == name) {
+            cmp(name, *c, *b, TOL_BUCKET);
+        }
+    }
+    cmp(
+        "completion top1",
+        cur.completion_top1,
+        base.completion_top1,
+        TOL_COMPLETION,
+    );
+    cmp(
+        "completion top5",
+        cur.completion_top5,
+        base.completion_top5,
+        TOL_COMPLETION,
+    );
+    cmp(
+        "completion mrr",
+        cur.completion_mrr,
+        base.completion_mrr,
+        TOL_MRR,
+    );
+    cmp(
+        "legacy resolution",
+        cur.legacy_resolution,
+        base.legacy_resolution,
+        TOL_BUCKET,
+    );
+    for (id, b) in &base.invariants {
+        let c = cur
+            .invariants
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, c)| *c)
+            .unwrap_or(0);
+        if c < *b {
+            fail.push(format!("invariant {id} {c} passes < baseline {b}"));
+        } else if c > *b {
+            imp.push(format!("invariant {id} {c} > baseline {b}"));
+        }
+    }
+    (fail, imp)
+}
+
+pub fn load_baseline(path: &Path) -> Result<BaselineFile> {
+    let raw = std::fs::read_to_string(path)?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+pub fn check_ratchet(
+    report: &BenchmarkReport,
+    baseline: &BaselineFile,
+    opts: &RatchetOptions,
+    targets: Option<&RepoTargets>,
+) -> Result<RatchetOutcome> {
+    if baseline.machine != report.machine && !opts.allow_machine_mismatch {
+        bail!(
+            "ratchet: baseline machine `{}` != current `{}`; re-record or pass --allow-machine-mismatch",
+            baseline.machine,
+            report.machine
+        );
+    }
+    if baseline.report.sample_fingerprint != report.sample_fingerprint
+        || baseline.report.completion_fingerprint != report.completion_fingerprint
+        || baseline.report.correctness_fingerprint != report.correctness_fingerprint
+    {
+        bail!(
+            "ratchet: baseline was recorded with a different sample set (stale); re-record with --update"
+        );
+    }
+
+    let cur = ratchet_metrics(report);
+    let base = ratchet_metrics(&baseline.report);
+    let (failures, improvements) = compare_ratchet(&cur, &base);
+
+    let mut perf_failures = Vec::new();
+    if opts.perf {
+        let mut perf_cmp = |name: &str, c: f64, b: f64, factor: f64| {
+            if b > 0.0 && c > b * factor {
+                perf_failures.push(format!("{name} {c:.3} > baseline {b:.3} x{factor}"));
+            }
+        };
+        perf_cmp("cold_index_ms", report.cold_index_ms, baseline.report.cold_index_ms, 2.0);
+        perf_cmp("warm_index_ms", report.warm_index_ms, baseline.report.warm_index_ms, 2.0);
+        perf_cmp("rss_mb", report.rss_mb, baseline.report.rss_mb, 1.5);
+        perf_cmp("definition p50", report.definition.p50_ms, baseline.report.definition.p50_ms, 2.0);
+        perf_cmp("references p50", report.references.p50_ms, baseline.report.references.p50_ms, 2.0);
+        perf_cmp("hover p50", report.hover.p50_ms, baseline.report.hover.p50_ms, 2.0);
+        perf_cmp(
+            "completion p50",
+            report.completion.latency.p50_ms,
+            baseline.report.completion.latency.p50_ms,
+            2.0,
+        );
+    }
+
+    let gap_table = format_gap_table(report, baseline, targets);
+    let mut all = failures;
+    all.extend(perf_failures);
+    Ok(RatchetOutcome {
+        failures: all,
+        improvements,
+        gap_table,
+    })
+}
+
+pub fn update_baseline(path: &Path, report: &BenchmarkReport, force: bool) -> Result<Vec<String>> {
+    let existing = if path.exists() {
+        Some(load_baseline(path)?)
+    } else {
+        None
+    };
+    if let Some(base) = &existing {
+        if base.report.machine != report.machine && !force {
+            return Err(anyhow::anyhow!(
+                "refusing to update baseline recorded on `{}` from `{}` (pass --force to override)",
+                base.report.machine,
+                report.machine
+            ));
+        }
+        // A different sample set means the numbers are not comparable: this is a
+        // re-record, not a regression, so the monotone check does not apply.
+        let same_sample = base.report.sample_fingerprint == report.sample_fingerprint
+            && base.report.completion_fingerprint == report.completion_fingerprint
+            && base.report.correctness_fingerprint == report.correctness_fingerprint;
+        if same_sample {
+            let (regressions, _) =
+                compare_ratchet(&ratchet_metrics(report), &ratchet_metrics(&base.report));
+            if !regressions.is_empty() && !force {
+                bail!(
+                    "refusing to lower the baseline (ratchet is monotone). Regressions:\n  - {}\nPass --force to override.",
+                    regressions.join("\n  - ")
+                );
+            }
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = BaselineFile {
+        format_version: 1,
+        machine: report.machine.clone(),
+        report: report.clone(),
+    };
+    std::fs::write(path, serde_json::to_string_pretty(&file)?)?;
+    Ok(existing
+        .map(|_| vec!["baseline updated".to_string()])
+        .unwrap_or_default())
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RepoTargets {
+    #[serde(default)]
+    pub score: Option<f64>,
+    #[serde(default)]
+    pub bottleneck: Option<f64>,
+    #[serde(default)]
+    pub buckets: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub completion_top1: Option<f64>,
+    #[serde(default)]
+    pub completion_top5: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TargetsFile {
+    #[serde(default)]
+    pub repos: BTreeMap<String, RepoTargets>,
+}
+
+pub fn load_targets(path: &Path) -> Result<TargetsFile> {
+    let raw = std::fs::read_to_string(path)?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+pub fn repo_name(root: &Path) -> String {
+    root.canonicalize()
+        .ok()
+        .as_deref()
+        .unwrap_or(root)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "workspace".to_string())
+}
+
+fn format_gap_table(
+    report: &BenchmarkReport,
+    baseline: &BaselineFile,
+    targets: Option<&RepoTargets>,
+) -> String {
+    let mut out = String::new();
+    let cur = &report.resolution;
+    let base = &baseline.report.resolution;
+    let score = cur.score.as_ref().map_or(0.0, |s| s.knav_score);
+    let base_score = base.score.as_ref().map_or(0.0, |s| s.knav_score);
+    let bn = cur
+        .score
+        .as_ref()
+        .map(|s| s.bottleneck_bucket.clone())
+        .unwrap_or_else(|| "none".to_string());
+    let bv = cur.score.as_ref().map_or(0.0, |s| s.bottleneck);
+    let target_score = targets.and_then(|t| t.score);
+    let target_bn = targets
+        .and_then(|t| t.buckets.get(&bn))
+        .copied();
+    out.push_str(&format!(
+        "KNAV Score {score:.2} (baseline {base_score:.2}, target {})   bottleneck: {bn} {bv:.2}{}\n",
+        target_score.map(|t| format!("{t:.2}")).unwrap_or_else(|| "-".into()),
+        target_bn.map(|t| format!(" (target {t:.2})")).unwrap_or_default()
+    ));
+    for name in &BUCKET_NAMES[..4] {
+        let c = cur.buckets.get(name).unwrap_or(0.0);
+        let b = base.buckets.get(name).unwrap_or(0.0);
+        let t = targets.and_then(|t| t.buckets.get(*name));
+        out.push_str(&format!(
+            "  {name:<12} {c:6.2} ({:+.2}, target {})\n",
+            c - b,
+            t.map(|t| format!("{t:.2}")).unwrap_or_else(|| "-".into())
+        ));
+    }
+    let t1 = targets.and_then(|t| t.completion_top1);
+    out.push_str(&format!(
+        "  completion   top1 {:.1} (target {})  top5 {:.1}  MRR {:.3}\n",
+        report.completion.top1_pct,
+        t1.map(|t| format!("{t:.1}")).unwrap_or_else(|| "-".into()),
+        report.completion.top5_pct,
+        report.completion.mrr
+    ));
+    let inv: Vec<String> = report
+        .invariants
+        .invariants
+        .iter()
+        .map(|i| format!("{} {}/{}", i.id, i.passed, i.total))
+        .collect();
+    out.push_str(&format!("  invariants   {}\n", inv.join("  ")));
+    // Next target: the scored bucket farthest below its target (or the bottleneck).
+    let next = BUCKET_NAMES[..4]
+        .iter()
+        .filter_map(|n| {
+            let c = cur.buckets.get(n).unwrap_or(0.0);
+            let t = targets.and_then(|t| t.buckets.get(*n))?;
+            if *t > c {
+                Some((*n, c, *t, t - c))
+            } else {
+                None
+            }
+        })
+        .max_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal))
+        .or_else(|| {
+            if target_score.map_or(false, |t| t > score) {
+                Some(("score", score, target_score.unwrap(), target_score.unwrap() - score))
+            } else {
+                None
+            }
+        });
+    match next {
+        Some((n, c, t, _)) => out.push_str(&format!("Next target: {n} ({c:.2} -> {t:.2})\n")),
+        None => out.push_str("Next target: no target configured\n"),
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+pub fn machine_fingerprint() -> String {
+    let mut parts = vec![
+        std::env::consts::ARCH.to_string(),
+        std::env::consts::OS.to_string(),
+    ];
+    #[cfg(target_os = "macos")]
+    if let Ok(o) = std::process::Command::new("sysctl")
+        .args(["-n", "machdep.cpu.brand_string"])
+        .output()
+    {
+        if let Ok(s) = String::from_utf8(o.stdout) {
+            let s = s.trim();
+            if !s.is_empty() {
+                parts.push(s.to_string());
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(raw) = std::fs::read_to_string("/proc/cpuinfo") {
+        if let Some(line) = raw.lines().find(|l| l.starts_with("model name")) {
+            if let Some(v) = line.split(':').nth(1) {
+                parts.push(v.trim().to_string());
+            }
+        }
+    }
+    parts.join("/")
+}
+
 fn summarize_latencies(times: &mut [f64]) -> LatencySummary {
     if times.is_empty() {
-        return LatencySummary {
-            count: 0,
-            p50_ms: 0.0,
-            p95_ms: 0.0,
-            p99_ms: 0.0,
-            max_ms: 0.0,
-        };
+        return LatencySummary::default();
     }
     times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let n = times.len();
@@ -633,4 +2031,299 @@ pub fn current_rss_mb() -> f64 {
         }
     }
     0.0
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splitmix_is_deterministic_and_differs_by_seed() {
+        let a: Vec<u64> = {
+            let mut r = SplitMix64::new(7);
+            (0..8).map(|_| r.next_u64()).collect()
+        };
+        let b: Vec<u64> = {
+            let mut r = SplitMix64::new(7);
+            (0..8).map(|_| r.next_u64()).collect()
+        };
+        let c: Vec<u64> = {
+            let mut r = SplitMix64::new(8);
+            (0..8).map(|_| r.next_u64()).collect()
+        };
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn floyd_sampling_is_uniform_sized_deterministic_and_distinct() {
+        let mut r = SplitMix64::new(42);
+        let a = sample_indices(1000, 50, &mut r);
+        let mut r = SplitMix64::new(42);
+        let b = sample_indices(1000, 50, &mut r);
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 50);
+        let set: std::collections::BTreeSet<_> = a.iter().collect();
+        assert_eq!(set.len(), 50);
+        assert!(a.iter().all(|&i| i < 1000));
+        assert_eq!(sample_indices(3, 10, &mut SplitMix64::new(1)).len(), 3);
+    }
+
+    #[test]
+    fn bucket_classification_covers_every_kind() {
+        assert_eq!(bucket_index(OccKind::DeclName), None);
+        assert_eq!(bucket_index(OccKind::TypeRef), Some(0));
+        assert_eq!(bucket_index(OccKind::SupertypeRef), Some(0));
+        assert_eq!(bucket_index(OccKind::AnnotationRef), Some(0));
+        assert_eq!(bucket_index(OccKind::Call), Some(1));
+        assert_eq!(bucket_index(OccKind::MemberCall), Some(2));
+        assert_eq!(bucket_index(OccKind::MemberAccess), Some(2));
+        assert_eq!(bucket_index(OccKind::CallableRef), Some(2));
+        assert_eq!(bucket_index(OccKind::NamedArg), Some(3));
+        assert_eq!(bucket_index(OccKind::SimpleRef), Some(4));
+        assert_eq!(bucket_index(OccKind::ImportRef), Some(5));
+    }
+
+    #[test]
+    fn score_is_equal_weight_macro_mean_and_bottleneck_is_min() {
+        let b = BucketSet {
+            types: BucketStat { total: 100, resolved: 90, pct: 90.0 },
+            calls: BucketStat { total: 100, resolved: 80, pct: 80.0 },
+            members: BucketStat { total: 100, resolved: 70, pct: 70.0 },
+            named_args: BucketStat { total: 100, resolved: 60, pct: 60.0 },
+            refs: BucketStat { total: 100, resolved: 100, pct: 100.0 },
+            imports: BucketStat { total: 100, resolved: 0, pct: 0.0 },
+        };
+        let s = score_from_buckets(&b);
+        assert_eq!(s.knav_score, 75.0);
+        assert_eq!(s.bottleneck, 60.0);
+        assert_eq!(s.bottleneck_bucket, "named_args");
+        assert_eq!(s.contributing_buckets.len(), 4);
+    }
+
+    #[test]
+    fn empty_buckets_are_excluded_not_counted_as_zero() {
+        let b = BucketSet {
+            types: BucketStat { total: 10, resolved: 10, pct: 100.0 },
+            calls: BucketStat::default(),
+            members: BucketStat { total: 10, resolved: 5, pct: 50.0 },
+            named_args: BucketStat::default(),
+            refs: BucketStat::default(),
+            imports: BucketStat::default(),
+        };
+        let s = score_from_buckets(&b);
+        assert_eq!(s.knav_score, 75.0);
+        assert_eq!(s.contributing_buckets.len(), 2);
+    }
+
+    fn metrics(score: f64, calls: f64, inv: usize) -> RatchetMetrics {
+        RatchetMetrics {
+            score,
+            buckets: vec![("calls".into(), calls)],
+            completion_top1: 60.0,
+            completion_top5: 90.0,
+            completion_mrr: 0.7,
+            legacy_resolution: 85.0,
+            invariants: vec![("I1".into(), inv)],
+        }
+    }
+
+    #[test]
+    fn ratchet_rejects_any_regression() {
+        let base = metrics(70.0, 80.0, 50);
+        let (fail, _) = compare_ratchet(&metrics(69.0, 80.0, 50), &base);
+        assert!(fail.iter().any(|f| f.contains("knav_score")));
+        let (fail, _) = compare_ratchet(&metrics(70.0, 79.0, 50), &base);
+        assert!(fail.iter().any(|f| f.contains("calls")));
+        let (fail, _) = compare_ratchet(&metrics(70.0, 80.0, 49), &base);
+        assert!(fail.iter().any(|f| f.contains("invariant")));
+    }
+
+    #[test]
+    fn ratchet_accepts_noise_and_reports_improvements() {
+        let base = metrics(70.0, 80.0, 50);
+        let (fail, imp) = compare_ratchet(&metrics(70.1, 80.1, 50), &base);
+        assert!(fail.is_empty(), "{fail:?}");
+        assert!(imp.is_empty()); // within tolerance of 0.25
+        let (fail, imp) = compare_ratchet(&metrics(72.0, 83.0, 51), &base);
+        assert!(fail.is_empty());
+        assert!(imp.iter().any(|i| i.contains("knav_score")));
+        assert!(imp.iter().any(|i| i.contains("invariant")));
+    }
+
+    #[test]
+    fn old_gate_json_deserializes_with_new_optional_fields() {
+        let raw = r#"{"max_cold_index_ms":2000.0,"min_resolution_pct":80.0}"#;
+        let g: RegressionThresholds = serde_json::from_str(raw).unwrap();
+        assert_eq!(g.max_cold_index_ms, Some(2000.0));
+        assert_eq!(g.min_resolution_pct, Some(80.0));
+        assert!(g.min_score.is_none());
+        assert!(g.min_completion_top1_pct.is_none());
+    }
+
+    #[test]
+    fn sample_fingerprint_is_order_independent_and_sensitive() {
+        let a = vec![
+            SampleId { path: "a.kt".into(), line: 1, col: 2, kind: "Call".into(), name: "x".into() },
+            SampleId { path: "b.kt".into(), line: 3, col: 4, kind: "TypeRef".into(), name: "Y".into() },
+        ];
+        let mut b = a.clone();
+        b.reverse();
+        assert_eq!(sample_fingerprint(&a), sample_fingerprint(&b));
+        let mut c = a.clone();
+        c[0].line = 99;
+        assert_ne!(sample_fingerprint(&a), sample_fingerprint(&c));
+    }
+
+    #[test]
+    fn standalone_utf16_matches_emoji_and_cjk() {
+        let line = r#"val s = "🚀你好"; val target = 1"#;
+        let byte_col = line.find("target").unwrap() as u32;
+        assert_eq!(standalone_utf16_col(line, byte_col), 20);
+        assert_eq!(
+            knav_lsp::utf16::utf16_to_utf8_col(line, standalone_utf16_col(line, byte_col)),
+            byte_col
+        );
+    }
+
+    fn report_with(score: f64, calls: f64, inv: usize) -> BenchmarkReport {
+        let mut buckets = BucketSet::default();
+        buckets.calls = BucketStat { total: 10, resolved: 5, pct: calls };
+        let resolution = ResolutionStats {
+            total_occurrences: 10,
+            resolved_total: 5,
+            resolution_pct: 50.0,
+            workspace_hits: 0,
+            local_hits: 0,
+            binary_hits: 0,
+            android_res_hits: 0,
+            type_refs_total: 0,
+            type_refs_resolved: 0,
+            calls_total: 10,
+            calls_resolved: 5,
+            member_refs_total: 0,
+            member_refs_resolved: 0,
+            top_unresolved: vec![],
+            score: Some(ScoreSummary {
+                score_version: 1,
+                knav_score: score,
+                bottleneck: calls,
+                bottleneck_bucket: "calls".into(),
+                contributing_buckets: vec!["calls".into()],
+            }),
+            buckets,
+        };
+        BenchmarkReport {
+            root: ".".into(),
+            modules: 1,
+            files: 1,
+            decls: 1,
+            binary_classes: 0,
+            android_resources: 0,
+            cold_index_ms: 1.0,
+            warm_index_ms: 1.0,
+            rss_mb: 1.0,
+            resolution,
+            completion: CompletionStats {
+                queries: 1,
+                top1_hits: 1,
+                top5_hits: 1,
+                any_hits: 1,
+                top1_pct: 50.0,
+                top5_pct: 90.0,
+                any_pct: 100.0,
+                mrr: 0.5,
+                latency: LatencySummary::default(),
+                sample_misses: vec![],
+            },
+            definition: LatencySummary::default(),
+            references: LatencySummary::default(),
+            hover: LatencySummary::default(),
+            workspace_symbol: LatencySummary::default(),
+            document_symbol: LatencySummary::default(),
+            incremental_edit: LatencySummary::default(),
+            invariants: InvariantReport {
+                invariants: vec![InvariantStat {
+                    id: "I1".into(),
+                    passed: inv,
+                    total: 10,
+                    failures: vec![],
+                    notes: vec![],
+                }],
+                lenient_strict_divergence: 0,
+            },
+            seed: 0,
+            sample_fingerprint: "abc".into(),
+            completion_fingerprint: "def".into(),
+            correctness_fingerprint: "ghi".into(),
+            machine: "test/arch".into(),
+        }
+    }
+
+    #[test]
+    fn baseline_roundtrips_through_json() {
+        let r = report_with(70.0, 50.0, 9);
+        let b = BaselineFile { format_version: 1, machine: r.machine.clone(), report: r.clone() };
+        let raw = serde_json::to_string(&b).unwrap();
+        let back: BaselineFile = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back.report.resolution.score.unwrap().knav_score, 70.0);
+        assert_eq!(back.machine, "test/arch");
+    }
+
+    #[test]
+    fn update_refuses_across_machines_without_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("baseline.json");
+        let r = report_with(70.0, 50.0, 9);
+        let mut other = BaselineFile {
+            format_version: 1,
+            machine: "some/other/cpu".into(),
+            report: r.clone(),
+        };
+        other.report.machine = "some/other/cpu".into();
+        std::fs::write(&path, serde_json::to_string(&other).unwrap()).unwrap();
+        assert!(update_baseline(&path, &r, false).is_err());
+        // --force overrides.
+        update_baseline(&path, &r, true).unwrap();
+        assert_eq!(load_baseline(&path).unwrap().machine, r.machine);
+    }
+
+    #[test]
+    fn update_treats_a_new_sample_set_as_a_rerecord() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("baseline.json");
+        let mut r = report_with(70.0, 50.0, 9);
+        update_baseline(&path, &r, false).unwrap();
+        // Same metrics but a new sample fingerprint: no monotone rejection.
+        r.sample_fingerprint = "different".into();
+        r.resolution.score.as_mut().unwrap().knav_score = 10.0;
+        update_baseline(&path, &r, false).unwrap();
+        assert_eq!(
+            load_baseline(&path).unwrap().report.sample_fingerprint,
+            "different"
+        );
+    }
+
+    #[test]
+    fn update_refuses_to_lower_baseline_without_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("baseline.json");
+        let mut r = report_with(70.0, 50.0, 9);
+        update_baseline(&path, &r, false).unwrap();
+        // Same machine, worse score -> refused.
+        r.resolution.score.as_mut().unwrap().knav_score = 60.0;
+        assert!(update_baseline(&path, &r, false).is_err());
+        // Improvement -> accepted.
+        r.resolution.score.as_mut().unwrap().knav_score = 80.0;
+        update_baseline(&path, &r, false).unwrap();
+        let b = load_baseline(&path).unwrap();
+        assert_eq!(b.report.resolution.score.unwrap().knav_score, 80.0);
+        // --force allows lowering.
+        r.resolution.score.as_mut().unwrap().knav_score = 10.0;
+        update_baseline(&path, &r, true).unwrap();
+    }
 }

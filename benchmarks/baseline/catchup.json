@@ -1,0 +1,277 @@
+{
+  "format_version": 1,
+  "machine": "aarch64/macos/Apple M1 Max",
+  "report": {
+    "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/catchup",
+    "modules": 34,
+    "files": 210,
+    "decls": 2592,
+    "binary_classes": 21334,
+    "android_resources": 199,
+    "cold_index_ms": 501.04,
+    "warm_index_ms": 189.86,
+    "rss_mb": 154.88,
+    "resolution": {
+      "total_occurrences": 24619,
+      "resolved_total": 21580,
+      "resolution_pct": 87.66,
+      "workspace_hits": 6040,
+      "local_hits": 3805,
+      "binary_hits": 11395,
+      "android_res_hits": 340,
+      "type_refs_total": 4570,
+      "type_refs_resolved": 4017,
+      "calls_total": 2423,
+      "calls_resolved": 2186,
+      "member_refs_total": 5316,
+      "member_refs_resolved": 4320,
+      "top_unresolved": [
+        [
+          "Timber",
+          79
+        ],
+        [
+          "name",
+          72
+        ],
+        [
+          "Json",
+          65
+        ],
+        [
+          "ImmutableList",
+          38
+        ],
+        [
+          "JsonClass",
+          38
+        ],
+        [
+          "assertThat",
+          34
+        ],
+        [
+          "Moshi",
+          30
+        ],
+        [
+          "Query",
+          30
+        ],
+        [
+          "Icons",
+          28
+        ],
+        [
+          "generateAdapter",
+          28
+        ],
+        [
+          "Builder",
+          25
+        ],
+        [
+          "Retrofit",
+          24
+        ],
+        [
+          "value",
+          24
+        ],
+        [
+          "toInt",
+          22
+        ],
+        [
+          "Preferences",
+          21
+        ],
+        [
+          "launch",
+          21
+        ],
+        [
+          "fs",
+          20
+        ],
+        [
+          "JsonReader",
+          19
+        ],
+        [
+          "toLong",
+          19
+        ],
+        [
+          "Palette",
+          18
+        ]
+      ],
+      "buckets": {
+        "types": {
+          "total": 4454,
+          "resolved": 3901,
+          "pct": 87.58
+        },
+        "calls": {
+          "total": 2362,
+          "resolved": 2125,
+          "pct": 89.97
+        },
+        "members": {
+          "total": 5316,
+          "resolved": 4320,
+          "pct": 81.26
+        },
+        "named_args": {
+          "total": 1928,
+          "resolved": 1632,
+          "pct": 84.65
+        },
+        "refs": {
+          "total": 3328,
+          "resolved": 2916,
+          "pct": 87.62
+        },
+        "imports": {
+          "total": 3426,
+          "resolved": 2881,
+          "pct": 84.09
+        }
+      },
+      "score": {
+        "score_version": 1,
+        "knav_score": 85.87,
+        "bottleneck": 81.26,
+        "bottleneck_bucket": "members",
+        "contributing_buckets": [
+          "types",
+          "calls",
+          "members",
+          "named_args"
+        ]
+      }
+    },
+    "completion": {
+      "queries": 400,
+      "top1_hits": 199,
+      "top5_hits": 314,
+      "any_hits": 339,
+      "top1_pct": 49.75,
+      "top5_pct": 78.5,
+      "any_pct": 84.75,
+      "mrr": 0.615,
+      "latency": {
+        "count": 400,
+        "p50_ms": 0.195,
+        "p95_ms": 0.512,
+        "p99_ms": 0.687,
+        "max_ms": 1.611
+      },
+      "sample_misses": [
+        "MemberCall:create (prefix=cre)",
+        "MemberCall:drop (prefix=dr)",
+        "MemberCall:setImageLoader (prefix=set)",
+        "MemberCall:toString (prefix=toS)",
+        "SimpleRef:type (prefix=ty)",
+        "SimpleRef:flags (prefix=fl)",
+        "MemberCall:setToolbarColor (prefix=set)",
+        "NamedArg:content = (prefix=con)",
+        "MemberAccess:statusBarDarkContentEnabled (prefix=sta)",
+        "NamedArg:matchContentSize = (prefix=mat)",
+        "MemberCall:toHttpUrl (prefix=toH)",
+        "MemberAccess:themeColor (prefix=the)",
+        "SimpleRef:loadState (prefix=loa)",
+        "MemberAccess:append (prefix=app)",
+        "MemberCall:toDrawable (prefix=toD)"
+      ]
+    },
+    "definition": {
+      "count": 250,
+      "p50_ms": 0.076,
+      "p95_ms": 1.78,
+      "p99_ms": 2.577,
+      "max_ms": 2.946
+    },
+    "references": {
+      "count": 200,
+      "p50_ms": 0.104,
+      "p95_ms": 0.922,
+      "p99_ms": 2.047,
+      "max_ms": 2.703
+    },
+    "hover": {
+      "count": 250,
+      "p50_ms": 0.013,
+      "p95_ms": 0.098,
+      "p99_ms": 0.151,
+      "max_ms": 2.211
+    },
+    "workspace_symbol": {
+      "count": 100,
+      "p50_ms": 0.121,
+      "p95_ms": 0.244,
+      "p99_ms": 0.313,
+      "max_ms": 0.37
+    },
+    "document_symbol": {
+      "count": 100,
+      "p50_ms": 0.015,
+      "p95_ms": 0.035,
+      "p99_ms": 0.04,
+      "max_ms": 0.056
+    },
+    "incremental_edit": {
+      "count": 100,
+      "p50_ms": 0.641,
+      "p95_ms": 2.97,
+      "p99_ms": 4.449,
+      "max_ms": 5.332
+    },
+    "invariants": {
+      "invariants": [
+        {
+          "id": "I1_strict_definition_roundtrip",
+          "passed": 60,
+          "total": 60,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I2_reference_completeness",
+          "passed": 60,
+          "total": 60,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I3_rename_contract",
+          "passed": 20,
+          "total": 20,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I4_negative_control",
+          "passed": 36,
+          "total": 36,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I5_utf16_position_roundtrip",
+          "passed": 42,
+          "total": 42,
+          "failures": [],
+          "notes": []
+        }
+      ],
+      "lenient_strict_divergence": 0
+    },
+    "seed": 0,
+    "sample_fingerprint": "0f36e9c060b3f020",
+    "completion_fingerprint": "ae1883dc4db4b6df",
+    "correctness_fingerprint": "bf27322ac4fb6ea6",
+    "machine": "aarch64/macos/Apple M1 Max"
+  }
+}

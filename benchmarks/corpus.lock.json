@@ -1,0 +1,17 @@
+{
+  "_comment": "Pinned corpus revisions. Ground-truth line numbers and recorded baselines are only valid for these commits. Update deliberately (and re-record baselines) when moving a pin.",
+  "repos": {
+    "nowinandroid": "2982e63cb691ad49cd009aab43dc206fee6699c2",
+    "arrow": "3a13992aedf28261a04d96e12573a4ed9f6b5b93",
+    "catchup": "6bb393153d33252fb524042152d908a327bf494f",
+    "circuit": "fa91b25582eda2dbab9d43bbad670488d0f1cff2",
+    "coil": "62da3e73d74567ad5a050d6545dc26fc1a5c10af",
+    "detekt": "dad18e09a436a57fb082b8882a21f5a8880ff7c4",
+    "duckduckgo": "2faad4a3e43f21bb138b39aa7497606e2a03ee91",
+    "metro": "12ded536579df408cf049b11a82c8c5945e9e30b",
+    "newpipe": "a3e8fdeb0857f5854963a9ece9c3f099d78fc088",
+    "okhttp": "39b3cc6dfc14d5c086477174e497146d238b83a1",
+    "sqldelight": "74b446bc5bd960f238f681372aba0960714f810b",
+    "thunderbird": "90c4acceb15c637bd5f77481d7dd643f2418c255"
+  }
+}

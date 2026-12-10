@@ -1,0 +1,291 @@
+{
+  "format_version": 1,
+  "machine": "aarch64/macos/Apple M1 Max",
+  "report": {
+    "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/duckduckgo",
+    "modules": 202,
+    "files": 7011,
+    "decls": 129935,
+    "binary_classes": 19003,
+    "android_resources": 75609,
+    "cold_index_ms": 2337.38,
+    "warm_index_ms": 1280.9,
+    "rss_mb": 894.03,
+    "resolution": {
+      "total_occurrences": 1384403,
+      "resolved_total": 1228150,
+      "resolution_pct": 88.71,
+      "workspace_hits": 698712,
+      "local_hits": 145341,
+      "binary_hits": 360417,
+      "android_res_hits": 23680,
+      "type_refs_total": 174181,
+      "type_refs_resolved": 165630,
+      "calls_total": 233090,
+      "calls_resolved": 174880,
+      "member_refs_total": 361332,
+      "member_refs_resolved": 304034,
+      "top_unresolved": [
+        [
+          "whenever",
+          19929
+        ],
+        [
+          "thenReturn",
+          18369
+        ],
+        [
+          "verify",
+          13644
+        ],
+        [
+          "mock",
+          7854
+        ],
+        [
+          "logcat",
+          4262
+        ],
+        [
+          "never",
+          3537
+        ],
+        [
+          "eq",
+          3347
+        ],
+        [
+          "AndroidJUnit4",
+          1596
+        ],
+        [
+          "anyOrNull",
+          1368
+        ],
+        [
+          "value",
+          966
+        ],
+        [
+          "verifyNoInteractions",
+          964
+        ],
+        [
+          "times",
+          948
+        ],
+        [
+          "lifecycleScope",
+          849
+        ],
+        [
+          "argumentCaptor",
+          784
+        ],
+        [
+          "firstValue",
+          771
+        ],
+        [
+          "LogPriority",
+          670
+        ],
+        [
+          "root",
+          665
+        ],
+        [
+          "LifecycleOwner",
+          634
+        ],
+        [
+          "Query",
+          624
+        ],
+        [
+          "doReturn",
+          602
+        ]
+      ],
+      "buckets": {
+        "types": {
+          "total": 173718,
+          "resolved": 165167,
+          "pct": 95.08
+        },
+        "calls": {
+          "total": 232467,
+          "resolved": 174257,
+          "pct": 74.96
+        },
+        "members": {
+          "total": 361324,
+          "resolved": 304026,
+          "pct": 84.14
+        },
+        "named_args": {
+          "total": 86335,
+          "resolved": 83123,
+          "pct": 96.28
+        },
+        "refs": {
+          "total": 270510,
+          "resolved": 259236,
+          "pct": 95.83
+        },
+        "imports": {
+          "total": 114708,
+          "resolved": 97000,
+          "pct": 84.56
+        }
+      },
+      "score": {
+        "score_version": 1,
+        "knav_score": 87.62,
+        "bottleneck": 74.96,
+        "bottleneck_bucket": "calls",
+        "contributing_buckets": [
+          "types",
+          "calls",
+          "members",
+          "named_args"
+        ]
+      }
+    },
+    "completion": {
+      "queries": 400,
+      "top1_hits": 233,
+      "top5_hits": 323,
+      "any_hits": 349,
+      "top1_pct": 58.25,
+      "top5_pct": 80.75,
+      "any_pct": 87.25,
+      "mrr": 0.677,
+      "latency": {
+        "count": 400,
+        "p50_ms": 2.933,
+        "p95_ms": 6.375,
+        "p99_ms": 8.023,
+        "max_ms": 8.882
+      },
+      "sample_misses": [
+        "MemberAccess:privatePlayerMode (prefix=pri)",
+        "SimpleRef:parent (prefix=par)",
+        "MemberAccess:composeTwoLineTrailing (prefix=com)",
+        "MemberAccess:name (prefix=na)",
+        "MemberAccess:targetContext (prefix=tar)",
+        "MemberCall:filter (prefix=fil)",
+        "MemberAccess:value (prefix=va)",
+        "MemberCall:toUri (prefix=to)",
+        "MemberAccess:value (prefix=va)",
+        "NamedArg:isNavigationPendingCommit = (prefix=isN)",
+        "MemberCall:peek (prefix=pe)",
+        "MemberCall:thenReturn (prefix=the)",
+        "MemberCall:toUri (prefix=to)",
+        "MemberCall:thenReturn (prefix=the)",
+        "Call:expectMostRecentItem (prefix=exp)"
+      ]
+    },
+    "definition": {
+      "count": 250,
+      "p50_ms": 0.068,
+      "p95_ms": 1.463,
+      "p99_ms": 2.133,
+      "max_ms": 2.782
+    },
+    "references": {
+      "count": 200,
+      "p50_ms": 0.21,
+      "p95_ms": 5.014,
+      "p99_ms": 24.533,
+      "max_ms": 38.828
+    },
+    "hover": {
+      "count": 250,
+      "p50_ms": 0.028,
+      "p95_ms": 0.232,
+      "p99_ms": 0.89,
+      "max_ms": 2.162
+    },
+    "workspace_symbol": {
+      "count": 100,
+      "p50_ms": 0.803,
+      "p95_ms": 2.5,
+      "p99_ms": 2.743,
+      "max_ms": 2.991
+    },
+    "document_symbol": {
+      "count": 100,
+      "p50_ms": 0.013,
+      "p95_ms": 0.08,
+      "p99_ms": 0.144,
+      "max_ms": 0.283
+    },
+    "incremental_edit": {
+      "count": 100,
+      "p50_ms": 4.182,
+      "p95_ms": 18.392,
+      "p99_ms": 43.641,
+      "max_ms": 46.15
+    },
+    "invariants": {
+      "invariants": [
+        {
+          "id": "I1_strict_definition_roundtrip",
+          "passed": 60,
+          "total": 60,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I2_reference_completeness",
+          "passed": 59,
+          "total": 60,
+          "failures": [
+            "app/src/test/java/com/duckduckgo/app/browser/BrowserWebViewClientTest.kt: `TestBackForwardList` missing=1 checked=50 first=app/src/test/java/com/duckduckgo/app/browser/TestBackForwardList.kt:21:6"
+          ],
+          "notes": [
+            "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/RealScriptletUpdaterTest.kt: hit cap reached (500) while checking `repository`",
+            "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/segmentskip/SegmentSkipBinaryStoreTest.kt: hit cap reached (500) while checking `store`",
+            "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/segmentskip/SegmentSkipBinaryStoreTest.kt: hit cap reached (500) while checking `store`",
+            "app/src/androidTest/java/com/duckduckgo/app/browser/favicon/DuckDuckGoFaviconManagerTest.kt: hit cap reached (500) while checking `testee`",
+            "app/src/main/java/com/duckduckgo/app/browser/BrowserViewModel.kt: hit cap reached (500) while checking `TabEntity`",
+            "app/src/test/java/com/duckduckgo/app/autocomplete/api/AutoCompleteApiTest.kt: hit cap reached (500) while checking `bookmark`",
+            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `testee`",
+            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `DuckChatPixelName`",
+            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `testee`",
+            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `testee`",
+            "app/src/test/java/com/duckduckgo/app/browser/MajorWebViewVersionProviderTest.kt: hit cap reached (500) while checking `testee`"
+          ]
+        },
+        {
+          "id": "I3_rename_contract",
+          "passed": 18,
+          "total": 18,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I4_negative_control",
+          "passed": 35,
+          "total": 35,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I5_utf16_position_roundtrip",
+          "passed": 40,
+          "total": 40,
+          "failures": [],
+          "notes": []
+        }
+      ],
+      "lenient_strict_divergence": 0
+    },
+    "seed": 0,
+    "sample_fingerprint": "00340372e0eb2795",
+    "completion_fingerprint": "ab3707735d7ba97b",
+    "correctness_fingerprint": "1499d2e772a0a8c8",
+    "machine": "aarch64/macos/Apple M1 Max"
+  }
+}

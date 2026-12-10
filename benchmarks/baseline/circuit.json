@@ -1,0 +1,286 @@
+{
+  "format_version": 1,
+  "machine": "aarch64/macos/Apple M1 Max",
+  "report": {
+    "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/circuit",
+    "modules": 45,
+    "files": 561,
+    "decls": 6269,
+    "binary_classes": 48603,
+    "android_resources": 101,
+    "cold_index_ms": 2141.04,
+    "warm_index_ms": 414.41,
+    "rss_mb": 321.81,
+    "resolution": {
+      "total_occurrences": 68005,
+      "resolved_total": 58878,
+      "resolution_pct": 86.58,
+      "workspace_hits": 27091,
+      "local_hits": 11231,
+      "binary_hits": 20480,
+      "android_res_hits": 76,
+      "type_refs_total": 11818,
+      "type_refs_resolved": 10961,
+      "calls_total": 10592,
+      "calls_resolved": 8043,
+      "member_refs_total": 14106,
+      "member_refs_resolved": 10410,
+      "top_unresolved": [
+        [
+          "onNodeWithTag",
+          877
+        ],
+        [
+          "assertThat",
+          538
+        ],
+        [
+          "assertTextEquals",
+          530
+        ],
+        [
+          "Test",
+          402
+        ],
+        [
+          "isEqualTo",
+          293
+        ],
+        [
+          "performClick",
+          277
+        ],
+        [
+          "runOnIdle",
+          167
+        ],
+        [
+          "kotlin",
+          124
+        ],
+        [
+          "waitForIdle",
+          114
+        ],
+        [
+          "runComposeUiTest",
+          101
+        ],
+        [
+          "ClassName",
+          84
+        ],
+        [
+          "mainClock",
+          83
+        ],
+        [
+          "setContent",
+          81
+        ],
+        [
+          "Text",
+          64
+        ],
+        [
+          "createComposeRule",
+          64
+        ],
+        [
+          "assertIsDisplayed",
+          58
+        ],
+        [
+          "recreate",
+          57
+        ],
+        [
+          "assertDoesNotExist",
+          54
+        ],
+        [
+          "screen",
+          54
+        ],
+        [
+          "CodeBlock",
+          51
+        ]
+      ],
+      "buckets": {
+        "types": {
+          "total": 11185,
+          "resolved": 10328,
+          "pct": 92.34
+        },
+        "calls": {
+          "total": 10403,
+          "resolved": 7854,
+          "pct": 75.5
+        },
+        "members": {
+          "total": 14104,
+          "resolved": 10408,
+          "pct": 73.79
+        },
+        "named_args": {
+          "total": 4403,
+          "resolved": 4081,
+          "pct": 92.69
+        },
+        "refs": {
+          "total": 9925,
+          "resolved": 9251,
+          "pct": 93.21
+        },
+        "imports": {
+          "total": 6754,
+          "resolved": 5725,
+          "pct": 84.76
+        }
+      },
+      "score": {
+        "score_version": 1,
+        "knav_score": 83.58,
+        "bottleneck": 73.79,
+        "bottleneck_bucket": "members",
+        "contributing_buckets": [
+          "types",
+          "calls",
+          "members",
+          "named_args"
+        ]
+      }
+    },
+    "completion": {
+      "queries": 400,
+      "top1_hits": 222,
+      "top5_hits": 327,
+      "any_hits": 346,
+      "top1_pct": 55.5,
+      "top5_pct": 81.75,
+      "any_pct": 86.5,
+      "mrr": 0.669,
+      "latency": {
+        "count": 400,
+        "p50_ms": 0.301,
+        "p95_ms": 0.57,
+        "p99_ms": 0.822,
+        "max_ms": 0.941
+      },
+      "sample_misses": [
+        "MemberCall:asString (prefix=asS)",
+        "MemberCall:classBuilder (prefix=cla)",
+        "MemberCall:build (prefix=bu)",
+        "MemberCall:getClassDeclarationByName (prefix=get)",
+        "MemberCall:performClick (prefix=per)",
+        "MemberCall:doesNotContain (prefix=doe)",
+        "MemberAccess:activityRule (prefix=act)",
+        "MemberCall:assertTextEquals (prefix=ass)",
+        "MemberCall:assertTextEquals (prefix=ass)",
+        "MemberCall:emulateSaveAndRestore (prefix=emu)",
+        "MemberCall:assertTextEquals (prefix=ass)",
+        "MemberCall:assertTextEquals (prefix=ass)",
+        "MemberCall:assertTextEquals (prefix=ass)",
+        "Call:any (prefix=a)",
+        "SimpleRef:mainClock (prefix=mai)"
+      ]
+    },
+    "definition": {
+      "count": 250,
+      "p50_ms": 0.038,
+      "p95_ms": 1.729,
+      "p99_ms": 2.514,
+      "max_ms": 2.925
+    },
+    "references": {
+      "count": 200,
+      "p50_ms": 0.12,
+      "p95_ms": 2.104,
+      "p99_ms": 4.718,
+      "max_ms": 4.96
+    },
+    "hover": {
+      "count": 250,
+      "p50_ms": 0.015,
+      "p95_ms": 0.095,
+      "p99_ms": 0.173,
+      "max_ms": 0.238
+    },
+    "workspace_symbol": {
+      "count": 100,
+      "p50_ms": 0.287,
+      "p95_ms": 0.502,
+      "p99_ms": 0.522,
+      "max_ms": 0.564
+    },
+    "document_symbol": {
+      "count": 100,
+      "p50_ms": 0.012,
+      "p95_ms": 0.043,
+      "p99_ms": 0.066,
+      "max_ms": 0.081
+    },
+    "incremental_edit": {
+      "count": 100,
+      "p50_ms": 0.918,
+      "p95_ms": 3.824,
+      "p99_ms": 5.602,
+      "max_ms": 7.32
+    },
+    "invariants": {
+      "invariants": [
+        {
+          "id": "I1_strict_definition_roundtrip",
+          "passed": 60,
+          "total": 60,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I2_reference_completeness",
+          "passed": 60,
+          "total": 60,
+          "failures": [],
+          "notes": [
+            "backstack/src/commonJvmTest/kotlin/com/slack/circuit/backstack/RememberSaveableBackstackTest.kt: hit cap reached (500) while checking `TestScreen`",
+            "backstack/src/commonTest/kotlin/com/slack/circuit/backstack/SaveableBackStackTest.kt: hit cap reached (500) while checking `TestScreen`",
+            "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/FirstPartyRetainRecordLifecycleTest.kt: hit cap reached (500) while checking `TestScreen`",
+            "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/navstack/RememberSaveableNavStackTest.kt: hit cap reached (500) while checking `TestScreen`",
+            "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/NavigableCircuitSaveableStateTest.kt: hit cap reached (500) while checking `TestScreen`",
+            "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/AnsweringNavigatorTest.kt: hit cap reached (500) while checking `TestScreen`",
+            "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt: hit cap reached (500) while checking `TestScreen`",
+            "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt: hit cap reached (500) while checking `TestScreen`"
+          ]
+        },
+        {
+          "id": "I3_rename_contract",
+          "passed": 18,
+          "total": 18,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I4_negative_control",
+          "passed": 41,
+          "total": 41,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I5_utf16_position_roundtrip",
+          "passed": 26,
+          "total": 26,
+          "failures": [],
+          "notes": []
+        }
+      ],
+      "lenient_strict_divergence": 0
+    },
+    "seed": 0,
+    "sample_fingerprint": "9529128ed5424077",
+    "completion_fingerprint": "1ea424d49b4b03dd",
+    "correctness_fingerprint": "a6b640590d40b09a",
+    "machine": "aarch64/macos/Apple M1 Max"
+  }
+}

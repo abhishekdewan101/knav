@@ -1,0 +1,284 @@
+{
+  "format_version": 1,
+  "machine": "aarch64/macos/Apple M1 Max",
+  "report": {
+    "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/sqldelight",
+    "modules": 43,
+    "files": 653,
+    "decls": 5375,
+    "binary_classes": 28003,
+    "android_resources": 23,
+    "cold_index_ms": 1199.58,
+    "warm_index_ms": 223.17,
+    "rss_mb": 212.52,
+    "resolution": {
+      "total_occurrences": 64585,
+      "resolved_total": 46674,
+      "resolution_pct": 72.27,
+      "workspace_hits": 20557,
+      "local_hits": 12594,
+      "binary_hits": 13470,
+      "android_res_hits": 53,
+      "type_refs_total": 10098,
+      "type_refs_resolved": 7035,
+      "calls_total": 6148,
+      "calls_resolved": 4511,
+      "member_refs_total": 20075,
+      "member_refs_resolved": 13104,
+      "top_unresolved": [
+        [
+          "assertThat",
+          1003
+        ],
+        [
+          "isEqualTo",
+          429
+        ],
+        [
+          "myFixture",
+          350
+        ],
+        [
+          "SqlTypes",
+          338
+        ],
+        [
+          "PsiElement",
+          331
+        ],
+        [
+          "text",
+          290
+        ],
+        [
+          "ASTNode",
+          204
+        ],
+        [
+          "Test",
+          170
+        ],
+        [
+          "toString",
+          166
+        ],
+        [
+          "name",
+          157
+        ],
+        [
+          "CodeBlock",
+          148
+        ],
+        [
+          "parent",
+          146
+        ],
+        [
+          "PsiTreeUtil",
+          141
+        ],
+        [
+          "id",
+          140
+        ],
+        [
+          "containsExactly",
+          119
+        ],
+        [
+          "SqlExpr",
+          116
+        ],
+        [
+          "SqlColumnName",
+          114
+        ],
+        [
+          "configureByText",
+          110
+        ],
+        [
+          "Truth",
+          109
+        ],
+        [
+          "Project",
+          108
+        ]
+      ],
+      "buckets": {
+        "types": {
+          "total": 9642,
+          "resolved": 6579,
+          "pct": 68.23
+        },
+        "calls": {
+          "total": 6030,
+          "resolved": 4393,
+          "pct": 72.85
+        },
+        "members": {
+          "total": 20075,
+          "resolved": 13104,
+          "pct": 65.28
+        },
+        "named_args": {
+          "total": 1269,
+          "resolved": 889,
+          "pct": 70.06
+        },
+        "refs": {
+          "total": 9230,
+          "resolved": 6350,
+          "pct": 68.8
+        },
+        "imports": {
+          "total": 5745,
+          "resolved": 2765,
+          "pct": 48.13
+        }
+      },
+      "score": {
+        "score_version": 1,
+        "knav_score": 69.1,
+        "bottleneck": 65.28,
+        "bottleneck_bucket": "members",
+        "contributing_buckets": [
+          "types",
+          "calls",
+          "members",
+          "named_args"
+        ]
+      }
+    },
+    "completion": {
+      "queries": 400,
+      "top1_hits": 200,
+      "top5_hits": 283,
+      "any_hits": 298,
+      "top1_pct": 50.0,
+      "top5_pct": 70.75,
+      "any_pct": 74.5,
+      "mrr": 0.588,
+      "latency": {
+        "count": 400,
+        "p50_ms": 0.21,
+        "p95_ms": 0.465,
+        "p99_ms": 0.596,
+        "max_ms": 1.725
+      },
+      "sample_misses": [
+        "MemberAccess:hostIsLinux (prefix=hos)",
+        "SimpleRef:it (prefix=i)",
+        "SimpleRef:fixedPointDataType (prefix=fix)",
+        "MemberCall:replaceRange (prefix=rep)",
+        "MemberCall:asNullable (prefix=asN)",
+        "MemberCall:single (prefix=sin)",
+        "MemberAccess:element (prefix=ele)",
+        "MemberCall:applyToComponent (prefix=app)",
+        "Call:textField (prefix=tex)",
+        "MemberAccess:columnDefList (prefix=col)",
+        "MemberAccess:text (prefix=te)",
+        "MemberCall:textMatches (prefix=tex)",
+        "MemberCall:textMatches (prefix=tex)",
+        "MemberCall:endsWith (prefix=end)",
+        "SimpleRef:name (prefix=na)"
+      ]
+    },
+    "definition": {
+      "count": 250,
+      "p50_ms": 0.01,
+      "p95_ms": 0.763,
+      "p99_ms": 2.423,
+      "max_ms": 20.031
+    },
+    "references": {
+      "count": 200,
+      "p50_ms": 0.12,
+      "p95_ms": 2.648,
+      "p99_ms": 4.941,
+      "max_ms": 7.017
+    },
+    "hover": {
+      "count": 250,
+      "p50_ms": 0.012,
+      "p95_ms": 0.117,
+      "p99_ms": 0.304,
+      "max_ms": 0.814
+    },
+    "workspace_symbol": {
+      "count": 100,
+      "p50_ms": 0.16,
+      "p95_ms": 0.298,
+      "p99_ms": 0.383,
+      "max_ms": 0.616
+    },
+    "document_symbol": {
+      "count": 100,
+      "p50_ms": 0.01,
+      "p95_ms": 0.036,
+      "p99_ms": 0.042,
+      "max_ms": 0.045
+    },
+    "incremental_edit": {
+      "count": 100,
+      "p50_ms": 0.339,
+      "p95_ms": 0.938,
+      "p99_ms": 1.806,
+      "max_ms": 4.827
+    },
+    "invariants": {
+      "invariants": [
+        {
+          "id": "I1_strict_definition_roundtrip",
+          "passed": 59,
+          "total": 60,
+          "failures": [
+            "dialects/sqlite-3-25/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_25/grammar/mixins/AlterTableRenameColumnMixin.kt:74:57 `columnName` def_ok=true in_refs=false"
+          ],
+          "notes": []
+        },
+        {
+          "id": "I2_reference_completeness",
+          "passed": 56,
+          "total": 60,
+          "failures": [
+            "dialects/sqlite-3-30/src/test/kotlin/app/cash/sqldelight/dialects/sqlite_3_30/Sqlite330FixturesTest.kt: `SqliteTestFixtures` missing=44 checked=65 first=dialects/sqlite-3-25/src/test/kotlin/app/cash/sqldelight/dialects/sqlite_3_25/Sqlite325FixturesTest.kt:28:8",
+            "dialects/sqlite-3-37/src/test/kotlin/app/cash/sqldelight/dialects/sqlite_3_37/Sqlite337FixturesTest.kt: `SqliteTestFixtures` missing=47 checked=65 first=dialects/sqlite-3-24/src/test/kotlin/app/cash/sqldelight/dialects/sqlite_3_24/Sqlite324FixturesTest.kt:24:76",
+            "drivers/native-driver/src/nativeMain/kotlin/app/cash/sqldelight/driver/native/NativeSqlDatabase.kt: `ThreadConnection` missing=1 checked=14 first=drivers/native-driver/src/nativeMain/kotlin/app/cash/sqldelight/driver/native/NativeSqlDatabase.kt:437:32",
+            "extensions/coroutines-extensions/src/jvmTest/kotlin/app/cash/sqldelight/coroutines/MappingJvmTest.kt: `asFlow` missing=1 checked=34 first=extensions/coroutines-extensions/src/commonMain/kotlin/app/cash/sqldelight/coroutines/FlowExtensions.kt:47:16"
+          ],
+          "notes": []
+        },
+        {
+          "id": "I3_rename_contract",
+          "passed": 19,
+          "total": 19,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I4_negative_control",
+          "passed": 73,
+          "total": 73,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I5_utf16_position_roundtrip",
+          "passed": 3,
+          "total": 3,
+          "failures": [],
+          "notes": []
+        }
+      ],
+      "lenient_strict_divergence": 0
+    },
+    "seed": 0,
+    "sample_fingerprint": "5a8b2724e6166f2d",
+    "completion_fingerprint": "8fbf8d6ad0ce4d08",
+    "correctness_fingerprint": "360beec7ba452e0f",
+    "machine": "aarch64/macos/Apple M1 Max"
+  }
+}

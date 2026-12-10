@@ -1,0 +1,201 @@
+{
+  "format_version": 1,
+  "machine": "aarch64/macos/Apple M1 Max",
+  "report": {
+    "root": ".bench/synth250",
+    "modules": 250,
+    "files": 1994,
+    "decls": 4040,
+    "binary_classes": 14227,
+    "android_resources": 249,
+    "cold_index_ms": 417.84,
+    "warm_index_ms": 158.01,
+    "rss_mb": 120.2,
+    "resolution": {
+      "total_occurrences": 13998,
+      "resolved_total": 13998,
+      "resolution_pct": 100.0,
+      "workspace_hits": 8917,
+      "local_hits": 2688,
+      "binary_hits": 1796,
+      "android_res_hits": 597,
+      "type_refs_total": 5133,
+      "type_refs_resolved": 5133,
+      "calls_total": 249,
+      "calls_resolved": 249,
+      "member_refs_total": 3387,
+      "member_refs_resolved": 3387,
+      "top_unresolved": [],
+      "buckets": {
+        "types": {
+          "total": 5133,
+          "resolved": 5133,
+          "pct": 100.0
+        },
+        "calls": {
+          "total": 249,
+          "resolved": 249,
+          "pct": 100.0
+        },
+        "members": {
+          "total": 3387,
+          "resolved": 3387,
+          "pct": 100.0
+        },
+        "named_args": {
+          "total": 0,
+          "resolved": 0,
+          "pct": 0.0
+        },
+        "refs": {
+          "total": 549,
+          "resolved": 549,
+          "pct": 100.0
+        },
+        "imports": {
+          "total": 1992,
+          "resolved": 1992,
+          "pct": 100.0
+        }
+      },
+      "score": {
+        "score_version": 1,
+        "knav_score": 100.0,
+        "bottleneck": 100.0,
+        "bottleneck_bucket": "types",
+        "contributing_buckets": [
+          "types",
+          "calls",
+          "members"
+        ]
+      }
+    },
+    "completion": {
+      "queries": 400,
+      "top1_hits": 315,
+      "top5_hits": 380,
+      "any_hits": 392,
+      "top1_pct": 78.75,
+      "top5_pct": 95.0,
+      "any_pct": 98.0,
+      "mrr": 0.847,
+      "latency": {
+        "count": 400,
+        "p50_ms": 0.144,
+        "p95_ms": 0.308,
+        "p99_ms": 0.389,
+        "max_ms": 0.431
+      },
+      "sample_misses": [
+        "MemberCall:toString (prefix=toS)",
+        "MemberCall:toString (prefix=toS)",
+        "MemberCall:toString (prefix=toS)",
+        "MemberCall:toString (prefix=toS)",
+        "MemberCall:toString (prefix=toS)",
+        "MemberAccess:feat8_heading (prefix=fea)",
+        "MemberCall:toString (prefix=toS)",
+        "MemberAccess:feat88_heading (prefix=fea)"
+      ]
+    },
+    "definition": {
+      "count": 250,
+      "p50_ms": 0.002,
+      "p95_ms": 0.072,
+      "p99_ms": 0.166,
+      "max_ms": 1.419
+    },
+    "references": {
+      "count": 200,
+      "p50_ms": 0.066,
+      "p95_ms": 3.483,
+      "p99_ms": 23.006,
+      "max_ms": 23.875
+    },
+    "hover": {
+      "count": 250,
+      "p50_ms": 0.001,
+      "p95_ms": 0.018,
+      "p99_ms": 0.023,
+      "max_ms": 0.024
+    },
+    "workspace_symbol": {
+      "count": 100,
+      "p50_ms": 0.057,
+      "p95_ms": 0.098,
+      "p99_ms": 0.122,
+      "max_ms": 0.148
+    },
+    "document_symbol": {
+      "count": 100,
+      "p50_ms": 0.002,
+      "p95_ms": 0.004,
+      "p99_ms": 0.006,
+      "max_ms": 0.016
+    },
+    "incremental_edit": {
+      "count": 100,
+      "p50_ms": 0.142,
+      "p95_ms": 0.267,
+      "p99_ms": 0.338,
+      "max_ms": 0.372
+    },
+    "invariants": {
+      "invariants": [
+        {
+          "id": "I1_strict_definition_roundtrip",
+          "passed": 59,
+          "total": 60,
+          "failures": [
+            "/Users/adewan/Documents/workspace/knav/.bench/synth250/feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Screen.kt:19:23 `badge` def_ok=true in_refs=false"
+          ],
+          "notes": []
+        },
+        {
+          "id": "I2_reference_completeness",
+          "passed": 27,
+          "total": 60,
+          "failures": [
+            "/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod1/src/main/kotlin/com/synth/core/mod1/Util1_0.kt: `repo` missing=22 checked=100 first=/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod0/src/main/kotlin/com/synth/core/mod0/Util0_0.kt:2:28",
+            "/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod13/src/main/kotlin/com/synth/core/mod13/Util13_3.kt: `repo` missing=74 checked=100 first=/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod10/src/main/kotlin/com/synth/core/mod10/Util10_0.kt:2:29",
+            "/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod15/src/main/kotlin/com/synth/core/mod15/Util15_3.kt: `fetchItems` missing=40 checked=58 first=/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod10/src/main/kotlin/com/synth/core/mod10/Model10.kt:5:16",
+            "/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod16/src/main/kotlin/com/synth/core/mod16/Util16_5.kt: `fetchItems` missing=42 checked=58 first=/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod10/src/main/kotlin/com/synth/core/mod10/Model10.kt:5:16",
+            "/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod18/src/main/kotlin/com/synth/core/mod18/Model18.kt: `title` missing=78 checked=100 first=/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod10/src/main/kotlin/com/synth/core/mod10/Model10.kt:2:40",
+            "/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod18/src/main/kotlin/com/synth/core/mod18/Util18_3.kt: `repo` missing=76 checked=100 first=/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod10/src/main/kotlin/com/synth/core/mod10/Util10_0.kt:2:29",
+            "/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod24/src/main/kotlin/com/synth/core/mod24/Util24_3.kt: `repo` missing=76 checked=100 first=/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod10/src/main/kotlin/com/synth/core/mod10/Util10_0.kt:2:29",
+            "/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod26/src/main/kotlin/com/synth/core/mod26/Util26_0.kt: `fetchItems` missing=42 checked=58 first=/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod10/src/main/kotlin/com/synth/core/mod10/Model10.kt:5:16",
+            "/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod26/src/main/kotlin/com/synth/core/mod26/Util26_2.kt: `repo` missing=76 checked=100 first=/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod10/src/main/kotlin/com/synth/core/mod10/Util10_0.kt:2:29",
+            "/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod27/src/main/kotlin/com/synth/core/mod27/Util27_5.kt: `repo` missing=76 checked=100 first=/Users/adewan/Documents/workspace/knav/.bench/synth250/core/mod10/src/main/kotlin/com/synth/core/mod10/Util10_0.kt:2:29"
+          ],
+          "notes": []
+        },
+        {
+          "id": "I3_rename_contract",
+          "passed": 20,
+          "total": 20,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I4_negative_control",
+          "passed": 0,
+          "total": 0,
+          "failures": [],
+          "notes": []
+        },
+        {
+          "id": "I5_utf16_position_roundtrip",
+          "passed": 0,
+          "total": 0,
+          "failures": [],
+          "notes": []
+        }
+      ],
+      "lenient_strict_divergence": 0
+    },
+    "seed": 0,
+    "sample_fingerprint": "3d414fc1533de44a",
+    "completion_fingerprint": "2e4ff2a0dcc7e522",
+    "correctness_fingerprint": "655b7843f724af68",
+    "machine": "aarch64/macos/Apple M1 Max"
+  }
+}

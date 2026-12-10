@@ -21,7 +21,13 @@ if [ ! -d "$NIA_DIR" ]; then
   git clone --depth 1 https://github.com/android/nowinandroid.git "$NIA_DIR"
 fi
 "$KNAV" verify "$NIA_DIR" "$ROOT_DIR/benchmarks/nowinandroid_ground_truth.json"
-"$KNAV" bench "$NIA_DIR" --queries 250 --gate "$ROOT_DIR/benchmarks/nowinandroid_gate.json"
+if [ -f "$ROOT_DIR/benchmarks/baseline/nowinandroid.json" ]; then
+  "$KNAV" bench "$NIA_DIR" --queries 250 --gate "$ROOT_DIR/benchmarks/nowinandroid_gate.json" \
+    --ratchet "$ROOT_DIR/benchmarks/baseline/nowinandroid.json" \
+    --targets "$ROOT_DIR/benchmarks/targets.json"
+else
+  "$KNAV" bench "$NIA_DIR" --queries 250 --gate "$ROOT_DIR/benchmarks/nowinandroid_gate.json"
+fi
 
 echo ""
 echo "=== [4/5] Generating 250-module Compose/Java/Android synthetic monorepo ==="
@@ -31,7 +37,13 @@ SYNTH_DIR="$ROOT_DIR/.bench/synth250"
 echo ""
 echo "=== [5/5] Verifying 250-module scale ground-truth & performance gate ==="
 "$KNAV" verify "$SYNTH_DIR" "$SYNTH_DIR/ground_truth.json"
-"$KNAV" bench "$SYNTH_DIR" --queries 250 --gate "$ROOT_DIR/benchmarks/synth250_gate.json"
+if [ -f "$ROOT_DIR/benchmarks/baseline/synth250.json" ]; then
+  "$KNAV" bench "$SYNTH_DIR" --queries 250 --gate "$ROOT_DIR/benchmarks/synth250_gate.json" \
+    --ratchet "$ROOT_DIR/benchmarks/baseline/synth250.json" \
+    --targets "$ROOT_DIR/benchmarks/targets.json"
+else
+  "$KNAV" bench "$SYNTH_DIR" --queries 250 --gate "$ROOT_DIR/benchmarks/synth250_gate.json"
+fi
 
 echo ""
 echo "ALL REGRESSION CHECKS PASSED!"

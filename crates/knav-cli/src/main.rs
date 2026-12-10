@@ -75,9 +75,30 @@ enum Commands {
         static_only: bool,
         #[arg(long)]
         json: bool,
+        /// Deterministic sampling seed (changes which occurrences are sampled)
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
         /// Path to JSON regression threshold file (exits non-zero if any budget is exceeded)
         #[arg(long)]
         gate: Option<PathBuf>,
+        /// Path to a recorded baseline JSON: fails on any metric regression
+        #[arg(long)]
+        ratchet: Option<PathBuf>,
+        /// With --ratchet: record the current run as the new (monotone) baseline
+        #[arg(long)]
+        update: bool,
+        /// With --update: allow lowering the baseline
+        #[arg(long)]
+        force: bool,
+        /// With --ratchet: compare against a baseline recorded on another machine
+        #[arg(long)]
+        allow_machine_mismatch: bool,
+        /// With --ratchet: also fail on performance regressions (noisy; off by default)
+        #[arg(long)]
+        perf_ratchet: bool,
+        /// Path to the per-repo target ladder JSON
+        #[arg(long)]
+        targets: Option<PathBuf>,
     },
     /// Generate a synthetic N-module Compose + Java + Android monorepo for scale benchmarks
     GenSynth {
@@ -220,6 +241,33 @@ fn main() -> Result<()> {
                     stats.member_refs_resolved,
                     stats.member_refs_total
                 );
+                println!(
+                    "  Buckets: types={:.2}% ({}/{}), calls={:.2}% ({}/{}), members={:.2}% ({}/{}), named_args={:.2}% ({}/{}), refs={:.2}% ({}/{}), imports={:.2}% ({}/{})",
+                    stats.buckets.types.pct,
+                    stats.buckets.types.resolved,
+                    stats.buckets.types.total,
+                    stats.buckets.calls.pct,
+                    stats.buckets.calls.resolved,
+                    stats.buckets.calls.total,
+                    stats.buckets.members.pct,
+                    stats.buckets.members.resolved,
+                    stats.buckets.members.total,
+                    stats.buckets.named_args.pct,
+                    stats.buckets.named_args.resolved,
+                    stats.buckets.named_args.total,
+                    stats.buckets.refs.pct,
+                    stats.buckets.refs.resolved,
+                    stats.buckets.refs.total,
+                    stats.buckets.imports.pct,
+                    stats.buckets.imports.resolved,
+                    stats.buckets.imports.total
+                );
+                if let Some(score) = &stats.score {
+                    println!(
+                        "  KNAV Score: {:.2} (bottleneck: {} {:.2})",
+                        score.knav_score, score.bottleneck_bucket, score.bottleneck
+                    );
+                }
                 println!("  Top unresolved:");
                 for (name, count) in stats.top_unresolved.iter().take(15) {
                     println!("    {name}: {count}");
@@ -232,9 +280,16 @@ fn main() -> Result<()> {
             no_binaries,
             static_only,
             json,
+            seed,
             gate,
+            ratchet,
+            update,
+            force,
+            allow_machine_mismatch,
+            perf_ratchet,
+            targets,
         } => {
-            let report = bench::run_benchmark(&root, queries, !no_binaries, static_only)?;
+            let report = bench::run_benchmark(&root, queries, !no_binaries, static_only, seed)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -282,21 +337,100 @@ fn main() -> Result<()> {
                     report.incremental_edit.p95_ms,
                 );
                 println!(
-                    "Complete:  top1={:.1}% ({}/{}) | top5={:.1}% | any={:.1}% | p50={:.3}ms p95={:.3}ms",
+                    "Complete:  top1={:.1}% ({}/{}) | top5={:.1}% | any={:.1}% | MRR={:.3} | p50={:.3}ms p95={:.3}ms",
                     report.completion.top1_pct,
                     report.completion.top1_hits,
                     report.completion.queries,
                     report.completion.top5_pct,
                     report.completion.any_pct,
+                    report.completion.mrr,
                     report.completion.latency.p50_ms,
                     report.completion.latency.p95_ms,
                 );
+                if let Some(score) = &report.resolution.score {
+                    println!(
+                        "Score:     {:.2} (bottleneck: {} {:.2})",
+                        score.knav_score, score.bottleneck_bucket, score.bottleneck
+                    );
+                }
+                println!(
+                    "Buckets:   types={:.2}% ({}/{}) | calls={:.2}% ({}/{}) | members={:.2}% ({}/{}) | named_args={:.2}% ({}/{})",
+                    report.resolution.buckets.types.pct,
+                    report.resolution.buckets.types.resolved,
+                    report.resolution.buckets.types.total,
+                    report.resolution.buckets.calls.pct,
+                    report.resolution.buckets.calls.resolved,
+                    report.resolution.buckets.calls.total,
+                    report.resolution.buckets.members.pct,
+                    report.resolution.buckets.members.resolved,
+                    report.resolution.buckets.members.total,
+                    report.resolution.buckets.named_args.pct,
+                    report.resolution.buckets.named_args.resolved,
+                    report.resolution.buckets.named_args.total,
+                );
+                println!(
+                    "           refs={:.2}% ({}/{}) | imports={:.2}% ({}/{}) | lenient/strict divergence={}",
+                    report.resolution.buckets.refs.pct,
+                    report.resolution.buckets.refs.resolved,
+                    report.resolution.buckets.refs.total,
+                    report.resolution.buckets.imports.pct,
+                    report.resolution.buckets.imports.resolved,
+                    report.resolution.buckets.imports.total,
+                    report.invariants.lenient_strict_divergence,
+                );
+                for inv in &report.invariants.invariants {
+                    println!(
+                        "Invariant: {:<30} {}/{} passed",
+                        inv.id, inv.passed, inv.total
+                    );
+                    for failure in inv.failures.iter().take(3) {
+                        println!("           FAIL {failure}");
+                    }
+                    for note in inv.notes.iter().take(2) {
+                        println!("           note {note}");
+                    }
+                }
             }
             if let Some(gate_path) = gate {
                 let raw = std::fs::read_to_string(&gate_path)?;
                 let thresholds: bench::RegressionThresholds = serde_json::from_str(&raw)?;
                 bench::check_regression_gate(&report, &thresholds)?;
                 eprintln!("[knav] Regression gate PASSED ({})", gate_path.display());
+            }
+            if let Some(ratchet_path) = ratchet {
+                if update {
+                    bench::update_baseline(&ratchet_path, &report, force)?;
+                    eprintln!("[knav] Baseline updated ({})", ratchet_path.display());
+                } else {
+                    let baseline = bench::load_baseline(&ratchet_path)?;
+                    let targets_file = match &targets {
+                        Some(p) => Some(bench::load_targets(p)?),
+                        None => None,
+                    };
+                    let name = bench::repo_name(&root);
+                    let repo_targets = targets_file.as_ref().and_then(|t| t.repos.get(&name));
+                    let outcome = bench::check_ratchet(
+                        &report,
+                        &baseline,
+                        &bench::RatchetOptions {
+                            allow_machine_mismatch,
+                            perf: perf_ratchet,
+                        },
+                        repo_targets,
+                    )?;
+                    print!("{}", outcome.gap_table);
+                    for imp in &outcome.improvements {
+                        println!("  IMPROVEMENT: {imp}");
+                    }
+                    if !outcome.failures.is_empty() {
+                        anyhow::bail!(
+                            "Ratchet FAILED ({}):\n  - {}",
+                            ratchet_path.display(),
+                            outcome.failures.join("\n  - ")
+                        );
+                    }
+                    eprintln!("[knav] Ratchet PASSED ({})", ratchet_path.display());
+                }
             }
         }
         Commands::GenSynth {
