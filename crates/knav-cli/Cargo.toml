@@ -18,6 +18,7 @@ knav-lsp.workspace = true
 knav-project.workspace = true
 knav-resolve.workspace = true
 knav-syntax.workspace = true
+libc.workspace = true
 lsp-server.workspace = true
 lsp-types.workspace = true
 rayon.workspace = true

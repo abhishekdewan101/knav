@@ -52,6 +52,7 @@ pub fn find_references(
     };
 
     match target {
+        ResolvedTarget::FileFacade { .. } => Vec::new(),
         ResolvedTarget::TypeParam { decl, name, span } => {
             find_references_for_type_param(idx, decl.file, &name, span, include_declaration)
         }
@@ -2240,6 +2241,13 @@ pub fn can_rename_at(
             }
             let _ = span;
             name.clone()
+        }
+        ResolvedTarget::FileFacade { file } => {
+            let facade = knav_index::file_facade_fqn(idx.file(*file))
+                .unwrap_or_else(|| "file facade".to_string());
+            return Err(format!(
+                "Cannot rename Kotlin file facade class `{facade}`: rename the declarations or the file instead"
+            ));
         }
     };
 

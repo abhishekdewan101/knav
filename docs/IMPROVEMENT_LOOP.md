@@ -162,3 +162,12 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   coil I1 regression that #158 exposed (operator invoke fallback on local non-callable
   vals). bench.rs adapted to path-only XML references. NIA 87.47; all 12 corpus repos +
   synth pass gate + ratchet. #135 (.kts indexing) is now unblocked by #158 - next.
+
+- 2026-12-10 (iteration 10 DONE, improvements-v13): merged #163 (Java -> Kotlin file
+  facade references incl. @file:JvmName), #152/#153 (Compose Multiplatform Res synthesis,
+  typed ViewBinding inflate/bind), #210/#211 (p95/RSS perf ratchet, fail-closed RSS gate,
+  native RSS via libc). #135/#136 (.kts admission) were re-attempted now that #158 works:
+  the NIA absolute gate passed, but re-recording showed broad ratchet-wide declines
+  (synth 100 -> 94.10 calls 87.15, NIA top1 84 -> 81, arrow/catchup/coil scores down)
+  because build-script occurrences dilute the scored buckets and completion sample.
+  Reverted (4ba72ca); #135/#136 stay open. Baselines were NOT lowered.

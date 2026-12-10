@@ -238,7 +238,9 @@ pub struct BenchmarkReport {
     pub cold_index_ms: f64,
     pub warm_index_ms: f64,
     /// Warm resident RSS, measured right after the warm index and before any query.
-    pub rss_mb: f64,
+    /// `None` when the measurement failed: never a fabricated `0.0`.
+    #[serde(default)]
+    pub rss_mb: Option<f64>,
     pub resolution: ResolutionStats,
     pub completion: CompletionStats,
     pub definition: LatencySummary,
@@ -361,9 +363,9 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
                         _ => {}
                     }
                     match target {
-                        ResolvedTarget::WorkspaceDecl(_) | ResolvedTarget::NamedParam { .. } => {
-                            s.ws += 1
-                        }
+                        ResolvedTarget::WorkspaceDecl(_)
+                        | ResolvedTarget::NamedParam { .. }
+                        | ResolvedTarget::FileFacade { .. } => s.ws += 1,
                         ResolvedTarget::LocalVar { .. } | ResolvedTarget::TypeParam { .. } => {
                             s.loc += 1
                         }
@@ -1058,7 +1060,7 @@ pub fn run_benchmark(
         android_resources: stats.android_resource_count,
         cold_index_ms: round2(cold_index_ms),
         warm_index_ms: round2(warm_index_ms),
-        rss_mb: round2(rss_mb),
+        rss_mb: rss_mb.map(round2),
         resolution,
         completion,
         definition: summarize_latencies(&mut def_times),
@@ -1531,6 +1533,15 @@ fn run_invariants(
 
 pub fn check_regression_gate(report: &BenchmarkReport, gate: &RegressionThresholds) -> Result<()> {
     let mut failures = Vec::new();
+    // RSS is checked before the `max` closure borrows `failures`, and it fails closed:
+    // an unmeasured value must never pass a memory ceiling (issue #211).
+    match (report.rss_mb, gate.max_rss_mb) {
+        (Some(v), Some(l)) if v > l => failures.push(format!("rss_mb {v:.2} > max {l:.2}")),
+        (None, Some(l)) => failures.push(format!(
+            "rss_mb unavailable (RSS measurement failed) > max {l:.2}"
+        )),
+        _ => {}
+    }
     let mut max = |name: &str, value: f64, limit: Option<f64>| {
         if let Some(l) = limit {
             if value > l {
@@ -1540,7 +1551,6 @@ pub fn check_regression_gate(report: &BenchmarkReport, gate: &RegressionThreshol
     };
     max("cold_index_ms", report.cold_index_ms, gate.max_cold_index_ms);
     max("warm_index_ms", report.warm_index_ms, gate.max_warm_index_ms);
-    max("rss_mb", report.rss_mb, gate.max_rss_mb);
     max(
         "definition p95",
         report.definition.p95_ms,
@@ -1762,6 +1772,119 @@ pub fn compare_ratchet(cur: &RatchetMetrics, base: &RatchetMetrics) -> (Vec<Stri
     (fail, imp)
 }
 
+/// Machine-noise tolerances for the opt-in performance ratchet. p95 is tighter than p50
+/// because a tail blow-up is exactly what p50 hides (issue #210); max gets a wider factor
+/// because a single outlier is inherently noisier than a percentile.
+const PERF_INDEX_FACTOR: f64 = 2.0;
+const PERF_RSS_FACTOR: f64 = 1.5;
+const PERF_P50_FACTOR: f64 = 2.0;
+const PERF_P95_FACTOR: f64 = 1.5;
+const PERF_MAX_FACTOR: f64 = 2.0;
+
+fn perf_cmp(failures: &mut Vec<String>, name: &str, current: f64, baseline: f64, factor: f64) {
+    // A zero baseline means the phase produced no samples on the baseline run.
+    if baseline <= 0.0 {
+        return;
+    }
+    if current > baseline * factor {
+        failures.push(format!(
+            "{name} {current:.3} > baseline {baseline:.3} x{factor}"
+        ));
+    }
+}
+
+/// RSS is never compared as `0.0`: an unavailable measurement is a failure, not a pass.
+fn perf_cmp_rss(failures: &mut Vec<String>, current: Option<f64>, baseline: Option<f64>) {
+    let Some(c) = current else {
+        failures.push(
+            "rss_mb unavailable (RSS measurement failed): cannot verify memory regression"
+                .to_string(),
+        );
+        return;
+    };
+    match baseline {
+        Some(b) if b > 0.0 => {
+            if c > b * PERF_RSS_FACTOR {
+                failures.push(format!(
+                    "rss_mb {c:.3} > baseline {b:.3} x{PERF_RSS_FACTOR}"
+                ));
+            }
+        }
+        _ => failures
+            .push("rss_mb baseline unavailable (missing or 0): re-record with --update".to_string()),
+    }
+}
+
+/// Opt-in performance ratchet: index time, memory and p50/p95/max of every query class.
+pub fn compare_perf(current: &BenchmarkReport, baseline: &BenchmarkReport) -> Vec<String> {
+    let mut failures = Vec::new();
+    perf_cmp(
+        &mut failures,
+        "cold_index_ms",
+        current.cold_index_ms,
+        baseline.cold_index_ms,
+        PERF_INDEX_FACTOR,
+    );
+    perf_cmp(
+        &mut failures,
+        "warm_index_ms",
+        current.warm_index_ms,
+        baseline.warm_index_ms,
+        PERF_INDEX_FACTOR,
+    );
+    perf_cmp_rss(&mut failures, current.rss_mb, baseline.rss_mb);
+
+    let classes: [(&str, &LatencySummary, &LatencySummary); 7] = [
+        ("definition", &current.definition, &baseline.definition),
+        ("references", &current.references, &baseline.references),
+        ("hover", &current.hover, &baseline.hover),
+        (
+            "workspace_symbol",
+            &current.workspace_symbol,
+            &baseline.workspace_symbol,
+        ),
+        (
+            "document_symbol",
+            &current.document_symbol,
+            &baseline.document_symbol,
+        ),
+        (
+            "incremental_edit",
+            &current.incremental_edit,
+            &baseline.incremental_edit,
+        ),
+        (
+            "completion",
+            &current.completion.latency,
+            &baseline.completion.latency,
+        ),
+    ];
+    for (name, cur, base) in classes {
+        perf_cmp(
+            &mut failures,
+            &format!("{name} p50"),
+            cur.p50_ms,
+            base.p50_ms,
+            PERF_P50_FACTOR,
+        );
+        perf_cmp(
+            &mut failures,
+            &format!("{name} p95"),
+            cur.p95_ms,
+            base.p95_ms,
+            PERF_P95_FACTOR,
+        );
+        perf_cmp(
+            &mut failures,
+            &format!("{name} max"),
+            cur.max_ms,
+            base.max_ms,
+            PERF_MAX_FACTOR,
+        );
+    }
+    failures
+}
+
 pub fn load_baseline(path: &Path) -> Result<BaselineFile> {
     let raw = std::fs::read_to_string(path)?;
     Ok(serde_json::from_str(&raw)?)
@@ -1793,30 +1916,11 @@ pub fn check_ratchet(
     let base = ratchet_metrics(&baseline.report);
     let (failures, improvements) = compare_ratchet(&cur, &base);
 
-    let mut perf_failures = Vec::new();
-    if opts.perf {
-        let mut perf_cmp = |name: &str, c: f64, b: f64, factor: f64| {
-            if b > 0.0 && c > b * factor {
-                perf_failures.push(format!("{name} {c:.3} > baseline {b:.3} x{factor}"));
-            }
-        };
-        perf_cmp("cold_index_ms", report.cold_index_ms, baseline.report.cold_index_ms, 2.0);
-        perf_cmp("warm_index_ms", report.warm_index_ms, baseline.report.warm_index_ms, 2.0);
-        perf_cmp("rss_mb", report.rss_mb, baseline.report.rss_mb, 1.5);
-        perf_cmp("definition p50", report.definition.p50_ms, baseline.report.definition.p50_ms, 2.0);
-        perf_cmp("references p50", report.references.p50_ms, baseline.report.references.p50_ms, 2.0);
-        perf_cmp("hover p50", report.hover.p50_ms, baseline.report.hover.p50_ms, 2.0);
-        perf_cmp(
-            "completion p50",
-            report.completion.latency.p50_ms,
-            baseline.report.completion.latency.p50_ms,
-            2.0,
-        );
-    }
-
     let gap_table = format_gap_table(report, baseline, targets);
     let mut all = failures;
-    all.extend(perf_failures);
+    if opts.perf {
+        all.extend(compare_perf(report, &baseline.report));
+    }
     Ok(RatchetOutcome {
         failures: all,
         improvements,
@@ -1825,6 +1929,11 @@ pub fn check_ratchet(
 }
 
 pub fn update_baseline(path: &Path, report: &BenchmarkReport, force: bool) -> Result<Vec<String>> {
+    if report.rss_mb.is_none() {
+        bail!(
+            "refusing to record a baseline without a resident-memory measurement (RSS unavailable)"
+        );
+    }
     let existing = if path.exists() {
         Some(load_baseline(path)?)
     } else {
@@ -2039,19 +2148,86 @@ fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 
-pub fn current_rss_mb() -> f64 {
+fn positive_to_mb(value: f64, divisor: f64) -> Option<f64> {
+    (value.is_finite() && value > 0.0).then(|| value / divisor)
+}
+
+fn kb_to_mb(kb: f64) -> Option<f64> {
+    positive_to_mb(kb, 1024.0)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn bytes_to_mb(bytes: f64) -> Option<f64> {
+    positive_to_mb(bytes, 1024.0 * 1024.0)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_status_rss_kb(text: &str) -> Option<f64> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|kb| kb.parse::<f64>().ok())
+}
+
+fn parse_ps_rss_kb(text: &str) -> Option<f64> {
+    text.trim().parse::<f64>().ok()
+}
+
+#[cfg(target_os = "macos")]
+fn native_rss_mb() -> Option<f64> {
+    use std::mem::MaybeUninit;
+    let mut info = MaybeUninit::<libc::mach_task_basic_info_data_t>::uninit();
+    let mut count = libc::MACH_TASK_BASIC_INFO_COUNT;
+    // `mach_task_self` is deprecated in favour of the `mach2` crate, but it is still the
+    // correct stable C API and this avoids adding a second dependency for one call.
+    #[allow(deprecated)]
+    let kr = unsafe {
+        libc::task_info(
+            libc::mach_task_self(),
+            libc::MACH_TASK_BASIC_INFO,
+            info.as_mut_ptr().cast(),
+            &mut count,
+        )
+    };
+    if kr != libc::KERN_SUCCESS {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    bytes_to_mb(info.resident_size as f64)
+}
+
+#[cfg(target_os = "linux")]
+fn native_rss_mb() -> Option<f64> {
+    let raw = std::fs::read_to_string("/proc/self/status").ok()?;
+    parse_proc_status_rss_kb(&raw).and_then(kb_to_mb)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn native_rss_mb() -> Option<f64> {
+    None
+}
+
+fn ps_rss_mb() -> Option<f64> {
     let pid = std::process::id().to_string();
     let out = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &pid])
-        .output();
-    if let Ok(o) = out {
-        if let Ok(s) = std::str::from_utf8(&o.stdout) {
-            if let Ok(kb) = s.trim().parse::<f64>() {
-                return kb / 1024.0;
-            }
-        }
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
     }
-    0.0
+    std::str::from_utf8(&out.stdout)
+        .ok()
+        .and_then(parse_ps_rss_kb)
+        .and_then(kb_to_mb)
+}
+
+/// Resident set size in MB, or `None` when it cannot be measured.
+///
+/// Never fabricates `0.0`: gates and ratchets treat `None` as a failure so a broken
+/// measurement can never pass a memory ceiling (issue #211).
+pub fn current_rss_mb() -> Option<f64> {
+    native_rss_mb().or_else(ps_rss_mb)
 }
 
 // ---------------------------------------------------------------------------
@@ -2304,7 +2480,7 @@ mod tests {
             android_resources: 0,
             cold_index_ms: 1.0,
             warm_index_ms: 1.0,
-            rss_mb: 1.0,
+            rss_mb: Some(1.0),
             resolution,
             completion: CompletionStats {
                 queries: 1,
@@ -2416,5 +2592,174 @@ mod tests {
         // --force allows lowering.
         r.resolution.score.as_mut().unwrap().knav_score = 10.0;
         update_baseline(&path, &r, true).unwrap();
+    }
+
+    fn latency(p50: f64, p95: f64, max: f64) -> LatencySummary {
+        LatencySummary {
+            count: 100,
+            p50_ms: p50,
+            p95_ms: p95,
+            p99_ms: p95,
+            max_ms: max,
+        }
+    }
+
+    #[test]
+    fn rss_parsers_reject_failed_measurements() {
+        assert_eq!(kb_to_mb(2048.0), Some(2.0));
+        assert_eq!(kb_to_mb(0.0), None);
+        assert_eq!(kb_to_mb(f64::NAN), None);
+        assert_eq!(bytes_to_mb(2.0 * 1024.0 * 1024.0), Some(2.0));
+        assert_eq!(bytes_to_mb(0.0), None);
+        assert_eq!(
+            parse_proc_status_rss_kb("Name:\tknav\nVmRSS:\t  1024 kB\n"),
+            Some(1024.0)
+        );
+        assert_eq!(parse_proc_status_rss_kb("Name:\tknav\n"), None);
+        assert_eq!(parse_proc_status_rss_kb("VmRSS:\tgarbage kB\n"), None);
+        assert_eq!(parse_ps_rss_kb("  1024\n"), Some(1024.0));
+        assert_eq!(parse_ps_rss_kb("not a number"), None);
+        assert_eq!(parse_ps_rss_kb(""), None);
+    }
+
+    #[test]
+    fn rss_gate_fails_closed_when_measurement_is_unavailable() {
+        let gate = RegressionThresholds {
+            max_rss_mb: Some(100.0),
+            ..Default::default()
+        };
+        let mut r = report_with(70.0, 50.0, 9);
+        r.rss_mb = None;
+        let err = check_regression_gate(&r, &gate).unwrap_err().to_string();
+        assert!(err.contains("rss_mb unavailable"), "{err}");
+        r.rss_mb = Some(101.0);
+        assert!(check_regression_gate(&r, &gate).is_err());
+        r.rss_mb = Some(99.0);
+        assert!(check_regression_gate(&r, &gate).is_ok());
+        // No RSS ceiling configured: an unavailable value is not a failure.
+        r.rss_mb = None;
+        assert!(check_regression_gate(&r, &RegressionThresholds::default()).is_ok());
+    }
+
+    #[test]
+    fn perf_ratchet_compares_p95_and_max_not_only_p50() {
+        let mut base = report_with(70.0, 50.0, 9);
+        base.definition = latency(1.0, 10.0, 20.0);
+        let baseline = BaselineFile {
+            format_version: 1,
+            machine: base.machine.clone(),
+            report: base,
+        };
+        let opts = RatchetOptions {
+            perf: true,
+            ..Default::default()
+        };
+
+        // p50 unchanged, tail blows up: p95 and max must fail.
+        let mut cur = report_with(70.0, 50.0, 9);
+        cur.definition = latency(1.0, 100.0, 200.0);
+        let outcome = check_ratchet(&cur, &baseline, &opts, None).unwrap();
+        assert!(
+            outcome.failures.iter().any(|f| f.contains("definition p95")),
+            "{:?}",
+            outcome.failures
+        );
+        assert!(
+            outcome.failures.iter().any(|f| f.contains("definition max")),
+            "{:?}",
+            outcome.failures
+        );
+        assert!(
+            !outcome
+                .failures
+                .iter()
+                .any(|f| f.contains("definition p50")),
+            "{:?}",
+            outcome.failures
+        );
+
+        // Perf stays opt-in: the same run passes without --perf-ratchet.
+        let outcome = check_ratchet(&cur, &baseline, &RatchetOptions::default(), None).unwrap();
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+
+        // Within the noise factors (p95 x1.5, max x2.0) it passes.
+        let mut noisy = report_with(70.0, 50.0, 9);
+        noisy.definition = latency(1.0, 14.0, 38.0);
+        let outcome = check_ratchet(&noisy, &baseline, &opts, None).unwrap();
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    }
+
+    #[test]
+    fn perf_ratchet_fails_closed_when_rss_is_unavailable() {
+        let opts = RatchetOptions {
+            perf: true,
+            ..Default::default()
+        };
+        let mut base = report_with(70.0, 50.0, 9);
+        base.rss_mb = Some(100.0);
+        let baseline = BaselineFile {
+            format_version: 1,
+            machine: base.machine.clone(),
+            report: base,
+        };
+
+        // Unmeasured current RSS must not pass silently.
+        let mut cur = report_with(70.0, 50.0, 9);
+        cur.rss_mb = None;
+        let outcome = check_ratchet(&cur, &baseline, &opts, None).unwrap();
+        assert!(
+            outcome
+                .failures
+                .iter()
+                .any(|f| f.contains("rss_mb unavailable")),
+            "{:?}",
+            outcome.failures
+        );
+
+        // A baseline without RSS cannot disable the check either.
+        let mut zero = report_with(70.0, 50.0, 9);
+        zero.rss_mb = None;
+        let zero_baseline = BaselineFile {
+            format_version: 1,
+            machine: zero.machine.clone(),
+            report: zero,
+        };
+        cur.rss_mb = Some(100.0);
+        let outcome = check_ratchet(&cur, &zero_baseline, &opts, None).unwrap();
+        assert!(
+            outcome
+                .failures
+                .iter()
+                .any(|f| f.contains("rss_mb baseline unavailable")),
+            "{:?}",
+            outcome.failures
+        );
+
+        // A real measurement is compared against the 1.5x factor.
+        cur.rss_mb = Some(151.0);
+        let outcome = check_ratchet(&cur, &baseline, &opts, None).unwrap();
+        assert!(
+            outcome.failures.iter().any(|f| f.contains("rss_mb ")),
+            "{:?}",
+            outcome.failures
+        );
+        cur.rss_mb = Some(149.0);
+        let outcome = check_ratchet(&cur, &baseline, &opts, None).unwrap();
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    }
+
+    #[test]
+    fn unavailable_rss_roundtrips_as_null_and_cannot_be_recorded() {
+        let mut r = report_with(70.0, 50.0, 9);
+        r.rss_mb = None;
+        let raw = serde_json::to_string(&r).unwrap();
+        assert!(raw.contains("\"rss_mb\":null"), "{raw}");
+        let back: BenchmarkReport = serde_json::from_str(&raw).unwrap();
+        assert!(back.rss_mb.is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("baseline.json");
+        assert!(update_baseline(&path, &r, false).is_err());
+        assert!(!path.exists());
     }
 }

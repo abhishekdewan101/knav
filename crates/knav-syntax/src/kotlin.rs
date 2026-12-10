@@ -265,6 +265,9 @@ impl<'a> KtCtx<'a> {
             "setter" => self.handle_setter(node, enclosing),
             "user_type" => self.handle_user_type(node, enclosing, OccKind::TypeRef),
             "annotation" => self.handle_annotation(node, enclosing),
+            // `@file:JvmName("Utils")`: a file-level annotation has no owning declaration, but
+            // pins the JVM facade class name Java sees (#163).
+            "file_annotation" => self.handle_annotation(node, None),
             "for_statement" => self.handle_for_statement(node, enclosing),
             "lambda_literal" => self.handle_lambda(node, enclosing, None, None, None),
             "simple_identifier" | "interpolated_identifier" => {

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, BTreeMap};
+use std::collections::{BTreeMap, BinaryHeap};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -125,6 +125,31 @@ pub struct IndexStats {
     pub android_resource_count: usize,
     pub cache_hits: usize,
     pub parsed_fresh: usize,
+}
+
+/// Fully-qualified JVM facade class name Java sees for a Kotlin file: the file-level
+/// `@file:JvmName("...")` when present, otherwise `<file stem>Kt` (#163).
+pub fn file_facade_fqn(f: &IndexedFile) -> Option<String> {
+    if f.summary.language != SourceLanguage::Kotlin {
+        return None;
+    }
+    let name = f
+        .summary
+        .jvm_name_annotations
+        .iter()
+        .find(|(_, _, owner)| owner.is_none())
+        .map(|(_, name, _)| name.clone())
+        .or_else(|| {
+            f.path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|stem| format!("{stem}Kt"))
+        })?;
+    if f.summary.package.is_empty() {
+        Some(name)
+    } else {
+        Some(format!("{}.{name}", f.summary.package))
+    }
 }
 
 /// Index backing `workspace/symbol`.
@@ -273,6 +298,10 @@ pub struct WorkspaceIndex {
     pub ident_to_files: FxHashMap<Symbol, FxHashSet<FileId>>,
     /// Import target simple name -> files that import it under an alias (deduplicated)
     pub alias_to_files: FxHashMap<String, FxHashSet<FileId>>,
+    /// Fully-qualified JVM facade class name (`pkg.FooKt`, or `pkg.Utils` for
+    /// `@file:JvmName("Utils")`) -> Kotlin files generating it. Java sees top-level Kotlin
+    /// declarations through these synthetic classes (#163).
+    pub facade_to_files: FxHashMap<String, Vec<FileId>>,
     /// Latest buffer text for open/edited documents. Resolvers must read source through
     /// [`WorkspaceIndex::file_text`] so an unsaved edit is never mistaken for on-disk text.
     pub text_overlays: FxHashMap<FileId, String>,
@@ -393,10 +422,16 @@ impl CompletionIndex {
             // Bulk rebuild: append then sort/dedup once. Sorted insertion per entry is
             // O(n^2) on common bigrams/chars (e.g. 'e') across a large workspace.
             for bg in Self::unique_bigrams(&lower) {
-                self.name_bigrams.entry(bg).or_default().extend_from_slice(decls);
+                self.name_bigrams
+                    .entry(bg)
+                    .or_default()
+                    .extend_from_slice(decls);
             }
             for ch in Self::unique_chars(&lower) {
-                self.name_chars.entry(ch).or_default().extend_from_slice(decls);
+                self.name_chars
+                    .entry(ch)
+                    .or_default()
+                    .extend_from_slice(decls);
             }
         }
         for ((pkg, name), decls) in pkg_to_decls {
@@ -674,6 +709,27 @@ impl WorkspaceIndex {
         // when `build/generated/` does not exist yet.
         let mut synthesized = false;
         for m in &project.modules {
+            // Compose Multiplatform resources (#152): synthesize the generated `Res` object tree
+            // and its top-level extension accessors from `composeResources/**`. KMP modules have
+            // no Android namespace, so this must run before the namespace-gated Android synthesis.
+            if let (Some(pkg), false) = (
+                m.compose_resources_package.as_deref(),
+                m.compose_resources_dirs.is_empty(),
+            ) {
+                let real_res = files.iter().any(|f| {
+                    f.module_id == m.id
+                        && f.is_generated
+                        && f.path.file_name().map_or(false, |n| n == "Res.kt")
+                });
+                let res_fqn = format!("{pkg}.Res");
+                if !real_res && !binary.classes.iter().any(|c| c.fqn == res_fqn) {
+                    let entries = knav_android::scan_compose_resources(&m.compose_resources_dirs);
+                    if !entries.is_empty() {
+                        synthesize_compose_res(&mut binary, pkg, &entries);
+                        synthesized = true;
+                    }
+                }
+            }
             let Some(ns) = m.namespace.as_deref() else {
                 continue;
             };
@@ -720,23 +776,15 @@ impl WorkspaceIndex {
                 let generated_stems: FxHashSet<String> = files
                     .iter()
                     .filter(|f| f.module_id == m.id && f.is_generated)
-                    .filter_map(|f| f.path.file_stem().map(|st| st.to_string_lossy().to_string()))
+                    .filter_map(|f| {
+                        f.path
+                            .file_stem()
+                            .map(|st| st.to_string_lossy().to_string())
+                    })
                     .collect();
-                // Pre-group ids by layout file once (avoids O(layouts x entries)).
-                let mut ids_by_file: FxHashMap<&std::path::Path, Vec<String>> =
-                    FxHashMap::default();
-                for e in android_res.entries.iter().filter(|e| {
-                    e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Id
-                }) {
-                    let v = ids_by_file.entry(e.file.as_path()).or_default();
-                    let c = camel_case(&e.name);
-                    if !v.contains(&c) {
-                        v.push(c);
-                    }
-                }
-                // Merge ids across qualifier variants of the same layout (`layout/`, `layout-land/`).
-                let mut bindings: FxHashMap<String, Vec<String>> = FxHashMap::default();
-                let mut binding_order: Vec<String> = Vec::new();
+                // Merge ids/root types across qualifier variants of the same layout
+                // (`layout/`, `layout-land/`). BTreeMap keeps synthesis deterministic.
+                let mut bindings: BTreeMap<String, LayoutBindingDraft> = BTreeMap::new();
                 for layout_entry in android_res.entries.iter().filter(|e| {
                     e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Layout
                 }) {
@@ -744,20 +792,22 @@ impl WorkspaceIndex {
                     if generated_stems.contains(&binding) {
                         continue;
                     }
-                    if !bindings.contains_key(&binding) {
-                        binding_order.push(binding.clone());
-                    }
+                    let info =
+                        knav_android::parse_layout_binding(&layout_entry.file).unwrap_or_default();
                     let slot = bindings.entry(binding).or_default();
-                    if let Some(ids) = ids_by_file.get(layout_entry.file.as_path()) {
-                        for id in ids {
-                            if !slot.contains(id) {
-                                slot.push(id.clone());
+                    if slot.root_type.is_none() && !info.root_type.is_empty() {
+                        slot.root_type = Some(info.root_type);
                             }
+                    for field in info.fields {
+                        slot.fields.entry(field.id).or_insert(field.view_type);
                         }
                     }
-                }
-                for binding in binding_order {
-                    let id_names = bindings.remove(&binding).unwrap_or_default();
+                for (binding, draft) in bindings {
+                    let binding_fqn = format!("{ns}.databinding.{binding}");
+                    let root_type = draft
+                        .root_type
+                        .map(|t| binding_field_type(ns, &t))
+                        .unwrap_or_else(|| "android.view.View".to_string());
                     let mut members = vec![
                         knav_binary::BinaryMember::new(
                             "root",
@@ -771,7 +821,7 @@ impl WorkspaceIndex {
                             Vec::new(),
                             Vec::new(),
                             &[],
-                            "android.view.View",
+                            root_type,
                         ),
                         knav_binary::BinaryMember::new(
                             "rootView",
@@ -788,9 +838,12 @@ impl WorkspaceIndex {
                             "android.view.View",
                         ),
                     ];
-                    for idn in id_names {
+                    for (idn, view_type) in draft.fields {
+                        if idn == "root" || idn == "rootView" {
+                            continue;
+                        }
                         members.push(knav_binary::BinaryMember::new(
-                            idn,
+                            camel_case(&idn),
                             false,
                             false,
                             false,
@@ -801,11 +854,53 @@ impl WorkspaceIndex {
                             Vec::new(),
                             Vec::new(),
                             &[],
-                            "android.view.View",
+                            binding_field_type(ns, &view_type),
                         ));
                     }
+                    // Real AGP bindings expose static `inflate(...)`/`bind(...)` factories.
+                    // Without them `val b = XBinding.inflate(...)` has no type and every later
+                    // `b.<id>` is unresolved (#153).
+                    let inflater = "android.view.LayoutInflater";
+                    let parent = "android.view.ViewGroup";
+                    for (params, names) in [
+                        (vec![inflater], vec!["inflater"]),
+                        (vec![inflater, parent], vec!["inflater", "parent"]),
+                        (
+                            vec![inflater, parent, "Boolean"],
+                            vec!["inflater", "parent", "attachToRoot"],
+                        ),
+                    ] {
+                        members.push(knav_binary::BinaryMember::new(
+                            "inflate",
+                            true,
+                            true,
+                            false,
+                            false,
+                            false,
+                            false,
+                            None,
+                            params.into_iter().map(str::to_string).collect(),
+                            names.into_iter().map(str::to_string).collect(),
+                            &[],
+                            binding_fqn.clone(),
+                        ));
+                    }
+                    members.push(knav_binary::BinaryMember::new(
+                        "bind",
+                        true,
+                        true,
+                        false,
+                        false,
+                        false,
+                        false,
+                        None,
+                        vec!["android.view.View".to_string()],
+                        vec!["root".to_string()],
+                        &[],
+                        binding_fqn.clone(),
+                    ));
                     binary.classes.push(knav_binary::BinaryClass {
-                        fqn: format!("{ns}.databinding.{binding}"),
+                        fqn: binding_fqn,
                         simple_name: binding,
                         package: format!("{ns}.databinding"),
                         kind: knav_binary::BinaryClassKind::Class,
@@ -840,6 +935,7 @@ impl WorkspaceIndex {
             subtypes_by_super: FxHashMap::default(),
             ident_to_files: FxHashMap::default(),
             alias_to_files: FxHashMap::default(),
+            facade_to_files: FxHashMap::default(),
             text_overlays: FxHashMap::default(),
             symbol_index: SymbolSearchIndex::default(),
             completion_index: CompletionIndex::default(),
@@ -923,6 +1019,7 @@ impl WorkspaceIndex {
         self.subtypes_by_super.clear();
         self.ident_to_files.clear();
         self.alias_to_files.clear();
+        self.facade_to_files.clear();
         self.symbol_index.clear();
 
         let mut decl_count = 0usize;
@@ -1047,6 +1144,9 @@ impl WorkspaceIndex {
                         .or_default()
                         .insert(f.id);
                 }
+            }
+            if let Some(fqn) = file_facade_fqn(f) {
+                self.facade_to_files.entry(fqn).or_default().push(f.id);
             }
         }
 
@@ -1190,6 +1290,14 @@ impl WorkspaceIndex {
 
     fn remove_file_from_tables(&mut self, fid: FileId) {
         let old = &self.files[fid.0 as usize];
+        if let Some(fqn) = file_facade_fqn(old) {
+            if let Some(v) = self.facade_to_files.get_mut(&fqn) {
+                v.retain(|f| *f != fid);
+                if v.is_empty() {
+                    self.facade_to_files.remove(&fqn);
+                }
+            }
+        }
         for (idx, decl) in old.summary.decls.iter().enumerate() {
             let did = DeclId {
                 file: fid,
@@ -1405,10 +1513,7 @@ impl WorkspaceIndex {
             }
         }
         for occ in &f.summary.occurrences {
-            self.ident_to_files
-                .entry(occ.name)
-                .or_default()
-                .insert(fid);
+            self.ident_to_files.entry(occ.name).or_default().insert(fid);
         }
         for imp in &f.summary.imports {
             if imp.alias.is_some() {
@@ -1418,6 +1523,9 @@ impl WorkspaceIndex {
                     .or_default()
                     .insert(fid);
             }
+        }
+        if let Some(fqn) = file_facade_fqn(f) {
+            self.facade_to_files.entry(fqn).or_default().push(fid);
         }
     }
 
@@ -1736,7 +1844,11 @@ fn append_version_catalog_files(files: &mut Vec<IndexedFile>, project: &Workspac
             end_line: 0,
             end_col: 0,
         };
-        let root_span = cat.entries.first().map(|e| to_text_span(e.span)).unwrap_or(zero);
+        let root_span = cat
+            .entries
+            .first()
+            .map(|e| to_text_span(e.span))
+            .unwrap_or(zero);
         let mut decls: Vec<DeclSummary> = Vec::new();
         let mut nodes: FxHashMap<Vec<String>, u32> = FxHashMap::default();
 
@@ -1871,7 +1983,11 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            (meta.ctime().max(0) as u64, meta.ctime_nsec().max(0) as u32, meta.ino())
+            (
+                meta.ctime().max(0) as u64,
+                meta.ctime_nsec().max(0) as u32,
+                meta.ino(),
+            )
         }
         #[cfg(not(unix))]
         {
@@ -2064,7 +2180,10 @@ fn collect_res_manifest(inputs: &[(u32, Option<String>, Vec<PathBuf>)]) -> Vec<R
     out
 }
 
-fn load_android_res_cache(cache_dir: &Path, manifest: &[ResFileStamp]) -> Option<AndroidResourceIndex> {
+fn load_android_res_cache(
+    cache_dir: &Path,
+    manifest: &[ResFileStamp],
+) -> Option<AndroidResourceIndex> {
     let bytes = std::fs::read(cache_dir.join("android_res.bin")).ok()?;
     let (cache, rest) = postcard::take_from_bytes::<AndroidResCache>(&bytes).ok()?;
     if !rest.is_empty()
@@ -2078,7 +2197,11 @@ fn load_android_res_cache(cache_dir: &Path, manifest: &[ResFileStamp]) -> Option
     Some(index)
 }
 
-fn save_android_res_cache(cache_dir: &Path, manifest: &[ResFileStamp], index: &AndroidResourceIndex) {
+fn save_android_res_cache(
+    cache_dir: &Path,
+    manifest: &[ResFileStamp],
+    index: &AndroidResourceIndex,
+) {
     let cache = AndroidResCache {
         format_version: ANDROID_RES_CACHE_VERSION,
         files: manifest.to_vec(),
@@ -2217,6 +2340,134 @@ fn camel_case(name: &str) -> String {
     }
 }
 
+/// Merged ViewBinding layout shape across qualifier variants.
+#[derive(Default)]
+struct LayoutBindingDraft {
+    root_type: Option<String>,
+    fields: BTreeMap<String, String>,
+}
+
+fn binding_field_type(namespace: &str, view_type: &str) -> String {
+    match view_type.strip_prefix(knav_android::INCLUDED_LAYOUT_TYPE_PREFIX) {
+        Some(layout) => format!("{namespace}.databinding.{}Binding", pascal_case(layout)),
+        None => view_type.to_string(),
+    }
+}
+
+fn compose_resource_type(kind: &str) -> &'static str {
+    match kind {
+        "string" => "org.jetbrains.compose.resources.StringResource",
+        "plurals" => "org.jetbrains.compose.resources.PluralStringResource",
+        "array" => "org.jetbrains.compose.resources.StringArrayResource",
+        "drawable" | "image" => "org.jetbrains.compose.resources.DrawableResource",
+        "font" => "org.jetbrains.compose.resources.FontResource",
+        "color" => "org.jetbrains.compose.resources.ColorResource",
+        _ => "org.jetbrains.compose.resources.RawResource",
+    }
+}
+
+/// Synthesize the Compose Multiplatform resources API for one module:
+///
+/// ```text
+/// object Res { object string { val app_name: StringResource } }
+/// val Res.string.app_name: StringResource   // top-level extension accessor
+/// ```
+///
+/// The nested objects are separate binary classes so `Res.string.app_name` resolves through the
+/// existing nested-FQN member lookup, and the accessors live on a `FileFacade` so
+/// `import <pkg>.app_name` resolves like any other Kotlin top-level extension.
+fn synthesize_compose_res(
+    binary: &mut BinaryIndex,
+    package: &str,
+    entries: &[knav_android::ComposeResourceEntry],
+) {
+    let mut by_kind: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for entry in entries {
+        let names = by_kind.entry(entry.kind.as_str()).or_default();
+        if !names.contains(&entry.name.as_str()) {
+            names.push(entry.name.as_str());
+        }
+    }
+
+    binary.classes.push(knav_binary::BinaryClass {
+        fqn: format!("{package}.Res"),
+        simple_name: "Res".to_string(),
+        package: package.to_string(),
+        kind: knav_binary::BinaryClassKind::Object,
+        super_fqn: None,
+        interfaces: Vec::new(),
+        members: Vec::new(),
+        ctor_params: Vec::new(),
+        type_params: Vec::new(),
+        typealiases: Vec::new(),
+        jar_id: knav_binary::BUILTIN_JAR_ID,
+    });
+
+    let mut accessors = Vec::new();
+    for (kind, names) in by_kind {
+        let kind_fqn = format!("{package}.Res.{kind}");
+        let return_type = compose_resource_type(kind);
+        let mut members = Vec::new();
+        for name in names {
+            members.push(knav_binary::BinaryMember::new(
+                name,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                return_type,
+            ));
+            accessors.push(knav_binary::BinaryMember::new(
+                name,
+                false,
+                true,
+                false,
+                false,
+                false,
+                false,
+                Some(kind_fqn.clone()),
+                Vec::new(),
+                Vec::new(),
+                &[],
+                return_type,
+            ));
+        }
+        binary.classes.push(knav_binary::BinaryClass {
+            fqn: kind_fqn,
+            simple_name: kind.to_string(),
+            package: package.to_string(),
+            kind: knav_binary::BinaryClassKind::Object,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members,
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: knav_binary::BUILTIN_JAR_ID,
+        });
+    }
+
+    binary.classes.push(knav_binary::BinaryClass {
+        fqn: format!("{package}.ResKt"),
+        simple_name: "ResKt".to_string(),
+        package: package.to_string(),
+        kind: knav_binary::BinaryClassKind::FileFacade,
+        super_fqn: None,
+        interfaces: Vec::new(),
+        members: accessors,
+        ctor_params: Vec::new(),
+        type_params: Vec::new(),
+        typealiases: Vec::new(),
+        jar_id: knav_binary::BUILTIN_JAR_ID,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2244,6 +2495,8 @@ mod tests {
             res_values: Vec::new(),
             build_config_fields: Vec::new(),
             view_binding: false,
+            compose_resources_package: None,
+            compose_resources_dirs: Vec::new(),
         };
         WorkspaceModel {
             root: root.to_path_buf(),
@@ -2271,8 +2524,14 @@ mod tests {
     #[test]
     fn symbol_search_candidates_prune_and_track_updates() {
         let mut s = SymbolSearchIndex::default();
-        let a = DeclId { file: FileId(0), idx: 0 };
-        let b = DeclId { file: FileId(0), idx: 1 };
+        let a = DeclId {
+            file: FileId(0),
+            idx: 0,
+        };
+        let b = DeclId {
+            file: FileId(0),
+            idx: 1,
+        };
         s.insert(a, "Alpha");
         s.insert(b, "BetaWidget");
 
@@ -2288,7 +2547,10 @@ mod tests {
         let bits = s.candidates(b"widget").expect("ascii query is prunable");
         assert_eq!(bits.iter().map(|w| w.count_ones()).sum::<u32>(), 0);
 
-        let c = DeclId { file: FileId(1), idx: 0 };
+        let c = DeclId {
+            file: FileId(1),
+            idx: 0,
+        };
         s.insert(c, "WidgetTwo");
         let bits = s.candidates(b"widget").expect("ascii query is prunable");
         assert_eq!(bits.iter().map(|w| w.count_ones()).sum::<u32>(), 1);
@@ -2302,7 +2564,11 @@ mod tests {
         let src = root.join("src/main/kotlin");
         fs::create_dir_all(&src).unwrap();
         let file = src.join("A.kt");
-        fs::write(&file, "package com.example\nclass Alpha\nclass BetaWidget\n").unwrap();
+        fs::write(
+            &file,
+            "package com.example\nclass Alpha\nclass BetaWidget\n",
+        )
+        .unwrap();
 
         let model = single_module_model(&root, &src);
         let opts = BuildOptions {
@@ -2315,12 +2581,19 @@ mod tests {
         let names = |r: &[(DeclId, i32)], index: &WorkspaceIndex| -> Vec<String> {
             r.iter().map(|(d, _)| index.decl(*d).name.clone()).collect()
         };
-        assert!(names(&index.search_symbols("widget", 10), &index).contains(&"BetaWidget".to_string()));
+        assert!(
+            names(&index.search_symbols("widget", 10), &index).contains(&"BetaWidget".to_string())
+        );
         assert!(index.search_symbols("zzzz", 10).is_empty());
 
-        index.update_file(&file, "package com.example\nclass Omega\n").unwrap();
+        index
+            .update_file(&file, "package com.example\nclass Omega\n")
+            .unwrap();
         let all = names(&index.search_symbols("", 100), &index);
-        assert!(index.search_symbols("Alpha", 10).is_empty(), "all = {all:?}");
+        assert!(
+            index.search_symbols("Alpha", 10).is_empty(),
+            "all = {all:?}"
+        );
         assert!(names(&index.search_symbols("Omega", 10), &index).contains(&"Omega".to_string()));
 
         index.remove_file(&file);
@@ -2353,9 +2626,7 @@ mod tests {
 
         // Two edits that grow then shrink A's declaration list. The old postings must be
         // removed exactly, even though other files' ids sit around them.
-        index
-            .update_file(&a, "class Foo\nclass Foo\n")
-            .unwrap();
+        index.update_file(&a, "class Foo\nclass Foo\n").unwrap();
         index.update_file(&a, "class Foo\n").unwrap();
 
         let posting = &index.completion_index.names["foo"];
@@ -2368,7 +2639,10 @@ mod tests {
         // Every posting must point at an existing declaration (no out-of-bounds).
         for did in index.completion_index.names.values().flatten() {
             let file = index.get_file(did.file).unwrap();
-            assert!((did.idx as usize) < file.summary.decls.len(), "dangling {did:?}");
+            assert!(
+                (did.idx as usize) < file.summary.decls.len(),
+                "dangling {did:?}"
+            );
         }
     }
 
@@ -2607,5 +2881,176 @@ mod tests {
             cold_bytes,
             "fully warm build must not rewrite the workspace cache"
         );
+    }
+
+    /// #152: Compose Multiplatform `Res` and its nested accessors are synthesized from
+    /// `composeResources/**` without any Gradle run or generated sources on disk.
+    #[test]
+    fn compose_multiplatform_res_is_synthesized_from_compose_resources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::write(root.join("settings.gradle.kts"), r#"include(":shared")"#).unwrap();
+        let module = root.join("shared");
+        let compose = module.join("src/commonMain/composeResources");
+        fs::create_dir_all(compose.join("values")).unwrap();
+        fs::create_dir_all(compose.join("drawable")).unwrap();
+        fs::create_dir_all(compose.join("files")).unwrap();
+        fs::write(
+            module.join("build.gradle.kts"),
+            r#"compose.resources { packageOfResClass = "com.example.shared.resources" }"#,
+        )
+        .unwrap();
+        fs::write(
+            compose.join("values/strings.xml"),
+            r#"<resources>
+  <string name="app_name">App</string>
+  <plurals name="items"><item quantity="one">One</item></plurals>
+  <string-array name="tabs"><item>A</item></string-array>
+</resources>"#,
+        )
+        .unwrap();
+        fs::write(compose.join("drawable/icon.xml"), "<shape/>").unwrap();
+        fs::write(compose.join("files/data.json"), "{}").unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        assert_eq!(
+            model.modules[0].compose_resources_package.as_deref(),
+            Some("com.example.shared.resources")
+        );
+        assert_eq!(model.modules[0].compose_resources_dirs.len(), 1);
+        let index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let strings = index
+            .binary
+            .lookup_fqn("com.example.shared.resources.Res.string")
+            .expect("Res.string object");
+        assert!(strings.members.iter().any(|m| &*m.name == "app_name"));
+        assert!(
+            index
+                .binary
+                .lookup_fqn("com.example.shared.resources.Res.plurals")
+                .is_some()
+        );
+        assert!(
+            index
+                .binary
+                .lookup_fqn("com.example.shared.resources.Res.array")
+                .is_some()
+        );
+        assert!(
+            index
+                .binary
+                .lookup_fqn("com.example.shared.resources.Res.drawable")
+                .is_some()
+        );
+        assert!(
+            index
+                .binary
+                .lookup_fqn("com.example.shared.resources.Res.files")
+                .is_some()
+        );
+        let accessors = index
+            .binary
+            .lookup_facade_member("com.example.shared.resources", "app_name");
+        assert!(accessors.iter().any(|(_, m)| {
+            m.receiver_type.as_deref() == Some("com.example.shared.resources.Res.string")
+        }));
+    }
+
+    /// #153: synthesized ViewBinding classes expose typed id fields plus static
+    /// `inflate`/`bind`, and `<include>` fields use the included binding type.
+    #[test]
+    fn synthesized_view_binding_has_typed_fields_and_static_factories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let app = root.join("app");
+        fs::create_dir_all(app.join("src/main/kotlin")).unwrap();
+        fs::create_dir_all(app.join("src/main/res/layout")).unwrap();
+        fs::write(
+            app.join("build.gradle.kts"),
+            r#"android {
+    namespace = "com.ex.app"
+    buildFeatures { viewBinding = true }
+}"#,
+        )
+        .unwrap();
+        fs::write(
+            app.join("src/main/res/layout/main_view.xml"),
+            r#"<layout xmlns:android="http://schemas.android.com/apk/res/android">
+  <LinearLayout android:id="@+id/root_container">
+    <androidx.recyclerview.widget.RecyclerView android:id="@+id/recycler" />
+    <TextView android:id="@+id/title" />
+    <include android:id="@+id/header" layout="@layout/header" />
+  </LinearLayout>
+</layout>"#,
+        )
+        .unwrap();
+        fs::write(
+            app.join("src/main/res/layout/header.xml"),
+            r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <TextView android:id="@+id/header_title" />
+</FrameLayout>"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let binding = index
+            .binary
+            .lookup_fqn("com.ex.app.databinding.MainViewBinding")
+            .expect("MainViewBinding");
+        let member = |name: &str| {
+            binding
+                .members
+                .iter()
+                .find(|m| &*m.name == name)
+                .unwrap_or_else(|| panic!("missing member {name}"))
+        };
+        assert_eq!(&*member("root").return_type, "android.widget.LinearLayout");
+        assert_eq!(
+            &*member("recycler").return_type,
+            "androidx.recyclerview.widget.RecyclerView"
+        );
+        assert_eq!(&*member("title").return_type, "android.widget.TextView");
+        assert_eq!(
+            &*member("header").return_type,
+            "com.ex.app.databinding.HeaderBinding"
+        );
+        assert!(
+            index
+                .binary
+                .lookup_fqn("com.ex.app.databinding.HeaderBinding")
+                .is_some()
+        );
+        let inflates: Vec<_> = binding
+            .members
+            .iter()
+            .filter(|m| &*m.name == "inflate")
+            .collect();
+        assert_eq!(inflates.len(), 3, "three inflate overloads");
+        assert!(inflates.iter().all(|m| {
+            m.is_static() && &*m.return_type == "com.ex.app.databinding.MainViewBinding"
+        }));
+        let bind = member("bind");
+        assert!(bind.is_static());
+        assert_eq!(&*bind.return_type, "com.ex.app.databinding.MainViewBinding");
     }
 }

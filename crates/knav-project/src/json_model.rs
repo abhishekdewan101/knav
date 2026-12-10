@@ -225,7 +225,14 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
             jm.build_config_fields
         };
         let view_binding = jm.view_binding.unwrap_or(parsed.2);
-        if !is_android && (dir.join("AndroidManifest.xml").is_file() || dir.join("src/main/res").is_dir())
+        let (compose_resources_package, compose_resources_dirs) =
+            crate::gradle_static::discover_compose_resources(
+                &dir,
+                &jm.path,
+                crate::gradle_static::discover_root_group(root).as_deref(),
+            );
+        if !is_android
+            && (dir.join("AndroidManifest.xml").is_file() || dir.join("src/main/res").is_dir())
         {
             is_android = true;
         }
@@ -242,6 +249,8 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
             res_values,
             build_config_fields,
             view_binding,
+            compose_resources_package,
+            compose_resources_dirs,
         });
     }
 

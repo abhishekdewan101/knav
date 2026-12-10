@@ -1590,6 +1590,9 @@ fn resolved_target_matches_import(
         }
         // Resource/namespace imports cannot be matched by FQN: keep them.
         ResolvedTarget::AndroidResource { .. } | ResolvedTarget::AndroidNamespace { .. } => true,
+        ResolvedTarget::FileFacade { file } => {
+            knav_index::file_facade_fqn(idx.file(*file)).is_some_and(|fqn| fqn == path)
+        }
         ResolvedTarget::LocalVar { .. }
         | ResolvedTarget::NamedParam { .. }
         | ResolvedTarget::TypeParam { .. } => false,

@@ -27,6 +27,7 @@ knav-lsp = { path = "crates/knav-lsp" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+libc = "0.2"
 lsp-server = "0.10"
 lsp-types = "0.97"
 postcard = { version = "1", features = ["use-std"] }

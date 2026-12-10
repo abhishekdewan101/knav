@@ -154,6 +154,7 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
                 TOK_NAMESPACE
             }
             ResolvedTarget::TypeParam { .. } => TOK_TYPE_PARAM,
+            ResolvedTarget::FileFacade { .. } => TOK_CLASS,
             ResolvedTarget::LocalVar {
                 file: lf,
                 binding_idx,
