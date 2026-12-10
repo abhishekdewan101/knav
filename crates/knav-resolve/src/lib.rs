@@ -1044,6 +1044,65 @@ fun use(w: Words) {
         }
     }
 
+    /// #155: candidates with the same scope tier and the same match rank must prefer the
+    /// closer (shorter) name instead of falling back to alphabetical order.
+    #[test]
+    fn completion_equal_score_prefers_shorter_label_over_alphabetical() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+fun use() {
+    val PlaylistPlayQueue = 1
+    val PlayQueue = 2
+    val x = Pla
+}
+"#,
+        )]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let labels = complete_after_marker(&idx, "p/Use.kt", &source, "val x = Pla");
+        let long = labels
+            .iter()
+            .position(|l| l == "PlaylistPlayQueue")
+            .expect("PlaylistPlayQueue missing");
+        let short = labels
+            .iter()
+            .position(|l| l == "PlayQueue")
+            .expect("PlayQueue missing");
+        assert!(
+            short < long,
+            "shorter same-score candidate must rank first: {labels:?}"
+        );
+    }
+
+    /// #156: an exact-case prefix match must outrank a case-insensitive one even when the
+    /// latter sits in a nearer scope tier.
+    #[test]
+    fn completion_exact_case_match_outranks_case_insensitive_match() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+fun use() {
+    val stringResource = 1
+    val x = Str
+}
+"#,
+        )]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let labels = complete_after_marker(&idx, "p/Use.kt", &source, "val x = Str");
+        let insensitive = labels
+            .iter()
+            .position(|l| l == "stringResource")
+            .expect("stringResource missing");
+        let exact = labels
+            .iter()
+            .position(|l| l == "String")
+            .expect("String missing");
+        assert!(
+            exact < insensitive,
+            "exact-case String must outrank case-insensitive stringResource: {labels:?}"
+        );
+    }
+
     fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
@@ -2520,6 +2579,126 @@ class Box<K>(val k: K) {
         expect_binary(&idx, fid, "length", 0, "kotlin.CharSequence", "length");
         // Class-level type parameter `Box<K>`.
         expect_binary(&idx, fid, "toString", 0, "kotlin.Any", "toString");
+    }
+
+    /// #168: upper bounds declared inline on the LAST type parameter or in a `where` clause
+    /// must be consulted for member lookup on that parameter.
+    #[test]
+    fn type_parameter_members_use_last_inline_and_where_bounds() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Marker { fun markerOnly(): Marker = this }
+
+interface WhereBound { fun whereOnlyMember(): Marker }
+
+class InlineHolder<T : WhereBound> {
+    fun use(t: T): Marker = t.whereOnlyMember()
+}
+
+class WhereHolder<T> where T : WhereBound {
+    fun use(t: T): Marker = t.whereOnlyMember()
+}
+
+class MultiHolder<T> where T : WhereBound, T : CharSequence {
+    fun use(t: T): Marker = t.whereOnlyMember()
+}
+
+fun <T> fnWhere(t: T): Marker where T : WhereBound = t.whereOnlyMember()
+
+class NoBound<T> : WhereBound {
+    fun use(t: T): Marker = t.whereOnlyMember()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for nth in 1..=4 {
+            match resolve_nth(&idx, fid, "whereOnlyMember", nth) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, "p.WhereBound.whereOnlyMember", "nth {nth}")
+                }
+                other => panic!("expected WhereBound.whereOnlyMember for nth {nth}, got {other:?}"),
+            }
+        }
+        // The supertype `WhereBound` is NOT an upper bound of `T`.
+        assert!(
+            !matches!(
+                resolve_nth(&idx, fid, "whereOnlyMember", 5),
+                Some(ResolvedTarget::WorkspaceDecl(_))
+            ),
+            "supertype must not be treated as a type-parameter bound"
+        );
+    }
+
+    /// #169: inherited generic member return types are substituted along the supertype path
+    /// (concrete subclass with no args, and reordered supertype arguments).
+    #[test]
+    fn inherited_generic_member_return_types_follow_supertype_path() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Marker { fun markerOnly(): Marker = this }
+class Other
+
+fun Marker.leafOnly(): Marker = this
+fun Marker.subOnly(): Marker = this
+
+interface Root<R> { fun rootGet(): R }
+interface Mid<M> : Root<M>
+class Leaf : Mid<Marker>
+fun useLeaf(l: Leaf): Marker = l.rootGet().markerOnly()
+
+abstract class BaseG<A> { abstract fun baseGet(): A }
+abstract class SubG<X, Y> : BaseG<Y>()
+fun useSub(s: SubG<Other, Marker>): Marker = s.baseGet().markerOnly()
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for nth in 1..=2 {
+            match resolve_nth(&idx, fid, "markerOnly", nth) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, "p.Marker.markerOnly", "nth {nth}")
+                }
+                other => panic!("expected Marker.markerOnly for nth {nth}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #170: `Outer<T>.Inner` keeps the outer type argument so inner-class members
+    /// returning `T` are substituted with it.
+    #[test]
+    fn inner_class_member_return_uses_outer_type_argument() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Marker { fun markerOnly(): Marker = this }
+fun Marker.outerOnly(): Marker = this
+
+class OuterBox<T> {
+    inner class InnerBox(private val v: T) {
+        fun innerValue(): T = v
+    }
+}
+
+fun useOuter(o: OuterBox<Marker>.InnerBox): Marker = o.innerValue().markerOnly()
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "markerOnly", 1) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Marker.markerOnly")
+            }
+            other => panic!("expected Marker.markerOnly, got {other:?}"),
+        }
     }
 
     /// #23: a workspace subclass of a binary class resolves inherited binary members both

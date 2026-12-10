@@ -160,6 +160,19 @@ class DefaultRepository{i} : Repository{i} {{
     override suspend fun fetchItems(): List<Entity{i}> = emptyList()
 }}
 
+class EntityFactory{i} {{
+    operator fun invoke(id: String, title: String): Entity{i} =
+        Entity{i}(id = id, title = title, score = 0)
+}}
+
+class EntityHost{i}(val entity: Entity{i})
+
+fun EntityHost{i}.withScore(score: Int): Entity{i} =
+    Entity{i}(id = entity.id, title = entity.title, score = score)
+
+fun makeEntity{i}(id: String, title: String, score: Int): Entity{i} =
+    Entity{i}(id = id, title = title, score = score)
+
 fun Entity{i}.formattedTitle(): String = title
 "#
             ),
@@ -237,9 +250,13 @@ fun stringResource(id: Int): String = id.toString()
                 r#"package com.synth.feature.feat{i}
 
 import com.synth.core.mod{core_idx}.Entity{core_idx}
+import com.synth.core.mod{core_idx}.EntityFactory{core_idx}
+import com.synth.core.mod{core_idx}.EntityHost{core_idx}
 import com.synth.core.mod{core_idx}.JavaHelper{core_idx}
 import com.synth.core.mod{core_idx}.Repository{core_idx}
 import com.synth.core.mod{core_idx}.formattedTitle
+import com.synth.core.mod{core_idx}.makeEntity{core_idx}
+import com.synth.core.mod{core_idx}.withScore
 
 sealed interface Feat{i}UiState {{
     data object Loading : Feat{i}UiState
@@ -248,12 +265,20 @@ sealed interface Feat{i}UiState {{
 
 @Composable
 fun Feature{i}Screen(repo: Repository{core_idx}, helper: JavaHelper{core_idx}) {{
-    val heading = stringResource(R.string.feat{i}_heading)
+    val heading = stringResource(id = R.string.feat{i}_heading)
     val list = repo.fetchItems()
     val first = list.first()
     val label = first.formattedTitle()
     val rawTitle = first.title
     val badge = helper.badge
+    val made = makeEntity{core_idx}(id = "feat{i}", title = heading, score = {i})
+    val host = EntityHost{core_idx}(entity = made)
+    val scored = host.withScore(score = {i})
+    val factory = EntityFactory{core_idx}()
+    val invoked = factory(id = "inv{i}", title = label)
+    val state: Feat{i}UiState = Feat{i}UiState.Ready(item = scored)
+    val trimmed = list.dropLast(n = 1)
+    val sub = heading.substring(startIndex = 0, endIndex = 1)
 }}
 "#
             ),
@@ -381,6 +406,60 @@ class MainActivity {
                 col: None,
                 anchor: anchored("defaultRepo: DefaultRepository0", 1, "defaultRepo: ".len()),
                 expected_target_substring: "DefaultRepository0".to_string(),
+            },
+            GroundTruthCase::Definition {
+                label: "NamedArg on workspace factory function parameter".to_string(),
+                file: "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Screen.kt"
+                    .to_string(),
+                line: None,
+                col: None,
+                anchor: anchored("makeEntity0(id =", 1, "makeEntity0(".len()),
+                expected_target_substring: "param:id".to_string(),
+            },
+            GroundTruthCase::Definition {
+                label: "NamedArg on workspace constructor property".to_string(),
+                file: "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Screen.kt"
+                    .to_string(),
+                line: None,
+                col: None,
+                anchor: anchored("EntityHost0(entity =", 1, "EntityHost0(".len()),
+                expected_target_substring: "EntityHost0.entity".to_string(),
+            },
+            GroundTruthCase::Definition {
+                label: "NamedArg on member extension parameter".to_string(),
+                file: "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Screen.kt"
+                    .to_string(),
+                line: None,
+                col: None,
+                anchor: anchored("host.withScore(score =", 1, "host.withScore(".len()),
+                expected_target_substring: "param:score".to_string(),
+            },
+            GroundTruthCase::Definition {
+                label: "NamedArg on operator fun invoke parameter".to_string(),
+                file: "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Screen.kt"
+                    .to_string(),
+                line: None,
+                col: None,
+                anchor: anchored("factory(id =", 1, "factory(".len()),
+                expected_target_substring: "param:id".to_string(),
+            },
+            GroundTruthCase::Definition {
+                label: "NamedArg on sealed data class constructor property".to_string(),
+                file: "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Screen.kt"
+                    .to_string(),
+                line: None,
+                col: None,
+                anchor: anchored("Feat0UiState.Ready(item =", 1, "Feat0UiState.Ready(".len()),
+                expected_target_substring: "Ready.item".to_string(),
+            },
+            GroundTruthCase::Definition {
+                label: "NamedArg on binary stdlib member parameter".to_string(),
+                file: "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Screen.kt"
+                    .to_string(),
+                line: None,
+                col: None,
+                anchor: anchored("heading.substring(startIndex =", 1, "heading.substring(".len()),
+                expected_target_substring: "substring".to_string(),
             },
             GroundTruthCase::Implementation {
                 label: "Interface -> concrete implementation".to_string(),
@@ -682,4 +761,43 @@ pub fn verify_ground_truth(
     }
 
     Ok((passed, suite.cases.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #182: the scale fixture must exercise the `named_args` bucket, otherwise the bench
+    /// silently drops it from the KNAV Score and a named-argument regression is invisible.
+    #[test]
+    fn generated_fixture_emits_named_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        generate_synthetic_monorepo(dir.path(), 6, 0).unwrap();
+        let idx = WorkspaceIndex::build(
+            dir.path(),
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: false,
+            },
+        )
+        .unwrap();
+        let named: Vec<_> = idx
+            .files
+            .iter()
+            .flat_map(|f| f.summary.occurrences.iter())
+            .filter(|o| o.kind == knav_syntax::OccKind::NamedArg)
+            .collect();
+        assert!(
+            !named.is_empty(),
+            "generated fixture has no NamedArg occurrences (#182)"
+        );
+        for expected in ["id", "title", "score", "entity", "item"] {
+            assert!(
+                named.iter().any(|o| &*o.name == expected),
+                "generated fixture is missing a NamedArg `{expected} =` call site: {:?}",
+                named.iter().map(|o| &*o.name).collect::<Vec<_>>()
+            );
+        }
+    }
 }

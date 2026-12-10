@@ -323,13 +323,22 @@ impl CandidateCollector {
                     match_rank = 0;
                 }
             }
-            let penalty = if match_rank >= 3 { 2 } else { 0 };
-            let effective_tier = item.sort_priority.saturating_add(penalty);
-            item.sort_priority = effective_tier.saturating_mul(10).saturating_add(match_rank);
+            // Match quality is the primary bucket, scope tier only breaks ties inside it:
+            // rank 0 (exact) < 1 (case-sensitive prefix) < 2 (case-insensitive prefix)
+            // < 3 (camelCase) < 4 (substring). Encoding as `rank * 10 + tier` keeps the
+            // composite in the `u8` `sort_priority` (max 45) so the LSP `sortText` mirrors
+            // the in-process order exactly.
+            item.sort_priority = match_rank
+                .saturating_mul(10)
+                .saturating_add(item.sort_priority.min(9));
         }
         self.items.sort_by(|a, b| {
             a.sort_priority
                 .cmp(&b.sort_priority)
+                // A candidate already in scope is closer than one that needs an import.
+                .then_with(|| a.auto_import.is_some().cmp(&b.auto_import.is_some()))
+                // Shorter names are the closer prefix match (`String` over `Strictfp`).
+                .then_with(|| a.label.len().cmp(&b.label.len()))
                 .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
                 .then_with(|| a.label.cmp(&b.label))
         });
