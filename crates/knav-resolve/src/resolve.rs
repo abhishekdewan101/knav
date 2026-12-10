@@ -5532,6 +5532,25 @@ fn enclosing_lambda_receiver_types(
             },
             Declared(&'a str),
         }
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum LazyScopeKind {
+            List,
+            Grid,
+            Staggered,
+        }
+        fn lazy_scope_kind(scope: &LambdaScope) -> Option<LazyScopeKind> {
+            let LambdaScope::Call { chain, .. } = scope else {
+                return None;
+            };
+            match chain.last().map(|c| c.as_str()) {
+                Some("LazyColumn" | "LazyRow") => Some(LazyScopeKind::List),
+                Some("LazyVerticalGrid" | "LazyHorizontalGrid") => Some(LazyScopeKind::Grid),
+                Some("LazyVerticalStaggeredGrid" | "LazyHorizontalStaggeredGrid") => {
+                    Some(LazyScopeKind::Staggered)
+                }
+                _ => None,
+            }
+        }
         let mut lambdas: Vec<(u32, u32, LambdaScope)> = Vec::new();
         for lb in &file.summary.locals {
             if !lb.scope_span.contains_byte(byte) {
@@ -5577,7 +5596,32 @@ fn enclosing_lambda_receiver_types(
             }
         }
         lambdas.sort_by_key(|(len, _, _)| *len);
-        for (_, lambda_start, scope) in lambdas {
+        // The nearest enclosing lazy builder decides which item scope `item { }` introduces:
+        // `LazyColumn` -> LazyItemScope, `LazyVerticalGrid` -> LazyGridItemScope, staggered
+        // grids -> LazyStaggeredGridItemScope. A list-only member must never leak into a grid
+        // item lambda (and vice versa).
+        let spans: Vec<(u32, u32)> = lambdas
+            .iter()
+            .map(|(len, start, _)| (*start, start.saturating_add(*len)))
+            .collect();
+        let lazy_kinds: Vec<Option<LazyScopeKind>> =
+            lambdas.iter().map(|(_, _, scope)| lazy_scope_kind(scope)).collect();
+        let enclosing_lazy: Vec<Option<LazyScopeKind>> = (0..lambdas.len())
+            .map(|i| {
+                let (start, end) = spans[i];
+                (0..lambdas.len())
+                    .filter(|&j| {
+                        j != i
+                            && lazy_kinds[j].is_some()
+                            && spans[j].0 <= start
+                            && spans[j].1 >= end
+                            && lambdas[j].0 > lambdas[i].0
+                    })
+                    .min_by_key(|&j| lambdas[j].0)
+                    .and_then(|j| lazy_kinds[j])
+            })
+            .collect();
+        for (lambda_idx, (_, lambda_start, scope)) in lambdas.into_iter().enumerate() {
             let (cc, arg_index, arg_name) = match scope {
                 LambdaScope::Declared(type_text) => {
                     push_lambda_receiver_from_type_text(
@@ -5763,9 +5807,16 @@ fn enclosing_lambda_receiver_types(
                 "LazyVerticalStaggeredGrid" | "LazyHorizontalStaggeredGrid" => {
                     Some("androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridScope")
                 }
-                "item" | "items" | "itemsIndexed" | "stickyHeader" => {
-                    Some("androidx.compose.foundation.lazy.LazyItemScope")
-                }
+                "item" | "items" | "itemsIndexed" => Some(match enclosing_lazy[lambda_idx] {
+                    Some(LazyScopeKind::Grid) => {
+                        "androidx.compose.foundation.lazy.grid.LazyGridItemScope"
+                    }
+                    Some(LazyScopeKind::Staggered) => {
+                        "androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridItemScope"
+                    }
+                    _ => "androidx.compose.foundation.lazy.LazyItemScope",
+                }),
+                "stickyHeader" => Some("androidx.compose.foundation.lazy.LazyItemScope"),
                 "AnimatedVisibility" => Some("androidx.compose.animation.AnimatedVisibilityScope"),
                 "AnimatedContent" => Some("androidx.compose.animation.AnimatedContentScope"),
                 "TabRow" | "ScrollableTabRow" | "NavigationBar" | "BottomAppBar" => {

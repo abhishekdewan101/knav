@@ -2363,6 +2363,86 @@ fun use() {
         }
     }
 
+    /// #106: a grid `item { }` must expose `LazyGridItemScope`, not the list's
+    /// `LazyItemScope`: the hardcoded lazy `item` mapping must follow the enclosing builder.
+    #[test]
+    fn lazy_grid_item_scope_does_not_inherit_list_item_scope() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+fun use() {
+    LazyVerticalGrid {
+        item {
+            val g = gridMember
+            val w = fillParentMaxWidth
+        }
+    }
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "androidx.compose.foundation.lazy.grid.LazyGridScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member(
+                        "item",
+                        true,
+                        None,
+                        &[("content", "androidx.compose.foundation.lazy.grid.LazyGridItemScope.() -> Unit")],
+                        &[],
+                        "Unit",
+                    )],
+                ),
+                mk_binary_class(
+                    "androidx.compose.foundation.lazy.grid.LazyGridItemScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member("gridMember", false, None, &[], &[], "Int")],
+                ),
+                mk_binary_class(
+                    "androidx.compose.foundation.lazy.LazyItemScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member("fillParentMaxWidth", false, None, &[], &[], "Int")],
+                ),
+                mk_binary_class(
+                    "androidx.compose.foundation.lazy.grid.LazyGridDslKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "LazyVerticalGrid",
+                        false,
+                        None,
+                        &[("content", "androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit")],
+                        &[],
+                        "Unit",
+                    )],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 4, 20) {
+            Some(ResolvedTarget::BinarySymbol {
+                ref fqn,
+                ref member_name,
+            }) => {
+                assert_eq!(fqn, "androidx.compose.foundation.lazy.grid.LazyGridItemScope");
+                assert_eq!(member_name.as_deref(), Some("gridMember"));
+            }
+            other => panic!("expected LazyGridItemScope.gridMember, got {other:?}"),
+        }
+        match resolve_at(&idx, fid, 5, 20) {
+            Some(ResolvedTarget::BinarySymbol {
+                ref fqn,
+                ref member_name,
+            }) => panic!(
+                "list-only LazyItemScope member leaked into a grid item: {fqn}.{member_name:?}"
+            ),
+            other => assert!(other.is_none(), "expected unresolved, got {other:?}"),
+        }
+    }
+
     /// #110: inherited instance members of `object` / `companion object` qualifiers resolve.
     #[test]
     fn object_and_companion_inherited_members_resolve_via_type_qualifier() {
