@@ -1214,6 +1214,64 @@ fun use() {
         }
     }
 
+    /// #184: override stubs must keep the member's own generic type parameters and `vararg`.
+    #[test]
+    fn completion_override_stub_keeps_vararg_and_method_type_params() {
+        let src = "package p\ninterface Repo {\n    fun <T> pick(vararg items: T): T\n}\nclass Impl : Repo {\n    override \n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Use.kt", src)]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let fid = *idx
+            .path_to_file
+            .iter()
+            .find(|(p, _)| p.to_string_lossy().ends_with("p/Use.kt"))
+            .map(|(_, id)| id)
+            .unwrap();
+        let line_idx = source.lines().position(|l| l.contains("override")).unwrap() as u32;
+        let line = source.lines().nth(line_idx as usize).unwrap();
+        let col = line.find("override").unwrap() + "override ".len();
+        let items = complete_at(&idx, fid, &source, line_idx, col as u32).items;
+        let item = items.iter().find(|i| i.label == "pick").expect("pick stub");
+        let insert = item.insert_text.as_deref().unwrap_or("");
+        assert!(insert.contains("fun <T> pick"), "missing type parameter: {insert:?}");
+        assert!(
+            insert.contains("vararg items: T"),
+            "missing vararg: {insert:?}"
+        );
+    }
+
+    /// #185: named-argument completion must not re-offer parameters already passed positionally.
+    #[test]
+    fn completion_named_args_skips_positionally_filled_parameters() {
+        let src = r#"package p
+fun render(id: Int, animated: Boolean = false) {}
+fun test() {
+    render(1, )
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Use.kt", src)]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let labels = complete_after_marker(&idx, "p/Use.kt", &source, "render(1, ");
+        assert!(!labels.iter().any(|l| l == "id ="), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "animated ="), "{labels:?}");
+    }
+
+    /// #186: expected-type inference must ignore commas inside string/char literals.
+    #[test]
+    fn completion_expected_type_ignores_commas_inside_string_literals() {
+        let src = r#"package p
+enum class Mode { AAA, BBB }
+fun open(path: String, mode: Mode) {}
+fun test() {
+    open("a,b", )
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Use.kt", src)]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let labels = complete_after_marker(&idx, "p/Use.kt", &source, "open(\"a,b\", ");
+        assert!(labels.iter().any(|l| l == "Mode.AAA"), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "Mode.BBB"), "{labels:?}");
+    }
+
     fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
         let tmp = tempdir().unwrap();
         let root = tmp.path();

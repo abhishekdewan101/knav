@@ -103,6 +103,40 @@ enum CursorContext {
 struct CallArgContext {
     callee_chain: Vec<String>,
     used_named_args: FxHashSet<String>,
+    /// Arguments before the cursor in source order: `Some(name)` for a named argument,
+    /// `None` for a positional one. Used to know which parameter slots are already filled.
+    arg_segments: Vec<Option<String>>,
+}
+
+impl CallArgContext {
+    /// Parameter indices already consumed by the arguments before the cursor, following
+    /// Kotlin's rules: a positional argument takes the next free parameter, a named one takes
+    /// its own parameter, and neither can take the same slot twice.
+    fn consumed_param_indices(&self, param_names: &[&str]) -> FxHashSet<usize> {
+        let mut consumed = FxHashSet::default();
+        let mut next_positional = 0usize;
+        for seg in &self.arg_segments {
+            match seg {
+                Some(name) => {
+                    if let Some(idx) = param_names.iter().position(|p| *p == name) {
+                        consumed.insert(idx);
+                    }
+                }
+                None => {
+                    while next_positional < param_names.len()
+                        && consumed.contains(&next_positional)
+                    {
+                        next_positional += 1;
+                    }
+                    if next_positional < param_names.len() {
+                        consumed.insert(next_positional);
+                        next_positional += 1;
+                    }
+                }
+            }
+        }
+        consumed
+    }
 }
 
 /// Compute context-aware, sub-millisecond LSP completions at `(line, utf8_col)` (0-based)
@@ -1390,11 +1424,10 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
                     ) {
                         return None;
                     }
-                    let used = extract_used_named_args(&before[i + 1..prefix_start]);
-                    return Some(CallArgContext {
+                    return Some(build_call_arg_context(
                         callee_chain,
-                        used_named_args: used,
-                    });
+                        &before[i + 1..prefix_start],
+                    ));
                 }
                 depth_paren -= 1;
             }
@@ -1437,11 +1470,10 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
                                 ) {
                                     return None;
                                 }
-                                let used = extract_used_named_args(&before[i + 1..prefix_start]);
-                                return Some(CallArgContext {
+                                return Some(build_call_arg_context(
                                     callee_chain,
-                                    used_named_args: used,
-                                });
+                                    &before[i + 1..prefix_start],
+                                ));
                             }
                             depth_paren -= 1;
                         }
@@ -1467,8 +1499,20 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
     None
 }
 
-fn extract_used_named_args(args_slice: &str) -> FxHashSet<String> {
-    let mut used = FxHashSet::default();
+fn build_call_arg_context(callee_chain: Vec<String>, args_slice: &str) -> CallArgContext {
+    let arg_segments = extract_arg_segments(args_slice);
+    let used_named_args = arg_segments.iter().flatten().cloned().collect();
+    CallArgContext {
+        callee_chain,
+        used_named_args,
+        arg_segments,
+    }
+}
+
+/// Classify each top-level argument before the cursor as named (`Some(name)`) or
+/// positional (`None`). Commas inside strings, comments, brackets, parens or braces are ignored.
+fn extract_arg_segments(args_slice: &str) -> Vec<Option<String>> {
+    let mut segments = Vec::new();
     let mut depth_p = 0i32;
     let mut depth_b = 0i32;
     let mut depth_k = 0i32;
@@ -1487,18 +1531,67 @@ fn extract_used_named_args(args_slice: &str) -> FxHashSet<String> {
             b'[' => depth_k += 1,
             b']' => depth_k -= 1,
             b',' if depth_p == 0 && depth_b == 0 && depth_k == 0 => {
-                if let Some((lhs, _)) = args_slice[seg_start..i].split_once('=') {
-                    let name = lhs.trim();
-                    if !name.is_empty() && name.bytes().all(is_ident_byte) {
-                        used.insert(name.to_string());
-                    }
-                }
+                push_arg_segment(&mut segments, &args_slice[seg_start..i]);
                 seg_start = i + 1;
             }
             _ => {}
         }
     }
-    used
+    push_arg_segment(&mut segments, &args_slice[seg_start..]);
+    segments
+}
+
+fn push_arg_segment(segments: &mut Vec<Option<String>>, segment: &str) {
+    if let Some(name) = named_arg_name(segment) {
+        segments.push(Some(name));
+    } else if !segment.trim().is_empty() {
+        segments.push(None);
+    }
+}
+
+/// `name = expr` at the top level of `segment`, excluding `==`, `!=`, `<=`, `>=`, `+=`, ...
+fn named_arg_name(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mask = needs_code_mask(bytes).then(|| code_mask(bytes));
+    let mut depth_p = 0i32;
+    let mut depth_b = 0i32;
+    let mut depth_k = 0i32;
+    for (i, &b) in bytes.iter().enumerate() {
+        if !mask.as_ref().map_or(true, |m| m[i]) {
+            continue;
+        }
+        match b {
+            b'(' => depth_p += 1,
+            b')' => depth_p -= 1,
+            b'{' => depth_b += 1,
+            b'}' => depth_b -= 1,
+            b'[' => depth_k += 1,
+            b']' => depth_k -= 1,
+            b'=' if depth_p == 0 && depth_b == 0 && depth_k == 0 => {
+                let prev = i.checked_sub(1).map(|p| bytes[p]).unwrap_or(0);
+                let next = bytes.get(i + 1).copied().unwrap_or(0);
+                if matches!(prev, b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%')
+                    || next == b'='
+                {
+                    continue;
+                }
+                let lhs = segment[..i].trim();
+                if !lhs.is_empty() && lhs.bytes().all(is_ident_byte) {
+                    return Some(lhs.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+fn extract_used_named_args(args_slice: &str) -> FxHashSet<String> {
+    extract_arg_segments(args_slice)
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// Rank how well `candidate` matches `query`:
@@ -3519,8 +3612,11 @@ fn complete_named_args(
                 }
             }
             for (owner_name, params) in param_sets {
-                for (pname, ptype, pdef) in params {
-                    if call_ctx.used_named_args.contains(&pname)
+                let names: Vec<&str> = params.iter().map(|(n, _, _)| n.as_str()).collect();
+                let consumed = call_ctx.consumed_param_indices(&names);
+                for (i, (pname, ptype, pdef)) in params.into_iter().enumerate() {
+                    if consumed.contains(&i)
+                        || call_ctx.used_named_args.contains(&pname)
                         || !matches_query(&pname, prefix, &prefix_lower)
                     {
                         continue;
@@ -3561,8 +3657,11 @@ fn complete_named_args(
                 true,
             ) {
                 let d = idx.decl(inv);
-                for p in &d.params {
-                    if call_ctx.used_named_args.contains(&p.name)
+                let names: Vec<&str> = d.params.iter().map(|p| p.name.as_str()).collect();
+                let consumed = call_ctx.consumed_param_indices(&names);
+                for (i, p) in d.params.iter().enumerate() {
+                    if consumed.contains(&i)
+                        || call_ctx.used_named_args.contains(&p.name)
                         || !matches_query(&p.name, prefix, &prefix_lower)
                     {
                         continue;
@@ -3603,8 +3702,11 @@ fn complete_named_args(
                     }
                 }
                 for (owner_cls, m) in members_to_check {
+                    let names: Vec<&str> = m.param_names().iter().map(|n| &**n).collect();
+                    let consumed = call_ctx.consumed_param_indices(&names);
                     for (i, pname) in m.param_names().iter().enumerate() {
                         if pname.is_empty()
+                            || consumed.contains(&i)
                             || call_ctx.used_named_args.contains(&**pname)
                             || !matches_query(pname, prefix, &prefix_lower)
                         {
@@ -3635,8 +3737,11 @@ fn complete_named_args(
             } else {
                 // Binary Kotlin constructor parameters (`ctor_params` from `@Metadata`)
                 for ctor in &cls.ctor_params {
-                    for p in ctor {
+                    let names: Vec<&str> = ctor.iter().map(|p| p.name.as_str()).collect();
+                    let consumed = call_ctx.consumed_param_indices(&names);
+                    for (i, p) in ctor.iter().enumerate() {
                         if p.name.is_empty()
+                            || consumed.contains(&i)
                             || call_ctx.used_named_args.contains(&p.name)
                             || !matches_query(&p.name, prefix, &prefix_lower)
                         {
@@ -4525,13 +4630,28 @@ fn complete_override(
                 } else {
                     "fun "
                 };
+                // The member's own type parameters shadow the supertype's type arguments.
+                let sig_mapping: Vec<(String, String)> = type_mapping
+                    .iter()
+                    .filter(|(k, _)| !md.type_params.contains(k))
+                    .cloned()
+                    .collect();
+                let type_params_str = if md.type_params.is_empty() {
+                    String::new()
+                } else {
+                    format!("<{}> ", md.type_params.join(", "))
+                };
                 let params_str = md
                     .params
                     .iter()
                     .map(|p| {
                         let ty = p.type_ref.as_deref().unwrap_or("Any");
-                        let ty = TypeExpr::parse(ty).substitute(&type_mapping).format();
-                        format!("{}: {ty}", p.name)
+                        let ty = TypeExpr::parse(ty).substitute(&sig_mapping).format();
+                        if p.is_vararg {
+                            format!("vararg {}: {ty}", p.name)
+                        } else {
+                            format!("{}: {ty}", p.name)
+                        }
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -4542,12 +4662,12 @@ fn complete_override(
                     .map(|r| {
                         format!(
                             ": {}",
-                            TypeExpr::parse(r).substitute(&type_mapping).format()
+                            TypeExpr::parse(r).substitute(&sig_mapping).format()
                         )
                     })
                     .unwrap_or_default();
                 format!(
-                    "{susp}{kw}{}({params_str}){ret_str} {{\n    $0\n}}",
+                    "{susp}{kw}{type_params_str}{}({params_str}){ret_str} {{\n    $0\n}}",
                     md.name
                 )
             } else {
@@ -4655,6 +4775,24 @@ fn complete_override(
                 } else {
                     "fun "
                 };
+                let own_type_params = m.type_params.as_deref().unwrap_or(&[]);
+                let sig_mapping: Vec<(String, String)> = type_mapping
+                    .iter()
+                    .filter(|(k, _)| !own_type_params.iter().any(|tp| tp.as_ref() == k.as_str()))
+                    .cloned()
+                    .collect();
+                let type_params_str = if own_type_params.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "<{}> ",
+                        own_type_params
+                            .iter()
+                            .map(|s| s.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
                 let pnames = m.param_names();
                 let params_str = m
                     .param_types()
@@ -4662,26 +4800,33 @@ fn complete_override(
                     .enumerate()
                     .map(|(i, ty)| {
                         let short_ty = knav_binary::format_binary_type_display(
-                            &TypeExpr::parse(ty).substitute(&type_mapping).format(),
+                            &TypeExpr::parse(ty).substitute(&sig_mapping).format(),
                         );
                         let pname = pnames
                             .get(i)
                             .filter(|n| !n.is_empty())
                             .map(|s| s.to_string())
                             .unwrap_or_else(|| format!("p{i}"));
-                        format!("{pname}: {short_ty}")
+                        if m.param_is_vararg(i) {
+                            format!("vararg {pname}: {short_ty}")
+                        } else {
+                            format!("{pname}: {short_ty}")
+                        }
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
                 let ret_short = knav_binary::format_binary_type_display(
-                    &TypeExpr::parse(&m.return_type).substitute(&type_mapping).format(),
+                    &TypeExpr::parse(&m.return_type).substitute(&sig_mapping).format(),
                 );
                 let ret_str = if ret_short == "Unit" || ret_short == "Void" {
                     String::new()
                 } else {
                     format!(": {ret_short}")
                 };
-                format!("{susp}{kw}{}({params_str}){ret_str} {{\n    $0\n}}", m.name)
+                format!(
+                    "{susp}{kw}{type_params_str}{}({params_str}){ret_str} {{\n    $0\n}}",
+                    m.name
+                )
             } else {
                 let kw = match filter {
                     OverrideFilter::ValOnly | OverrideFilter::VarOnly => "",
@@ -5423,25 +5568,40 @@ fn infer_expected_call_arg_type(
     enclosing: Option<u32>,
 ) -> Option<TypeExpr> {
     let bytes = before.as_bytes();
+    let limit = prefix_start.min(bytes.len());
+    // Mask strings, char literals and comments: a comma inside `"a,b"` is not an argument
+    // separator.
+    let mask = needs_code_mask(&bytes[..limit]).then(|| code_mask(&bytes[..limit]));
     let mut i = prefix_start;
     let mut dp = 0i32;
     let mut db = 0i32;
+    let mut dk = 0i32;
     let mut comma_count = 0usize;
     let mut cur_arg_start = prefix_start;
     let mut found_comma = false;
 
     while i > 0 {
         i -= 1;
+        if !mask.as_ref().map_or(true, |m| m[i]) {
+            continue;
+        }
         match bytes[i] {
             b')' => dp += 1,
             b'}' => db += 1,
+            b']' => dk += 1,
             b'{' => {
                 if db == 0 {
                     return None;
                 }
                 db -= 1;
             }
-            b',' if dp == 0 && db == 0 => {
+            b'[' => {
+                if dk == 0 {
+                    return None;
+                }
+                dk -= 1;
+            }
+            b',' if dp == 0 && db == 0 && dk == 0 => {
                 if !found_comma {
                     cur_arg_start = i + 1;
                     found_comma = true;
@@ -5449,7 +5609,7 @@ fn infer_expected_call_arg_type(
                 comma_count += 1;
             }
             b'(' => {
-                if dp == 0 && db == 0 {
+                if dp == 0 && db == 0 && dk == 0 {
                     if !found_comma {
                         cur_arg_start = i + 1;
                     }
@@ -5538,7 +5698,7 @@ fn infer_expected_call_arg_type(
                 }
                 dp -= 1;
             }
-            b';' if dp == 0 && db == 0 => return None,
+            b';' if dp == 0 && db == 0 && dk == 0 => return None,
             _ => {}
         }
     }
