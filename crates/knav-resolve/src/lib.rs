@@ -4127,6 +4127,111 @@ class S0 : B0 {
         }
     }
 
+    /// I1: `super(...)` / `this(...)` constructor delegation sites are references to the
+    /// delegated type, so `findReferences` on that type must include them (Java & Kotlin).
+    #[test]
+    fn constructor_delegation_sites_are_references() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/java/p/Base.java",
+                r#"package p;
+public class Base {
+    public Base(int x) {}
+}
+"#,
+            ),
+            (
+                "app/src/main/java/p/Sub.java",
+                r#"package p;
+public class Sub extends Base {
+    public Sub(int x) {
+        super(x);
+    }
+}
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/K.kt",
+                r#"package p
+open class KBase { constructor(x: Int) {} constructor() {} }
+class KSub : KBase {
+    constructor(y: Int) : super(y)
+    constructor() : super()
+}
+class KThis {
+    constructor(x: Int) {}
+    constructor() : this(0)
+}
+"#,
+            ),
+        ]);
+        let sub = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Sub.java"))
+            .unwrap();
+        let kt = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/K.kt"))
+            .unwrap();
+
+        let assert_delegation_is_reference =
+            |fid, name: &str, nth: usize, owner: &str| -> knav_syntax::TextSpan {
+                let (line, col) =
+                    occ_pos(&idx, fid, name, Some(knav_syntax::OccKind::Call), None, nth);
+                let occ_span = idx
+                    .file(fid)
+                    .summary
+                    .occurrences
+                    .iter()
+                    .filter(|o| o.name == name && o.kind == knav_syntax::OccKind::Call)
+                    .nth(nth)
+                    .unwrap()
+                    .span;
+                let target = resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Strict)
+                    .unwrap_or_else(|| panic!("{name}(...) {nth} unresolved in {fid:?}"));
+                let ResolvedTarget::WorkspaceDecl(d) = target else {
+                    panic!("{name}(...) {nth} did not resolve to a workspace decl: {target:?}");
+                };
+                assert_eq!(idx.decl(d).name, owner);
+                let refs = find_references(&idx, fid, line, col, false);
+                assert!(
+                    refs.iter().any(|r| r.file_id == fid && r.span == occ_span),
+                    "{name}(...) at {occ_span:?} missing from references of {owner}: {refs:?}"
+                );
+                occ_span
+            };
+
+        let java_super = assert_delegation_is_reference(sub, "super", 0, "Base");
+        let kotlin_super = assert_delegation_is_reference(kt, "super", 0, "KBase");
+        let kotlin_this = assert_delegation_is_reference(kt, "this", 0, "KThis");
+
+        // Rename must never rewrite the delegation keyword itself (`super`/`this` are not the
+        // type's name) even though the sites are now references of the type.
+        let base = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Base.java"))
+            .unwrap();
+        let (line, col) =
+            occ_pos(&idx, base, "Base", Some(knav_syntax::OccKind::DeclName), None, 0);
+        let edits = plan_rename(&idx, base, line, col, "RenamedBase").expect("class rename");
+        assert!(
+            !edits
+                .iter()
+                .any(|e| e.path == idx.file(sub).path && e.span == java_super),
+            "rename rewrote the super(...) keyword: {edits:?}"
+        );
+
+        let k_this = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/K.kt"))
+            .unwrap();
+        let (line, col) =
+            occ_pos(&idx, k_this, "KThis", Some(knav_syntax::OccKind::DeclName), None, 0);
+        let edits = plan_rename(&idx, k_this, line, col, "RenamedThis").expect("class rename");
+        for span in [kotlin_super, kotlin_this] {
+            assert!(
+                !edits.iter().any(|e| e.path == idx.file(k_this).path && e.span == span),
+                "rename rewrote a constructor delegation keyword at {span:?}: {edits:?}"
+            );
+        }
+    }
+
     /// #111: operator conventions (`plus`, `get`, `compareTo`, `unaryMinus`, `iterator`/`next`)
     /// are inferred from their convention member's result type.
     #[test]

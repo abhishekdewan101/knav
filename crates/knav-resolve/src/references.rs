@@ -489,6 +489,19 @@ fn reference_search(idx: &WorkspaceIndex, target_decl: DeclId) -> ReferenceSearc
             }
         }
     }
+    // `super(...)` / `this(...)` constructor delegation keywords are references to the
+    // delegated type: `super` resolves to a supertype and `this` to the enclosing type. They
+    // are emitted as `Call` occurrences named `super`/`this`, so a type or constructor search
+    // must consider those names. Strict verification in `classify_reference_occurrence`
+    // discards delegation sites whose resolved family is unrelated, and rename never rewrites
+    // the keyword itself (its occurrence name never equals the target name).
+    if decl.kind.is_type() || decl.kind == DeclKind::Constructor {
+        for n in ["super", "this"] {
+            if !search_names.iter().any(|s| s == n) {
+                search_names.push(n.to_string());
+            }
+        }
+    }
     let mut candidate_set: FxHashSet<FileId> = FxHashSet::default();
     for name in &search_names {
         if let Some(files) = idx.ident_to_files.get(name.as_str()) {
