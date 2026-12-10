@@ -4045,4 +4045,240 @@ fun Dependency.link(indent: Int) = buildString {
         }
     }
 
+    /// #165 follow-up: rename started ON a `this@Label` occurrence must rewrite only the label
+    /// suffix and still include the declaration edit (never replace the whole `this@Label`).
+    #[test]
+    fn labeled_this_rename_from_use_site_is_suffix_only_and_keeps_declaration() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Outer {
+    inner class Inner {
+        fun f(): Outer = this@Outer
+    }
+    fun member(): Int = 1
+}
+fun String.ext(): String = this@ext
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let occ = |name: &str| -> knav_syntax::TextSpan {
+            idx.file(fid)
+                .summary
+                .occurrences
+                .iter()
+                .find(|o| o.name == name)
+                .unwrap_or_else(|| panic!("missing {name} occurrence"))
+                .span
+        };
+        let decl_span = |name: &str| -> knav_syntax::TextSpan {
+            idx.file(fid)
+                .summary
+                .occurrences
+                .iter()
+                .find(|o| o.name == name && o.kind == knav_syntax::OccKind::DeclName)
+                .unwrap_or_else(|| panic!("missing {name} declaration"))
+                .span
+        };
+
+        for (label, decl, new_name) in [
+            ("this@Outer", "Outer", "Renamed"),
+            ("this@ext", "ext", "ext2"),
+        ] {
+            let use_span = occ(label);
+            let (target, span, placeholder) =
+                can_rename_at(&idx, fid, use_span.start_line, use_span.start_col)
+                    .unwrap_or_else(|e| panic!("prepare rename at {label} failed: {e}"));
+            assert!(matches!(target, ResolvedTarget::WorkspaceDecl(_)));
+            assert_eq!(placeholder, decl);
+            assert_eq!(span.start_byte, use_span.start_byte + "this@".len() as u32);
+            assert_eq!(span.end_byte, use_span.end_byte);
+
+            let edits = plan_rename(&idx, fid, use_span.start_line, use_span.start_col, new_name)
+                .unwrap_or_else(|e| panic!("rename from {label} failed: {e}"));
+            assert!(
+                edits
+                    .iter()
+                    .any(|e| e.span == decl_span(decl) && e.new_text == new_name),
+                "rename from {label} dropped the declaration edit: {edits:?}"
+            );
+            assert!(
+                edits.iter().any(|e| e.span.start_byte
+                    == use_span.start_byte + "this@".len() as u32
+                    && e.span.end_byte == use_span.end_byte
+                    && e.new_text == new_name),
+                "rename from {label} must rewrite only the label suffix: {edits:?}"
+            );
+            assert!(
+                !edits.iter().any(|e| e.span == use_span),
+                "rename from {label} replaced the whole occurrence: {edits:?}"
+            );
+        }
+    }
+
+    /// #166 follow-up: `is*` functions derive their own name as a synthetic-property name, which
+    /// used to make rename refuse `fun isEmpty()` as a conflict with itself.
+    #[test]
+    fn rename_of_is_prefixed_function_is_not_rejected_as_java_accessor() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/java/p/JavaHelper.java",
+                r#"package p;
+public class JavaHelper {
+    public boolean isEmpty() { return false; }
+}
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                r#"package p
+
+fun use(helper: JavaHelper) {
+    val e = helper.isEmpty()
+}
+"#,
+            ),
+        ]);
+        let jfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/JavaHelper.java"))
+            .unwrap();
+        let (jl, jc) = occ_pos(
+            &idx,
+            jfid,
+            "isEmpty",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let edits = plan_rename(&idx, jfid, jl, jc, "isBlank")
+            .expect("renaming an is* function must not be refused as its own accessor");
+        assert!(edits.iter().any(|e| e.new_text == "isBlank"));
+    }
+
+    /// #166 follow-up: renaming a Java setter must be refused when Kotlin uses the synthetic
+    /// property (`helper.badge = x` resolves to the getter, so the setter's own refs miss it).
+    #[test]
+    fn java_setter_rename_refused_when_kotlin_property_assignment_exists() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/java/p/JavaHelper.java",
+                r#"package p;
+public class JavaHelper {
+    private String badge;
+    public String getBadge() { return badge; }
+    public void setBadge(String b) { badge = b; }
+}
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                r#"package p
+
+fun use(helper: JavaHelper) {
+    helper.badge = "x"
+}
+"#,
+            ),
+        ]);
+        let jfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/JavaHelper.java"))
+            .unwrap();
+        let (sl, sc) = occ_pos(
+            &idx,
+            jfid,
+            "setBadge",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let err = can_rename_at(&idx, jfid, sl, sc)
+            .expect_err("setter rename must be refused while Kotlin assigns the property");
+        assert!(err.contains("synthetic property `badge`"), "{err}");
+    }
+
+    /// #165 follow-up: renaming a label must not capture an existing lambda label.
+    #[test]
+    fn label_rename_refuses_capture_by_existing_lambda_label() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Outer {
+    fun f() {
+        run Renamed@ { println(this@Outer) }
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "Outer",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let err = plan_rename(&idx, fid, line, col, "Renamed")
+            .expect_err("renaming the label to an existing lambda label must be refused");
+        assert!(err.contains("label `Renamed@` already exists"), "{err}");
+        // A fresh name still renames the label suffix.
+        let edits = plan_rename(&idx, fid, line, col, "Fresh").expect("rename to a fresh label");
+        assert!(edits.iter().any(|e| e.new_text == "Fresh"));
+    }
+
+    /// #165 follow-up: a same-named lambda label shadows the declaration label; references and
+    /// rename must not cross into it.
+    #[test]
+    fn labeled_this_references_do_not_cross_shadowing_labels() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Target {
+    fun direct(): Target = this@Target
+    fun shadowed() {
+        run Target@ { println(this@Target) }
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let labeled: Vec<_> = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "this@Target")
+            .map(|o| o.span)
+            .collect();
+        assert_eq!(labeled.len(), 2, "expected direct + shadowed this@Target");
+
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "Target",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let refs = find_references(&idx, fid, line, col, true);
+        assert!(
+            refs.iter().any(|r| r.span == labeled[0]),
+            "direct this@Target must be a reference: {refs:?}"
+        );
+        assert!(
+            !refs.iter().any(|r| r.span == labeled[1]),
+            "shadowed this@Target leaked into the references: {refs:?}"
+        );
+        assert!(
+            can_rename_at(&idx, fid, labeled[1].start_line, labeled[1].start_col).is_err(),
+            "rename from a shadowed this@Target must be refused"
+        );
+    }
+
 }

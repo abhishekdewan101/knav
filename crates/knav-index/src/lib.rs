@@ -77,7 +77,7 @@ struct WorkspaceFileCacheRef<'a> {
 //      to `Vec<(TextSpan, String, Option<u32>)>`; postcard is not self-describing, so the
 //      version gate (plus the trailing-byte check in `load_file_cache`) is the only
 //      reliable layout guard (#217).
-const WORKSPACE_CACHE_VERSION: u32 = 19;
+const WORKSPACE_CACHE_VERSION: u32 = 20;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -1123,6 +1123,7 @@ impl WorkspaceIndex {
             smart_casts: Vec::new(),
             has_non_ascii: false,
             jvm_name_annotations: Vec::new(),
+            labels: Vec::new(),
         };
         self.path_to_file.remove(&canon);
         self.path_to_file.remove(path);

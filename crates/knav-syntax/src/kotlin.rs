@@ -44,6 +44,7 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
             smart_casts: Vec::new(),
             has_non_ascii,
             jvm_name_annotations: Vec::new(),
+            labels: Vec::new(),
         };
     };
 
@@ -56,6 +57,7 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
         locals: Vec::new(),
         smart_casts: Vec::new(),
         jvm_name_annotations: Vec::new(),
+        labels: Vec::new(),
     };
     ctx.walk_root(tree.root_node());
 
@@ -69,6 +71,7 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
         smart_casts: ctx.smart_casts,
         has_non_ascii,
         jvm_name_annotations: ctx.jvm_name_annotations,
+        labels: ctx.labels,
     }
 }
 
@@ -81,6 +84,7 @@ struct KtCtx<'a> {
     locals: Vec<LocalBinding>,
     smart_casts: Vec<SmartCast>,
     jvm_name_annotations: Vec<(TextSpan, String, Option<u32>)>,
+    labels: Vec<(String, TextSpan)>,
 }
 
 impl<'a> KtCtx<'a> {
@@ -299,6 +303,15 @@ impl<'a> KtCtx<'a> {
                     for child in node.children(&mut cursor) {
                         self.walk_node(child, enclosing);
                     }
+                }
+            }
+            "label" => {
+                // `foo@` (lambda / loop / `return@foo`): record the bare label name so rename
+                // can see labels that are not otherwise indexed as occurrences.
+                let raw = self.text(node);
+                let name = raw.trim().trim_end_matches('@').trim();
+                if !name.is_empty() {
+                    self.labels.push((name.to_string(), self.span(node)));
                 }
             }
             "line_comment" | "multiline_comment" => {}
