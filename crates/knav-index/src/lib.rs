@@ -108,7 +108,6 @@ struct WorkspaceFileCacheRef<'a> {
 //      same-arity overload selection (#149).
 // v24: literal receivers (`"x".length`, `1.toString()`) contribute a synthetic `(lit:T)`
 //      root segment to qualifier chains (#115).
-// v24: Gradle `.kts` build scripts are admitted as workspace files (#135).
 const WORKSPACE_CACHE_VERSION: u32 = 24;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
@@ -858,9 +857,9 @@ impl WorkspaceIndex {
 
     /// Classify `path` exactly like startup discovery (`collect_workspace_files`).
     ///
-    /// `.kt`/`.kts`/`.java` files below a declared source or generated source directory are
-    /// workspace sources; a `.kts` Gradle script listed in `WorkspaceModel::build_scripts` is a
-    /// `BuildScript` source. Arbitrary files under `build/` are not sources.
+    /// Only `.kt`/`.java` files below a declared source or generated source directory
+    /// are workspace sources; returns `(module, source set, is_generated)` for them.
+    /// Gradle scripts (`.kts`) and arbitrary files under `build/` are not sources.
     pub fn classify_source_path(&self, path: &Path) -> Option<(ModuleId, SourceSetKind, bool)> {
         self.classify_canonical_source_path(&canonicalize_best_effort(path))
     }
@@ -869,8 +868,10 @@ impl WorkspaceIndex {
         &self,
         canon: &Path,
     ) -> Option<(ModuleId, SourceSetKind, bool)> {
-        let ext = canon.extension().and_then(|e| e.to_str());
-        if !matches!(ext, Some("kt" | "kts" | "java")) {
+        if !matches!(
+            canon.extension().and_then(|e| e.to_str()),
+            Some("kt" | "java")
+        ) {
             return None;
         }
         // Deepest containing root wins when roots nest (a generated dir inside a source dir).
@@ -885,30 +886,7 @@ impl WorkspaceIndex {
                 best = Some((depth, mod_id, ss_kind, is_generated));
             }
         }
-        if let Some((_, module_id, source_set, is_generated)) = best {
-            return Some((module_id, source_set, is_generated));
-        }
-        // Build scripts outside a source root keep their owning module classification.
-        if ext == Some("kts") {
-            if let Some(bs) = self
-                .project
-                .build_scripts
-                .iter()
-                .find(|bs| canonicalize_best_effort(&bs.path) == canon)
-            {
-                return Some((bs.module_id, SourceSetKind::BuildScript, false));
-            }
-            // Newly created scripts (watcher events) follow the same deterministic rule as
-            // startup discovery: any `.kts` under the workspace root, never build output.
-            if is_gradle_script_path(&self.project.root, canon) {
-                return Some((
-                    self.project.module_for_path(canon).unwrap_or(ModuleId(0)),
-                    SourceSetKind::BuildScript,
-                    false,
-                ));
-            }
-        }
-        None
+        best.map(|(_, module_id, source_set, is_generated)| (module_id, source_set, is_generated))
     }
 
     pub fn is_external_path(&self, path: &Path) -> bool {
@@ -1686,10 +1664,7 @@ fn collect_workspace_files(project: &WorkspaceModel) -> Vec<RawSourceFile> {
                     continue;
                 }
                 let p = entry.path();
-                if matches!(
-                    p.extension().and_then(|e| e.to_str()),
-                    Some("kt" | "kts" | "java")
-                ) {
+                if matches!(p.extension().and_then(|e| e.to_str()), Some("kt" | "java")) {
                     local.push(RawSourceFile {
                         path: p.to_path_buf(),
                         module_id: *mod_id,
@@ -1709,19 +1684,6 @@ fn collect_workspace_files(project: &WorkspaceModel) -> Vec<RawSourceFile> {
             if seen.insert(f.path.clone()) {
                 out.push(f);
             }
-        }
-    }
-    // Gradle build scripts (`.gradle.kts`, `settings.gradle.kts`, precompiled script plugins)
-    // outside regular source roots are workspace files too (#135).
-    for bs in &project.build_scripts {
-        let path = canonicalize_best_effort(&bs.path);
-        if seen.insert(path.clone()) {
-            out.push(RawSourceFile {
-                path,
-                module_id: bs.module_id,
-                source_set: SourceSetKind::BuildScript,
-                is_generated: false,
-            });
         }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1794,7 +1756,7 @@ fn append_version_catalog_files(files: &mut Vec<IndexedFile>, project: &Workspac
             id: fid,
             path: cat.toml_path.clone(),
             module_id,
-            source_set: SourceSetKind::BuildScript,
+            source_set: SourceSetKind::Main,
             is_generated: false,
             is_external: false,
             is_deleted: false,
@@ -2193,31 +2155,6 @@ pub fn canonicalize_best_effort(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// True when `path` is a Gradle Kotlin script admitted by startup discovery: a `.kts` file
-/// under `root` that is not inside build output or a tool cache.
-fn is_gradle_script_path(root: &Path, path: &Path) -> bool {
-    if path.extension().and_then(|e| e.to_str()) != Some("kts") {
-        return false;
-    }
-    let root = canonicalize_best_effort(root);
-    let Ok(rel) = path.strip_prefix(&root) else {
-        return false;
-    };
-    !rel.components().any(|c| {
-        matches!(
-            c.as_os_str().to_str(),
-            Some(".git")
-                | Some(".gradle")
-                | Some(".idea")
-                | Some(".knav")
-                | Some("build")
-                | Some("target")
-                | Some("node_modules")
-                | Some(".bench")
-        )
-    })
-}
-
 fn infer_source_set_kind(path: &Path) -> SourceSetKind {
     let s = path.to_string_lossy();
     if s.contains("/src/androidTest/") || s.contains("\\src\\androidTest\\") {
@@ -2291,7 +2228,6 @@ mod tests {
             visible_modules: Vec::new(),
             module_ranks: Vec::new(),
             reverse_dependents: Vec::new(),
-            build_scripts: Vec::new(),
             version_catalogs: Vec::new(),
         }
     }
@@ -2641,47 +2577,6 @@ mod tests {
             fs::read(&cache_path).unwrap(),
             cold_bytes,
             "fully warm build must not rewrite the workspace cache"
-        );
-    }
-
-    /// #135: a `build.gradle.kts` outside a regular source root is a workspace file with the
-    /// `BuildScript` source-set classification, and its declarations enter the index.
-    #[test]
-    fn gradle_kts_build_script_is_admitted_to_the_workspace_index() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let src = root.join("src/main/kotlin");
-        fs::create_dir_all(&src).unwrap();
-        fs::write(src.join("A.kt"), "package com.example\nclass A\n").unwrap();
-        let build_script = root.join("build.gradle.kts");
-        fs::write(&build_script, "val myFlag = 1\n").unwrap();
-
-        let mut model = single_module_model(root, &src);
-        model.build_scripts.push(knav_project::BuildScript {
-            path: build_script.clone(),
-            module_id: ModuleId(0),
-        });
-        let idx = WorkspaceIndex::build_from_model(
-            model,
-            BuildOptions {
-                use_disk_cache: false,
-                index_binaries: false,
-                static_project_only: true,
-            },
-        )
-        .unwrap();
-
-        let fid = idx
-            .file_id_for_path(&build_script)
-            .expect("build.gradle.kts must be indexed");
-        assert_eq!(idx.file(fid).source_set, SourceSetKind::BuildScript);
-        assert!(
-            idx.file(fid).summary.decls.iter().any(|d| d.name == "myFlag"),
-            "build-script declarations must enter the index"
-        );
-        assert_eq!(
-            idx.classify_source_path(&build_script).map(|c| c.1),
-            Some(SourceSetKind::BuildScript)
         );
     }
 }
