@@ -3799,6 +3799,108 @@ public class Helper {
         }
     }
 
+    /// #163: Java naming a Kotlin file facade class (`ContextKt`) resolves the qualifier and the
+    /// import line themselves, in both Lenient and Strict mode, not just the member call.
+    #[test]
+    fn java_kotlin_file_facade_qualifier_resolves() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/net/ext/Context.kt",
+                "package net.ext\n\nfun navigateTo(destination: String) = destination.length\n",
+            ),
+            (
+                "app/src/main/java/use/Helper.java",
+                "package use;\nimport net.ext.ContextKt;\npublic class Helper {\n    int go() { return ContextKt.navigateTo(\"x\"); }\n}\n",
+            ),
+        ]);
+        let java_fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/use/Helper.java"))
+            .unwrap();
+        let kt_fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/net/ext/Context.kt"))
+            .unwrap();
+        let qualifier = idx
+            .file(java_fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "ContextKt" && o.kind == knav_syntax::OccKind::SimpleRef)
+            .expect("facade qualifier occurrence");
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_occurrence_with_mode(&idx, java_fid, qualifier, mode) {
+                Some(ResolvedTarget::FileFacade { file }) => assert_eq!(file, kt_fid, "{mode:?}"),
+                other => panic!("expected file facade in {mode:?}, got {other:?}"),
+            }
+        }
+        match resolve_nth(&idx, java_fid, "navigateTo", 0) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "net.ext.navigateTo")
+            }
+            other => panic!("expected workspace facade member, got {other:?}"),
+        }
+        let import = idx
+            .file(java_fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "ContextKt" && o.kind == knav_syntax::OccKind::ImportRef)
+            .expect("facade import occurrence");
+        assert!(matches!(
+            resolve_occurrence_with_mode(&idx, java_fid, import, ResolveMode::Strict),
+            Some(ResolvedTarget::FileFacade { file }) if file == kt_fid
+        ));
+    }
+
+    /// #163: a `@file:JvmName("Utils")` facade resolves from Java under the pinned name,
+    /// including synthesized property accessors (`Utils.getTopProp()`).
+    #[test]
+    fn java_jvm_name_file_facade_resolves() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/net/ext/UtilsFile.kt",
+                "@file:JvmName(\"Utils\")\npackage net.ext\n\nval topProp: Int = 1\nfun helper(): Int = topProp\n",
+            ),
+            (
+                "app/src/main/java/use/Helper.java",
+                "package use;\nimport net.ext.Utils;\npublic class Helper {\n    int go() { return Utils.getTopProp() + Utils.helper(); }\n}\n",
+            ),
+        ]);
+        let java_fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/use/Helper.java"))
+            .unwrap();
+        let kt_fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/net/ext/UtilsFile.kt"))
+            .unwrap();
+        let qualifiers: Vec<_> = idx
+            .file(java_fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "Utils" && o.kind == knav_syntax::OccKind::SimpleRef)
+            .collect();
+        assert_eq!(qualifiers.len(), 2, "both Utils qualifiers");
+        for qualifier in qualifiers {
+            for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+                match resolve_occurrence_with_mode(&idx, java_fid, qualifier, mode) {
+                    Some(ResolvedTarget::FileFacade { file }) => {
+                        assert_eq!(file, kt_fid, "{mode:?}")
+                    }
+                    other => panic!("expected @file:JvmName facade in {mode:?}, got {other:?}"),
+                }
+            }
+        }
+        match resolve_nth(&idx, java_fid, "getTopProp", 0) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "net.ext.topProp")
+            }
+            other => panic!("expected top-level property accessor, got {other:?}"),
+        }
+        match resolve_nth(&idx, java_fid, "helper", 0) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "net.ext.helper"),
+            other => panic!("expected top-level function, got {other:?}"),
+        }
+    }
+
     /// #63: Java array `.length` resolves for declared fields and locals (`String[]`, `int[]`).
     #[test]
     fn java_array_length_resolves() {

@@ -638,6 +638,11 @@ pub fn verify_ground_truth(
                             ResolvedTarget::AndroidNamespace { namespace } => {
                                 format!("res:R@{namespace}")
                             }
+                            ResolvedTarget::FileFacade { file } => {
+                                let fqn = knav_index::file_facade_fqn(idx.file(file))
+                                    .unwrap_or_else(|| "facade".to_string());
+                                format!("facade:{fqn}")
+                            }
                             ResolvedTarget::BinarySymbol { fqn, member_name } => match member_name {
                                 Some(m) => format!("{fqn}.{m}"),
                                 None => fqn,

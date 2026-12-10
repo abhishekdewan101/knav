@@ -127,6 +127,31 @@ pub struct IndexStats {
     pub parsed_fresh: usize,
 }
 
+/// Fully-qualified JVM facade class name Java sees for a Kotlin file: the file-level
+/// `@file:JvmName("...")` when present, otherwise `<file stem>Kt` (#163).
+pub fn file_facade_fqn(f: &IndexedFile) -> Option<String> {
+    if f.summary.language != SourceLanguage::Kotlin {
+        return None;
+    }
+    let name = f
+        .summary
+        .jvm_name_annotations
+        .iter()
+        .find(|(_, _, owner)| owner.is_none())
+        .map(|(_, name, _)| name.clone())
+        .or_else(|| {
+            f.path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|stem| format!("{stem}Kt"))
+        })?;
+    if f.summary.package.is_empty() {
+        Some(name)
+    } else {
+        Some(format!("{}.{name}", f.summary.package))
+    }
+}
+
 /// Index backing `workspace/symbol`.
 ///
 /// Declarations get a dense slot id and every distinct ASCII byte in their lowercased
@@ -273,6 +298,10 @@ pub struct WorkspaceIndex {
     pub ident_to_files: FxHashMap<Symbol, FxHashSet<FileId>>,
     /// Import target simple name -> files that import it under an alias (deduplicated)
     pub alias_to_files: FxHashMap<String, FxHashSet<FileId>>,
+    /// Fully-qualified JVM facade class name (`pkg.FooKt`, or `pkg.Utils` for
+    /// `@file:JvmName("Utils")`) -> Kotlin files generating it. Java sees top-level Kotlin
+    /// declarations through these synthetic classes (#163).
+    pub facade_to_files: FxHashMap<String, Vec<FileId>>,
     /// Latest buffer text for open/edited documents. Resolvers must read source through
     /// [`WorkspaceIndex::file_text`] so an unsaved edit is never mistaken for on-disk text.
     pub text_overlays: FxHashMap<FileId, String>,
@@ -840,6 +869,7 @@ impl WorkspaceIndex {
             subtypes_by_super: FxHashMap::default(),
             ident_to_files: FxHashMap::default(),
             alias_to_files: FxHashMap::default(),
+            facade_to_files: FxHashMap::default(),
             text_overlays: FxHashMap::default(),
             symbol_index: SymbolSearchIndex::default(),
             completion_index: CompletionIndex::default(),
@@ -923,6 +953,7 @@ impl WorkspaceIndex {
         self.subtypes_by_super.clear();
         self.ident_to_files.clear();
         self.alias_to_files.clear();
+        self.facade_to_files.clear();
         self.symbol_index.clear();
 
         let mut decl_count = 0usize;
@@ -1047,6 +1078,9 @@ impl WorkspaceIndex {
                         .or_default()
                         .insert(f.id);
                 }
+            }
+            if let Some(fqn) = file_facade_fqn(f) {
+                self.facade_to_files.entry(fqn).or_default().push(f.id);
             }
         }
 
@@ -1190,6 +1224,14 @@ impl WorkspaceIndex {
 
     fn remove_file_from_tables(&mut self, fid: FileId) {
         let old = &self.files[fid.0 as usize];
+        if let Some(fqn) = file_facade_fqn(old) {
+            if let Some(v) = self.facade_to_files.get_mut(&fqn) {
+                v.retain(|f| *f != fid);
+                if v.is_empty() {
+                    self.facade_to_files.remove(&fqn);
+                }
+            }
+        }
         for (idx, decl) in old.summary.decls.iter().enumerate() {
             let did = DeclId {
                 file: fid,
@@ -1418,6 +1460,9 @@ impl WorkspaceIndex {
                     .or_default()
                     .insert(fid);
             }
+        }
+        if let Some(fqn) = file_facade_fqn(f) {
+            self.facade_to_files.entry(fqn).or_default().push(fid);
         }
     }
 

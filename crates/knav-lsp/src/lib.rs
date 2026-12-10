@@ -1100,6 +1100,14 @@ impl LspEngine {
                     Some(GotoDefinitionResponse::Array(locs))
                 }
             }
+            ResolvedTarget::FileFacade { file } => {
+                let f = self.index.get_file(file)?;
+                let pos = Position::new(0, 0);
+                Some(GotoDefinitionResponse::Scalar(Location {
+                    uri: path_to_uri(&f.path)?,
+                    range: Range::new(pos, pos),
+                }))
+            }
             ResolvedTarget::BinarySymbol { fqn, member_name } => {
                 let cls = self.index.binary.lookup_fqn(&fqn)?;
                 let (path, line) = self.index.binary.materialize_definition(

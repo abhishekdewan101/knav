@@ -52,6 +52,11 @@ pub enum ResolvedTarget {
         name: String,
         span: TextSpan,
     },
+    /// A Kotlin file's synthetic JVM facade class (`FooKt`, or `@file:JvmName("Utils")`)
+    /// referenced from Java or another JVM language (#163).
+    FileFacade {
+        file: FileId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +67,7 @@ pub enum TargetIdentity {
     BinarySymbol(String, Option<String>),
     AndroidNamespace(String),
     TypeParam(FileId, TextSpan),
+    FileFacade(FileId),
 }
 
 impl ResolvedTarget {
@@ -80,6 +86,7 @@ impl ResolvedTarget {
                 Some(TargetIdentity::AndroidNamespace(namespace.clone()))
             }
             Self::TypeParam { decl, span, .. } => Some(TargetIdentity::TypeParam(decl.file, *span)),
+            Self::FileFacade { file } => Some(TargetIdentity::FileFacade(*file)),
             Self::NamedParam { .. } => None,
         }
     }
@@ -1397,6 +1404,12 @@ fn resolve_fqn_target(
             member_name: None,
         });
     }
+    // Kotlin file facade class (`pkg.FooKt`, `pkg.Utils` for `@file:JvmName`): Java imports and
+    // type references name the synthetic class, which the workspace indexes as the Kotlin file
+    // rather than a declaration (#163).
+    if let Some(fid) = facade_file_by_fqn(idx, from_file, fqn) {
+        return Some(ResolvedTarget::FileFacade { file: fid });
+    }
     if types_only {
         return None;
     }
@@ -1404,6 +1417,22 @@ fn resolve_fqn_target(
     // AND static/companion member imports on regular binary classes (e.g. `android.os.Build.VERSION.SDK_INT`,
     // `java.lang.Math.max`, `java.util.Collections.emptyList`).
     if let Some((owner_or_pkg, member)) = fqn.rsplit_once('.') {
+        // Static import of a top-level Kotlin declaration through its file facade
+        // (`import static pkg.ContextKt.navigateTo`).
+        if facade_file_by_fqn(idx, from_file, owner_or_pkg).is_some() {
+            if let Some(facade_name) = owner_or_pkg.rsplit('.').next() {
+                if let Some(did) = lookup_workspace_file_facade_member(
+                    idx,
+                    from_file,
+                    from_enclosing,
+                    facade_name,
+                    member,
+                    arg_count,
+                ) {
+                    return Some(ResolvedTarget::WorkspaceDecl(did));
+                }
+            }
+        }
         if let Some((bcls, bmem)) =
             pick_facade_member_best(idx, owner_or_pkg, member, arg_count, arg_hints)
         {
@@ -1457,6 +1486,61 @@ fn lookup_workspace_file_facade_member(
     member_name: &str,
     arg_count: Option<u16>,
 ) -> Option<DeclId> {
+    let from_mod = idx.file(from_file).module_id;
+    let mut best: Option<(u32, DeclId)> = None;
+    for fid in facade_file_candidates(idx, from_file, facade_name) {
+        let f = idx.file(fid);
+        if f.is_external || f.is_deleted {
+            continue;
+        }
+        let accessor_props = java_accessor_property_names(member_name);
+        let cands: Vec<DeclId> = f
+            .summary
+            .decls
+            .iter()
+            .enumerate()
+            .filter(|(i, d)| {
+                if d.parent_idx.is_some() {
+                    return false;
+                }
+                if d.name == member_name {
+                    return true;
+                }
+                if !matches!(d.kind, DeclKind::Property | DeclKind::Field) {
+                    return false;
+                }
+                if accessor_props.iter().any(|p| p == &d.name) {
+                    return true;
+                }
+                // `@get:JvmName("x")` / `@JvmName` pinned accessors are visible from Java
+                // under the annotation's name, not the Kotlin property name (#163).
+                let did = DeclId {
+                    file: fid,
+                    idx: *i as u32,
+                };
+                property_jvm_names(idx, did).iter().any(|n| n == member_name)
+            })
+            .map(|(i, _)| DeclId {
+                file: fid,
+                idx: i as u32,
+            })
+            .filter(|&d| is_decl_visible_from(idx, from_file, from_enclosing, d))
+            .collect();
+        if let Some(did) = pick_best_decl(idx, from_mod, &cands, arg_count, &[]) {
+            let rank = idx
+                .project
+                .module_rank(from_mod, idx.file(did.file).module_id);
+            if best.as_ref().map_or(true, |(r, _)| rank < *r) {
+                best = Some((rank, did));
+            }
+        }
+    }
+    best.map(|(_, d)| d)
+}
+
+/// Kotlin file facades visible unqualified from `from_file`: same package plus every
+/// explicit/wildcard import that names (or is rooted at) the facade class.
+fn facade_file_candidates(idx: &WorkspaceIndex, from_file: FileId, facade_name: &str) -> Vec<FileId> {
     let file = idx.file(from_file);
     let mut packages: Vec<String> = Vec::new();
     let mut push_pkg = |pkg: &str| {
@@ -1478,54 +1562,33 @@ fn lookup_workspace_file_facade_member(
         }
     }
 
-    let from_mod = file.module_id;
-    let mut best: Option<(u32, DeclId)> = None;
-    for fid in 0..idx.files.len() {
-        let fid = FileId(fid as u32);
-        let f = idx.file(fid);
-        if f.is_external || f.is_deleted || f.summary.language != knav_syntax::SourceLanguage::Kotlin
-        {
-            continue;
-        }
-        if !packages.iter().any(|p| p == &f.summary.package) {
-            continue;
-        }
-        let stem = f
-            .path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        if format!("{stem}Kt") != facade_name {
-            continue;
-        }
-        let accessor_props = java_accessor_property_names(member_name);
-        let cands: Vec<DeclId> = f
-            .summary
-            .decls
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| {
-                d.parent_idx.is_none()
-                    && (d.name == member_name
-                        || (matches!(d.kind, DeclKind::Property | DeclKind::Field)
-                            && accessor_props.iter().any(|p| p == &d.name)))
-            })
-            .map(|(i, _)| DeclId {
-                file: fid,
-                idx: i as u32,
-            })
-            .filter(|&d| is_decl_visible_from(idx, from_file, from_enclosing, d))
-            .collect();
-        if let Some(did) = pick_best_decl(idx, from_mod, &cands, arg_count, &[]) {
-            let rank = idx
-                .project
-                .module_rank(from_mod, idx.file(did.file).module_id);
-            if best.as_ref().map_or(true, |(r, _)| rank < *r) {
-                best = Some((rank, did));
+    let mut out: Vec<FileId> = Vec::new();
+    for pkg in packages {
+        let fqn = format!("{pkg}.{facade_name}");
+        if let Some(files) = idx.facade_to_files.get(&fqn) {
+            for &fid in files {
+                let f = idx.file(fid);
+                if !f.is_external && !f.is_deleted && !out.contains(&fid) {
+                    out.push(fid);
+                }
             }
         }
     }
-    best.map(|(_, d)| d)
+    out
+}
+
+/// Best workspace file generating the exact JVM facade class `fqn`.
+fn facade_file_by_fqn(idx: &WorkspaceIndex, from_file: FileId, fqn: &str) -> Option<FileId> {
+    let from_mod = idx.file(from_file).module_id;
+    idx.facade_to_files
+        .get(fqn)?
+        .iter()
+        .copied()
+        .filter(|&fid| {
+            let f = idx.file(fid);
+            !f.is_external && !f.is_deleted
+        })
+        .min_by_key(|&fid| idx.project.module_rank(from_mod, idx.file(fid).module_id))
 }
 
 fn resolve_qualified(
@@ -1591,16 +1654,35 @@ fn resolve_qualified(
     // 0b. Java -> Kotlin file-facade call: `ContextKt.navigateTo(...)` where `Context.kt` is a
     // workspace Kotlin file. Workspace facades are not indexed under their JVM `<File>Kt` name, so
     // a same-named binary facade from a dependency would otherwise win.
-    if occ.qualifier_chain.len() == 1 && occ.qualifier_chain[0].ends_with("Kt") {
-        if let Some(did) = lookup_workspace_file_facade_member(
-            idx,
-            file_id,
-            occ.enclosing_decl,
-            &occ.qualifier_chain[0],
-            &occ.name,
-            occ.arg_count,
-        ) {
-            return Some(ResolvedTarget::WorkspaceDecl(did));
+    if occ.qualifier_chain.len() == 1 {
+        let qualifier = &occ.qualifier_chain[0];
+        let has_facade = !facade_file_candidates(idx, file_id, qualifier).is_empty();
+        // `@file:JvmName("Utils")` facades have no `Kt` suffix to disambiguate them from real
+        // classes, so only treat the qualifier as a facade when no actual type of that name is
+        // in scope. The legacy `FooKt` path stays unconditional (it must beat same-named binary
+        // facades from dependencies), matching the pre-#163 behavior.
+        let shadows = has_facade
+            && !qualifier.ends_with("Kt")
+            && resolve_qualifier_as_type_target(
+                idx,
+                file_id,
+                &occ.qualifier_chain,
+                occ.enclosing_decl,
+                Some(occ.span.start_byte),
+                ResolveMode::Strict,
+            )
+            .is_some();
+        if has_facade && !shadows {
+            if let Some(did) = lookup_workspace_file_facade_member(
+                idx,
+                file_id,
+                occ.enclosing_decl,
+                qualifier,
+                &occ.name,
+                occ.arg_count,
+            ) {
+                return Some(ResolvedTarget::WorkspaceDecl(did));
+            }
         }
     }
 
@@ -2540,6 +2622,21 @@ fn resolve_unqualified_expr_inner(
         return Some(bean);
     }
 
+    // 5b. Same-package / wildcard-imported Kotlin file facade referenced as a value
+    // (`ContextKt.navigateTo` from Java; `ContextKt` is its own SimpleRef occurrence). Only a
+    // fallback: a real declaration or an explicit import of that name always wins above.
+    if occ.kind == OccKind::SimpleRef && !has_explicit_import_for(file, &occ.name) {
+        if let Some(fid) = facade_file_candidates(idx, file_id, &occ.name)
+            .into_iter()
+            .min_by_key(|&fid| {
+                idx.project
+                    .module_rank(file.module_id, idx.file(fid).module_id)
+            })
+        {
+            return Some(ResolvedTarget::FileFacade { file: fid });
+        }
+    }
+
     // 6. Implicit Kotlin stdlib & java.lang binary types / facade functions
     for &pkg in crate::imports::default_import_packages(file.summary.language) {
         let fqn = format!("{pkg}.{}", occ.name);
@@ -2719,6 +2816,20 @@ pub fn resolve_type_target_with_mode(
             .collect();
         if let Some(best) = pick_best_decl(idx, file.module_id, &types, None, &[]) {
             return Some(ResolvedTarget::WorkspaceDecl(best));
+        }
+    }
+
+    // Same-package Kotlin file facade class (`FooKt`, `@file:JvmName`): Java can name it as a
+    // type even though the workspace indexes only the file's top-level declarations (#163).
+    if !clean.base.contains('.') {
+        if let Some(fid) = facade_file_candidates(idx, file_id, simple)
+            .into_iter()
+            .min_by_key(|&fid| {
+                idx.project
+                    .module_rank(file.module_id, idx.file(fid).module_id)
+            })
+        {
+            return Some(ResolvedTarget::FileFacade { file: fid });
         }
     }
 

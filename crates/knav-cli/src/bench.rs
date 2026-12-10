@@ -361,9 +361,9 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
                         _ => {}
                     }
                     match target {
-                        ResolvedTarget::WorkspaceDecl(_) | ResolvedTarget::NamedParam { .. } => {
-                            s.ws += 1
-                        }
+                        ResolvedTarget::WorkspaceDecl(_)
+                        | ResolvedTarget::NamedParam { .. }
+                        | ResolvedTarget::FileFacade { .. } => s.ws += 1,
                         ResolvedTarget::LocalVar { .. } | ResolvedTarget::TypeParam { .. } => {
                             s.loc += 1
                         }

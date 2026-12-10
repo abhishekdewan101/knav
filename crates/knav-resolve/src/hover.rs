@@ -92,6 +92,16 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
         ResolvedTarget::AndroidNamespace { namespace } => {
             format!("```kotlin\nR\n```\nNamespace: `{namespace}`")
         }
+        ResolvedTarget::FileFacade { file } => {
+            let f = idx.file(*file);
+            let name = knav_index::file_facade_fqn(f)
+                .and_then(|fqn| fqn.rsplit('.').next().map(str::to_string))
+                .unwrap_or_else(|| "FileFacade".to_string());
+            format!(
+                "```kotlin\nobject {name}\n```\nKotlin file facade for `{}`",
+                f.path.display()
+            )
+        }
         ResolvedTarget::TypeParam { decl, name, .. } => {
             format!(
                 "```kotlin\ntype parameter {name}\n```\nIn `{}`",
