@@ -66,6 +66,12 @@ pub struct BinaryMember {
     /// Bit `i` is set when parameter `i` is a Kotlin `vararg` (accepts `0..N` arguments).
     #[serde(default)]
     pub vararg_mask: u64,
+    /// Type parameters declared by this member's Kotlin `@Metadata` (`fun <Elem> ...`).
+    /// Needed because the rendered signature alone cannot distinguish a type variable from a
+    /// real class name (`Elem`, `Key`, `Value` are not `T`/`T1`). Boxed slice keeps
+    /// `BinaryMember` within its 96-byte budget.
+    #[serde(default)]
+    pub type_params: Option<Box<[Arc<str>]>>,
     pub flags: u8,
 }
 
@@ -131,6 +137,7 @@ impl BinaryMember {
             params,
             param_defaults_mask: mask,
             vararg_mask: 0,
+            type_params: None,
             flags,
         }
     }
@@ -139,6 +146,28 @@ impl BinaryMember {
     pub fn with_vararg_mask(mut self, vararg_mask: u64) -> Self {
         self.vararg_mask = vararg_mask;
         self
+    }
+
+    /// Attach the type-parameter names declared by the Kotlin `@Metadata` of this member.
+    pub fn with_type_params(mut self, type_params: &[String]) -> Self {
+        self.type_params = if type_params.is_empty() {
+            None
+        } else {
+            Some(
+                type_params
+                    .iter()
+                    .map(|t| Arc::<str>::from(t.as_str()))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            )
+        };
+        self
+    }
+
+    /// Type parameters declared by this member's Kotlin `@Metadata`, in declaration order.
+    #[inline]
+    pub fn type_params(&self) -> &[Arc<str>] {
+        self.type_params.as_deref().unwrap_or(&[])
     }
 
     #[inline]
@@ -458,7 +487,7 @@ struct CachedJarDataRef<'a> {
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 22;
+const CACHE_FORMAT_VERSION: u32 = 23;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -1633,7 +1662,8 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                 &param_defaults,
                 return_type.clone(),
             )
-            .with_vararg_mask(vararg_mask);
+            .with_vararg_mask(vararg_mask)
+            .with_type_params(kt_info.map_or(&[][..], |k| &k.type_params));
             // Record concrete implementations (Java 8+ interface `default` methods and
             // non-abstract class methods) so `Implement missing members` never stubs them (#80).
             if (m.access_flags & classfile::ACC_ABSTRACT) == 0 && !is_static {
@@ -1805,7 +1835,8 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                     param_names,
                     &param_defaults,
                     kf.return_type.clone().unwrap_or_else(|| "Any".to_string()),
-                ));
+                )
+                .with_type_params(&kf.type_params));
             }
         }
 
@@ -1949,6 +1980,11 @@ fn intern_member_strings(classes: &mut [BinaryClass]) {
         for m in &mut cls.members {
             intern(&mut pool, &mut m.name);
             intern(&mut pool, &mut m.return_type);
+            if let Some(tps) = &mut m.type_params {
+                for tp in tps.iter_mut() {
+                    intern(&mut pool, tp);
+                }
+            }
             if let Some(recv) = &mut m.receiver_type {
                 intern(&mut pool, recv);
             }
@@ -2407,14 +2443,26 @@ fn generate_kotlin_stub(
                 .map(|r| format!("{r}."))
                 .unwrap_or_default();
             // Declare every type variable the signature uses but the class does not own,
-            // so stubs stay valid Kotlin (`fun <R> CharSequence.map(...): List<R>`).
+            // so stubs stay valid Kotlin (`fun <R> CharSequence.map(...): List<R>`). Prefer the
+            // names declared by `@Metadata` (they may be `Elem`/`Key`, not just `T`/`T1`), then
+            // fall back to scraping the rendered signature for JVM-descriptor-only members.
             let mut sig_parts: Vec<&str> = Vec::new();
             if let Some(r) = m.receiver_type.as_deref() {
                 sig_parts.push(r);
             }
             sig_parts.extend(m.param_types().iter().map(|t| &**t));
             sig_parts.push(&m.return_type);
-            let fn_tps = collect_stub_type_params(&sig_parts, &cls.type_params);
+            let mut fn_tps: Vec<String> = m
+                .type_params()
+                .iter()
+                .filter(|t| !cls.type_params.iter().any(|c| c.as_str() == &***t))
+                .map(|t| t.to_string())
+                .collect();
+            for tp in collect_stub_type_params(&sig_parts, &cls.type_params) {
+                if !fn_tps.contains(&tp) {
+                    fn_tps.push(tp);
+                }
+            }
             let tps = format_type_params(&fn_tps);
             let tps_prefix = if tps.is_empty() {
                 String::new()
@@ -4265,6 +4313,18 @@ mod tests {
             "expected Iterable.map to decode List<R> without T1"
         );
 
+        // #121: metadata-declared function type parameters reach `BinaryMember`, so stubs can
+        // declare `R` even though the rendered-signature heuristic only knows `T`/`T1`.
+        assert!(
+            iter_map.iter().any(|(_, m)| {
+                m.receiver_type
+                    .as_deref()
+                    .map_or(false, |r| r.contains("Iterable"))
+                    && m.type_params().iter().any(|t| &**t == "R")
+            }),
+            "expected Iterable.map to carry its declared type parameter R"
+        );
+
         // #132: class type parameters come from ProtoBuf.Class field 5 (`Pair<out A, out B>`).
         let pair = idx.lookup_fqn("kotlin.Pair").expect("kotlin.Pair");
         assert!(
@@ -4639,6 +4699,35 @@ mod source_and_stub_tests {
         let text = std::fs::read_to_string(path).unwrap();
         assert!(text.contains("fun <R> kotlin.CharSequence.map("), "{text}");
         assert!(text.contains("): kotlin.collections.List<R>"), "{text}");
+    }
+
+    #[test]
+    fn stub_declares_multi_letter_metadata_type_parameters() {
+        // #121: the type-parameter *names* decoded from `@Metadata` must reach the stub. The
+        // signature-scraping heuristic only recognizes `T`/`T1`-style names, so a declared
+        // `Elem`/`Key` would silently vanish and leave an undeclared type variable behind.
+        let tmp = tempfile::tempdir().unwrap();
+        let cls = facade(
+            "kotlin.sequences.SequencesKt",
+            vec![BinaryMember::new(
+                "first",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                Some("kotlin.sequences.Sequence".to_string()),
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "Elem",
+            )
+            .with_type_params(&["Elem".to_string()])],
+        );
+        let (path, _) = generate_kotlin_stub(&cls, "test.jar", Some("first"), tmp.path()).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains("fun <Elem> kotlin.sequences.Sequence.first("), "{text}");
     }
 
     #[test]
