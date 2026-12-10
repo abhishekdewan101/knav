@@ -184,11 +184,22 @@ fn resolve_cached_libraries_with_root(
         ("com.google.dagger", "dagger"),
         ("javax.inject", "javax.inject"),
         ("junit", "junit"),
+        // Hamcrest matchers are used directly by tests across the corpus. `junit`'s POM is
+        // frequently absent from the Gradle cache, so it can never be recovered transitively.
+        ("org.hamcrest", "hamcrest-core"),
+        ("org.hamcrest", "hamcrest"),
         // Small, ubiquitous compile-time annotations/tooling APIs used by Gradle plugins.
         // `kotlin-gradle-plugin` pulls these transitively, but its POM graph is deliberately
         // skipped, so seed them directly from the local cache.
         ("org.jetbrains", "annotations"),
         ("org.jetbrains.kotlin", "kotlin-tooling-core"),
+        // Kotlin compiler plugin API (`ClassId`, `IrClass`, `KtFile`, ...) used by compiler
+        // plugins such as Metro and Detekt. Only the public API surface is indexed by
+        // `knav-binary`, which drops non-public classes.
+        ("org.jetbrains.kotlin", "kotlin-compiler-embeddable"),
+        // IntelliJ platform core (`com.intellij.openapi.*`, `psi`, ...) used by IDEA plugins
+        // and test fixtures. Test-framework classes are not in this JAR and stay unresolved.
+        ("com.android.tools.external.com-intellij", "intellij-core"),
     ];
     for (g, a) in defaults {
         query.push((g.to_string(), a.to_string(), None));
@@ -302,18 +313,15 @@ fn resolve_cached_libraries_in(
     out
 }
 
-/// Build-tooling artifacts (AGP, Kotlin compiler/Gradle plugin, lint, IntelliJ core) are not part of
-/// the application's semantic model and would add tens of thousands of classes for no resolution benefit.
+/// Build-tooling artifacts (AGP, the Kotlin Gradle plugin, lint) are not part of the
+/// application's semantic model and would add tens of thousands of classes for no resolution
+/// benefit. The embeddable Kotlin compiler is intentionally NOT skipped: it is seeded from the
+/// cache for compiler-plugin codebases (Metro/Detekt) so `ClassId`/`IrClass`/`KtFile` resolve.
 fn skip_pom_expansion(group: &str, artifact: &str) -> bool {
     group.starts_with("com.android.tools")
         || (group == "org.jetbrains.kotlin"
-            && (artifact.contains("gradle-plugin")
-                || artifact == "kotlin-compiler"
-                || artifact == "kotlin-compiler-embeddable"))
-        || matches!(
-            artifact,
-            "intellij-core" | "uast" | "lint-api" | "lint-checks"
-        )
+            && (artifact.contains("gradle-plugin") || artifact == "kotlin-compiler"))
+        || matches!(artifact, "uast" | "lint-api" | "lint-checks")
 }
 
 /// Read compile-scope `<dependencies>` from the cached `.pom` beside an artifact, resolving
@@ -1195,6 +1203,92 @@ mod tests {
                 .iter()
                 .any(|c| c == "androidx.annotation:annotation-jvm:1.10.0"),
             "{coords:?}"
+        );
+    }
+
+    #[test]
+    fn default_coordinates_seed_cached_compiler_intellij_and_hamcrest_jars() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        // Kotlin compiler plugin API (Metro/Detekt): the embeddable compiler JAR is cached but
+        // was previously excluded by name, leaving `ClassId`/`IrClass`/`KtFile` unresolved.
+        write_zip(
+            &root.join(
+                "org.jetbrains.kotlin/kotlin-compiler-embeddable/2.4.21/h1/kotlin-compiler-embeddable-2.4.21.jar",
+            ),
+            &[
+                ("org/jetbrains/kotlin/name/ClassId.class", b"\xCA\xFE\xBA\xBE"),
+                ("org/jetbrains/kotlin/ir/IrClass.class", b"\xCA\xFE\xBA\xBE"),
+                ("org/jetbrains/kotlin/psi/KtFile.class", b"\xCA\xFE\xBA\xBE"),
+            ],
+        );
+
+        // IntelliJ platform core (IDEA plugins/tests): cached JAR + POM under a non-obvious group.
+        write_zip(
+            &root.join(
+                "com.android.tools.external.com-intellij/intellij-core/32.5.0/h2/intellij-core-32.5.0.jar",
+            ),
+            &[
+                ("com/intellij/openapi/project/Project.class", b"\xCA\xFE\xBA\xBE"),
+                ("com/intellij/psi/PsiFile.class", b"\xCA\xFE\xBA\xBE"),
+            ],
+        );
+        let pom_dir = root.join("com.android.tools.external.com-intellij/intellij-core/32.5.0/h3");
+        std::fs::create_dir_all(&pom_dir).unwrap();
+        std::fs::write(pom_dir.join("intellij-core-32.5.0.pom"), b"<project/>").unwrap();
+
+        // Hamcrest: junit's POM is absent from the cache, so it can only be recovered directly.
+        write_zip(
+            &root.join("org.hamcrest/hamcrest-core/1.3/h4/hamcrest-core-1.3.jar"),
+            &[("org/hamcrest/MatcherAssert.class", b"\xCA\xFE\xBA\xBE")],
+        );
+
+        let libs = resolve_cached_libraries_with_root(&[], root);
+        let coords: Vec<_> = libs.iter().filter_map(|l| l.coordinates.clone()).collect();
+        assert!(
+            coords
+                .iter()
+                .any(|c| c == "org.jetbrains.kotlin:kotlin-compiler-embeddable:2.4.21"),
+            "{coords:?}"
+        );
+        assert!(
+            coords
+                .iter()
+                .any(|c| c == "com.android.tools.external.com-intellij:intellij-core:32.5.0"),
+            "{coords:?}"
+        );
+        assert!(
+            coords.iter().any(|c| c == "org.hamcrest:hamcrest-core:1.3"),
+            "{coords:?}"
+        );
+    }
+
+    #[test]
+    fn kmp_all_jar_is_still_auxiliary_when_primary_jar_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_zip(
+            &root.join("org.jetbrains.kotlin/kotlin-stdlib/2.4.21/h1/kotlin-stdlib-2.4.21-all.jar"),
+            &[("kotlin/Unit.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        write_zip(
+            &root.join("org.jetbrains.kotlin/kotlin-stdlib/2.4.21/h2/kotlin-stdlib-2.4.21.jar"),
+            &[("kotlin/Unit.class", b"\xCA\xFE\xBA\xBE")],
+        );
+
+        let libs = resolve_cached_libraries_with_root(&[], root);
+        let stdlib = libs
+            .iter()
+            .find(|l| l.coordinates.as_deref() == Some("org.jetbrains.kotlin:kotlin-stdlib:2.4.21"))
+            .expect("stdlib seeded");
+        assert!(
+            stdlib
+                .jar_path
+                .to_string_lossy()
+                .ends_with("kotlin-stdlib-2.4.21.jar"),
+            "metadata/all jar shadowed the primary jar: {}",
+            stdlib.jar_path.display()
         );
     }
 
