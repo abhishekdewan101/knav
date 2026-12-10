@@ -1624,6 +1624,114 @@ fun f() {
         }
     }
 
+    /// #131: a generic *binary* call result (`staticCompositionLocalOf { BackgroundTheme() }`)
+    /// binds its type parameter from the argument expression so `.current.color` resolves.
+    #[test]
+    fn binary_generic_call_result_keeps_provided_type() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+import androidx.compose.runtime.staticCompositionLocalOf
+
+class BackgroundTheme {
+    val color = 1
+    val tonalElevation = 2
+}
+
+val LocalBackgroundTheme = staticCompositionLocalOf { BackgroundTheme() }
+
+fun f() {
+    val c = LocalBackgroundTheme.current.color
+}
+"#,
+        )]);
+        let mut local = mk_binary_class(
+            "androidx.compose.runtime.ProvidableCompositionLocal",
+            BinaryClassKind::Class,
+            vec![mk_binary_member("current", false, None, &[], &[], "T")],
+        );
+        local.type_params = vec!["T".to_string()];
+        let mut facade = mk_binary_class(
+            "androidx.compose.runtime.CompositionLocalKt",
+            BinaryClassKind::FileFacade,
+            vec![mk_binary_member(
+                "staticCompositionLocalOf",
+                true,
+                None,
+                &[("default", "() -> T")],
+                &[],
+                "androidx.compose.runtime.ProvidableCompositionLocal<T>",
+            )],
+        );
+        facade.type_params = vec!["T".to_string()];
+        add_binary_classes(&mut idx, vec![local, facade]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "color",
+            None,
+            Some("LocalBackgroundTheme"),
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.BackgroundTheme.color")
+            }
+            other => panic!("expected BackgroundTheme.color, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn multi_param_generic_call_result_binds_each_argument() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Thing { val member = 1 }
+class Other { val otherMember = 2 }
+class Pair<A, B>(val first: A, val second: B)
+fun <A, B> pairOf(a: A, b: B): Pair<A, B> = TODO()
+val p = pairOf(Thing(), Other())
+fun f() {
+    val x = p.second.otherMember
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "otherMember",
+            None,
+            Some("p"),
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Other.otherMember")
+            }
+            other => panic!("expected Other.otherMember, got {other:?}"),
+        }
+    }
+
+    /// #113: star projections erase recursively, including nested containers, so hover never
+    /// renders the literal `*` as a type.
+    #[test]
+    fn star_projection_container_arguments_erase_to_any() {
+        assert_eq!(TypeExpr::parse("Map<*, *>").format(), "Map<Any?, Any?>");
+        assert_eq!(TypeExpr::parse("List<*>").format(), "List<Any?>");
+        assert_eq!(
+            TypeExpr::parse("Map<String, List<*>>").format(),
+            "Map<String, List<Any?>>"
+        );
+        assert!(!TypeExpr::parse("Map<*, *>").format().contains('*'));
+    }
+
     fn cached_stdlib_jar() -> Option<std::path::PathBuf> {
         let home = std::env::var("HOME").ok()?;
         let root = std::path::PathBuf::from(home)
@@ -3413,6 +3521,113 @@ public class User {
             .is_err(),
             "@JvmName accessor rename must be refused"
         );
+    }
+
+    /// #102: a Java setter call can only target a mutable Kotlin property. `setActive` is the
+    /// JVM setter of BOTH `var active` and `var isActive`, but when `active` is a `val` only
+    /// `isActive` has a setter - resolving to the `val` makes rename/refs follow a method that
+    /// does not exist in the bytecode.
+    #[test]
+    fn java_setter_accessor_only_targets_mutable_kotlin_property() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Model.kt",
+                r#"package p
+
+class Flags {
+    val active: Boolean = true
+    var isActive: Boolean = false
+}
+"#,
+            ),
+            (
+                "app/src/main/java/p/User.java",
+                r#"package p;
+public class User {
+    int use() {
+        Flags f = new Flags();
+        f.setActive(true);
+        boolean a = f.getActive();
+        boolean b = f.isActive();
+        return (a ? 1 : 0) + (b ? 1 : 0);
+    }
+}
+"#,
+            ),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/User.java"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "setActive", 0) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Flags.isActive")
+            }
+            other => panic!("expected p.Flags.isActive for setActive, got {other:?}"),
+        }
+        match resolve_nth(&idx, fid, "getActive", 0) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Flags.active")
+            }
+            other => panic!("expected p.Flags.active for getActive, got {other:?}"),
+        }
+        match resolve_nth(&idx, fid, "isActive", 0) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Flags.isActive")
+            }
+            other => panic!("expected p.Flags.isActive for isActive, got {other:?}"),
+        }
+    }
+
+    /// #102: `const val` and `@JvmField val` are exposed to Java as FIELDS - there is no
+    /// `getX()` accessor in the bytecode, so resolving one would make references/rename follow a
+    /// method that cannot exist. The field names themselves must keep resolving.
+    #[test]
+    fn java_accessor_does_not_resolve_const_or_jvm_field() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Model.kt",
+                r#"package p
+
+object Consts {
+    const val limit: Int = 3
+    @JvmField val field: Int = 4
+}
+"#,
+            ),
+            (
+                "app/src/main/java/p/User.java",
+                r#"package p;
+public class User {
+    int use() {
+        int a = Consts.getLimit();
+        int b = Consts.getField();
+        return a + b + Consts.limit + Consts.field;
+    }
+}
+"#,
+            ),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/User.java"))
+            .unwrap();
+        assert!(
+            resolve_nth(&idx, fid, "getLimit", 0).is_none(),
+            "const val has no Java getter: {:?}",
+            resolve_nth(&idx, fid, "getLimit", 0)
+        );
+        assert!(
+            resolve_nth(&idx, fid, "getField", 0).is_none(),
+            "@JvmField val has no Java getter: {:?}",
+            resolve_nth(&idx, fid, "getField", 0)
+        );
+        for (name, expected) in [("limit", "p.Consts.limit"), ("field", "p.Consts.field")] {
+            match resolve_nth(&idx, fid, name, 0) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, expected, "{name}")
+                }
+                other => panic!("expected {expected} for {name}, got {other:?}"),
+            }
+        }
     }
 
     /// #166: findReferences on a Java getter must include Kotlin synthetic-property accesses
@@ -5316,6 +5531,197 @@ class Target {
         assert!(
             can_rename_at(&idx, fid, labeled[1].start_line, labeled[1].start_col).is_err(),
             "rename from a shadowed this@Target must be refused"
+        );
+    }
+
+    /// #107: a rename that introduces a new explicit import must not silently shadow an
+    /// existing symbol that a referencing file obtains through a wildcard import.
+    #[test]
+    fn rename_does_not_rebind_existing_wildcard_import() {
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/a/Foo.kt", "package a\nclass Foo\n"),
+            ("app/src/main/kotlin/b/Bar.kt", "package b\nclass Bar\n"),
+            (
+                "app/src/main/kotlin/c/Uses.kt",
+                "package c\n\nimport a.Foo\nimport b.*\n\nfun uses(bar: Bar) = bar\n",
+            ),
+        ]);
+        let ffid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/a/Foo.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            ffid,
+            "Foo",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let res = plan_rename(&idx, ffid, line, col, "Bar");
+        assert!(
+            res.is_err(),
+            "rename would shadow b.Bar through the wildcard import: {res:?}"
+        );
+    }
+
+    /// #109: rename started from the named-argument cursor (not the declaration) must reach the
+    /// secondary-constructor parameter and rename every site.
+    #[test]
+    fn secondary_ctor_param_rename_from_named_arg_cursor() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Sec.kt",
+            r#"package p
+
+class Sec {
+    constructor(name: String) {
+        println(name)
+    }
+}
+
+fun makeSec() = Sec(name = "x")
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Sec.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "name",
+            Some(knav_syntax::OccKind::NamedArg),
+            None,
+            0,
+        );
+        assert!(
+            matches!(
+                resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Strict),
+                Some(ResolvedTarget::NamedParam { .. })
+            ),
+            "strict resolution at the named argument must reach the ctor parameter"
+        );
+        assert!(
+            can_rename_at(&idx, fid, line, col).is_ok(),
+            "prepareRename at the named argument must be admissible"
+        );
+        let edits = plan_rename(&idx, fid, line, col, "label").expect("rename from named arg");
+        assert_eq!(
+            edits.len(),
+            3,
+            "declaration, body use and named argument: {edits:?}"
+        );
+    }
+
+    /// #108: a zero-argument call (`c.isDark()`, `arg_count == Some(0)`) must bind the
+    /// same-named extension function, never a non-callable member property.
+    #[test]
+    fn extension_call_binds_function_not_member_property() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/a/Dark.kt",
+                r#"package a
+
+class Config {
+    val isDark: Boolean = true
+}
+
+fun Config.isDark(): Boolean = false
+"#,
+            ),
+            (
+                "app/src/main/kotlin/b/Use.kt",
+                r#"package b
+
+import a.Config
+import a.isDark
+
+fun use(c: Config): Boolean {
+    return c.isDark && c.isDark()
+}
+"#,
+            ),
+        ]);
+        let ufid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/b/Use.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            ufid,
+            "isDark",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("c"),
+            0,
+        );
+        match resolve_at_with_mode(&idx, ufid, line, col, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                idx.decl(did).kind,
+                knav_syntax::DeclKind::Function,
+                "call must bind the function, got {}",
+                idx.decl(did).fqn
+            ),
+            other => panic!("expected function, got {other:?}"),
+        }
+    }
+
+    /// #109: two secondary constructors share a parameter name; renaming one must only touch
+    /// that constructor's declaration, body and named-argument call site.
+    #[test]
+    fn secondary_ctor_param_rename_does_not_cross_overloads() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Sec.kt",
+            r#"package p
+
+class Sec {
+    constructor(name: String) {
+        println(name)
+    }
+    constructor(name: Int, x: Int) {
+        println(name + x)
+    }
+}
+
+fun a() = Sec(name = "x")
+fun b() = Sec(name = 1, x = 2)
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Sec.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "name",
+            Some(knav_syntax::OccKind::NamedArg),
+            None,
+            0,
+        );
+        assert!(
+            matches!(
+                resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Strict),
+                Some(ResolvedTarget::NamedParam { .. })
+            ),
+            "first named arg"
+        );
+        let (line2, col2) = occ_pos(
+            &idx,
+            fid,
+            "name",
+            Some(knav_syntax::OccKind::NamedArg),
+            None,
+            1,
+        );
+        assert!(
+            matches!(
+                resolve_at_with_mode(&idx, fid, line2, col2, ResolveMode::Strict),
+                Some(ResolvedTarget::NamedParam { .. })
+            ),
+            "second named arg"
+        );
+        let edits = plan_rename(&idx, fid, line, col, "label").expect("rename first ctor param");
+        let lines: Vec<u32> = edits.iter().map(|e| e.span.start_line).collect();
+        assert_eq!(
+            lines,
+            vec![3, 4, 11],
+            "only the String ctor and its call site: {edits:?}"
         );
     }
 

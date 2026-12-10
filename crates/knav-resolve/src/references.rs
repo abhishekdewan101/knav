@@ -2536,6 +2536,7 @@ fn check_new_name_capture(
         }
     }
 
+    let mut capture_checked_files: FxHashSet<FileId> = FxHashSet::default();
     for r in refs {
         let f = idx.file(r.file_id);
 
@@ -2554,6 +2555,57 @@ fn check_new_name_capture(
                         f.path.display(),
                         imp.path
                     ));
+                }
+            }
+
+            // The file will see the renamed declaration unqualified (explicit import or same
+            // package). If it already binds `new_name` to something else - directly or through a
+            // wildcard import - the rename would silently shadow those references. Refuse unless
+            // every existing `new_name` occurrence already belongs to the rename target.
+            if capture_checked_files.insert(r.file_id) {
+                let sees_unqualified = f
+                    .summary
+                    .imports
+                    .iter()
+                    .any(|imp| !imp.is_wildcard && imp.path == d.fqn)
+                    || (d.parent_idx.is_none()
+                        && f.summary.package == idx.file(did.file).summary.package);
+                if sees_unqualified {
+                    for other in &f.summary.occurrences {
+                        if other.name != new_name || other.kind == OccKind::ImportRef {
+                            continue;
+                        }
+                        if refs
+                            .iter()
+                            .any(|rr| rr.file_id == r.file_id && rr.span == other.span)
+                        {
+                            continue;
+                        }
+                        match resolve_occurrence_with_mode(
+                            idx,
+                            r.file_id,
+                            other,
+                            ResolveMode::Strict,
+                        ) {
+                            Some(res) => {
+                                if !resolved_matches_rename_target(idx, target, &family, &res) {
+                                    return Err(format!(
+                                        "Cannot rename `{orig_name}` to `{new_name}`: `{}` already binds `{new_name}` to another symbol",
+                                        f.path.display()
+                                    ));
+                                }
+                            }
+                            // An existing reference that would start resolving to the renamed
+                            // declaration once the new binding appears.
+                            None if other.kind != OccKind::DeclName => {
+                                return Err(format!(
+                                    "Cannot rename `{orig_name}` to `{new_name}`: `{}` already uses `{new_name}`",
+                                    f.path.display()
+                                ));
+                            }
+                            None => {}
+                        }
+                    }
                 }
             }
         }

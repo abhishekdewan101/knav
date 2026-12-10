@@ -1378,6 +1378,179 @@ mod tests {
     }
 
     #[test]
+    fn class_type_parameters_resolve_member_and_constructor_types() {
+        // #132: field 5 type parameters must feed the id -> name map used by every member type,
+        // while field 4 stays `companion_object_name` (a varint, never a TypeParameter).
+        let strings = vec![
+            "Companion".to_string(),
+            "A".to_string(),
+            "B".to_string(),
+            "member".to_string(),
+            "p".to_string(),
+        ];
+        let mut tp_a = Vec::new();
+        push_tag(&mut tp_a, 1, 0);
+        push_varint(&mut tp_a, 0);
+        push_tag(&mut tp_a, 2, 0);
+        push_varint(&mut tp_a, 1); // A
+        let mut tp_b = Vec::new();
+        push_tag(&mut tp_b, 1, 0);
+        push_varint(&mut tp_b, 1);
+        push_tag(&mut tp_b, 2, 0);
+        push_varint(&mut tp_b, 2); // B
+
+        // fun member(): B  (return type refers to type_parameter id 1)
+        let mut ret_ty = Vec::new();
+        push_tag(&mut ret_ty, 7, 0);
+        push_varint(&mut ret_ty, 1);
+        let mut fun = Vec::new();
+        push_tag(&mut fun, 2, 0);
+        push_varint(&mut fun, 3); // member
+        push_len_delim(&mut fun, 3, &ret_ty);
+
+        // constructor(p: A)  (value parameter type refers to type_parameter id 0)
+        let mut param_ty = Vec::new();
+        push_tag(&mut param_ty, 7, 0);
+        push_varint(&mut param_ty, 0);
+        let mut vp = Vec::new();
+        push_tag(&mut vp, 2, 0);
+        push_varint(&mut vp, 4); // p
+        push_len_delim(&mut vp, 3, &param_ty);
+        let mut ctor = Vec::new();
+        push_len_delim(&mut ctor, 2, &vp);
+
+        let mut class_proto = Vec::new();
+        push_tag(&mut class_proto, 4, 0);
+        push_varint(&mut class_proto, 0); // companion_object_name
+        push_len_delim(&mut class_proto, 5, &tp_a);
+        push_len_delim(&mut class_proto, 5, &tp_b);
+        push_len_delim(&mut class_proto, 8, &ctor);
+        push_len_delim(&mut class_proto, 9, &fun);
+
+        let mut meta = DecodedKotlinClassMeta::default();
+        parse_class_proto(&class_proto, &strings, &mut meta);
+        assert_eq!(meta.type_params, vec!["A".to_string(), "B".to_string()]);
+        assert_eq!(meta.functions.len(), 1);
+        assert_eq!(meta.functions[0].return_type.as_deref(), Some("B"));
+        assert_eq!(meta.constructors.len(), 1);
+        assert_eq!(meta.constructors[0][0].ty.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn function_type_parameters_are_exposed_and_resolved() {
+        // #121: decoded function type parameters must be kept on `DecodedKotlinFunction`
+        // (not just used locally for id resolution) so stubs can declare them.
+        let strings = vec!["first".to_string(), "Elem".to_string()];
+        let mut tp = Vec::new();
+        push_tag(&mut tp, 1, 0);
+        push_varint(&mut tp, 0); // id 0
+        push_tag(&mut tp, 2, 0);
+        push_varint(&mut tp, 1); // Elem
+
+        let mut elem_ty = Vec::new();
+        push_tag(&mut elem_ty, 7, 0);
+        push_varint(&mut elem_ty, 0);
+        let mut vp = Vec::new();
+        push_tag(&mut vp, 2, 0);
+        push_varint(&mut vp, 1); // Elem (param name)
+        push_len_delim(&mut vp, 3, &elem_ty);
+
+        let mut fun = Vec::new();
+        push_tag(&mut fun, 2, 0);
+        push_varint(&mut fun, 0); // first
+        push_len_delim(&mut fun, 4, &tp);
+        push_len_delim(&mut fun, 3, &elem_ty);
+        push_len_delim(&mut fun, 6, &vp);
+
+        let f = parse_function_proto(
+            &fun,
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+        )
+        .expect("decoded fn");
+        assert_eq!(f.type_params, vec!["Elem".to_string()]);
+        assert_eq!(f.return_type.as_deref(), Some("Elem"));
+        assert_eq!(f.params[0].ty.as_deref(), Some("Elem"));
+    }
+
+    #[test]
+    fn decodes_suspend_extension_function_type_with_real_parameter() {
+        // #133: `Function3<FlowCollector<T>, Int, Continuation<Unit>, Any?>` + SUSPEND_TYPE and
+        // `@ExtensionFunctionType` must keep the real `Int` parameter, drop the synthetic
+        // Continuation, and recover `Unit` as the return type.
+        let strings = vec![
+            "kotlin/Function3".to_string(),
+            "kotlinx/coroutines/flow/FlowCollector".to_string(),
+            "T".to_string(),
+            "kotlin/coroutines/Continuation".to_string(),
+            "kotlin/Unit".to_string(),
+            "kotlin/Any".to_string(),
+            "kotlin/Int".to_string(),
+            "kotlin/ExtensionFunctionType".to_string(),
+        ];
+
+        let mut recv_ty = Vec::new();
+        push_tag(&mut recv_ty, 6, 0);
+        push_varint(&mut recv_ty, 1); // FlowCollector
+        let mut t_ty = Vec::new();
+        push_tag(&mut t_ty, 9, 0);
+        push_varint(&mut t_ty, 2); // T
+        let mut t_arg = Vec::new();
+        push_len_delim(&mut t_arg, 2, &t_ty);
+        push_len_delim(&mut recv_ty, 2, &t_arg);
+
+        let mut int_ty = Vec::new();
+        push_tag(&mut int_ty, 6, 0);
+        push_varint(&mut int_ty, 6); // Int
+
+        let mut unit_ty = Vec::new();
+        push_tag(&mut unit_ty, 6, 0);
+        push_varint(&mut unit_ty, 4); // Unit
+        let mut unit_arg = Vec::new();
+        push_len_delim(&mut unit_arg, 2, &unit_ty);
+        let mut cont_ty = Vec::new();
+        push_tag(&mut cont_ty, 6, 0);
+        push_varint(&mut cont_ty, 3); // Continuation
+        push_len_delim(&mut cont_ty, 2, &unit_arg);
+
+        let mut any_ty = Vec::new();
+        push_tag(&mut any_ty, 6, 0);
+        push_varint(&mut any_ty, 5); // Any
+        push_tag(&mut any_ty, 3, 0);
+        push_varint(&mut any_ty, 1); // nullable
+
+        let mut ann = Vec::new();
+        push_tag(&mut ann, 1, 0);
+        push_varint(&mut ann, 7); // kotlin/ExtensionFunctionType
+
+        let mut fn_ty = Vec::new();
+        push_tag(&mut fn_ty, 1, 0);
+        push_varint(&mut fn_ty, 1); // SUSPEND_TYPE
+        push_tag(&mut fn_ty, 6, 0);
+        push_varint(&mut fn_ty, 0); // Function3
+        for arg in [&recv_ty, &int_ty, &cont_ty, &any_ty] {
+            let mut wrapper = Vec::new();
+            push_len_delim(&mut wrapper, 2, arg);
+            push_len_delim(&mut fn_ty, 2, &wrapper);
+        }
+        push_len_delim(&mut fn_ty, 100, &ann);
+
+        let decoded = parse_type_proto(
+            &fn_ty,
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+            0,
+        )
+        .expect("decoded suspend extension type");
+        assert_eq!(
+            decoded,
+            "suspend kotlinx.coroutines.flow.FlowCollector<T>.(kotlin.Int) -> kotlin.Unit"
+        );
+    }
+
+    #[test]
     fn decodes_extension_function_type_annotation_and_private_property_visibility() {
         let strings = vec![
             "kotlin/Function1".to_string(),

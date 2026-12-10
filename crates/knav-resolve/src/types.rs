@@ -17,7 +17,11 @@ pub struct TypeExpr {
 
 impl TypeExpr {
     pub fn parse(raw: &str) -> Self {
-        let mut s = raw.trim();
+        // Star projections have no usable type argument: erase each standalone `*` to the
+        // declared upper bound `Any?` instead of leaking the literal `*` into hover/inference
+        // (#113). This also normalizes nested occurrences like `Map<String, List<*>>`.
+        let erased = erase_star_projections(raw);
+        let mut s = erased.trim();
         let mut nullable = false;
         let mut is_array = false;
         // Strip trailing nullability and Java/Kotlin array suffixes in any order
@@ -36,8 +40,7 @@ impl TypeExpr {
                 break;
             }
         }
-        // Star projections have no usable type: erase to the declared upper bound `Any?`
-        // instead of leaking the literal `*` into hover/inference (#113).
+        // Fallback for a bare star that carried a nullability/array suffix (`*?`, `*[]`).
         if s == "*" {
             return Self {
                 base: "Any".to_string(),
@@ -260,6 +263,34 @@ impl TypeExpr {
         }
         Some(TypeExpr::parse(recv))
     }
+}
+
+fn erase_star_projections(raw: &str) -> String {
+    if !raw.contains('*') {
+        return raw.to_string();
+    }
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len() + 4);
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch != '*' {
+            out.push(ch);
+            continue;
+        }
+        let prev = chars[..i].iter().rev().find(|c| !c.is_whitespace()).copied();
+        let next = chars[i + 1..]
+            .iter()
+            .find(|c| !c.is_whitespace())
+            .copied();
+        // A `*` is a star projection only where a type argument can start/end.
+        let prev_ok = matches!(prev, None | Some('<') | Some(',') | Some('('));
+        let next_ok = matches!(next, None | Some('>') | Some(',') | Some(')'));
+        if prev_ok && next_ok {
+            out.push_str("Any?");
+        } else {
+            out.push('*');
+        }
+    }
+    out
 }
 
 fn substitute_arg_list(args: &[String], mapping: &[(String, String)]) -> Vec<String> {
