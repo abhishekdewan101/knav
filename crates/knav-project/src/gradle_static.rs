@@ -45,7 +45,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     }
 
     // Convention plugins (`build-logic`) inject project dependencies statically.
-    let convention_plugins = discover_convention_plugins(root);
+    let convention_plugins = discover_convention_plugins(root, &catalog);
     // Top-level string constants declared in `buildSrc`/`build-logic` (e.g.
     // `const val APP_ID = "org.example.app"`) are commonly used as Android namespaces.
     let build_constants = discover_build_constants(root);
@@ -456,7 +456,10 @@ fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
 
 /// Statically resolve `build-logic` convention plugins to the project dependencies they inject.
 /// Maps plugin id (`nowinandroid.android.feature`) -> `[(gradle_path, is_api)]`.
-fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bool)>> {
+fn discover_convention_plugins(
+    root: &Path,
+    catalog: &VersionCatalog,
+) -> FxHashMap<String, Vec<(String, bool)>> {
     let mut map: FxHashMap<String, Vec<(String, bool)>> = FxHashMap::default();
     let mut dirs: Vec<PathBuf> = Vec::new();
     for rel in [
@@ -470,6 +473,38 @@ fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bo
             dirs.push(d);
         }
     }
+
+    // Follow `includeBuild(...)` declarations from the main build and from included builds
+    // themselves: a plugin build may live in any directory name (`build-plugin`, `plugins`, ...).
+    let mut pending: Vec<PathBuf> = vec![root.to_path_buf()];
+    let mut seen_settings: FxHashSet<PathBuf> = FxHashSet::default();
+    while let Some(build_root) = pending.pop() {
+        let Some(settings) = ["settings.gradle.kts", "settings.gradle"]
+            .iter()
+            .map(|f| build_root.join(f))
+            .find(|p| p.is_file())
+        else {
+            continue;
+        };
+        let key = std::fs::canonicalize(&settings).unwrap_or_else(|_| settings.clone());
+        if !seen_settings.insert(key) {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&settings) else {
+            continue;
+        };
+        let cleaned = strip_comments(&raw);
+        for cap in regex_include_build().captures_iter(&cleaned) {
+            let d = build_root.join(&cap[1]);
+            if d.is_dir() {
+                pending.push(d.clone());
+                dirs.push(d);
+            }
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+
     if dirs.is_empty() {
         for entry in WalkDir::new(root)
             .max_depth(4)
@@ -502,15 +537,17 @@ fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bo
         }
     }
 
-    // class simple name -> injected project deps
-    let mut class_deps: FxHashMap<String, Vec<(String, bool)>> = FxHashMap::default();
-    // plugin id -> implementation class
-    let mut registrations: Vec<(String, String)> = Vec::new();
-    // plugin id -> deps when both live in the same file
-    let mut direct: FxHashMap<String, Vec<(String, bool)>> = FxHashMap::default();
-
-    for d in dirs {
-        for entry in WalkDir::new(&d)
+    // Gather every build script / Kotlin source that may register convention plugins, in a
+    // deterministic order. The root build script itself can register plugins too.
+    let mut sources: Vec<PathBuf> = Vec::new();
+    for f in ["build.gradle.kts", "build.gradle"] {
+        let p = root.join(f);
+        if p.is_file() {
+            sources.push(p);
+        }
+    }
+    for d in &dirs {
+        for entry in WalkDir::new(d)
             .into_iter()
             .filter_entry(|e| {
                 let n = e.file_name().to_string_lossy();
@@ -523,10 +560,24 @@ fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bo
                 continue;
             }
             let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !matches!(ext, "kt" | "kts" | "gradle") {
-                continue;
+            if matches!(ext, "kt" | "kts" | "gradle") {
+                sources.push(p.to_path_buf());
             }
-            let Ok(raw) = std::fs::read_to_string(p) else {
+        }
+    }
+    sources.sort();
+    sources.dedup();
+
+    // class simple name -> injected project deps
+    let mut class_deps: FxHashMap<String, Vec<(String, bool)>> = FxHashMap::default();
+    // plugin id -> implementation class
+    let mut registrations: Vec<(String, String)> = Vec::new();
+    // plugin id -> deps when both live in the same file
+    let mut direct: FxHashMap<String, Vec<(String, bool)>> = FxHashMap::default();
+
+    for p in sources {
+        {
+            let Ok(raw) = std::fs::read_to_string(&p) else {
                 continue;
             };
             let text = strip_comments(&raw);
@@ -553,6 +604,17 @@ fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bo
             }
             for cap in regex_id_then_impl().captures_iter(&text) {
                 registrations.push((cap[1].to_string(), cap[2].to_string()));
+            }
+            // Version-catalog expressions: `id = libs.plugins.foo.bar[.asProvider()].get().pluginId`.
+            for cap in regex_impl_then_catalog_id().captures_iter(&text) {
+                if let Some(id) = catalog.plugins.get(&cap[2].replace(['-', '_'], ".")) {
+                    registrations.push((id.clone(), cap[1].to_string()));
+                }
+            }
+            for cap in regex_catalog_id_then_impl().captures_iter(&text) {
+                if let Some(id) = catalog.plugins.get(&cap[1].replace(['-', '_'], ".")) {
+                    registrations.push((id.clone(), cap[2].to_string()));
+                }
             }
 
             if text.contains("Plugin<") {
@@ -601,6 +663,19 @@ fn discover_convention_plugins(root: &Path) -> FxHashMap<String, Vec<(String, bo
         if let Some(deps) = class_deps.get(simple) {
             map.entry(id).or_default().extend(deps.iter().cloned());
         }
+    }
+    // Deterministic, deduplicated deps: the same project may be injected as both api and
+    // implementation by different convention plugins, which must collapse to `api`.
+    for deps in map.values_mut() {
+        deps.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        deps.dedup_by(|a, b| {
+            if a.0 == b.0 {
+                b.1 |= a.1;
+                true
+            } else {
+                false
+            }
+        });
     }
     map
 }
@@ -672,6 +747,13 @@ fn discover_subbuild_modules(sub_root: &Path, prefix: &str) -> Vec<(String, Path
         }
     }
     out
+}
+
+/// True when the plugin application ending at `match_end` is followed by `apply false`.
+fn is_apply_false(text: &str, match_end: usize) -> bool {
+    let rest = text.get(match_end..).unwrap_or_default().trim_start();
+    let rest = rest.strip_prefix(')').unwrap_or(rest).trim_start();
+    rest.starts_with("apply false") || rest.starts_with("apply(false)")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -787,11 +869,18 @@ fn parse_module(
             }
 
             // Convention plugins applied by id or version-catalog alias inject project deps.
+            // `apply false` only declares a plugin for subprojects and must not inject deps.
             let mut applied_ids: Vec<String> = regex_plugin_apply()
                 .captures_iter(&text)
+                .filter(|c| {
+                    !is_apply_false(&text, c.get(0).map(|m| m.end()).unwrap_or_default())
+                })
                 .map(|c| c[1].to_string())
                 .collect();
             for cap in regex_plugin_alias().captures_iter(&text) {
+                if is_apply_false(&text, cap.get(0).map(|m| m.end()).unwrap_or_default()) {
+                    continue;
+                }
                 if let Some(id) = catalog.plugins.get(&cap[1].replace(['-', '_'], ".")) {
                     applied_ids.push(id.clone());
                 }
@@ -2326,6 +2415,26 @@ fn regex_impl_then_id() -> &'static Regex {
     })
 }
 
+fn regex_catalog_id_then_impl() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r#"(?s)\bid\s*=\s*libs\.plugins\.([A-Za-z0-9_.\-]+?)(?:\.asProvider\(\))?\.get\(\)\.pluginId.{0,400}?implementationClass\s*=\s*["']([^"']+)["']"#,
+        )
+        .unwrap()
+    })
+}
+
+fn regex_impl_then_catalog_id() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r#"(?s)implementationClass\s*=\s*["']([^"']+)["'].{0,400}?\bid\s*=\s*libs\.plugins\.([A-Za-z0-9_.\-]+?)(?:\.asProvider\(\))?\.get\(\)\.pluginId"#,
+        )
+        .unwrap()
+    })
+}
+
 fn regex_manifest_pkg() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r#"package\s*=\s*["']([A-Za-z0-9_.]+)["']"#).unwrap())
@@ -3217,6 +3326,186 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         assert!(
             deps.iter().any(|d| d.target == nav && d.is_api),
             "precompiled script convention plugin deps must be applied: {deps:?}"
+        );
+    }
+
+    #[test]
+    fn convention_plugin_catalog_id_expressions_inject_deps() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":app", ":declarer", ":core:ui", ":core:design-system")"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::write(
+            root.join("gradle/libs.versions.toml"),
+            r#"[plugins]
+feature-impl = { id = "com.ex.feature.impl" }
+feature-api = { id = "com.ex.feature.api" }
+"#,
+        )
+        .unwrap();
+        for p in ["app", "declarer", "core/ui", "core/design-system"] {
+            std::fs::create_dir_all(root.join(p).join("src/main/kotlin")).unwrap();
+            std::fs::write(root.join(p).join("build.gradle.kts"), "").unwrap();
+        }
+        let cb = root.join("build-logic/convention");
+        std::fs::create_dir_all(cb.join("src/main/kotlin")).unwrap();
+        std::fs::write(
+            cb.join("build.gradle.kts"),
+            r#"
+            gradlePlugin { plugins {
+                register("featureImpl") {
+                    id = libs.plugins.feature.impl.get().pluginId
+                    implementationClass = "FeatureImplConventionPlugin"
+                }
+                register("featureApi") {
+                    id = libs.plugins.feature.api.asProvider().get().pluginId
+                    implementationClass = "FeatureApiConventionPlugin"
+                }
+            } }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            cb.join("src/main/kotlin/FeatureImplConventionPlugin.kt"),
+            r#"
+            import org.gradle.api.Plugin
+            import org.gradle.api.Project
+            class FeatureImplConventionPlugin : Plugin<Project> {
+                override fun apply(target: Project) {
+                    with(target) { dependencies { implementation(project(":core:ui")) } }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            cb.join("src/main/kotlin/FeatureApiConventionPlugin.kt"),
+            r#"
+            import org.gradle.api.Plugin
+            import org.gradle.api.Project
+            class FeatureApiConventionPlugin : Plugin<Project> {
+                override fun apply(target: Project) {
+                    with(target) { dependencies { "api"(project(":core:design-system")) } }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"
+            plugins {
+                alias(libs.plugins.feature.impl)
+                alias(libs.plugins.feature.api)
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("declarer/build.gradle.kts"),
+            r#"
+            plugins {
+                alias(libs.plugins.feature.impl) apply false
+                id("com.ex.feature.api") apply false
+            }
+            "#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let app = model.path_to_id[":app"];
+        let ui = model.path_to_id[":core:ui"];
+        let ds = model.path_to_id[":core:design-system"];
+        let deps = &model.module(app).unwrap().deps;
+        assert!(
+            deps.iter().any(|d| d.target == ui && !d.is_api),
+            "catalog-expression convention plugin implementation dep: {deps:?}"
+        );
+        assert!(
+            deps.iter().any(|d| d.target == ds && d.is_api),
+            "asProvider() catalog-expression convention plugin api dep: {deps:?}"
+        );
+
+        let declarer = model.path_to_id[":declarer"];
+        let declarer_deps = &model.module(declarer).unwrap().deps;
+        assert!(
+            declarer_deps
+                .iter()
+                .all(|d| d.target != ui && d.target != ds),
+            "`apply false` must not inject convention plugin deps: {declarer_deps:?}"
+        );
+    }
+
+    #[test]
+    fn convention_plugins_from_include_build_roots_inject_deps() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"
+            pluginManagement { includeBuild("build-plugin") }
+            include(":app", ":library:pii-safe:annotations")
+            "#,
+        )
+        .unwrap();
+        for p in ["app", "library/pii-safe/annotations"] {
+            std::fs::create_dir_all(root.join(p).join("src/main/kotlin")).unwrap();
+            std::fs::write(root.join(p).join("build.gradle.kts"), "").unwrap();
+        }
+        let plugin = root.join("build-plugin/plugin");
+        std::fs::create_dir_all(
+            plugin.join("src/main/kotlin/net/thunderbird/gradle/plugin/piisafe"),
+        )
+        .unwrap();
+        std::fs::write(
+            plugin.join("build.gradle.kts"),
+            r#"
+            gradlePlugin { plugins {
+                register("PiiSafe") {
+                    id = "net.thunderbird.piisafe"
+                    implementationClass = "net.thunderbird.gradle.plugin.piisafe.PiiSafeGradleSubplugin"
+                }
+            } }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            plugin.join(
+                "src/main/kotlin/net/thunderbird/gradle/plugin/piisafe/PiiSafeGradleSubplugin.kt",
+            ),
+            r#"
+            package net.thunderbird.gradle.plugin.piisafe
+            import org.gradle.api.Plugin
+            import org.gradle.api.Project
+            class PiiSafeGradleSubplugin : Plugin<Project> {
+                override fun apply(target: Project) {
+                    with(target) {
+                        dependencies {
+                            implementation(project(":library:pii-safe:annotations"))
+                        }
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"plugins { id("net.thunderbird.piisafe") }"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let app = model.path_to_id[":app"];
+        let annotations = model.path_to_id[":library:pii-safe:annotations"];
+        let deps = &model.module(app).unwrap().deps;
+        assert!(
+            deps.iter().any(|d| d.target == annotations),
+            "includeBuild convention plugin deps must be applied: {deps:?}"
         );
     }
 
