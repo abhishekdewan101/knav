@@ -180,6 +180,15 @@ impl TypeExpr {
                 }
                 return repl;
             }
+            // Function types (`T.() -> Unit`, `(A, T) -> B`) are kept verbatim in `base`, so an
+            // exact-base match can never fire: substitute type-parameter identifiers textually
+            // (typealias type parameters are not re-bound inside a function type).
+            if self.base.contains("->") {
+                return TypeExpr {
+                    base: substitute_identifiers(&self.base, mapping),
+                    ..self.clone()
+                };
+            }
             return self.clone();
         }
         TypeExpr {
@@ -305,6 +314,32 @@ fn erase_star_projections(raw: &str) -> String {
             out.push_str("Any?");
         } else {
             out.push('*');
+        }
+    }
+    out
+}
+
+/// Replace whole identifier tokens matching a type-parameter name, leaving longer names and
+/// punctuation untouched. Used for function-type spellings kept verbatim in `TypeExpr.base`.
+fn substitute_identifiers(s: &str, mapping: &[(String, String)]) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(ch) = rest.chars().next() {
+        if ch == '_' || ch.is_alphanumeric() {
+            let end = rest
+                .char_indices()
+                .find(|(_, c)| !(*c == '_' || c.is_alphanumeric()))
+                .map(|(i, _)| i)
+                .unwrap_or(rest.len());
+            let word = &rest[..end];
+            match mapping.iter().find(|(k, _)| k == word) {
+                Some((_, replacement)) => out.push_str(replacement),
+                None => out.push_str(word),
+            }
+            rest = &rest[end..];
+        } else {
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
         }
     }
     out

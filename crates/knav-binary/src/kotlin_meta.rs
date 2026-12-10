@@ -57,6 +57,8 @@ pub struct DecodedKotlinProperty {
 #[derive(Debug, Clone)]
 pub struct DecodedKotlinTypeAlias {
     pub name: String,
+    /// Declared type parameter names, in order (`typealias CtxContent<T> = T.() -> Unit`).
+    pub type_params: Vec<String>,
     pub expanded_type: String,
     pub is_public: bool,
 }
@@ -909,7 +911,7 @@ fn parse_type_alias_proto(
     type_table: &RawTypeTable<'_>,
     outer_tps: &FxHashMap<u32, String>,
 ) -> Option<DecodedKotlinTypeAlias> {
-    let (tps, _) = collect_type_params(bytes, 3, strings, outer_tps);
+    let (tps, type_params) = collect_type_params(bytes, 3, strings, outer_tps);
     let mut pos = 0;
     let mut flags: Option<u64> = None;
     let mut name_idx: Option<usize> = None;
@@ -954,6 +956,7 @@ fn parse_type_alias_proto(
     let is_public = ((eff_flags >> 1) & 0x7) == 3;
     Some(DecodedKotlinTypeAlias {
         name,
+        type_params,
         expanded_type: target,
         is_public,
     })

@@ -38,7 +38,7 @@ pub use types::TypeExpr;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember, BinaryTypeAlias};
     use knav_index::{BuildOptions, WorkspaceIndex, canonicalize_best_effort};
     use tempfile::tempdir;
 
@@ -5035,6 +5035,116 @@ class AliasNamed : NamedAlias {
                 .any(|d| idx.decl(*d).name == "render"),
             "typealias implementations must include Named.render overrides"
         );
+    }
+
+    /// #162: binary `@Metadata` typealiases expand during resolution, including generic
+    /// substitution in function types (`typealias CtxContent<T> = T.() -> Unit`).
+    #[test]
+    fn binary_typealias_expands_in_dispatch_scope() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+import com.lib.RowScopeAlias
+import com.lib.Wrapper
+import com.lib.WithCtx
+
+fun use() {
+    Wrapper {
+        Modifier.weight(1f)
+    }
+    WithCtx {
+        Modifier.weight(1f)
+    }
+}
+
+fun useAlias(x: RowScopeAlias) {
+    x.apply {
+        Modifier.weight(1f)
+    }
+}
+"#,
+        )]);
+        let mut wrapper_facade = mk_binary_class(
+            "com.lib.WrapperKt",
+            BinaryClassKind::FileFacade,
+            vec![mk_binary_member(
+                "Wrapper",
+                true,
+                None,
+                &[("content", "RowContent")],
+                &[],
+                "Unit",
+            )],
+        );
+        wrapper_facade.typealiases = vec![
+            BinaryTypeAlias {
+                name: "RowContent".to_string(),
+                target: "androidx.compose.foundation.layout.RowScope.() -> Unit".to_string(),
+                type_params: Vec::new(),
+            },
+            BinaryTypeAlias {
+                name: "RowScopeAlias".to_string(),
+                target: "androidx.compose.foundation.layout.RowScope".to_string(),
+                type_params: Vec::new(),
+            },
+        ];
+        let mut ctx_facade = mk_binary_class(
+            "com.lib.WithCtxKt",
+            BinaryClassKind::FileFacade,
+            vec![mk_binary_member(
+                "WithCtx",
+                true,
+                None,
+                &[("content", "CtxContent<RowScope>")],
+                &[],
+                "Unit",
+            )],
+        );
+        ctx_facade.typealiases = vec![BinaryTypeAlias {
+            name: "CtxContent".to_string(),
+            target: "T.() -> Unit".to_string(),
+            type_params: vec!["T".to_string()],
+        }];
+        add_binary_classes(
+            &mut idx,
+            vec![
+                wrapper_facade,
+                ctx_facade,
+                mk_binary_class(
+                    "androidx.compose.foundation.layout.RowScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member(
+                        "weight",
+                        true,
+                        Some("androidx.compose.ui.Modifier"),
+                        &[("weight", "Float")],
+                        &[],
+                        "androidx.compose.ui.Modifier",
+                    )],
+                ),
+                mk_binary_class("androidx.compose.ui.Modifier", BinaryClassKind::Class, vec![]),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        for nth in 0..3 {
+            match resolve_occ(
+                &idx,
+                fid,
+                "weight",
+                Some(knav_syntax::OccKind::MemberCall),
+                Some("Modifier"),
+                nth,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                    assert_eq!(fqn, "androidx.compose.foundation.layout.RowScope");
+                    assert_eq!(member_name.as_deref(), Some("weight"));
+                }
+                other => panic!("expected RowScope.weight via binary typealias, got {other:?}"),
+            }
+        }
     }
 
     /// #124: R references are one global namespace per resource name, not per caller module.

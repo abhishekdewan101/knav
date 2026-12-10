@@ -4015,7 +4015,64 @@ pub(crate) fn expand_typealias(
             }
         }
     }
+    // Binary Kotlin `@Metadata` typealiases (`typealias RowContent = RowScope.() -> Unit`):
+    // expand with generic substitution, mirroring the workspace branch above.
+    if let Some(ta) = binary_typealias_for(idx, file_id, ty, mode) {
+        let mapping: Vec<(String, String)> = ta
+            .type_params
+            .iter()
+            .zip(ty.args.iter())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut expanded = TypeExpr::parse(&ta.target).substitute(&mapping);
+        if ty.nullable {
+            expanded.nullable = true;
+        }
+        return expand_typealias(idx, file_id, &expanded, enclosing, mode, depth + 1);
+    }
     ty.clone()
+}
+
+/// Pick a decoded binary typealias for `ty`: an exact FQN lookup when qualified, otherwise the
+/// best-ranked simple-name candidate (same package > explicit import > default/wildcard import,
+/// then lexicographic FQN for determinism). Unrelated-package aliases are Lenient-only.
+fn binary_typealias_for(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    ty: &TypeExpr,
+    mode: ResolveMode,
+) -> Option<knav_binary::BinaryTypeAlias> {
+    if ty.base.contains('.') {
+        return idx.binary.lookup_typealias(&ty.base).cloned();
+    }
+    let file = idx.file(file_id);
+    let simple = ty.simple_base();
+    let mut best: Option<(u8, &str)> = None;
+    for fqn in idx.binary.lookup_typealias_simple(simple) {
+        let pkg = fqn.rsplit_once('.').map(|(p, _)| p).unwrap_or("");
+        let rank = if pkg == file.summary.package {
+            0
+        } else if file
+            .summary
+            .imports
+            .iter()
+            .any(|imp| !imp.is_wildcard && imp.path.as_str() == fqn)
+        {
+            1
+        } else if binary_package_in_unqualified_scope(idx, file_id, pkg) {
+            2
+        } else {
+            3
+        };
+        if rank == 3 && mode == ResolveMode::Strict {
+            continue;
+        }
+        let key = (rank, fqn.as_str());
+        if best.map_or(true, |b| key < b) {
+            best = Some(key);
+        }
+    }
+    best.and_then(|(_, fqn)| idx.binary.lookup_typealias(fqn).cloned())
 }
 
 pub fn infer_local_binding_type(
@@ -5924,6 +5981,7 @@ pub(crate) fn enclosing_binary_dispatch_scopes(
 ) -> Vec<String> {
     let mut scopes: Vec<String> = Vec::new();
     for ty in enclosing_implicit_receiver_types(idx, file_id, from_enclosing, at_byte, mode) {
+        let ty = expand_typealias(idx, file_id, &ty, from_enclosing, mode, 0);
         match resolve_type_target_with_mode(idx, file_id, &ty.base, from_enclosing, mode) {
             Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
                 if !scopes.contains(&fqn) {
@@ -6255,8 +6313,18 @@ fn enclosing_lambda_receiver_types(
                             }
                         }
                         for m in cands {
-                            if let Some(ty) = select_binary_lambda_param_type(m, arg_index, arg_name) {
-                                if let Some(lrecv) = TypeExpr::parse(&ty).function_receiver_type() {
+                            if let Some(ty) =
+                                select_binary_lambda_param_type(m, arg_index, arg_name)
+                            {
+                                let expanded = expand_typealias(
+                                    idx,
+                                    file_id,
+                                    &TypeExpr::parse(&ty),
+                                    from_enclosing,
+                                    mode,
+                                    0,
+                                );
+                                if let Some(lrecv) = expanded.function_receiver_type() {
                                     push_receiver_type(
                                         &mut out,
                                         normalize_receiver_type(
