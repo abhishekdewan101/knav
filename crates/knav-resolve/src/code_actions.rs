@@ -9,7 +9,7 @@ use crate::resolve::{
 use crate::types::TypeExpr;
 use knav_binary::{BinaryClassKind, format_binary_type_display};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
-use knav_syntax::{DeclKind, OccKind, SourceLanguage, Visibility};
+use knav_syntax::{DeclKind, ImportDecl, OccKind, SourceLanguage, Visibility};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 #[derive(Debug, Clone)]
@@ -21,17 +21,43 @@ pub struct CodeActionEdit {
     pub new_text: String,
 }
 
+/// LSP `CodeActionKind` of a [`CodeActionSuggestion`]. `knav-resolve` deliberately does not
+/// depend on `lsp-types`, so the small subset it can emit is modelled here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuggestionKind {
+    QuickFix,
+    SourceOrganizeImports,
+}
+
+impl SuggestionKind {
+    /// LSP `CodeActionKind` string (e.g. `quickfix`, `source.organizeImports`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SuggestionKind::QuickFix => "quickfix",
+            SuggestionKind::SourceOrganizeImports => "source.organizeImports",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CodeActionSuggestion {
     pub title: String,
-    pub is_quickfix: bool,
+    pub kind: SuggestionKind,
     pub is_preferred: bool,
     pub edits: Vec<CodeActionEdit>,
 }
 
-/// Compute LSP `textDocument/codeAction` quick-fixes at `(line, utf8_col)` (0-based):
+impl CodeActionSuggestion {
+    pub fn is_quickfix(&self) -> bool {
+        self.kind == SuggestionKind::QuickFix
+    }
+}
+
+/// Compute LSP `textDocument/codeAction` fixes at `(line, utf8_col)` (0-based):
 /// 1. `Import <fqn>` for unresolved symbols (workspace decls, binary classes, binary FileFacade functions/extensions)
-/// 2. `Implement missing members (N)` on classes/objects inheriting unimplemented interface/abstract members
+/// 2. `Implement missing members (N)` on classes/objects/enums inheriting unimplemented
+///    interface or abstract-class members (workspace and binary)
+/// 3. `Organize imports` (`source.organizeImports`) and `Remove unused import` quick-fixes
 pub fn code_actions_at(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -74,6 +100,7 @@ pub fn code_actions_at_with_overlays(
         overlays,
         &mut actions,
     );
+    collect_import_hygiene_actions(idx, file_id, source_text, line, &mut actions);
 
     // Deduplicate identical titles
     let mut seen = FxHashSet::default();
@@ -201,7 +228,7 @@ fn collect_auto_import_actions(
     for (idx_pos, (_, fqn)) in candidate_fqns.into_iter().take(6).enumerate() {
         out.push(CodeActionSuggestion {
             title: format!("Import {fqn}"),
-            is_quickfix: true,
+            kind: SuggestionKind::QuickFix,
             is_preferred: idx_pos == 0 && total == 1,
             edits: vec![CodeActionEdit {
                 start_line: anchor.insert_line,
@@ -236,8 +263,10 @@ fn collect_implement_members_action(
         .iter()
         .enumerate()
         .filter(|(_, d)| {
-            matches!(d.kind, DeclKind::Class | DeclKind::Object)
-                && !d.modifiers.is_abstract
+            matches!(
+                d.kind,
+                DeclKind::Class | DeclKind::Object | DeclKind::EnumClass
+            ) && !d.modifiers.is_abstract
                 && !d.supertypes.is_empty()
                 && d.full_span.start_byte <= cursor_byte
                 && cursor_byte <= d.full_span.end_byte
@@ -380,6 +409,19 @@ fn collect_implement_members_action(
             if !m.is_static() && m.receiver_type.is_none() && m.has_default_impl() {
                 implemented.insert(binary_member_key(m));
             }
+            // Kotlin metadata properties carry no `MEMBER_IS_DEFAULT` flag themselves; a
+            // property whose getter is concrete is implemented all the same (#207).
+            if !m.is_method()
+                && !m.is_static()
+                && m.receiver_type.is_none()
+                && property_getter_candidates(m).iter().any(|c| {
+                    cls.members
+                        .iter()
+                        .any(|g| g.is_method() && &*g.name == *c && g.has_default_impl())
+                })
+            {
+                implemented.insert(binary_member_key(m));
+            }
         }
         if let Some(ref sup) = cls.super_fqn {
             impl_queue.push_back(sup.clone());
@@ -489,7 +531,7 @@ fn collect_implement_members_action(
         }
     }
 
-    // 2. Binary interfaces (e.g. `Runnable`, `Closeable`, `Comparator`)
+    // 2. Binary interfaces & abstract classes (e.g. `Runnable`, `Closeable`, `InputStream`)
     while let Some(fqn) = bin_queue.pop_front() {
         if !visited_bin.insert(fqn.clone()) {
             continue;
@@ -497,71 +539,95 @@ fn collect_implement_members_action(
         let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
             continue;
         };
-        if cls.kind == BinaryClassKind::Interface {
-            for m in &cls.members {
-                if m.is_static() || m.receiver_type.is_some() || m.has_default_impl() {
+        let is_iface = cls.kind == BinaryClassKind::Interface;
+        // Kotlin abstract properties compile to an abstract getter plus a metadata property
+        // entry. Stub the property once and suppress the raw getter (#207).
+        let (abstract_props, abstract_getters) = if is_iface {
+            (FxHashSet::default(), FxHashSet::default())
+        } else {
+            abstract_binary_properties(cls)
+        };
+        for m in &cls.members {
+            if m.is_static() || m.receiver_type.is_some() {
+                continue;
+            }
+            if is_iface {
+                if m.has_default_impl() {
                     continue;
                 }
-                if matches!(
-                    &*m.name,
-                    "equals"
-                        | "hashCode"
-                        | "toString"
-                        | "wait"
-                        | "notify"
-                        | "notifyAll"
-                        | "getClass"
-                ) {
+            } else {
+                // Only members without a concrete implementation are abstract (#207).
+                if m.has_default_impl() {
                     continue;
                 }
-                let key = binary_member_key(m);
-                if is_member_implemented(&implemented, &key, &cls.type_params)
-                    || !seen_stubs.insert(key)
-                {
-                    continue;
-                }
-                let comp = if m.is_composable() {
-                    "    @Composable\n"
-                } else {
-                    ""
-                };
                 if m.is_method() {
-                    let susp = if m.is_suspend() { "suspend " } else { "" };
-                    let pnames = m.param_names();
-                    let params_str = m
-                        .param_types()
-                        .iter()
-                        .enumerate()
-                        .map(|(i, ty)| {
-                            let short_ty = format_binary_type_display(ty);
-                            let pname = pnames
-                                .get(i)
-                                .filter(|n| !n.is_empty())
-                                .map(|s| s.to_string())
-                                .unwrap_or_else(|| format!("p{i}"));
-                            let va = if m.param_is_vararg(i) { "vararg " } else { "" };
-                            format!("{va}{pname}: {short_ty}")
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let ret_short = format_binary_type_display(&m.return_type);
-                    let ret_str = if ret_short == "Unit" || ret_short == "Void" {
-                        String::new()
-                    } else {
-                        format!(": {ret_short}")
-                    };
-                    stubs.push(format!(
-                        "{comp}    override {susp}fun {}({params_str}){ret_str} {{\n        TODO(\"Not yet implemented\")\n    }}",
-                        m.name
-                    ));
-                } else {
-                    let kw = if m.is_mutable() { "var" } else { "val" };
-                    let ty = format_binary_type_display(&m.return_type);
-                    stubs.push(format!(
-                        "{comp}    override {kw} {}: {ty} = TODO(\"Not yet implemented\")",
-                        m.name
-                    ));
+                    if abstract_getters.contains(&*m.name) {
+                        continue;
+                    }
+                } else if !abstract_props.contains(&*m.name) {
+                    // Plain fields and concrete metadata properties are already implemented.
+                    continue;
                 }
+            }
+            if matches!(
+                &*m.name,
+                "equals"
+                    | "hashCode"
+                    | "toString"
+                    | "wait"
+                    | "notify"
+                    | "notifyAll"
+                    | "getClass"
+            ) {
+                continue;
+            }
+            let key = binary_member_key(m);
+            if is_member_implemented(&implemented, &key, &cls.type_params)
+                || !seen_stubs.insert(key)
+            {
+                continue;
+            }
+            let comp = if m.is_composable() {
+                "    @Composable\n"
+            } else {
+                ""
+            };
+            if m.is_method() {
+                let susp = if m.is_suspend() { "suspend " } else { "" };
+                let pnames = m.param_names();
+                let params_str = m
+                    .param_types()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ty)| {
+                        let short_ty = format_binary_type_display(ty);
+                        let pname = pnames
+                            .get(i)
+                            .filter(|n| !n.is_empty())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| format!("p{i}"));
+                        let va = if m.param_is_vararg(i) { "vararg " } else { "" };
+                        format!("{va}{pname}: {short_ty}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let ret_short = format_binary_type_display(&m.return_type);
+                let ret_str = if ret_short == "Unit" || ret_short == "Void" {
+                    String::new()
+                } else {
+                    format!(": {ret_short}")
+                };
+                stubs.push(format!(
+                    "{comp}    override {susp}fun {}({params_str}){ret_str} {{\n        TODO(\"Not yet implemented\")\n    }}",
+                    m.name
+                ));
+            } else {
+                let kw = if m.is_mutable() { "var" } else { "val" };
+                let ty = format_binary_type_display(&m.return_type);
+                stubs.push(format!(
+                    "{comp}    override {kw} {}: {ty} = TODO(\"Not yet implemented\")",
+                    m.name
+                ));
             }
         }
         if let Some(ref sup) = cls.super_fqn {
@@ -578,7 +644,9 @@ fn collect_implement_members_action(
 
     // Only match a top-level class body `{ ... }` AFTER the header/constructor/supertypes so a
     // default-lambda primary constructor (`class Foo(val cb: () -> Unit = {}) : Bar`) is NEVER corrupted!
-    let edit = if let Some((_, rel_close)) = find_top_level_body_braces(cls_slice) {
+    let stub_text = stubs.join("\n\n");
+    let mut edits: Vec<CodeActionEdit> = Vec::new();
+    if let Some((open_rel, rel_close)) = find_top_level_body_braces(cls_slice) {
         let insert_byte = cls_start_byte + rel_close;
         let (ins_line, ins_col) = byte_to_line_col(source_text, insert_byte);
         let prefix_nl = if insert_byte > 0 && source_text.as_bytes()[insert_byte - 1] != b'\n' {
@@ -586,30 +654,53 @@ fn collect_implement_members_action(
         } else {
             ""
         };
-        CodeActionEdit {
+        let mut new_text = format!("{prefix_nl}{stub_text}\n");
+        if cls_decl.kind == DeclKind::EnumClass {
+            // Kotlin requires `;` between the enum entry list and any member declarations (#208).
+            match enum_entry_terminator(&cls_slice[open_rel + 1..rel_close]) {
+                EnumTerminator::Terminated => {}
+                EnumTerminator::Missing { trailing_comma } => match trailing_comma {
+                    Some(comma_rel) => {
+                        let comma_byte = cls_start_byte + open_rel + 1 + comma_rel;
+                        let (sl, sc) = byte_to_line_col(source_text, comma_byte);
+                        let (el, ec) = byte_to_line_col(source_text, comma_byte + 1);
+                        edits.push(CodeActionEdit {
+                            start_line: sl,
+                            start_col: sc,
+                            end_line: el,
+                            end_col: ec,
+                            new_text: ";".to_string(),
+                        });
+                        new_text = format!("\n{stub_text}\n");
+                    }
+                    None => new_text = format!(";\n{stub_text}\n"),
+                },
+            }
+        }
+        edits.push(CodeActionEdit {
             start_line: ins_line,
             start_col: ins_col,
             end_line: ins_line,
             end_col: ins_col,
-            new_text: format!("{prefix_nl}{}\n", stubs.join("\n\n")),
-        }
+            new_text,
+        });
     } else {
         // Class has no `{}` body yet (`class Foo : Bar`) -> append body!
         let (ins_line, ins_col) = byte_to_line_col(source_text, cls_end_byte);
-        CodeActionEdit {
+        edits.push(CodeActionEdit {
             start_line: ins_line,
             start_col: ins_col,
             end_line: ins_line,
             end_col: ins_col,
-            new_text: format!(" {{\n{}\n}}", stubs.join("\n\n")),
-        }
-    };
+            new_text: format!(" {{\n{stub_text}\n}}"),
+        });
+    }
 
     out.push(CodeActionSuggestion {
         title: format!("Implement missing members ({})", stubs.len()),
-        is_quickfix: true,
+        kind: SuggestionKind::QuickFix,
         is_preferred: true,
-        edits: vec![edit],
+        edits,
     });
 }
 
@@ -650,6 +741,44 @@ fn decl_member_key(md: &knav_syntax::DeclSummary) -> MemberKey {
         )]
     };
     (md.name.clone(), is_fn, tys)
+}
+
+fn capitalize_ident(name: &str) -> String {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Getter simple names that could expose property `m` (`getFoo`, `isFoo`).
+fn property_getter_candidates(m: &knav_binary::BinaryMember) -> [String; 2] {
+    let cap = capitalize_ident(&m.name);
+    [format!("get{cap}"), format!("is{cap}")]
+}
+
+/// Split the members of a binary class into metadata properties that are abstract and the
+/// abstract getter methods backing them (#207). Concrete properties have a concrete getter, so
+/// they are never included; plain fields have no getter at all.
+fn abstract_binary_properties(
+    cls: &knav_binary::BinaryClass,
+) -> (FxHashSet<String>, FxHashSet<String>) {
+    let mut props = FxHashSet::default();
+    let mut getters = FxHashSet::default();
+    for m in &cls.members {
+        if m.is_method() || m.is_static() {
+            continue;
+        }
+        for cand in property_getter_candidates(m) {
+            if cls.members.iter().any(|g| {
+                g.is_method() && !g.is_static() && &*g.name == cand && !g.has_default_impl()
+            }) {
+                props.insert(m.name.to_string());
+                getters.insert(cand);
+            }
+        }
+    }
+    (props, getters)
 }
 
 fn binary_member_key(m: &knav_binary::BinaryMember) -> MemberKey {
@@ -945,6 +1074,81 @@ fn find_top_level_body_braces(cls_slice: &str) -> Option<(usize, usize)> {
         i += 1;
     }
     None
+}
+
+/// State of the `;` separator Kotlin requires between an enum entry list and its members.
+enum EnumTerminator {
+    /// A top-level `;` already terminates the entry list.
+    Terminated,
+    /// No `;` yet; `trailing_comma` is the body-relative offset of a trailing entry comma.
+    Missing { trailing_comma: Option<usize> },
+}
+
+/// Scan an enum body (text between the body braces) for a top-level `;` separator, ignoring
+/// comments, strings and nested entry bodies/argument lists (#208).
+fn enum_entry_terminator(body: &str) -> EnumTerminator {
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0i32;
+    let mut last_sig: Option<usize> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            let triple = quote == b'"'
+                && i + 2 < bytes.len()
+                && bytes[i + 1] == b'"'
+                && bytes[i + 2] == b'"';
+            i += if triple { 3 } else { 1 };
+            while i < bytes.len() {
+                if !triple && bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if triple
+                    && i + 2 < bytes.len()
+                    && bytes[i] == b'"'
+                    && bytes[i + 1] == b'"'
+                    && bytes[i + 2] == b'"'
+                {
+                    i += 3;
+                    break;
+                }
+                if !triple && bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            last_sig = Some(i.saturating_sub(1));
+            continue;
+        }
+        match b {
+            b'{' | b'(' | b'[' => depth += 1,
+            b'}' | b')' | b']' => depth = (depth - 1).max(0),
+            b';' if depth == 0 => return EnumTerminator::Terminated,
+            _ if !b.is_ascii_whitespace() => last_sig = Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    EnumTerminator::Missing {
+        trailing_comma: last_sig.filter(|&p| bytes[p] == b','),
+    }
 }
 
 /// Per-request source text for `file`, preferring the live buffer overlay from
@@ -1278,6 +1482,283 @@ fn needs_import(idx: &WorkspaceIndex, file_id: FileId, fqn: &str) -> bool {
         .imports
         .iter()
         .any(|imp| (!imp.is_wildcard && imp.path == fqn) || (imp.is_wildcard && imp.path == pkg))
+}
+
+/// Byte offset where `line` starts (clamped to `text.len()`).
+fn line_start_byte(text: &str, line: u32) -> usize {
+    if line == 0 {
+        return 0;
+    }
+    let mut current = 0u32;
+    for (pos, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            current += 1;
+            if current == line {
+                return pos + 1;
+            }
+        }
+    }
+    text.len()
+}
+
+/// Byte offset just past `line` (including its newline), clamped to `text.len()`.
+fn line_end_byte(text: &str, line: u32) -> usize {
+    let start = line_start_byte(text, line);
+    if start >= text.len() {
+        return text.len();
+    }
+    text[start..]
+        .find('\n')
+        .map(|off| start + off + 1)
+        .unwrap_or(text.len())
+}
+
+fn import_rendered(imp: &ImportDecl) -> String {
+    let mut s = format!("import {}", imp.path);
+    if imp.is_wildcard {
+        s.push_str(".*");
+    }
+    if let Some(alias) = &imp.alias {
+        s.push_str(" as ");
+        s.push_str(alias);
+    }
+    s
+}
+
+/// Name an import binds in the file: its alias, else the last path segment.
+fn import_binding_name(imp: &ImportDecl) -> Option<&str> {
+    if let Some(alias) = imp.alias.as_deref() {
+        return Some(alias);
+    }
+    imp.path.rsplit('.').next().filter(|n| !n.is_empty())
+}
+
+/// Operator functions are called through syntax (`a + b`, `xs[0]`, destructuring) that never
+/// emits an occurrence with the function's name, so their imports must never be judged unused.
+fn is_operator_like_import_name(name: &str) -> bool {
+    let base = name.trim_end_matches("Assign");
+    matches!(
+        base,
+        "plus"
+            | "minus"
+            | "times"
+            | "div"
+            | "rem"
+            | "mod"
+            | "unaryMinus"
+            | "unaryPlus"
+            | "inc"
+            | "dec"
+            | "not"
+            | "contains"
+            | "get"
+            | "set"
+            | "invoke"
+            | "iterator"
+            | "next"
+            | "hasNext"
+            | "compareTo"
+            | "equals"
+            | "hashCode"
+            | "toString"
+            | "rangeTo"
+            | "rangeUntil"
+            | "getValue"
+            | "setValue"
+            | "provideDelegate"
+    ) || name
+        .strip_prefix("component")
+        .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn resolved_target_matches_import(
+    idx: &WorkspaceIndex,
+    target: &ResolvedTarget,
+    path: &str,
+) -> bool {
+    match target {
+        ResolvedTarget::WorkspaceDecl(did) => {
+            let fqn = &idx.decl(*did).fqn;
+            fqn == path || fqn.starts_with(&format!("{path}."))
+        }
+        ResolvedTarget::BinarySymbol { fqn, member_name } => {
+            fqn == path
+                || fqn.starts_with(&format!("{path}."))
+                || member_name
+                    .as_ref()
+                    .is_some_and(|m| format!("{fqn}.{m}") == path)
+        }
+        // Resource/namespace imports cannot be matched by FQN: keep them.
+        ResolvedTarget::AndroidResource { .. } | ResolvedTarget::AndroidNamespace { .. } => true,
+        ResolvedTarget::LocalVar { .. }
+        | ResolvedTarget::NamedParam { .. }
+        | ResolvedTarget::TypeParam { .. } => false,
+    }
+}
+
+/// An import is unused when its bound name has no occurrence in the file that resolves back to
+/// it. Wildcard, operator and unresolvable imports are kept conservatively (#209).
+fn import_is_unused(idx: &WorkspaceIndex, file_id: FileId, imp: &ImportDecl) -> bool {
+    if imp.is_wildcard {
+        return false;
+    }
+    let Some(name) = import_binding_name(imp) else {
+        return false;
+    };
+    if is_operator_like_import_name(name) {
+        return false;
+    }
+    let file = idx.file(file_id);
+    for occ in &file.summary.occurrences {
+        if &*occ.name != name || occ.kind == OccKind::ImportRef {
+            continue;
+        }
+        match resolve_occurrence_with_mode(idx, file_id, occ, ResolveMode::Strict) {
+            Some(target) => {
+                if resolved_target_matches_import(idx, &target, &imp.path) {
+                    return false;
+                }
+            }
+            // Cannot prove it is unused -> keep.
+            None => return false,
+        }
+    }
+    true
+}
+
+fn unused_import_indices(idx: &WorkspaceIndex, file_id: FileId) -> FxHashSet<usize> {
+    let file = idx.file(file_id);
+    let mut out = FxHashSet::default();
+    for (i, imp) in file.summary.imports.iter().enumerate() {
+        if import_is_unused(idx, file_id, imp) {
+            out.insert(i);
+        }
+    }
+    out
+}
+
+fn import_deletion_edit(text: &str, imp: &ImportDecl) -> CodeActionEdit {
+    let start_byte = (imp.span.start_byte as usize).min(text.len());
+    let end_byte = (imp.span.end_byte as usize).min(text.len());
+    let line_start = line_start_byte(text, imp.span.start_line).min(start_byte);
+    let line_end = line_end_byte(text, imp.span.end_line).max(end_byte);
+    let alone_on_line = text[line_start..start_byte].trim().is_empty()
+        && text[end_byte..line_end].trim().is_empty();
+    let (start, end) = if alone_on_line {
+        (line_start, line_end)
+    } else {
+        (start_byte, end_byte)
+    };
+    let (sl, sc) = byte_to_line_col(text, start);
+    let (el, ec) = byte_to_line_col(text, end);
+    CodeActionEdit {
+        start_line: sl,
+        start_col: sc,
+        end_line: el,
+        end_col: ec,
+        new_text: String::new(),
+    }
+}
+
+fn collect_import_hygiene_actions(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+    line: u32,
+    out: &mut Vec<CodeActionSuggestion>,
+) {
+    let imports = &idx.file(file_id).summary.imports;
+    if imports.is_empty() {
+        return;
+    }
+    let unused = unused_import_indices(idx, file_id);
+
+    // Per-import quickfix when the cursor sits on an unused import line.
+    for (i, imp) in imports.iter().enumerate() {
+        if !unused.contains(&i) || line < imp.span.start_line || line > imp.span.end_line {
+            continue;
+        }
+        out.push(CodeActionSuggestion {
+            title: format!(
+                "Remove unused import '{}'",
+                import_rendered(imp).trim_start_matches("import ")
+            ),
+            kind: SuggestionKind::QuickFix,
+            is_preferred: false,
+            edits: vec![import_deletion_edit(source_text, imp)],
+        });
+    }
+
+    // File-wide `source.organizeImports`: drop unused imports and sort/dedupe the rest.
+    let mut block_start = u32::MAX;
+    let mut block_end = 0u32;
+    for imp in imports {
+        let ls = line_start_byte(source_text, imp.span.start_line);
+        let start = (imp.span.start_byte as usize).min(source_text.len());
+        let end = (imp.span.end_byte as usize).min(source_text.len());
+        let le = line_end_byte(source_text, imp.span.end_line);
+        if !source_text[ls.min(start)..start].trim().is_empty()
+            || !source_text[end..le.max(end)].trim().is_empty()
+        {
+            // Code or a comment shares the line: never rewrite the block.
+            return;
+        }
+        block_start = block_start.min(imp.span.start_line);
+        block_end = block_end.max(imp.span.end_line);
+    }
+    let import_lines: FxHashSet<u32> = imports
+        .iter()
+        .flat_map(|i| i.span.start_line..=i.span.end_line)
+        .collect();
+    for l in block_start..=block_end {
+        if import_lines.contains(&l) {
+            continue;
+        }
+        let ls = line_start_byte(source_text, l);
+        let le = line_end_byte(source_text, l);
+        if !source_text[ls..le].trim().is_empty() {
+            // A comment between imports would be destroyed by the rewrite.
+            return;
+        }
+    }
+
+    let mut original: Vec<String> = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
+    for (i, imp) in imports.iter().enumerate() {
+        let rendered = import_rendered(imp);
+        if !original.contains(&rendered) {
+            original.push(rendered.clone());
+        }
+        if !unused.contains(&i) && !kept.contains(&rendered) {
+            kept.push(rendered);
+        }
+    }
+    kept.sort();
+    if kept == original {
+        return;
+    }
+
+    let start = line_start_byte(source_text, block_start);
+    let end = line_start_byte(source_text, block_end.saturating_add(1));
+    let (sl, sc) = byte_to_line_col(source_text, start);
+    let (el, ec) = byte_to_line_col(source_text, end);
+    let new_text = if kept.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", kept.join("\n"))
+    };
+    out.push(CodeActionSuggestion {
+        title: "Organize imports".to_string(),
+        kind: SuggestionKind::SourceOrganizeImports,
+        is_preferred: false,
+        edits: vec![CodeActionEdit {
+            start_line: sl,
+            start_col: sc,
+            end_line: el,
+            end_col: ec,
+            new_text,
+        }],
+    });
 }
 
 fn ident_under_cursor(text: &str, cursor_byte: u32) -> Option<String> {

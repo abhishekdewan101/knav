@@ -1229,7 +1229,7 @@ fn run_invariants(
         let family: FxHashSet<(FileId, TextSpan)> = refs_all
             .iter()
             .filter(|r| r.is_declaration)
-            .map(|r| (r.file_id, r.span))
+            .filter_map(|r| r.file_id.map(|f| (f, r.span)))
             .collect();
         all_ref_spans.extend(refs_all.iter().map(|r| (r.path.clone(), r.span)));
 
@@ -1275,7 +1275,9 @@ fn run_invariants(
                 refs_all.iter().any(|r| {
                     r.is_declaration
                         && r.path == lp
-                        && span_range(&engine.index, r.file_id, r.span, line_cache) == l.range
+                        && r.file_id.is_some_and(|f| {
+                            span_range(&engine.index, f, r.span, line_cache) == l.range
+                        })
                 })
             });
             let in_refs = refs_contain(&refs_nd, &path, occ.span);
@@ -1299,7 +1301,9 @@ fn run_invariants(
                 candidates.extend(set.iter().copied());
             }
             for r in &refs_all {
-                candidates.push(r.file_id);
+                if let Some(f) = r.file_id {
+                    candidates.push(f);
+                }
             }
             candidates.push(fid);
             candidates.sort_by_key(|c| c.0);

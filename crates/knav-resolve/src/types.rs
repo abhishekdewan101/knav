@@ -289,6 +289,39 @@ impl TypeExpr {
         }
         Some(TypeExpr::parse(recv))
     }
+
+    /// For a Kotlin 2.2 context-parameter function type `context(A, B) () -> R` (or
+    /// `context(A) Receiver.() -> R`), extract the context parameter types in declaration
+    /// order. Named context parameters (`context(c: Ctx)`) keep only the type.
+    pub fn function_context_receiver_types(&self) -> Vec<TypeExpr> {
+        let s = unwrap_function_type_keep_context(&self.base);
+        let Some(rest) = s.strip_prefix("context") else {
+            return Vec::new();
+        };
+        let rest = rest.trim_start();
+        if !rest.starts_with('(') {
+            return Vec::new();
+        }
+        let Some(close) = find_matching_paren(rest) else {
+            return Vec::new();
+        };
+        split_top_level_args(&rest[1..close])
+            .iter()
+            .map(|p| TypeExpr::parse(strip_param_label(p)))
+            .collect()
+    }
+
+    /// All implicit receiver types introduced by a function type, innermost first: the
+    /// explicit extension receiver (if any), then context parameters. Kotlin resolves later
+    /// context parameters closer than earlier ones, so they are returned in reverse order.
+    pub fn function_receiver_types(&self) -> Vec<TypeExpr> {
+        let mut out = Vec::new();
+        if let Some(recv) = self.function_receiver_type() {
+            out.push(recv);
+        }
+        out.extend(self.function_context_receiver_types().into_iter().rev());
+        out
+    }
 }
 
 fn erase_star_projections(raw: &str) -> String {
@@ -485,6 +518,16 @@ fn split_top_level_dots(s: &str) -> Vec<&str> {
 /// Normalize Kotlin function types by stripping enclosing nullable/grouping parens,
 /// leading annotations (`@Composable`, `@OptIn(...)`), and `suspend` / `noinline` / `crossinline` modifiers.
 fn unwrap_function_type(raw: &str) -> &str {
+    unwrap_function_type_impl(raw, true)
+}
+
+/// Like [`unwrap_function_type`] but keeps a leading `context(...)` clause intact so its
+/// parameter types can be inspected (Kotlin 2.2 context-parameter function types).
+fn unwrap_function_type_keep_context(raw: &str) -> &str {
+    unwrap_function_type_impl(raw, false)
+}
+
+fn unwrap_function_type_impl(raw: &str, strip_context: bool) -> &str {
     let mut s = raw.trim();
     loop {
         let prev = s;
@@ -517,6 +560,17 @@ fn unwrap_function_type(raw: &str) -> &str {
             if let Some(rest) = s.strip_prefix(kw) {
                 if rest.starts_with(|c: char| c.is_whitespace() || c == '(' || c == '@') {
                     s = rest.trim_start();
+                }
+            }
+        }
+        // Strip a leading `context(A, B)` clause (Kotlin 2.2 context parameters).
+        if strip_context {
+            if let Some(rest) = s.strip_prefix("context") {
+                let rest = rest.trim_start();
+                if rest.starts_with('(') {
+                    if let Some(close) = find_matching_paren(rest) {
+                        s = rest[close + 1..].trim_start();
+                    }
                 }
             }
         }

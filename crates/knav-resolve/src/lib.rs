@@ -9,7 +9,8 @@ pub mod signature_help;
 pub mod types;
 
 pub use code_actions::{
-    CodeActionEdit, CodeActionSuggestion, code_actions_at, code_actions_at_with_overlays,
+    CodeActionEdit, CodeActionSuggestion, SuggestionKind, code_actions_at,
+    code_actions_at_with_overlays,
 };
 pub use completion::{
     AutoImportEdit, CompletionCandidate, CompletionKind, CompletionResult, complete_at,
@@ -1373,13 +1374,13 @@ public class UseColor {
             "expected Color.RED, unqualified RED and case RED: {refs:?}"
         );
         assert!(
-            refs.iter().any(|r| r.file_id == java_fid),
+            refs.iter().any(|r| r.file_id == Some(java_fid)),
             "Java case RED missing: {refs:?}"
         );
         let unqualified = line_col_of(kt, "RED", 2);
         assert!(
             refs.iter().any(
-                |r| r.file_id == kt_fid && (r.span.start_line, r.span.start_col) == unqualified
+                |r| r.file_id == Some(kt_fid) && (r.span.start_line, r.span.start_col) == unqualified
             ),
             "unqualified when RED missing: {refs:?}"
         );
@@ -2863,6 +2864,38 @@ fun legacyContextReceivers() {
         resolve_ws(&idx, fid, 13, 4, "p.Ctx.hi");
     }
 
+    /// #161: a `context(...)` lambda parameter type (`context(Raise<E>) () -> A`) is an
+    /// implicit receiver scope, so `either { bind() }` resolves `Raise.bind`.
+    #[test]
+    fn context_parameter_lambda_type_is_dispatch_scope() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Raise<E> {
+    fun bind(): E = TODO()
+    fun raise(e: E): Nothing = TODO()
+}
+
+fun <E> either(block: context(Raise<E>) () -> Unit) {
+    block()
+}
+
+fun use() {
+    either {
+        bind()
+        raise(TODO())
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 13, 8, "p.Raise.bind");
+        resolve_ws_strict(&idx, fid, 14, 8, "p.Raise.raise");
+    }
+
     /// #105: regular members (not only member extensions) of a receiver-lambda scope resolve.
     #[test]
     fn regular_members_of_receiver_lambda_scope_resolve() {
@@ -3246,7 +3279,7 @@ public class JavaAnon {
         let shape_fid = idx.file_id_for_path(&jv.join("JavaShape.java")).unwrap();
         let refs = find_references(&idx, shape_fid, 3, 11, true);
         assert!(
-            refs.iter().any(|r| r.file_id == afid),
+            refs.iter().any(|r| r.file_id == Some(afid)),
             "anonymous Java override missing: {refs:?}"
         );
     }
@@ -3645,6 +3678,49 @@ fun use() { Date.getInstance() }
         }
     }
 
+    /// A local `val transformations` shadowing the name of an imported extension must not make
+    /// `transformations(transformations)` bind to an unrelated, non-imported generic extension
+    /// `fun <T> T.invoke(...)` (Gradle Kotlin DSL jars ship exactly such an extension). Strict and
+    /// Lenient resolution must agree on the imported `q.transformations`.
+    #[test]
+    fn non_imported_generic_invoke_does_not_hijack_shadowed_extension_call() {
+        let source = r#"package p
+
+import q.Builder
+import q.transformations
+
+fun Builder.use() {
+    val transformations = listOf(1)
+    transformations(transformations)
+}
+"#;
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/q/Ext.kt",
+                "package q\n\nclass Builder\n\nfun Builder.transformations(x: List<Int>) {}\n",
+            ),
+            (
+                "app/src/main/kotlin/r/Generic.kt",
+                "package r\n\nfun <T> T.invoke(x: Int) {}\n",
+            ),
+            ("app/src/main/kotlin/p/Use.kt", source),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(source, "transformations(transformations)", 0);
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_at_with_mode(&idx, fid, line, col, mode) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                    idx.decl(did).fqn,
+                    "q.transformations",
+                    "{mode:?} bound the call to the wrong declaration"
+                ),
+                other => panic!("{mode:?}: expected q.transformations, got {other:?}"),
+            }
+        }
+    }
+
     /// #60: an explicit import that cannot be resolved must not fall back to an unrelated
     /// same-named binary symbol in another package.
     #[test]
@@ -3857,7 +3933,7 @@ public class User {
             true,
         );
         assert!(
-            refs.iter().any(|r| r.file_id == fid),
+            refs.iter().any(|r| r.file_id == Some(fid)),
             "Java getValue caller missing from references: {refs:?}"
         );
         let edits = plan_rename(
@@ -4076,13 +4152,13 @@ fun use(helper: JavaHelper, other: OtherHelper) {
         let refs = find_references(&idx, jfid, jl, jc, true);
         for span in &helper_spans {
             assert!(
-                refs.iter().any(|r| r.file_id == kfid && r.span == *span),
+                refs.iter().any(|r| r.file_id == Some(kfid) && r.span == *span),
                 "Kotlin synthetic access at {span:?} missing from Java getter references: {refs:?}"
             );
         }
         for span in &unrelated_spans {
             assert!(
-                !refs.iter().any(|r| r.file_id == kfid && r.span == *span),
+                !refs.iter().any(|r| r.file_id == Some(kfid) && r.span == *span),
                 "unrelated other.badge at {span:?} leaked into Java getter references"
             );
         }
@@ -4092,18 +4168,18 @@ fun use(helper: JavaHelper, other: OtherHelper) {
         let cursor = helper_spans[0];
         let krefs = find_references(&idx, kfid, cursor.start_line, cursor.start_col, true);
         assert!(
-            krefs.iter().any(|r| r.file_id == kfid && r.span == cursor),
+            krefs.iter().any(|r| r.file_id == Some(kfid) && r.span == cursor),
             "cursor occurrence at {cursor:?} dropped from its own references: {krefs:?}"
         );
         assert!(
             krefs
                 .iter()
-                .any(|r| r.file_id == jfid && r.is_declaration),
+                .any(|r| r.file_id == Some(jfid) && r.is_declaration),
             "Java getter declaration missing from Kotlin access references: {krefs:?}"
         );
         for span in &unrelated_spans {
             assert!(
-                !krefs.iter().any(|r| r.file_id == kfid && r.span == *span),
+                !krefs.iter().any(|r| r.file_id == Some(kfid) && r.span == *span),
                 "unrelated other.badge at {span:?} leaked into Kotlin access references"
             );
         }
@@ -4782,7 +4858,7 @@ class KThis {
                 assert_eq!(idx.decl(d).name, owner);
                 let refs = find_references(&idx, fid, line, col, false);
                 assert!(
-                    refs.iter().any(|r| r.file_id == fid && r.span == occ_span),
+                    refs.iter().any(|r| r.file_id == Some(fid) && r.span == occ_span),
                     "{name}(...) at {occ_span:?} missing from references of {owner}: {refs:?}"
                 );
                 occ_span
@@ -4987,7 +5063,7 @@ actual class Widget {
         );
         let refs = find_references_for_decl(&idx, real_tick, false);
         assert!(
-            refs.iter().any(|r| r.file_id == common),
+            refs.iter().any(|r| r.file_id == Some(common)),
             "RealClock.tick references must include commonMain c.tick(): {refs:?}"
         );
         assert!(
@@ -5208,15 +5284,190 @@ dependencies { implementation(project(":lib")) }
         let (al, ac) = occ_pos(&idx, app, "cancel", None, None, 0);
         let from_app = find_references(&idx, app, al, ac, false);
         assert!(
-            from_app.iter().any(|r| r.file_id == lib),
+            from_app.iter().any(|r| r.file_id == Some(lib)),
             "references from app must include lib: {from_app:?}"
         );
         let (ll, lc) = occ_pos(&idx, lib, "cancel", None, None, 0);
         let from_lib = find_references(&idx, lib, ll, lc, false);
         assert!(
-            from_lib.iter().any(|r| r.file_id == app),
+            from_lib.iter().any(|r| r.file_id == Some(app)),
             "references from lib must include app: {from_lib:?}"
         );
+    }
+
+    /// #147: `R.string.*` references must include XML usages and the values declaration.
+    #[test]
+    fn android_resource_references_include_xml_usages_and_declaration() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/ex/app")).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/layout")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { namespace = "com.ex.app" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values/strings.xml"),
+            r#"<resources><string name="app_name">App</string></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/layout/main.xml"),
+            r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:contentDescription="@string/app_name" />"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/AndroidManifest.xml"),
+            r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="@string/app_name" /></manifest>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/kotlin/com/ex/app/Screen.kt"),
+            "package com.ex.app\nval label = R.string.app_name\n",
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx
+            .file_id_for_path(&root.join("app/src/main/kotlin/com/ex/app/Screen.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(&idx, fid, "app_name", None, Some("R"), 0);
+
+        let with_decl = find_references(&idx, fid, line, col, true);
+        let paths: Vec<_> = with_decl.iter().map(|r| r.path.clone()).collect();
+        assert!(
+            paths.iter().any(|p| p.ends_with("layout/main.xml")),
+            "missing layout XML usage: {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p.ends_with("AndroidManifest.xml")),
+            "missing manifest XML usage: {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p.ends_with("values/strings.xml")),
+            "missing values declaration: {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p.ends_with("Screen.kt")),
+            "missing Kotlin usage: {paths:?}"
+        );
+
+        let without_decl = find_references(&idx, fid, line, col, false);
+        assert!(
+            !without_decl
+                .iter()
+                .any(|r| r.path.ends_with("values/strings.xml")),
+            "declaration must be omitted: {without_decl:?}"
+        );
+        assert!(
+            without_decl
+                .iter()
+                .any(|r| r.path.ends_with("layout/main.xml")),
+            "XML usage must survive include_declaration=false: {without_decl:?}"
+        );
+    }
+
+    /// #160: `import pkg.R.<kind>` and the `<kind>` qualifier resolve to the R kind object.
+    #[test]
+    fn android_r_kind_import_and_qualifier_resolve() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let kt = root.join("app/src/main/kotlin/com/ex/app");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { namespace = "com.ex.app" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values/strings.xml"),
+            r#"<resources><string name="app_name">App</string></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values/drawables.xml"),
+            r#"<resources><drawable name="icon">@drawable/icon</drawable></resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            kt.join("Kind.kt"),
+            "package com.ex.app.ui\nimport com.ex.app.R.string\nimport com.ex.app.R.drawable\nfun a() = string.app_name\nfun b() = drawable.icon\nfun c() = R.string.app_name\n",
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&kt.join("Kind.kt")).unwrap();
+
+        for (name, kind) in [
+            ("string", knav_android::ResourceKind::String),
+            ("drawable", knav_android::ResourceKind::Drawable),
+        ] {
+            let (line, col) = occ_pos(
+                &idx,
+                fid,
+                name,
+                Some(knav_syntax::OccKind::ImportRef),
+                Some("com"),
+                0,
+            );
+            match resolve_at(&idx, fid, line, col) {
+                Some(ResolvedTarget::AndroidResource {
+                    kind: k, entries, ..
+                }) => {
+                    assert_eq!(k, kind, "import R.{name}");
+                    assert!(
+                        entries.iter().any(|e| e.file.ends_with("strings.xml")
+                            || e.file.ends_with("drawables.xml")),
+                        "import R.{name} has no XML entry: {entries:?}"
+                    );
+                }
+                other => panic!("expected AndroidResource for import R.{name}, got {other:?}"),
+            }
+
+            let (line, col) = occ_pos(
+                &idx,
+                fid,
+                name,
+                Some(knav_syntax::OccKind::SimpleRef),
+                None,
+                0,
+            );
+            match resolve_at(&idx, fid, line, col) {
+                Some(ResolvedTarget::AndroidResource { kind: k, .. }) => {
+                    assert_eq!(k, kind, "qualifier {name}")
+                }
+                other => panic!("expected AndroidResource for qualifier {name}, got {other:?}"),
+            }
+        }
+
+        // Bare `R.string.app_name` keeps resolving to the concrete resource.
+        let (line, col) = occ_pos(&idx, fid, "app_name", None, Some("R"), 0);
+        match resolve_at(&idx, fid, line, col) {
+            Some(ResolvedTarget::AndroidResource { name, entries, .. }) => {
+                assert_eq!(name, "app_name");
+                assert!(entries.iter().any(|e| e.file.ends_with("strings.xml")));
+            }
+            other => panic!("expected concrete AndroidResource, got {other:?}"),
+        }
     }
 
     /// #103: rename is refused when a Java call site uses a JVM name rename cannot update.
@@ -6741,7 +6992,7 @@ val ktx = libs.androidx.core.ktx
         let refs = find_references_for_decl(&idx, did, true);
         assert!(
             refs.iter().any(|r| r.is_declaration
-                && r.file_id == did.file
+                && r.file_id == Some(did.file)
                 && r.span == idx.decl(did).name_span),
             "reference family must contain the declaration: {refs:?}"
         );
@@ -6876,4 +7127,193 @@ class Impl : Base<String>() {
         );
     }
 
+    fn apply_code_action_edits(text: &str, edits: &[crate::CodeActionEdit]) -> String {
+        let mut spans: Vec<(usize, usize, String)> = edits
+            .iter()
+            .map(|e| {
+                (
+                    crate::completion::line_col_to_byte(text, e.start_line, e.start_col) as usize,
+                    crate::completion::line_col_to_byte(text, e.end_line, e.end_col) as usize,
+                    e.new_text.clone(),
+                )
+            })
+            .collect();
+        spans.sort_by_key(|(s, _, _)| *s);
+        let mut out = String::new();
+        let mut pos = 0usize;
+        for (start, end, new_text) in spans {
+            out.push_str(&text[pos..start]);
+            out.push_str(&new_text);
+            pos = end;
+        }
+        out.push_str(&text[pos..]);
+        out
+    }
+
+    /// #207: abstract methods declared by a binary abstract superclass (not re-declared by any
+    /// interface) must still be offered as `Implement missing members` stubs.
+    #[test]
+    fn code_actions_implement_missing_members_from_binary_abstract_class() {
+        use knav_binary::MEMBER_IS_DEFAULT;
+
+        let src = "package p\n\nimport java.io.InputStream\n\nclass MyStream : InputStream()\n";
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+
+        let read = mk_binary_member("read", true, None, &[], &[], "Int");
+        let mut close = mk_binary_member("close", true, None, &[], &[], "Unit");
+        close.flags |= MEMBER_IS_DEFAULT;
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "java.io.InputStream",
+                BinaryClassKind::Class,
+                vec![read, close],
+            )],
+        );
+
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let actions = crate::code_actions_at(&idx, fid, src, 4, 10);
+        let implement = actions
+            .iter()
+            .find(|a| a.title.starts_with("Implement missing members"))
+            .unwrap_or_else(|| panic!("expected Implement missing members: {actions:?}"));
+        assert_eq!(implement.title, "Implement missing members (1)");
+        let text = &implement.edits[0].new_text;
+        assert!(text.contains("override fun read(): Int"), "{text}");
+        assert!(!text.contains("close"), "concrete close() must not be stubbed: {text}");
+    }
+
+    /// #208: enum classes implement interfaces too, and Kotlin requires a `;` between the entry
+    /// list and members.
+    #[test]
+    fn code_actions_implement_missing_members_on_enum_class() {
+        let src = "package p\n\ninterface Ranker {\n    fun rank(): Int\n}\n\nenum class Rank : Ranker {\n    LOW, HIGH\n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let actions = crate::code_actions_at(&idx, fid, src, 6, 12);
+        let implement = actions
+            .iter()
+            .find(|a| a.title.starts_with("Implement missing members"))
+            .unwrap_or_else(|| panic!("expected Implement missing members: {actions:?}"));
+        assert_eq!(implement.title, "Implement missing members (1)");
+        let applied = apply_code_action_edits(src, &implement.edits);
+        let semi = applied.find(';').expect("enum entry list needs `;`");
+        let stub = applied
+            .find("override fun rank")
+            .expect("rank stub missing");
+        assert!(semi < stub, "`;` must precede members: {applied}");
+    }
+
+    /// #209: `source.organizeImports` drops unused imports and sorts the rest; each unused import
+    /// also gets a targeted quickfix.
+    #[test]
+    fn code_actions_organize_imports_sorts_and_removes_unused() {
+        let src = "package p\n\nimport p.b.B\nimport kotlinx.coroutines.flow.Flow\nimport p.a.A\n\nclass C(val a: A, val b: B)\n";
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/p/A.kt", src),
+            ("app/src/main/kotlin/p/a/A.kt", "package p.a\nclass A\n"),
+            ("app/src/main/kotlin/p/b/B.kt", "package p.b\nclass B\n"),
+        ]);
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+
+        let actions = crate::code_actions_at(&idx, fid, src, 0, 0);
+        let organize = actions
+            .iter()
+            .find(|a| a.title == "Organize imports")
+            .unwrap_or_else(|| panic!("expected Organize imports: {actions:?}"));
+        assert!(!organize.is_quickfix());
+        let applied = apply_code_action_edits(src, &organize.edits);
+        assert_eq!(
+            applied,
+            "package p\n\nimport p.a.A\nimport p.b.B\n\nclass C(val a: A, val b: B)\n"
+        );
+
+        // Cursor on the unused `Flow` import line -> targeted quickfix.
+        let on_import = crate::code_actions_at(&idx, fid, src, 3, 10);
+        let remove = on_import
+            .iter()
+            .find(|a| a.title.starts_with("Remove unused import"))
+            .unwrap_or_else(|| panic!("expected Remove unused import: {on_import:?}"));
+        assert!(remove.is_quickfix());
+        let applied = apply_code_action_edits(src, &remove.edits);
+        assert!(!applied.contains("Flow"), "{applied}");
+        assert!(applied.contains("import p.a.A"), "{applied}");
+        assert!(applied.contains("import p.b.B"), "{applied}");
+    }
+
+    /// #207: an abstract binary property is stubbed once as a property (never as both the
+    /// property and its raw getter), and a concrete metadata property produces no stub.
+    #[test]
+    fn code_actions_binary_abstract_property_stubbed_once() {
+        use knav_binary::MEMBER_IS_DEFAULT;
+
+        let src = "package p\n\nimport p.Base\n\nclass Impl : Base()\n";
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let prop = mk_binary_member("name", false, None, &[], &[], "String");
+        let getter = mk_binary_member("getName", true, None, &[], &[], "String");
+        let other = mk_binary_member("other", false, None, &[], &[], "Int");
+        let mut other_getter = mk_binary_member("getOther", true, None, &[], &[], "Int");
+        other_getter.flags |= MEMBER_IS_DEFAULT;
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "p.Base",
+                BinaryClassKind::Class,
+                vec![prop, getter, other, other_getter],
+            )],
+        );
+
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let actions = crate::code_actions_at(&idx, fid, src, 4, 10);
+        let implement = actions
+            .iter()
+            .find(|a| a.title.starts_with("Implement missing members"))
+            .unwrap_or_else(|| panic!("expected Implement missing members: {actions:?}"));
+        assert_eq!(implement.title, "Implement missing members (1)");
+        let text = &implement.edits[0].new_text;
+        assert!(text.contains("override val name: String"), "{text}");
+        assert!(!text.contains("getName"), "getter must be folded into the property: {text}");
+        assert!(!text.contains("other"), "concrete property must not be stubbed: {text}");
+    }
+
+    /// #208: a trailing comma after the last enum entry is replaced by `;`, not duplicated.
+    #[test]
+    fn code_actions_enum_members_after_trailing_comma() {
+        let src = "package p\n\ninterface Ranker {\n    fun rank(): Int\n}\n\nenum class Rank : Ranker {\n    LOW,\n    HIGH,\n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let actions = crate::code_actions_at(&idx, fid, src, 6, 12);
+        let implement = actions
+            .iter()
+            .find(|a| a.title.starts_with("Implement missing members"))
+            .unwrap_or_else(|| panic!("expected Implement missing members: {actions:?}"));
+        let applied = apply_code_action_edits(src, &implement.edits);
+        assert!(applied.contains("HIGH;"), "trailing comma must become `;`: {applied}");
+        assert!(!applied.contains("HIGH,;"), "{applied}");
+        assert!(applied.contains("override fun rank"), "{applied}");
+    }
+
+    /// #209: wildcard, aliased and operator imports are never dropped; only the truly unused one.
+    #[test]
+    fn code_actions_organize_imports_keeps_wildcard_alias_and_operator_imports() {
+        let src = "package p\n\nimport p.b.B as Bee\nimport p.a.*\nimport p.ops.plus\nimport p.unused.X\n\nclass C(val b: Bee)\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let actions = crate::code_actions_at(&idx, fid, src, 7, 12);
+        let organize = actions
+            .iter()
+            .find(|a| a.title == "Organize imports")
+            .unwrap_or_else(|| panic!("expected Organize imports: {actions:?}"));
+        let applied = apply_code_action_edits(src, &organize.edits);
+        assert_eq!(
+            applied,
+            "package p\n\nimport p.a.*\nimport p.b.B as Bee\nimport p.ops.plus\n\nclass C(val b: Bee)\n"
+        );
+    }
 }

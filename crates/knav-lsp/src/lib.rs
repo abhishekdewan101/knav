@@ -9,8 +9,8 @@ use knav_resolve::{
     collect_semantic_tokens, complete_at, find_implementations, find_references,
     format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source, plan_rename, resolve_at,
     resolve_type_definition, signature_help_at, type_hierarchy_subtypes,
-    type_hierarchy_supertypes, CompletionKind, ResolvedTarget, SEMANTIC_TOKEN_MODIFIERS,
-    SEMANTIC_TOKEN_TYPES,
+    type_hierarchy_supertypes, CompletionKind, ResolvedTarget, SuggestionKind,
+    SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
 };
 use knav_syntax::{DeclKind, TextSpan};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
@@ -127,7 +127,10 @@ impl LspEngine {
                 work_done_progress_options: Default::default(),
             }),
             code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
-                code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+                code_action_kinds: Some(vec![
+                    CodeActionKind::QUICKFIX,
+                    CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
+                ]),
                 work_done_progress_options: Default::default(),
                 resolve_provider: Some(false),
             })),
@@ -458,7 +461,10 @@ impl LspEngine {
             .filter_map(|r| {
                 Some(Location {
                     uri: path_to_uri(&r.path)?,
-                    range: self.span_to_lsp_range_cached(r.file_id, r.span, &mut cache),
+                    range: match r.file_id {
+                        Some(fid) => self.span_to_lsp_range_cached(fid, r.span, &mut cache),
+                        None => self.span_to_lsp_range_path_cached(&r.path, r.span, &mut cache),
+                    },
                 })
             })
             .collect();
@@ -837,12 +843,9 @@ impl LspEngine {
             .into_iter()
             .map(|k| k.as_str().to_string())
             .collect();
-        let kind_of = |is_quickfix: bool| {
-            if is_quickfix {
-                CodeActionKind::QUICKFIX
-            } else {
-                CodeActionKind::REFACTOR
-            }
+        let kind_of = |kind: SuggestionKind| match kind {
+            SuggestionKind::QuickFix => CodeActionKind::QUICKFIX,
+            SuggestionKind::SourceOrganizeImports => CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
         };
 
         let actions: Vec<CodeActionOrCommand> = suggestions
@@ -851,7 +854,7 @@ impl LspEngine {
                 only.is_empty()
                     || only
                         .iter()
-                        .any(|o| kind_of(sug.is_quickfix).as_str().starts_with(o.as_str()))
+                        .any(|o| kind_of(sug.kind).as_str().starts_with(o.as_str()))
             })
             .map(|sug| {
                 let edits: Vec<TextEdit> = sug
@@ -878,7 +881,7 @@ impl LspEngine {
                 changes.insert(uri.clone(), edits);
                 CodeActionOrCommand::CodeAction(CodeAction {
                     title: sug.title,
-                    kind: Some(kind_of(sug.is_quickfix)),
+                    kind: Some(kind_of(sug.kind)),
                     edit: Some(WorkspaceEdit {
                         changes: Some(changes),
                         ..Default::default()
@@ -1062,7 +1065,16 @@ impl LspEngine {
                     range: self.span_to_lsp_range(decl.file, span),
                 }))
             }
-            ResolvedTarget::AndroidResource { entries, .. } => {
+            ResolvedTarget::AndroidResource {
+                entries, is_kind, ..
+            } => {
+                // `R.<kind>` has no single declaration: point at its first (default-qualifier)
+                // resource instead of dumping every member of the kind.
+                let entries = if is_kind {
+                    entries.into_iter().take(1).collect::<Vec<_>>()
+                } else {
+                    entries
+                };
                 let locs: Vec<Location> = entries
                     .into_iter()
                     .filter_map(|e| {

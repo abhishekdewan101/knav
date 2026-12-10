@@ -464,8 +464,11 @@ pub fn discover_gradle_api_jars(root: &Path, gradle_home: &Path) -> Vec<PathBuf>
         found.reverse();
         api_sources.extend(found);
     }
-    // Wrapper distribution: `lib/gradle-core-api-*.jar` as an API fallback and
+    // Wrapper distribution: `lib/gradle-core-api-*.jar` as an API fallback,
+    // `lib/gradle-kotlin-dsl-*.jar` for the `org.gradle.kotlin.dsl` build-script helpers
+    // (`apply`/`configure`/`dependencies`/`invoke`, issue #158), and
     // `lib/plugins/gradle-test-kit-*.jar` for functional-test sources.
+    let mut wrapper_api_sources: Vec<PathBuf> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(gradle_home.join("wrapper/dists")) {
         for e in entries.flatten() {
             let Ok(subs) = std::fs::read_dir(e.path()) else {
@@ -480,8 +483,11 @@ pub fn discover_gradle_api_jars(root: &Path, gradle_home: &Path) -> Vec<PathBuf>
                     if let Ok(files) = std::fs::read_dir(&lib) {
                         for f in files.flatten() {
                             let n = f.file_name().to_string_lossy().to_string();
-                            if n.starts_with("gradle-core-api-") && n.ends_with(".jar") {
-                                api_sources.push(f.path());
+                            let is_api = (n.starts_with("gradle-core-api-")
+                                || n.starts_with("gradle-kotlin-dsl-"))
+                                && n.ends_with(".jar");
+                            if is_api {
+                                wrapper_api_sources.push(f.path());
                             }
                         }
                     }
@@ -498,28 +504,20 @@ pub fn discover_gradle_api_jars(root: &Path, gradle_home: &Path) -> Vec<PathBuf>
         }
     }
 
-    // Deterministic newest-first selection across cached distributions.
+    // Deterministic newest-first selection across cached distributions. Wrapper jars come
+    // after the generated `gradle-api` jar so the canonical API surface wins on duplicates.
+    wrapper_api_sources.sort();
+    wrapper_api_sources.reverse();
+    api_sources.extend(wrapper_api_sources);
     testkit_sources.sort();
     testkit_sources.reverse();
 
     let mut out = Vec::new();
-    for src in api_sources {
-        if !src.is_file() {
-            continue;
-        }
-        if let Some(sub) = materialize_gradle_subset(root, &src, GradleSubset::Api) {
-            out.push(sub);
-            break;
-        }
+    if let Some(sub) = materialize_gradle_subset(root, &api_sources, GradleSubset::Api) {
+        out.push(sub);
     }
-    for src in testkit_sources {
-        if !src.is_file() {
-            continue;
-        }
-        if let Some(sub) = materialize_gradle_subset(root, &src, GradleSubset::TestKit) {
-            out.push(sub);
-            break;
-        }
+    if let Some(sub) = materialize_gradle_subset(root, &testkit_sources, GradleSubset::TestKit) {
+        out.push(sub);
     }
     out
 }
@@ -552,6 +550,15 @@ enum GradleSubset {
     TestKit,
 }
 
+impl GradleSubset {
+    fn label(self) -> &'static str {
+        match self {
+            GradleSubset::Api => "api",
+            GradleSubset::TestKit => "testkit",
+        }
+    }
+}
+
 fn gradle_subset_includes(kind: GradleSubset, name: &str) -> bool {
     match kind {
         GradleSubset::Api => {
@@ -575,30 +582,57 @@ fn gradle_subset_includes(kind: GradleSubset, name: &str) -> bool {
 /// forever (the source jar's size/mtime never change).
 const GRADLE_SUBSET_FILTER_VERSION: u32 = 2;
 
-fn materialize_gradle_subset(root: &Path, src: &Path, kind: GradleSubset) -> Option<PathBuf> {
-    let stem = src.file_stem()?.to_string_lossy().to_string();
-    let meta = std::fs::metadata(src).ok()?;
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+fn materialize_gradle_subset(
+    root: &Path,
+    sources: &[PathBuf],
+    kind: GradleSubset,
+) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+
+    // Only real files participate, and the cache key must cover every source: a new Gradle
+    // distribution or an updated `gradle-kotlin-dsl` jar must invalidate the merged subset.
+    let mut present: Vec<(&Path, std::fs::Metadata, u128)> = Vec::new();
+    for src in sources {
+        let Ok(meta) = std::fs::metadata(src) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        present.push((src.as_path(), meta, mtime));
+    }
+    if present.is_empty() {
+        return None;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    kind.label().hash(&mut hasher);
+    GRADLE_SUBSET_FILTER_VERSION.hash(&mut hasher);
+    for (src, meta, mtime) in &present {
+        src.file_name().hash(&mut hasher);
+        meta.len().hash(&mut hasher);
+        mtime.hash(&mut hasher);
+    }
+    let key = hasher.finish();
+    let stem = format!("gradle-{}", kind.label());
     let cache = root.join(".knav/cache");
     let dest = cache.join(format!(
-        "{stem}-{}-{mtime}-v{GRADLE_SUBSET_FILTER_VERSION}-subset.jar",
-        meta.len()
+        "{stem}-{key:016x}-v{GRADLE_SUBSET_FILTER_VERSION}-subset.jar"
     ));
     if dest.is_file() {
         return Some(dest);
     }
     std::fs::create_dir_all(&cache).ok()?;
 
-    // Clean stale subsets/temp files for this Gradle API jar (never the live one).
+    // Clean stale subsets for this kind (never the live one or a temp file).
     if let Ok(entries) = std::fs::read_dir(&cache) {
         for e in entries.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
-            // Only reclaim old finalized subsets; never another process's live temp file.
             let is_stale = n.starts_with(&format!("{stem}-")) && n.ends_with("-subset.jar");
             if is_stale && e.path() != dest {
                 let _ = std::fs::remove_file(e.path());
@@ -606,27 +640,29 @@ fn materialize_gradle_subset(root: &Path, src: &Path, kind: GradleSubset) -> Opt
         }
     }
 
-    let file = std::fs::File::open(src).ok()?;
-    let mut zin = zip::ZipArchive::new(file).ok()?;
     let tmp = cache.join(format!(
-        "{stem}-{}-subset.jar.{}.tmp",
-        meta.len(),
+        "{stem}-{key:016x}-subset.jar.{}.tmp",
         std::process::id()
     ));
     let out = std::fs::File::create(&tmp).ok()?;
     let mut zout = zip::ZipWriter::new(out);
     let opts = zip::write::SimpleFileOptions::default();
-    for i in 0..zin.len() {
-        let Ok(mut e) = zin.by_index(i) else { continue };
-        if !e.is_file() {
-            continue;
+    let mut written: FxHashSet<String> = FxHashSet::default();
+    for (src, _, _) in &present {
+        let file = std::fs::File::open(src).ok()?;
+        let mut zin = zip::ZipArchive::new(file).ok()?;
+        for i in 0..zin.len() {
+            let Ok(mut e) = zin.by_index(i) else { continue };
+            if !e.is_file() {
+                continue;
+            }
+            let name = e.name().to_string();
+            if !gradle_subset_includes(kind, &name) || !written.insert(name.clone()) {
+                continue;
+            }
+            zout.start_file(name, opts).ok()?;
+            std::io::copy(&mut e, &mut zout).ok()?;
         }
-        let name = e.name().to_string();
-        if !gradle_subset_includes(kind, &name) {
-            continue;
-        }
-        zout.start_file(name, opts).ok()?;
-        std::io::copy(&mut e, &mut zout).ok()?;
     }
     zout.finish().ok()?;
     if std::fs::rename(&tmp, &dest).is_err() {
@@ -1117,7 +1153,7 @@ mod tests {
 
         let api = jars
             .iter()
-            .find(|j| j.to_string_lossy().contains("gradle-core-api"))
+            .find(|j| !j.to_string_lossy().contains("gradle-testkit"))
             .unwrap();
         let api_file = std::fs::File::open(api).unwrap();
         let mut api_zip = zip::ZipArchive::new(api_file).unwrap();
@@ -1125,7 +1161,7 @@ mod tests {
 
         let testkit = jars
             .iter()
-            .find(|j| j.to_string_lossy().contains("gradle-test-kit"))
+            .find(|j| j.to_string_lossy().contains("gradle-testkit"))
             .unwrap();
         let tk_file = std::fs::File::open(testkit).unwrap();
         let mut tk_zip = zip::ZipArchive::new(tk_file).unwrap();
@@ -1145,6 +1181,59 @@ mod tests {
                 .is_ok()
         );
         assert!(tk_zip.by_name("org/gradle/api/Project.class").is_err());
+    }
+
+    #[test]
+    fn discovers_gradle_kotlin_dsl_jar_from_wrapper_distribution() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("build-logic")).unwrap();
+        std::fs::write(
+            root.join("build-logic/build.gradle.kts"),
+            "plugins { `kotlin-dsl` }",
+        )
+        .unwrap();
+
+        let gh = root.join("gradle-home");
+        let dist = gh.join("wrapper/dists/gradle-9.6.0-bin/hash/gradle-9.6.0");
+        write_zip(
+            &dist.join("lib/gradle-core-api-9.6.0.jar"),
+            &[("org/gradle/api/Project.class", b"x")],
+        );
+        write_zip(
+            &dist.join("lib/gradle-kotlin-dsl-9.6.0.jar"),
+            &[
+                ("org/gradle/kotlin/dsl/ProjectExtensionsKt.class", b"x"),
+                ("org/gradle/kotlin/dsl/DependenciesKt.class", b"x"),
+                // Internal support classes stay excluded from the subset.
+                (
+                    "org/gradle/kotlin/dsl/support/ProjectExtensionsKt.class",
+                    b"x",
+                ),
+            ],
+        );
+
+        let jars = discover_gradle_api_jars(root, &gh);
+        assert_eq!(jars.len(), 1, "one merged API subset expected: {jars:?}");
+        let file = std::fs::File::open(&jars[0]).unwrap();
+        let mut z = zip::ZipArchive::new(file).unwrap();
+        assert!(z.by_name("org/gradle/api/Project.class").is_ok());
+        assert!(
+            z.by_name("org/gradle/kotlin/dsl/ProjectExtensionsKt.class")
+                .is_ok(),
+            "gradle-kotlin-dsl classes must be merged into the API subset"
+        );
+        assert!(
+            z.by_name("org/gradle/kotlin/dsl/DependenciesKt.class")
+                .is_ok()
+        );
+        assert!(
+            z.by_name("org/gradle/kotlin/dsl/support/ProjectExtensionsKt.class")
+                .is_err()
+        );
+
+        // Deterministic: a second discovery reuses exactly the same merged subset.
+        assert_eq!(discover_gradle_api_jars(root, &gh), jars);
     }
 
     #[test]
