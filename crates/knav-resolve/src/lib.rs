@@ -4783,6 +4783,97 @@ fun use(helper: JavaHelper) {
         assert!(edits.iter().any(|e| e.new_text == "isBlank"));
     }
 
+    /// #164: literal-receiver inference must still work when the literal is longer than the
+    /// bounded source window the resolver reads around an occurrence (it falls back to the exact
+    /// full read instead of misclassifying the truncated token).
+    #[test]
+    fn literal_receiver_extension_resolves_across_long_literal() {
+        let long_lit = "a".repeat(600);
+        let src = format!(
+            r#"package p
+
+fun Int.tag(): Int = this
+fun String.tag(): String = this
+
+fun use() {{
+    val s = "{long_lit}".tag()
+}}
+"#
+        );
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src.as_str())]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let target = resolve_occ(
+            &idx,
+            fid,
+            "tag",
+            Some(knav_syntax::OccKind::MemberCall),
+            None,
+            0,
+            ResolveMode::Strict,
+        );
+        let Some(ResolvedTarget::WorkspaceDecl(did)) = target else {
+            panic!("literal receiver extension not resolved: {target:?}");
+        };
+        assert!(
+            idx.decl(did)
+                .receiver_type
+                .as_deref()
+                .is_some_and(|t| t.contains("String")),
+            "expected String.tag, got {:?}",
+            idx.decl(did).receiver_type
+        );
+    }
+
+    /// #219: accessor-conflict detection stays scoped to the owning type. A same-named accessor
+    /// on another class (with a Kotlin synthetic-property use) must not block this rename.
+    #[test]
+    fn java_accessor_conflict_is_scoped_to_owning_type() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/java/p/Alpha.java",
+                r#"package p;
+public class Alpha {
+    public String getFlag() { return "a"; }
+}
+"#,
+            ),
+            (
+                "app/src/main/java/p/Beta.java",
+                r#"package p;
+public class Beta {
+    public String getFlag() { return "b"; }
+}
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                r#"package p
+
+fun use(beta: Beta) {
+    val flag = beta.flag
+    println(flag)
+}
+"#,
+            ),
+        ]);
+        let afid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Alpha.java"))
+            .unwrap();
+        let (al, ac) = occ_pos(
+            &idx,
+            afid,
+            "getFlag",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let edits = plan_rename(&idx, afid, al, ac, "getMarker")
+            .expect("unrelated Beta.flag synthetic-property use must not block Alpha.getFlag");
+        assert!(edits.iter().any(|e| e.new_text == "getMarker"));
+    }
+
     /// #166 follow-up: renaming a Java setter must be refused when Kotlin uses the synthetic
     /// property (`helper.badge = x` resolves to the getter, so the setter's own refs miss it).
     #[test]
