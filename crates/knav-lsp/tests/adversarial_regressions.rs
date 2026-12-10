@@ -9871,12 +9871,88 @@ fn watched_files_dynamic_registration_request() {
             GlobPattern::Relative(_) => panic!("expected a string glob pattern"),
         })
         .collect();
+    for ext in ["kt", "java", "xml"] {
+        assert!(
+            patterns.iter().any(|p| p == &format!("**/*.{ext}")),
+            "watchers must cover Kotlin, Java and XML as separate patterns: {patterns:?}"
+        );
+    }
     assert!(
-        patterns
-            .iter()
-            .any(|p| p.contains("kt") && p.contains("java") && p.contains("xml")),
-        "watchers must cover Kotlin, Java and XML: {patterns:?}"
+        !patterns.iter().any(|p| p.contains('{') || p.contains('}')),
+        "brace expansion is not guaranteed by LSP client globs: {patterns:?}"
     );
+    assert!(
+        !patterns.iter().any(|p| p.contains("kts")),
+        "Gradle scripts are not indexed workspace sources: {patterns:?}"
+    );
+}
+
+/// Watched-file events must be scoped exactly like startup discovery: `.kts` Gradle
+/// scripts and files under `build/` that are not declared generated source roots never
+/// enter the index, while real source files still do.
+#[test]
+fn watched_files_only_index_workspace_sources() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(kt.join("Seed.kt"), "package com.ex\nclass Seed\n").unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    // `.kts` below a real source dir: rejected by extension, not just by location.
+    let gradle_script = kt.join("scripts.kts");
+    std::fs::write(&gradle_script, "val scriptOnly = 1\n").unwrap();
+    // Build output outside the declared source/generated roots: rejected by location.
+    let build_dir = root.join("app/build/tmp/kotlin-classes/debug/com/ex");
+    std::fs::create_dir_all(&build_dir).unwrap();
+    let build_output = build_dir.join("Built.kt");
+    std::fs::write(&build_output, "package com.ex\nclass BuiltOnly\n").unwrap();
+
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![
+            FileEvent {
+                uri: path_to_uri(&gradle_script).unwrap(),
+                typ: FileChangeType::CREATED,
+            },
+            FileEvent {
+                uri: path_to_uri(&build_output).unwrap(),
+                typ: FileChangeType::CREATED,
+            },
+        ],
+    });
+
+    assert!(
+        engine.index.file_id_for_path(&gradle_script).is_none(),
+        ".kts must never be indexed by the watcher"
+    );
+    assert!(
+        engine.index.file_id_for_path(&build_output).is_none(),
+        "build output outside declared source roots must not be indexed"
+    );
+    assert!(engine.index.search_symbols("BuiltOnly", 10).is_empty());
+
+    // Positive control: a genuine new workspace source is still picked up.
+    let fresh = kt.join("Fresh.kt");
+    std::fs::write(&fresh, "package com.ex\nclass FreshlyAdded\n").unwrap();
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: path_to_uri(&fresh).unwrap(),
+            typ: FileChangeType::CREATED,
+        }],
+    });
+    assert!(engine.index.file_id_for_path(&fresh).is_some());
+    assert!(!engine.index.search_symbols("FreshlyAdded", 10).is_empty());
 }
 
 /// #218: a watched-file DELETED event for a document the client still has open must keep

@@ -806,6 +806,40 @@ impl WorkspaceIndex {
         Ok(index)
     }
 
+    /// Classify `path` exactly like startup discovery (`collect_workspace_files`).
+    ///
+    /// Only `.kt`/`.java` files below a declared source or generated source directory
+    /// are workspace sources; returns `(module, source set, is_generated)` for them.
+    /// Gradle scripts (`.kts`) and arbitrary files under `build/` are not sources.
+    pub fn classify_source_path(&self, path: &Path) -> Option<(ModuleId, SourceSetKind, bool)> {
+        self.classify_canonical_source_path(&canonicalize_best_effort(path))
+    }
+
+    fn classify_canonical_source_path(
+        &self,
+        canon: &Path,
+    ) -> Option<(ModuleId, SourceSetKind, bool)> {
+        if !matches!(
+            canon.extension().and_then(|e| e.to_str()),
+            Some("kt" | "java")
+        ) {
+            return None;
+        }
+        // Deepest containing root wins when roots nest (a generated dir inside a source dir).
+        let mut best: Option<(usize, ModuleId, SourceSetKind, bool)> = None;
+        for (mod_id, ss_kind, dir, is_generated) in self.project.all_source_dirs() {
+            let dir_canon = canonicalize_best_effort(&dir);
+            if !canon.starts_with(&dir_canon) {
+                continue;
+            }
+            let depth = dir_canon.as_os_str().len();
+            if best.map_or(true, |(best_depth, ..)| depth > best_depth) {
+                best = Some((depth, mod_id, ss_kind, is_generated));
+            }
+        }
+        best.map(|(_, module_id, source_set, is_generated)| (module_id, source_set, is_generated))
+    }
+
     pub fn is_external_path(&self, path: &Path) -> bool {
         let canon = canonicalize_best_effort(path);
         let cache_canon = canonicalize_best_effort(&self.cache_dir);
@@ -1033,14 +1067,24 @@ impl WorkspaceIndex {
             fid
         } else {
             let fid = FileId(self.files.len() as u32);
-            let module_id = self.project.module_for_path(&canon).unwrap_or(ModuleId(0));
-            let source_set = infer_source_set_kind(&canon);
+            // Keep the startup classification for known sources; files outside the
+            // declared source roots (open scratch files, external stubs) fall back to
+            // the previous path-based inference.
+            let (module_id, source_set, is_generated) = self
+                .classify_canonical_source_path(&canon)
+                .unwrap_or_else(|| {
+                    (
+                        self.project.module_for_path(&canon).unwrap_or(ModuleId(0)),
+                        infer_source_set_kind(&canon),
+                        false,
+                    )
+                });
             self.files.push(IndexedFile {
                 id: fid,
                 path: canon.clone(),
                 module_id,
                 source_set,
-                is_generated: false,
+                is_generated,
                 is_external,
                 is_deleted: false,
                 summary: new_summary,
