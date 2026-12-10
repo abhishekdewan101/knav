@@ -36,6 +36,8 @@ pub struct DecodedKotlinFunction {
     pub param_count: usize,
     pub params: Vec<DecodedKotlinParam>,
     pub is_suspend: bool,
+    /// `Function.isInline` (flags bit 10): `@InlineOnly` functions have no public JVM forwarder.
+    pub is_inline: bool,
     /// Function-level type parameters (needed to tell reified inline generics from helpers).
     pub type_params: Vec<String>,
     pub is_public: bool,
@@ -697,6 +699,7 @@ fn parse_function_proto(
         return None;
     }
     let is_suspend = ((flags >> 13) & 1) == 1;
+    let is_inline = ((flags >> 10) & 1) == 1;
     // Visibility lives in bits 1..3 (metadata.proto: INTERNAL=0, PRIVATE=1, PROTECTED=2,
     // PUBLIC=3). An absent flags field (flags == 0) is treated as public for compatibility.
     let vis = (flags >> 1) & 0x7;
@@ -711,6 +714,7 @@ fn parse_function_proto(
         param_count,
         params,
         is_suspend,
+        is_inline,
         type_params: tp_names,
         is_public,
         is_protected,
@@ -1453,5 +1457,27 @@ mod tests {
         .expect("decoded prop");
         assert!(p2.is_public);
         assert!(!p2.is_var, "var with private set must not be marked publicly mutable");
+    }
+
+    #[test]
+    fn decodes_inline_function_flag_from_bit_10() {
+        // metadata.proto Function flags: hasAnnotations(1) + visibility(3) + modality(2) +
+        // memberKind(2) + isOperator + isInfix + isInline -> isInline is bit 10.
+        let strings = vec!["appendLine".to_string()];
+        let mut inline_fn = Vec::new();
+        push_tag(&mut inline_fn, 1, 0);
+        push_varint(&mut inline_fn, (3 << 1) | (1 << 10)); // PUBLIC + isInline
+        push_tag(&mut inline_fn, 2, 0);
+        push_varint(&mut inline_fn, 0);
+        let meta = parse_function_proto(
+            &inline_fn,
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+        )
+        .expect("decoded fn");
+        assert!(meta.is_public);
+        assert!(meta.is_inline, "bit 10 must decode as Function.isInline");
+        assert!(!meta.is_suspend, "bit 13 alone is IS_SUSPEND");
     }
 }
