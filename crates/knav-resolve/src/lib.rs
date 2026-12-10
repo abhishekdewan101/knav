@@ -869,6 +869,97 @@ fun takes(xs: List<Int>) {
         }
     }
 
+    /// #173: an arity-mismatched member on a nearer binary class must not shadow an
+    /// exact-arity inherited overload from a binary supertype.
+    #[test]
+    fn binary_member_lookup_continues_bfs_for_exact_arity_overload() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun probe(s: Sub) = s.greet(1)
+"#,
+        )]);
+        let mut sub = mk_binary_class(
+            "p.Sub",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "greet",
+                true,
+                None,
+                &[("x", "Int"), ("y", "Int")],
+                &[false, false],
+                "String",
+            )],
+        );
+        sub.super_fqn = Some("p.Base".to_string());
+        let base = mk_binary_class(
+            "p.Base",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "greet",
+                true,
+                None,
+                &[("x", "Int")],
+                &[false],
+                "String",
+            )],
+        );
+        add_binary_classes(&mut idx, vec![sub, base]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 2, 22).expect("greet(1)") {
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                assert_eq!(fqn, "p.Base");
+                assert_eq!(member_name.as_deref(), Some("greet"));
+            }
+            other => panic!("expected p.Base.greet, got {other:?}"),
+        }
+    }
+
+    /// #173: a workspace class's arity-mismatched member must not suppress the binary-supertype
+    /// lookup when an exact-arity inherited overload exists.
+    #[test]
+    fn workspace_member_does_not_shadow_binary_supertype_exact_arity() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+open class Sub : Base() {
+    fun greet(x: Int, y: Int) = "yo"
+}
+
+fun probe(s: Sub) = s.greet(1)
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "p.Base",
+                BinaryClassKind::Class,
+                vec![mk_binary_member(
+                    "greet",
+                    true,
+                    None,
+                    &[("x", "Int")],
+                    &[false],
+                    "String",
+                )],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 6, 22).expect("greet(1)") {
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                assert_eq!(fqn, "p.Base");
+                assert_eq!(member_name.as_deref(), Some("greet"));
+            }
+            other => panic!("expected p.Base.greet, got {other:?}"),
+        }
+    }
+
     /// #129: named args on binary members/facades bind to the parameter's real overload, and the
     /// lenient fallback never jumps to an unrelated same-named member.
     #[test]

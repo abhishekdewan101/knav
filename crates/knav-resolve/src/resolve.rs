@@ -4028,38 +4028,32 @@ fn resolve_member_on_type_ex(
                 return Some(ResolvedTarget::WorkspaceDecl(type_decl));
             }
             // Inherited binary members through workspace supertypes (`MyEx : RuntimeException`).
-            // Arity-mismatched hits are kept as a fallback so an exact-arity extension still wins.
-            if fallback_ws_member.is_none() {
-                for bfqn in collect_binary_supertypes(idx, type_decl, mode) {
-                    if let Some(target) = lookup_member_in_binary_type(
-                        idx,
-                        &bfqn,
-                        member_name,
-                        allow_getter_fallback,
-                        include_companion && !static_only,
-                        static_only,
-                        arg_count,
-                    ) {
-                        let penalty = match &target {
-                            ResolvedTarget::BinarySymbol {
-                                fqn,
-                                member_name: Some(mn),
-                            } => idx
-                                .binary
-                                .lookup_fqn(fqn)
-                                .and_then(|c| {
-                                    c.members.iter().find(|m| m.name.as_ref() == mn.as_str())
-                                })
-                                .map(|m| binary_arity_penalty(m, arg_count))
-                                .unwrap_or(0),
-                            _ => 0,
-                        };
-                        if penalty == 0 {
-                            return Some(target);
-                        }
-                        if fallback_bin_member.is_none() {
-                            fallback_bin_member = Some(target);
-                        }
+            // Keep walking even when a workspace member matched with the wrong arity (#173): an
+            // exact-arity inherited overload always wins, and a better-arity binary member
+            // outranks the workspace fallback.
+            let ws_penalty = fallback_ws_member
+                .map(|m| arg_count_penalty(idx.decl(m), arg_count))
+                .unwrap_or(u32::MAX);
+            for bfqn in collect_binary_supertypes(idx, type_decl, mode) {
+                if let Some(target) = lookup_member_in_binary_type(
+                    idx,
+                    &bfqn,
+                    member_name,
+                    allow_getter_fallback,
+                    include_companion && !static_only,
+                    static_only,
+                    arg_count,
+                ) {
+                    let penalty = binary_target_arity_penalty(idx, &target, arg_count);
+                    if penalty == 0 {
+                        return Some(target);
+                    }
+                    if penalty < ws_penalty
+                        && fallback_bin_member.as_ref().map_or(true, |b| {
+                            penalty < binary_target_arity_penalty(idx, b, arg_count)
+                        })
+                    {
+                        fallback_bin_member = Some(target);
                     }
                 }
             }
@@ -4169,9 +4163,16 @@ fn resolve_member_on_type_ex(
         }
     }
 
-    fallback_ws_member
-        .map(ResolvedTarget::WorkspaceDecl)
-        .or(fallback_bin_member)
+    match (fallback_ws_member, fallback_bin_member) {
+        (Some(w), Some(b))
+            if binary_target_arity_penalty(idx, &b, arg_count)
+                < arg_count_penalty(idx.decl(w), arg_count) =>
+        {
+            Some(b)
+        }
+        (Some(w), _) => Some(ResolvedTarget::WorkspaceDecl(w)),
+        (None, b) => b,
+    }
 }
 
 fn lookup_member_in_workspace_type(
@@ -4570,6 +4571,10 @@ fn lookup_member_in_binary_type(
     let is_getter = to_java_is_getter(member_name);
     let mut visited = FxHashSet::default();
     let mut queue = std::collections::VecDeque::from([start_fqn.to_string()]);
+    // Exact arity always beats a nearer class (#173): keep the best mismatched member as a
+    // fallback and keep walking `super_fqn` / interfaces until an exact-arity overload is found.
+    let mut fallback_member: Option<(u32, ResolvedTarget)> = None;
+    let mut fallback_getter: Option<(u32, ResolvedTarget)> = None;
 
     while let Some(fqn) = queue.pop_front() {
         if !visited.insert(fqn.clone()) {
@@ -4602,10 +4607,17 @@ fn lookup_member_in_binary_type(
             .filter(|m| &*m.name == member_name && member_allowed(m))
             .min_by_key(|m| (binary_arity_penalty(m, arg_count), m.is_method()));
         if let Some(m) = best_member {
-            return Some(ResolvedTarget::BinarySymbol {
+            let target = ResolvedTarget::BinarySymbol {
                 fqn: cls.fqn.clone(),
                 member_name: Some(m.name.to_string()),
-            });
+            };
+            let penalty = binary_arity_penalty(m, arg_count);
+            if penalty == 0 {
+                return Some(target);
+            }
+            if fallback_member.as_ref().is_none_or(|(p, _)| penalty < *p) {
+                fallback_member = Some((penalty, target));
+            }
         }
         // Pass 2: Java bean getter fallback (disabled on type references like `ViewGroup.LayoutParams`)
         if allow_getters {
@@ -4615,10 +4627,18 @@ fn lookup_member_in_binary_type(
                 .filter(|m| (&*m.name == getter || &*m.name == is_getter) && member_allowed(m))
                 .min_by_key(|m| (binary_arity_penalty(m, arg_count), m.is_method()))
             {
-                return Some(ResolvedTarget::BinarySymbol {
+                let target = ResolvedTarget::BinarySymbol {
                     fqn: cls.fqn.clone(),
                     member_name: Some(m.name.to_string()),
-                });
+                };
+                let penalty = binary_arity_penalty(m, arg_count);
+                // A same-named member on an equal-or-nearer class keeps priority over the getter.
+                if penalty == 0 && fallback_member.is_none() {
+                    return Some(target);
+                }
+                if fallback_getter.as_ref().is_none_or(|(p, _)| penalty < *p) {
+                    fallback_getter = Some((penalty, target));
+                }
             }
         }
         // Check Kotlin binary Companion object (`Color.Transparent` -> `Color.Companion.Transparent`).
@@ -4636,7 +4656,9 @@ fn lookup_member_in_binary_type(
             queue.push_back(i.clone());
         }
     }
-    None
+    fallback_member
+        .map(|(_, t)| t)
+        .or_else(|| fallback_getter.map(|(_, t)| t))
 }
 
 pub(crate) fn ext_receiver_matches(
