@@ -360,6 +360,27 @@ fn find_references_for_local(
     out
 }
 
+/// Does an occurrence name refer to `target_name`? Ordinary identifiers match exactly (or via
+/// an import alias / JVM accessor search name). A labeled `this@Label` matches when its label
+/// does, so `this@Outer` belongs to the references of `Outer` (#165).
+fn occurrence_name_matches(
+    occ_name: &str,
+    target_name: &str,
+    local_alias: Option<&str>,
+    search_names: &[String],
+) -> bool {
+    if occ_name == target_name
+        || local_alias == Some(occ_name)
+        || search_names.iter().any(|n| n == occ_name)
+    {
+        return true;
+    }
+    match occ_name.strip_prefix("this@") {
+        Some(label) => label == target_name || search_names.iter().any(|n| n == label),
+        None => false,
+    }
+}
+
 pub fn find_references_for_decl(
     idx: &WorkspaceIndex,
     target_decl: DeclId,
@@ -401,6 +422,12 @@ pub fn find_references_for_decl(
     let mut candidate_set: FxHashSet<FileId> = FxHashSet::default();
     for name in &search_names {
         if let Some(files) = idx.ident_to_files.get(name.as_str()) {
+            for &fid in files {
+                candidate_set.insert(fid);
+            }
+        }
+        // Labeled `this@Label` occurrences are indexed under the full `this@Label` name (#165).
+        if let Some(files) = idx.ident_to_files.get(format!("this@{name}").as_str()) {
             for &fid in files {
                 candidate_set.insert(fid);
             }
@@ -474,9 +501,12 @@ pub fn find_references_for_decl(
 
             let mut local = Vec::new();
             for occ in &f.summary.occurrences {
-                let name_matches = occ.name == target_name
-                    || local_alias == Some(occ.name.as_str())
-                    || search_names.iter().any(|n| n == &occ.name);
+                let name_matches = occurrence_name_matches(
+                    &occ.name,
+                    &target_name,
+                    local_alias,
+                    &search_names,
+                );
                 if !name_matches {
                     continue;
                 }
@@ -2041,7 +2071,18 @@ pub fn plan_rename(
             .iter()
             .find(|o| o.span == r.span)
             .map(|o| o.name.clone());
+        let mut edit_span = r.span;
         let new_text = match occ_name.as_deref() {
+            // `this@Label`: rename ONLY the label suffix so the `this@` prefix is preserved (#165).
+            // The label is the suffix of the occurrence span (whitespace-tolerant `this @Label`),
+            // so derive its start from the end instead of assuming a fixed `this@` prefix.
+            Some(n) if n.strip_prefix("this@") == Some(target_orig_name.as_str()) => {
+                let label_len = target_orig_name.len() as u32;
+                edit_span.start_byte = edit_span.end_byte - label_len;
+                edit_span.start_line = edit_span.end_line;
+                edit_span.start_col = edit_span.end_col - label_len;
+                new_name.to_string()
+            }
             // Java call sites name the JVM accessor (`getValue`, `isActive`, `setActive`), not the
             // Kotlin property, so map them to the renamed accessor instead of the bare new name.
             // A `@JvmName` accessor is pinned by its annotation, which is not renamed: reject.
@@ -2084,7 +2125,7 @@ pub fn plan_rename(
         };
         raw_edits.push(RenameEdit {
             path: r.path,
-            span: r.span,
+            span: edit_span,
             new_text,
         });
     }

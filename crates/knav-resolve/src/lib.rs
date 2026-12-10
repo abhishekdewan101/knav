@@ -2704,6 +2704,101 @@ fun String.ext() { println(this@ext) }
         }
     }
 
+    /// #165: `this@Label` occurrences belong to the references of the labeled type/extension,
+    /// and rename rewrites ONLY the label suffix (never the `this@` prefix).
+    #[test]
+    fn labeled_this_is_referenced_and_renamed_by_label_only() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Outer {
+    inner class Inner {
+        fun f(): Outer = this@Outer
+        fun g(): Inner = this@Inner
+        fun h(): Int = this@Outer.member
+    }
+    fun member(): Int = 1
+}
+fun String.ext(): String = this@ext
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+
+        // Both the bare `this@Outer` and the `this@Outer` qualifier of `this@Outer.member`
+        // are emitted as occurrences with a span covering exactly `this@Outer`.
+        let outer_spans: Vec<_> = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "this@Outer")
+            .map(|o| o.span)
+            .collect();
+        assert_eq!(outer_spans.len(), 2, "expected bare + qualified this@Outer");
+
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "Outer",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let refs = find_references(&idx, fid, line, col, true);
+        for span in &outer_spans {
+            assert!(
+                refs.iter().any(|r| r.span == *span),
+                "references missed this@Outer at {span:?}: {refs:?}"
+            );
+        }
+
+        let edits = plan_rename(&idx, fid, line, col, "Renamed").expect("rename Outer");
+        for span in &outer_spans {
+            assert!(
+                edits.iter().any(|e| e.span.start_byte == span.start_byte + "this@".len() as u32
+                    && e.span.end_byte == span.end_byte
+                    && e.new_text == "Renamed"),
+                "rename must replace only the label of this@Outer: {edits:?}"
+            );
+            assert!(
+                !edits.iter().any(|e| e.span == *span),
+                "rename replaced the whole this@Outer instead of just the label: {edits:?}"
+            );
+        }
+
+        // Extension function label: `this@ext` references/renames `fun String.ext`.
+        let ext_span = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "this@ext")
+            .map(|o| o.span)
+            .expect("this@ext occurrence");
+        let (eline, ecol) = occ_pos(
+            &idx,
+            fid,
+            "ext",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let erefs = find_references(&idx, fid, eline, ecol, true);
+        assert!(
+            erefs.iter().any(|r| r.span == ext_span),
+            "references missed this@ext: {erefs:?}"
+        );
+        let eedits = plan_rename(&idx, fid, eline, ecol, "ext2").expect("rename ext");
+        assert!(
+            eedits.iter().any(|e| e.span.start_byte == ext_span.start_byte + "this@".len() as u32
+                && e.span.end_byte == ext_span.end_byte
+                && e.new_text == "ext2"),
+            "rename must replace only the label of this@ext: {eedits:?}"
+        );
+    }
+
     /// #114: `this(...)` / `super(...)` constructor delegation keywords are references.
     #[test]
     fn constructor_delegation_keywords_resolve() {
