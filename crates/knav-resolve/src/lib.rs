@@ -4623,6 +4623,103 @@ public class User {
         }
     }
 
+    /// #143: prefiltering binary-symbol reference candidates must never lose a reference.
+    /// The optimized path is compared against a brute-force Strict resolution of every
+    /// occurrence named like the binary type.
+    #[test]
+    fn binary_type_reference_prefilter_preserves_exact_reference_set() {
+        let (tmp, mut idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/a/Use.kt",
+                "package a\nimport com.lib.Name\nfun f(): Name = TODO()\n",
+            ),
+            (
+                "app/src/main/kotlin/b/Unrelated.kt",
+                "package b\nclass Name\nfun g(): Name = Name()\n",
+            ),
+            (
+                "app/src/main/kotlin/c/SamePkg.kt",
+                "package com.lib\nfun h(): Name = TODO()\n",
+            ),
+            (
+                "app/src/main/kotlin/d/Star.kt",
+                "package d\nimport com.lib.*\nfun i(): Name = TODO()\n",
+            ),
+            (
+                "app/src/main/kotlin/e/Fqn.kt",
+                "package e\nfun j(): com.lib.Name = TODO()\n",
+            ),
+            (
+                "app/src/main/kotlin/f/Alias.kt",
+                "package f\nimport com.lib.Name\ntypealias N = Name\n",
+            ),
+            (
+                "app/src/main/kotlin/g/NoImport.kt",
+                "package g\nclass Other { fun Name() = 1 }\n",
+            ),
+        ]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "com.lib.Name",
+                BinaryClassKind::Class,
+                Vec::new(),
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/a/Use.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "Name",
+            Some(knav_syntax::OccKind::TypeRef),
+            None,
+            0,
+        );
+        let target = resolve_at(&idx, fid, line, col).expect("binary type target");
+        assert!(
+            matches!(target, ResolvedTarget::BinarySymbol { ref fqn, .. } if fqn == "com.lib.Name")
+        );
+        let identity = target.identity().expect("identity");
+
+        // Brute force: no prefilter, resolve every same-named occurrence.
+        let mut expected: Vec<(std::path::PathBuf, u32)> = Vec::new();
+        for f in &idx.files {
+            for occ in &f.summary.occurrences {
+                if occ.name != "Name" {
+                    continue;
+                }
+                if resolve_occurrence_with_mode(&idx, f.id, occ, ResolveMode::Strict)
+                    .and_then(|t| t.identity())
+                    == Some(identity.clone())
+                {
+                    expected.push((f.path.clone(), occ.span.start_byte));
+                }
+            }
+        }
+        expected.sort();
+
+        let mut actual: Vec<(std::path::PathBuf, u32)> =
+            find_references(&idx, fid, line, col, true)
+                .into_iter()
+                .map(|r| (r.path, r.span.start_byte))
+                .collect();
+        actual.sort();
+        assert!(
+            !expected.is_empty(),
+            "fixture must contain binary references"
+        );
+        assert_eq!(actual, expected, "prefilter changed the reference set");
+        assert!(
+            actual.iter().any(|(p, _)| p.ends_with("e/Fqn.kt")),
+            "fully-qualified reference lost: {actual:?}"
+        );
+        assert!(
+            !actual.iter().any(|(p, _)| p.ends_with("b/Unrelated.kt")),
+            "unrelated workspace Name leaked: {actual:?}"
+        );
+    }
 
     /// Regression: refining a single-argument generic call result must not re-enter resolution
     /// forever. Chained `append(...).append(...)` calls inside a `buildString` receiver lambda
