@@ -103,7 +103,9 @@ struct WorkspaceFileCacheRef<'a> {
 //      Android resource index is persisted alongside it.
 // v23: `ParsedFileSummary::call_arg_type_hints` records argument-expression hints for
 //      same-arity overload selection (#149).
-const WORKSPACE_CACHE_VERSION: u32 = 23;
+// v24: literal receivers (`"x".length`, `1.toString()`) contribute a synthetic `(lit:T)`
+//      root segment to qualifier chains (#115).
+const WORKSPACE_CACHE_VERSION: u32 = 24;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference` or the manifest stamp layout changes.

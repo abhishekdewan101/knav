@@ -1348,6 +1348,64 @@ fun takes(xs: List<Int>) {
         }
     }
 
+    /// #115: a literal receiver must type the qualifier chain, so a member on the literal's
+    /// type wins over a same-name extension and is never left unresolved.
+    #[test]
+    fn literal_receiver_members_resolve_on_the_literal_type() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun probe() {
+    val a = "abc".length
+    val b = "abc".isEmpty()
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "kotlin.String",
+                    BinaryClassKind::Class,
+                    vec![
+                        mk_binary_member("length", false, None, &[], &[], "Int"),
+                        mk_binary_member("isEmpty", true, None, &[], &[], "Boolean"),
+                    ],
+                ),
+                mk_binary_class(
+                    "kotlin.collections.ArraysKt___ArraysKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "isEmpty",
+                        true,
+                        Some("Array<Int>"),
+                        &[],
+                        &[],
+                        "Boolean",
+                    )],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "length", 0) {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                assert_eq!(fqn, "kotlin.String");
+                assert_eq!(member_name.as_deref(), Some("length"));
+            }
+            other => panic!("expected kotlin.String.length, got {other:?}"),
+        }
+        match resolve_nth(&idx, fid, "isEmpty", 0) {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                assert_eq!(fqn, "kotlin.String");
+                assert_eq!(member_name.as_deref(), Some("isEmpty"));
+            }
+            other => panic!("expected kotlin.String.isEmpty, got {other:?}"),
+        }
+    }
+
     /// #173: an arity-mismatched member on a nearer binary class must not shadow an
     /// exact-arity inherited overload from a binary supertype.
     #[test]
