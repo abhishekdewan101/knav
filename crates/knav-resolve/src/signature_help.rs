@@ -1,5 +1,5 @@
 use crate::completion::{
-    find_enclosing_decl_at, is_ident_byte, is_inside_comment_or_plain_string, line_col_to_byte,
+    find_enclosing_decl_at, is_ident_byte, is_inside_comment, line_col_to_byte,
     scan_qualifier_chain_backward,
 };
 use crate::resolve::{
@@ -38,6 +38,23 @@ struct ActiveCall {
     callee_chain: Vec<String>,
     active_arg_index: u32,
     active_named_arg: Option<String>,
+    /// The cursor sits in a trailing lambda (`foo(args) { ... }`), which is always the last
+    /// parameter of the callee rather than the positional argument at `active_arg_index` (#213).
+    trailing_lambda: bool,
+}
+
+/// Argument-list state captured when a `{` opens: either the still-open `(` the lambda is an
+/// argument of, or a `(...)` argument list that just closed before a trailing lambda.
+#[derive(Clone)]
+struct BraceCall {
+    open_pos: usize,
+    comma_count: u32,
+    cur_arg_start: usize,
+    /// The lambda follows a closed `(...)` (or a paren-less callee), so it is one argument past
+    /// the counted commas.
+    trailing: bool,
+    /// Whether `cur_arg_start..` may hold a Kotlin named argument (`name = ...`).
+    named: bool,
 }
 
 /// Compute LSP `textDocument/signatureHelp` at `(line, utf8_col)` (0-based) using the live unsaved
@@ -51,7 +68,7 @@ pub fn signature_help_at(
 ) -> Option<SignatureHelpResult> {
     let file = idx.get_file(file_id)?;
     let cursor_byte = line_col_to_byte(source_text, line, utf8_col);
-    if is_inside_comment_or_plain_string(source_text, cursor_byte, file.summary.language) {
+    if is_inside_comment(source_text, cursor_byte, file.summary.language) {
         return None;
     }
 
@@ -363,8 +380,14 @@ pub fn signature_help_at(
             }
         }
         if sig.active_parameter.is_none() && !sig.parameters.is_empty() {
-            let clamped = (active.active_arg_index as usize).min(sig.parameters.len() - 1);
-            sig.active_parameter = Some(clamped as u32);
+            // A trailing lambda always binds to the last parameter, even when preceding
+            // arguments were omitted thanks to defaults (#213).
+            let idx = if active.trailing_lambda {
+                sig.parameters.len() - 1
+            } else {
+                (active.active_arg_index as usize).min(sig.parameters.len() - 1)
+            };
+            sig.active_parameter = Some(idx as u32);
         }
         let score = if matched_named {
             (0u8, sig.parameters.len())
@@ -609,9 +632,88 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
             comma_count: u32,
             cur_arg_start: usize,
         },
-        Brace,
+        Brace {
+            call: Option<BraceCall>,
+            /// A block that is not a call argument (`if (x) {`, `fun f() {`, ...) stops the
+            /// outward search so control-flow bodies never produce signature help.
+            barrier: bool,
+        },
         Bracket,
         Angle,
+    }
+
+    // The last `(...)` that closed, kept alive across whitespace and comments so a following
+    // `{` is recognized as a trailing lambda (`foo(a) { ... }`).
+    let mut last_closed_paren: Option<(usize, u32, usize)> = None;
+
+    /// Argument-list state of the nearest still-open `(`.
+    fn enclosing_paren(stack: &[Delim]) -> Option<BraceCall> {
+        stack.iter().rev().find_map(|d| match d {
+            Delim::Paren {
+                open_pos,
+                comma_count,
+                cur_arg_start,
+            } => Some(BraceCall {
+                open_pos: *open_pos,
+                comma_count: *comma_count,
+                cur_arg_start: *cur_arg_start,
+                trailing: false,
+                named: true,
+            }),
+            _ => None,
+        })
+    }
+
+    /// Decides which call (if any) a `{` at `brace_pos` is a lambda argument of (#213).
+    fn brace_call(
+        before: &str,
+        brace_pos: usize,
+        last_closed_paren: Option<(usize, u32, usize)>,
+        stack: &[Delim],
+    ) -> Option<BraceCall> {
+        let bytes = before.as_bytes();
+        if let Some((open_pos, comma_count, cur_arg_start)) = last_closed_paren {
+            // `foo(args) {`: the argument list closed immediately before the lambda.
+            let chain = scan_qualifier_chain_backward(before, open_pos);
+            if is_block_or_decl_chain(before, open_pos, &chain) {
+                return enclosing_paren(stack);
+            }
+            return Some(BraceCall {
+                open_pos,
+                comma_count,
+                cur_arg_start,
+                trailing: true,
+                named: false,
+            });
+        }
+
+        let mut p = brace_pos;
+        while p > 0 && bytes[p - 1].is_ascii_whitespace() {
+            p -= 1;
+        }
+        if p >= 2 && bytes[p - 1] == b'>' && bytes[p - 2] == b'-' {
+            // `->`: the brace starts a lambda body, not a call argument.
+            return enclosing_paren(stack);
+        }
+        if p > 0 && (is_ident_byte(bytes[p - 1]) || bytes[p - 1] == b'>') {
+            // `foo {`, `foo<T> {`: a call without parentheses.
+            let chain = scan_qualifier_chain_backward(before, brace_pos);
+            if is_block_or_decl_chain(before, brace_pos, &chain) {
+                return enclosing_paren(stack);
+            }
+            return Some(BraceCall {
+                open_pos: brace_pos,
+                comma_count: 0,
+                cur_arg_start: brace_pos,
+                trailing: true,
+                named: false,
+            });
+        }
+        if p > 0 && matches!(bytes[p - 1], b'(' | b',' | b'=') {
+            // `foo({`, `foo(a, {`, `foo(content = {`.
+            return enclosing_paren(stack);
+        }
+        None
     }
 
     let bytes = before.as_bytes();
@@ -632,7 +734,10 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                     i += 1;
                 } else if b == b'$' && bytes.get(i + 1) == Some(&b'{') {
                     interp.push((ScanMode::Str, 0));
-                    stack.push(Delim::Brace);
+                    stack.push(Delim::Brace {
+                        call: None,
+                        barrier: false,
+                    });
                     mode = ScanMode::Code;
                     i += 2;
                 } else {
@@ -646,7 +751,10 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                     i += 3;
                 } else if b == b'$' && bytes.get(i + 1) == Some(&b'{') {
                     interp.push((ScanMode::RawStr, 0));
-                    stack.push(Delim::Brace);
+                    stack.push(Delim::Brace {
+                        call: None,
+                        barrier: false,
+                    });
                     mode = ScanMode::Code;
                     i += 2;
                 } else {
@@ -695,6 +803,7 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
         }
         // Enter string / char literal modes (interpolation is handled above).
         if b == b'"' {
+            last_closed_paren = None;
             if bytes.get(i + 1) == Some(&b'"') && bytes.get(i + 2) == Some(&b'"') {
                 mode = ScanMode::RawStr;
                 i += 3;
@@ -705,9 +814,15 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
             continue;
         }
         if b == b'\'' {
+            last_closed_paren = None;
             mode = ScanMode::Char;
             i += 1;
             continue;
+        }
+
+        // Any other code token ends the `(...) {` lookahead (`{` is handled in the match below).
+        if !b.is_ascii_whitespace() && b != b'{' && b != b')' {
+            last_closed_paren = None;
         }
 
         // Conservative generic type-argument tracking: `Foo<A, B>` must not count its comma
@@ -728,7 +843,9 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                 if let Some((_, depth)) = interp.last_mut() {
                     *depth += 1;
                 }
-                stack.push(Delim::Brace);
+                let call = brace_call(before, i, last_closed_paren.take(), &stack);
+                let barrier = call.is_none();
+                stack.push(Delim::Brace { call, barrier });
             }
             b'[' => stack.push(Delim::Bracket),
             b'>' => {
@@ -738,8 +855,15 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                 }
             }
             b')' => {
+                last_closed_paren = None;
                 while let Some(top) = stack.pop() {
-                    if matches!(top, Delim::Paren { .. }) {
+                    if let Delim::Paren {
+                        open_pos,
+                        comma_count,
+                        cur_arg_start,
+                    } = top
+                    {
+                        last_closed_paren = Some((open_pos, comma_count, cur_arg_start));
                         break;
                     }
                 }
@@ -749,7 +873,7 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                     if *depth == 0 {
                         let ret = interp.pop().map(|(m, _)| m).unwrap_or(ScanMode::Code);
                         while let Some(top) = stack.pop() {
-                            if matches!(top, Delim::Brace) {
+                            if matches!(top, Delim::Brace { .. }) {
                                 break;
                             }
                         }
@@ -760,7 +884,7 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                     *depth -= 1;
                 }
                 while let Some(top) = stack.pop() {
-                    if matches!(top, Delim::Brace) {
+                    if matches!(top, Delim::Brace { .. }) {
                         break;
                     }
                 }
@@ -794,34 +918,187 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
         i += 1;
     }
 
-    let (open_pos, comma_count, cur_arg_start) = match stack.last()? {
-        Delim::Paren {
-            open_pos,
-            comma_count,
-            cur_arg_start,
-        } => (*open_pos, *comma_count, *cur_arg_start),
-        _ => return None,
-    };
+    // Innermost call context: the nearest brace that is a lambda argument, else the nearest
+    // still-open `(`. A non-argument block brace (`if`, `fun`, ...) is a barrier (#213).
+    let mut call: Option<BraceCall> = None;
+    for d in stack.iter().rev() {
+        match d {
+            Delim::Brace { call: c, barrier } => {
+                if let Some(c) = c {
+                    call = Some(c.clone());
+                    break;
+                }
+                if *barrier {
+                    return None;
+                }
+            }
+            Delim::Paren {
+                open_pos,
+                comma_count,
+                cur_arg_start,
+            } => {
+                call = Some(BraceCall {
+                    open_pos: *open_pos,
+                    comma_count: *comma_count,
+                    cur_arg_start: *cur_arg_start,
+                    trailing: false,
+                    named: true,
+                });
+                break;
+            }
+            _ => {}
+        }
+    }
+    let call = call?;
 
-    let callee_chain = scan_qualifier_chain_backward(before, open_pos);
+    let callee_chain = scan_qualifier_chain_backward(before, call.open_pos);
     if callee_chain.is_empty() {
         return None;
     }
     let last = callee_chain.last().map(|s| s.as_str()).unwrap_or("");
-    if matches!(
-        last,
-        "if" | "while" | "for" | "when" | "catch" | "fun" | "class" | "constructor"
-    ) {
+    if is_block_or_decl_keyword(last) {
         return None;
     }
 
-    let active_named_arg = before.get(cur_arg_start..).and_then(extract_named_arg_name);
+    let active_named_arg = if call.named && !call.trailing {
+        before
+            .get(call.cur_arg_start..)
+            .and_then(extract_named_arg_name)
+    } else {
+        None
+    };
+    let active_arg_index = if call.trailing {
+        call.comma_count + 1
+    } else {
+        call.comma_count
+    };
 
     Some(ActiveCall {
         callee_chain,
-        active_arg_index: comma_count,
+        active_arg_index,
         active_named_arg,
+        trailing_lambda: call.trailing,
     })
+}
+
+/// Token immediately before `pos` (whitespace skipped), as a byte range.
+fn token_before(before: &str, pos: usize) -> Option<(usize, usize)> {
+    let bytes = before.as_bytes();
+    let mut p = pos;
+    while p > 0 && bytes[p - 1].is_ascii_whitespace() {
+        p -= 1;
+    }
+    if p == 0 {
+        return None;
+    }
+    let end = p;
+    if is_ident_byte(bytes[p - 1]) {
+        while p > 0 && is_ident_byte(bytes[p - 1]) {
+            p -= 1;
+        }
+    } else {
+        p -= 1;
+    }
+    Some((p, end))
+}
+
+/// Start of the (possibly qualified, possibly generic) callee chain that ends at `pos`.
+fn chain_start_before(before: &str, pos: usize) -> usize {
+    let bytes = before.as_bytes();
+    let mut p = pos;
+    loop {
+        let Some((s, e)) = token_before(before, p) else {
+            return p;
+        };
+        let tok = &before[s..e];
+        if tok == ">" {
+            // Skip a generic argument list `Foo<A, B>`.
+            let mut depth = 0i32;
+            let mut q = e;
+            while q > 0 {
+                q -= 1;
+                if bytes[q] == b'>' {
+                    depth += 1;
+                } else if bytes[q] == b'<' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            p = q;
+            continue;
+        }
+        let is_ident = tok
+            .chars()
+            .next()
+            .map_or(false, |c| c.is_alphanumeric() || c == '_');
+        if !is_ident {
+            return p;
+        }
+        p = s;
+        if let Some((ds, de)) = token_before(before, p) {
+            if &before[ds..de] == "." {
+                p = ds;
+                continue;
+            }
+        }
+        return p;
+    }
+}
+
+/// Keywords that introduce a block or declaration rather than a call, so a `{` after them (or
+/// after their name) must never produce signature help.
+fn is_block_or_decl_keyword(kw: &str) -> bool {
+    matches!(
+        kw,
+        "if" | "while"
+            | "for"
+            | "when"
+            | "catch"
+            | "fun"
+            | "class"
+            | "interface"
+            | "object"
+            | "enum"
+            | "annotation"
+            | "companion"
+            | "constructor"
+            | "init"
+            | "get"
+            | "set"
+            | "try"
+            | "else"
+            | "finally"
+            | "do"
+            | "override"
+            | "private"
+            | "public"
+            | "internal"
+            | "protected"
+            | "suspend"
+            | "inline"
+            | "data"
+            | "sealed"
+            | "abstract"
+            | "open"
+    )
+}
+
+/// True when `chain` (ending at `chain_end`) names a block header or declaration.
+fn is_block_or_decl_chain(before: &str, chain_end: usize, chain: &[String]) -> bool {
+    let last = chain.last().map(String::as_str).unwrap_or("");
+    if is_block_or_decl_keyword(last) {
+        return true;
+    }
+    let start = chain_start_before(before, chain_end);
+    match token_before(before, start) {
+        Some((s, e)) => {
+            let prev = &before[s..e];
+            is_block_or_decl_keyword(prev) || prev == ":"
+        }
+        None => false,
+    }
 }
 
 /// True when a `>` closing the speculative generic list opened before `from` still appears

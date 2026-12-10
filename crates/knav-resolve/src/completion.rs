@@ -678,13 +678,13 @@ fn find_smart_cast_for_completion<'a>(
     best
 }
 
-/// Returns true if `cursor_byte` is inside a `//` comment, `/* */` block comment, or plain string
-/// literal (returning false for Kotlin `$ident` / `${...}` interpolations so completion works there).
-pub(crate) fn is_inside_comment_or_plain_string(
+/// Lexes `text` up to `cursor_byte` and reports `(inside_comment, inside_plain_string)`.
+/// Kotlin `${...}` interpolation is code, not string, and `$ident` templates are not plain strings.
+fn lexical_context(
     text: &str,
     cursor_byte: u32,
     lang: SourceLanguage,
-) -> bool {
+) -> (bool, bool) {
     let end = (cursor_byte as usize).min(text.len());
     let bytes = &text.as_bytes()[..end];
     let mut i = 0usize;
@@ -849,23 +849,38 @@ pub(crate) fn is_inside_comment_or_plain_string(
         i += 1;
     }
 
-    if in_line_comment || block_depth > 0 {
-        return true;
-    }
-    if (in_string || in_triple_string) && interp_brace_depth == 0 {
+    let in_comment = in_line_comment || block_depth > 0;
+    let in_plain_string = if (in_string || in_triple_string) && interp_brace_depth == 0 {
         // Allow Kotlin `$ident` string template completion
+        let mut is_template = false;
         if lang == SourceLanguage::Kotlin {
             let mut j = bytes.len();
             while j > 0 && is_ident_byte(bytes[j - 1]) {
                 j -= 1;
             }
-            if j > 0 && bytes[j - 1] == b'$' {
-                return false;
-            }
+            is_template = j > 0 && bytes[j - 1] == b'$';
         }
-        return true;
-    }
-    false
+        !is_template
+    } else {
+        false
+    };
+    (in_comment, in_plain_string)
+}
+
+/// Returns true if `cursor_byte` is inside a `//` comment, `/* */` block comment, or plain string
+/// literal (returning false for Kotlin `$ident` / `${...}` interpolations so completion works there).
+pub(crate) fn is_inside_comment_or_plain_string(
+    text: &str,
+    cursor_byte: u32,
+    lang: SourceLanguage,
+) -> bool {
+    let (in_comment, in_plain_string) = lexical_context(text, cursor_byte, lang);
+    in_comment || in_plain_string
+}
+
+/// Returns true if `cursor_byte` is inside a `//` or `/* */` comment (strings are not comments).
+pub(crate) fn is_inside_comment(text: &str, cursor_byte: u32, lang: SourceLanguage) -> bool {
+    lexical_context(text, cursor_byte, lang).0
 }
 
 fn needs_code_mask(bytes: &[u8]) -> bool {
