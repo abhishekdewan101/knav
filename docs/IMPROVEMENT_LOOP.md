@@ -123,3 +123,11 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   delegation sites were missing from references; newpipe I1 failures 2 -> 1). Completion
   top1 rose 8-13pp on most repos after the ranking fixes; all 12 corpus repos + NIA +
   synth pass gate + ratchet after re-recording.
+
+- 2026-12-10 (iteration 5 DONE, improvements-v8): merged #102 (Java -> Kotlin synthetic
+  accessor mirroring; most cases already worked), #121/#132/#133 (stub generics fixed;
+  type-parameter field and suspend type were already fixed, hermetic tests added),
+  #113/#131 (star projections and generic call-result substitution; exact repros already
+  passed, remaining acceptance gaps fixed), #107/#108/#109 (rename capture check,
+  extension-property imports, secondary-ctor named args). NIA 86.99; all 12 corpus repos
+  + synth pass gate + ratchet.
