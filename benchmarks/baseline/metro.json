@@ -8,23 +8,23 @@
     "decls": 20758,
     "binary_classes": 31676,
     "android_resources": 20,
-    "cold_index_ms": 1540.75,
-    "warm_index_ms": 345.77,
-    "rss_mb": 345.91,
+    "cold_index_ms": 1375.99,
+    "warm_index_ms": 338.85,
+    "rss_mb": 339.88,
     "resolution": {
       "total_occurrences": 296585,
-      "resolved_total": 237867,
-      "resolution_pct": 80.2,
-      "workspace_hits": 108253,
+      "resolved_total": 238439,
+      "resolution_pct": 80.39,
+      "workspace_hits": 108257,
       "local_hits": 78139,
-      "binary_hits": 51454,
+      "binary_hits": 52022,
       "android_res_hits": 21,
       "type_refs_total": 44614,
       "type_refs_resolved": 32352,
       "calls_total": 35973,
-      "calls_resolved": 27724,
+      "calls_resolved": 28062,
       "member_refs_total": 85148,
-      "member_refs_resolved": 64281,
+      "member_refs_resolved": 64467,
       "top_unresolved": [
         [
           "assertThat",
@@ -76,7 +76,7 @@
         ],
         [
           "symbol",
-          423
+          421
         ],
         [
           "name",
@@ -115,18 +115,18 @@
         },
         "calls": {
           "total": 35567,
-          "resolved": 27318,
-          "pct": 76.81
+          "resolved": 27656,
+          "pct": 77.76
         },
         "members": {
           "total": 85144,
-          "resolved": 64277,
-          "pct": 75.49
+          "resolved": 64463,
+          "pct": 75.71
         },
         "named_args": {
           "total": 10734,
-          "resolved": 9900,
-          "pct": 92.23
+          "resolved": 9901,
+          "pct": 92.24
         },
         "refs": {
           "total": 29682,
@@ -135,13 +135,13 @@
         },
         "imports": {
           "total": 14816,
-          "resolved": 7248,
-          "pct": 48.92
+          "resolved": 7295,
+          "pct": 49.24
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 78.92,
+        "knav_score": 79.22,
         "bottleneck": 71.15,
         "bottleneck_bucket": "types",
         "contributing_buckets": [
@@ -163,10 +163,10 @@
       "mrr": 0.698,
       "latency": {
         "count": 400,
-        "p50_ms": 0.547,
-        "p95_ms": 1.397,
-        "p99_ms": 2.094,
-        "max_ms": 6.528
+        "p50_ms": 0.544,
+        "p95_ms": 1.408,
+        "p99_ms": 2.099,
+        "max_ms": 6.489
       },
       "sample_misses": [
         "SimpleRef:symbol (prefix=sym)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.053,
-      "p95_ms": 1.556,
-      "p99_ms": 1.981,
-      "max_ms": 2.481
+      "p50_ms": 0.054,
+      "p95_ms": 1.564,
+      "p99_ms": 2.06,
+      "max_ms": 2.396
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.323,
-      "p95_ms": 12.333,
-      "p99_ms": 26.944,
-      "max_ms": 40.101
+      "p50_ms": 0.308,
+      "p95_ms": 12.564,
+      "p99_ms": 27.168,
+      "max_ms": 39.297
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.054,
-      "p95_ms": 0.389,
-      "p99_ms": 0.743,
-      "max_ms": 1.272
+      "p95_ms": 0.409,
+      "p99_ms": 0.769,
+      "max_ms": 1.321
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.8,
-      "p95_ms": 1.333,
-      "p99_ms": 1.421,
-      "max_ms": 1.523
+      "p50_ms": 0.782,
+      "p95_ms": 1.322,
+      "p99_ms": 1.465,
+      "max_ms": 1.536
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.032,
-      "p95_ms": 0.146,
-      "p99_ms": 0.239,
-      "max_ms": 0.27
+      "p50_ms": 0.031,
+      "p95_ms": 0.143,
+      "p99_ms": 0.231,
+      "max_ms": 0.249
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 1.395,
-      "p95_ms": 7.397,
-      "p99_ms": 14.266,
-      "max_ms": 20.943
+      "p50_ms": 1.393,
+      "p95_ms": 7.26,
+      "p99_ms": 14.433,
+      "max_ms": 20.814
     },
     "invariants": {
       "invariants": [
@@ -241,12 +241,9 @@
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 58,
+          "passed": 60,
           "total": 60,
-          "failures": [
-            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/transformers/BindingContainerTransformer.kt: `expectAsOrNull` missing=1 checked=86 first=compiler/src/main/kotlin/dev/zacsweers/metro/compiler/util.kt:39:44",
-            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/transformers/CreateGraphTransformer.kt: `expectAsOrNull` missing=1 checked=86 first=compiler/src/main/kotlin/dev/zacsweers/metro/compiler/util.kt:39:44"
-          ],
+          "failures": [],
           "notes": [
             "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/IrContextualTypeKey.kt: hit cap reached (500) while checking `type`",
             "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/IrPriorityProcessing.kt: hit cap reached (500) while checking `ir`",
@@ -285,7 +282,7 @@
     },
     "seed": 0,
     "sample_fingerprint": "1b94835281259c37",
-    "completion_fingerprint": "d95e74183690a128",
+    "completion_fingerprint": "70b5ed56a8e771d0",
     "correctness_fingerprint": "2ac1aff220ff21c3",
     "machine": "aarch64/macos/Apple M1 Max"
   }

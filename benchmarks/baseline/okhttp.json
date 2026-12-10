@@ -8,23 +8,23 @@
     "decls": 13116,
     "binary_classes": 29806,
     "android_resources": 7,
-    "cold_index_ms": 1310.48,
-    "warm_index_ms": 240.62,
-    "rss_mb": 254.03,
+    "cold_index_ms": 1344.73,
+    "warm_index_ms": 241.37,
+    "rss_mb": 251.97,
     "resolution": {
       "total_occurrences": 165623,
-      "resolved_total": 143509,
-      "resolution_pct": 86.65,
-      "workspace_hits": 80612,
+      "resolved_total": 143790,
+      "resolution_pct": 86.82,
+      "workspace_hits": 80599,
       "local_hits": 27392,
-      "binary_hits": 35505,
+      "binary_hits": 35799,
       "android_res_hits": 0,
       "type_refs_total": 21231,
       "type_refs_resolved": 17647,
       "calls_total": 21819,
-      "calls_resolved": 14941,
+      "calls_resolved": 14951,
       "member_refs_total": 55606,
-      "member_refs_resolved": 46213,
+      "member_refs_resolved": 46477,
       "top_unresolved": [
         [
           "assertThat",
@@ -115,13 +115,13 @@
         },
         "calls": {
           "total": 21783,
-          "resolved": 14905,
-          "pct": 68.42
+          "resolved": 14915,
+          "pct": 68.47
         },
         "members": {
           "total": 55599,
-          "resolved": 46206,
-          "pct": 83.11
+          "resolved": 46470,
+          "pct": 83.58
         },
         "named_args": {
           "total": 4568,
@@ -130,19 +130,19 @@
         },
         "refs": {
           "total": 26442,
-          "resolved": 25909,
-          "pct": 97.98
+          "resolved": 25911,
+          "pct": 97.99
         },
         "imports": {
           "total": 8811,
-          "resolved": 7127,
-          "pct": 80.89
+          "resolved": 7132,
+          "pct": 80.94
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 83.39,
-        "bottleneck": 68.42,
+        "knav_score": 83.52,
+        "bottleneck": 68.47,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
           "types",
@@ -163,10 +163,10 @@
       "mrr": 0.826,
       "latency": {
         "count": 400,
-        "p50_ms": 0.31,
-        "p95_ms": 0.722,
-        "p99_ms": 0.927,
-        "max_ms": 1.133
+        "p50_ms": 0.317,
+        "p95_ms": 0.721,
+        "p99_ms": 0.928,
+        "max_ms": 1.093
       },
       "sample_misses": [
         "MemberAccess:name (prefix=na)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.04,
-      "p95_ms": 0.422,
-      "p99_ms": 1.806,
-      "max_ms": 2.452
+      "p50_ms": 0.041,
+      "p95_ms": 0.431,
+      "p99_ms": 1.758,
+      "max_ms": 2.462
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.189,
-      "p95_ms": 3.588,
-      "p99_ms": 10.469,
-      "max_ms": 25.79
+      "p50_ms": 0.174,
+      "p95_ms": 3.841,
+      "p99_ms": 10.017,
+      "max_ms": 26.213
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.019,
-      "p95_ms": 0.186,
-      "p99_ms": 0.305,
-      "max_ms": 0.433
+      "p95_ms": 0.184,
+      "p99_ms": 0.314,
+      "max_ms": 0.434
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.544,
-      "p95_ms": 0.876,
-      "p99_ms": 0.987,
-      "max_ms": 1.185
+      "p50_ms": 0.538,
+      "p95_ms": 0.839,
+      "p99_ms": 0.992,
+      "max_ms": 1.22
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.021,
-      "p95_ms": 0.144,
-      "p99_ms": 0.151,
-      "max_ms": 0.161
+      "p95_ms": 0.146,
+      "p99_ms": 0.152,
+      "max_ms": 0.166
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.637,
-      "p95_ms": 3.091,
-      "p99_ms": 9.516,
-      "max_ms": 10.108
+      "p50_ms": 0.618,
+      "p95_ms": 3.181,
+      "p99_ms": 9.558,
+      "max_ms": 9.812
     },
     "invariants": {
       "invariants": [
@@ -241,12 +241,9 @@
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 58,
+          "passed": 60,
           "total": 60,
-          "failures": [
-            "mockwebserver/src/main/kotlin/mockwebserver3/MockWebServer.kt: `Http2Stream` missing=1 checked=39 first=okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/http2/Http2Stream.kt:571:11",
-            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/cache/DiskLruCache.kt: `DiskLruCache` missing=11 checked=72 first=okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/cache/DiskLruCache.kt:190:26"
-          ],
+          "failures": [],
           "notes": [
             "mockwebserver/src/main/kotlin/mockwebserver3/MockWebServer.kt: hit cap reached (500) while checking `connection`",
             "mockwebserver/src/test/java/mockwebserver3/MockWebServerTest.kt: hit cap reached (500) while checking `server`",
@@ -281,8 +278,8 @@
     },
     "seed": 0,
     "sample_fingerprint": "80959fce18ad77b0",
-    "completion_fingerprint": "61fabd0d46534ae4",
-    "correctness_fingerprint": "6ffe64775add5a0d",
+    "completion_fingerprint": "26cd942e2c783343",
+    "correctness_fingerprint": "897c14589f92e5d5",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

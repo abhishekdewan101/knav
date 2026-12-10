@@ -8,9 +8,9 @@
     "decls": 4040,
     "binary_classes": 14227,
     "android_resources": 249,
-    "cold_index_ms": 388.77,
-    "warm_index_ms": 159.38,
-    "rss_mb": 125.19,
+    "cold_index_ms": 401.81,
+    "warm_index_ms": 156.07,
+    "rss_mb": 116.81,
     "resolution": {
       "total_occurrences": 13998,
       "resolved_total": 13998,
@@ -81,10 +81,10 @@
       "mrr": 0.985,
       "latency": {
         "count": 400,
-        "p50_ms": 0.135,
-        "p95_ms": 0.281,
-        "p99_ms": 0.351,
-        "max_ms": 0.384
+        "p50_ms": 0.133,
+        "p95_ms": 0.275,
+        "p99_ms": 0.347,
+        "max_ms": 0.431
       },
       "sample_misses": [
         "MemberCall:toString (prefix=toS)",
@@ -98,44 +98,44 @@
     "definition": {
       "count": 250,
       "p50_ms": 0.002,
-      "p95_ms": 0.073,
-      "p99_ms": 0.176,
-      "max_ms": 1.376
+      "p95_ms": 0.072,
+      "p99_ms": 0.215,
+      "max_ms": 1.402
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.065,
-      "p95_ms": 3.465,
-      "p99_ms": 23.558,
-      "max_ms": 24.02
+      "p50_ms": 0.063,
+      "p95_ms": 3.525,
+      "p99_ms": 23.767,
+      "max_ms": 23.982
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.001,
-      "p95_ms": 0.019,
+      "p95_ms": 0.018,
       "p99_ms": 0.022,
-      "max_ms": 0.024
+      "max_ms": 0.026
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.056,
-      "p95_ms": 0.085,
-      "p99_ms": 0.108,
-      "max_ms": 0.108
+      "p50_ms": 0.054,
+      "p95_ms": 0.081,
+      "p99_ms": 0.101,
+      "max_ms": 0.101
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.001,
-      "p95_ms": 0.006,
-      "p99_ms": 0.008,
-      "max_ms": 0.013
+      "p50_ms": 0.002,
+      "p95_ms": 0.005,
+      "p99_ms": 0.007,
+      "max_ms": 0.017
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.141,
-      "p95_ms": 0.262,
-      "p99_ms": 0.275,
-      "max_ms": 0.333
+      "p50_ms": 0.14,
+      "p95_ms": 0.258,
+      "p99_ms": 0.267,
+      "max_ms": 0.362
     },
     "invariants": {
       "invariants": [
@@ -148,20 +148,9 @@
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 27,
+          "passed": 60,
           "total": 60,
-          "failures": [
-            "core/mod1/src/main/kotlin/com/synth/core/mod1/Util1_0.kt: `repo` missing=22 checked=100 first=core/mod0/src/main/kotlin/com/synth/core/mod0/Util0_0.kt:2:28",
-            "core/mod13/src/main/kotlin/com/synth/core/mod13/Util13_3.kt: `repo` missing=74 checked=100 first=core/mod10/src/main/kotlin/com/synth/core/mod10/Util10_0.kt:2:29",
-            "core/mod15/src/main/kotlin/com/synth/core/mod15/Util15_3.kt: `fetchItems` missing=40 checked=58 first=core/mod10/src/main/kotlin/com/synth/core/mod10/Model10.kt:5:16",
-            "core/mod16/src/main/kotlin/com/synth/core/mod16/Util16_5.kt: `fetchItems` missing=42 checked=58 first=core/mod10/src/main/kotlin/com/synth/core/mod10/Model10.kt:5:16",
-            "core/mod18/src/main/kotlin/com/synth/core/mod18/Model18.kt: `title` missing=78 checked=100 first=core/mod10/src/main/kotlin/com/synth/core/mod10/Model10.kt:2:40",
-            "core/mod18/src/main/kotlin/com/synth/core/mod18/Util18_3.kt: `repo` missing=76 checked=100 first=core/mod10/src/main/kotlin/com/synth/core/mod10/Util10_0.kt:2:29",
-            "core/mod24/src/main/kotlin/com/synth/core/mod24/Util24_3.kt: `repo` missing=76 checked=100 first=core/mod10/src/main/kotlin/com/synth/core/mod10/Util10_0.kt:2:29",
-            "core/mod26/src/main/kotlin/com/synth/core/mod26/Util26_0.kt: `fetchItems` missing=42 checked=58 first=core/mod10/src/main/kotlin/com/synth/core/mod10/Model10.kt:5:16",
-            "core/mod26/src/main/kotlin/com/synth/core/mod26/Util26_2.kt: `repo` missing=76 checked=100 first=core/mod10/src/main/kotlin/com/synth/core/mod10/Util10_0.kt:2:29",
-            "core/mod27/src/main/kotlin/com/synth/core/mod27/Util27_5.kt: `repo` missing=76 checked=100 first=core/mod10/src/main/kotlin/com/synth/core/mod10/Util10_0.kt:2:29"
-          ],
+          "failures": [],
           "notes": []
         },
         {

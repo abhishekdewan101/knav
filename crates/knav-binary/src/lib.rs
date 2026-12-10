@@ -458,7 +458,7 @@ struct CachedJarDataRef<'a> {
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 20;
+const CACHE_FORMAT_VERSION: u32 = 21;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -1705,6 +1705,8 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                 // Reified inline functions are generic by construction. Requiring an undeclared
                 // type variable keeps private non-generic implementation helpers out of the index
                 // while still materializing `assertFailsWith<T>`, `assertIs<T>`, `enumValues<T>`.
+                // A non-generic `inline` function (`@InlineOnly`, e.g. `Appendable.appendLine`) is
+                // public API too and has no JVM forwarder, so `isInline` also admits it (#159).
                 let mut sig_parts: Vec<&str> = Vec::new();
                 if let Some(r) = kf.receiver_type.as_deref() {
                     sig_parts.push(r);
@@ -1717,6 +1719,7 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                 // function declares type parameters, or its signature mentions a type variable
                 // inherited from the enclosing generic scope.
                 if kf.type_params.is_empty()
+                    && !kf.is_inline
                     && collect_stub_type_params(&sig_parts, &kf.type_params).is_empty()
                 {
                     continue;
@@ -3309,6 +3312,7 @@ mod tests {
                 })
                 .collect(),
             is_suspend: false,
+            is_inline: false,
             type_params: Vec::new(),
             is_public: true,
             is_protected: false,
@@ -4172,6 +4176,45 @@ mod tests {
                 "androidx.compose.foundation.layout.RowScope.() -> kotlin.Unit"
             ),
             "RowScope.() -> Unit"
+        );
+    }
+
+    #[test]
+    fn indexes_inline_only_facade_members_from_metadata() {
+        // #159: `Appendable.appendLine` is `@InlineOnly` - a private static synthetic JVM
+        // method with no public forwarder - and it is NOT generic, so the metadata
+        // materialization loop must index it from `@Metadata` alone.
+        let Some(jar) = cached_kotlin_jar("kotlin-stdlib") else {
+            return;
+        };
+        let idx = BinaryIndex::build(&[(jar, None)], None, None);
+
+        // Guard: `append` from the same facade is generic and already materialized.
+        assert!(
+            idx.lookup_facade_by_name("append")
+                .iter()
+                .any(|(c, _)| &*c.fqn == "kotlin.text.StringsKt__AppendableKt"),
+            "expected Appendable.append in kotlin-stdlib FileFacade"
+        );
+
+        let append_line = idx.lookup_facade_by_name("appendLine");
+        let summary: Vec<(&str, Option<&str>)> = append_line
+            .iter()
+            .map(|(c, m)| (&*c.fqn, m.receiver_type.as_deref()))
+            .collect();
+        assert!(
+            append_line
+                .iter()
+                .any(|(c, m)| &*c.fqn == "kotlin.text.StringsKt__AppendableKt"
+                    && m.receiver_type
+                        .as_deref()
+                        .map_or(false, |r| r.contains("Appendable"))),
+            "expected Appendable.appendLine in kotlin-stdlib FileFacade, got {summary:?}"
+        );
+        assert!(
+            !idx.lookup_facade_member("kotlin.text", "appendLine")
+                .is_empty(),
+            "expected kotlin.text.appendLine in the package facade index"
         );
     }
 }

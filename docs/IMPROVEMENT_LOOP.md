@@ -76,3 +76,22 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   instead of raw passes. Gate green on main.
 - 2026-12-10 (iteration 1, this doc): baselines re-recorded; next wave targets #167,
   #165, the members cluster (#171/#172/#175), and a binary facade issue.
+- 2026-12-10 (iteration 1 DONE, improvements-v4): merged #167 (I2 oracle file identity -
+  eliminated ALL I2 false failures: synth 27/60 -> 60/60, NIA 59/60 -> 60/60), #165
+  (this@Label label-only span, WORKSPACE_CACHE_VERSION 21), #159 (inline metadata facade
+  functions, CACHE_FORMAT_VERSION 21), #171/#172/#175 (receiver-lambda scopes) plus a
+  follow-up ae8c9a7 fixing a catchup calls regression those introduced. Scores: NIA
+  86.56 -> 86.97, arrow 78.58 -> 80.98, catchup 85.88 -> 86.37, every repo up or flat.
+  Baselines re-recorded (monotone; two within-tolerance completion dips on arrow/
+  duckduckgo, 1 sample each).
+
+## Lessons
+
+- Sharing one CARGO_TARGET_DIR between the main checkout and worktrees/bisects poisons
+  fingerprints: a stale rlib can make `cargo build --release` fail while
+  `cargo build --release -p X` succeeds. After any worktree/bisect build run
+  `cargo clean -p <crate>` (or use a separate target dir for bisects), and when the target
+  dir misbehaves do a full `cargo clean` once rather than chasing variants.
+- Always `git cat-file -t <sha>` before trusting an agent's reported commit.
+- The I2 oracle false-failure class was invisible in the pass-count ratchet because the
+  failures were deterministic; only fixing the measurement revealed it.

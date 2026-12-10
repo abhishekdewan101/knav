@@ -1618,6 +1618,23 @@ fun h(r: IntRange) = r
         }
     }
 
+    /// Like [`resolve_ws`] but in Strict mode (the mode used by references / rename), so a
+    /// Lenient-only name fallback can never make a scoping test pass spuriously.
+    fn resolve_ws_strict(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        line: u32,
+        col: u32,
+        expected: &str,
+    ) {
+        match resolve_at_with_mode(idx, fid, line, col, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, expected, "wrong target at {line}:{col}")
+            }
+            other => panic!("expected {expected} at {line}:{col}, got {other:?}"),
+        }
+    }
+
     /// #49 / #104: `apply`, `run` and `with` introduce workspace receivers as implicit dispatch
     /// scopes, for both regular members and member extensions.
     #[test]
@@ -1654,6 +1671,163 @@ fun use(h: Host) {
         resolve_ws(&idx, fid, 13, 8, "p.Host.member");
         resolve_ws(&idx, fid, 16, 8, "p.Host.member");
         resolve_ws(&idx, fid, 17, 8, "p.extMember");
+    }
+
+    /// #171: `this` inside a receiver lambda must be the innermost lambda receiver, so
+    /// `this.member()` resolves exactly like the unqualified `member()`.
+    #[test]
+    fn this_in_receiver_lambda_resolves_to_lambda_receiver() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Host {
+    fun member(): Int = 1
+}
+fun Host.extMember(): Int = 2
+
+fun use(h: Host) {
+    h.apply {
+        member()
+        this.member()
+        this.extMember()
+    }
+    with(h) {
+        this.member()
+    }
+}
+
+class A { fun member(): Int = 1 }
+class Outer {
+    fun member(): Int = 2
+    fun use(a: A) {
+        a.apply { this.member() }
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 10, 13, "p.Host.member");
+        resolve_ws_strict(&idx, fid, 11, 13, "p.extMember");
+        resolve_ws_strict(&idx, fid, 14, 13, "p.Host.member");
+        // The lambda receiver (`A`) shadows the enclosing class (`Outer`) for `this`.
+        resolve_ws_strict(&idx, fid, 22, 23, "p.A.member");
+    }
+
+    /// #172: a lambda argument must use the parameter it is actually bound to (named or
+    /// positional), not the callee's last parameter.
+    #[test]
+    fn lambda_argument_scope_uses_bound_parameter_not_last() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class A { fun a(): Int = 1 }
+class B { fun b(): Int = 2 }
+
+fun both(first: A.() -> Unit, second: B.() -> Unit) {}
+
+fun use() {
+    both(first = { a() })
+    both(second = { b() })
+    both({ a() }, { b() })
+}
+
+fun take(first: (A) -> Unit, second: (Int) -> Unit) {}
+fun use2() {
+    take(first = { x -> x.a() }, second = { n -> })
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 8, 19, "p.A.a");
+        resolve_ws_strict(&idx, fid, 9, 20, "p.B.b");
+        resolve_ws_strict(&idx, fid, 10, 11, "p.A.a");
+        resolve_ws_strict(&idx, fid, 10, 20, "p.B.b");
+        resolve_ws_strict(&idx, fid, 15, 26, "p.A.a");
+    }
+
+    /// Follow-up to #175: a trailing receiver lambda of a workspace function must keep the
+    /// callee's last parameter as its receiver, normalized in the declaration's scope. The
+    /// caller imports only `buildMarkdown`, never `Document`, so normalizing the receiver at
+    /// the call site loses it (`MarkdownDSL.buildMarkdown { text(...) }` in catchup).
+    #[test]
+    fn trailing_receiver_lambda_of_workspace_function_is_dispatch_scope() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/dsl/Dsl.kt",
+                r#"package p.dsl
+
+class Document {
+    fun text(t: String) {}
+    fun newline(count: Int = 1) {}
+    fun h4(text: String) {}
+    fun codeBlock(text: String, language: String = "") {}
+    fun link(url: String, text: String) {}
+}
+inline fun buildMarkdown(init: Document.() -> Unit): String {
+    val d = Document()
+    d.init()
+    return ""
+}
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/ui/Use.kt",
+                r#"package p.ui
+
+import p.dsl.buildMarkdown
+
+fun use() {
+    buildMarkdown {
+        text("x")
+        newline(2)
+        h4("d")
+        codeBlock("c")
+        link("u", "t")
+    }
+}
+"#,
+            ),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/ui/Use.kt"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 6, 8, "p.dsl.Document.text");
+        resolve_ws_strict(&idx, fid, 7, 8, "p.dsl.Document.newline");
+        resolve_ws_strict(&idx, fid, 8, 8, "p.dsl.Document.h4");
+        resolve_ws_strict(&idx, fid, 9, 8, "p.dsl.Document.codeBlock");
+        resolve_ws_strict(&idx, fid, 10, 8, "p.dsl.Document.link");
+    }
+
+    /// #175: a lambda receiver declared in the function type of a parameter or property is a
+    /// dispatch scope even when the callee is not a workspace function declaration.
+    #[test]
+    fn declared_receiver_function_type_is_dispatch_scope() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Scope { fun member(): Int = 1 }
+
+fun runBlock(block: Scope.() -> Unit) {
+    block { member() }
+}
+
+fun declare() {
+    val content: Scope.() -> Unit = { member() }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 5, 12, "p.Scope.member");
+        resolve_ws_strict(&idx, fid, 9, 38, "p.Scope.member");
     }
 
     /// Regression: the `with(x)` dispatch receiver must come from `x`, not from the last
@@ -3260,6 +3434,8 @@ fun String.ext(): String = this@ext
 
         // Both the bare `this@Outer` and the `this@Outer` qualifier of `this@Outer.member`
         // are emitted as occurrences with a span covering exactly `this@Outer`.
+        // Both the bare `this@Outer` and the `this@Outer` qualifier of `this@Outer.member`
+        // are emitted as occurrences whose span covers only the label `Outer` (#165).
         let outer_spans: Vec<_> = idx
             .file(fid)
             .summary
@@ -3269,6 +3445,14 @@ fun String.ext(): String = this@ext
             .map(|o| o.span)
             .collect();
         assert_eq!(outer_spans.len(), 2, "expected bare + qualified this@Outer");
+        for span in &outer_spans {
+            let text = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/A.kt")).unwrap();
+            assert_eq!(
+                &text[span.start_byte as usize..span.end_byte as usize],
+                "Outer",
+                "labeled this occurrence must span only the label"
+            );
+        }
 
         let (line, col) = occ_pos(
             &idx,
@@ -3289,14 +3473,10 @@ fun String.ext(): String = this@ext
         let edits = plan_rename(&idx, fid, line, col, "Renamed").expect("rename Outer");
         for span in &outer_spans {
             assert!(
-                edits.iter().any(|e| e.span.start_byte == span.start_byte + "this@".len() as u32
-                    && e.span.end_byte == span.end_byte
-                    && e.new_text == "Renamed"),
-                "rename must replace only the label of this@Outer: {edits:?}"
-            );
-            assert!(
-                !edits.iter().any(|e| e.span == *span),
-                "rename replaced the whole this@Outer instead of just the label: {edits:?}"
+                edits
+                    .iter()
+                    .any(|e| e.span == *span && e.new_text == "Renamed"),
+                "rename must replace exactly the label of this@Outer: {edits:?}"
             );
         }
 
@@ -3324,10 +3504,85 @@ fun String.ext(): String = this@ext
         );
         let eedits = plan_rename(&idx, fid, eline, ecol, "ext2").expect("rename ext");
         assert!(
-            eedits.iter().any(|e| e.span.start_byte == ext_span.start_byte + "this@".len() as u32
-                && e.span.end_byte == ext_span.end_byte
-                && e.new_text == "ext2"),
-            "rename must replace only the label of this@ext: {eedits:?}"
+            eedits
+                .iter()
+                .any(|e| e.span == ext_span && e.new_text == "ext2"),
+            "rename must replace exactly the label of this@ext: {eedits:?}"
+        );
+    }
+
+    /// #165 (NowInAndroid): `this@Outer` inside a MEMBER EXTENSION of `Outer` (the
+    /// `Synchronizer` shape) must belong to `Outer`'s references and rename only its label.
+    #[test]
+    fn labeled_this_in_member_extension_is_referenced() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+interface Synchronizer {
+    suspend fun Syncable.sync() = this@sync.syncWith(this@Synchronizer)
+}
+interface Syncable {
+    suspend fun syncWith(synchronizer: Synchronizer): Boolean
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+
+        let label_span = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "this@Synchronizer")
+            .map(|o| o.span)
+            .expect("this@Synchronizer occurrence");
+        // The occurrence span is the label itself, not the `this@` syntax: references and
+        // rename both target it, matching the completeness oracle's word hit (#165).
+        let src = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/A.kt")).unwrap();
+        assert_eq!(
+            &src[label_span.start_byte as usize..label_span.end_byte as usize],
+            "Synchronizer",
+            "this@Synchronizer occurrence must span only the label"
+        );
+
+        // It Strict-resolves to the interface...
+        match resolve_occ(
+            &idx,
+            fid,
+            "this@Synchronizer",
+            Some(knav_syntax::OccKind::SimpleRef),
+            None,
+            0,
+            ResolveMode::Strict,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Synchronizer")
+            }
+            other => panic!("this@Synchronizer unresolved in Strict mode: {other:?}"),
+        }
+
+        // ...and references/rename on the interface must include it.
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "Synchronizer",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let refs = find_references(&idx, fid, line, col, true);
+        assert!(
+            refs.iter().any(|r| r.span == label_span),
+            "references missed this@Synchronizer at {label_span:?}: {refs:?}"
+        );
+        let edits = plan_rename(&idx, fid, line, col, "Sync").expect("rename Synchronizer");
+        assert!(
+            edits
+                .iter()
+                .any(|e| e.span == label_span && e.new_text == "Sync"),
+            "rename must replace exactly the label of this@Synchronizer: {edits:?}"
         );
     }
 
@@ -4093,7 +4348,8 @@ fun String.ext(): String = this@ext
                     .unwrap_or_else(|e| panic!("prepare rename at {label} failed: {e}"));
             assert!(matches!(target, ResolvedTarget::WorkspaceDecl(_)));
             assert_eq!(placeholder, decl);
-            assert_eq!(span.start_byte, use_span.start_byte + "this@".len() as u32);
+            // The occurrence span is the label itself, so prepareRename reports it unchanged.
+            assert_eq!(span.start_byte, use_span.start_byte);
             assert_eq!(span.end_byte, use_span.end_byte);
 
             let edits = plan_rename(&idx, fid, use_span.start_line, use_span.start_col, new_name)
@@ -4105,14 +4361,14 @@ fun String.ext(): String = this@ext
                 "rename from {label} dropped the declaration edit: {edits:?}"
             );
             assert!(
-                edits.iter().any(|e| e.span.start_byte
-                    == use_span.start_byte + "this@".len() as u32
-                    && e.span.end_byte == use_span.end_byte
-                    && e.new_text == new_name),
+                edits
+                    .iter()
+                    .any(|e| e.span == use_span && e.new_text == new_name),
                 "rename from {label} must rewrite only the label suffix: {edits:?}"
             );
             assert!(
-                !edits.iter().any(|e| e.span == use_span),
+                !edits.iter().any(|e| e.span.start_byte < use_span.start_byte
+                    && e.span.end_byte >= use_span.end_byte),
                 "rename from {label} replaced the whole occurrence: {edits:?}"
             );
         }

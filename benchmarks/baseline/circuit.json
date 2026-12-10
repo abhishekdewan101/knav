@@ -8,23 +8,23 @@
     "decls": 6269,
     "binary_classes": 48603,
     "android_resources": 101,
-    "cold_index_ms": 2054.98,
-    "warm_index_ms": 375.41,
-    "rss_mb": 330.03,
+    "cold_index_ms": 2063.08,
+    "warm_index_ms": 377.85,
+    "rss_mb": 328.42,
     "resolution": {
       "total_occurrences": 68005,
-      "resolved_total": 59001,
-      "resolution_pct": 86.76,
-      "workspace_hits": 27090,
+      "resolved_total": 59070,
+      "resolution_pct": 86.86,
+      "workspace_hits": 27084,
       "local_hits": 11231,
-      "binary_hits": 20604,
+      "binary_hits": 20679,
       "android_res_hits": 76,
       "type_refs_total": 11818,
       "type_refs_resolved": 10961,
       "calls_total": 10592,
-      "calls_resolved": 8163,
+      "calls_resolved": 8182,
       "member_refs_total": 14106,
-      "member_refs_resolved": 10413,
+      "member_refs_resolved": 10448,
       "top_unresolved": [
         [
           "onNodeWithTag",
@@ -115,34 +115,34 @@
         },
         "calls": {
           "total": 10403,
-          "resolved": 7974,
-          "pct": 76.65
+          "resolved": 7993,
+          "pct": 76.83
         },
         "members": {
           "total": 14104,
-          "resolved": 10411,
-          "pct": 73.82
+          "resolved": 10446,
+          "pct": 74.06
         },
         "named_args": {
           "total": 4403,
-          "resolved": 4081,
-          "pct": 92.69
+          "resolved": 4083,
+          "pct": 92.73
         },
         "refs": {
           "total": 9925,
-          "resolved": 9251,
-          "pct": 93.21
+          "resolved": 9258,
+          "pct": 93.28
         },
         "imports": {
           "total": 6754,
-          "resolved": 5725,
-          "pct": 84.76
+          "resolved": 5731,
+          "pct": 84.85
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 83.88,
-        "bottleneck": 73.82,
+        "knav_score": 83.99,
+        "bottleneck": 74.06,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -154,19 +154,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 299,
+      "top1_hits": 300,
       "top5_hits": 344,
       "any_hits": 347,
-      "top1_pct": 74.75,
+      "top1_pct": 75.0,
       "top5_pct": 86.0,
       "any_pct": 86.75,
-      "mrr": 0.8,
+      "mrr": 0.801,
       "latency": {
         "count": 400,
-        "p50_ms": 0.278,
-        "p95_ms": 0.536,
-        "p99_ms": 0.699,
-        "max_ms": 0.851
+        "p50_ms": 0.285,
+        "p95_ms": 0.538,
+        "p99_ms": 0.715,
+        "max_ms": 0.859
       },
       "sample_misses": [
         "MemberCall:asString (prefix=asS)",
@@ -189,44 +189,44 @@
     "definition": {
       "count": 250,
       "p50_ms": 0.039,
-      "p95_ms": 1.8,
-      "p99_ms": 2.498,
-      "max_ms": 2.821
+      "p95_ms": 1.832,
+      "p99_ms": 2.422,
+      "max_ms": 2.873
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.108,
-      "p95_ms": 1.854,
-      "p99_ms": 4.874,
-      "max_ms": 5.272
+      "p50_ms": 0.11,
+      "p95_ms": 1.781,
+      "p99_ms": 4.752,
+      "max_ms": 5.388
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.014,
-      "p95_ms": 0.084,
-      "p99_ms": 0.145,
-      "max_ms": 0.217
+      "p50_ms": 0.013,
+      "p95_ms": 0.081,
+      "p99_ms": 0.144,
+      "max_ms": 0.197
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.295,
-      "p95_ms": 0.494,
-      "p99_ms": 0.555,
-      "max_ms": 0.572
+      "p50_ms": 0.294,
+      "p95_ms": 0.514,
+      "p99_ms": 0.551,
+      "max_ms": 0.569
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.011,
-      "p95_ms": 0.041,
-      "p99_ms": 0.064,
-      "max_ms": 0.079
+      "p95_ms": 0.04,
+      "p99_ms": 0.063,
+      "max_ms": 0.076
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.864,
-      "p95_ms": 3.625,
-      "p99_ms": 5.33,
-      "max_ms": 6.306
+      "p50_ms": 0.869,
+      "p95_ms": 3.683,
+      "p99_ms": 5.505,
+      "max_ms": 6.225
     },
     "invariants": {
       "invariants": [
