@@ -29,6 +29,9 @@ struct VersionCatalog {
 pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     let catalog = parse_version_catalogs(root);
     let raw_modules = discover_module_dirs(root);
+    // Root `group = "..."` seeds the default Compose resources package
+    // (`<group>.<module>.generated.resources`).
+    let root_group = discover_root_group(root);
 
     // Build lookup tables for resolving `:core:data` AND type-safe `projects.core.data` accessors.
     let mut path_to_id: FxHashMap<String, ModuleId> = FxHashMap::default();
@@ -72,6 +75,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
                 &catalog,
                 &convention_plugins,
                 &build_constants,
+                root_group.as_deref(),
             )
         })
         .collect();
@@ -365,7 +369,10 @@ fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
             .into_iter()
             .filter_entry(|e| {
                 let n = e.file_name().to_string_lossy();
-                !matches!(n.as_ref(), "build" | ".gradle" | ".git" | "test" | "node_modules")
+                !matches!(
+                    n.as_ref(),
+                    "build" | ".gradle" | ".git" | "test" | "node_modules"
+                )
             })
             .flatten()
         {
@@ -437,8 +444,8 @@ fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
             if poisoned.contains(name) {
                 continue;
             }
-            let references_poisoned = ident_tokens_outside_strings(expr)
-                .any(|t| poisoned.contains(t));
+            let references_poisoned =
+                ident_tokens_outside_strings(expr).any(|t| poisoned.contains(t));
             if references_poisoned {
                 poisoned.insert(name.clone());
                 added = true;
@@ -768,6 +775,7 @@ fn parse_module(
     catalog: &VersionCatalog,
     convention_plugins: &FxHashMap<String, Vec<(String, bool)>>,
     build_constants: &FxHashMap<String, String>,
+    root_group: Option<&str>,
 ) -> (
     ModuleInfo,
     Option<u32>,
@@ -786,6 +794,7 @@ fn parse_module(
     let mut res_values: Vec<crate::ResValue> = Vec::new();
     let mut build_config_fields: Vec<String> = Vec::new();
     let mut view_binding = false;
+    let mut compose_package: Option<String> = None;
 
     if let Some(bf) = build_file {
         if let Ok(raw) = std::fs::read_to_string(&bf) {
@@ -826,6 +835,9 @@ fn parse_module(
             }
             if regex_view_binding().is_match(&text) {
                 view_binding = true;
+            }
+            if let Some(cap) = regex_compose_package().captures(&text) {
+                compose_package = Some(cap[1].to_string());
             }
             build_config_fields.sort();
             build_config_fields.dedup();
@@ -872,9 +884,7 @@ fn parse_module(
             // `apply false` only declares a plugin for subprojects and must not inject deps.
             let mut applied_ids: Vec<String> = regex_plugin_apply()
                 .captures_iter(&text)
-                .filter(|c| {
-                    !is_apply_false(&text, c.get(0).map(|m| m.end()).unwrap_or_default())
-                })
+                .filter(|c| !is_apply_false(&text, c.get(0).map(|m| m.end()).unwrap_or_default()))
                 .map(|c| c[1].to_string())
                 .collect();
             for cap in regex_plugin_alias().captures_iter(&text) {
@@ -937,6 +947,10 @@ fn parse_module(
     }
 
     let source_sets = discover_source_sets(dir, &mut is_android);
+    let compose_dirs = discover_compose_dirs(dir);
+    if !compose_dirs.is_empty() && compose_package.is_none() {
+        compose_package = Some(default_compose_package(root_group, gradle_path, dir));
+    }
     let mut deps: Vec<ModuleDep> = deps_set
         .into_iter()
         .map(|((target, is_test), is_api)| ModuleDep {
@@ -961,6 +975,8 @@ fn parse_module(
             res_values,
             build_config_fields,
             view_binding,
+            compose_resources_package: compose_package,
+            compose_resources_dirs: compose_dirs,
         },
         compile_sdk,
         coords,
@@ -1258,11 +1274,7 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
 
 /// Directories under a module that never represent a KMP source set.
 fn is_non_source_set_container(name: &str) -> bool {
-    name.starts_with('.')
-        || matches!(
-            name,
-            "src" | "build" | "gradle" | "target" | "node_modules"
-        )
+    name.starts_with('.') || matches!(name, "src" | "build" | "gradle" | "target" | "node_modules")
 }
 
 fn contains_source_file(dir: &Path) -> bool {
@@ -2143,14 +2155,107 @@ fn ident_tokens_outside_strings(expr: &str) -> impl Iterator<Item = &str> {
 fn regex_build_const() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"\bconst\s+val\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String\s*)?=")
-            .unwrap()
+        Regex::new(r"\bconst\s+val\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String\s*)?=").unwrap()
     })
 }
 
 fn regex_quoted_str() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r#"["']([^"']+)["']"#).unwrap())
+}
+
+fn regex_compose_package() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r#"packageOfResClass\s*(?:=\s*)?["']([A-Za-z0-9_.]+)["']"#).unwrap()
+    })
+}
+
+/// Root project `group = "..."` / `group '...'`, used as the Compose resources package prefix.
+pub(crate) fn discover_root_group(root: &Path) -> Option<String> {
+    let build_file = ["build.gradle.kts", "build.gradle"]
+        .iter()
+        .map(|f| root.join(f))
+        .find(|p| p.is_file())?;
+    let text = std::fs::read_to_string(build_file).ok()?;
+    let text = strip_comments(&text);
+    let re = Regex::new(r#"(?m)^\s*group\s*(?:=\s*)?["']([A-Za-z0-9_.\-]+)["']"#).ok()?;
+    re.captures(&text).map(|c| c[1].to_string())
+}
+
+/// `composeResources` directories for a module: the standard `src/<sourceSet>/composeResources`
+/// layout plus KMP source sets directly under the module root (`<sourceSet>/src/composeResources`).
+fn discover_compose_dirs(module_dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut add = |p: PathBuf| {
+        if p.is_dir() {
+            out.push(p);
+        }
+    };
+    add(module_dir.join("composeResources"));
+    if let Ok(entries) = std::fs::read_dir(module_dir.join("src")) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                add(entry.path().join("composeResources"));
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(module_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if p.is_dir() && !is_non_source_set_container(&name) && !is_nested_gradle_project(&p) {
+                add(p.join("src/composeResources"));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Compose Multiplatform's default `Res` package: `<group>.<module>.generated.resources`.
+fn default_compose_package(root_group: Option<&str>, gradle_path: &str, dir: &Path) -> String {
+    let module = gradle_path
+        .trim_start_matches(':')
+        .rsplit(':')
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.replace(['-', '_'], "_"))
+        .or_else(|| {
+            dir.file_name()
+                .map(|n| n.to_string_lossy().replace(['-', '_'], "_"))
+        })
+        .unwrap_or_else(|| "module".to_string());
+    match root_group.filter(|g| !g.is_empty()) {
+        Some(group) => format!("{group}.{module}.generated.resources"),
+        None => format!("{module}.generated.resources"),
+    }
+}
+
+/// Re-derive Compose resources package and directories for a module (used by the Tier-1 JSON
+/// loader, which may not export them).
+pub(crate) fn discover_compose_resources(
+    module_dir: &Path,
+    gradle_path: &str,
+    root_group: Option<&str>,
+) -> (Option<String>, Vec<PathBuf>) {
+    let dirs = discover_compose_dirs(module_dir);
+    let mut package = ["build.gradle.kts", "build.gradle"]
+        .iter()
+        .map(|f| module_dir.join(f))
+        .find(|p| p.is_file())
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|raw| {
+            let text = strip_comments(&raw);
+            regex_compose_package()
+                .captures(&text)
+                .map(|c| c[1].to_string())
+        });
+    if !dirs.is_empty() && package.is_none() {
+        package = Some(default_compose_package(root_group, gradle_path, module_dir));
+    }
+    (package, dirs)
 }
 
 fn regex_namespace() -> &'static Regex {
@@ -2346,9 +2451,7 @@ fn regex_dep_maven() -> &'static Regex {
 fn regex_res_value() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(
-            r#"resValue\s*(?:\(\s*)?["']([A-Za-z0-9_]+)["']\s*,\s*["']([^"']+)["']"#,
-        )
+        Regex::new(r#"resValue\s*(?:\(\s*)?["']([A-Za-z0-9_]+)["']\s*,\s*["']([^"']+)["']"#)
         .unwrap()
     })
 }
@@ -2356,9 +2459,7 @@ fn regex_res_value() -> &'static Regex {
 fn regex_build_config_field() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(
-            r#"buildConfigField\s*(?:\(\s*)?["']([^"']+)["']\s*,\s*["']([^"']+)["']"#,
-        )
+        Regex::new(r#"buildConfigField\s*(?:\(\s*)?["']([^"']+)["']\s*,\s*["']([^"']+)["']"#)
         .unwrap()
     })
 }
@@ -2591,11 +2692,7 @@ mod tests {
     fn nested_settings_only_build_root_sources_are_still_indexed() {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
-        std::fs::write(
-            root.join("settings.gradle.kts"),
-            r#"include(":parent")"#,
-        )
-        .unwrap();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":parent")"#).unwrap();
         let parent = root.join("parent");
         std::fs::create_dir_all(parent.join("src/main/kotlin")).unwrap();
         std::fs::write(parent.join("build.gradle.kts"), "").unwrap();
@@ -2640,7 +2737,11 @@ mod tests {
         )
         .unwrap();
         for (dir, build, manifest) in [
-            ("app", r#"android { namespace = APP_ID + ".feature" }"#, None),
+            (
+                "app",
+                r#"android { namespace = APP_ID + ".feature" }"#,
+                None,
+            ),
             ("qual", r#"android { namespace = Config.APP_ID }"#, None),
             (
                 "amb",
@@ -2652,7 +2753,11 @@ mod tests {
                 r#"android { namespace = "$APP_ID.feature" }"#,
                 Some(r#"<manifest package="com.interp.fallback"/>"#),
             ),
-            ("groovy", r#"android { namespace = 'com.single.quoted' }"#, None),
+            (
+                "groovy",
+                r#"android { namespace = 'com.single.quoted' }"#,
+                None,
+            ),
             ("concat", r#"android { namespace = FULL }"#, None),
             ("uni", r#"android { namespace = UNI }"#, None),
             (
@@ -2683,7 +2788,13 @@ mod tests {
         }
 
         let model = WorkspaceModel::discover_static_only(root).unwrap();
-        let ns = |path: &str| model.module(model.path_to_id[path]).unwrap().namespace.clone();
+        let ns = |path: &str| {
+            model
+                .module(model.path_to_id[path])
+                .unwrap()
+                .namespace
+                .clone()
+        };
         assert_eq!(ns(":app").as_deref(), Some("org.example.feature"));
         assert_eq!(ns(":qual").as_deref(), Some("org.example"));
         assert_eq!(
@@ -3140,10 +3251,7 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
             "build/generated/source/viewBinding/debug",
             "build/generated/ksp/debug/kotlin",
         ] {
-            assert!(
-                main.contains(&module.join(p)),
-                "missing {p} in {main:?}"
-            );
+            assert!(main.contains(&module.join(p)), "missing {p} in {main:?}");
         }
         let test = gen_for(SourceSetKind::Test);
         assert!(
@@ -3175,10 +3283,20 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         let (res_values, fields, view_binding) = parse_generated_artifacts(module);
         assert_eq!(
             fields,
-            vec!["BUILD_DATE_MILLIS".to_string(), "IS_PERFORMANCE_TEST".to_string()]
+            vec![
+                "BUILD_DATE_MILLIS".to_string(),
+                "IS_PERFORMANCE_TEST".to_string()
+            ]
         );
-        assert!(res_values.iter().any(|r| r.kind == "string" && r.name == "app_name"));
-        assert!(view_binding, "Groovy `viewBinding true` must enable binding");
+        assert!(
+            res_values
+                .iter()
+                .any(|r| r.kind == "string" && r.name == "app_name")
+        );
+        assert!(
+            view_binding,
+            "Groovy `viewBinding true` must enable binding"
+        );
 
         // Parenthesized Kotlin DSL keeps working, and `viewBinding = false` stays false.
         std::fs::write(
@@ -3192,12 +3310,15 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         assert!(!view_binding);
     }
 
-
     #[test]
     fn kmp_module_without_top_level_src_is_discovered() {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
-        std::fs::write(root.join("settings.gradle.kts"), "rootProject.name = \"probe\"\n").unwrap();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            "rootProject.name = \"probe\"\n",
+        )
+        .unwrap();
         let module = root.join("kmp-only");
         std::fs::create_dir_all(module.join("commonMain/src/kotlinx")).unwrap();
         std::fs::write(module.join("commonMain/src/kotlinx/Foo.kt"), "class Foo").unwrap();
@@ -3535,11 +3656,7 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
         assert_eq!(cat.name, "libs");
         let paths: Vec<Vec<String>> = cat.entries.iter().map(|e| e.path.clone()).collect();
         assert!(paths.contains(&vec!["versions".into(), "kotlin".into()]));
-        assert!(paths.contains(&vec![
-            "androidx".into(),
-            "core".into(),
-            "ktx".into()
-        ]));
+        assert!(paths.contains(&vec!["androidx".into(), "core".into(), "ktx".into()]));
         assert!(paths.contains(&vec![
             "plugins".into(),
             "android".into(),
@@ -3561,5 +3678,45 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
             .find(|e| e.path == ["plugins", "android", "application"])
             .unwrap();
         assert_eq!(plugin.value.as_deref(), Some("com.android.application"));
+    }
+
+    /// #152: Compose resources package comes from `packageOfResClass` when configured, and
+    /// otherwise falls back to `<group>.<module>.generated.resources`.
+    #[test]
+    fn discovers_compose_resources_package_explicit_and_default() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":shared", ":feature:home")"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("build.gradle.kts"), r#"group = "com.example""#).unwrap();
+
+        let shared = root.join("shared");
+        std::fs::create_dir_all(shared.join("src/commonMain/composeResources/values")).unwrap();
+        std::fs::write(
+            shared.join("build.gradle.kts"),
+            r#"compose.resources { packageOfResClass = "com.example.shared.res" }"#,
+        )
+        .unwrap();
+
+        let home = root.join("feature/home");
+        std::fs::create_dir_all(home.join("src/commonMain/composeResources/drawable")).unwrap();
+        std::fs::write(home.join("build.gradle.kts"), "").unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let shared_mod = model.module(model.path_to_id[":shared"]).unwrap();
+        assert_eq!(
+            shared_mod.compose_resources_package.as_deref(),
+            Some("com.example.shared.res")
+        );
+        assert_eq!(shared_mod.compose_resources_dirs.len(), 1);
+        let home_mod = model.module(model.path_to_id[":feature:home"]).unwrap();
+        assert_eq!(
+            home_mod.compose_resources_package.as_deref(),
+            Some("com.example.home.generated.resources")
+        );
+        assert_eq!(home_mod.compose_resources_dirs.len(), 1);
     }
 }

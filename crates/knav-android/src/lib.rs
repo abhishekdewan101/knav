@@ -407,6 +407,276 @@ impl AndroidResourceIndex {
     }
 }
 
+/// Prefix used by [`parse_layout_binding`] for `<include layout="@layout/x">` fields: the
+/// synthesized ViewBinding type is `<namespace>.databinding.<PascalCase(x)>Binding`.
+pub const INCLUDED_LAYOUT_TYPE_PREFIX: &str = "@layout/";
+
+/// One `android:id` field of a ViewBinding layout: the id (camelCased by the caller) and the
+/// concrete widget type inferred from the XML tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutBindingField {
+    pub id: String,
+    /// Fully-qualified widget type, `android.view.View` when unknown, or
+    /// `@layout/<stem>` for an `<include>` (mapped to the included binding by the indexer).
+    pub view_type: String,
+}
+
+/// Statically extracted shape of one layout XML file for ViewBinding synthesis.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LayoutBindingInfo {
+    /// Concrete type of the binding root view (the child of a `<layout>` wrapper when present).
+    pub root_type: String,
+    /// Fields in document order, deduplicated by id (first declaration wins).
+    pub fields: Vec<LayoutBindingField>,
+}
+
+/// Parse a layout XML file into the root view type and `android:id` fields. Qualifier variants
+/// (`layout-land/`) are merged by the caller. Returns `None` for unreadable/non-XML files.
+pub fn parse_layout_binding(path: &Path) -> Option<LayoutBindingInfo> {
+    let text = std::fs::read_to_string(path).ok()?;
+    parse_layout_binding_text(&text)
+}
+
+pub fn parse_layout_binding_text(text: &str) -> Option<LayoutBindingInfo> {
+    let doc = roxmltree::Document::parse(text).ok()?;
+    let root = doc.root_element();
+    // `<layout><data>...</data><RealRoot .../></layout>`: the binding root is the first
+    // non-`data` element child, not the `<layout>` wrapper itself.
+    let root_node = if root.tag_name().name() == "layout" {
+        root.children()
+            .find(|n| n.is_element() && n.tag_name().name() != "data")?
+    } else {
+        root
+    };
+    let root_type = if root_node.tag_name().name() == "merge" {
+        // A `<merge>` root has no view of its own: `inflate(parent)` returns the parent type,
+        // which is unknowable from the layout alone, so keep the generic View fallback.
+        "android.view.View".to_string()
+    } else {
+        layout_view_type(root_node)
+    };
+
+    let mut fields: Vec<LayoutBindingField> = Vec::new();
+    for node in root.descendants().filter(|n| n.is_element()) {
+        // Ids inside `<data>` are data-binding variables, not view fields.
+        if node
+            .ancestors()
+            .any(|a| a.is_element() && a.tag_name().name() == "data")
+        {
+            continue;
+        }
+        let Some(id) = node
+            .attribute((ANDROID_NS, "id"))
+            .and_then(|v| v.strip_prefix("@+id/").or_else(|| v.strip_prefix("@id/")))
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            continue;
+        };
+        if fields.iter().any(|f| f.id == id) {
+            continue;
+        }
+        fields.push(LayoutBindingField {
+            id: id.to_string(),
+            view_type: layout_view_type(node),
+        });
+    }
+    Some(LayoutBindingInfo { root_type, fields })
+}
+
+fn layout_view_type(node: roxmltree::Node<'_, '_>) -> String {
+    let tag = node.tag_name().name();
+    if tag == "include" {
+        let layout = node
+            .attribute("layout")
+            .or_else(|| node.attribute((ANDROID_NS, "layout")));
+        if let Some(name) = layout.and_then(|l| l.strip_prefix("@layout/")) {
+            return format!("{INCLUDED_LAYOUT_TYPE_PREFIX}{name}");
+        }
+        return "android.view.View".to_string();
+    }
+    if tag == "view" {
+        return node
+            .attribute("class")
+            .or_else(|| node.attribute((ANDROID_NS, "class")))
+            .unwrap_or("android.view.View")
+            .to_string();
+    }
+    if tag == "fragment" || tag == "merge" {
+        return "android.view.View".to_string();
+    }
+    // Fully-qualified custom views / AndroidX widgets (`androidx.recyclerview.widget.RecyclerView`).
+    if tag.contains('.') {
+        return tag.to_string();
+    }
+    framework_view_type(tag)
+        .unwrap_or("android.view.View")
+        .to_string()
+}
+
+/// Map short framework layout tags to their fully-qualified widget type. AndroidX and custom
+/// views must be written fully qualified in XML, so they never reach this table.
+fn framework_view_type(tag: &str) -> Option<&'static str> {
+    Some(match tag {
+        "View" => "android.view.View",
+        "ViewGroup" => "android.view.ViewGroup",
+        "ViewStub" => "android.view.ViewStub",
+        "SurfaceView" => "android.view.SurfaceView",
+        "TextureView" => "android.view.TextureView",
+        "FrameLayout" => "android.widget.FrameLayout",
+        "LinearLayout" => "android.widget.LinearLayout",
+        "RelativeLayout" => "android.widget.RelativeLayout",
+        "GridLayout" => "android.widget.GridLayout",
+        "TableLayout" => "android.widget.TableLayout",
+        "TableRow" => "android.widget.TableRow",
+        "Space" => "android.widget.Space",
+        "ScrollView" => "android.widget.ScrollView",
+        "HorizontalScrollView" => "android.widget.HorizontalScrollView",
+        "NestedScrollView" => "androidx.core.widget.NestedScrollView",
+        "TextView" => "android.widget.TextView",
+        "EditText" => "android.widget.EditText",
+        "Button" => "android.widget.Button",
+        "ImageButton" => "android.widget.ImageButton",
+        "ImageView" => "android.widget.ImageView",
+        "CheckBox" => "android.widget.CheckBox",
+        "RadioButton" => "android.widget.RadioButton",
+        "RadioGroup" => "android.widget.RadioGroup",
+        "Switch" => "android.widget.Switch",
+        "ToggleButton" => "android.widget.ToggleButton",
+        "CheckedTextView" => "android.widget.CheckedTextView",
+        "ProgressBar" => "android.widget.ProgressBar",
+        "SeekBar" => "android.widget.SeekBar",
+        "RatingBar" => "android.widget.RatingBar",
+        "Spinner" => "android.widget.Spinner",
+        "ListView" => "android.widget.ListView",
+        "GridView" => "android.widget.GridView",
+        "ExpandableListView" => "android.widget.ExpandableListView",
+        "WebView" => "android.webkit.WebView",
+        "Toolbar" => "android.widget.Toolbar",
+        "VideoView" => "android.widget.VideoView",
+        "DatePicker" => "android.widget.DatePicker",
+        "TimePicker" => "android.widget.TimePicker",
+        "CalendarView" => "android.widget.CalendarView",
+        "NumberPicker" => "android.widget.NumberPicker",
+        "SearchView" => "android.widget.SearchView",
+        "TabHost" => "android.widget.TabHost",
+        "TabWidget" => "android.widget.TabWidget",
+        "ViewFlipper" => "android.widget.ViewFlipper",
+        "ViewSwitcher" => "android.widget.ViewSwitcher",
+        "TextSwitcher" => "android.widget.TextSwitcher",
+        "ImageSwitcher" => "android.widget.ImageSwitcher",
+        "ViewAnimator" => "android.widget.ViewAnimator",
+        "Chronometer" => "android.widget.Chronometer",
+        "AnalogClock" => "android.widget.AnalogClock",
+        "DigitalClock" => "android.widget.DigitalClock",
+        _ => return None,
+    })
+}
+
+/// One resource accessor generated by the Compose Multiplatform resources plugin.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ComposeResourceEntry {
+    /// Generated nested object name (`string`, `drawable`, `plurals`, `files`, ...).
+    pub kind: String,
+    /// Generated accessor name (`app_name`, `icon`, ...).
+    pub name: String,
+}
+
+/// Scan `composeResources/**` directories into the accessor set the Compose resources plugin
+/// generates (`Res.<kind>.<name>`). Mirrors the Android XML rules where they overlap: values XML
+/// declares typed resources, every other directory kind is derived from the folder name and the
+/// resource name from the file stem. Results are sorted and deduplicated for deterministic
+/// synthesis.
+pub fn scan_compose_resources(dirs: &[PathBuf]) -> Vec<ComposeResourceEntry> {
+    let mut out = Vec::new();
+    for dir in dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in WalkDir::new(dir)
+            .follow_links(true)
+            .min_depth(1)
+            .max_depth(8)
+            .into_iter()
+            .flatten()
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(rel) = path.strip_prefix(dir) else {
+                continue;
+            };
+            let mut comps = rel.components();
+            let Some(first) = comps.next() else {
+                continue;
+            };
+            let folder = first.as_os_str().to_string_lossy();
+            let base_folder = folder.split('-').next().unwrap_or(&folder);
+            if base_folder == "values" {
+                if path.extension().and_then(|e| e.to_str()) == Some("xml") {
+                    if let Ok(text) = std::fs::read_to_string(path) {
+                        parse_compose_values_xml(&text, &mut out);
+                    }
+                }
+                continue;
+            }
+            let Some(fname) = path.file_name().and_then(|f| f.to_str()) else {
+                continue;
+            };
+            let stem = fname
+                .strip_suffix(".9.png")
+                .unwrap_or_else(|| fname.rsplit_once('.').map(|(s, _)| s).unwrap_or(fname));
+            if stem.is_empty() {
+                continue;
+            }
+            out.push(ComposeResourceEntry {
+                kind: base_folder.to_string(),
+                name: normalize_compose_name(stem),
+            });
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn parse_compose_values_xml(text: &str, out: &mut Vec<ComposeResourceEntry>) {
+    let Ok(doc) = roxmltree::Document::parse(text) else {
+        return;
+    };
+    for node in doc.root_element().children().filter(|n| n.is_element()) {
+        let tag = node.tag_name().name();
+        let Some(raw_name) = node.attribute("name") else {
+            continue;
+        };
+        let kind = match tag {
+            "string" => "string",
+            "plurals" => "plurals",
+            "string-array" | "integer-array" | "array" => "array",
+            "color" => "color",
+            "dimen" => "dimen",
+            "bool" => "bool",
+            "integer" => "integer",
+            "font" => "font",
+            "drawable" => "drawable",
+            "item" => match node.attribute("type") {
+                Some(t) => t,
+                None => continue,
+            },
+            _ => continue,
+        };
+        out.push(ComposeResourceEntry {
+            kind: kind.to_string(),
+            name: normalize_compose_name(raw_name),
+        });
+    }
+}
+
+fn normalize_compose_name(name: &str) -> String {
+    name.replace(['-', '.'], "_")
+}
+
 fn canon_best_effort(path: &Path) -> PathBuf {
     if let Ok(c) = std::fs::canonicalize(path) {
         return c;

@@ -105,6 +105,13 @@ pub struct ModuleInfo {
     /// `buildFeatures { viewBinding = true }` enables `*Binding` synthesis.
     #[serde(default)]
     pub view_binding: bool,
+    /// Package of the Compose Multiplatform generated `Res` class
+    /// (`compose.resources.packageOfResClass`, or `<group>.<module>.generated.resources`).
+    #[serde(default)]
+    pub compose_resources_package: Option<String>,
+    /// `composeResources` directories discovered under this module's source sets.
+    #[serde(default)]
+    pub compose_resources_dirs: Vec<PathBuf>,
 }
 
 /// Fields AGP always generates on every Android module's `BuildConfig`, even when the module
@@ -365,6 +372,8 @@ mod tests {
             res_values: Vec::new(),
             build_config_fields: fields.iter().map(|f| f.to_string()).collect(),
             view_binding: false,
+            compose_resources_package: None,
+            compose_resources_dirs: Vec::new(),
         }
     }
 
@@ -386,7 +395,10 @@ mod tests {
             "VERSION_CODE",
             "VERSION_NAME",
         ] {
-            assert!(names.iter().any(|n| n == builtin), "missing {builtin}: {names:?}");
+            assert!(
+                names.iter().any(|n| n == builtin),
+                "missing {builtin}: {names:?}"
+            );
         }
 
         let custom = module_with_fields(&["API_URL", "DEBUG"]);
@@ -397,6 +409,10 @@ mod tests {
             "DEBUG must not be duplicated: {members:?}"
         );
         assert!(members.iter().any(|(n, t)| n == "DEBUG" && *t == "Boolean"));
-        assert!(members.iter().any(|(n, t)| n == "API_URL" && *t == "String"));
+        assert!(
+            members
+                .iter()
+                .any(|(n, t)| n == "API_URL" && *t == "String")
+        );
     }
 }
