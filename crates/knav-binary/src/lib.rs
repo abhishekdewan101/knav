@@ -587,6 +587,18 @@ impl BinaryIndex {
         let mut sub_pkgs_set: FxHashMap<String, rustc_hash::FxHashSet<String>> =
             FxHashMap::default();
 
+        // Synthetic builtin stubs are a last-resort fallback for workspaces that index no
+        // stdlib JAR. They must never shadow a real jar-backed declaration of the same name
+        // (#151): the zero-parameter `kotlin.println` stub otherwise wins over
+        // `kotlin.io.println(message: Any?)` because `kotlin` is checked before `kotlin.io` in
+        // the implicit-import order (same for `print`, `require`, `repeat`, ...).
+        let jar_backed_facade_names: rustc_hash::FxHashSet<&str> = self
+            .classes
+            .iter()
+            .filter(|c| c.kind == BinaryClassKind::FileFacade && c.jar_id != BUILTIN_JAR_ID)
+            .flat_map(|c| c.members.iter().map(|m| &*m.name))
+            .collect();
+
         for (ci_usize, cls) in self.classes.iter().enumerate() {
             let ci = ci_usize as u32;
             self.by_fqn.insert(cls.fqn.clone(), ci);
@@ -645,6 +657,10 @@ impl BinaryIndex {
                     .entry(cls.package.clone())
                     .or_default();
                 for (mi_usize, mem) in cls.members.iter().enumerate() {
+                    if cls.jar_id == BUILTIN_JAR_ID && jar_backed_facade_names.contains(&*mem.name)
+                    {
+                        continue;
+                    }
                     let mi = mi_usize as u32;
                     pkg_facades.push((ci, mi));
                     self.facade_members
@@ -4090,17 +4106,38 @@ mod tests {
             "expected Iterable.filterIsInstance in kotlin-stdlib FileFacade"
         );
 
-        // #9: `kotlin.math.max` must retain distinct Int, Long, and Double overloads (not collapse to Int!)
-        let math_max = idx.lookup_facade_member("kotlin.math", "max");
-        if !math_max.is_empty() {
-            let ret_types: Vec<&str> = math_max.iter().map(|(_, m)| &*m.return_type).collect();
+        // #9/#150: `kotlin.math` facade members must be indexed with every primitive overload
+        // (never collapse to Int, and never disappear behind a same-named Array extension).
+        let math_abs = idx.lookup_facade_member("kotlin.math", "abs");
+        let abs_param_types: Vec<&str> = math_abs
+            .iter()
+            .filter_map(|(_, m)| m.param_types().first().map(|t| &**t))
+            .collect();
+        for ty in ["Int", "Long", "Double", "Float"] {
             assert!(
-                ret_types.iter().any(|t| t.ends_with("Int"))
-                    && ret_types.iter().any(|t| t.ends_with("Long"))
-                    && ret_types.iter().any(|t| t.ends_with("Double")),
-                "expected distinct Int/Long/Double overloads on kotlin.math.max, got {ret_types:?}"
+                abs_param_types.iter().any(|t| t.contains(ty)),
+                "expected kotlin.math.abs({ty}) overload, got {abs_param_types:?}"
             );
         }
+        assert!(
+            !idx.lookup_facade_member("kotlin.math", "sqrt").is_empty(),
+            "expected kotlin.math.sqrt in kotlin-stdlib FileFacade"
+        );
+        let math_max = idx.lookup_facade_member("kotlin.math", "max");
+        let ret_types: Vec<&str> = math_max.iter().map(|(_, m)| &*m.return_type).collect();
+        assert!(
+            ret_types.iter().any(|t| t.ends_with("Int"))
+                && ret_types.iter().any(|t| t.ends_with("Long"))
+                && ret_types.iter().any(|t| t.ends_with("Double")),
+            "expected distinct Int/Long/Double overloads on kotlin.math.max, got {ret_types:?}"
+        );
+        let (max_cls, _) = idx
+            .lookup_facade_member_best("kotlin.math", "max", Some(2))
+            .expect("max(1, 2)");
+        assert_eq!(
+            max_cls.package, "kotlin.math",
+            "max(1, 2) must select a kotlin.math overload, never a collections Array extension"
+        );
 
         // #10: `Iterable.map` decodes real type parameter `R` (`List<R>`), NEVER `"T1"`!
         let iter_map = idx.lookup_facade_member("kotlin.collections", "map");
@@ -4215,6 +4252,82 @@ mod tests {
             !idx.lookup_facade_member("kotlin.text", "appendLine")
                 .is_empty(),
             "expected kotlin.text.appendLine in the package facade index"
+        );
+    }
+
+    #[test]
+    fn synthetic_builtins_never_shadow_jar_backed_facades() {
+        // #151: the synthetic `<kotlin-builtins>` stubs are zero-parameter placeholders. Once a
+        // real stdlib JAR is indexed they must not be registered at all, otherwise e.g.
+        // `kotlin.println` (0 params) wins over `kotlin.io.println(message: Any?)` because
+        // `kotlin` precedes `kotlin.io` in the implicit-import order.
+        let Some(jar) = cached_kotlin_jar("kotlin-stdlib") else {
+            return;
+        };
+        let idx = BinaryIndex::build(&[(jar, None)], None, None);
+
+        // `println`/`print` live in `kotlin.io`, not `kotlin`: the stub's `kotlin` registration
+        // is the one that used to shadow them.
+        for name in ["println", "print"] {
+            assert!(
+                idx.lookup_facade_member("kotlin", name).is_empty(),
+                "synthetic kotlin.{name} stub must not be registered when stdlib is indexed"
+            );
+            assert!(
+                !idx.lookup_facade_member("kotlin.io", name).is_empty(),
+                "expected the real kotlin.io.{name}"
+            );
+        }
+
+        for (pkg, name) in [
+            ("kotlin", "require"),
+            ("kotlin", "check"),
+            ("kotlin", "error"),
+            ("kotlin", "repeat"),
+            ("kotlin", "run"),
+            ("kotlin", "lazy"),
+            ("kotlin", "with"),
+            ("kotlin.collections", "listOf"),
+        ] {
+            let entries = idx.lookup_facade_member(pkg, name);
+            assert!(
+                !entries.is_empty(),
+                "expected a real jar-backed {pkg}.{name}"
+            );
+            assert!(
+                entries.iter().all(|(c, _)| c.fqn != "kotlin.BuiltinsKt"),
+                "synthetic {pkg}.{name} stub shadowed a real jar-backed facade member: {:?}",
+                entries
+                    .iter()
+                    .map(|(c, m)| format!("{}::{}", c.fqn, m.format_params()))
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        // The zero-parameter stub is what used to win for `println("hi")`.
+        let (println_cls, println_mem) = idx
+            .lookup_facade_member_best("kotlin.io", "println", Some(1))
+            .expect("println(message)");
+        assert_eq!(println_cls.fqn, "kotlin.io.ConsoleKt");
+        assert_eq!(println_mem.param_types().len(), 1);
+
+        // Without any stdlib JAR the stubs are still the fallback (builtins-only workspaces).
+        let mut builtins_only = BinaryIndex {
+            classes: builtin_kotlin_classes(),
+            ..BinaryIndex::default()
+        };
+        builtins_only.rebuild_maps();
+        assert!(
+            !builtins_only
+                .lookup_facade_member("kotlin", "require")
+                .is_empty(),
+            "builtin stubs must remain available when no stdlib JAR is indexed"
+        );
+        assert!(
+            !builtins_only
+                .lookup_facade_member("kotlin", "println")
+                .is_empty(),
+            "builtin stubs must remain available when no stdlib JAR is indexed"
         );
     }
 }
