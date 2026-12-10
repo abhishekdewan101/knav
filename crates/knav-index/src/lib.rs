@@ -101,7 +101,9 @@ struct WorkspaceFileCacheRef<'a> {
 // v22: cache validation stores ctime + inode so warm startup can trust the stat stamp
 //      instead of re-reading and SHA-256-hashing every source file (#142), and the
 //      Android resource index is persisted alongside it.
-const WORKSPACE_CACHE_VERSION: u32 = 22;
+// v23: `ParsedFileSummary::call_arg_type_hints` records argument-expression hints for
+//      same-arity overload selection (#149).
+const WORKSPACE_CACHE_VERSION: u32 = 23;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference` or the manifest stamp layout changes.
@@ -1161,6 +1163,7 @@ impl WorkspaceIndex {
             has_non_ascii: false,
             jvm_name_annotations: Vec::new(),
             labels: Vec::new(),
+            call_arg_type_hints: Vec::new(),
         };
         self.path_to_file.remove(&canon);
         self.path_to_file.remove(path);

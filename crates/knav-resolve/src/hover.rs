@@ -1,6 +1,6 @@
 use crate::resolve::{
-    active_smart_cast, infer_decl_type, infer_local_binding_type, resolve_at,
-    resolve_occurrence_with_mode, ResolveMode, ResolvedTarget,
+    active_smart_cast, binary_arg_type_penalty, infer_decl_type, infer_local_binding_type,
+    resolve_at, resolve_occurrence_with_mode, ResolveMode, ResolvedTarget,
 };
 use knav_binary::BinaryClassKind;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
@@ -127,6 +127,9 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                 if let Some(mname) = member_name {
                     let want_call = occ_opt.map(|o| matches!(o.kind, OccKind::Call | OccKind::MemberCall));
                     let arg_count = occ_opt.and_then(|o| o.arg_count);
+                    let arg_hints: &[knav_syntax::ArgTypeHint] = occ_opt
+                        .map(|o| file.summary.call_arg_hints(o.span))
+                        .unwrap_or(&[]);
                     let mut cands: Vec<&knav_binary::BinaryMember> = cls
                         .members
                         .iter()
@@ -165,7 +168,12 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                             } else {
                                 0
                             };
-                        (kind_pen, arity_pen, has_names_pen)
+                        (
+                            kind_pen,
+                            arity_pen,
+                            binary_arg_type_penalty(m, arg_hints),
+                            has_names_pen,
+                        )
                     });
                     if let Some(m) = picked {
                         let comp = if m.is_composable() { "@Composable " } else { "" };

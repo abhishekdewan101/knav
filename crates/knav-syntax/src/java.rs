@@ -45,6 +45,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
             has_non_ascii,
             jvm_name_annotations: Vec::new(),
             labels: Vec::new(),
+            call_arg_type_hints: Vec::new(),
         };
     };
 
@@ -70,6 +71,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
         has_non_ascii,
         jvm_name_annotations: Vec::new(),
         labels: Vec::new(),
+        call_arg_type_hints: Vec::new(),
     }
 }
 

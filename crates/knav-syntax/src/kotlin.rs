@@ -45,6 +45,7 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
             has_non_ascii,
             jvm_name_annotations: Vec::new(),
             labels: Vec::new(),
+            call_arg_type_hints: Vec::new(),
         };
     };
 
@@ -58,8 +59,11 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
         smart_casts: Vec::new(),
         jvm_name_annotations: Vec::new(),
         labels: Vec::new(),
+        call_arg_type_hints: Vec::new(),
     };
     ctx.walk_root(tree.root_node());
+    ctx.call_arg_type_hints
+        .sort_by_key(|(s, _)| (s.start_byte, s.end_byte));
 
     ParsedFileSummary {
         language: SourceLanguage::Kotlin,
@@ -72,6 +76,7 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
         has_non_ascii,
         jvm_name_annotations: ctx.jvm_name_annotations,
         labels: ctx.labels,
+        call_arg_type_hints: ctx.call_arg_type_hints,
     }
 }
 
@@ -85,6 +90,7 @@ struct KtCtx<'a> {
     smart_casts: Vec<SmartCast>,
     jvm_name_annotations: Vec<(TextSpan, String, Option<u32>)>,
     labels: Vec<(String, TextSpan)>,
+    call_arg_type_hints: Vec<(TextSpan, Vec<ArgTypeHint>)>,
 }
 
 impl<'a> KtCtx<'a> {
@@ -244,7 +250,7 @@ impl<'a> KtCtx<'a> {
             "secondary_constructor" => self.handle_secondary_ctor(node, enclosing),
             "enum_entry" => self.handle_enum_entry(node, enclosing),
             "call_expression" => self.handle_call_expr(node, enclosing),
-            "navigation_expression" => self.handle_nav_expr(node, enclosing, None),
+            "navigation_expression" => self.handle_nav_expr(node, enclosing, None, None),
             "directly_assignable_expression" => self.handle_directly_assignable(node, enclosing),
             "infix_expression" => self.handle_infix_expr(node, enclosing),
             "callable_reference" => self.handle_callable_ref(node, enclosing),
@@ -1135,17 +1141,21 @@ impl<'a> KtCtx<'a> {
                         })
                         .unwrap_or_default();
                     let argc = Some(args.len() as u16);
+                    let hints: Vec<ArgTypeHint> =
+                        args.iter().map(|a| self.infer_arg_hint(*a)).collect();
                     // The delegation keyword itself is a reference to the delegated constructor (#114).
                     if let Some(kw) = kw_node {
+                        let span = self.span(kw);
                         self.occurrences.push(IdentOccurrence {
                             name: (if is_super { "super" } else { "this" }.to_string()).into(),
-                            span: self.span(kw),
+                            span,
                             kind: OccKind::Call,
                             qualifier_chain: Vec::new().into(),
                             enclosing_decl: Some(decl_idx),
                             arg_count: argc,
                             callee_hint: target_name.map(|s| s.into()),
                         });
+                        self.record_call_arg_hints(span, Some(&hints));
                     }
                     for (arg_index, a) in args.into_iter().enumerate() {
                         self.walk_value_argument(
@@ -1929,16 +1939,19 @@ impl<'a> KtCtx<'a> {
             let op = named[1];
             let rhs = named[2];
             let chain = self.extract_chain_segments(lhs).unwrap_or_default();
+            let hint = self.infer_arg_hint(rhs);
             self.walk_node(lhs, enclosing);
+            let span = self.span(op);
             self.occurrences.push(IdentOccurrence {
                 name: (self.text(op).to_string()).into(),
-                span: self.span(op),
+                span,
                 kind: OccKind::MemberCall,
                 qualifier_chain: (chain).into(),
                 enclosing_decl: enclosing,
                 arg_count: Some(1),
                 callee_hint: None,
             });
+            self.record_call_arg_hints(span, Some(&[hint]));
             self.walk_node(rhs, enclosing);
             return;
         }
@@ -1957,7 +1970,7 @@ impl<'a> KtCtx<'a> {
             }
         }
         if has_nav_suffix {
-            self.handle_nav_expr(node, enclosing, None);
+            self.handle_nav_expr(node, enclosing, None, None);
         } else {
             let mut c = node.walk();
             for ch in node.children(&mut c) {
@@ -2031,6 +2044,7 @@ impl<'a> KtCtx<'a> {
         }
 
         let arg_count = suffix.map(|s| self.count_call_args(s));
+        let arg_hints = suffix.map(|s| self.infer_call_arg_hints(s));
         let callee_chain = callee.and_then(|cn| self.extract_chain_segments(cn));
         let callee_name = callee_chain
             .as_ref()
@@ -2040,18 +2054,20 @@ impl<'a> KtCtx<'a> {
             match cn.kind() {
                 "simple_identifier" => {
                     let name = self.text(cn).to_string();
+                    let span = self.span(cn);
                     self.occurrences.push(IdentOccurrence {
                         name: name.into(),
-                        span: self.span(cn),
+                        span,
                         kind: OccKind::Call,
                         qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count,
                         callee_hint: None,
                     });
+                    self.record_call_arg_hints(span, arg_hints.as_deref());
                 }
                 "navigation_expression" => {
-                    self.handle_nav_expr(cn, enclosing, arg_count);
+                    self.handle_nav_expr(cn, enclosing, arg_count, arg_hints.as_deref());
                 }
                 _ => self.walk_node(cn, enclosing),
             }
@@ -2306,7 +2322,13 @@ impl<'a> KtCtx<'a> {
         }
     }
 
-    fn handle_nav_expr(&mut self, node: Node, enclosing: Option<u32>, call_arg_count: Option<u16>) {
+    fn handle_nav_expr(
+        &mut self,
+        node: Node,
+        enclosing: Option<u32>,
+        call_arg_count: Option<u16>,
+        call_arg_hints: Option<&[ArgTypeHint]>,
+    ) {
         // Flatten both left-nested navigation_expression chains AND flat sequences of navigation_suffixes
         // (including `::class`, qualified callable refs `a.b::c`, and `type_arguments` like `List<String>::class`!).
         let mut lhs = None;
@@ -2400,15 +2422,19 @@ impl<'a> KtCtx<'a> {
             } else {
                 OccKind::MemberAccess
             };
+            let span = self.span(si);
             self.occurrences.push(IdentOccurrence {
                 name: (name.clone()).into(),
-                span: self.span(si),
+                span,
                 kind,
                 qualifier_chain: (qual_chain.clone()).into(),
                 enclosing_decl: enclosing,
                 arg_count: argc,
                 callee_hint: None,
             });
+            if argc.is_some() {
+                self.record_call_arg_hints(span, call_arg_hints);
+            }
             qual_chain.push(name);
         }
     }
@@ -3346,6 +3372,121 @@ impl<'a> KtCtx<'a> {
             }
         }
         None
+    }
+
+    fn record_call_arg_hints(&mut self, span: TextSpan, hints: Option<&[ArgTypeHint]>) {
+        if let Some(hints) = hints.filter(|h| !h.is_empty()) {
+            self.call_arg_type_hints.push((span, hints.to_vec()));
+        }
+    }
+
+    /// Best-effort argument types for a call suffix (parenthesized args and trailing lambdas).
+    fn infer_call_arg_hints(&self, suffix: Node) -> Vec<ArgTypeHint> {
+        let mut out = Vec::new();
+        let mut c = suffix.walk();
+        for ch in suffix.children(&mut c) {
+            match ch.kind() {
+                "value_arguments" => {
+                    let mut ac = ch.walk();
+                    for arg in ch.children(&mut ac) {
+                        if arg.kind() == "value_argument" {
+                            out.push(self.infer_value_argument_hint(arg));
+                        }
+                    }
+                }
+                "lambda_literal" | "annotated_lambda" => out.push(ArgTypeHint::Unknown),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn infer_value_argument_hint(&self, arg: Node) -> ArgTypeHint {
+        let mut expr = None;
+        let mut c = arg.walk();
+        for ch in arg.children(&mut c) {
+            if is_code_node(ch) && ch.kind() != "=" {
+                expr = Some(ch);
+            }
+        }
+        expr.map(|e| self.infer_arg_hint(e))
+            .unwrap_or(ArgTypeHint::Unknown)
+    }
+
+    fn infer_arg_hint(&self, node: Node) -> ArgTypeHint {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return ArgTypeHint::Unknown;
+        };
+        match node.kind() {
+            "string_literal" => ArgTypeHint::Type("String".to_string()),
+            "integer_literal" | "hex_literal" | "bin_literal" => {
+                ArgTypeHint::Type("Int".to_string())
+            }
+            "long_literal" => ArgTypeHint::Type("Long".to_string()),
+            "real_literal" => {
+                let t = self.text(node);
+                if t.ends_with('f') || t.ends_with('F') {
+                    ArgTypeHint::Type("Float".to_string())
+                } else {
+                    ArgTypeHint::Type("Double".to_string())
+                }
+            }
+            "boolean_literal" => ArgTypeHint::Type("Boolean".to_string()),
+            "character_literal" => ArgTypeHint::Type("Char".to_string()),
+            "null" => ArgTypeHint::Null,
+            "simple_identifier" => self.local_type_hint(node),
+            "parenthesized_expression" | "unary_expression" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if is_code_node(ch) {
+                        let hint = self.infer_arg_hint(ch);
+                        if hint != ArgTypeHint::Unknown {
+                            return hint;
+                        }
+                    }
+                }
+                ArgTypeHint::Unknown
+            }
+            "call_expression" => {
+                let mut c = node.walk();
+                let callee = node.children(&mut c).find(|ch| is_code_node(*ch));
+                let Some(callee) = callee else {
+                    return ArgTypeHint::Unknown;
+                };
+                let chain = self.extract_chain_segments(callee).unwrap_or_default();
+                let Some(last) = chain.last() else {
+                    return ArgTypeHint::Unknown;
+                };
+                if last.chars().next().is_some_and(|c| c.is_uppercase()) {
+                    ArgTypeHint::Type(strip_type_args(last).to_string())
+                } else {
+                    ArgTypeHint::Unknown
+                }
+            }
+            _ => ArgTypeHint::Unknown,
+        }
+    }
+
+    fn local_type_hint(&self, node: Node) -> ArgTypeHint {
+        let name = self.text(node);
+        let start = node.start_byte() as u32;
+        let end = node.end_byte() as u32;
+        for lb in self.locals.iter().rev() {
+            if lb.name != name || lb.visible_from_byte > start {
+                continue;
+            }
+            if lb.scope_span.start_byte > start || end > lb.scope_span.end_byte {
+                continue;
+            }
+            if let Some(t) = &lb.declared_type {
+                return ArgTypeHint::Type(strip_type_args(t).to_string());
+            }
+            if let Some(InitExprHint::KnownType(t)) = &lb.init_hint {
+                return ArgTypeHint::Type(strip_type_args(t).to_string());
+            }
+            return ArgTypeHint::Unknown;
+        }
+        ArgTypeHint::Unknown
     }
 
     fn infer_simple_expr_type(&self, node: Node) -> Option<String> {

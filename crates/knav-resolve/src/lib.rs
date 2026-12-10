@@ -1699,6 +1699,125 @@ fun f() {
         }
     }
 
+    /// #149: same-arity workspace overloads must be chosen by argument expression types,
+    /// never by declaration/insertion order.
+    #[test]
+    fn workspace_same_arity_overloads_use_argument_types() {
+        for int_first in [true, false] {
+            let convs = if int_first {
+                "fun conv(x: Int) = x\nfun conv(x: String) = x\n"
+            } else {
+                "fun conv(x: String) = x\nfun conv(x: Int) = x\n"
+            };
+            let src = format!(
+                "package p\n{convs}fun probe() {{\n    val a = conv(1)\n    val b = conv(\"s\")\n}}\n"
+            );
+            let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src.as_str())]);
+            let fid = idx
+                .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+                .unwrap();
+            for (line, expected) in [(4u32, "Int"), (5, "String")] {
+                let hover = hover_at(&idx, fid, line, 14).expect("conv call");
+                assert!(
+                    hover.markdown.contains(&format!("x: {expected}")),
+                    "int_first={int_first}: conv at line {line} must pick {expected}, got {}",
+                    hover.markdown
+                );
+            }
+        }
+    }
+
+    /// #149: same-arity binary facade overloads (`maxOf(1L, 2L)`) and member overloads
+    /// (`String.substring(1)`) must be chosen by argument expression types.
+    #[test]
+    fn binary_same_arity_overloads_use_argument_types() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun probe() {
+    val a = maxOf(1L, 2L)
+    val s: p.Str = TODO()
+    val b = s.substring(1)
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "kotlin.comparisons.ComparisonsKt",
+                    BinaryClassKind::FileFacade,
+                    vec![
+                        mk_binary_member(
+                            "maxOf",
+                            true,
+                            None,
+                            &[("a", "kotlin.Double"), ("b", "kotlin.Double")],
+                            &[false, false],
+                            "kotlin.Double",
+                        ),
+                        mk_binary_member(
+                            "maxOf",
+                            true,
+                            None,
+                            &[("a", "kotlin.Long"), ("b", "kotlin.Long")],
+                            &[false, false],
+                            "kotlin.Long",
+                        ),
+                        mk_binary_member(
+                            "maxOf",
+                            true,
+                            None,
+                            &[("a", "kotlin.Int"), ("b", "kotlin.Int")],
+                            &[false, false],
+                            "kotlin.Int",
+                        ),
+                    ],
+                ),
+                mk_binary_class(
+                    "p.Str",
+                    BinaryClassKind::Class,
+                    vec![
+                        mk_binary_member(
+                            "substring",
+                            true,
+                            None,
+                            &[("range", "kotlin.ranges.IntRange")],
+                            &[false],
+                            "kotlin.String",
+                        ),
+                        mk_binary_member(
+                            "substring",
+                            true,
+                            None,
+                            &[("startIndex", "kotlin.Int")],
+                            &[false],
+                            "kotlin.String",
+                        ),
+                    ],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let max_hover = hover_at(&idx, fid, 3, 14).expect("maxOf call");
+        assert!(
+            max_hover.markdown.contains("Long"),
+            "maxOf(1L, 2L) must pick the Long overload, got {}",
+            max_hover.markdown
+        );
+        let sub_target = resolve_at(&idx, fid, 5, 16);
+        let sub_hover =
+            hover_at(&idx, fid, 5, 16).unwrap_or_else(|| panic!("substring call: {sub_target:?}"));
+        assert!(
+            sub_hover.markdown.contains("startIndex"),
+            "substring(1) must pick startIndex: Int, got {}",
+            sub_hover.markdown
+        );
+    }
+
     /// #176: Kotlin default imports (`kotlin.sequences`, `kotlin.comparisons`,
     /// `kotlin.ranges`, ...) must resolve identically in Strict and Lenient modes.
     #[test]
