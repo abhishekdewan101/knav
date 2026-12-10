@@ -8,21 +8,21 @@
     "decls": 13116,
     "binary_classes": 29806,
     "android_resources": 7,
-    "cold_index_ms": 1344.73,
-    "warm_index_ms": 241.37,
-    "rss_mb": 251.97,
+    "cold_index_ms": 1204.1,
+    "warm_index_ms": 247.13,
+    "rss_mb": 268.03,
     "resolution": {
-      "total_occurrences": 165623,
-      "resolved_total": 143790,
+      "total_occurrences": 165625,
+      "resolved_total": 143791,
       "resolution_pct": 86.82,
-      "workspace_hits": 80599,
+      "workspace_hits": 80600,
       "local_hits": 27392,
       "binary_hits": 35799,
       "android_res_hits": 0,
       "type_refs_total": 21231,
       "type_refs_resolved": 17647,
-      "calls_total": 21819,
-      "calls_resolved": 14951,
+      "calls_total": 21821,
+      "calls_resolved": 14952,
       "member_refs_total": 55606,
       "member_refs_resolved": 46477,
       "top_unresolved": [
@@ -114,8 +114,8 @@
           "pct": 82.96
         },
         "calls": {
-          "total": 21783,
-          "resolved": 14915,
+          "total": 21785,
+          "resolved": 14916,
           "pct": 68.47
         },
         "members": {
@@ -154,89 +154,87 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 317,
-      "top5_hits": 348,
-      "any_hits": 354,
-      "top1_pct": 79.25,
-      "top5_pct": 87.0,
-      "any_pct": 88.5,
-      "mrr": 0.826,
+      "top1_hits": 345,
+      "top5_hits": 349,
+      "any_hits": 349,
+      "top1_pct": 86.25,
+      "top5_pct": 87.25,
+      "any_pct": 87.25,
+      "mrr": 0.868,
       "latency": {
         "count": 400,
-        "p50_ms": 0.317,
-        "p95_ms": 0.721,
-        "p99_ms": 0.928,
-        "max_ms": 1.093
+        "p50_ms": 0.294,
+        "p95_ms": 0.681,
+        "p99_ms": 0.859,
+        "max_ms": 1.053
       },
       "sample_misses": [
-        "MemberAccess:name (prefix=na)",
-        "MemberAccess:code (prefix=co)",
+        "MemberAccess:tls_version (prefix=tls)",
         "MemberCall:isEqualTo (prefix=isE)",
-        "MemberCall:build (prefix=bu)",
-        "SimpleRef:this@DiskLruCache (prefix=thi)",
-        "MemberAccess:code (prefix=co)",
-        "MemberCall:priorResponse (prefix=pri)",
-        "MemberCall:flush (prefix=fl)",
+        "MemberCall:isNotEqualTo (prefix=isN)",
+        "MemberCall:execute (prefix=exe)",
+        "MemberCall:toByte (prefix=toB)",
+        "MemberAccess:inFlightCall (prefix=inF)",
+        "NamedArg:ignoreCase = (prefix=ign)",
+        "MemberCall:until (prefix=un)",
+        "SimpleRef:sink (prefix=si)",
         "MemberCall:isEqualTo (prefix=isE)",
-        "SimpleRef:cache (prefix=ca)",
-        "SimpleRef:cache (prefix=ca)",
-        "MemberCall:build (prefix=bu)",
-        "MemberCall:build (prefix=bu)",
         "MemberCall:isEqualTo (prefix=isE)",
-        "MemberCall:enqueue (prefix=enq)"
+        "MemberCall:isEqualTo (prefix=isE)",
+        "MemberCall:readByte (prefix=rea)",
+        "MemberCall:isEqualTo (prefix=isE)",
+        "MemberCall:build (prefix=bu)"
       ]
     },
     "definition": {
       "count": 250,
       "p50_ms": 0.041,
-      "p95_ms": 0.431,
-      "p99_ms": 1.758,
-      "max_ms": 2.462
+      "p95_ms": 0.418,
+      "p99_ms": 2.142,
+      "max_ms": 11.922
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.174,
-      "p95_ms": 3.841,
-      "p99_ms": 10.017,
-      "max_ms": 26.213
+      "p50_ms": 0.188,
+      "p95_ms": 2.349,
+      "p99_ms": 6.111,
+      "max_ms": 14.141
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.019,
-      "p95_ms": 0.184,
-      "p99_ms": 0.314,
-      "max_ms": 0.434
+      "p50_ms": 0.018,
+      "p95_ms": 0.197,
+      "p99_ms": 0.299,
+      "max_ms": 0.38
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.538,
-      "p95_ms": 0.839,
-      "p99_ms": 0.992,
-      "max_ms": 1.22
+      "p50_ms": 0.527,
+      "p95_ms": 0.873,
+      "p99_ms": 1.013,
+      "max_ms": 1.259
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.021,
+      "p50_ms": 0.02,
       "p95_ms": 0.146,
-      "p99_ms": 0.152,
+      "p99_ms": 0.154,
       "max_ms": 0.166
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.618,
-      "p95_ms": 3.181,
-      "p99_ms": 9.558,
-      "max_ms": 9.812
+      "p50_ms": 0.624,
+      "p95_ms": 3.103,
+      "p99_ms": 9.711,
+      "max_ms": 10.021
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 59,
+          "passed": 60,
           "total": 60,
-          "failures": [
-            "mockwebserver/src/test/java/mockwebserver3/internal/http2/Http2Server.kt:151:8 `Header` def_ok=false in_refs=true"
-          ],
+          "failures": [],
           "notes": []
         },
         {
@@ -245,31 +243,30 @@
           "total": 60,
           "failures": [],
           "notes": [
-            "mockwebserver/src/main/kotlin/mockwebserver3/MockWebServer.kt: hit cap reached (500) while checking `connection`",
-            "mockwebserver/src/test/java/mockwebserver3/MockWebServerTest.kt: hit cap reached (500) while checking `server`",
-            "mockwebserver-deprecated/src/test/java/okhttp3/mockwebserver/MockWebServerTest.kt: hit cap reached (500) while checking `MockResponse`",
-            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/Cache.kt: hit cap reached (500) while checking `cache`",
-            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/connection/ConnectPlan.kt: hit cap reached (500) while checking `call`"
+            "mockwebserver/src/main/kotlin/mockwebserver3/Dispatcher.kt: hit cap reached (500) while checking `MockResponse`",
+            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/Cache.kt: hit cap reached (500) while checking `headers`",
+            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/http/BridgeInterceptor.kt: hit cap reached (500) while checking `request`",
+            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/http/RetryAndFollowUpInterceptor.kt: hit cap reached (500) while checking `request`"
           ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 19,
-          "total": 19,
+          "passed": 16,
+          "total": 16,
           "failures": [],
           "notes": []
         },
         {
           "id": "I4_negative_control",
-          "passed": 41,
-          "total": 41,
+          "passed": 37,
+          "total": 37,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 56,
-          "total": 56,
+          "passed": 52,
+          "total": 52,
           "failures": [],
           "notes": []
         }
@@ -277,9 +274,9 @@
       "lenient_strict_divergence": 0
     },
     "seed": 0,
-    "sample_fingerprint": "80959fce18ad77b0",
-    "completion_fingerprint": "26cd942e2c783343",
-    "correctness_fingerprint": "897c14589f92e5d5",
+    "sample_fingerprint": "db4cef5d77cf2f44",
+    "completion_fingerprint": "e22ebd18275ffc48",
+    "correctness_fingerprint": "bf83201db68b4de1",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

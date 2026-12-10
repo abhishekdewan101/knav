@@ -8,23 +8,23 @@
     "decls": 20758,
     "binary_classes": 31676,
     "android_resources": 20,
-    "cold_index_ms": 1375.99,
-    "warm_index_ms": 338.85,
-    "rss_mb": 339.88,
+    "cold_index_ms": 1497.6,
+    "warm_index_ms": 343.62,
+    "rss_mb": 362.81,
     "resolution": {
-      "total_occurrences": 296585,
-      "resolved_total": 238439,
-      "resolution_pct": 80.39,
-      "workspace_hits": 108257,
+      "total_occurrences": 296587,
+      "resolved_total": 238548,
+      "resolution_pct": 80.43,
+      "workspace_hits": 108313,
       "local_hits": 78139,
-      "binary_hits": 52022,
+      "binary_hits": 52075,
       "android_res_hits": 21,
       "type_refs_total": 44614,
       "type_refs_resolved": 32352,
-      "calls_total": 35973,
-      "calls_resolved": 28062,
+      "calls_total": 35975,
+      "calls_resolved": 28098,
       "member_refs_total": 85148,
-      "member_refs_resolved": 64467,
+      "member_refs_resolved": 64530,
       "top_unresolved": [
         [
           "assertThat",
@@ -64,7 +64,7 @@
         ],
         [
           "asString",
-          557
+          555
         ],
         [
           "session",
@@ -114,14 +114,14 @@
           "pct": 71.15
         },
         "calls": {
-          "total": 35567,
-          "resolved": 27656,
-          "pct": 77.76
+          "total": 35569,
+          "resolved": 27692,
+          "pct": 77.85
         },
         "members": {
           "total": 85144,
-          "resolved": 64463,
-          "pct": 75.71
+          "resolved": 64526,
+          "pct": 75.78
         },
         "named_args": {
           "total": 10734,
@@ -135,13 +135,13 @@
         },
         "imports": {
           "total": 14816,
-          "resolved": 7295,
-          "pct": 49.24
+          "resolved": 7305,
+          "pct": 49.3
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 79.22,
+        "knav_score": 79.26,
         "bottleneck": 71.15,
         "bottleneck_bucket": "types",
         "contributing_buckets": [
@@ -154,89 +154,87 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 268,
-      "top5_hits": 292,
-      "any_hits": 300,
-      "top1_pct": 67.0,
-      "top5_pct": 73.0,
-      "any_pct": 75.0,
-      "mrr": 0.698,
+      "top1_hits": 298,
+      "top5_hits": 309,
+      "any_hits": 309,
+      "top1_pct": 74.5,
+      "top5_pct": 77.25,
+      "any_pct": 77.25,
+      "mrr": 0.759,
       "latency": {
         "count": 400,
-        "p50_ms": 0.544,
-        "p95_ms": 1.408,
-        "p99_ms": 2.099,
-        "max_ms": 6.489
+        "p50_ms": 0.514,
+        "p95_ms": 1.295,
+        "p99_ms": 2.022,
+        "max_ms": 3.982
       },
       "sample_misses": [
-        "SimpleRef:symbol (prefix=sym)",
-        "MemberAccess:classId (prefix=cla)",
-        "MemberAccess:name (prefix=na)",
-        "MemberCall:getClassLikeSymbolByClassId (prefix=get)",
-        "SimpleRef:name (prefix=na)",
-        "MemberCall:substituteOrSelf (prefix=sub)",
-        "MemberAccess:source (prefix=sou)",
-        "MemberAccess:session (prefix=ses)",
-        "MemberAccess:valueParameterSymbols (prefix=val)",
-        "MemberAccess:diagnosticString (prefix=dia)",
-        "MemberAccess:CLASS (prefix=CL)",
-        "MemberCall:builder (prefix=bui)",
-        "MemberCall:hasOrigin (prefix=has)",
-        "Call:createMemberFunction (prefix=cre)",
-        "MemberCall:originalDeclarationIfOverride (prefix=ori)"
+        "MemberCall:report (prefix=rep)",
+        "MemberAccess:resolvedReturnTypeRef (prefix=res)",
+        "MemberCall:flatMap (prefix=fla)",
+        "MemberAccess:UnsignedLong (prefix=Uns)",
+        "MemberAccess:UnsignedIntegerLiteral (prefix=Uns)",
+        "MemberCall:reportOn (prefix=rep)",
+        "MemberCall:reportOn (prefix=rep)",
+        "MemberAccess:isInject (prefix=isI)",
+        "MemberAccess:Map (prefix=M)",
+        "MemberAccess:Deprecated (prefix=Dep)",
+        "SimpleRef:superTypes (prefix=sup)",
+        "MemberAccess:kind (prefix=ki)",
+        "MemberAccess:INTERNAL (prefix=INT)",
+        "SimpleRef:this@ParentContext (prefix=thi)",
+        "MemberAccess:contextualTypeKey (prefix=con)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.054,
-      "p95_ms": 1.564,
-      "p99_ms": 2.06,
-      "max_ms": 2.396
+      "p50_ms": 0.05,
+      "p95_ms": 1.654,
+      "p99_ms": 2.051,
+      "max_ms": 2.458
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.308,
-      "p95_ms": 12.564,
-      "p99_ms": 27.168,
-      "max_ms": 39.297
+      "p50_ms": 0.268,
+      "p95_ms": 7.935,
+      "p99_ms": 13.971,
+      "max_ms": 29.854
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.054,
-      "p95_ms": 0.409,
-      "p99_ms": 0.769,
-      "max_ms": 1.321
+      "p50_ms": 0.028,
+      "p95_ms": 0.337,
+      "p99_ms": 0.62,
+      "max_ms": 0.672
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.782,
-      "p95_ms": 1.322,
-      "p99_ms": 1.465,
-      "max_ms": 1.536
+      "p50_ms": 0.805,
+      "p95_ms": 1.387,
+      "p99_ms": 1.547,
+      "max_ms": 1.549
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.031,
+      "p50_ms": 0.032,
       "p95_ms": 0.143,
-      "p99_ms": 0.231,
-      "max_ms": 0.249
+      "p99_ms": 0.228,
+      "max_ms": 0.247
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 1.393,
-      "p95_ms": 7.26,
-      "p99_ms": 14.433,
-      "max_ms": 20.814
+      "p50_ms": 1.412,
+      "p95_ms": 7.468,
+      "p99_ms": 14.448,
+      "max_ms": 21.381
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 59,
+          "passed": 60,
           "total": 60,
-          "failures": [
-            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/transformers/AssistedFactoryTransformer.kt:32:81 `Companion` def_ok=false in_refs=true"
-          ],
+          "failures": [],
           "notes": []
         },
         {
@@ -245,15 +243,7 @@
           "total": 60,
           "failures": [],
           "notes": [
-            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/IrContextualTypeKey.kt: hit cap reached (500) while checking `type`",
-            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/IrPriorityProcessing.kt: hit cap reached (500) while checking `ir`",
-            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/graph/GraphNode.kt: hit cap reached (500) while checking `IrTypeKey`",
-            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/graph/IrBindingGraph.kt: hit cap reached (500) while checking `declaration`",
-            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/graph/IrGraphGenerator.kt: hit cap reached (500) while checking `key`",
-            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/graph/IrGraphGenerator.kt: hit cap reached (500) while checking `IrTypeKey`",
-            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/graph/IrSuspendBindingValidator.kt: hit cap reached (500) while checking `parameters`",
-            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/graph/expressions/GraphExpressionGenerator.kt: hit cap reached (500) while checking `IrTypeKey`",
-            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/graph/expressions/GraphExpressionGenerator.kt: hit cap reached (500) while checking `IrTypeKey`"
+            "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/transformers/BindingContainerTransformer.kt: hit cap reached (500) while checking `typeKey`"
           ]
         },
         {
@@ -265,15 +255,15 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 55,
-          "total": 55,
+          "passed": 56,
+          "total": 56,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 91,
-          "total": 91,
+          "passed": 68,
+          "total": 68,
           "failures": [],
           "notes": []
         }
@@ -281,9 +271,9 @@
       "lenient_strict_divergence": 0
     },
     "seed": 0,
-    "sample_fingerprint": "1b94835281259c37",
-    "completion_fingerprint": "70b5ed56a8e771d0",
-    "correctness_fingerprint": "2ac1aff220ff21c3",
+    "sample_fingerprint": "4a39497d0437c026",
+    "completion_fingerprint": "fdf63cbd953c251b",
+    "correctness_fingerprint": "554d50f1630e07f4",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }
