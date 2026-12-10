@@ -8,23 +8,23 @@
     "decls": 8115,
     "binary_classes": 24665,
     "android_resources": 0,
-    "cold_index_ms": 1227.6,
-    "warm_index_ms": 193.43,
-    "rss_mb": 243.19,
+    "cold_index_ms": 1184.36,
+    "warm_index_ms": 177.3,
+    "rss_mb": 240.25,
     "resolution": {
       "total_occurrences": 159106,
-      "resolved_total": 137837,
-      "resolution_pct": 86.63,
-      "workspace_hits": 31549,
+      "resolved_total": 137867,
+      "resolution_pct": 86.65,
+      "workspace_hits": 31547,
       "local_hits": 79663,
-      "binary_hits": 26625,
+      "binary_hits": 26657,
       "android_res_hits": 0,
       "type_refs_total": 60721,
       "type_refs_resolved": 57110,
       "calls_total": 16260,
-      "calls_resolved": 12771,
+      "calls_resolved": 12773,
       "member_refs_total": 25306,
-      "member_refs_resolved": 17767,
+      "member_refs_resolved": 17795,
       "top_unresolved": [
         [
           "Arb",
@@ -115,13 +115,13 @@
         },
         "calls": {
           "total": 15049,
-          "resolved": 11560,
-          "pct": 76.82
+          "resolved": 11562,
+          "pct": 76.83
         },
         "members": {
           "total": 25306,
-          "resolved": 17767,
-          "pct": 70.21
+          "resolved": 17795,
+          "pct": 70.32
         },
         "named_args": {
           "total": 1183,
@@ -141,8 +141,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 78.55,
-        "bottleneck": 70.21,
+        "knav_score": 78.58,
+        "bottleneck": 70.32,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -154,19 +154,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 131,
-      "top5_hits": 232,
+      "top1_hits": 242,
+      "top5_hits": 290,
       "any_hits": 295,
-      "top1_pct": 32.75,
-      "top5_pct": 58.0,
+      "top1_pct": 60.5,
+      "top5_pct": 72.5,
       "any_pct": 73.75,
-      "mrr": 0.438,
+      "mrr": 0.661,
       "latency": {
         "count": 400,
-        "p50_ms": 0.25,
-        "p95_ms": 2.475,
-        "p99_ms": 4.696,
-        "max_ms": 4.952
+        "p50_ms": 0.246,
+        "p95_ms": 2.491,
+        "p99_ms": 4.821,
+        "max_ms": 5.122
       },
       "sample_misses": [
         "SimpleRef:new (prefix=n)",
@@ -188,55 +188,53 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.04,
-      "p95_ms": 2.273,
-      "p99_ms": 2.389,
-      "max_ms": 2.55
+      "p50_ms": 0.038,
+      "p95_ms": 2.285,
+      "p99_ms": 2.404,
+      "max_ms": 2.612
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.211,
-      "p95_ms": 32.502,
-      "p99_ms": 68.33,
-      "max_ms": 564.306
+      "p50_ms": 0.2,
+      "p95_ms": 29.165,
+      "p99_ms": 60.969,
+      "max_ms": 453.507
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.024,
-      "p95_ms": 0.138,
-      "p99_ms": 0.266,
-      "max_ms": 2.319
+      "p50_ms": 0.025,
+      "p95_ms": 0.169,
+      "p99_ms": 0.286,
+      "max_ms": 2.348
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.228,
-      "p95_ms": 0.387,
-      "p99_ms": 0.417,
-      "max_ms": 0.444
+      "p50_ms": 0.237,
+      "p95_ms": 0.382,
+      "p99_ms": 0.412,
+      "max_ms": 0.422
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.02,
-      "p95_ms": 0.406,
-      "p99_ms": 0.422,
-      "max_ms": 0.435
+      "p50_ms": 0.018,
+      "p95_ms": 0.345,
+      "p99_ms": 0.351,
+      "max_ms": 0.391
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.81,
-      "p95_ms": 7.432,
-      "p99_ms": 10.148,
-      "max_ms": 11.329
+      "p50_ms": 0.827,
+      "p95_ms": 7.267,
+      "p99_ms": 10.078,
+      "max_ms": 11.014
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 59,
+          "passed": 60,
           "total": 60,
-          "failures": [
-            "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/Sequence.kt:203:20 `this@zip` def_ok=true in_refs=false"
-          ],
+          "failures": [],
           "notes": []
         },
         {
@@ -283,8 +281,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 36,
-          "total": 36,
+          "passed": 35,
+          "total": 35,
           "failures": [],
           "notes": []
         },

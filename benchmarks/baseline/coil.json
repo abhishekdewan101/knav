@@ -8,23 +8,23 @@
     "decls": 4524,
     "binary_classes": 30409,
     "android_resources": 44,
-    "cold_index_ms": 1220.01,
-    "warm_index_ms": 214.86,
-    "rss_mb": 222.06,
+    "cold_index_ms": 1121.61,
+    "warm_index_ms": 199.61,
+    "rss_mb": 212.44,
     "resolution": {
       "total_occurrences": 50750,
-      "resolved_total": 47352,
-      "resolution_pct": 93.3,
-      "workspace_hits": 22187,
+      "resolved_total": 47355,
+      "resolution_pct": 93.31,
+      "workspace_hits": 22177,
       "local_hits": 9602,
-      "binary_hits": 15318,
+      "binary_hits": 15331,
       "android_res_hits": 245,
       "type_refs_total": 8336,
       "type_refs_resolved": 7777,
       "calls_total": 6730,
       "calls_resolved": 6376,
       "member_refs_total": 11713,
-      "member_refs_resolved": 10139,
+      "member_refs_resolved": 10142,
       "top_unresolved": [
         [
           "Test",
@@ -120,8 +120,8 @@
         },
         "members": {
           "total": 11709,
-          "resolved": 10135,
-          "pct": 86.56
+          "resolved": 10138,
+          "pct": 86.58
         },
         "named_args": {
           "total": 2691,
@@ -141,8 +141,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 92.73,
-        "bottleneck": 86.56,
+        "knav_score": 92.74,
+        "bottleneck": 86.58,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -154,19 +154,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 248,
-      "top5_hits": 348,
-      "any_hits": 362,
-      "top1_pct": 62.0,
-      "top5_pct": 87.0,
-      "any_pct": 90.5,
-      "mrr": 0.724,
+      "top1_hits": 319,
+      "top5_hits": 361,
+      "any_hits": 363,
+      "top1_pct": 79.75,
+      "top5_pct": 90.25,
+      "any_pct": 90.75,
+      "mrr": 0.847,
       "latency": {
         "count": 400,
-        "p50_ms": 0.231,
-        "p95_ms": 0.489,
-        "p99_ms": 0.612,
-        "max_ms": 0.736
+        "p50_ms": 0.211,
+        "p95_ms": 0.452,
+        "p99_ms": 0.54,
+        "max_ms": 0.638
       },
       "sample_misses": [
         "SimpleRef:executable (prefix=exe)",
@@ -181,62 +181,60 @@
         "NamedArg:painter = (prefix=pai)",
         "MemberCall:setContent (prefix=set)",
         "MemberCall:assertWidthIsEqualTo (prefix=ass)",
-        "MemberCall:hashCode (prefix=has)",
         "MemberAccess:scenario (prefix=sce)",
-        "MemberCall:isContactPhotoUri (prefix=isC)"
+        "MemberCall:isContactPhotoUri (prefix=isC)",
+        "MemberCall:toPath (prefix=toP)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.021,
-      "p95_ms": 1.459,
-      "p99_ms": 2.42,
-      "max_ms": 5.157
+      "p50_ms": 0.02,
+      "p95_ms": 1.463,
+      "p99_ms": 2.309,
+      "max_ms": 5.184
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.137,
-      "p95_ms": 1.38,
-      "p99_ms": 2.347,
-      "max_ms": 3.293
+      "p50_ms": 0.143,
+      "p95_ms": 1.354,
+      "p99_ms": 2.402,
+      "max_ms": 3.088
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.008,
-      "p95_ms": 0.075,
-      "p99_ms": 0.127,
-      "max_ms": 0.218
+      "p95_ms": 0.077,
+      "p99_ms": 0.132,
+      "max_ms": 0.22
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.168,
-      "p95_ms": 0.283,
-      "p99_ms": 0.305,
-      "max_ms": 0.316
+      "p50_ms": 0.159,
+      "p95_ms": 0.248,
+      "p99_ms": 0.278,
+      "max_ms": 0.311
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.014,
-      "p95_ms": 0.056,
-      "p99_ms": 0.061,
-      "max_ms": 0.071
+      "p50_ms": 0.012,
+      "p95_ms": 0.047,
+      "p99_ms": 0.052,
+      "max_ms": 0.06
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.628,
-      "p95_ms": 3.575,
-      "p99_ms": 6.741,
-      "max_ms": 8.047
+      "p50_ms": 0.621,
+      "p95_ms": 3.427,
+      "p99_ms": 6.621,
+      "max_ms": 7.897
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 59,
+          "passed": 60,
           "total": 60,
-          "failures": [
-            "coil-core/src/androidHostTest/kotlin/coil3/drawable/CrossfadeDrawableTest.kt:96:34 `intrinsicHeight` def_ok=true in_refs=false"
-          ],
+          "failures": [],
           "notes": []
         },
         {
@@ -259,8 +257,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 25,
-          "total": 25,
+          "passed": 24,
+          "total": 24,
           "failures": [],
           "notes": []
         },

@@ -8,23 +8,23 @@
     "decls": 13341,
     "binary_classes": 29735,
     "android_resources": 0,
-    "cold_index_ms": 1220.89,
-    "warm_index_ms": 232.46,
-    "rss_mb": 245.0,
+    "cold_index_ms": 1245.97,
+    "warm_index_ms": 213.24,
+    "rss_mb": 238.64,
     "resolution": {
       "total_occurrences": 112663,
-      "resolved_total": 82332,
-      "resolution_pct": 73.08,
-      "workspace_hits": 44080,
+      "resolved_total": 82355,
+      "resolution_pct": 73.1,
+      "workspace_hits": 44076,
       "local_hits": 19183,
-      "binary_hits": 19069,
+      "binary_hits": 19096,
       "android_res_hits": 0,
       "type_refs_total": 17817,
       "type_refs_resolved": 8004,
       "calls_total": 16072,
-      "calls_resolved": 12511,
+      "calls_resolved": 12512,
       "member_refs_total": 33300,
-      "member_refs_resolved": 22714,
+      "member_refs_resolved": 22736,
       "top_unresolved": [
         [
           "Test",
@@ -36,7 +36,7 @@
         ],
         [
           "isEmpty",
-          1647
+          1646
         ],
         [
           "hasSize",
@@ -115,13 +115,13 @@
         },
         "calls": {
           "total": 16005,
-          "resolved": 12444,
-          "pct": 77.75
+          "resolved": 12445,
+          "pct": 77.76
         },
         "members": {
           "total": 33295,
-          "resolved": 22709,
-          "pct": 68.21
+          "resolved": 22731,
+          "pct": 68.27
         },
         "named_args": {
           "total": 2185,
@@ -141,7 +141,7 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 69.61,
+        "knav_score": 69.63,
         "bottleneck": 44.39,
         "bottleneck_bucket": "types",
         "contributing_buckets": [
@@ -154,19 +154,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 214,
-      "top5_hits": 304,
+      "top1_hits": 258,
+      "top5_hits": 307,
       "any_hits": 309,
-      "top1_pct": 53.5,
-      "top5_pct": 76.0,
+      "top1_pct": 64.5,
+      "top5_pct": 76.75,
       "any_pct": 77.25,
-      "mrr": 0.625,
+      "mrr": 0.703,
       "latency": {
         "count": 400,
-        "p50_ms": 0.358,
-        "p95_ms": 0.81,
-        "p99_ms": 1.006,
-        "max_ms": 2.075
+        "p50_ms": 0.365,
+        "p95_ms": 0.807,
+        "p99_ms": 0.987,
+        "max_ms": 2.322
       },
       "sample_misses": [
         "MemberAccess:second (prefix=sec)",
@@ -189,44 +189,44 @@
     "definition": {
       "count": 250,
       "p50_ms": 0.014,
-      "p95_ms": 1.551,
-      "p99_ms": 1.944,
-      "max_ms": 2.259
+      "p95_ms": 1.52,
+      "p99_ms": 1.947,
+      "max_ms": 2.122
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.03,
-      "p95_ms": 1.233,
-      "p99_ms": 6.434,
-      "max_ms": 7.648
+      "p50_ms": 0.029,
+      "p95_ms": 1.154,
+      "p99_ms": 6.283,
+      "max_ms": 7.257
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.014,
-      "p95_ms": 0.105,
-      "p99_ms": 0.179,
-      "max_ms": 0.459
+      "p95_ms": 0.107,
+      "p99_ms": 0.193,
+      "max_ms": 0.467
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.385,
-      "p95_ms": 0.678,
-      "p99_ms": 0.853,
-      "max_ms": 1.494
+      "p50_ms": 0.396,
+      "p95_ms": 0.629,
+      "p99_ms": 0.739,
+      "max_ms": 0.78
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.009,
-      "p95_ms": 0.037,
-      "p99_ms": 0.055,
-      "max_ms": 0.078
+      "p50_ms": 0.008,
+      "p95_ms": 0.031,
+      "p99_ms": 0.046,
+      "max_ms": 0.065
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.528,
-      "p95_ms": 1.861,
-      "p99_ms": 8.705,
-      "max_ms": 13.244
+      "p50_ms": 0.531,
+      "p95_ms": 1.931,
+      "p99_ms": 8.55,
+      "max_ms": 13.044
     },
     "invariants": {
       "invariants": [
@@ -258,8 +258,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 88,
-          "total": 88,
+          "passed": 86,
+          "total": 86,
           "failures": [],
           "notes": []
         },

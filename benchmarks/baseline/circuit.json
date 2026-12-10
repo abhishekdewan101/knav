@@ -8,23 +8,23 @@
     "decls": 6269,
     "binary_classes": 48603,
     "android_resources": 101,
-    "cold_index_ms": 2269.66,
-    "warm_index_ms": 438.24,
-    "rss_mb": 311.56,
+    "cold_index_ms": 2054.98,
+    "warm_index_ms": 375.41,
+    "rss_mb": 330.03,
     "resolution": {
       "total_occurrences": 68005,
-      "resolved_total": 58878,
-      "resolution_pct": 86.58,
-      "workspace_hits": 27091,
+      "resolved_total": 59001,
+      "resolution_pct": 86.76,
+      "workspace_hits": 27090,
       "local_hits": 11231,
-      "binary_hits": 20480,
+      "binary_hits": 20604,
       "android_res_hits": 76,
       "type_refs_total": 11818,
       "type_refs_resolved": 10961,
       "calls_total": 10592,
-      "calls_resolved": 8043,
+      "calls_resolved": 8163,
       "member_refs_total": 14106,
-      "member_refs_resolved": 10410,
+      "member_refs_resolved": 10413,
       "top_unresolved": [
         [
           "onNodeWithTag",
@@ -53,10 +53,6 @@
         [
           "runOnIdle",
           167
-        ],
-        [
-          "kotlin",
-          124
         ],
         [
           "waitForIdle",
@@ -95,16 +91,20 @@
           57
         ],
         [
-          "assertDoesNotExist",
-          54
+          "screen",
+          55
         ],
         [
-          "screen",
+          "assertDoesNotExist",
           54
         ],
         [
           "CodeBlock",
           51
+        ],
+        [
+          "Icons",
+          46
         ]
       ],
       "buckets": {
@@ -115,13 +115,13 @@
         },
         "calls": {
           "total": 10403,
-          "resolved": 7854,
-          "pct": 75.5
+          "resolved": 7974,
+          "pct": 76.65
         },
         "members": {
           "total": 14104,
-          "resolved": 10408,
-          "pct": 73.79
+          "resolved": 10411,
+          "pct": 73.82
         },
         "named_args": {
           "total": 4403,
@@ -141,8 +141,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 83.58,
-        "bottleneck": 73.79,
+        "knav_score": 83.88,
+        "bottleneck": 73.82,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -154,19 +154,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 222,
-      "top5_hits": 327,
-      "any_hits": 346,
-      "top1_pct": 55.5,
-      "top5_pct": 81.75,
-      "any_pct": 86.5,
-      "mrr": 0.669,
+      "top1_hits": 299,
+      "top5_hits": 344,
+      "any_hits": 347,
+      "top1_pct": 74.75,
+      "top5_pct": 86.0,
+      "any_pct": 86.75,
+      "mrr": 0.8,
       "latency": {
         "count": 400,
-        "p50_ms": 0.324,
-        "p95_ms": 0.65,
-        "p99_ms": 0.856,
-        "max_ms": 1.2
+        "p50_ms": 0.278,
+        "p95_ms": 0.536,
+        "p99_ms": 0.699,
+        "max_ms": 0.851
       },
       "sample_misses": [
         "MemberCall:asString (prefix=asS)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.041,
-      "p95_ms": 1.902,
-      "p99_ms": 2.865,
-      "max_ms": 4.521
+      "p50_ms": 0.039,
+      "p95_ms": 1.8,
+      "p99_ms": 2.498,
+      "max_ms": 2.821
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.12,
-      "p95_ms": 2.048,
-      "p99_ms": 4.974,
-      "max_ms": 5.052
+      "p50_ms": 0.108,
+      "p95_ms": 1.854,
+      "p99_ms": 4.874,
+      "max_ms": 5.272
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.017,
-      "p95_ms": 0.11,
-      "p99_ms": 0.179,
-      "max_ms": 0.242
+      "p50_ms": 0.014,
+      "p95_ms": 0.084,
+      "p99_ms": 0.145,
+      "max_ms": 0.217
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.319,
-      "p95_ms": 0.609,
-      "p99_ms": 0.749,
-      "max_ms": 0.775
+      "p50_ms": 0.295,
+      "p95_ms": 0.494,
+      "p99_ms": 0.555,
+      "max_ms": 0.572
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.014,
-      "p95_ms": 0.058,
-      "p99_ms": 0.084,
-      "max_ms": 0.089
+      "p50_ms": 0.011,
+      "p95_ms": 0.041,
+      "p99_ms": 0.064,
+      "max_ms": 0.079
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 1.061,
-      "p95_ms": 4.189,
-      "p99_ms": 5.82,
-      "max_ms": 7.043
+      "p50_ms": 0.864,
+      "p95_ms": 3.625,
+      "p99_ms": 5.33,
+      "max_ms": 6.306
     },
     "invariants": {
       "invariants": [
@@ -262,8 +262,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 41,
-          "total": 41,
+          "passed": 37,
+          "total": 37,
           "failures": [],
           "notes": []
         },

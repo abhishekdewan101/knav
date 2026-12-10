@@ -8,23 +8,23 @@
     "decls": 9881,
     "binary_classes": 16553,
     "android_resources": 59065,
-    "cold_index_ms": 796.93,
-    "warm_index_ms": 204.37,
-    "rss_mb": 196.2,
+    "cold_index_ms": 757.28,
+    "warm_index_ms": 186.14,
+    "rss_mb": 191.55,
     "resolution": {
       "total_occurrences": 118642,
-      "resolved_total": 99282,
-      "resolution_pct": 83.68,
-      "workspace_hits": 37822,
+      "resolved_total": 99535,
+      "resolution_pct": 83.9,
+      "workspace_hits": 37845,
       "local_hits": 20913,
-      "binary_hits": 34887,
+      "binary_hits": 35117,
       "android_res_hits": 5660,
       "type_refs_total": 16330,
-      "type_refs_resolved": 13427,
+      "type_refs_resolved": 13424,
       "calls_total": 9645,
-      "calls_resolved": 7453,
+      "calls_resolved": 7439,
       "member_refs_total": 33028,
-      "member_refs_resolved": 24762,
+      "member_refs_resolved": 25032,
       "top_unresolved": [
         [
           "Res",
@@ -110,18 +110,18 @@
       "buckets": {
         "types": {
           "total": 16186,
-          "resolved": 13283,
-          "pct": 82.06
+          "resolved": 13280,
+          "pct": 82.05
         },
         "calls": {
           "total": 9585,
-          "resolved": 7393,
-          "pct": 77.13
+          "resolved": 7379,
+          "pct": 76.98
         },
         "members": {
           "total": 33028,
-          "resolved": 24762,
-          "pct": 74.97
+          "resolved": 25032,
+          "pct": 75.79
         },
         "named_args": {
           "total": 2305,
@@ -141,8 +141,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 80.09,
-        "bottleneck": 74.97,
+        "knav_score": 80.26,
+        "bottleneck": 75.79,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -154,19 +154,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 207,
-      "top5_hits": 307,
-      "any_hits": 342,
-      "top1_pct": 51.75,
-      "top5_pct": 76.75,
-      "any_pct": 85.5,
-      "mrr": 0.621,
+      "top1_hits": 297,
+      "top5_hits": 340,
+      "any_hits": 347,
+      "top1_pct": 74.25,
+      "top5_pct": 85.0,
+      "any_pct": 86.75,
+      "mrr": 0.792,
       "latency": {
         "count": 400,
-        "p50_ms": 0.292,
-        "p95_ms": 0.711,
-        "p99_ms": 6.036,
-        "max_ms": 401.227
+        "p50_ms": 0.26,
+        "p95_ms": 0.647,
+        "p99_ms": 5.186,
+        "max_ms": 380.23
       },
       "sample_misses": [
         "MemberCall:containsExactly (prefix=con)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.04,
-      "p95_ms": 0.773,
-      "p99_ms": 3.064,
-      "max_ms": 6.07
+      "p50_ms": 0.038,
+      "p95_ms": 0.652,
+      "p99_ms": 2.802,
+      "max_ms": 5.933
     },
     "references": {
       "count": 200,
       "p50_ms": 0.155,
-      "p95_ms": 7.101,
-      "p99_ms": 34.388,
-      "max_ms": 432.871
+      "p95_ms": 6.976,
+      "p99_ms": 33.17,
+      "max_ms": 409.232
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.01,
-      "p95_ms": 0.158,
-      "p99_ms": 0.89,
-      "max_ms": 3.977
+      "p95_ms": 0.149,
+      "p99_ms": 0.831,
+      "max_ms": 3.772
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.42,
-      "p95_ms": 0.664,
-      "p99_ms": 0.759,
-      "max_ms": 0.804
+      "p50_ms": 0.411,
+      "p95_ms": 0.688,
+      "p99_ms": 0.765,
+      "max_ms": 0.789
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.013,
-      "p95_ms": 0.155,
-      "p99_ms": 0.161,
-      "max_ms": 0.17
+      "p50_ms": 0.012,
+      "p95_ms": 0.144,
+      "p99_ms": 0.155,
+      "max_ms": 0.168
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.775,
-      "p95_ms": 4.297,
-      "p99_ms": 7.203,
-      "max_ms": 15.409
+      "p50_ms": 0.763,
+      "p95_ms": 4.148,
+      "p99_ms": 7.017,
+      "max_ms": 15.08
     },
     "invariants": {
       "invariants": [
@@ -258,8 +258,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 37,
-          "total": 37,
+          "passed": 35,
+          "total": 35,
           "failures": [],
           "notes": []
         },

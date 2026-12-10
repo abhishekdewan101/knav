@@ -8,23 +8,23 @@
     "decls": 13116,
     "binary_classes": 29806,
     "android_resources": 7,
-    "cold_index_ms": 1364.31,
-    "warm_index_ms": 268.4,
-    "rss_mb": 256.48,
+    "cold_index_ms": 1310.48,
+    "warm_index_ms": 240.62,
+    "rss_mb": 254.03,
     "resolution": {
       "total_occurrences": 165623,
-      "resolved_total": 143471,
-      "resolution_pct": 86.63,
-      "workspace_hits": 80621,
+      "resolved_total": 143509,
+      "resolution_pct": 86.65,
+      "workspace_hits": 80612,
       "local_hits": 27392,
-      "binary_hits": 35458,
+      "binary_hits": 35505,
       "android_res_hits": 0,
       "type_refs_total": 21231,
       "type_refs_resolved": 17647,
       "calls_total": 21819,
       "calls_resolved": 14941,
       "member_refs_total": 55606,
-      "member_refs_resolved": 46177,
+      "member_refs_resolved": 46213,
       "top_unresolved": [
         [
           "assertThat",
@@ -120,8 +120,8 @@
         },
         "members": {
           "total": 55599,
-          "resolved": 46170,
-          "pct": 83.04
+          "resolved": 46206,
+          "pct": 83.11
         },
         "named_args": {
           "total": 4568,
@@ -130,7 +130,7 @@
         },
         "refs": {
           "total": 26442,
-          "resolved": 25907,
+          "resolved": 25909,
           "pct": 97.98
         },
         "imports": {
@@ -141,7 +141,7 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 83.38,
+        "knav_score": 83.39,
         "bottleneck": 68.42,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
@@ -154,26 +154,25 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 253,
-      "top5_hits": 333,
-      "any_hits": 352,
-      "top1_pct": 63.25,
-      "top5_pct": 83.25,
-      "any_pct": 88.0,
-      "mrr": 0.717,
+      "top1_hits": 317,
+      "top5_hits": 348,
+      "any_hits": 354,
+      "top1_pct": 79.25,
+      "top5_pct": 87.0,
+      "any_pct": 88.5,
+      "mrr": 0.826,
       "latency": {
         "count": 400,
-        "p50_ms": 0.336,
-        "p95_ms": 0.77,
-        "p99_ms": 1.026,
-        "max_ms": 1.117
+        "p50_ms": 0.31,
+        "p95_ms": 0.722,
+        "p99_ms": 0.927,
+        "max_ms": 1.133
       },
       "sample_misses": [
         "MemberAccess:name (prefix=na)",
         "MemberAccess:code (prefix=co)",
         "MemberCall:isEqualTo (prefix=isE)",
         "MemberCall:build (prefix=bu)",
-        "Call:apply (prefix=ap)",
         "SimpleRef:this@DiskLruCache (prefix=thi)",
         "MemberAccess:code (prefix=co)",
         "MemberCall:priorResponse (prefix=pri)",
@@ -183,60 +182,60 @@
         "SimpleRef:cache (prefix=ca)",
         "MemberCall:build (prefix=bu)",
         "MemberCall:build (prefix=bu)",
-        "MemberCall:isEqualTo (prefix=isE)"
+        "MemberCall:isEqualTo (prefix=isE)",
+        "MemberCall:enqueue (prefix=enq)"
       ]
     },
     "definition": {
       "count": 250,
       "p50_ms": 0.04,
-      "p95_ms": 0.421,
-      "p99_ms": 1.847,
-      "max_ms": 2.475
+      "p95_ms": 0.422,
+      "p99_ms": 1.806,
+      "max_ms": 2.452
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.191,
-      "p95_ms": 3.783,
-      "p99_ms": 12.453,
-      "max_ms": 27.267
+      "p50_ms": 0.189,
+      "p95_ms": 3.588,
+      "p99_ms": 10.469,
+      "max_ms": 25.79
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.02,
-      "p95_ms": 0.184,
-      "p99_ms": 0.32,
-      "max_ms": 0.417
+      "p50_ms": 0.019,
+      "p95_ms": 0.186,
+      "p99_ms": 0.305,
+      "max_ms": 0.433
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.575,
-      "p95_ms": 0.931,
-      "p99_ms": 1.075,
-      "max_ms": 1.211
+      "p50_ms": 0.544,
+      "p95_ms": 0.876,
+      "p99_ms": 0.987,
+      "max_ms": 1.185
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.023,
-      "p95_ms": 0.153,
-      "p99_ms": 0.169,
-      "max_ms": 0.171
+      "p50_ms": 0.021,
+      "p95_ms": 0.144,
+      "p99_ms": 0.151,
+      "max_ms": 0.161
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.646,
-      "p95_ms": 3.19,
-      "p99_ms": 9.901,
-      "max_ms": 10.209
+      "p50_ms": 0.637,
+      "p95_ms": 3.091,
+      "p99_ms": 9.516,
+      "max_ms": 10.108
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 58,
+          "passed": 59,
           "total": 60,
           "failures": [
-            "mockwebserver/src/test/java/mockwebserver3/internal/http2/Http2Server.kt:151:8 `Header` def_ok=false in_refs=true",
-            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/cache/DiskLruCache.kt:863:26 `this@DiskLruCache` def_ok=true in_refs=false"
+            "mockwebserver/src/test/java/mockwebserver3/internal/http2/Http2Server.kt:151:8 `Header` def_ok=false in_refs=true"
           ],
           "notes": []
         },

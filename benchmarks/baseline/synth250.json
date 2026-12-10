@@ -8,9 +8,9 @@
     "decls": 4040,
     "binary_classes": 14227,
     "android_resources": 249,
-    "cold_index_ms": 419.71,
-    "warm_index_ms": 164.83,
-    "rss_mb": 122.39,
+    "cold_index_ms": 388.77,
+    "warm_index_ms": 159.38,
+    "rss_mb": 125.19,
     "resolution": {
       "total_occurrences": 13998,
       "resolved_total": 13998,
@@ -72,19 +72,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 315,
-      "top5_hits": 380,
-      "any_hits": 392,
-      "top1_pct": 78.75,
-      "top5_pct": 95.0,
-      "any_pct": 98.0,
-      "mrr": 0.847,
+      "top1_hits": 394,
+      "top5_hits": 394,
+      "any_hits": 394,
+      "top1_pct": 98.5,
+      "top5_pct": 98.5,
+      "any_pct": 98.5,
+      "mrr": 0.985,
       "latency": {
         "count": 400,
-        "p50_ms": 0.151,
-        "p95_ms": 0.322,
-        "p99_ms": 0.445,
-        "max_ms": 0.496
+        "p50_ms": 0.135,
+        "p95_ms": 0.281,
+        "p99_ms": 0.351,
+        "max_ms": 0.384
       },
       "sample_misses": [
         "MemberCall:toString (prefix=toS)",
@@ -92,62 +92,58 @@
         "MemberCall:toString (prefix=toS)",
         "MemberCall:toString (prefix=toS)",
         "MemberCall:toString (prefix=toS)",
-        "MemberAccess:feat8_heading (prefix=fea)",
-        "MemberCall:toString (prefix=toS)",
-        "MemberAccess:feat88_heading (prefix=fea)"
+        "MemberCall:toString (prefix=toS)"
       ]
     },
     "definition": {
       "count": 250,
       "p50_ms": 0.002,
-      "p95_ms": 0.078,
-      "p99_ms": 0.248,
-      "max_ms": 1.502
+      "p95_ms": 0.073,
+      "p99_ms": 0.176,
+      "max_ms": 1.376
     },
     "references": {
       "count": 200,
       "p50_ms": 0.065,
-      "p95_ms": 3.42,
-      "p99_ms": 23.05,
-      "max_ms": 23.554
+      "p95_ms": 3.465,
+      "p99_ms": 23.558,
+      "max_ms": 24.02
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.001,
       "p95_ms": 0.019,
-      "p99_ms": 0.03,
-      "max_ms": 0.033
+      "p99_ms": 0.022,
+      "max_ms": 0.024
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.065,
-      "p95_ms": 0.096,
-      "p99_ms": 0.114,
-      "max_ms": 0.152
+      "p50_ms": 0.056,
+      "p95_ms": 0.085,
+      "p99_ms": 0.108,
+      "max_ms": 0.108
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.002,
-      "p95_ms": 0.004,
-      "p99_ms": 0.01,
+      "p50_ms": 0.001,
+      "p95_ms": 0.006,
+      "p99_ms": 0.008,
       "max_ms": 0.013
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.147,
-      "p95_ms": 0.275,
-      "p99_ms": 0.328,
-      "max_ms": 0.492
+      "p50_ms": 0.141,
+      "p95_ms": 0.262,
+      "p99_ms": 0.275,
+      "max_ms": 0.333
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 59,
+          "passed": 60,
           "total": 60,
-          "failures": [
-            "feature/feat0/src/main/kotlin/com/synth/feature/feat0/Feature0Screen.kt:19:23 `badge` def_ok=true in_refs=false"
-          ],
+          "failures": [],
           "notes": []
         },
         {
