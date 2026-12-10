@@ -60,6 +60,7 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
         jvm_name_annotations: Vec::new(),
         labels: Vec::new(),
         call_arg_type_hints: Vec::new(),
+        enum_subject_hint: None,
     };
     ctx.walk_root(tree.root_node());
     ctx.call_arg_type_hints
@@ -91,6 +92,9 @@ struct KtCtx<'a> {
     jvm_name_annotations: Vec<(TextSpan, String, Option<u32>)>,
     labels: Vec<(String, TextSpan)>,
     call_arg_type_hints: Vec<(TextSpan, Vec<ArgTypeHint>)>,
+    /// While walking the conditions of a `when` entry: the simple subject expression name, so
+    /// unqualified enum entries (`when (c) { RED -> }`) can be bound to the subject's enum type.
+    enum_subject_hint: Option<String>,
 }
 
 impl<'a> KtCtx<'a> {
@@ -273,7 +277,7 @@ impl<'a> KtCtx<'a> {
                         qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
-                        callee_hint: None,
+                        callee_hint: self.enum_subject_hint.as_deref().map(Into::into),
                     });
                 }
             }
@@ -1566,8 +1570,31 @@ impl<'a> KtCtx<'a> {
                             scope_span: body_span,
                         });
                     }
+                    self.walk_when_entry_with_subject(ch, enclosing, sv);
+                } else {
+                    self.walk_node(ch, enclosing);
                 }
+            } else {
                 self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    /// Walk a `when_entry` while tagging bare enum-entry conditions with the subject name.
+    fn walk_when_entry_with_subject(&mut self, entry: Node, enclosing: Option<u32>, subject: &str) {
+        let mut c = entry.walk();
+        for ch in entry.children(&mut c) {
+            if ch.kind() == "when_condition" {
+                let mut cc = ch.walk();
+                for sub in ch.children(&mut cc) {
+                    if sub.kind() == "simple_identifier" {
+                        let prev = self.enum_subject_hint.replace(subject.to_string());
+                        self.walk_node(sub, enclosing);
+                        self.enum_subject_hint = prev;
+                    } else {
+                        self.walk_node(sub, enclosing);
+                    }
+                }
             } else {
                 self.walk_node(ch, enclosing);
             }

@@ -1272,6 +1272,84 @@ fun test() {
         assert!(labels.iter().any(|l| l == "Mode.BBB"), "{labels:?}");
     }
 
+    /// `(line, column)` of the `nth` (0-based) occurrence of `needle` in `source`.
+    fn line_col_of(source: &str, needle: &str, nth: usize) -> (u32, u32) {
+        let byte = source
+            .match_indices(needle)
+            .nth(nth)
+            .unwrap_or_else(|| panic!("missing occurrence {nth} of {needle:?}"))
+            .0;
+        let before = &source[..byte];
+        let line = before.matches('\n').count() as u32;
+        let col = before.rsplit('\n').next().map_or(0, |l| l.len()) as u32;
+        (line, col)
+    }
+
+    /// #183: renaming an enum entry must also rewrite the unqualified forms the language
+    /// requires/allows: Kotlin `when` branches and Java `switch` case labels.
+    #[test]
+    fn enum_entry_references_include_unqualified_when_and_java_switch_labels() {
+        let kt = r#"package p
+
+enum class Color { RED, GREEN }
+
+fun ktQualified(c: Color): String = when (c) {
+    Color.RED -> "q"
+    else -> "e"
+}
+
+fun ktUnqualified(c: Color): String = when (c) {
+    RED -> "u"
+    else -> "e"
+}
+"#;
+        let java = r#"package p;
+
+public class UseColor {
+    String describe(Color c) {
+        switch (c) {
+            case RED: return "r";
+            default: return "d";
+        }
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/p/Color.kt", kt),
+            ("app/src/main/java/p/UseColor.java", java),
+        ]);
+        let kt_path = tmp.path().join("app/src/main/kotlin/p/Color.kt");
+        let java_path = tmp.path().join("app/src/main/java/p/UseColor.java");
+        let kt_fid = idx.file_id_for_path(&kt_path).unwrap();
+        let java_fid = idx.file_id_for_path(&java_path).unwrap();
+        let (line, col) = line_col_of(kt, "RED", 0);
+
+        let refs = find_references(&idx, kt_fid, line, col, false);
+        assert_eq!(
+            refs.len(),
+            3,
+            "expected Color.RED, unqualified RED and case RED: {refs:?}"
+        );
+        assert!(
+            refs.iter().any(|r| r.file_id == java_fid),
+            "Java case RED missing: {refs:?}"
+        );
+        let unqualified = line_col_of(kt, "RED", 2);
+        assert!(
+            refs.iter().any(
+                |r| r.file_id == kt_fid && (r.span.start_line, r.span.start_col) == unqualified
+            ),
+            "unqualified when RED missing: {refs:?}"
+        );
+
+        let edits = plan_rename(&idx, kt_fid, line, col, "CRIMSON").expect("rename enum entry");
+        assert_eq!(edits.len(), 4, "declaration + 3 references: {edits:?}");
+        assert!(
+            edits.iter().any(|e| e.path.ends_with("UseColor.java")),
+            "Java case RED not renamed: {edits:?}"
+        );
+    }
+
     fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
         let tmp = tempdir().unwrap();
         let root = tmp.path();

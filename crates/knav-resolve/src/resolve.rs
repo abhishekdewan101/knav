@@ -1806,6 +1806,71 @@ fn resolve_unqualified_expr(
     occ: &IdentOccurrence,
     mode: ResolveMode,
 ) -> Option<ResolvedTarget> {
+    resolve_unqualified_expr_inner(idx, file_id, occ, mode)
+        .or_else(|| resolve_enum_entry_hint(idx, file_id, occ, mode))
+}
+
+/// Binds an unqualified enum constant in a `when` branch or Java `switch` label to the entry of
+/// the subject's enum type (`when (c) { RED -> }`, `case RED:`). The syntax extractor records the
+/// simple subject name in `callee_hint`; this is a fallback only, so ordinary lexical/import
+/// lookup always wins and an unrelated same-named symbol is never re-bound.
+fn resolve_enum_entry_hint(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+    mode: ResolveMode,
+) -> Option<ResolvedTarget> {
+    if occ.kind != OccKind::SimpleRef || !occ.qualifier_chain.is_empty() {
+        return None;
+    }
+    let subject = occ.callee_hint.as_deref()?;
+    let synth = IdentOccurrence {
+        name: (subject.to_string()).into(),
+        span: occ.span,
+        kind: OccKind::SimpleRef,
+        qualifier_chain: Vec::new().into(),
+        enclosing_decl: occ.enclosing_decl,
+        arg_count: None,
+        callee_hint: None,
+    };
+    let subject_ty = match resolve_occurrence_with_mode(idx, file_id, &synth, mode)? {
+        ResolvedTarget::LocalVar {
+            file, binding_idx, ..
+        } => {
+            let lb = &idx.file(file).summary.locals[binding_idx];
+            infer_local_binding_type_with_mode(idx, file, lb, occ.enclosing_decl, mode, 0)?
+        }
+        ResolvedTarget::WorkspaceDecl(did) => infer_decl_type_with_mode(idx, did, mode, 0)?,
+        ResolvedTarget::NamedParam { decl, span, .. } => {
+            let p = idx.decl(decl).params.iter().find(|p| p.span == span)?;
+            TypeExpr::parse(p.type_ref.as_deref()?)
+        }
+        _ => return None,
+    };
+    match resolve_member_on_type_with_mode(
+        idx,
+        file_id,
+        &subject_ty,
+        &occ.name,
+        None,
+        occ.enclosing_decl,
+        mode,
+        true,
+        true,
+    )? {
+        ResolvedTarget::WorkspaceDecl(did) if idx.decl(did).kind == DeclKind::EnumEntry => {
+            Some(ResolvedTarget::WorkspaceDecl(did))
+        }
+        _ => None,
+    }
+}
+
+fn resolve_unqualified_expr_inner(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+    mode: ResolveMode,
+) -> Option<ResolvedTarget> {
     let file = idx.file(file_id);
     let arg_hints = file.summary.call_arg_hints(occ.span);
 
