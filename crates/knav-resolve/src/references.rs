@@ -686,6 +686,23 @@ pub fn find_references_for_decl(
         })
         .collect();
 
+    // The declaration itself is known directly, not discovered by scanning occurrences:
+    // synthesized declarations (e.g. the virtual version-catalog accessor tree) have no
+    // `DeclName` occurrence, so always include the target declaration when requested.
+    if include_declaration {
+        let d = idx.decl(target_decl);
+        if !out.iter().any(|r| {
+            r.is_declaration && r.file_id == target_decl.file && r.span == d.name_span
+        }) {
+            out.push(ReferenceLocation {
+                file_id: target_decl.file,
+                path: idx.file(target_decl.file).path.clone(),
+                span: d.name_span,
+                is_declaration: true,
+            });
+        }
+    }
+
     out.sort_by(|a, b| {
         a.path
             .cmp(&b.path)
@@ -1774,6 +1791,9 @@ pub fn can_rename_at(
                     "Cannot rename external library symbol `{}`",
                     idx.decl(*did).fqn
                 ));
+            }
+            if idx.file(did.file).path.extension().and_then(|e| e.to_str()) == Some("toml") {
+                return Err("Cannot rename version-catalog accessors".to_string());
             }
             let d = idx.decl(*did);
             if occ.kind == OccKind::MemberCall

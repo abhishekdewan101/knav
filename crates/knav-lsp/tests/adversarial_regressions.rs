@@ -10053,3 +10053,75 @@ fn watched_files_deleted_preserves_open_document_overlay() {
     assert!(engine.open_docs.is_empty());
     assert!(engine.index.file_id_for_path(&a_kt).is_none());
 }
+
+/// #137: `libs.*` accessors are navigable through the LSP from a regular Kotlin source:
+/// go-to-definition lands on the alias key in `gradle/libs.versions.toml` and hover shows
+/// the resolved coordinates.
+#[test]
+fn version_catalog_accessors_are_navigable() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("gradle")).unwrap();
+    std::fs::write(
+        root.join("gradle/libs.versions.toml"),
+        "[versions]\nkotlin = \"2.0.0\"\n\n[libraries]\nandroidx-core-ktx = { group = \"androidx.core\", name = \"core-ktx\", version.ref = \"kotlin\" }\n\n[plugins]\nandroid-application = { id = \"com.android.application\", version.ref = \"kotlin\" }\n",
+    )
+    .unwrap();
+    let src_dir = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let script = src_dir.join("Use.kt");
+    let src = "package com.ex\n\nval plugin = libs.plugins.android.application\nval library = libs.androidx.core.ktx\n";
+    std::fs::write(&script, src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&std::fs::canonicalize(&script).unwrap()).unwrap();
+    let line_no = src.lines().position(|l| l.contains("android.application")).unwrap() as u32;
+    let line = src.lines().nth(line_no as usize).unwrap();
+    let col = line.find("application").unwrap() as u32;
+
+    let def = engine
+        .handle_definition(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(line_no, col),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("definition on libs.plugins.android.application");
+    let GotoDefinitionResponse::Scalar(loc) = def else {
+        panic!("expected a single location, got {def:?}");
+    };
+    assert!(
+        loc.uri.as_str().ends_with("gradle/libs.versions.toml"),
+        "definition must open the version catalog, got {}",
+        loc.uri.as_str()
+    );
+
+    let hover = engine
+        .handle_hover(HoverParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position: Position::new(line_no, col),
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .expect("hover on catalog plugin accessor");
+    let HoverContents::Markup(markup) = hover.contents else {
+        panic!("expected markdown hover");
+    };
+    assert!(
+        markup.value.contains("com.android.application"),
+        "hover must show the plugin id: {}",
+        markup.value
+    );
+}

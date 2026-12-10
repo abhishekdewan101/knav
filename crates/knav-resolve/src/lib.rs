@@ -1214,6 +1214,64 @@ fun use() {
         }
     }
 
+    /// #184: override stubs must keep the member's own generic type parameters and `vararg`.
+    #[test]
+    fn completion_override_stub_keeps_vararg_and_method_type_params() {
+        let src = "package p\ninterface Repo {\n    fun <T> pick(vararg items: T): T\n}\nclass Impl : Repo {\n    override \n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Use.kt", src)]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let fid = *idx
+            .path_to_file
+            .iter()
+            .find(|(p, _)| p.to_string_lossy().ends_with("p/Use.kt"))
+            .map(|(_, id)| id)
+            .unwrap();
+        let line_idx = source.lines().position(|l| l.contains("override")).unwrap() as u32;
+        let line = source.lines().nth(line_idx as usize).unwrap();
+        let col = line.find("override").unwrap() + "override ".len();
+        let items = complete_at(&idx, fid, &source, line_idx, col as u32).items;
+        let item = items.iter().find(|i| i.label == "pick").expect("pick stub");
+        let insert = item.insert_text.as_deref().unwrap_or("");
+        assert!(insert.contains("fun <T> pick"), "missing type parameter: {insert:?}");
+        assert!(
+            insert.contains("vararg items: T"),
+            "missing vararg: {insert:?}"
+        );
+    }
+
+    /// #185: named-argument completion must not re-offer parameters already passed positionally.
+    #[test]
+    fn completion_named_args_skips_positionally_filled_parameters() {
+        let src = r#"package p
+fun render(id: Int, animated: Boolean = false) {}
+fun test() {
+    render(1, )
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Use.kt", src)]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let labels = complete_after_marker(&idx, "p/Use.kt", &source, "render(1, ");
+        assert!(!labels.iter().any(|l| l == "id ="), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "animated ="), "{labels:?}");
+    }
+
+    /// #186: expected-type inference must ignore commas inside string/char literals.
+    #[test]
+    fn completion_expected_type_ignores_commas_inside_string_literals() {
+        let src = r#"package p
+enum class Mode { AAA, BBB }
+fun open(path: String, mode: Mode) {}
+fun test() {
+    open("a,b", )
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Use.kt", src)]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let labels = complete_after_marker(&idx, "p/Use.kt", &source, "open(\"a,b\", ");
+        assert!(labels.iter().any(|l| l == "Mode.AAA"), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "Mode.BBB"), "{labels:?}");
+    }
+
     fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
@@ -1287,6 +1345,64 @@ fun takes(xs: List<Int>) {
                 }
                 other => panic!("expected CollectionsKt.{name}, got {other:?}"),
             }
+        }
+    }
+
+    /// #115: a literal receiver must type the qualifier chain, so a member on the literal's
+    /// type wins over a same-name extension and is never left unresolved.
+    #[test]
+    fn literal_receiver_members_resolve_on_the_literal_type() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun probe() {
+    val a = "abc".length
+    val b = "abc".isEmpty()
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "kotlin.String",
+                    BinaryClassKind::Class,
+                    vec![
+                        mk_binary_member("length", false, None, &[], &[], "Int"),
+                        mk_binary_member("isEmpty", true, None, &[], &[], "Boolean"),
+                    ],
+                ),
+                mk_binary_class(
+                    "kotlin.collections.ArraysKt___ArraysKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "isEmpty",
+                        true,
+                        Some("Array<Int>"),
+                        &[],
+                        &[],
+                        "Boolean",
+                    )],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "length", 0) {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                assert_eq!(fqn, "kotlin.String");
+                assert_eq!(member_name.as_deref(), Some("length"));
+            }
+            other => panic!("expected kotlin.String.length, got {other:?}"),
+        }
+        match resolve_nth(&idx, fid, "isEmpty", 0) {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                assert_eq!(fqn, "kotlin.String");
+                assert_eq!(member_name.as_deref(), Some("isEmpty"));
+            }
+            other => panic!("expected kotlin.String.isEmpty, got {other:?}"),
         }
     }
 
@@ -5725,4 +5841,373 @@ fun b() = Sec(name = 1, x = 2)
         );
     }
 
+    /// #119: a call expression `foo()` must bind the function, never a same-named
+    /// non-function property, and the two families must stay disjoint.
+    #[test]
+    fn top_level_call_binds_function_not_same_named_property() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Collide.kt",
+            r#"package p
+
+val foo = 1
+fun foo() = 2
+
+fun useFoo() {
+    val a = foo
+    val b = foo()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Collide.kt"))
+            .unwrap();
+        let (pline, pcol) = occ_pos(&idx, fid, "foo", Some(knav_syntax::OccKind::SimpleRef), None, 0);
+        match resolve_at_with_mode(&idx, fid, pline, pcol, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.foo");
+                assert_eq!(idx.decl(did).kind, knav_syntax::DeclKind::Property);
+            }
+            other => panic!("property use must bind the property, got {other:?}"),
+        }
+        let (cline, ccol) = occ_pos(&idx, fid, "foo", Some(knav_syntax::OccKind::Call), None, 0);
+        match resolve_at_with_mode(&idx, fid, cline, ccol, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).kind, knav_syntax::DeclKind::Function, "call must bind the function: {}", idx.decl(did).fqn);
+            }
+            other => panic!("call must bind the function, got {other:?}"),
+        }
+
+        // Reference families stay disjoint: the call site belongs to the function only.
+        let prop_refs = find_references(&idx, fid, 2, 4, true);
+        assert!(
+            prop_refs.iter().all(|r| r.span.start_line != 7),
+            "property references must not include the call: {prop_refs:?}"
+        );
+        let fn_refs = find_references(&idx, fid, 3, 4, true);
+        assert!(
+            fn_refs.iter().any(|r| r.span.start_line == 7),
+            "function references must include the call: {fn_refs:?}"
+        );
+        let edits = plan_rename(&idx, fid, 2, 4, "bar").expect("rename property");
+        assert!(
+            edits.iter().all(|e| e.span.start_line != 7),
+            "renaming the property must leave foo() untouched: {edits:?}"
+        );
+    }
+
+    /// #134: the implicit `Any` supertype also applies to classes with an explicit workspace
+    /// superclass, and through multi-level hierarchies.
+    #[test]
+    fn workspace_class_with_explicit_superclass_exposes_implicit_any() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+open class Base
+class UserRepo : Base()
+fun f(u: UserRepo) {
+    u.hashCode()
+    u.toString()
+    u.equals(u)
+}
+"#,
+        )]);
+        add_binary_classes(&mut idx, vec![any_class()]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        expect_binary(&idx, fid, "hashCode", 0, "kotlin.Any", "hashCode");
+        expect_binary(&idx, fid, "toString", 0, "kotlin.Any", "toString");
+        expect_binary(&idx, fid, "equals", 0, "kotlin.Any", "equals");
+    }
+
+    /// #110: inherited instance members also resolve through binary supertypes of an `object`
+    /// qualifier (`object S : BaseB(); S.helloB()`), not just workspace supertypes.
+    #[test]
+    fn object_inherited_binary_supertype_member_resolves_via_type_qualifier() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+object SO : BaseB()
+fun useS() {
+    SO.helloB()
+}
+"#,
+        )]);
+        let bb = mk_binary_class(
+            "p.BaseB",
+            BinaryClassKind::Class,
+            vec![mk_binary_member("helloB", true, None, &[], &[], "kotlin.String")],
+        );
+        add_binary_classes(&mut idx, vec![bb, any_class()]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "helloB",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("SO"),
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                assert_eq!(fqn, "p.BaseB");
+                assert_eq!(member_name.as_deref(), Some("helloB"));
+            }
+            other => panic!("inherited binary member on object qualifier unresolved: {other:?}"),
+        }
+    }
+
+    /// #110: inherited members reached through several workspace supertypes still resolve on
+    /// type-qualified object/companion access.
+    #[test]
+    fn object_inherited_member_through_deep_hierarchy_resolves() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+open class Root0 { open fun hello(): String = "root" }
+open class Mid0 : Root0()
+object Singleton : Mid0()
+
+fun use() {
+    Singleton.hello()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 7, 14, "p.Root0.hello");
+    }
+
+    /// #114: constructor delegation keywords resolve in Strict mode too (references/rename).
+    #[test]
+    fn constructor_delegation_keywords_resolve_in_strict_mode() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Person(val name: String) {
+    val age: Int
+    constructor(name: String, age: Int) : this(name) {
+        this.age = age
+    }
+}
+open class B0 { constructor(x: Int) {} constructor() {} }
+class S0 : B0 {
+    constructor(y: Int) : super(y)
+    constructor() : super()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_occ(&idx, fid, "this", Some(knav_syntax::OccKind::Call), None, 0, mode) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "Person"),
+                other => panic!("this(...) delegation unresolved in {mode:?}: {other:?}"),
+            }
+            for nth in [0, 1] {
+                match resolve_occ(&idx, fid, "super", Some(knav_syntax::OccKind::Call), None, nth, mode) {
+                    Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "B0"),
+                    other => panic!("super(...) delegation {nth} unresolved in {mode:?}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    /// #110: `Host.inherited()` reaches inherited members of `Host`'s companion object, also
+    /// when the companion inherits them from a binary supertype.
+    #[test]
+    fn companion_inherited_binary_member_resolves_via_implicit_and_explicit_qualifier() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Host2 { companion object : BaseB() }
+fun useH() {
+    Host2.helloB()
+    Host2.Companion.helloB()
+}
+"#,
+        )]);
+        add_binary_classes(&mut idx, vec![mk_binary_class("p.BaseB", BinaryClassKind::Class, vec![mk_binary_member("helloB", true, None, &[], &[], "kotlin.String")]), any_class()]);
+        let fid = idx.file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt")).unwrap();
+        for nth in [0, 1] {
+            match resolve_occ(
+                &idx,
+                fid,
+                "helloB",
+                Some(knav_syntax::OccKind::MemberCall),
+                Some("Host2"),
+                nth,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                    assert_eq!(fqn, "p.BaseB", "nth {nth}");
+                    assert_eq!(member_name.as_deref(), Some("helloB"), "nth {nth}");
+                }
+                other => panic!("companion inherited binary member {nth} unresolved: {other:?}"),
+            }
+        }
+    }
+
+    /// #137: `libs.*` accessors resolve to the version-catalog TOML, hover shows coordinates,
+    /// and member completion works from regular Kotlin sources.
+    #[test]
+    fn version_catalog_accessors_resolve_hover_and_complete() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")
+").unwrap();
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        let toml = r#"[versions]
+kotlin = "2.0.0"
+
+[libraries]
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "kotlin" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "kotlin" }
+"#;
+        std::fs::write(root.join("gradle/libs.versions.toml"), toml).unwrap();
+
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/ex")).unwrap();
+        let kt_src = "package com.ex
+val plugin = libs.plugins.android.application
+val ktx = libs.androidx.core.ktx
+";
+        let kt = root.join("app/src/main/kotlin/com/ex/Use.kt");
+        std::fs::write(&kt, kt_src).unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&kt).expect("Kotlin source indexed");
+
+        let target = resolve_occ(
+            &idx,
+            fid,
+            "application",
+            None,
+            Some("libs"),
+            0,
+            ResolveMode::Strict,
+        )
+        .expect("libs.plugins.android.application must resolve");
+        let ResolvedTarget::WorkspaceDecl(plugin_did) = target else {
+            panic!("expected workspace decl, got {target:?}");
+        };
+        assert_eq!(idx.decl(plugin_did).fqn, "libs.plugins.android.application");
+        assert_eq!(
+            idx.file(plugin_did.file).path,
+            std::fs::canonicalize(root.join("gradle/libs.versions.toml")).unwrap()
+        );
+        let key = &toml[idx.decl(plugin_did).name_span.start_byte as usize
+            ..idx.decl(plugin_did).name_span.end_byte as usize];
+        assert_eq!(key, "android-application");
+
+        let (line, col) = occ_pos(&idx, fid, "ktx", None, Some("libs"), 0);
+        let hover = hover_at(&idx, fid, line, col).expect("hover on catalog library");
+        assert!(
+            hover.markdown.contains("androidx.core:core-ktx:2.0.0"),
+            "hover must show coordinates: {}",
+            hover.markdown
+        );
+
+        let labels = complete_after_marker(
+            &idx,
+            "Use.kt",
+            "val deps = libs.
+",
+            "libs.",
+        );
+        assert!(labels.iter().any(|l| l == "androidx"), "{labels:?}");
+        let labels = complete_after_marker(&idx, "Use.kt", "val x = libs.plugins.
+", "libs.plugins.");
+        assert!(labels.iter().any(|l| l == "android"), "{labels:?}");
+
+        let (line, col) = occ_pos(&idx, fid, "libs", None, None, 0);
+        assert!(
+            can_rename_at(&idx, fid, line, col).is_err(),
+            "catalog accessors must never be renamed"
+        );
+    }
+
+    /// Regression: the `libs` root is a synthesized declaration with no `DeclName`
+    /// occurrence. Go-to-definition (Lenient) and Strict references must agree on it,
+    /// and the declaration must be part of its own reference family.
+    #[test]
+    fn version_catalog_accessor_definition_matches_references() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")").unwrap();
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::write(
+            root.join("gradle/libs.versions.toml"),
+            "[libraries]\nandroidx-core-ktx = { group = \"androidx.core\", name = \"core-ktx\", version = \"1.0.0\" }\n",
+        )
+        .unwrap();
+        let src = root.join("app/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(&src).unwrap();
+        let kt = src.join("Use.kt");
+        std::fs::write(&kt, "package com.ex\nval ktx = libs.androidx.core.ktx\n").unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&kt).expect("Kotlin source indexed");
+
+        let strict = resolve_occ(
+            &idx,
+            fid,
+            "libs",
+            None,
+            None,
+            0,
+            ResolveMode::Strict,
+        )
+        .expect("Strict must resolve the libs root");
+        let ResolvedTarget::WorkspaceDecl(did) = strict else {
+            panic!("expected workspace decl, got {strict:?}");
+        };
+        let lenient = resolve_occ(
+            &idx,
+            fid,
+            "libs",
+            None,
+            None,
+            0,
+            ResolveMode::Lenient,
+        )
+        .expect("definition must resolve the libs root");
+        let ResolvedTarget::WorkspaceDecl(def_did) = lenient else {
+            panic!("expected workspace decl, got {lenient:?}");
+        };
+        assert_eq!(def_did, did, "definition and Strict must agree on `libs`");
+
+        let refs = find_references_for_decl(&idx, did, true);
+        assert!(
+            refs.iter().any(|r| r.is_declaration
+                && r.file_id == did.file
+                && r.span == idx.decl(did).name_span),
+            "reference family must contain the declaration: {refs:?}"
+        );
+    }
 }

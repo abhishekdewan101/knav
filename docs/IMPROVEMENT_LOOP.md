@@ -131,3 +131,12 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   passed, remaining acceptance gaps fixed), #107/#108/#109 (rename capture check,
   extension-property imports, secondary-ctor named args). NIA 86.99; all 12 corpus repos
   + synth pass gate + ratchet.
+
+- 2026-12-10 (iteration 6 DONE, improvements-v9): merged #184/#185/#186 (override stubs,
+  positional named args, comma scanner), #110/#114/#119/#134 (remaining member edges),
+  #115/#116/#124 (literal receivers, Java anon classes, R namespaces), and #137
+  (version-catalog libs.* accessors) plus a libs definition/references parity fix.
+  The .kts workspace admission from the same change was split back out: it dropped NIA
+  calls 87.91 -> 75.95 below the absolute gate (Gradle DSL symbols need #158), so #135
+  stays open until Gradle DSL symbols are indexed. NIA 86.98 -> 87.10; all 12 corpus
+  repos + synth pass gate + ratchet.

@@ -42,6 +42,47 @@ pub struct LibraryEntry {
     pub sources_jar: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CatalogEntryKind {
+    Version,
+    Library,
+    Bundle,
+    Plugin,
+}
+
+/// One addressable version-catalog accessor (`libs.plugins.android.application`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionCatalogEntry {
+    /// Accessor segments after the catalog root, e.g. `["plugins", "android", "application"]`.
+    pub path: Vec<String>,
+    pub kind: CatalogEntryKind,
+    /// Byte span of the alias key inside the TOML catalog.
+    pub span: TextSpan,
+    /// `group:artifact:version` for libraries, plugin id for plugins, version for versions.
+    pub value: Option<String>,
+}
+
+/// Parsed `gradle/libs.versions.toml` accessor tree, persisted in [`WorkspaceModel`] so
+/// `libs.*` navigation and completion work without re-reading the catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionCatalogModel {
+    /// Root accessor name (`libs` for `gradle/libs.versions.toml`).
+    pub name: String,
+    pub toml_path: PathBuf,
+    pub entries: Vec<VersionCatalogEntry>,
+}
+
+/// Byte span inside a file (mirrors `knav_syntax::TextSpan` without a project->syntax dep).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextSpan {
+    pub start_byte: u32,
+    pub end_byte: u32,
+    pub start_line: u32,
+    pub start_col: u32,
+    pub end_line: u32,
+    pub end_col: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModuleInfo {
     pub id: ModuleId,
@@ -131,6 +172,9 @@ pub struct WorkspaceModel {
     /// Reverse dependencies: for module M, which modules depend on M (directly or transitively).
     #[serde(skip)]
     pub reverse_dependents: Vec<Vec<ModuleId>>,
+    /// Parsed version-catalog accessor trees (`libs.*`), one per `*.versions.toml`.
+    #[serde(default)]
+    pub version_catalogs: Vec<VersionCatalogModel>,
 }
 
 impl WorkspaceModel {

@@ -3119,6 +3119,25 @@ impl<'a> KtCtx<'a> {
                 }
                 None
             }
+            // Literal receivers (`"x".length`, `1.toString()`, `'c'.code`, `true.not()`,
+            // `1.5f.rangeTo()`): the resolver types the synthetic `(lit:T)` root segment, so
+            // members and extensions on the literal's type are found instead of falling back
+            // to an arbitrary same-name declaration (#115).
+            "string_literal" => Some(vec!["(lit:String)".to_string()]),
+            "character_literal" => Some(vec!["(lit:Char)".to_string()]),
+            "integer_literal" | "hex_literal" | "bin_literal" => {
+                Some(vec!["(lit:Int)".to_string()])
+            }
+            "long_literal" => Some(vec!["(lit:Long)".to_string()]),
+            "real_literal" => {
+                let t = self.text(node);
+                Some(vec![if t.ends_with('f') || t.ends_with('F') {
+                    "(lit:Float)".to_string()
+                } else {
+                    "(lit:Double)".to_string()
+                }])
+            }
+            "boolean_literal" => Some(vec!["(lit:Boolean)".to_string()]),
             _ => None,
         }
     }

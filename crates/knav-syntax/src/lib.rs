@@ -97,6 +97,47 @@ fun Modifier.customPad(dp: Int): Modifier = this
         assert_eq!(r_occ.qualifier_chain, vec!["R", "string"]);
     }
 
+    /// #115: literal receivers contribute a typed synthetic root segment so members and
+    /// extensions on the literal's type resolve instead of an arbitrary same-name declaration.
+    #[test]
+    fn literal_receivers_contribute_typed_chain_segments() {
+        let src = r#"
+package p
+
+fun useLiterals() {
+    val a = "abc".length
+    val b = 'c'.code
+    val c = 42.toString()
+    val d = 1L.inc()
+    val e = 1.5f.rangeTo(2.5f)
+    val f = 1.5.plus(2)
+    val g = true.not()
+    val h = 0xFF.xor(1)
+}
+"#;
+        let parsed = kotlin::parse_kotlin(src);
+        let chain = |name: &str, nth: usize| -> Vec<String> {
+            parsed
+                .occurrences
+                .iter()
+                .filter(|o| o.name == name)
+                .nth(nth)
+                .unwrap_or_else(|| panic!("missing occurrence {name}#{nth}"))
+                .qualifier_chain
+                .iter()
+                .cloned()
+                .collect()
+        };
+        assert_eq!(chain("length", 0), vec!["(lit:String)"]);
+        assert_eq!(chain("code", 0), vec!["(lit:Char)"]);
+        assert_eq!(chain("toString", 0), vec!["(lit:Int)"]);
+        assert_eq!(chain("inc", 0), vec!["(lit:Long)"]);
+        assert_eq!(chain("rangeTo", 0), vec!["(lit:Float)"]);
+        assert_eq!(chain("plus", 0), vec!["(lit:Double)"]);
+        assert_eq!(chain("not", 0), vec!["(lit:Boolean)"]);
+        assert_eq!(chain("xor", 0), vec!["(lit:Int)"]);
+    }
+
     #[test]
     fn extracts_java_decls_and_calls() {
         let src = r#"

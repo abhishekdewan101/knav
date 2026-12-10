@@ -1933,6 +1933,13 @@ fn resolve_unqualified_expr(
         }
     }
 
+    // 1c. Version-catalog accessor root (`libs`) when no local binding shadows it.
+    if occ.qualifier_chain.is_empty() {
+        if let Some(root) = version_catalog_root_decl(idx, &occ.name) {
+            return Some(ResolvedTarget::WorkspaceDecl(root));
+        }
+    }
+
     // Type parameter used as an expression receiver (`T::class`, `T::class.java`): locals win
     // above, but a type parameter beats member/import lookup.
     if matches!(occ.kind, OccKind::SimpleRef) {
@@ -2323,6 +2330,26 @@ pub fn resolve_type_target(
     resolve_type_target_with_mode(idx, file_id, type_name, enclosing, ResolveMode::Lenient)
 }
 
+/// Root declaration of a synthesized version-catalog accessor tree (`libs`), when a catalog
+/// with that name exists in the workspace.
+fn version_catalog_root_decl(idx: &WorkspaceIndex, name: &str) -> Option<DeclId> {
+    let cat = idx
+        .project
+        .version_catalogs
+        .iter()
+        .find(|c| c.name == name)?;
+    let fid = idx.file_id_for_path(&cat.toml_path)?;
+    let file = idx.file(fid);
+    file.summary
+        .decls
+        .iter()
+        .position(|d| d.parent_idx.is_none() && d.name == cat.name)
+        .map(|i| DeclId {
+            file: fid,
+            idx: i as u32,
+        })
+}
+
 pub fn resolve_type_target_with_mode(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -2342,6 +2369,14 @@ pub fn resolve_type_target_with_mode(
                 name: simple.to_string(),
                 span,
             });
+        }
+    }
+
+    // Version-catalog accessor roots (`libs`, or a custom `<name>.versions.toml` catalog) are
+    // synthesized as objects in the catalog TOML file, independent of the caller's package.
+    if !clean.base.contains('.') && clean.args.is_empty() {
+        if let Some(root) = version_catalog_root_decl(idx, simple) {
+            return Some(ResolvedTarget::WorkspaceDecl(root));
         }
     }
 
@@ -4595,14 +4630,41 @@ fn resolve_member_on_type_ex_h(
             let ws_penalty = fallback_ws_member
                 .map(|m| arg_count_penalty(idx.decl(m), arg_count))
                 .unwrap_or(u32::MAX);
-            for bfqn in collect_binary_supertypes(idx, type_decl, mode) {
+            // An `object` / `companion object` qualifier is a value, so instance members inherited
+            // from binary supertypes stay accessible (`object S : BaseB(); S.hello()`), exactly as
+            // `lookup_member_in_workspace_type_ex` already allows for workspace supertypes (#110).
+            let root_allows_instance_members = matches!(
+                idx.decl(type_decl).kind,
+                DeclKind::Object | DeclKind::CompanionObject
+            );
+            let binary_static_only = static_only && !root_allows_instance_members;
+            let mut binary_roots: Vec<(String, bool)> =
+                collect_binary_supertypes(idx, type_decl, mode)
+                    .into_iter()
+                    .map(|fqn| (fqn, binary_static_only))
+                    .collect();
+            // `Host.inherited()` also reaches inherited members of `Host`'s companion object
+            // (`class Host { companion object : Base() }`), matching the workspace companion
+            // recursion in `lookup_member_in_workspace_type_ex` (#110).
+            if static_only {
+                for &m in idx.members_of(type_decl) {
+                    if idx.decl(m).kind == DeclKind::CompanionObject {
+                        binary_roots.extend(
+                            collect_binary_supertypes(idx, m, mode)
+                                .into_iter()
+                                .map(|fqn| (fqn, false)),
+                        );
+                    }
+                }
+            }
+            for (bfqn, root_static_only) in binary_roots {
                 if let Some(target) = lookup_member_in_binary_type(
                     idx,
                     &bfqn,
                     member_name,
                     allow_getter_fallback,
                     include_companion && !static_only,
-                    static_only,
+                    root_static_only,
                     arg_count,
                     arg_hints,
                 ) {
