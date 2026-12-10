@@ -15,8 +15,12 @@ Git: branch `main`. The benchmark rework is **already committed** as the commit 
 3. Run the staggered 20-agent issue sweep (section 5) - **4 agents per wave, wait for each
    wave to finish before the next.** Never launch 20 at once: the user was rate-limited and
    explicitly asked for staggering.
-4. Re-audit GitHub issues afterwards (section 6).
-5. Run the full regression gate and report (section 7).
+4. Re-audit GitHub issues afterwards (section 7).
+5. Fix the final issue set on a new branch `improvements-v3`, again spread across staggered
+   subagents, one branch per subagent, merging into `improvements-v3` (section 6).
+6. Run a 10-subagent adversarial review of `improvements-v3` and fix confirmed findings
+   before merging to `main` (section 6).
+7. Run the full regression gate and report (section 8).
 
 ## 1. What the benchmark now is (already implemented)
 
@@ -218,7 +222,80 @@ Wave 5
 Optional: the new invariants already found concrete defects - consider filing those first
 (they are listed in section 3) so they are not lost.
 
-## 6. Re-audit issues afterwards
+## 6. Fix phase: `improvements-v3` + adversarial review
+
+Only start after the sweep is done and the final issue set is filed.
+
+### 6.1 Branch setup
+
+```bash
+cd /Users/adewan/Documents/workspace/knav
+git checkout main && git pull --ff-only
+git checkout -b improvements-v3
+```
+
+`main` must contain the benchmark commit (section 2). All fix work lands on
+`improvements-v3`; `main` is untouched until the review gate passes.
+
+### 6.2 Staggered fix subagents (one branch each)
+
+Pick the highest-value final issues and assign **one issue (or one tight cluster) per
+subagent**. Stagger again: **at most 4 fix subagents per wave**, wait for the wave to merge
+before the next. Each subagent gets its own branch off the latest `improvements-v3`:
+
+- Branch name: `fix/v3-<issue-number>-<short-slug>` (e.g. `fix/v3-163-file-facade`).
+- Work in a git worktree (`isolation: "worktree"` when launching, or `git worktree add`)
+  so parallel agents never touch the same files.
+- Reproduce the issue first (failing test or a concrete command), then fix it, then add a
+  targeted regression test. Follow AGENTS.md invariants; never weaken rename/reference
+  safety to make a test pass.
+- Run the targeted tests (`cargo test -p <crate> <filter>`) plus `cargo test --workspace`
+  for the crate(s) touched. Zero warnings.
+- Commit with `fix(<area>): ... (#N)`.
+- Merge into `improvements-v3` with `git rebase improvements-v3` then
+  `git checkout improvements-v3 && git merge --ff-only <branch>`. The orchestrator
+  serializes merges; on conflict, rebase the fix branch on the new `improvements-v3` and
+  resolve in favour of both changes (never drop a regression test).
+- If an issue turns out to be invalid or already fixed, do not force a change: comment on
+  the issue with evidence and close it.
+- Every merge must keep `cargo test --workspace` green on `improvements-v3`.
+
+After each wave: `cargo test --workspace` on `improvements-v3`, then launch the next wave.
+
+### 6.3 10-subagent adversarial review of `improvements-v3`
+
+Once all fixes are merged, launch **10 review subagents in one wave** (this is the one place
+concurrency is intentional, but still back off if rate-limited), each with a distinct lens,
+all read-only against the `improvements-v3` diff vs `main`:
+
+1. Correctness/regressions in resolution logic.
+2. Rename/reference safety (AGENTS.md 3.2) - no new overlapping or cross-type edits.
+3. Index/cache lifecycle, `WORKSPACE_CACHE_VERSION` / `CACHE_FORMAT_VERSION` bumps.
+4. UTF-8/UTF-16 and non-ASCII position handling.
+5. Concurrency/incremental edits, overlays, didChange ordering.
+6. Performance/memory regressions (use the p50/p95/RSS baselines).
+7. Benchmark integrity - did any fix game a metric, weaken a gate, or edit a baseline?
+8. Test quality - are the new tests actually failing before the fix?
+9. Binary/@Metadata decoding correctness.
+10. API/LSP protocol compliance + docs/AGENTS.md drift.
+
+Each reviewer returns findings with severity, file:line, and a concrete repro. Do not let
+reviewers edit code. Triage their findings into: confirmed (fix in another staggered wave),
+false positive (record why), or follow-up issue.
+
+### 6.4 Merge gate
+
+Only merge `improvements-v3` to `main` when:
+- every confirmed review finding is fixed or explicitly deferred with an issue,
+- `./scripts/run-regression.sh` passes on `improvements-v3`,
+- `./scripts/bench-corpus.sh` passes (gate + ratchet) on `improvements-v3`,
+- the KNAV Score on nowinandroid and synth250 is >= the baseline (ratchet PASS),
+- no baseline or gate floor was lowered (diff the `benchmarks/` directory against `main`).
+
+Merge with `git checkout main && git merge --no-ff improvements-v3`, then re-run the
+regression gate on `main`.
+
+## 7. Re-audit issues afterwards
 
 - `gh issue list --state open --limit 200`; close issues that no longer fit the code, are
   duplicates, or were fixed by this work, each with a one-line evidence comment.
@@ -227,7 +304,7 @@ Optional: the new invariants already found concrete defects - consider filing th
 - Three were already closed in this session: #140 (synth fixture), #141 (member/call buckets),
   #157 (completion top1/MRR gating).
 
-## 7. Final verification and report
+## 8. Final verification and report
 
 ```bash
 cargo test --workspace
@@ -237,10 +314,11 @@ cargo build --release
 ./scripts/bench-corpus.sh            # all 12 corpus repos: pin + gate + ratchet
 ```
 
-Then report: what changed, the new baselines, which issues were filed/closed, and what is
-still red (with evidence). Keep the working tree's benchmark rework intact.
+Run these on `improvements-v3` before the merge and again on `main` after it. Then report:
+what changed, the new baselines, which issues were filed/closed, the adversarial-review
+findings and their disposition, and what is still red (with evidence).
 
-## 8. Hard rules / gotchas
+## 9. Hard rules / gotchas
 
 - Never lower a baseline or a gate floor to make a check pass. `--force` needs a written
   reason in the commit message.
@@ -252,3 +330,8 @@ still red (with evidence). Keep the working tree's benchmark rework intact.
 - macOS ARM64: never overwrite an already-executed binary with `cp`; `rm -f` first.
 - `knav bench` deletes `.knav/cache`, so each run is a full cold index.
 - If a check is flaky, fix the measurement (more samples, median of runs) - not the threshold.
+- Stagger every subagent launch: max 4 per wave (the 10-reviewer wave is the only exception),
+  and back off on rate limits instead of retrying immediately.
+- Never merge `improvements-v3` into `main` before the 10-subagent adversarial review gate
+  (section 6.4) and a green `run-regression.sh` + `bench-corpus.sh` on the branch.
+- One subagent per branch. Never let two fix subagents share a worktree or branch.
