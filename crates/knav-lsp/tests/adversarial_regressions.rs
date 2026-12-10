@@ -6249,9 +6249,20 @@ fun demo(title: String) {
     )
     .unwrap();
 
-    // 1. Verify codeActionProvider capability
+    // 1. Verify codeActionProvider capability advertises quickfix AND organize-imports (#209).
     let caps = LspEngine::server_capabilities_json();
-    assert!(caps.get("codeActionProvider").is_some());
+    let code_action_caps = caps
+        .get("codeActionProvider")
+        .unwrap_or_else(|| panic!("codeActionProvider missing: {caps:?}"));
+    let kinds = code_action_caps["codeActionKinds"]
+        .as_array()
+        .unwrap_or_else(|| panic!("codeActionKinds missing: {code_action_caps:?}"));
+    for expected in ["quickfix", "source.organizeImports"] {
+        assert!(
+            kinds.iter().any(|k| k == expected),
+            "missing code action kind {expected}: {kinds:?}"
+        );
+    }
 
     // Inject binary Modifier + PaddingKt with Kotlin @Metadata param names
     engine.index.binary.classes.extend([

@@ -9,7 +9,8 @@ pub mod signature_help;
 pub mod types;
 
 pub use code_actions::{
-    CodeActionEdit, CodeActionSuggestion, code_actions_at, code_actions_at_with_overlays,
+    CodeActionEdit, CodeActionSuggestion, SuggestionKind, code_actions_at,
+    code_actions_at_with_overlays,
 };
 pub use completion::{
     AutoImportEdit, CompletionCandidate, CompletionKind, CompletionResult, complete_at,
@@ -7083,4 +7084,193 @@ class Impl : Base<String>() {
         );
     }
 
+    fn apply_code_action_edits(text: &str, edits: &[crate::CodeActionEdit]) -> String {
+        let mut spans: Vec<(usize, usize, String)> = edits
+            .iter()
+            .map(|e| {
+                (
+                    crate::completion::line_col_to_byte(text, e.start_line, e.start_col) as usize,
+                    crate::completion::line_col_to_byte(text, e.end_line, e.end_col) as usize,
+                    e.new_text.clone(),
+                )
+            })
+            .collect();
+        spans.sort_by_key(|(s, _, _)| *s);
+        let mut out = String::new();
+        let mut pos = 0usize;
+        for (start, end, new_text) in spans {
+            out.push_str(&text[pos..start]);
+            out.push_str(&new_text);
+            pos = end;
+        }
+        out.push_str(&text[pos..]);
+        out
+    }
+
+    /// #207: abstract methods declared by a binary abstract superclass (not re-declared by any
+    /// interface) must still be offered as `Implement missing members` stubs.
+    #[test]
+    fn code_actions_implement_missing_members_from_binary_abstract_class() {
+        use knav_binary::MEMBER_IS_DEFAULT;
+
+        let src = "package p\n\nimport java.io.InputStream\n\nclass MyStream : InputStream()\n";
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+
+        let read = mk_binary_member("read", true, None, &[], &[], "Int");
+        let mut close = mk_binary_member("close", true, None, &[], &[], "Unit");
+        close.flags |= MEMBER_IS_DEFAULT;
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "java.io.InputStream",
+                BinaryClassKind::Class,
+                vec![read, close],
+            )],
+        );
+
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let actions = crate::code_actions_at(&idx, fid, src, 4, 10);
+        let implement = actions
+            .iter()
+            .find(|a| a.title.starts_with("Implement missing members"))
+            .unwrap_or_else(|| panic!("expected Implement missing members: {actions:?}"));
+        assert_eq!(implement.title, "Implement missing members (1)");
+        let text = &implement.edits[0].new_text;
+        assert!(text.contains("override fun read(): Int"), "{text}");
+        assert!(!text.contains("close"), "concrete close() must not be stubbed: {text}");
+    }
+
+    /// #208: enum classes implement interfaces too, and Kotlin requires a `;` between the entry
+    /// list and members.
+    #[test]
+    fn code_actions_implement_missing_members_on_enum_class() {
+        let src = "package p\n\ninterface Ranker {\n    fun rank(): Int\n}\n\nenum class Rank : Ranker {\n    LOW, HIGH\n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let actions = crate::code_actions_at(&idx, fid, src, 6, 12);
+        let implement = actions
+            .iter()
+            .find(|a| a.title.starts_with("Implement missing members"))
+            .unwrap_or_else(|| panic!("expected Implement missing members: {actions:?}"));
+        assert_eq!(implement.title, "Implement missing members (1)");
+        let applied = apply_code_action_edits(src, &implement.edits);
+        let semi = applied.find(';').expect("enum entry list needs `;`");
+        let stub = applied
+            .find("override fun rank")
+            .expect("rank stub missing");
+        assert!(semi < stub, "`;` must precede members: {applied}");
+    }
+
+    /// #209: `source.organizeImports` drops unused imports and sorts the rest; each unused import
+    /// also gets a targeted quickfix.
+    #[test]
+    fn code_actions_organize_imports_sorts_and_removes_unused() {
+        let src = "package p\n\nimport p.b.B\nimport kotlinx.coroutines.flow.Flow\nimport p.a.A\n\nclass C(val a: A, val b: B)\n";
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/p/A.kt", src),
+            ("app/src/main/kotlin/p/a/A.kt", "package p.a\nclass A\n"),
+            ("app/src/main/kotlin/p/b/B.kt", "package p.b\nclass B\n"),
+        ]);
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+
+        let actions = crate::code_actions_at(&idx, fid, src, 0, 0);
+        let organize = actions
+            .iter()
+            .find(|a| a.title == "Organize imports")
+            .unwrap_or_else(|| panic!("expected Organize imports: {actions:?}"));
+        assert!(!organize.is_quickfix());
+        let applied = apply_code_action_edits(src, &organize.edits);
+        assert_eq!(
+            applied,
+            "package p\n\nimport p.a.A\nimport p.b.B\n\nclass C(val a: A, val b: B)\n"
+        );
+
+        // Cursor on the unused `Flow` import line -> targeted quickfix.
+        let on_import = crate::code_actions_at(&idx, fid, src, 3, 10);
+        let remove = on_import
+            .iter()
+            .find(|a| a.title.starts_with("Remove unused import"))
+            .unwrap_or_else(|| panic!("expected Remove unused import: {on_import:?}"));
+        assert!(remove.is_quickfix());
+        let applied = apply_code_action_edits(src, &remove.edits);
+        assert!(!applied.contains("Flow"), "{applied}");
+        assert!(applied.contains("import p.a.A"), "{applied}");
+        assert!(applied.contains("import p.b.B"), "{applied}");
+    }
+
+    /// #207: an abstract binary property is stubbed once as a property (never as both the
+    /// property and its raw getter), and a concrete metadata property produces no stub.
+    #[test]
+    fn code_actions_binary_abstract_property_stubbed_once() {
+        use knav_binary::MEMBER_IS_DEFAULT;
+
+        let src = "package p\n\nimport p.Base\n\nclass Impl : Base()\n";
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let prop = mk_binary_member("name", false, None, &[], &[], "String");
+        let getter = mk_binary_member("getName", true, None, &[], &[], "String");
+        let other = mk_binary_member("other", false, None, &[], &[], "Int");
+        let mut other_getter = mk_binary_member("getOther", true, None, &[], &[], "Int");
+        other_getter.flags |= MEMBER_IS_DEFAULT;
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "p.Base",
+                BinaryClassKind::Class,
+                vec![prop, getter, other, other_getter],
+            )],
+        );
+
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let actions = crate::code_actions_at(&idx, fid, src, 4, 10);
+        let implement = actions
+            .iter()
+            .find(|a| a.title.starts_with("Implement missing members"))
+            .unwrap_or_else(|| panic!("expected Implement missing members: {actions:?}"));
+        assert_eq!(implement.title, "Implement missing members (1)");
+        let text = &implement.edits[0].new_text;
+        assert!(text.contains("override val name: String"), "{text}");
+        assert!(!text.contains("getName"), "getter must be folded into the property: {text}");
+        assert!(!text.contains("other"), "concrete property must not be stubbed: {text}");
+    }
+
+    /// #208: a trailing comma after the last enum entry is replaced by `;`, not duplicated.
+    #[test]
+    fn code_actions_enum_members_after_trailing_comma() {
+        let src = "package p\n\ninterface Ranker {\n    fun rank(): Int\n}\n\nenum class Rank : Ranker {\n    LOW,\n    HIGH,\n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let actions = crate::code_actions_at(&idx, fid, src, 6, 12);
+        let implement = actions
+            .iter()
+            .find(|a| a.title.starts_with("Implement missing members"))
+            .unwrap_or_else(|| panic!("expected Implement missing members: {actions:?}"));
+        let applied = apply_code_action_edits(src, &implement.edits);
+        assert!(applied.contains("HIGH;"), "trailing comma must become `;`: {applied}");
+        assert!(!applied.contains("HIGH,;"), "{applied}");
+        assert!(applied.contains("override fun rank"), "{applied}");
+    }
+
+    /// #209: wildcard, aliased and operator imports are never dropped; only the truly unused one.
+    #[test]
+    fn code_actions_organize_imports_keeps_wildcard_alias_and_operator_imports() {
+        let src = "package p\n\nimport p.b.B as Bee\nimport p.a.*\nimport p.ops.plus\nimport p.unused.X\n\nclass C(val b: Bee)\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let actions = crate::code_actions_at(&idx, fid, src, 7, 12);
+        let organize = actions
+            .iter()
+            .find(|a| a.title == "Organize imports")
+            .unwrap_or_else(|| panic!("expected Organize imports: {actions:?}"));
+        let applied = apply_code_action_edits(src, &organize.edits);
+        assert_eq!(
+            applied,
+            "package p\n\nimport p.a.*\nimport p.b.B as Bee\nimport p.ops.plus\n\nclass C(val b: Bee)\n"
+        );
+    }
 }
