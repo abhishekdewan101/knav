@@ -148,3 +148,9 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   (25.8k -> 56k) and blew the absolute gate (cold 2.1s > 2s, warm 404 > 250 ms, RSS 350 MB);
   the issues stay open with the measurements. Also bumped WORKSPACE_CACHE_VERSION to 25
   for the extractor changes and repaired a merge conflict in the #183/#177 test module.
+
+- 2026-12-10 (iteration 8 DONE, improvements-v11): merged #190/#191 (convention plugins
+  via catalog ids and includeBuild), #213/#214/#215 (signature help in lambda/string args,
+  ctor params in class hover), #138/#139 (index-owned text overlays threaded into
+  inference and references), #162 (binary @Metadata typealias expansion). NIA 87.23;
+  all 12 corpus repos + synth pass gate + ratchet.
