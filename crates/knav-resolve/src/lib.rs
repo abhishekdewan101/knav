@@ -5783,4 +5783,219 @@ fun b() = Sec(name = 1, x = 2)
         );
     }
 
+    /// #119: a call expression `foo()` must bind the function, never a same-named
+    /// non-function property, and the two families must stay disjoint.
+    #[test]
+    fn top_level_call_binds_function_not_same_named_property() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Collide.kt",
+            r#"package p
+
+val foo = 1
+fun foo() = 2
+
+fun useFoo() {
+    val a = foo
+    val b = foo()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Collide.kt"))
+            .unwrap();
+        let (pline, pcol) = occ_pos(&idx, fid, "foo", Some(knav_syntax::OccKind::SimpleRef), None, 0);
+        match resolve_at_with_mode(&idx, fid, pline, pcol, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.foo");
+                assert_eq!(idx.decl(did).kind, knav_syntax::DeclKind::Property);
+            }
+            other => panic!("property use must bind the property, got {other:?}"),
+        }
+        let (cline, ccol) = occ_pos(&idx, fid, "foo", Some(knav_syntax::OccKind::Call), None, 0);
+        match resolve_at_with_mode(&idx, fid, cline, ccol, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).kind, knav_syntax::DeclKind::Function, "call must bind the function: {}", idx.decl(did).fqn);
+            }
+            other => panic!("call must bind the function, got {other:?}"),
+        }
+
+        // Reference families stay disjoint: the call site belongs to the function only.
+        let prop_refs = find_references(&idx, fid, 2, 4, true);
+        assert!(
+            prop_refs.iter().all(|r| r.span.start_line != 7),
+            "property references must not include the call: {prop_refs:?}"
+        );
+        let fn_refs = find_references(&idx, fid, 3, 4, true);
+        assert!(
+            fn_refs.iter().any(|r| r.span.start_line == 7),
+            "function references must include the call: {fn_refs:?}"
+        );
+        let edits = plan_rename(&idx, fid, 2, 4, "bar").expect("rename property");
+        assert!(
+            edits.iter().all(|e| e.span.start_line != 7),
+            "renaming the property must leave foo() untouched: {edits:?}"
+        );
+    }
+
+    /// #134: the implicit `Any` supertype also applies to classes with an explicit workspace
+    /// superclass, and through multi-level hierarchies.
+    #[test]
+    fn workspace_class_with_explicit_superclass_exposes_implicit_any() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+open class Base
+class UserRepo : Base()
+fun f(u: UserRepo) {
+    u.hashCode()
+    u.toString()
+    u.equals(u)
+}
+"#,
+        )]);
+        add_binary_classes(&mut idx, vec![any_class()]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        expect_binary(&idx, fid, "hashCode", 0, "kotlin.Any", "hashCode");
+        expect_binary(&idx, fid, "toString", 0, "kotlin.Any", "toString");
+        expect_binary(&idx, fid, "equals", 0, "kotlin.Any", "equals");
+    }
+
+    /// #110: inherited instance members also resolve through binary supertypes of an `object`
+    /// qualifier (`object S : BaseB(); S.helloB()`), not just workspace supertypes.
+    #[test]
+    fn object_inherited_binary_supertype_member_resolves_via_type_qualifier() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+object SO : BaseB()
+fun useS() {
+    SO.helloB()
+}
+"#,
+        )]);
+        let bb = mk_binary_class(
+            "p.BaseB",
+            BinaryClassKind::Class,
+            vec![mk_binary_member("helloB", true, None, &[], &[], "kotlin.String")],
+        );
+        add_binary_classes(&mut idx, vec![bb, any_class()]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "helloB",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("SO"),
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                assert_eq!(fqn, "p.BaseB");
+                assert_eq!(member_name.as_deref(), Some("helloB"));
+            }
+            other => panic!("inherited binary member on object qualifier unresolved: {other:?}"),
+        }
+    }
+
+    /// #110: inherited members reached through several workspace supertypes still resolve on
+    /// type-qualified object/companion access.
+    #[test]
+    fn object_inherited_member_through_deep_hierarchy_resolves() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+open class Root0 { open fun hello(): String = "root" }
+open class Mid0 : Root0()
+object Singleton : Mid0()
+
+fun use() {
+    Singleton.hello()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws(&idx, fid, 7, 14, "p.Root0.hello");
+    }
+
+    /// #114: constructor delegation keywords resolve in Strict mode too (references/rename).
+    #[test]
+    fn constructor_delegation_keywords_resolve_in_strict_mode() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Person(val name: String) {
+    val age: Int
+    constructor(name: String, age: Int) : this(name) {
+        this.age = age
+    }
+}
+open class B0 { constructor(x: Int) {} constructor() {} }
+class S0 : B0 {
+    constructor(y: Int) : super(y)
+    constructor() : super()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_occ(&idx, fid, "this", Some(knav_syntax::OccKind::Call), None, 0, mode) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "Person"),
+                other => panic!("this(...) delegation unresolved in {mode:?}: {other:?}"),
+            }
+            for nth in [0, 1] {
+                match resolve_occ(&idx, fid, "super", Some(knav_syntax::OccKind::Call), None, nth, mode) {
+                    Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "B0"),
+                    other => panic!("super(...) delegation {nth} unresolved in {mode:?}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    /// #110: `Host.inherited()` reaches inherited members of `Host`'s companion object, also
+    /// when the companion inherits them from a binary supertype.
+    #[test]
+    fn companion_inherited_binary_member_resolves_via_implicit_and_explicit_qualifier() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Host2 { companion object : BaseB() }
+fun useH() {
+    Host2.helloB()
+    Host2.Companion.helloB()
+}
+"#,
+        )]);
+        add_binary_classes(&mut idx, vec![mk_binary_class("p.BaseB", BinaryClassKind::Class, vec![mk_binary_member("helloB", true, None, &[], &[], "kotlin.String")]), any_class()]);
+        let fid = idx.file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt")).unwrap();
+        for nth in [0, 1] {
+            match resolve_occ(
+                &idx,
+                fid,
+                "helloB",
+                Some(knav_syntax::OccKind::MemberCall),
+                Some("Host2"),
+                nth,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                    assert_eq!(fqn, "p.BaseB", "nth {nth}");
+                    assert_eq!(member_name.as_deref(), Some("helloB"), "nth {nth}");
+                }
+                other => panic!("companion inherited binary member {nth} unresolved: {other:?}"),
+            }
+        }
+    }
+
 }
