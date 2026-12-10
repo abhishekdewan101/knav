@@ -2677,12 +2677,12 @@ pub(crate) fn infer_chain_type_ex(
         let (t, tr) =
             infer_root_segment_type(idx, file_id, root_seg, at_byte, enclosing, mode, depth + 1)?;
         let mut t = t;
-        // A single-argument generic call (`staticCompositionLocalOf { BackgroundTheme() }`,
-        // `localOf(Thing())`) leaves the type parameter unbound when only the return type is known.
-        // Bind it from the argument expression when the argument is the only occurrence after the
-        // callee (so `localOf(a + b)` / nested multi-occurrence expressions are never guessed).
+        // A generic call (`staticCompositionLocalOf { BackgroundTheme() }`, `localOf(Thing())`,
+        // `pairOf(Thing(), Other())`) leaves its type parameters unbound when only the return type
+        // is known. Bind them from the argument expressions when each argument is a single
+        // occurrence after the callee (so `localOf(a + b)` is never guessed).
         if chain.len() == 1 {
-            if let Some(refined) = refine_single_arg_generic_call_result(
+            if let Some(refined) = refine_generic_call_result(
                 idx,
                 file_id,
                 root_seg,
@@ -2951,10 +2951,13 @@ fn type_mentions_param(raw: &str, name: &str) -> bool {
     te.args.iter().any(|a| type_mentions_param(a, name))
 }
 
-/// Bind a single unbound type parameter of a single-argument generic call from the argument's
-/// expression type. See `infer_chain_type_ex`.
+/// Bind unbound type parameters of a generic call result from its argument expressions.
+/// `staticCompositionLocalOf { BackgroundTheme() }` -> `ProvidableCompositionLocal<BackgroundTheme>`,
+/// `pairOf(Thing(), Other())` -> `Pair<Thing, Other>`. Only simple positional calls are refined:
+/// every argument must contribute exactly one occurrence after the callee, so `localOf(a + b)` or
+/// nested multi-occurrence expressions are never guessed.
 #[allow(clippy::too_many_arguments)]
-fn refine_single_arg_generic_call_result(
+fn refine_generic_call_result(
     idx: &WorkspaceIndex,
     file_id: FileId,
     callee: &str,
@@ -2984,10 +2987,9 @@ fn refine_single_arg_generic_call_result(
     let _refine_guard = RefineGuard;
     let mut unbound = Vec::new();
     collect_simple_type_params(current, &mut unbound);
-    if unbound.len() != 1 {
+    if unbound.is_empty() {
         return None;
     }
-    let tp = &unbound[0];
     let file = idx.file(file_id);
     // Innermost declaration containing `at_byte` gives the initializer's span boundary even when
     // the caller passes the *parent* of a top-level property (`enclosing == None`).
@@ -3015,7 +3017,18 @@ fn refine_single_arg_generic_call_result(
                 && matches!(o.kind, OccKind::Call | OccKind::MemberCall)
         })
         .min_by_key(|o| o.span.start_byte)?;
-    if callee_occ.arg_count != Some(1) {
+    let arg_count = callee_occ.arg_count? as usize;
+    if arg_count == 0 {
+        return None;
+    }
+    // Named arguments do not preserve positional order; the single-argument case is unambiguous.
+    if arg_count > 1
+        && file.summary.occurrences.iter().any(|o| {
+            o.kind == OccKind::NamedArg
+                && o.span.start_byte > callee_occ.span.end_byte
+                && o.span.start_byte < end_byte
+        })
+    {
         return None;
     }
     let after: Vec<&IdentOccurrence> = file
@@ -3031,77 +3044,97 @@ fn refine_single_arg_generic_call_result(
                 )
         })
         .collect();
-    if after.len() != 1 {
+    if after.len() != arg_count {
         return None;
     }
-    let arg_occ = after[0];
-    if !matches!(
-        arg_occ.kind,
-        OccKind::Call | OccKind::MemberCall | OccKind::SimpleRef | OccKind::TypeRef
-    ) {
-        return None;
-    }
-    // The callee's parameter/receiver types must actually mention the unbound parameter.
-    let mentions = match resolve_occurrence_with_mode(idx, file_id, callee_occ, mode)? {
-        ResolvedTarget::WorkspaceDecl(did) => {
-            let d = idx.decl(did);
-            d.params
-                .iter()
-                .filter_map(|p| p.type_ref.as_deref())
-                .any(|t| type_mentions_param(t, tp))
-                || d.receiver_type
-                    .as_deref()
-                    .is_some_and(|t| type_mentions_param(t, tp))
-        }
-        ResolvedTarget::BinarySymbol { fqn, member_name } => {
-            let cls = idx.binary.lookup_fqn(&fqn)?;
-            match member_name.as_deref() {
-                Some(mn) => cls
-                    .members
-                    .iter()
-                    .find(|m| &*m.name == mn)
-                    .is_some_and(|m| {
-                        m.param_types().iter().any(|t| type_mentions_param(t, tp))
-                            || m.receiver_type
-                                .as_deref()
-                                .is_some_and(|t| type_mentions_param(t, tp))
-                    }),
-                None => cls
-                    .ctor_params
-                    .iter()
-                    .flatten()
-                    .any(|p| type_mentions_param(&p.ty, tp)),
-            }
-        }
-        _ => false,
-    };
-    if !mentions {
-        return None;
-    }
-    let arg_ty = match resolve_occurrence_with_mode(idx, file_id, arg_occ, mode)? {
-        ResolvedTarget::WorkspaceDecl(did) => {
-            let d = idx.decl(did);
-            if d.kind.is_type() {
-                TypeExpr::parse(&d.fqn)
-            } else {
-                infer_decl_type_with_mode(idx, did, mode, depth + 1)?
-            }
-        }
+    let param_types: Vec<String> = match resolve_occurrence_with_mode(idx, file_id, callee_occ, mode)? {
+        ResolvedTarget::WorkspaceDecl(did) => idx
+            .decl(did)
+            .params
+            .iter()
+            .map(|p| p.type_ref.clone().unwrap_or_default())
+            .collect(),
         ResolvedTarget::BinarySymbol { fqn, member_name } => {
             let cls = idx.binary.lookup_fqn(&fqn)?;
             match member_name.as_deref() {
                 Some(mn) => {
-                    TypeExpr::parse(&cls.members.iter().find(|m| &*m.name == mn)?.return_type)
+                    let m = cls
+                        .members
+                        .iter()
+                        .filter(|m| &*m.name == mn)
+                        .min_by_key(|m| binary_arity_penalty(m, Some(arg_count as u16)))?;
+                    m.param_types().iter().map(|t| t.to_string()).collect()
                 }
-                None => TypeExpr::parse(&cls.fqn),
+                None => {
+                    let ps = cls
+                        .ctor_params
+                        .iter()
+                        .filter(|ps| ps.len() >= arg_count)
+                        .min_by_key(|ps| ps.len())?;
+                    ps.iter().map(|p| p.ty.clone()).collect()
+                }
             }
         }
         _ => return None,
     };
-    if arg_ty.base == *tp && arg_ty.args.is_empty() {
-        return None;
+    let mut mapping: Vec<(String, String)> = Vec::new();
+    for (i, arg_occ) in after.iter().enumerate() {
+        let Some(pt) = param_types.get(i).filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        let mentioned: Vec<&String> = unbound
+            .iter()
+            .filter(|tp| type_mentions_param(pt, tp))
+            .collect();
+        if mentioned.len() != 1 {
+            continue;
+        }
+        let tp = mentioned[0];
+        if mapping.iter().any(|(k, _)| k == tp) {
+            continue;
+        }
+        let Some(arg_ty) = occurrence_expr_type(idx, file_id, arg_occ, mode, depth + 1) else {
+            continue;
+        };
+        if arg_ty.base == *tp && arg_ty.args.is_empty() {
+            continue;
+        }
+        mapping.push((tp.clone(), arg_ty.format()));
     }
-    Some(current.substitute(&[(tp.clone(), arg_ty.format())]))
+    if mapping.is_empty() {
+        None
+    } else {
+        Some(current.substitute(&mapping))
+    }
+}
+
+fn occurrence_expr_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+    mode: ResolveMode,
+    depth: u8,
+) -> Option<TypeExpr> {
+    match resolve_occurrence_with_mode(idx, file_id, occ, mode)? {
+        ResolvedTarget::WorkspaceDecl(did) => {
+            let d = idx.decl(did);
+            if d.kind.is_type() {
+                Some(TypeExpr::parse(&d.fqn))
+            } else {
+                infer_decl_type_with_mode(idx, did, mode, depth + 1)
+            }
+        }
+        ResolvedTarget::BinarySymbol { fqn, member_name } => {
+            let cls = idx.binary.lookup_fqn(&fqn)?;
+            match member_name.as_deref() {
+                Some(mn) => Some(TypeExpr::parse(
+                    &cls.members.iter().find(|m| &*m.name == mn)?.return_type,
+                )),
+                None => Some(TypeExpr::parse(&cls.fqn)),
+            }
+        }
+        _ => None,
+    }
 }
 
 fn is_stdlib_container_type(simple: &str) -> bool {

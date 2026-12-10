@@ -1624,6 +1624,114 @@ fun f() {
         }
     }
 
+    /// #131: a generic *binary* call result (`staticCompositionLocalOf { BackgroundTheme() }`)
+    /// binds its type parameter from the argument expression so `.current.color` resolves.
+    #[test]
+    fn binary_generic_call_result_keeps_provided_type() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+import androidx.compose.runtime.staticCompositionLocalOf
+
+class BackgroundTheme {
+    val color = 1
+    val tonalElevation = 2
+}
+
+val LocalBackgroundTheme = staticCompositionLocalOf { BackgroundTheme() }
+
+fun f() {
+    val c = LocalBackgroundTheme.current.color
+}
+"#,
+        )]);
+        let mut local = mk_binary_class(
+            "androidx.compose.runtime.ProvidableCompositionLocal",
+            BinaryClassKind::Class,
+            vec![mk_binary_member("current", false, None, &[], &[], "T")],
+        );
+        local.type_params = vec!["T".to_string()];
+        let mut facade = mk_binary_class(
+            "androidx.compose.runtime.CompositionLocalKt",
+            BinaryClassKind::FileFacade,
+            vec![mk_binary_member(
+                "staticCompositionLocalOf",
+                true,
+                None,
+                &[("default", "() -> T")],
+                &[],
+                "androidx.compose.runtime.ProvidableCompositionLocal<T>",
+            )],
+        );
+        facade.type_params = vec!["T".to_string()];
+        add_binary_classes(&mut idx, vec![local, facade]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "color",
+            None,
+            Some("LocalBackgroundTheme"),
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.BackgroundTheme.color")
+            }
+            other => panic!("expected BackgroundTheme.color, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn multi_param_generic_call_result_binds_each_argument() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Thing { val member = 1 }
+class Other { val otherMember = 2 }
+class Pair<A, B>(val first: A, val second: B)
+fun <A, B> pairOf(a: A, b: B): Pair<A, B> = TODO()
+val p = pairOf(Thing(), Other())
+fun f() {
+    val x = p.second.otherMember
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "otherMember",
+            None,
+            Some("p"),
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Other.otherMember")
+            }
+            other => panic!("expected Other.otherMember, got {other:?}"),
+        }
+    }
+
+    /// #113: star projections erase recursively, including nested containers, so hover never
+    /// renders the literal `*` as a type.
+    #[test]
+    fn star_projection_container_arguments_erase_to_any() {
+        assert_eq!(TypeExpr::parse("Map<*, *>").format(), "Map<Any?, Any?>");
+        assert_eq!(TypeExpr::parse("List<*>").format(), "List<Any?>");
+        assert_eq!(
+            TypeExpr::parse("Map<String, List<*>>").format(),
+            "Map<String, List<Any?>>"
+        );
+        assert!(!TypeExpr::parse("Map<*, *>").format().contains('*'));
+    }
+
     fn cached_stdlib_jar() -> Option<std::path::PathBuf> {
         let home = std::env::var("HOME").ok()?;
         let root = std::path::PathBuf::from(home)
