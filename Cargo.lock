@@ -481,6 +481,7 @@ dependencies = [
  "knav-project",
  "knav-resolve",
  "knav-syntax",
+ "libc",
  "lsp-server",
  "lsp-types",
  "rayon",

@@ -8,6 +8,14 @@ use knav_project::WorkspaceModel;
 use std::path::PathBuf;
 use std::time::Instant;
 
+/// Never render an unavailable RSS measurement as `0.0 MB`.
+fn rss_label(rss_mb: Option<f64>) -> String {
+    match rss_mb {
+        Some(mb) => format!("{mb:.1} MB"),
+        None => "unavailable".to_string(),
+    }
+}
+
 #[derive(Parser)]
 #[command(
     name = "knav",
@@ -93,7 +101,7 @@ enum Commands {
         /// With --ratchet: compare against a baseline recorded on another machine
         #[arg(long)]
         allow_machine_mismatch: bool,
-        /// With --ratchet: also fail on performance regressions (noisy; off by default)
+        /// With --ratchet: also fail on index/memory/p50/p95/max regressions (noisy; off by default)
         #[arg(long)]
         perf_ratchet: bool,
         /// Path to the per-repo target ladder JSON
@@ -190,7 +198,7 @@ fn main() -> Result<()> {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             let s = &idx.last_stats;
             println!(
-                "Indexed {} modules, {} files ({} cached, {} fresh), {} decls, {} occurrences, {} bin classes, {} xml resources in {:.1} ms (RSS: {:.1} MB)",
+                "Indexed {} modules, {} files ({} cached, {} fresh), {} decls, {} occurrences, {} bin classes, {} xml resources in {:.1} ms (RSS: {})",
                 s.module_count,
                 s.file_count,
                 s.cache_hits,
@@ -200,7 +208,7 @@ fn main() -> Result<()> {
                 s.binary_class_count,
                 s.android_resource_count,
                 ms,
-                bench::current_rss_mb()
+                rss_label(bench::current_rss_mb())
             );
         }
         Commands::Stats {
@@ -303,8 +311,10 @@ fn main() -> Result<()> {
                     report.android_resources
                 );
                 println!(
-                    "Startup:   cold={:.1} ms | warm={:.1} ms | RSS={:.1} MB",
-                    report.cold_index_ms, report.warm_index_ms, report.rss_mb
+                    "Startup:   cold={:.1} ms | warm={:.1} ms | RSS={}",
+                    report.cold_index_ms,
+                    report.warm_index_ms,
+                    rss_label(report.rss_mb)
                 );
                 println!(
                     "Accuracy:  {:.2}% ({}/{}) [types {}/{}, calls {}/{}, members {}/{}]",
