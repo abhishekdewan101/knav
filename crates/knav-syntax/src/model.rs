@@ -433,6 +433,15 @@ pub struct DeclModifiers {
     pub is_expect: bool,
     #[serde(default)]
     pub is_actual: bool,
+    /// `operator fun plus(...)`: convention call sites (`a + b`) are not tracked by rename.
+    #[serde(default)]
+    pub is_operator: bool,
+    /// `const val`: a public static JVM field, so Java sees the field name, not an accessor.
+    #[serde(default)]
+    pub is_const: bool,
+    /// `@JvmField`: exposes the backing field to Java under the property name.
+    #[serde(default)]
+    pub is_jvm_field: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

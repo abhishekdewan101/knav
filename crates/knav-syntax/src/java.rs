@@ -1748,6 +1748,9 @@ impl<'a> JavaCtx<'a> {
 }
 
 fn collect_java_type_names(node: Node, bytes: &[u8], out: &mut Vec<String>) {
+    let Some(_depth) = CstDepthGuard::enter() else {
+        return;
+    };
     match node.kind() {
         "scoped_type_identifier" => {
             let mut segs = Vec::new();
@@ -1773,6 +1776,9 @@ fn collect_java_type_names(node: Node, bytes: &[u8], out: &mut Vec<String>) {
 }
 
 fn collect_scoped_java_type_parts(node: Node, bytes: &[u8], out: &mut Vec<String>) {
+    let Some(_depth) = CstDepthGuard::enter() else {
+        return;
+    };
     match node.kind() {
         "scoped_type_identifier" | "generic_type" => {
             let mut c = node.walk();

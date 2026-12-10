@@ -915,6 +915,28 @@ fn find_top_level_body_braces(cls_slice: &str) -> Option<(usize, usize)> {
     None
 }
 
+/// Returns the on-disk source slice for `decl` only when it is safe: valid UTF-8 boundaries
+/// and the declaration's name really sits at its recorded span (otherwise the buffer changed).
+fn trusted_disk_slice<'a>(text: &'a str, decl: &knav_syntax::DeclSummary) -> Option<&'a str> {
+    let s = (decl.full_span.start_byte as usize).min(text.len());
+    let e = (decl.full_span.end_byte as usize).min(text.len());
+    let (ns, ne) = (
+        decl.name_span.start_byte as usize,
+        decl.name_span.end_byte as usize,
+    );
+    if s >= e
+        || !text.is_char_boundary(s)
+        || !text.is_char_boundary(e)
+        || ne > text.len()
+        || !text.is_char_boundary(ns)
+        || !text.is_char_boundary(ne)
+        || &text[ns..ne] != decl.name.as_str()
+    {
+        return None;
+    }
+    Some(&text[s..e])
+}
+
 /// Extracts raw supertype expressions (preserving generic arguments like `Greeter<String>`)
 /// from a declaration's source header, falling back to `decl.supertypes` if source is unavailable.
 pub(crate) fn supertype_exprs_with_args(
@@ -933,9 +955,11 @@ pub(crate) fn supertype_exprs_with_args(
     let Some(text) = text_opt.as_deref() else {
         return decl.supertypes.clone();
     };
-    let s = (decl.full_span.start_byte as usize).min(text.len());
-    let e = (decl.full_span.end_byte as usize).min(text.len());
-    let extracted = extract_header_supertypes(&text[s..e], lang);
+    let Some(slice) = trusted_disk_slice(text, &decl) else {
+        // The on-disk copy no longer matches the in-memory spans (unsaved edits): fall back.
+        return decl.supertypes.clone();
+    };
+    let extracted = extract_header_supertypes(slice, lang);
     if extracted.is_empty() {
         return decl.supertypes.clone();
     }
@@ -1166,9 +1190,11 @@ fn workspace_member_has_default_body(
     let Some(text) = text_opt.as_deref() else {
         return false;
     };
-    let s = (md.full_span.start_byte as usize).min(text.len());
-    let e = (md.full_span.end_byte as usize).min(text.len());
-    let slice = &text[s..e];
+    let Some(slice) = trusted_disk_slice(text, &md) else {
+        // Cannot trust the on-disk text; assume a default body so we never suggest a
+        // duplicate override for a member that already has one.
+        return true;
+    };
     if md.kind == DeclKind::Function {
         // Scan past parameter parens `(...)` for top-level `{` or `=`
         let bytes = slice.as_bytes();

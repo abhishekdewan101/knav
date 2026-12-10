@@ -1708,7 +1708,7 @@ pub fn can_rename_at(
                 let operator_family = collect_override_family(idx, *did);
                 if operator_family
                     .iter()
-                    .any(|m| decl_source_has_operator_modifier(idx, *m))
+                    .any(|m| idx.decl(*m).modifiers.is_operator)
                 {
                     return Err(format!(
                         "Cannot safely rename operator/convention function `{}` because convention call sites are not tracked",
@@ -2757,102 +2757,6 @@ fn has_same_arity_sibling_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
     false
 }
 
-fn decl_source_has_operator_modifier(idx: &WorkspaceIndex, did: DeclId) -> bool {
-    let d = idx.decl(did);
-    let f = idx.file(did.file);
-    let Ok(src) = std::fs::read_to_string(&f.path) else {
-        // Cannot inspect the source: stay conservative for convention-named functions.
-        return true;
-    };
-    let (start, end) = (d.full_span.start_byte as usize, d.full_span.end_byte as usize);
-    let (ns, ne) = (d.name_span.start_byte as usize, d.name_span.end_byte as usize);
-    // The spans come from the in-memory summary, which after a didChange may not match the
-    // on-disk text. Only trust the slice when the disk copy still has this declaration's name at
-    // the recorded span and every boundary is a valid UTF-8 boundary (otherwise slicing panics).
-    if start >= end
-        || end > src.len()
-        || ne > src.len()
-        || !src.is_char_boundary(start)
-        || !src.is_char_boundary(end)
-        || !src.is_char_boundary(ns)
-        || !src.is_char_boundary(ne)
-        || &src[ns..ne] != d.name.as_str()
-    {
-        return true;
-    }
-    // Strip string literals and comments first: an annotation like
-    // `@Deprecated("use fun add instead")` must not truncate the modifier prefix, and
-    // `@Suppress("operator")` must not fake an operator modifier.
-    strip_literals_and_comments(&src[start..end])
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .take_while(|w| *w != "fun")
-        .any(|w| w == "operator")
-}
-
-/// Replace string/char literal contents and comments with spaces, keeping code tokens intact.
-fn strip_literals_and_comments(src: &str) -> String {
-    let b = src.as_bytes();
-    let mut out = String::with_capacity(src.len());
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'"' => {
-                let triple = b.get(i + 1) == Some(&b'"') && b.get(i + 2) == Some(&b'"');
-                i += if triple { 3 } else { 1 };
-                while i < b.len() {
-                    if b[i] == b'\\' {
-                        i += 2;
-                        continue;
-                    }
-                    if triple {
-                        if b[i] == b'"' && b.get(i + 1) == Some(&b'"') && b.get(i + 2) == Some(&b'"') {
-                            i += 3;
-                            break;
-                        }
-                    } else if b[i] == b'"' {
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-                out.push(' ');
-            }
-            b'\'' => {
-                i += 1;
-                while i < b.len() {
-                    if b[i] == b'\\' {
-                        i += 2;
-                        continue;
-                    }
-                    if b[i] == b'\'' {
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-                out.push(' ');
-            }
-            b'/' if b.get(i + 1) == Some(&b'/') => {
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if b.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(b.len());
-            }
-            _ => {
-                out.push(b[i] as char);
-                i += 1;
-            }
-        }
-    }
-    out
-}
-
 /// Map a Java call-site name of a Kotlin property accessor to the accessor name after the
 /// property is renamed to `new`. Kotlin's JVM naming is special for Boolean `isFoo` properties:
 /// the getter is `isFoo` and the setter is `setFoo` (the `is` is dropped).
@@ -2866,15 +2770,7 @@ fn java_accessor_rename(
     let decl = idx.decl(did);
     // Fields (`@JvmField`, `const val`, Java fields) are accessed by their own name from Java,
     // so the accessor mapping must not apply.
-    if decl.kind == DeclKind::Field {
-        return None;
-    }
-    let has_jvm_field = idx.file(did.file).summary.occurrences.iter().any(|o| {
-        o.enclosing_decl == Some(did.idx)
-            && o.name == "JvmField"
-            && o.kind == OccKind::AnnotationRef
-    });
-    if has_jvm_field {
+    if decl.kind == DeclKind::Field || decl.modifiers.is_const || decl.modifiers.is_jvm_field {
         return None;
     }
     if occ == to_java_getter(old) || occ == to_java_is_getter(old) {

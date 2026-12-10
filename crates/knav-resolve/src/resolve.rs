@@ -5321,7 +5321,8 @@ fn infer_with_receiver_type(
     if let Some(chain) = with_first_argument_chain(file, with_end, lambda_start) {
         return infer_chain_type_with_mode(idx, file_id, &chain, lambda_start, enclosing, mode, 0);
     }
-    // Fallback (disk copy stale/unreadable): latest occurrence inside the call, as before.
+    // Fallback (disk copy stale/unreadable): the outermost occurrence of the argument, i.e. the
+    // longest qualifier chain, earliest on ties (`make(o)` -> `make`, `a.b` -> `b`).
     let mut best: Option<&IdentOccurrence> = None;
     for occ in &file.summary.occurrences {
         if occ.enclosing_decl != enclosing
@@ -5335,7 +5336,15 @@ fn infer_with_receiver_type(
         {
             continue;
         }
-        if best.map_or(true, |b| occ.span.end_byte > b.span.end_byte) {
+        let better = match best {
+            None => true,
+            Some(b) => {
+                occ.qualifier_chain.len() > b.qualifier_chain.len()
+                    || (occ.qualifier_chain.len() == b.qualifier_chain.len()
+                        && occ.span.start_byte < b.span.start_byte)
+            }
+        };
+        if better {
             best = Some(occ);
         }
     }
@@ -5423,7 +5432,9 @@ fn with_first_argument_chain(
         }
         d
     };
-    let mut best: Option<&IdentOccurrence> = None;
+    // `with((make(o)))` puts every occurrence inside at least one paren: keep the outermost
+    // level that actually has an occurrence instead of requiring depth 0.
+    let mut best: Option<(&IdentOccurrence, i32)> = None;
     for occ in &file.summary.occurrences {
         let (s, e) = (occ.span.start_byte as usize, occ.span.end_byte as usize);
         if s < arg_start || e > arg_end || s == e {
@@ -5435,19 +5446,20 @@ fn with_first_argument_chain(
         ) {
             continue;
         }
-        if e > src.len()
-            || !src.is_char_boundary(s)
-            || !src.is_char_boundary(e)
-            || &src[s..e] != occ.name.as_str()
-            || depth_at(s) != 0
+        if e > src.len() || !src.is_char_boundary(s) || !src.is_char_boundary(e) || &src[s..e] != occ.name.as_str()
         {
             continue;
         }
-        if best.map_or(true, |b| occ.span.end_byte > b.span.end_byte) {
-            best = Some(occ);
+        let depth = depth_at(s);
+        let better = match best {
+            None => true,
+            Some((b, bd)) => depth < bd || (depth == bd && occ.span.end_byte > b.span.end_byte),
+        };
+        if better {
+            best = Some((occ, depth));
         }
     }
-    let occ = best?;
+    let (occ, _) = best?;
     let mut chain = occ.qualifier_chain.clone();
     chain.push(occ.name.clone());
     Some(chain.to_vec())

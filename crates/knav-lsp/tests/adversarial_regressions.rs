@@ -8167,6 +8167,61 @@ class Holder {
     assert!(!java_edits.contains(&"setIsEnabled"), "{java_edits:?}");
 }
 
+/// `@JvmField` (including on primary-constructor properties) and `const val` expose a JVM field
+/// under the property name: Java call sites must be renamed to the field name, not an accessor.
+#[test]
+fn java_field_backed_properties_use_field_name_on_rename() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let jv = root.join("app/src/main/java/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&jv).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        jv.join("User.java"),
+        r#"package com.ex;
+public class User {
+    void use(Holder h) {
+        boolean b = h.isActive;
+        boolean c = Consts.isEnabled;
+    }
+}
+"#,
+    )
+    .unwrap();
+    let kt_src = r#"package com.ex
+class Holder(@JvmField val isActive: Boolean)
+object Consts { const val isEnabled = true }
+"#;
+    std::fs::write(kt.join("Holder.kt"), kt_src).unwrap();
+
+    let engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let fid = engine.index.file_id_for_path(&kt.join("Holder.kt")).unwrap();
+    let java_edits = |old: &str, new: &str| -> Vec<String> {
+        let (l, c) = pos_in(kt_src, old, old.split_whitespace().last().unwrap());
+        plan_rename(&engine.index, fid, l, c, new)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.path.ends_with("User.java"))
+            .map(|e| e.new_text)
+            .collect()
+    };
+    let jvm_field = java_edits("val isActive", "active");
+    assert_eq!(jvm_field, vec!["active".to_string()], "@JvmField ctor property");
+    let const_val = java_edits("const val isEnabled", "enabled");
+    assert_eq!(const_val, vec!["enabled".to_string()], "const val");
+}
+
 /// A `@JvmName` accessor is pinned by its annotation, which rename does not rewrite: even when
 /// the annotation equals the default accessor name, a Java call site must block the rename.
 #[test]
@@ -8918,6 +8973,7 @@ fun demo() {
     ééé<Int>(1)
     target(1<2, "s", true)
     target(pairOf<Int, () -> Unit>(1, {}), "x", true)
+    target(1<2, 3 > 4)
 }
 "#;
     let demo_path = kt.join("Demo.kt");
@@ -9041,6 +9097,12 @@ fun demo() {
     let p = at(fn_type_line, r#"target(pairOf<Int, () -> Unit>(1, {}),"#);
     let sh = sig(p.line, p.character).expect("signature help after generic with function type");
     assert_eq!(sh.active_parameter, Some(1), "inner generic comma must not count");
+
+    // A later spaced comparison must not be mistaken for the generic close.
+    let cmp2_line = src.lines().position(|l| l.contains("target(1<2, 3 > 4)")).unwrap();
+    let p = at(cmp2_line, "target(1<2,");
+    let sh = sig(p.line, p.character).expect("signature help with later comparison");
+    assert_eq!(sh.active_parameter, Some(1), "comparison `>` is not a generic close");
 }
 
 /// #72: the alias token of `import p.Widget as W` is itself a navigable reference.

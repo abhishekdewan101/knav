@@ -341,13 +341,14 @@ impl<'a> KtCtx<'a> {
                         "property_modifier" => {
                             if self.text(m).trim() == "const" {
                                 mods.is_static = true;
+                                mods.is_const = true;
                             }
                         }
-                        "function_modifier" => {
-                            if self.text(m).trim() == "suspend" {
-                                mods.is_suspend = true;
-                            }
-                        }
+                        "function_modifier" => match self.text(m).trim() {
+                            "suspend" => mods.is_suspend = true,
+                            "operator" => mods.is_operator = true,
+                            _ => {}
+                        },
                         "platform_modifier" => match self.text(m).trim() {
                             "expect" => mods.is_expect = true,
                             "actual" => mods.is_actual = true,
@@ -360,6 +361,9 @@ impl<'a> KtCtx<'a> {
                             }
                             if ann_name == "Deprecated" || ann_name == "DeprecatedSinceKotlin" {
                                 mods.is_deprecated = true;
+                            }
+                            if ann_name == "JvmField" {
+                                mods.is_jvm_field = true;
                             }
                         }
                         _ => {}

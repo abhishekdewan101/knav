@@ -1855,44 +1855,61 @@ fn resolve_namespace_expr(text: &str, consts: &FxHashMap<String, String>) -> Opt
             if i >= bytes.len() {
                 break;
             }
-            if bytes[i] == b'"' {
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    if bytes[i] == b'\\' {
+            match bytes[i] {
+                q @ (b'"' | b'\'') => {
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != q {
+                        // `"$APP_ID.feature"` is a template, not a literal: bail rather than
+                        // inventing a truncated namespace.
+                        if q == b'"' && bytes[i] == b'$' {
+                            return None;
+                        }
+                        if q == b'"' && bytes[i] == b'\\' {
+                            i += 1;
+                        }
+                        if i < bytes.len() {
+                            out.push(bytes[i] as char);
+                            i += 1;
+                        }
+                    }
+                    if i >= bytes.len() || bytes[i] != q {
+                        return None;
+                    }
+                    i += 1;
+                }
+                b if b.is_ascii_alphabetic() || b == b'_' => {
+                    let start = i;
+                    while i < bytes.len()
+                        && (bytes[i].is_ascii_alphanumeric()
+                            || bytes[i] == b'_'
+                            || bytes[i] == b'.')
+                    {
                         i += 1;
                     }
-                    if i < bytes.len() {
-                        out.push(bytes[i] as char);
-                    }
-                    i += 1;
+                    let ident = &text[start..i];
+                    let simple = ident.rsplit('.').next().unwrap_or(ident);
+                    out.push_str(consts.get(simple)?);
                 }
-                if i < bytes.len() {
-                    i += 1;
-                }
-            } else if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
-                let start = i;
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
-                {
-                    i += 1;
-                }
-                let ident = &text[start..i];
-                let simple = ident.rsplit('.').next().unwrap_or(ident);
-                out.push_str(consts.get(simple)?);
-            } else {
-                break;
+                _ => return None,
             }
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            // Only horizontal whitespace may continue the expression; a newline terminates it.
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
                 i += 1;
             }
             if i < bytes.len() && bytes[i] == b'+' {
                 i += 1;
                 continue;
             }
+            // Anything but a statement terminator after the expression means we cannot
+            // evaluate it exactly: never return a truncated prefix.
+            if i < bytes.len() && !matches!(bytes[i], b'}' | b';' | b'\n' | b'\r' | b')') {
+                return None;
+            }
             break;
         }
         return (!out.is_empty()).then_some(out);
     }
+    // Groovy `namespace 'com.example'` (no `=`).
     regex_namespace()
         .captures(text)
         .and_then(|cap| cap.get(1).map(|m| m.as_str().to_string()))
@@ -2197,7 +2214,7 @@ mod tests {
         let root = tmp.path();
         std::fs::write(
             root.join("settings.gradle.kts"),
-            r#"include(":app", ":qual", ":amb")"#,
+            r#"include(":app", ":qual", ":amb", ":interp", ":groovy", ":trunc")"#,
         )
         .unwrap();
         std::fs::create_dir_all(root.join("buildSrc/src/main/kotlin")).unwrap();
@@ -2219,6 +2236,17 @@ mod tests {
                 r#"android { namespace = DUP }"#,
                 Some(r#"<manifest package="com.fallback"/>"#),
             ),
+            (
+                "interp",
+                r#"android { namespace = "$APP_ID.feature" }"#,
+                Some(r#"<manifest package="com.interp.fallback"/>"#),
+            ),
+            ("groovy", r#"android { namespace = 'com.single.quoted' }"#, None),
+            (
+                "trunc",
+                r#"android { namespace = APP_ID + NOPE }"#,
+                Some(r#"<manifest package="com.trunc.fallback"/>"#),
+            ),
         ] {
             let d = root.join(dir);
             std::fs::create_dir_all(d.join("src/main/kotlin")).unwrap();
@@ -2237,6 +2265,17 @@ mod tests {
             ns(":amb").as_deref(),
             Some("com.fallback"),
             "an ambiguous constant must not silently pick one value"
+        );
+        assert_eq!(
+            ns(":interp").as_deref(),
+            Some("com.interp.fallback"),
+            "an interpolated namespace must not be taken literally"
+        );
+        assert_eq!(ns(":groovy").as_deref(), Some("com.single.quoted"));
+        assert_eq!(
+            ns(":trunc").as_deref(),
+            Some("com.trunc.fallback"),
+            "an unevaluable expression must not yield a truncated prefix"
         );
     }
 

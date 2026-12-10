@@ -854,10 +854,18 @@ fn has_angle_close_ahead(bytes: &[u8], from: usize) -> bool {
             b'<' => depth += 1,
             b'>' if !(j > 0 && bytes[j - 1] == b'-') => {
                 if depth == 0 {
-                    // `a>b` is a comparison: a generic list is never followed by an operand.
-                    return bytes.get(j + 1).map_or(true, |&n| !is_ident_byte(n));
+                    // `a>b` / `a > b` are comparisons: a generic list never closes before an
+                    // operand. Only accept the close when the next token is not an identifier.
+                    let mut k = j + 1;
+                    while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if bytes.get(k).map_or(true, |&n| !is_ident_byte(n)) {
+                        return true;
+                    }
+                } else {
+                    depth -= 1;
                 }
-                depth -= 1;
             }
             b'}' | b'{' | b';' => return false,
             _ => {}

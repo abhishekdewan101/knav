@@ -1226,6 +1226,29 @@ fun use(h: Host, o: Other) {
         resolve_ws(&idx, fid, 15, 8, "p.Other.member");
     }
 
+    /// Reading on-disk text while slicing with in-memory spans must never panic on a
+    /// non-ASCII boundary after an unsaved edit (nor return garbage).
+    #[test]
+    fn code_actions_tolerate_stale_disk_text_with_non_ascii() {
+        let src = "package p\ninterface Greeter {\n    fun hi(): String\n}\nclass Impl : Greeter\n// é\n";
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let impl_did = (0..idx.file(fid).summary.decls.len())
+            .map(|i| knav_index::DeclId { file: fid, idx: i as u32 })
+            .find(|d| idx.decl(*d).name == "Impl")
+            .unwrap();
+        // Insert ASCII bytes inside the declaration so its in-memory end span walks into the
+        // on-disk `é` (two bytes) one byte at a time.
+        for k in 1..=6 {
+            let edited = src.replace("class Impl : Greeter", &format!("class Impl{} : Greeter", " ".repeat(k)));
+            idx.update_file(&path, &edited).unwrap();
+            let mut cache = rustc_hash::FxHashMap::default();
+            let _ = crate::code_actions::supertype_exprs_with_args(&idx, impl_did, &mut cache);
+            let _ = crate::code_actions::code_actions_at(&idx, fid, &edited, 4, 10);
+        }
+    }
+
     /// The `with(x)` receiver is the argument EXPRESSION, not its last identifier:
     /// `with(make(o))` dispatches on `make`'s return type.
     #[test]
@@ -1248,6 +1271,9 @@ fun use(o: Other) {
     with(o) {
         alpha()
     }
+    with((make(o))) {
+        alpha()
+    }
 }
 "#,
         )]);
@@ -1256,6 +1282,7 @@ fun use(o: Other) {
             .unwrap();
         resolve_ws(&idx, fid, 11, 8, "p.Host.alpha");
         resolve_ws(&idx, fid, 14, 8, "p.Other.alpha");
+        resolve_ws(&idx, fid, 17, 8, "p.Host.alpha");
     }
 
     /// The Strict unknown-receiver guard must not reject an arity-unambiguous extension.
