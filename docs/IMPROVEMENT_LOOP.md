@@ -101,6 +101,13 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
 - Rebuild the release binary after every merge before running benches - a stale binary
   looks exactly like an unfixed regression.
 
+- 2026-12-10 (iteration 3 DONE, improvements-v6): merged #128/#130 (@JvmName + vararg
+  overload matching), #94/#97 (literal receivers, expression-body/getter expected types),
+  #104/#105/#106 (with() and lambda receiver members - #104/#105 repros were already fixed,
+  #106 scope selection was the real gap), #164/#219 (references prefilter + index-driven
+  accessor conflicts: arrow refs p95 29.9 -> ~5.4 ms, max 457 -> 65 ms). NIA 86.98; all 12
+  corpus repos + synth pass gate + ratchet without a re-record.
+
 - 2026-12-10 (iteration 2 DONE, improvements-v5): merged #182 (synth named_args fixture:
   named_args 2838 occurrences at 100%, ground truth 13 -> 19 cases), #155/#156
   (completion ranks match quality before scope tier), #150/#151 (kotlin.math facade +
