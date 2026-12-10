@@ -1230,6 +1230,7 @@ fn resolve_qualified(
             file_id,
             &occ.qualifier_chain,
             occ.enclosing_decl,
+            Some(occ.span.start_byte),
             mode,
         ) {
             Some(QualifierTypeTarget::Workspace(qual_type_decl)) => {
@@ -1433,6 +1434,7 @@ fn resolve_qualifier_as_type_target(
     file_id: FileId,
     chain: &[String],
     enclosing: Option<u32>,
+    at_byte: Option<u32>,
     mode: ResolveMode,
 ) -> Option<QualifierTypeTarget> {
     if chain.is_empty() || chain.iter().any(|s| s.ends_with("()")) {
@@ -1440,6 +1442,15 @@ fn resolve_qualifier_as_type_target(
     }
     let first = &chain[0];
     if first == "this" {
+        // An implicit lambda receiver shadows the enclosing type for `this`, so defer to the
+        // chain-inference path (which consults `enclosing_lambda_receiver_types`).
+        if let Some(byte) = at_byte {
+            if !enclosing_lambda_receiver_types(idx, file_id, enclosing, Some(byte), mode)
+                .is_empty()
+            {
+                return None;
+            }
+        }
         if enclosing_extension_receiver(idx, file_id, enclosing).is_some() {
             return None;
         }
@@ -1557,7 +1568,7 @@ pub(crate) fn resolve_qualifier_as_type_decl(
     enclosing: Option<u32>,
     mode: ResolveMode,
 ) -> Option<DeclId> {
-    match resolve_qualifier_as_type_target(idx, file_id, chain, enclosing, mode) {
+    match resolve_qualifier_as_type_target(idx, file_id, chain, enclosing, None, mode) {
         Some(QualifierTypeTarget::Workspace(d)) => Some(d),
         _ => None,
     }
@@ -1570,7 +1581,7 @@ pub(crate) fn resolve_qualifier_as_binary_fqn(
     enclosing: Option<u32>,
     mode: ResolveMode,
 ) -> Option<String> {
-    match resolve_qualifier_as_type_target(idx, file_id, chain, enclosing, mode) {
+    match resolve_qualifier_as_type_target(idx, file_id, chain, enclosing, None, mode) {
         Some(QualifierTypeTarget::Binary(fqn)) => Some(fqn),
         _ => None,
     }
@@ -2972,6 +2983,15 @@ fn infer_root_segment_type(
     let file = idx.file(file_id);
 
     if seg == "this" {
+        // `this` is the innermost lambda receiver, else the enclosing extension receiver,
+        // else the enclosing type declaration (anonymous objects included).
+        if let Some(recv) =
+            enclosing_lambda_receiver_types(idx, file_id, enclosing, Some(at_byte), mode)
+                .into_iter()
+                .next()
+        {
+            return Some((recv, false));
+        }
         if let Some(ext_recv) = enclosing_extension_receiver(idx, file_id, enclosing) {
             return Some((TypeExpr::parse(&ext_recv), false));
         }
@@ -3593,6 +3613,8 @@ fn infer_init_hint_type(
         InitExprHint::LambdaParam {
             callee_chain,
             param_index,
+            arg_index,
+            arg_name,
         } => {
             let callee = callee_chain.last()?.as_str();
             if callee_chain.len() >= 2 {
@@ -3679,25 +3701,26 @@ fn infer_init_hint_type(
                     };
                 if let Some(did) = resolved_callee {
                     let d = idx.decl(did);
-                    if let Some(last_p) = d.params.last() {
-                        if let Some(ref pty) = last_p.type_ref {
-                            let te = expand_typealias(
-                                idx,
-                                did.file,
-                                &TypeExpr::parse(pty),
-                                d.parent_idx,
-                                mode,
-                                0,
-                            );
-                            if let Some(pt) = te.function_param_type(*param_index) {
-                                return Some(pt);
-                            }
+                    if let Some(pty) =
+                        select_lambda_param_type(d, *arg_index, arg_name.as_deref())
+                    {
+                        let te = expand_typealias(
+                            idx,
+                            did.file,
+                            &TypeExpr::parse(&pty),
+                            d.parent_idx,
+                            mode,
+                            0,
+                        );
+                        if let Some(pt) = te.function_param_type(*param_index) {
+                            return Some(pt);
                         }
                     }
                 }
             }
             None
         }
+        InitExprHint::LambdaReceiver { .. } => None,
     }
 }
 
@@ -5099,12 +5122,10 @@ fn normalize_receiver_type(
     }
 }
 
-/// The ordered list of implicit receiver types in scope at `at_byte`, innermost first:
-/// trailing-lambda receivers (`build { }`, `x.apply { }`, `x.run { }`, `with(x) { }`, Compose
-/// layout/lazy builders), the enclosing extension receiver, and context parameters/receivers.
-/// This is the single source of truth for implicit dispatch scopes (member lookup, member
-/// extensions and completion).
-pub(crate) fn enclosing_implicit_receiver_types(
+/// Innermost-first receiver types introduced by enclosing lambdas (`x.apply { }`,
+/// `with(x) { }`, `build { }`, Compose builders) and by lambdas whose receiver is declared in
+/// the function type of the parameter/property they are bound to.
+fn enclosing_lambda_receiver_types(
     idx: &WorkspaceIndex,
     file_id: FileId,
     from_enclosing: Option<u32>,
@@ -5113,45 +5134,95 @@ pub(crate) fn enclosing_implicit_receiver_types(
 ) -> Vec<TypeExpr> {
     use std::cell::Cell;
     thread_local! {
-        static IN_IMPLICIT_RECEIVER_SCOPES: Cell<bool> = const { Cell::new(false) };
+        static IN_LAMBDA_RECEIVER_SCOPES: Cell<bool> = const { Cell::new(false) };
     }
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
-            IN_IMPLICIT_RECEIVER_SCOPES.with(|c| c.set(false));
+            IN_LAMBDA_RECEIVER_SCOPES.with(|c| c.set(false));
         }
     }
-    if IN_IMPLICIT_RECEIVER_SCOPES.with(|c| c.replace(true)) {
+    if IN_LAMBDA_RECEIVER_SCOPES.with(|c| c.replace(true)) {
         return Vec::new();
     }
     let _guard = Guard;
-
     let mut out: Vec<TypeExpr> = Vec::new();
-
-    // 1. Enclosing lambda scopes covering `at_byte` (innermost first!)
     if let Some(byte) = at_byte {
         let file = idx.file(file_id);
-        let mut lambdas: Vec<(u32, u32, &[String])> = Vec::new();
+        enum LambdaScope<'a> {
+            Call {
+                chain: &'a [String],
+                arg_index: Option<usize>,
+                arg_name: Option<&'a str>,
+            },
+            Declared(&'a str),
+        }
+        let mut lambdas: Vec<(u32, u32, LambdaScope)> = Vec::new();
         for lb in &file.summary.locals {
-            if lb.scope_span.contains_byte(byte) {
-                if let Some(InitExprHint::LambdaParam {
-                    ref callee_chain, ..
-                }) = lb.init_hint
-                {
-                    if !lambdas.iter().any(|(len, _, cc)| {
-                        *len == lb.scope_span.len() && *cc == callee_chain.as_slice()
-                    }) {
-                        lambdas.push((
-                            lb.scope_span.len(),
-                            lb.scope_span.start_byte,
-                            callee_chain.as_slice(),
-                        ));
-                    }
+            if !lb.scope_span.contains_byte(byte) {
+                continue;
+            }
+            let scope = match &lb.init_hint {
+                Some(InitExprHint::LambdaParam {
+                    callee_chain,
+                    arg_index,
+                    arg_name,
+                    ..
+                }) => LambdaScope::Call {
+                    chain: callee_chain.as_slice(),
+                    arg_index: *arg_index,
+                    arg_name: arg_name.as_deref(),
+                },
+                Some(InitExprHint::LambdaReceiver { type_text }) => {
+                    LambdaScope::Declared(type_text.as_str())
                 }
+                _ => continue,
+            };
+            let same = |other: &LambdaScope| match (other, &scope) {
+                (
+                    LambdaScope::Call {
+                        chain: c1,
+                        arg_index: i1,
+                        arg_name: n1,
+                    },
+                    LambdaScope::Call {
+                        chain: c2,
+                        arg_index: i2,
+                        arg_name: n2,
+                    },
+                ) => c1 == c2 && i1 == i2 && n1 == n2,
+                (LambdaScope::Declared(t1), LambdaScope::Declared(t2)) => t1 == t2,
+                _ => false,
+            };
+            if !lambdas
+                .iter()
+                .any(|(len, _, other)| *len == lb.scope_span.len() && same(other))
+            {
+                lambdas.push((lb.scope_span.len(), lb.scope_span.start_byte, scope));
             }
         }
         lambdas.sort_by_key(|(len, _, _)| *len);
-        for (_, lambda_start, cc) in lambdas {
+        for (_, lambda_start, scope) in lambdas {
+            let (cc, arg_index, arg_name) = match scope {
+                LambdaScope::Declared(type_text) => {
+                    push_lambda_receiver_from_type_text(
+                        idx,
+                        file_id,
+                        &mut out,
+                        type_text,
+                        file_id,
+                        from_enclosing,
+                        from_enclosing,
+                        mode,
+                    );
+                    continue;
+                }
+                LambdaScope::Call {
+                    chain,
+                    arg_index,
+                    arg_name,
+                } => (chain, arg_index, arg_name),
+            };
             let Some(callee) = cc.last().map(|s| s.as_str()) else {
                 continue;
             };
@@ -5210,28 +5281,57 @@ pub(crate) fn enclosing_implicit_receiver_types(
                 Some(ResolvedTarget::WorkspaceDecl(did)) => {
                     workspace_callee = true;
                     let d = idx.decl(did);
-                    if let Some(last_p) = d.params.last() {
-                        if let Some(ref pty) = last_p.type_ref {
-                            let expanded_p = expand_typealias(
+                    let param_ty = select_lambda_param_type(d, arg_index, arg_name)
+                        .or_else(|| if d.params.is_empty() { d.return_type.clone() } else { None });
+                    if let Some(pty) = param_ty {
+                        push_lambda_receiver_from_type_text(
+                            idx,
+                            file_id,
+                            &mut out,
+                            &pty,
+                            did.file,
+                            d.parent_idx,
+                            from_enclosing,
+                            mode,
+                        );
+                    }
+                }
+                Some(ResolvedTarget::LocalVar {
+                    file,
+                    binding_idx,
+                    ..
+                }) => {
+                    if let Some(lb) = idx.file(file).summary.locals.get(binding_idx) {
+                        if let Some(dt) = lb.declared_type.as_deref() {
+                            push_lambda_receiver_from_type_text(
                                 idx,
-                                did.file,
-                                &TypeExpr::parse(pty),
-                                d.parent_idx,
+                                file_id,
+                                &mut out,
+                                dt,
+                                file,
+                                from_enclosing,
+                                from_enclosing,
                                 mode,
-                                0,
                             );
-                            if let Some(lrecv) = expanded_p.function_receiver_type() {
-                                push_receiver_type(
-                                    &mut out,
-                                    normalize_receiver_type(
-                                        idx,
-                                        did.file,
-                                        lrecv,
-                                        d.parent_idx,
-                                        mode,
-                                    ),
-                                );
-                            }
+                        }
+                    }
+                }
+                Some(ResolvedTarget::NamedParam {
+                    decl, param_name, ..
+                }) => {
+                    let d = idx.decl(decl);
+                    if let Some(p) = d.params.iter().find(|p| p.name == param_name) {
+                        if let Some(pty) = p.type_ref.as_deref() {
+                            push_lambda_receiver_from_type_text(
+                                idx,
+                                file_id,
+                                &mut out,
+                                pty,
+                                decl.file,
+                                d.parent_idx,
+                                from_enclosing,
+                                mode,
+                            );
                         }
                     }
                 }
@@ -5257,10 +5357,8 @@ pub(crate) fn enclosing_implicit_receiver_types(
                             }
                         }
                         for m in cands {
-                            if let Some(last_ty) = m.param_types().last() {
-                                if let Some(lrecv) =
-                                    TypeExpr::parse(last_ty).function_receiver_type()
-                                {
+                            if let Some(ty) = select_binary_lambda_param_type(m, arg_index, arg_name) {
+                                if let Some(lrecv) = TypeExpr::parse(&ty).function_receiver_type() {
                                     push_receiver_type(
                                         &mut out,
                                         normalize_receiver_type(
@@ -5314,6 +5412,47 @@ pub(crate) fn enclosing_implicit_receiver_types(
         }
     }
 
+    out
+}
+
+/// The ordered list of implicit receiver types in scope at `at_byte`, innermost first:
+/// trailing-lambda receivers (`build { }`, `x.apply { }`, `x.run { }`, `with(x) { }`, Compose
+/// layout/lazy builders), the enclosing extension receiver, and context parameters/receivers.
+/// This is the single source of truth for implicit dispatch scopes (member lookup, member
+/// extensions and completion).
+pub(crate) fn enclosing_implicit_receiver_types(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    from_enclosing: Option<u32>,
+    at_byte: Option<u32>,
+    mode: ResolveMode,
+) -> Vec<TypeExpr> {
+    use std::cell::Cell;
+    thread_local! {
+        static IN_IMPLICIT_RECEIVER_SCOPES: Cell<bool> = const { Cell::new(false) };
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            IN_IMPLICIT_RECEIVER_SCOPES.with(|c| c.set(false));
+        }
+    }
+    if IN_IMPLICIT_RECEIVER_SCOPES.with(|c| c.replace(true)) {
+        return Vec::new();
+    }
+    let _guard = Guard;
+
+    let mut out: Vec<TypeExpr> = Vec::new();
+
+    // 1. Enclosing lambda scopes covering `at_byte` (innermost first!)
+    out.extend(enclosing_lambda_receiver_types(
+        idx,
+        file_id,
+        from_enclosing,
+        at_byte,
+        mode,
+    ));
+
     // 2. Enclosing extension function receiver (`@Composable fun RowScope.Demo()`)
     if let Some(ext_recv) = enclosing_extension_receiver(idx, file_id, from_enclosing) {
         push_receiver_type(
@@ -5332,6 +5471,77 @@ pub(crate) fn enclosing_implicit_receiver_types(
     collect_context_receiver_types(idx, file_id, from_enclosing, at_byte, mode, &mut out);
 
     out
+}
+
+/// Pick the callee parameter a lambda argument is bound to: a named argument by label, a
+/// positional argument by its index inside the parentheses, and a trailing lambda (no index)
+/// by Kotlin's last-parameter convention.
+fn select_lambda_param_type(
+    d: &DeclSummary,
+    arg_index: Option<usize>,
+    arg_name: Option<&str>,
+) -> Option<String> {
+    if let Some(name) = arg_name {
+        if let Some(p) = d.params.iter().find(|p| p.name == name) {
+            return p.type_ref.clone();
+        }
+    }
+    if let Some(i) = arg_index {
+        if let Some(p) = d.params.get(i) {
+            return p.type_ref.clone();
+        }
+    }
+    d.params.last().and_then(|p| p.type_ref.clone())
+}
+
+fn select_binary_lambda_param_type(
+    m: &knav_binary::BinaryMember,
+    arg_index: Option<usize>,
+    arg_name: Option<&str>,
+) -> Option<String> {
+    let types = m.param_types();
+    if let Some(name) = arg_name {
+        if let Some(i) = m.param_names().iter().position(|n| &**n == name) {
+            if let Some(t) = types.get(i) {
+                return Some(t.to_string());
+            }
+        }
+    }
+    if let Some(i) = arg_index {
+        if let Some(t) = types.get(i) {
+            return Some(t.to_string());
+        }
+    }
+    types.last().map(|t| t.to_string())
+}
+
+/// Push the receiver of `type_text` when it is a receiver function type
+/// (`Scope.() -> Unit`), canonicalized against the workspace/binary index.
+#[allow(clippy::too_many_arguments)]
+fn push_lambda_receiver_from_type_text(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    out: &mut Vec<TypeExpr>,
+    type_text: &str,
+    type_file: FileId,
+    type_enclosing: Option<u32>,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+) {
+    let expanded = expand_typealias(
+        idx,
+        type_file,
+        &TypeExpr::parse(type_text),
+        type_enclosing,
+        mode,
+        0,
+    );
+    if let Some(lrecv) = expanded.function_receiver_type() {
+        push_receiver_type(
+            out,
+            normalize_receiver_type(idx, file_id, lrecv, enclosing, mode),
+        );
+    }
 }
 
 /// Infer the receiver type of `with(x) { ... }` from the expression immediately preceding the

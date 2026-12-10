@@ -1618,6 +1618,23 @@ fun h(r: IntRange) = r
         }
     }
 
+    /// Like [`resolve_ws`] but in Strict mode (the mode used by references / rename), so a
+    /// Lenient-only name fallback can never make a scoping test pass spuriously.
+    fn resolve_ws_strict(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        line: u32,
+        col: u32,
+        expected: &str,
+    ) {
+        match resolve_at_with_mode(idx, fid, line, col, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, expected, "wrong target at {line}:{col}")
+            }
+            other => panic!("expected {expected} at {line}:{col}, got {other:?}"),
+        }
+    }
+
     /// #49 / #104: `apply`, `run` and `with` introduce workspace receivers as implicit dispatch
     /// scopes, for both regular members and member extensions.
     #[test]
@@ -1654,6 +1671,110 @@ fun use(h: Host) {
         resolve_ws(&idx, fid, 13, 8, "p.Host.member");
         resolve_ws(&idx, fid, 16, 8, "p.Host.member");
         resolve_ws(&idx, fid, 17, 8, "p.extMember");
+    }
+
+    /// #171: `this` inside a receiver lambda must be the innermost lambda receiver, so
+    /// `this.member()` resolves exactly like the unqualified `member()`.
+    #[test]
+    fn this_in_receiver_lambda_resolves_to_lambda_receiver() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Host {
+    fun member(): Int = 1
+}
+fun Host.extMember(): Int = 2
+
+fun use(h: Host) {
+    h.apply {
+        member()
+        this.member()
+        this.extMember()
+    }
+    with(h) {
+        this.member()
+    }
+}
+
+class A { fun member(): Int = 1 }
+class Outer {
+    fun member(): Int = 2
+    fun use(a: A) {
+        a.apply { this.member() }
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 10, 13, "p.Host.member");
+        resolve_ws_strict(&idx, fid, 11, 13, "p.extMember");
+        resolve_ws_strict(&idx, fid, 14, 13, "p.Host.member");
+        // The lambda receiver (`A`) shadows the enclosing class (`Outer`) for `this`.
+        resolve_ws_strict(&idx, fid, 22, 23, "p.A.member");
+    }
+
+    /// #172: a lambda argument must use the parameter it is actually bound to (named or
+    /// positional), not the callee's last parameter.
+    #[test]
+    fn lambda_argument_scope_uses_bound_parameter_not_last() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class A { fun a(): Int = 1 }
+class B { fun b(): Int = 2 }
+
+fun both(first: A.() -> Unit, second: B.() -> Unit) {}
+
+fun use() {
+    both(first = { a() })
+    both(second = { b() })
+    both({ a() }, { b() })
+}
+
+fun take(first: (A) -> Unit, second: (Int) -> Unit) {}
+fun use2() {
+    take(first = { x -> x.a() }, second = { n -> })
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 8, 19, "p.A.a");
+        resolve_ws_strict(&idx, fid, 9, 20, "p.B.b");
+        resolve_ws_strict(&idx, fid, 10, 11, "p.A.a");
+        resolve_ws_strict(&idx, fid, 10, 20, "p.B.b");
+        resolve_ws_strict(&idx, fid, 15, 26, "p.A.a");
+    }
+
+    /// #175: a lambda receiver declared in the function type of a parameter or property is a
+    /// dispatch scope even when the callee is not a workspace function declaration.
+    #[test]
+    fn declared_receiver_function_type_is_dispatch_scope() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Scope { fun member(): Int = 1 }
+
+fun runBlock(block: Scope.() -> Unit) {
+    block { member() }
+}
+
+fun declare() {
+    val content: Scope.() -> Unit = { member() }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 5, 12, "p.Scope.member");
+        resolve_ws_strict(&idx, fid, 9, 38, "p.Scope.member");
     }
 
     /// Regression: the `with(x)` dispatch receiver must come from `x`, not from the last

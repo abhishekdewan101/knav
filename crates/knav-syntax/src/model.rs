@@ -508,8 +508,21 @@ pub enum InitExprHint {
     /// Receiver of a lambda passed to a call, e.g. `items.map { it -> ... }`
     LambdaParam {
         callee_chain: Vec<String>,
+        /// Index of the lambda's own parameter (`{ x, y -> }`), used to pick the function type's
+        /// parameter at the same position.
         param_index: usize,
+        /// Positional index of the lambda among the call's parenthesized arguments.
+        #[serde(default)]
+        arg_index: Option<usize>,
+        /// Named-argument label the lambda is bound to (`first = { ... }`).
+        #[serde(default)]
+        arg_name: Option<Symbol>,
     },
+    /// A lambda literal whose receiver comes from the declared function type of the property
+    /// or parameter it initializes (`val content: Scope.() -> Unit = { ... }`). Registered as a
+    /// non-referenceable implicit binding so `enclosing_implicit_receiver_types` can find the
+    /// lambda scope without inventing an `it` parameter.
+    LambdaReceiver { type_text: String },
     /// Delegated property `val x by expr` (unwraps State/Lazy/ReadOnlyProperty value type)
     Delegated {
         inner: Box<InitExprHint>,

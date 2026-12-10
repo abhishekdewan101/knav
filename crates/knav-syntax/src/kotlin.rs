@@ -256,7 +256,7 @@ impl<'a> KtCtx<'a> {
             "user_type" => self.handle_user_type(node, enclosing, OccKind::TypeRef),
             "annotation" => self.handle_annotation(node, enclosing),
             "for_statement" => self.handle_for_statement(node, enclosing),
-            "lambda_literal" => self.handle_lambda(node, enclosing, None),
+            "lambda_literal" => self.handle_lambda(node, enclosing, None, None, None),
             "simple_identifier" | "interpolated_identifier" => {
                 let name = self.text(node);
                 if !name.is_empty() && !is_kotlin_keyword(name) {
@@ -1147,7 +1147,7 @@ impl<'a> KtCtx<'a> {
                             callee_hint: target_name.map(|s| s.into()),
                         });
                     }
-                    for a in args {
+                    for (arg_index, a) in args.into_iter().enumerate() {
                         self.walk_value_argument(
                             a,
                             Some(decl_idx),
@@ -1155,6 +1155,7 @@ impl<'a> KtCtx<'a> {
                             &[],
                             None,
                             argc,
+                            arg_index,
                         );
                     }
                 }
@@ -1289,6 +1290,8 @@ impl<'a> KtCtx<'a> {
                 });
             }
             // Walk type refs and initializer expressions
+            let local_decl_type = var_decls.first().and_then(|(_, t)| t.clone());
+            let init_id = init_node.map(|n| n.id());
             let mut c = node.walk();
             for ch in node.children(&mut c) {
                 match ch.kind() {
@@ -1296,7 +1299,14 @@ impl<'a> KtCtx<'a> {
                         self.walk_var_decl_types(ch, enclosing);
                     }
                     "modifiers" => self.walk_modifiers_annotations(ch, enclosing, self.span(node)),
-                    _ => self.walk_node(ch, enclosing),
+                    _ => {
+                        if Some(ch.id()) == init_id && ch.kind() == "lambda_literal" {
+                            if let Some(dt) = local_decl_type.as_deref() {
+                                self.register_lambda_receiver(ch, dt);
+                            }
+                        }
+                        self.walk_node(ch, enclosing);
+                    }
                 }
             }
             return;
@@ -1348,6 +1358,10 @@ impl<'a> KtCtx<'a> {
         }
 
         let mut c = node.walk();
+        let member_decl_type = primary_decl
+            .and_then(|d| self.decls.get(d as usize))
+            .and_then(|s| s.return_type.clone());
+        let init_id = init_node.map(|n| n.id());
         for ch in node.children(&mut c) {
             match ch.kind() {
                 "variable_declaration" | "multi_variable_declaration" => {
@@ -1357,9 +1371,38 @@ impl<'a> KtCtx<'a> {
                     self.walk_type_params_bounds(ch, primary_decl);
                 }
                 "modifiers" => self.walk_modifiers_annotations(ch, primary_decl, prop_full_span),
-                _ => self.walk_node(ch, primary_decl),
+                _ => {
+                    if Some(ch.id()) == init_id && ch.kind() == "lambda_literal" {
+                        if let Some(dt) = member_decl_type.as_deref() {
+                            self.register_lambda_receiver(ch, dt);
+                        }
+                    }
+                    self.walk_node(ch, primary_decl);
+                }
             }
         }
+    }
+
+    /// Record the declared function type of a lambda-literal initializer so the resolver can
+    /// treat its receiver (`val content: Scope.() -> Unit = { ... }`) as a dispatch scope. The
+    /// binding is intentionally non-referenceable (`$lambda_receiver`): it must never satisfy an
+    /// unqualified identifier, only the lambda-scope scan.
+    fn register_lambda_receiver(&mut self, lambda: Node, type_text: &str) {
+        let scope_span = self.span(lambda);
+        self.locals.push(LocalBinding {
+            name: "$lambda_receiver".to_string(),
+            decl_span: scope_span,
+            scope_span,
+            visible_from_byte: scope_span.start_byte,
+            declared_type: Some(type_text.to_string()),
+            init_hint: Some(InitExprHint::LambdaReceiver {
+                type_text: type_text.to_string(),
+            }),
+            is_param: true,
+            is_implicit: true,
+            is_mutable: false,
+            allowed_spans: Vec::new(),
+        });
     }
 
     fn handle_for_statement(&mut self, node: Node, enclosing: Option<u32>) {
@@ -2042,6 +2085,7 @@ impl<'a> KtCtx<'a> {
                         .map(|cc| &cc[..cc.len() - 1])
                         .unwrap_or(&[]);
                     let mut ac = ch.walk();
+                    let mut arg_index = 0usize;
                     for arg in ch.children(&mut ac) {
                         if arg.kind() == "value_argument" {
                             self.walk_value_argument(
@@ -2051,7 +2095,9 @@ impl<'a> KtCtx<'a> {
                                 callee_qual,
                                 callee_chain,
                                 arg_count,
+                                arg_index,
                             );
+                            arg_index += 1;
                         }
                     }
                 }
@@ -2059,13 +2105,13 @@ impl<'a> KtCtx<'a> {
                     let mut lc = ch.walk();
                     for sub in ch.children(&mut lc) {
                         if sub.kind() == "lambda_literal" {
-                            self.handle_lambda(sub, enclosing, callee_chain);
+                            self.handle_lambda(sub, enclosing, callee_chain, None, None);
                         } else {
                             self.walk_node(sub, enclosing);
                         }
                     }
                 }
-                "lambda_literal" => self.handle_lambda(ch, enclosing, callee_chain),
+                "lambda_literal" => self.handle_lambda(ch, enclosing, callee_chain, None, None),
                 _ => self.walk_node(ch, enclosing),
             }
         }
@@ -2079,6 +2125,7 @@ impl<'a> KtCtx<'a> {
         callee_qual: &[String],
         callee_chain: Option<&[String]>,
         arg_count: Option<u16>,
+        arg_index: usize,
     ) {
         // Check for named argument: `simple_identifier = expr`
         let mut children = Vec::new();
@@ -2088,9 +2135,11 @@ impl<'a> KtCtx<'a> {
         }
         let has_eq = children.iter().any(|ch| ch.kind() == "=");
         let mut skipped_label = false;
+        let mut arg_name: Option<&str> = None;
         for ch in children {
             if has_eq && !skipped_label && ch.kind() == "simple_identifier" {
                 skipped_label = true;
+                arg_name = Some(self.text(ch));
                 self.occurrences.push(IdentOccurrence {
                     name: (self.text(ch).to_string()).into(),
                     span: self.span(ch),
@@ -2102,12 +2151,18 @@ impl<'a> KtCtx<'a> {
                 });
             } else if ch.kind() == "lambda_literal" {
                 // Lambdas passed as regular (positional or named) arguments still bind implicit `it` (#67)
-                self.handle_lambda(ch, enclosing, callee_chain);
+                self.handle_lambda(ch, enclosing, callee_chain, Some(arg_index), arg_name);
             } else if ch.kind() == "annotated_lambda" {
                 let mut lc = ch.walk();
                 for sub in ch.children(&mut lc) {
                     if sub.kind() == "lambda_literal" {
-                        self.handle_lambda(sub, enclosing, callee_chain);
+                        self.handle_lambda(
+                            sub,
+                            enclosing,
+                            callee_chain,
+                            Some(arg_index),
+                            arg_name,
+                        );
                     } else {
                         self.walk_node(sub, enclosing);
                     }
@@ -2123,6 +2178,8 @@ impl<'a> KtCtx<'a> {
         node: Node,
         enclosing: Option<u32>,
         callee_chain: Option<&[String]>,
+        arg_index: Option<usize>,
+        arg_name: Option<&str>,
     ) {
         let scope_span = self.span(node);
         let mut explicit_params = false;
@@ -2146,6 +2203,8 @@ impl<'a> KtCtx<'a> {
                                 init_hint: callee_chain.map(|cc| InitExprHint::LambdaParam {
                                     callee_chain: cc.to_vec(),
                                     param_index: pidx,
+                                    arg_index,
+                                    arg_name: arg_name.map(|n| n.into()),
                                 }),
                                 is_param: true,
                                 is_implicit: false,
@@ -2180,6 +2239,8 @@ impl<'a> KtCtx<'a> {
                                             InitExprHint::LambdaParam {
                                                 callee_chain: cc.to_vec(),
                                                 param_index: pidx,
+                                                arg_index,
+                                                arg_name: arg_name.map(|n| n.into()),
                                             }
                                         }),
                                         is_param: true,
@@ -2217,6 +2278,8 @@ impl<'a> KtCtx<'a> {
                     init_hint: Some(InitExprHint::LambdaParam {
                         callee_chain: cc.to_vec(),
                         param_index: 0,
+                        arg_index,
+                        arg_name: arg_name.map(|n| n.into()),
                     }),
                     is_param: true,
                     is_implicit: true,
@@ -2593,6 +2656,7 @@ impl<'a> KtCtx<'a> {
                 "user_type" => self.handle_user_type(ch, enclosing, kind),
                 "value_arguments" => {
                     let mut ac = ch.walk();
+                    let mut arg_index = 0usize;
                     for arg in ch.children(&mut ac) {
                         if arg.kind() == "value_argument" {
                             self.walk_value_argument(
@@ -2602,7 +2666,9 @@ impl<'a> KtCtx<'a> {
                                 callee_qual,
                                 Some(callee_chain.as_slice()),
                                 arg_count,
+                                arg_index,
                             );
+                            arg_index += 1;
                         }
                     }
                 }

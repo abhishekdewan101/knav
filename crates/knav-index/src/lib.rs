@@ -77,7 +77,9 @@ struct WorkspaceFileCacheRef<'a> {
 //      to `Vec<(TextSpan, String, Option<u32>)>`; postcard is not self-describing, so the
 //      version gate (plus the trailing-byte check in `load_file_cache`) is the only
 //      reliable layout guard (#217).
-// v21: labeled `this@Label` occurrences now span only the label (#165).
+// v21: labeled `this@Label` occurrences now span only the label (#165), and
+//      `InitExprHint::LambdaParam` gained `arg_index` / `arg_name` plus the new
+//      `LambdaReceiver` variant (#172, #175).
 const WORKSPACE_CACHE_VERSION: u32 = 21;
 
 #[derive(Debug, Clone)]
