@@ -5207,11 +5207,9 @@ fn enclosing_lambda_receiver_types(
                 LambdaScope::Declared(type_text) => {
                     push_lambda_receiver_from_type_text(
                         idx,
-                        file_id,
                         &mut out,
                         type_text,
                         file_id,
-                        from_enclosing,
                         from_enclosing,
                         mode,
                     );
@@ -5286,12 +5284,10 @@ fn enclosing_lambda_receiver_types(
                     if let Some(pty) = param_ty {
                         push_lambda_receiver_from_type_text(
                             idx,
-                            file_id,
                             &mut out,
                             &pty,
                             did.file,
                             d.parent_idx,
-                            from_enclosing,
                             mode,
                         );
                     }
@@ -5305,11 +5301,9 @@ fn enclosing_lambda_receiver_types(
                         if let Some(dt) = lb.declared_type.as_deref() {
                             push_lambda_receiver_from_type_text(
                                 idx,
-                                file_id,
                                 &mut out,
                                 dt,
                                 file,
-                                from_enclosing,
                                 from_enclosing,
                                 mode,
                             );
@@ -5324,12 +5318,10 @@ fn enclosing_lambda_receiver_types(
                         if let Some(pty) = p.type_ref.as_deref() {
                             push_lambda_receiver_from_type_text(
                                 idx,
-                                file_id,
                                 &mut out,
                                 pty,
                                 decl.file,
                                 d.parent_idx,
-                                from_enclosing,
                                 mode,
                             );
                         }
@@ -5520,12 +5512,10 @@ fn select_binary_lambda_param_type(
 #[allow(clippy::too_many_arguments)]
 fn push_lambda_receiver_from_type_text(
     idx: &WorkspaceIndex,
-    file_id: FileId,
     out: &mut Vec<TypeExpr>,
     type_text: &str,
     type_file: FileId,
     type_enclosing: Option<u32>,
-    enclosing: Option<u32>,
     mode: ResolveMode,
 ) {
     let expanded = expand_typealias(
@@ -5537,9 +5527,12 @@ fn push_lambda_receiver_from_type_text(
         0,
     );
     if let Some(lrecv) = expanded.function_receiver_type() {
+        // Normalize in the *declaration's* file scope, not the call site's: the receiver
+        // type need not be imported where the lambda is passed (`buildMarkdown { text() }`
+        // imports only `buildMarkdown`, not `Document`).
         push_receiver_type(
             out,
-            normalize_receiver_type(idx, file_id, lrecv, enclosing, mode),
+            normalize_receiver_type(idx, type_file, lrecv, type_enclosing, mode),
         );
     }
 }

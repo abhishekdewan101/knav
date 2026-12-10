@@ -1751,6 +1751,59 @@ fun use2() {
         resolve_ws_strict(&idx, fid, 15, 26, "p.A.a");
     }
 
+    /// Follow-up to #175: a trailing receiver lambda of a workspace function must keep the
+    /// callee's last parameter as its receiver, normalized in the declaration's scope. The
+    /// caller imports only `buildMarkdown`, never `Document`, so normalizing the receiver at
+    /// the call site loses it (`MarkdownDSL.buildMarkdown { text(...) }` in catchup).
+    #[test]
+    fn trailing_receiver_lambda_of_workspace_function_is_dispatch_scope() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/dsl/Dsl.kt",
+                r#"package p.dsl
+
+class Document {
+    fun text(t: String) {}
+    fun newline(count: Int = 1) {}
+    fun h4(text: String) {}
+    fun codeBlock(text: String, language: String = "") {}
+    fun link(url: String, text: String) {}
+}
+inline fun buildMarkdown(init: Document.() -> Unit): String {
+    val d = Document()
+    d.init()
+    return ""
+}
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/ui/Use.kt",
+                r#"package p.ui
+
+import p.dsl.buildMarkdown
+
+fun use() {
+    buildMarkdown {
+        text("x")
+        newline(2)
+        h4("d")
+        codeBlock("c")
+        link("u", "t")
+    }
+}
+"#,
+            ),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/ui/Use.kt"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 6, 8, "p.dsl.Document.text");
+        resolve_ws_strict(&idx, fid, 7, 8, "p.dsl.Document.newline");
+        resolve_ws_strict(&idx, fid, 8, 8, "p.dsl.Document.h4");
+        resolve_ws_strict(&idx, fid, 9, 8, "p.dsl.Document.codeBlock");
+        resolve_ws_strict(&idx, fid, 10, 8, "p.dsl.Document.link");
+    }
+
     /// #175: a lambda receiver declared in the function type of a parameter or property is a
     /// dispatch scope even when the callee is not a workspace function declaration.
     #[test]
