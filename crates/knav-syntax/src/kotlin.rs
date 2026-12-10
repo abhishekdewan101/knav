@@ -858,6 +858,7 @@ impl<'a> KtCtx<'a> {
         let name_span = self.span(nn);
         let fqn = self.make_fqn(enclosing, &name);
         let parent_type = enclosing.map(|p| self.decls[p as usize].name.clone());
+        let enum_callee = parent_type.clone();
         let decl_idx = self.decls.len() as u32;
 
         self.decls.push(DeclSummary {
@@ -890,7 +891,39 @@ impl<'a> KtCtx<'a> {
 
         let mut c = node.walk();
         for ch in node.children(&mut c) {
-            if ch.kind() != "simple_identifier" {
+            if ch.kind() == "simple_identifier" {
+                continue;
+            }
+            // `enum_entry` is one of the grammar's `value_arguments` parents: `SMALL(dp = 8)`
+            // is a constructor call, so its named arguments need the same NamedArg emission as
+            // `walk_constructor_invocation` (#179).
+            if ch.kind() == "value_arguments" {
+                let mut arg_count = 0u16;
+                let mut ac = ch.walk();
+                for arg in ch.children(&mut ac) {
+                    if arg.kind() == "value_argument" {
+                        arg_count = arg_count.saturating_add(1);
+                    }
+                }
+                let callee_chain: Option<Vec<String>> =
+                    enum_callee.as_ref().map(|n| vec![n.clone()]);
+                let mut ac = ch.walk();
+                let mut arg_index = 0usize;
+                for arg in ch.children(&mut ac) {
+                    if arg.kind() == "value_argument" {
+                        self.walk_value_argument(
+                            arg,
+                            Some(decl_idx),
+                            enum_callee.as_deref(),
+                            &[],
+                            callee_chain.as_deref(),
+                            Some(arg_count),
+                            arg_index,
+                        );
+                        arg_index += 1;
+                    }
+                }
+            } else {
                 self.walk_node(ch, Some(decl_idx));
             }
         }

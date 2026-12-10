@@ -1348,6 +1348,26 @@ public class UseColor {
             edits.iter().any(|e| e.path.ends_with("UseColor.java")),
             "Java case RED not renamed: {edits:?}"
         );
+    /// Resolve at the first occurrence of `marker` in `source` (the marker's start column).
+    fn resolve_at_marker(
+        idx: &WorkspaceIndex,
+        path_suffix: &str,
+        source: &str,
+        marker: &str,
+    ) -> Option<ResolvedTarget> {
+        let fid = *idx
+            .path_to_file
+            .iter()
+            .find(|(p, _)| p.to_string_lossy().ends_with(path_suffix))
+            .map(|(_, id)| id)
+            .expect("indexed file");
+        let (line, text) = source
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains(marker))
+            .expect("marker line");
+        let col = text.find(marker).expect("marker column") as u32;
+        resolve_at(idx, fid, line as u32, col)
     }
 
     fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
@@ -1681,6 +1701,122 @@ fun f() {
             }
             other => panic!("expected ConsoleKt.println, got {other:?}"),
         }
+    }
+
+    /// #177: annotation elements are methods, not constructor parameters, so `@Ann(value = ...)`
+    /// must resolve the named argument to the element method (workspace and binary annotations).
+    #[test]
+    fn annotation_element_named_arguments_resolve() {
+        let kt = r#"package p
+
+@Ann(value = "x")
+fun f() {}
+"#;
+        let (tmp, mut idx) = build_single_file(&[
+            (
+                "app/src/main/java/p/Ann.java",
+                "package p;\npublic @interface Ann { String value(); }\n",
+            ),
+            ("app/src/main/kotlin/p/Use.kt", kt),
+        ]);
+        match resolve_at_marker(&idx, "Use.kt", kt, "value").expect("workspace annotation element") {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                assert_eq!(idx.decl(did).name, "value");
+                assert_eq!(idx.decl(did).kind, knav_syntax::DeclKind::Function);
+            }
+            other => panic!("expected Ann.value, got {other:?}"),
+        }
+
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "p.Marker",
+                BinaryClassKind::Annotation,
+                vec![mk_binary_member(
+                    "count",
+                    true,
+                    None,
+                    &[],
+                    &[],
+                    "Int",
+                )],
+            )],
+        );
+        let kt2 = "package p\n\n@Marker(count = 2)\nfun g() {}\n";
+        let path = tmp.path().join("app/src/main/kotlin/p/Use2.kt");
+        std::fs::write(&path, kt2).unwrap();
+        idx.update_file(&path, kt2).unwrap();
+        match resolve_at_marker(&idx, "Use2.kt", kt2, "count").expect("binary annotation element")
+        {
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                assert_eq!(fqn, "p.Marker");
+                assert_eq!(member_name.as_deref(), Some("count"));
+            }
+            other => panic!("expected Marker.count, got {other:?}"),
+        }
+    }
+
+    /// #178: function-type parameter labels (`(input: String) -> Unit`) are source-level names,
+    /// not `FunctionN.invoke(p1)`, and must resolve as named arguments.
+    #[test]
+    fn function_type_parameter_labels_resolve_as_named_args() {
+        let source = r#"package p
+
+fun use(block: (input: String) -> Unit) {
+    block(input = "hello")
+}
+
+val callback: (name: String, count: Int) -> Unit = { _, _ -> }
+
+fun call() {
+    callback(count = 1, name = "x")
+}
+"#;
+        let (_tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", source)]);
+        for (marker, expected) in [("input =", "input"), ("count =", "count"), ("name =", "name")] {
+            match resolve_at_marker(&idx, "A.kt", source, marker).expect(marker) {
+                ResolvedTarget::NamedParam { param_name, .. } => {
+                    assert_eq!(param_name, expected, "{marker}");
+                }
+                other => panic!("expected named parameter {expected}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #179: enum entry constructor calls (`SMALL(dp = 8)`) are named arguments too.
+    #[test]
+    fn enum_entry_named_argument_unifies_with_primary_ctor_property() {
+        let source = r#"package p
+
+enum class Size(val dp: Int) {
+    SMALL(dp = 8),
+    LARGE(dp = 16),
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Size.kt", source)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Size.kt"))
+            .unwrap();
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrence_at(3, 10)
+            .map(|(_, o)| o)
+            .expect("NamedArg occurrence for dp");
+        assert_eq!(occ.kind, knav_syntax::OccKind::NamedArg);
+        assert_eq!(occ.callee_hint.as_deref(), Some("Size"));
+        match resolve_at_marker(&idx, "Size.kt", source, "dp =").expect("enum entry named arg") {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                assert_eq!(idx.decl(did).name, "dp");
+                assert_eq!(idx.decl(did).kind, knav_syntax::DeclKind::Property);
+            }
+            other => panic!("expected Size.dp property, got {other:?}"),
+        }
+        let edits = plan_rename(&idx, fid, 3, 10, "dpSize").expect("rename from enum entry label");
+        assert!(
+            edits.iter().any(|e| e.span.start_line == 3),
+            "rename missed the enum entry label: {edits:?}"
+        );
     }
 
     /// #22: explicitly and wildcard-imported binary object/Companion member extensions resolve on

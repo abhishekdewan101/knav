@@ -252,6 +252,23 @@ impl TypeExpr {
         Some(TypeExpr::parse(ty))
     }
 
+    /// For a Kotlin function type `(input: String, count: Int) -> Unit`, return the
+    /// source-level parameter label at `idx` (`input`, `count`). Parameter types without a
+    /// label return `None`.
+    pub fn function_param_name(&self, idx: usize) -> Option<String> {
+        let s = unwrap_function_type(&self.base);
+        let params_start = find_function_param_open_paren(s)?;
+        let rest = &s[params_start..];
+        let close = find_matching_paren(rest)?;
+        let inside = &rest[1..close];
+        let params = split_top_level_args(inside);
+        let (label, _) = split_param_label(params.get(idx)?)?;
+        if label.is_empty() || !label.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return None;
+        }
+        Some(label.to_string())
+    }
+
     /// For a Kotlin function type `Receiver.(A) -> R`, `suspend Receiver.() -> R`,
     /// `@Composable (Receiver.() -> R)?`, extract the receiver type.
     pub fn function_receiver_type(&self) -> Option<TypeExpr> {
@@ -516,7 +533,9 @@ fn find_function_param_open_paren(s: &str) -> Option<usize> {
     None
 }
 
-fn strip_param_label(p: &str) -> &str {
+/// Split a Kotlin parameter `name: Type` at the top-level `:`. Returns `None` when the
+/// parameter has no label (`Type` alone).
+fn split_param_label(p: &str) -> Option<(&str, &str)> {
     let trimmed = p.trim();
     let mut depth_angle = 0i32;
     let mut depth_paren = 0i32;
@@ -528,13 +547,19 @@ fn strip_param_label(p: &str) -> &str {
             '(' => depth_paren += 1,
             ')' => depth_paren = (depth_paren - 1).max(0),
             ':' if depth_angle == 0 && depth_paren == 0 => {
-                return trimmed[i + 1..].trim();
+                return Some((trimmed[..i].trim(), trimmed[i + 1..].trim()));
             }
             _ => {}
         }
         prev = ch;
     }
-    trimmed
+    None
+}
+
+fn strip_param_label(p: &str) -> &str {
+    split_param_label(p)
+        .map(|(_, ty)| ty)
+        .unwrap_or_else(|| p.trim())
 }
 
 /// Apply standard Kotlin / Coroutines / Compose stdlib member type rules when transforming
