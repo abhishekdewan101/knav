@@ -391,11 +391,9 @@ fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
         for cap in regex_build_const().captures_iter(&text) {
             let name = cap[1].to_string();
             let after = cap.get(0).map(|m| m.end()).unwrap_or(0);
-            let expr = text[after..]
-                .split(['\n', ';'])
-                .next()
-                .unwrap_or("")
-                .to_string();
+            // A `+` continuation may span lines, so take the whole expression, not the line.
+            let end = scan_gradle_expr_end(&text, after);
+            let expr = text[after..end].trim().to_string();
             decls.push((name, expr));
         }
     }
@@ -1946,6 +1944,53 @@ fn resolve_namespace_expr(text: &str, consts: &FxHashMap<String, String>) -> Opt
         .and_then(|cap| cap.get(1).map(|m| m.as_str().to_string()))
 }
 
+/// End offset of a Gradle-style string expression starting at `start` (literals, identifiers
+/// and `+`, where whitespace after `+` may include newlines).
+fn scan_gradle_expr_end(text: &str, start: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = start;
+    loop {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        match bytes[i] {
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != q {
+                    if q == b'"' && bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            }
+            b if b.is_ascii_alphabetic() || b == b'_' => {
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+                {
+                    i += 1;
+                }
+            }
+            _ => break,
+        }
+        let mut j = i;
+        while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b'+' {
+            i = j + 1;
+            continue;
+        }
+        break;
+    }
+    i
+}
+
 /// Evaluate a Gradle-style string expression starting at `start`: a sequence of string
 /// literals and (possibly qualified) constants joined by `+`. Returns the value and the end
 /// offset, or `None` if any part is unknown or interpolated. Never yields a partial value.
@@ -2316,13 +2361,13 @@ mod tests {
         let root = tmp.path();
         std::fs::write(
             root.join("settings.gradle.kts"),
-            r#"include(":app", ":qual", ":amb", ":interp", ":groovy", ":trunc", ":concat", ":uni", ":multiline", ":derived", ":literal")"#,
+            r#"include(":app", ":qual", ":amb", ":interp", ":groovy", ":trunc", ":concat", ":uni", ":multiline", ":derived", ":literal", ":multi")"#,
         )
         .unwrap();
         std::fs::create_dir_all(root.join("buildSrc/src/main/kotlin")).unwrap();
         std::fs::write(
             root.join("buildSrc/src/main/kotlin/A.kt"),
-            "const val APP_ID = \"org.example\"\nconst val SUFFIX = \".feature\"\nconst val FULL = APP_ID + SUFFIX\nconst val UNI = \"com.exämple\"\nconst val DUP = \"first\"\nconst val DERIVED = DUP + \".x\"\nconst val LITERAL = \"DUP\"\n",
+            "const val APP_ID = \"org.example\"\nconst val SUFFIX = \".feature\"\nconst val FULL = APP_ID + SUFFIX\nconst val UNI = \"com.exämple\"\nconst val DUP = \"first\"\nconst val DERIVED = DUP + \".x\"\nconst val LITERAL = \"DUP\"\nconst val MULTI = APP_ID +\n        SUFFIX + \".m\"\n",
         )
         .unwrap();
         std::fs::write(
@@ -2357,6 +2402,7 @@ mod tests {
                 Some(r#"<manifest package="com.derived.fallback"/>"#),
             ),
             ("literal", r#"android { namespace = LITERAL }"#, None),
+            ("multi", r#"android { namespace = MULTI }"#, None),
             (
                 "trunc",
                 r#"android { namespace = APP_ID + NOPE }"#,
@@ -2407,6 +2453,11 @@ mod tests {
             ns(":literal").as_deref(),
             Some("DUP"),
             "string-literal content must not count as a constant reference"
+        );
+        assert_eq!(
+            ns(":multi").as_deref(),
+            Some("org.example.feature.m"),
+            "a multi-line constant must not be truncated at the newline"
         );
         assert_eq!(
             ns(":trunc").as_deref(),

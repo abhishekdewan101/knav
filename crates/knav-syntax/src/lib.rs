@@ -1034,4 +1034,13 @@ public interface Consts {
         let summary = crate::java::parse_java(&jv);
         assert_eq!(summary.language, SourceLanguage::Java);
     }
+    /// Non-ASCII text in an annotation outside a string literal must not panic the @JvmName scan.
+    #[test]
+    fn non_ascii_annotation_text_does_not_panic() {
+        let summary = crate::kotlin::parse_kotlin("@Suppress(/* café */ \"unused\")\nclass Foo\n");
+        assert!(summary.jvm_name_annotations.is_empty());
+        let summary = crate::java::parse_java("@Deprecated(/* café */)\nclass Foo {}\n");
+        assert!(summary.jvm_name_annotations.is_empty());
+    }
+
 }

@@ -3354,6 +3354,12 @@ fn jvm_name_literals(raw: &str) -> Vec<String> {
                 i += 1;
             }
             _ => {
+                // Iterating bytes can land inside a multi-byte char (e.g. `/* café */`):
+                // slicing there would panic.
+                if !raw.is_char_boundary(i) {
+                    i += 1;
+                    continue;
+                }
                 if raw[i..].starts_with("JvmName")
                     && (i == 0 || !is_ident(bytes[i - 1]))
                     && bytes
