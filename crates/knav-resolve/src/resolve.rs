@@ -7,6 +7,7 @@ use knav_syntax::{
     SmartCast, TextSpan, Visibility,
 };
 use rustc_hash::FxHashSet;
+use std::path::Path;
 
 /// Controls whether speculative/heuristic fallbacks are permitted.
 /// - `Lenient`: used for interactive go-to-definition & hover (prefers a best-effort answer when receiver type is opaque).
@@ -6077,7 +6078,10 @@ fn resolve_extension_by_name(
                             || owner_fqn_for_wildcard == Some(imp.path.as_str())))
             });
             let same_pkg = df.summary.package == file.summary.package && d.parent_idx.is_none();
-            if !imported && !same_pkg {
+            // Gradle Kotlin DSL scripts implicitly import `org.gradle.kotlin.dsl.*`.
+            let gradle_dsl_implicit = df.summary.package == "org.gradle.kotlin.dsl"
+                && gradle_script_receiver_type(&file.path).is_some();
+            if !imported && !same_pkg && !gradle_dsl_implicit {
                 continue;
             }
         }
@@ -6423,10 +6427,18 @@ fn enclosing_lambda_receiver_types(
             let mut workspace_callee = false;
             match resolve_occurrence_with_mode(idx, file_id, &synth, mode) {
                 Some(ResolvedTarget::WorkspaceDecl(did)) => {
-                    workspace_callee = true;
                     let d = idx.decl(did);
-                    let param_ty = select_lambda_param_type(d, arg_index, arg_name)
-                        .or_else(|| if d.params.is_empty() { d.return_type.clone() } else { None });
+                    // Version-catalog accessors are values, not callables: `plugins`/`android`
+                    // in a Gradle script must not bind to `libs.plugins`/`libs.android`.
+                    workspace_callee = idx.file(did.file).path.extension().and_then(|e| e.to_str())
+                        != Some("toml");
+                    let param_ty = select_lambda_param_type(d, arg_index, arg_name).or_else(|| {
+                        if d.params.is_empty() {
+                            d.return_type.clone()
+                        } else {
+                            None
+                        }
+                    });
                     if let Some(pty) = param_ty {
                         push_lambda_receiver_from_type_text(
                             idx,
@@ -6527,7 +6539,19 @@ fn enclosing_lambda_receiver_types(
             if workspace_callee {
                 continue;
             }
-            // 1c. Well-known Jetpack Compose layout / lazy / animation binary scope builders
+            // 1c. Well-known Gradle Kotlin DSL scope builders. Their lambda receivers live in
+            // Gradle's own API jars (indexed by #158), so members/extensions resolve normally.
+            let gradle_scope = match callee {
+                "dependencies" => Some("org.gradle.kotlin.dsl.DependencyHandlerScope"),
+                "plugins" => Some("org.gradle.kotlin.dsl.PluginDependenciesSpecScope"),
+                "buildscript" => Some("org.gradle.kotlin.dsl.ScriptHandlerScope"),
+                "android" => Some("org.gradle.kotlin.dsl.GradleAndroidExtension"),
+                _ => None,
+            };
+            if let Some(sfqn) = gradle_scope {
+                push_receiver_type(&mut out, TypeExpr::parse(sfqn));
+            }
+            // 1d. Well-known Jetpack Compose layout / lazy / animation binary scope builders
             let compose_scope = match callee {
                 "Row" => Some("androidx.compose.foundation.layout.RowScope"),
                 "Column" => Some("androidx.compose.foundation.layout.ColumnScope"),
@@ -6625,7 +6649,29 @@ pub(crate) fn enclosing_implicit_receiver_types(
     // 3. Context parameters (`context(c: Ctx)`) and legacy context receivers (`context(Ctx)`)
     collect_context_receiver_types(idx, file_id, from_enclosing, at_byte, mode, &mut out);
 
+    // 4. Gradle Kotlin DSL script receiver (`Project` for build scripts, `Settings` for
+    // settings scripts). Gradle injects it as the outermost implicit receiver, so the DSL
+    // (`plugins`, `dependencies`, `include`, ...) resolves exactly as in a real script.
+    if let Some(script_ty) = gradle_script_receiver_type(&idx.file(file_id).path) {
+        push_receiver_type(&mut out, TypeExpr::parse(script_ty));
+    }
+
     out
+}
+
+/// Implicit receiver type injected by Gradle for a Kotlin DSL script, if `path` is one.
+fn gradle_script_receiver_type(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?;
+    if !name.ends_with(".kts") {
+        return None;
+    }
+    if name == "settings.gradle.kts" {
+        return Some("org.gradle.api.initialization.Settings");
+    }
+    if name.ends_with(".gradle.kts") {
+        return Some("org.gradle.api.Project");
+    }
+    None
 }
 
 /// Pick the callee parameter a lambda argument is bound to: a named argument by label, a

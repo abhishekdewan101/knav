@@ -9882,25 +9882,21 @@ fn watched_files_dynamic_registration_request() {
             GlobPattern::Relative(_) => panic!("expected a string glob pattern"),
         })
         .collect();
-    for ext in ["kt", "java", "xml"] {
+    for ext in ["kt", "kts", "java", "xml"] {
         assert!(
             patterns.iter().any(|p| p == &format!("**/*.{ext}")),
-            "watchers must cover Kotlin, Java and XML as separate patterns: {patterns:?}"
+            "watchers must cover Kotlin, Kotlin scripts, Java and XML as separate patterns: {patterns:?}"
         );
     }
     assert!(
         !patterns.iter().any(|p| p.contains('{') || p.contains('}')),
         "brace expansion is not guaranteed by LSP client globs: {patterns:?}"
     );
-    assert!(
-        !patterns.iter().any(|p| p.contains("kts")),
-        "Gradle scripts are not indexed workspace sources: {patterns:?}"
-    );
 }
 
 /// Watched-file events must be scoped exactly like startup discovery: `.kts` Gradle
-/// scripts and files under `build/` that are not declared generated source roots never
-/// enter the index, while real source files still do.
+/// scripts under the workspace root are indexed, while files under `build/` that are not
+/// declared generated source roots never enter the index.
 #[test]
 fn watched_files_only_index_workspace_sources() {
     let tmp = tempdir().unwrap();
@@ -9921,7 +9917,7 @@ fn watched_files_only_index_workspace_sources() {
     )
     .unwrap();
 
-    // `.kts` below a real source dir: rejected by extension, not just by location.
+    // `.kts` below a real source dir: a Kotlin script, admitted as a build script.
     let gradle_script = kt.join("scripts.kts");
     std::fs::write(&gradle_script, "val scriptOnly = 1\n").unwrap();
     // Build output outside the declared source/generated roots: rejected by location.
@@ -9929,6 +9925,8 @@ fn watched_files_only_index_workspace_sources() {
     std::fs::create_dir_all(&build_dir).unwrap();
     let build_output = build_dir.join("Built.kt");
     std::fs::write(&build_output, "package com.ex\nclass BuiltOnly\n").unwrap();
+    let build_script_output = build_dir.join("Generated.gradle.kts");
+    std::fs::write(&build_script_output, "val generated = 1\n").unwrap();
 
     engine.handle_watched_files(DidChangeWatchedFilesParams {
         changes: vec![
@@ -9940,16 +9938,24 @@ fn watched_files_only_index_workspace_sources() {
                 uri: path_to_uri(&build_output).unwrap(),
                 typ: FileChangeType::CREATED,
             },
+            FileEvent {
+                uri: path_to_uri(&build_script_output).unwrap(),
+                typ: FileChangeType::CREATED,
+            },
         ],
     });
 
     assert!(
-        engine.index.file_id_for_path(&gradle_script).is_none(),
-        ".kts must never be indexed by the watcher"
+        engine.index.file_id_for_path(&gradle_script).is_some(),
+        ".kts under a workspace source root must be indexed"
     );
     assert!(
         engine.index.file_id_for_path(&build_output).is_none(),
         "build output outside declared source roots must not be indexed"
+    );
+    assert!(
+        engine.index.file_id_for_path(&build_script_output).is_none(),
+        "build-script output under build/ must not be indexed"
     );
     assert!(engine.index.search_symbols("BuiltOnly", 10).is_empty());
 

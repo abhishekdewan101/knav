@@ -7418,4 +7418,65 @@ class Impl : Base<String>() {
             "package p\n\nimport p.a.*\nimport p.b.B as Bee\nimport p.ops.plus\n\nclass C(val b: Bee)\n"
         );
     }
+
+    /// #136: Gradle's generated dependency accessors (`implementation`, `testImplementation`,
+    /// `api`, ...) resolve inside `dependencies { }` in a build script, in Strict mode too.
+    #[test]
+    fn gradle_dsl_dependency_configurations_resolve_in_build_scripts() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/ex")).unwrap();
+        std::fs::write(
+            root.join("app/src/main/kotlin/com/ex/A.kt"),
+            "package com.ex\nclass A\n",
+        )
+        .unwrap();
+        let script = root.join("app/build.gradle.kts");
+        let src = "plugins {\n    id(\"com.android.application\")\n}\n\ndependencies {\n    implementation(\"androidx.core:core-ktx:1.0.0\")\n    testImplementation(\"junit:junit:4.13\")\n    api(\"com.squareup.okio:okio:3.0.0\")\n}\n";
+        std::fs::write(&script, src).unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&script).expect("build script indexed");
+        for name in ["implementation", "testImplementation", "api"] {
+            let target = resolve_occ(
+                &idx,
+                fid,
+                name,
+                Some(knav_syntax::OccKind::Call),
+                None,
+                0,
+                ResolveMode::Strict,
+            )
+            .unwrap_or_else(|| panic!("{name} must resolve in a build script"));
+            let ResolvedTarget::WorkspaceDecl(did) = target else {
+                panic!("expected workspace decl for {name}, got {target:?}");
+            };
+            assert_eq!(idx.decl(did).fqn, format!("org.gradle.kotlin.dsl.{name}"));
+        }
+
+        // #136: the same accessors must classify as semantic tokens (not be dropped).
+        let tokens = crate::semantic_tokens::collect_semantic_tokens(&idx, fid);
+        for name in ["implementation", "testImplementation", "api"] {
+            let mut at = 0usize;
+            let mut found = false;
+            while let Some(pos) = src[at..].find(name) {
+                let start = at + pos;
+                if tokens.iter().any(|t| t.span.start_byte as usize == start) {
+                    found = true;
+                    break;
+                }
+                at = start + name.len();
+            }
+            assert!(found, "{name} must produce a semantic token");
+        }
+    }
 }

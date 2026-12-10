@@ -61,11 +61,10 @@ impl LspEngine {
         if !dynamic {
             return None;
         }
-        // One watcher per pattern: LSP client globs do not guarantee brace expansion,
-        // and `.kts` is deliberately absent because startup discovery only indexes
-        // `.kt`/`.java` sources (Gradle scripts are not workspace sources).
+        // One watcher per pattern: LSP client globs do not guarantee brace expansion.
+        // `.kts` is included because Gradle build scripts are workspace files (#135).
         let options = DidChangeWatchedFilesRegistrationOptions {
-            watchers: ["**/*.kt", "**/*.java", "**/*.xml"]
+            watchers: ["**/*.kt", "**/*.kts", "**/*.java", "**/*.xml"]
                 .into_iter()
                 .map(|glob| FileSystemWatcher {
                     glob_pattern: GlobPattern::String(glob.to_string()),
@@ -348,9 +347,9 @@ impl LspEngine {
                             continue;
                         }
                     }
-                    // Mirror startup discovery: only `.kt`/`.java` files under a declared
-                    // source or generated source dir enter the index. This keeps `.kts`
-                    // Gradle scripts and stray `build/` outputs out of the workspace.
+                    // Mirror startup discovery: `.kt`/`.kts`/`.java` files under a declared
+                    // source root or a known Gradle build script enter the index. Stray
+                    // `build/` outputs stay out.
                     if self.index.classify_source_path(&path).is_none() {
                         continue;
                     }
