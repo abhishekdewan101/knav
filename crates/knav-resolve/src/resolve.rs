@@ -2140,7 +2140,13 @@ fn resolve_unqualified_expr(
     // Literal receivers (`"x".only()`, `1.only()`) are not part of the qualifier chain, so the
     // chain-based inference above cannot type them. Recover the literal type from the source text
     // immediately before the occurrence and use it to disambiguate same-name extensions.
-    let literal_recv = infer_literal_receiver_from_source(idx, file_id, occ.span.start_byte);
+    // Only workspace extensions are consulted below, so skip the source read entirely when no
+    // extension has this name (the common case on large generated files).
+    let literal_recv = if idx.extension_by_name.contains_key(occ.name.as_str()) {
+        infer_literal_receiver_from_source(idx, file_id, occ.span.start_byte)
+    } else {
+        None
+    };
     if let Some(ref lr) = literal_recv {
         if let Some(ext) = resolve_extension_by_name(
             idx,
@@ -3120,20 +3126,36 @@ fn occ_followed_by_call_paren(
     src[end..].trim_start().starts_with('(')
 }
 
-/// Infer the Kotlin type of a literal receiver written immediately before `.name`
-/// (`"x".name`, `1.name`, `true.name`, `'c'.name`, `1.5f.name`).
-fn infer_literal_receiver_from_source(
-    idx: &WorkspaceIndex,
-    file_id: FileId,
-    start_byte: u32,
-) -> Option<TypeExpr> {
-    let f = idx.file(file_id);
-    let src = std::fs::read_to_string(&f.path).ok()?;
-    let start = start_byte as usize;
-    if start > src.len() || !src.is_char_boundary(start) {
-        return None;
+/// Read at most `len` bytes of `path` starting at byte offset `start`.
+/// Avoids materializing a whole (possibly multi-megabyte generated) source file when a
+/// resolution step only needs a few hundred bytes around an occurrence.
+fn read_source_range(path: &std::path::Path, start: usize, len: usize) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    if len == 0 {
+        return Some(Vec::new());
     }
-    let prefix = src[..start].trim_end();
+    let mut f = std::fs::File::open(path).ok()?;
+    let file_len = f.metadata().ok()?.len() as usize;
+    if start >= file_len {
+        return Some(Vec::new());
+    }
+    f.seek(SeekFrom::Start(start as u64)).ok()?;
+    let want = len.min(file_len - start);
+    let mut buf = vec![0u8; want];
+    let mut read = 0;
+    while read < want {
+        match f.read(&mut buf[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    buf.truncate(read);
+    Some(buf)
+}
+
+fn literal_receiver_type_from_prefix(prefix: &str) -> Option<TypeExpr> {
     let before_dot = prefix.strip_suffix('.')?.trim_end();
     if before_dot.is_empty() {
         return None;
@@ -3161,6 +3183,35 @@ fn infer_literal_receiver_from_source(
         return None;
     };
     Some(TypeExpr::parse(ty))
+}
+
+/// Infer the Kotlin type of a literal receiver written immediately before `.name`
+/// (`"x".name`, `1.name`, `true.name`, `'c'.name`, `1.5f.name`).
+fn infer_literal_receiver_from_source(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    start_byte: u32,
+) -> Option<TypeExpr> {
+    let f = idx.file(file_id);
+    let start = start_byte as usize;
+    // Only a short window before the occurrence is needed to classify the receiver token.
+    const WINDOW: usize = 512;
+    let window_start = start.saturating_sub(WINDOW);
+    let bytes = read_source_range(&f.path, window_start, start - window_start)?;
+    // A window that starts mid-token cannot be trusted; fall back to the exact full read.
+    let starts_clean = window_start == 0
+        || bytes.first().is_some_and(|b| {
+            b.is_ascii_whitespace() || matches!(b, b'(' | b',' | b'=' | b'+' | b'-' | b'*' | b'/')
+        });
+    if starts_clean {
+        let text = String::from_utf8_lossy(&bytes);
+        return literal_receiver_type_from_prefix(text.trim_end());
+    }
+    let src = std::fs::read_to_string(&f.path).ok()?;
+    if start > src.len() || !src.is_char_boundary(start) {
+        return None;
+    }
+    literal_receiver_type_from_prefix(src[..start].trim_end())
 }
 
 fn infer_root_segment_type(
@@ -5532,6 +5583,25 @@ fn enclosing_lambda_receiver_types(
             },
             Declared(&'a str),
         }
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum LazyScopeKind {
+            List,
+            Grid,
+            Staggered,
+        }
+        fn lazy_scope_kind(scope: &LambdaScope) -> Option<LazyScopeKind> {
+            let LambdaScope::Call { chain, .. } = scope else {
+                return None;
+            };
+            match chain.last().map(|c| c.as_str()) {
+                Some("LazyColumn" | "LazyRow") => Some(LazyScopeKind::List),
+                Some("LazyVerticalGrid" | "LazyHorizontalGrid") => Some(LazyScopeKind::Grid),
+                Some("LazyVerticalStaggeredGrid" | "LazyHorizontalStaggeredGrid") => {
+                    Some(LazyScopeKind::Staggered)
+                }
+                _ => None,
+            }
+        }
         let mut lambdas: Vec<(u32, u32, LambdaScope)> = Vec::new();
         for lb in &file.summary.locals {
             if !lb.scope_span.contains_byte(byte) {
@@ -5577,7 +5647,32 @@ fn enclosing_lambda_receiver_types(
             }
         }
         lambdas.sort_by_key(|(len, _, _)| *len);
-        for (_, lambda_start, scope) in lambdas {
+        // The nearest enclosing lazy builder decides which item scope `item { }` introduces:
+        // `LazyColumn` -> LazyItemScope, `LazyVerticalGrid` -> LazyGridItemScope, staggered
+        // grids -> LazyStaggeredGridItemScope. A list-only member must never leak into a grid
+        // item lambda (and vice versa).
+        let spans: Vec<(u32, u32)> = lambdas
+            .iter()
+            .map(|(len, start, _)| (*start, start.saturating_add(*len)))
+            .collect();
+        let lazy_kinds: Vec<Option<LazyScopeKind>> =
+            lambdas.iter().map(|(_, _, scope)| lazy_scope_kind(scope)).collect();
+        let enclosing_lazy: Vec<Option<LazyScopeKind>> = (0..lambdas.len())
+            .map(|i| {
+                let (start, end) = spans[i];
+                (0..lambdas.len())
+                    .filter(|&j| {
+                        j != i
+                            && lazy_kinds[j].is_some()
+                            && spans[j].0 <= start
+                            && spans[j].1 >= end
+                            && lambdas[j].0 > lambdas[i].0
+                    })
+                    .min_by_key(|&j| lambdas[j].0)
+                    .and_then(|j| lazy_kinds[j])
+            })
+            .collect();
+        for (lambda_idx, (_, lambda_start, scope)) in lambdas.into_iter().enumerate() {
             let (cc, arg_index, arg_name) = match scope {
                 LambdaScope::Declared(type_text) => {
                     push_lambda_receiver_from_type_text(
@@ -5763,9 +5858,16 @@ fn enclosing_lambda_receiver_types(
                 "LazyVerticalStaggeredGrid" | "LazyHorizontalStaggeredGrid" => {
                     Some("androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridScope")
                 }
-                "item" | "items" | "itemsIndexed" | "stickyHeader" => {
-                    Some("androidx.compose.foundation.lazy.LazyItemScope")
-                }
+                "item" | "items" | "itemsIndexed" => Some(match enclosing_lazy[lambda_idx] {
+                    Some(LazyScopeKind::Grid) => {
+                        "androidx.compose.foundation.lazy.grid.LazyGridItemScope"
+                    }
+                    Some(LazyScopeKind::Staggered) => {
+                        "androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridItemScope"
+                    }
+                    _ => "androidx.compose.foundation.lazy.LazyItemScope",
+                }),
+                "stickyHeader" => Some("androidx.compose.foundation.lazy.LazyItemScope"),
                 "AnimatedVisibility" => Some("androidx.compose.animation.AnimatedVisibilityScope"),
                 "AnimatedContent" => Some("androidx.compose.animation.AnimatedContentScope"),
                 "TabRow" | "ScrollableTabRow" | "NavigationBar" | "BottomAppBar" => {

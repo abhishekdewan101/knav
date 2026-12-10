@@ -458,7 +458,7 @@ struct CachedJarDataRef<'a> {
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 21;
+const CACHE_FORMAT_VERSION: u32 = 22;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -2020,8 +2020,21 @@ fn vararg_element_type(array_ty: &str) -> Option<String> {
         if !inner.is_empty() {
             return Some(inner.to_string());
         }
+        return None;
     }
-    None
+    // Primitive JVM arrays (`int...` -> `IntArray`) when `@Metadata` omits `vararg_element_type`.
+    let elem = match t {
+        "IntArray" => "kotlin.Int",
+        "LongArray" => "kotlin.Long",
+        "ShortArray" => "kotlin.Short",
+        "ByteArray" => "kotlin.Byte",
+        "FloatArray" => "kotlin.Float",
+        "DoubleArray" => "kotlin.Double",
+        "BooleanArray" => "kotlin.Boolean",
+        "CharArray" => "kotlin.Char",
+        _ => return None,
+    };
+    Some(elem.to_string())
 }
 
 fn kotlin_param_matches_jvm_param(kt_ty: &str, jvm_param: &str) -> bool {
@@ -2043,7 +2056,8 @@ fn kotlin_param_matches_jvm_param(kt_ty: &str, jvm_param: &str) -> bool {
 ///
 /// Key order: `(jvm_signature_rank, arity_diff, receiver_rank, param_type_mismatches, already_used)`.
 /// A plain metadata entry (no `JvmMethodSignature`) whose name matches must NOT lose to a sibling
-/// that merely shares the JVM descriptor (#128); exact `(jvm_name, jvm_desc)` still wins (#9).
+/// that merely shares the JVM descriptor or the JVM name without one (#128); exact
+/// `(jvm_name, jvm_desc)` still wins (#9).
 fn kotlin_overload_score(
     f: &kotlin_meta::DecodedKotlinFunction,
     jvm_name: &str,
@@ -2055,8 +2069,10 @@ fn kotlin_overload_score(
     let jvm_signature_rank: u8 = match (f.jvm_name.as_deref(), f.jvm_desc.as_deref()) {
         // Explicit signature that matches the JVM method exactly (including @JvmName).
         (Some(jn), Some(jd)) if jn == jvm_name && jd == jvm_desc => 0,
-        // Explicit JVM name match (mangled value-class methods may not carry a desc).
-        (Some(jn), None) if jn == jvm_name => 0,
+        // Explicit JVM name match without a descriptor (mangled value-class methods and
+        // `@JvmName` siblings usually carry only the name): no stronger than a plain name
+        // match, so parameter types decide instead of erasing the plain sibling (#128).
+        (Some(jn), None) if jn == jvm_name => 1,
         // Plain metadata entry: name matches, no explicit signature.
         (None, None) if f.name == jvm_name => 1,
         // Only the descriptor matches: weaker than a plain name match, decided by param types.
@@ -3424,6 +3440,58 @@ mod tests {
     }
 
     #[test]
+    fn overload_scoring_jvmname_without_descriptor_keeps_plain_sibling() {
+        // #128: real Kotlin metadata for `@JvmName("plain") fun renamed(...)` carries only
+        // `jvm_name`, never `jvm_desc`; the plain `fun plain(x: Int)` must still win plain(int).
+        let plain = kfn("plain", None, None, &["kotlin.Int"]);
+        let renamed = kfn("renamed", Some("plain"), None, &["kotlin.String"]);
+
+        let int_params = ["Int".to_string()];
+        let plain_score = kotlin_overload_score(
+            &plain,
+            "plain",
+            "(I)Ljava/lang/String;",
+            &int_params,
+            1,
+            false,
+        );
+        let renamed_score = kotlin_overload_score(
+            &renamed,
+            "plain",
+            "(I)Ljava/lang/String;",
+            &int_params,
+            1,
+            false,
+        );
+        assert!(
+            plain_score < renamed_score,
+            "plain entry must win for plain(int): {plain_score:?} vs {renamed_score:?}"
+        );
+
+        let string_params = ["String".to_string()];
+        let plain_score = kotlin_overload_score(
+            &plain,
+            "plain",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &string_params,
+            1,
+            false,
+        );
+        let renamed_score = kotlin_overload_score(
+            &renamed,
+            "plain",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &string_params,
+            1,
+            false,
+        );
+        assert!(
+            renamed_score < plain_score,
+            "@JvmName entry must win for plain(String): {renamed_score:?} vs {plain_score:?}"
+        );
+    }
+
+    #[test]
     fn overload_scoring_distinguishes_value_class_overloads() {
         // #128: `fun vcOver(x: VC)` (mangled JVM name) vs `fun vcOver(x: Int)`.
         let vc = kfn(
@@ -3515,6 +3583,19 @@ mod tests {
         assert!(!fixed.accepts_arg_count(2));
         // `listOf(1, 2)` can only be the vararg overload.
         assert!(vararg.accepts_arg_count(2) && !fixed.accepts_arg_count(2));
+    }
+
+    #[test]
+    fn vararg_element_type_recovers_primitive_array_elements() {
+        // #130: `ACC_VARARGS` normalization must render `vararg xs: Int` even when
+        // `@Metadata` omits `vararg_element_type` and only the JVM `int[]` remains.
+        assert_eq!(vararg_element_type("IntArray").as_deref(), Some("kotlin.Int"));
+        assert_eq!(vararg_element_type("DoubleArray").as_deref(), Some("kotlin.Double"));
+        assert_eq!(
+            vararg_element_type("Array<out kotlin.String>").as_deref(),
+            Some("kotlin.String")
+        );
+        assert_eq!(vararg_element_type("kotlin.String"), None);
     }
 
     fn cached_kotlin_jar(artifact: &str) -> Option<PathBuf> {

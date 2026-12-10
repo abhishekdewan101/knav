@@ -1103,6 +1103,117 @@ fun use() {
         );
     }
 
+    /// #94: string/char literal receivers - plain, escaped, interpolated, raw and
+    /// `!!`-asserted - must resolve like a `String`/`Char` receiver instead of falling back
+    /// to the unqualified top-level symbol list.
+    #[test]
+    fn completion_literal_receivers_resolve_stdlib_members() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            concat!(
+                "package p\n",
+                "fun f() {\n",
+                "    \"x\".\n",
+                "    \"x\".len\n",
+                "    'c'.\n",
+                "    \"a\\\"b\".\n",
+                "    \"${1}\".\n",
+                "    \"\"\"raw\"\"\".\n",
+                "    \"x\"!!.\n",
+                "}\n",
+            ),
+        )]);
+        let source =
+            std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+
+        for marker in [
+            "    \"x\".",
+            "    \"a\\\"b\".",
+            "    \"${1}\".",
+            "    \"\"\"raw\"\"\".",
+            "    \"x\"!!.",
+        ] {
+            let labels = complete_after_marker(&idx, "p/Use.kt", &source, marker);
+            assert!(labels.iter().any(|l| l == "length"), "{marker}: {labels:?}");
+            assert!(
+                labels.iter().any(|l| l == "substring"),
+                "{marker}: {labels:?}"
+            );
+        }
+
+        let prefixed = complete_after_marker(&idx, "p/Use.kt", &source, "    \"x\".len");
+        assert!(prefixed.iter().any(|l| l == "length"), "{prefixed:?}");
+
+        let char_members = complete_after_marker(&idx, "p/Use.kt", &source, "    'c'.");
+        assert!(
+            char_members.iter().any(|l| l == "toInt"),
+            "{char_members:?}"
+        );
+        assert!(
+            char_members.iter().any(|l| l == "toString"),
+            "{char_members:?}"
+        );
+    }
+
+    /// #97: expected-type completion for expression-bodied functions and property getters
+    /// (single line, multi-line, annotated getter and prefixed), while `val x: T = ` and
+    /// `return ` keep working.
+    #[test]
+    fn completion_expected_type_for_expression_body_and_getter() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            (
+                "fun f(): ZqE = ",
+                "fun f(): ZqE = ",
+                &["ZqE.AAA", "ZqE.BBB"],
+            ),
+            (
+                "val p: ZqE get() = ",
+                "val p: ZqE get() = ",
+                &["ZqE.AAA", "ZqE.BBB"],
+            ),
+            (
+                "fun f(): ZqE =\n    \n",
+                "fun f(): ZqE =",
+                &["ZqE.AAA", "ZqE.BBB"],
+            ),
+            (
+                "val p: ZqE\n    get() = \n",
+                "    get() = ",
+                &["ZqE.AAA", "ZqE.BBB"],
+            ),
+            (
+                "val p: ZqE @Composable get() = ",
+                "val p: ZqE @Composable get() = ",
+                &["ZqE.AAA", "ZqE.BBB"],
+            ),
+            ("fun f(): ZqE = AA", "fun f(): ZqE = AA", &["ZqE.AAA"]),
+            (
+                "fun f(): Boolean = ",
+                "fun f(): Boolean = ",
+                &["true", "false"],
+            ),
+            (
+                "fun f(): ZqE { return  }",
+                "return  ",
+                &["ZqE.AAA", "ZqE.BBB"],
+            ),
+            ("val x: ZqE = ", "val x: ZqE = ", &["ZqE.AAA", "ZqE.BBB"]),
+        ];
+        for (body, marker, expected) in cases {
+            let src = format!("package p\nenum class ZqE {{ AAA, BBB }}\n{body}");
+            let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Use.kt", src.as_str())]);
+            let source =
+                std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+            let labels = complete_after_marker(&idx, "p/Use.kt", &source, marker);
+            for exp in *expected {
+                assert!(
+                    labels.iter().any(|l| l == exp),
+                    "{marker:?} missing {exp}: {labels:?}"
+                );
+            }
+        }
+    }
+
     fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
@@ -2249,6 +2360,86 @@ fun use() {
                 assert_eq!(member_name.as_deref(), Some("fillParentMaxWidth"));
             }
             other => panic!("expected LazyItemScope.fillParentMaxWidth, got {other:?}"),
+        }
+    }
+
+    /// #106: a grid `item { }` must expose `LazyGridItemScope`, not the list's
+    /// `LazyItemScope`: the hardcoded lazy `item` mapping must follow the enclosing builder.
+    #[test]
+    fn lazy_grid_item_scope_does_not_inherit_list_item_scope() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+fun use() {
+    LazyVerticalGrid {
+        item {
+            val g = gridMember
+            val w = fillParentMaxWidth
+        }
+    }
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "androidx.compose.foundation.lazy.grid.LazyGridScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member(
+                        "item",
+                        true,
+                        None,
+                        &[("content", "androidx.compose.foundation.lazy.grid.LazyGridItemScope.() -> Unit")],
+                        &[],
+                        "Unit",
+                    )],
+                ),
+                mk_binary_class(
+                    "androidx.compose.foundation.lazy.grid.LazyGridItemScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member("gridMember", false, None, &[], &[], "Int")],
+                ),
+                mk_binary_class(
+                    "androidx.compose.foundation.lazy.LazyItemScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member("fillParentMaxWidth", false, None, &[], &[], "Int")],
+                ),
+                mk_binary_class(
+                    "androidx.compose.foundation.lazy.grid.LazyGridDslKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "LazyVerticalGrid",
+                        false,
+                        None,
+                        &[("content", "androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit")],
+                        &[],
+                        "Unit",
+                    )],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 4, 20) {
+            Some(ResolvedTarget::BinarySymbol {
+                ref fqn,
+                ref member_name,
+            }) => {
+                assert_eq!(fqn, "androidx.compose.foundation.lazy.grid.LazyGridItemScope");
+                assert_eq!(member_name.as_deref(), Some("gridMember"));
+            }
+            other => panic!("expected LazyGridItemScope.gridMember, got {other:?}"),
+        }
+        match resolve_at(&idx, fid, 5, 20) {
+            Some(ResolvedTarget::BinarySymbol {
+                ref fqn,
+                ref member_name,
+            }) => panic!(
+                "list-only LazyItemScope member leaked into a grid item: {fqn}.{member_name:?}"
+            ),
+            other => assert!(other.is_none(), "expected unresolved, got {other:?}"),
         }
     }
 
@@ -4590,6 +4781,97 @@ fun use(helper: JavaHelper) {
         let edits = plan_rename(&idx, jfid, jl, jc, "isBlank")
             .expect("renaming an is* function must not be refused as its own accessor");
         assert!(edits.iter().any(|e| e.new_text == "isBlank"));
+    }
+
+    /// #164: literal-receiver inference must still work when the literal is longer than the
+    /// bounded source window the resolver reads around an occurrence (it falls back to the exact
+    /// full read instead of misclassifying the truncated token).
+    #[test]
+    fn literal_receiver_extension_resolves_across_long_literal() {
+        let long_lit = "a".repeat(600);
+        let src = format!(
+            r#"package p
+
+fun Int.tag(): Int = this
+fun String.tag(): String = this
+
+fun use() {{
+    val s = "{long_lit}".tag()
+}}
+"#
+        );
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src.as_str())]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let target = resolve_occ(
+            &idx,
+            fid,
+            "tag",
+            Some(knav_syntax::OccKind::MemberCall),
+            None,
+            0,
+            ResolveMode::Strict,
+        );
+        let Some(ResolvedTarget::WorkspaceDecl(did)) = target else {
+            panic!("literal receiver extension not resolved: {target:?}");
+        };
+        assert!(
+            idx.decl(did)
+                .receiver_type
+                .as_deref()
+                .is_some_and(|t| t.contains("String")),
+            "expected String.tag, got {:?}",
+            idx.decl(did).receiver_type
+        );
+    }
+
+    /// #219: accessor-conflict detection stays scoped to the owning type. A same-named accessor
+    /// on another class (with a Kotlin synthetic-property use) must not block this rename.
+    #[test]
+    fn java_accessor_conflict_is_scoped_to_owning_type() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/java/p/Alpha.java",
+                r#"package p;
+public class Alpha {
+    public String getFlag() { return "a"; }
+}
+"#,
+            ),
+            (
+                "app/src/main/java/p/Beta.java",
+                r#"package p;
+public class Beta {
+    public String getFlag() { return "b"; }
+}
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                r#"package p
+
+fun use(beta: Beta) {
+    val flag = beta.flag
+    println(flag)
+}
+"#,
+            ),
+        ]);
+        let afid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Alpha.java"))
+            .unwrap();
+        let (al, ac) = occ_pos(
+            &idx,
+            afid,
+            "getFlag",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let edits = plan_rename(&idx, afid, al, ac, "getMarker")
+            .expect("unrelated Beta.flag synthetic-property use must not block Alpha.getFlag");
+        assert!(edits.iter().any(|e| e.new_text == "getMarker"));
     }
 
     /// #166 follow-up: renaming a Java setter must be refused when Kotlin uses the synthetic

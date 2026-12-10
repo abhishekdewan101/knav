@@ -1142,11 +1142,17 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
             break;
         }
         // Skip Kotlin non-null assertion `!!`
+        let mut skipped_non_null = false;
         while pos >= 2 && bytes[pos - 1] == b'!' && bytes[pos - 2] == b'!' {
             pos -= 2;
+            skipped_non_null = true;
             while pos > 0 && bytes[pos - 1].is_ascii_whitespace() {
                 pos -= 1;
             }
+        }
+        if skipped_non_null {
+            // Re-enter the loop so a literal receiver (`"x"!!.`) is recognised.
+            continue;
         }
         // Skip trailing lambda `{ ... }` (e.g. `u.apply { }.name`)
         if pos > 0 && bytes[pos - 1] == b'}' {
@@ -5212,6 +5218,99 @@ fn complete_type_position(
     }
 }
 
+/// Extract the declared type from the text following `name:` in a property or
+/// function header, dropping accessor annotations/modifiers and `where` clauses:
+/// `E get()`, `E @Composable get()`, `E private set`, `E where T : Foo`.
+fn declared_type_prefix(raw_ty: &str) -> &str {
+    let raw_ty = raw_ty.split(" where ").next().unwrap_or(raw_ty);
+    let bytes = raw_ty.as_bytes();
+    let mut dp = 0i32;
+    let mut da = 0i32;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => dp += 1,
+            b')' => dp -= 1,
+            b'<' => da += 1,
+            b'>' => {
+                // `->` contains `>`: never treat the arrow's `>` as a generic close.
+                if i == 0 || bytes[i - 1] != b'-' {
+                    da -= 1;
+                }
+            }
+            b'@' if dp == 0 && da == 0 && !raw_ty[..i].trim().is_empty() => {
+                return raw_ty[..i].trim_end();
+            }
+            b'=' | b';' if dp == 0 && da == 0 => return raw_ty[..i].trim_end(),
+            b if b.is_ascii_whitespace() && dp == 0 && da == 0 => {
+                let rest = raw_ty[i..].trim_start();
+                let word: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if matches!(
+                    word.as_str(),
+                    "get"
+                        | "set"
+                        | "private"
+                        | "public"
+                        | "internal"
+                        | "protected"
+                        | "override"
+                        | "inline"
+                        | "open"
+                        | "final"
+                        | "abstract"
+                ) {
+                    return raw_ty[..i].trim_end();
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    raw_ty.trim_end()
+}
+
+/// Recover the declared type of the property whose accessor body contains the cursor when
+/// that property is not reachable through the `enclosing` declaration chain, e.g.
+/// `val p: E\n    @Composable get() = <cursor>`.
+fn enclosing_property_type_from_text(before: &str) -> Option<String> {
+    let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let current = before[line_start..].trim();
+    // Only kick in on an accessor line, never on an ordinary expression continuation.
+    if !(current.starts_with("get")
+        || current.starts_with("set")
+        || current.starts_with('@')
+        || current.contains(" get(")
+        || current.contains(" set("))
+    {
+        return None;
+    }
+    let mut end = line_start;
+    while end > 0 {
+        let start = before[..end.saturating_sub(1)]
+            .rfind('\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let line = before[start..end].trim();
+        end = start;
+        if line.is_empty() || line.starts_with('@') || line.starts_with("get") || line.starts_with("set") {
+            continue;
+        }
+        let is_property = line
+            .split_whitespace()
+            .any(|w| w == "val" || w == "var");
+        if !is_property {
+            return None;
+        }
+        let colon = find_top_level_colon(line)?;
+        let ty = declared_type_prefix(line[colon + 1..].trim());
+        return (!ty.is_empty()).then(|| ty.to_string());
+    }
+    None
+}
+
 /// Infer the expected expression type at `cursor_byte` from surrounding syntax:
 /// - `val x: ExpectedType = <prefix>` / `var x: ExpectedType = <prefix>`
 /// - `return <prefix>` inside a typed function
@@ -5251,15 +5350,9 @@ fn infer_expected_type_at_cursor(
         if stmt.contains("val ") || stmt.contains("var ") {
             if let Some(colon) = find_top_level_colon(stmt) {
                 let raw_ty = stmt[colon + 1..].trim();
-                // `val p: E get() = ` / `var p: E set(v) = `: only the declared type matters.
-                let ty_str = raw_ty
-                    .split(" get(")
-                    .next()
-                    .unwrap_or(raw_ty)
-                    .split(" set(")
-                    .next()
-                    .unwrap_or(raw_ty)
-                    .trim();
+                // `val p: E get() = ` / `var p: E set(v) = ` / `val p: E @Composable get() = `:
+                // only the declared type matters.
+                let ty_str = declared_type_prefix(raw_ty);
                 if !ty_str.is_empty() {
                     return Some(TypeExpr::parse(ty_str));
                 }
@@ -5270,14 +5363,15 @@ fn infer_expected_type_at_cursor(
             // tree-sitter error recovery, so read the declared return type from the raw text.
             if let Some(colon) = find_top_level_colon(stmt) {
                 let raw_ty = stmt[colon + 1..].trim();
-                let ty_str = raw_ty
-                    .split(" where ")
-                    .next()
-                    .unwrap_or(raw_ty)
-                    .trim();
+                let ty_str = declared_type_prefix(raw_ty);
                 if !ty_str.is_empty() {
                     return Some(TypeExpr::parse(ty_str));
                 }
+            }
+            // A getter/setter body on its own line (`val p: E\n    get() = `) is not
+            // represented as a declaration, so recover the property header from raw text.
+            if let Some(ty) = enclosing_property_type_from_text(before) {
+                return Some(TypeExpr::parse(&ty));
             }
             let file = idx.file(file_id);
             let mut cur = enclosing;

@@ -381,14 +381,18 @@ fn occurrence_name_matches(
     }
 }
 
-pub fn find_references_for_decl(
-    idx: &WorkspaceIndex,
-    target_decl: DeclId,
-    include_declaration: bool,
-) -> Vec<ReferenceLocation> {
+/// Candidate files, equivalent declarations, and search names for a declaration's reference
+/// search. Shared by `find_references_for_decl` and rename's accessor-conflict check so both use
+/// exactly the same scoping rules.
+struct ReferenceSearch {
+    equivalent_decls: FxHashSet<DeclId>,
+    search_names: Vec<String>,
+    candidate_files: Vec<FileId>,
+}
+
+fn reference_search(idx: &WorkspaceIndex, target_decl: DeclId) -> ReferenceSearch {
     let decl = idx.decl(target_decl);
-    let target_name = decl.name.clone();
-    let target_file = idx.file(target_decl.file);
+    let target_name = &decl.name;
 
     // Collect equivalent declarations across override chains (interface method <-> overrides)
     let equivalent_decls = collect_override_family(idx, target_decl);
@@ -398,9 +402,9 @@ pub fn find_references_for_decl(
     let mut search_names: Vec<String> = vec![target_name.clone()];
     if matches!(decl.kind, DeclKind::Property | DeclKind::Field) {
         for n in [
-            to_java_getter(&target_name),
-            to_java_is_getter(&target_name),
-            to_java_setter(&target_name),
+            to_java_getter(target_name),
+            to_java_is_getter(target_name),
+            to_java_setter(target_name),
         ] {
             if !search_names.contains(&n) {
                 search_names.push(n);
@@ -423,7 +427,7 @@ pub fn find_references_for_decl(
         // Kotlin as a synthetic property (`helper.badge`). Strict resolution below still verifies
         // each candidate against the exact declaration, so unrelated same-named accessors on
         // other types never leak in.
-        for n in java_accessor_property_names(&target_name) {
+        for n in java_accessor_property_names(target_name) {
             if !search_names.contains(&n) {
                 search_names.push(n);
             }
@@ -443,7 +447,7 @@ pub fn find_references_for_decl(
             }
         }
     }
-    if let Some(alias_files) = idx.alias_to_files.get(&target_name) {
+    if let Some(alias_files) = idx.alias_to_files.get(target_name) {
         for &fid in alias_files {
             candidate_set.insert(fid);
         }
@@ -487,7 +491,6 @@ pub fn find_references_for_decl(
             }
         }
     }
-    let _ = target_file;
     let candidate_files: Vec<FileId> = candidate_set
         .into_iter()
         .filter(|&fid| match effective_vis {
@@ -497,68 +500,120 @@ pub fn find_references_for_decl(
         })
         .collect();
 
-    let mut out: Vec<ReferenceLocation> = candidate_files
+    ReferenceSearch {
+        equivalent_decls,
+        search_names,
+        candidate_files,
+    }
+}
+
+/// Classify one occurrence as a reference to the searched declaration, or `None`.
+/// Kept separate from the parallel scan so rename's accessor-conflict check applies the exact
+/// same name/label/declaration/visibility rules as `findReferences`.
+#[allow(clippy::too_many_arguments)]
+fn classify_reference_occurrence(
+    idx: &WorkspaceIndex,
+    fid: FileId,
+    f: &knav_index::IndexedFile,
+    target_name: &str,
+    local_alias: Option<&str>,
+    search_names: &[String],
+    equivalent_decls: &FxHashSet<DeclId>,
+    include_declaration: bool,
+    occ: &IdentOccurrence,
+) -> Option<ReferenceLocation> {
+    if !occurrence_name_matches(&occ.name, target_name, local_alias, search_names) {
+        return None;
+    }
+    // A lambda / loop label with the same name shadows the declaration label:
+    // `this@Label` then refers to the lambda, not to our declaration. Conservatively
+    // drop it (a label is only in scope after its `Label@` token).
+    if let Some(label) = occ.name.strip_prefix("this@")
+        && f.summary
+            .labels
+            .iter()
+            .any(|(n, sp)| n == label && sp.start_byte <= occ.span.start_byte)
+    {
+        return None;
+    }
+    let is_decl = occ.kind == OccKind::DeclName
+        && equivalent_decls
+            .iter()
+            .any(|&eq| eq.file == fid && idx.decl(eq).name_span == occ.span);
+    if is_decl {
+        return include_declaration.then(|| ReferenceLocation {
+            file_id: fid,
+            path: f.path.clone(),
+            span: occ.span,
+            is_declaration: true,
+        });
+    }
+    if let Some(ResolvedTarget::WorkspaceDecl(resolved_id)) =
+        resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict)
+        && equivalent_decls.contains(&resolved_id)
+    {
+        return Some(ReferenceLocation {
+            file_id: fid,
+            path: f.path.clone(),
+            span: occ.span,
+            is_declaration: false,
+        });
+    }
+    None
+}
+
+/// The import alias under which `fqn` is visible in this file, if any.
+fn local_alias_for(idx: &WorkspaceIndex, fid: FileId, fqn: &str) -> Option<String> {
+    idx.file(fid)
+        .summary
+        .imports
+        .iter()
+        .find(|imp| imp.path == fqn && imp.alias.is_some())
+        .and_then(|imp| imp.alias.clone())
+}
+
+pub fn find_references_for_decl(
+    idx: &WorkspaceIndex,
+    target_decl: DeclId,
+    include_declaration: bool,
+) -> Vec<ReferenceLocation> {
+    let target_name = idx.decl(target_decl).name.clone();
+    let scope = reference_search(idx, target_decl);
+
+    let mut out: Vec<ReferenceLocation> = scope
+        .candidate_files
         .par_iter()
         .flat_map(|&fid| {
             let f = idx.file(fid);
-            // Check if this file aliases `target_decl.fqn` under another name
-            let local_alias: Option<&str> = f
-                .summary
-                .imports
-                .iter()
-                .find(|imp| imp.path == decl.fqn && imp.alias.is_some())
-                .and_then(|imp| imp.alias.as_deref());
-
-            let mut local = Vec::new();
-            for occ in &f.summary.occurrences {
-                let name_matches = occurrence_name_matches(
-                    &occ.name,
+            let local_alias = local_alias_for(idx, fid, &idx.decl(target_decl).fqn);
+            let scan = |occ: &IdentOccurrence| -> Option<ReferenceLocation> {
+                classify_reference_occurrence(
+                    idx,
+                    fid,
+                    f,
                     &target_name,
-                    local_alias,
-                    &search_names,
-                );
-                if !name_matches {
-                    continue;
-                }
-                // A lambda / loop label with the same name shadows the declaration label:
-                // `this@Label` then refers to the lambda, not to our declaration. Conservatively
-                // drop it (a label is only in scope after its `Label@` token).
-                if let Some(label) = occ.name.strip_prefix("this@")
-                    && f.summary.labels.iter().any(|(n, sp)| {
-                        n == label && sp.start_byte <= occ.span.start_byte
-                    })
-                {
-                    continue;
-                }
-                let is_decl = occ.kind == OccKind::DeclName
-                    && equivalent_decls
-                        .iter()
-                        .any(|&eq| eq.file == fid && idx.decl(eq).name_span == occ.span);
-                if is_decl {
-                    if include_declaration {
-                        local.push(ReferenceLocation {
-                            file_id: fid,
-                            path: f.path.clone(),
-                            span: occ.span,
-                            is_declaration: true,
-                        });
-                    }
-                    continue;
-                }
-                if let Some(ResolvedTarget::WorkspaceDecl(resolved_id)) =
-                    resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict)
-                {
-                    if equivalent_decls.contains(&resolved_id) {
-                        local.push(ReferenceLocation {
-                            file_id: fid,
-                            path: f.path.clone(),
-                            span: occ.span,
-                            is_declaration: false,
-                        });
-                    }
-                }
+                    local_alias.as_deref(),
+                    &scope.search_names,
+                    &scope.equivalent_decls,
+                    include_declaration,
+                    occ,
+                )
+            };
+            // Large generated files concentrate hundreds of same-named occurrences in a single
+            // file; split those across rayon tasks instead of leaving them all on one thread.
+            if f.summary.occurrences.len() >= 128 {
+                f.summary
+                    .occurrences
+                    .par_iter()
+                    .filter_map(scan)
+                    .collect::<Vec<_>>()
+            } else {
+                f.summary
+                    .occurrences
+                    .iter()
+                    .filter_map(scan)
+                    .collect::<Vec<_>>()
             }
-            local
         })
         .collect();
 
@@ -2013,6 +2068,15 @@ fn java_accessor_property_conflict(idx: &WorkspaceIndex, did: DeclId) -> Option<
     if props.is_empty() {
         return None;
     }
+    // O(1) prefilter: a synthetic-property access is an occurrence named like one of `props`,
+    // so the inverted index tells us immediately when no file can contain one.
+    if !props.iter().any(|p| {
+        idx.ident_to_files
+            .get(p.as_str())
+            .is_some_and(|files| !files.is_empty())
+    }) {
+        return None;
+    }
     // Kotlin resolves `helper.badge = x` to the property's getter (or setter), so the accessor's
     // own references alone are not enough: include sibling accessors of the same Java property.
     let mut family = vec![did];
@@ -2034,13 +2098,46 @@ fn java_accessor_property_conflict(idx: &WorkspaceIndex, did: DeclId) -> Option<
             }
         }
     }
+    // Instead of materializing every reference of every accessor, scan only occurrences that are
+    // actually named like the synthetic property, using the same candidate scoping and occurrence
+    // classification as `findReferences`, and stop at the first verified hit.
+    let mut seen: FxHashSet<DeclId> = FxHashSet::default();
     for member in family {
-        for r in find_references_for_decl(idx, member, false) {
-            let f = idx.file(r.file_id);
-            if let Some(occ) = f.summary.occurrences.iter().find(|o| o.span == r.span)
-                && props.iter().any(|p| p == &occ.name)
-            {
-                return Some(occ.name.to_string());
+        if !seen.insert(member) {
+            continue;
+        }
+        let md = idx.decl(member);
+        let scope = reference_search(idx, member);
+        for &fid in &scope.candidate_files {
+            // Only files that contain an occurrence with a synthetic-property name can hold a hit.
+            if !props.iter().any(|p| {
+                idx.ident_to_files
+                    .get(p.as_str())
+                    .is_some_and(|files| files.contains(&fid))
+            }) {
+                continue;
+            }
+            let f = idx.file(fid);
+            let local_alias = local_alias_for(idx, fid, &md.fqn);
+            for occ in &f.summary.occurrences {
+                if !props.iter().any(|p| p == &occ.name) {
+                    continue;
+                }
+                if classify_reference_occurrence(
+                    idx,
+                    fid,
+                    f,
+                    &md.name,
+                    local_alias.as_deref(),
+                    &scope.search_names,
+                    &scope.equivalent_decls,
+                    false,
+                    occ,
+                )
+                .is_some()
+                {
+                    return Some(occ.name.to_string());
+                }
             }
         }
     }
