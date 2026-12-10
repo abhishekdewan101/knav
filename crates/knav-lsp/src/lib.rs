@@ -34,24 +34,16 @@ struct HierarchyData {
 /// and automated integration/benchmark suites run the exact same code paths.
 pub struct LspEngine {
     pub index: WorkspaceIndex,
-    /// Open document contents for exact LSP UTF-16 <-> UTF-8 column conversion
-    pub open_docs: FxHashMap<FileId, String>,
 }
 
 impl LspEngine {
     pub fn open_workspace(root: &Path, opts: BuildOptions) -> Result<Self> {
         let index = WorkspaceIndex::build(root, opts)?;
-        Ok(Self {
-            index,
-            open_docs: FxHashMap::default(),
-        })
+        Ok(Self { index })
     }
 
     pub fn from_index(index: WorkspaceIndex) -> Self {
-        Self {
-            index,
-            open_docs: FxHashMap::default(),
-        }
+        Self { index }
     }
 
     /// Build the `client/registerCapability` request for watched-file notifications.
@@ -176,7 +168,7 @@ impl LspEngine {
         {
             return (pos.line, pos.character);
         }
-        if let Some(text) = self.open_docs.get(&file_id) {
+        if let Some(text) = self.index.text_overlays.get(&file_id) {
             if let Some(line_str) = utf16::nth_line(text, pos.line) {
                 return (pos.line, utf16::utf16_to_utf8_col(line_str, pos.character));
             }
@@ -200,7 +192,7 @@ impl LspEngine {
         {
             return span_to_raw_range(span);
         }
-        if let Some(text) = self.open_docs.get(&file_id) {
+        if let Some(text) = self.index.text_overlays.get(&file_id) {
             return span_to_range_with_text(text, span);
         }
         if let Some(f) = self.index.get_file(file_id) {
@@ -226,7 +218,7 @@ impl LspEngine {
             return span_to_raw_range(span);
         }
         let li = cache.entry(file_id).or_insert_with(|| {
-            if let Some(text) = self.open_docs.get(&file_id) {
+            if let Some(text) = self.index.text_overlays.get(&file_id) {
                 return Some(utf16::LineIndex::new(text.clone()));
             }
             self.index
@@ -261,7 +253,7 @@ impl LspEngine {
     pub fn handle_did_open(&mut self, params: DidOpenTextDocumentParams) {
         if let Some(path) = uri_to_path(&params.text_document.uri) {
             if let Some(fid) = self.index.update_file(&path, &params.text_document.text) {
-                self.open_docs.insert(fid, params.text_document.text);
+                self.index.set_text_overlay(fid, params.text_document.text);
             }
         }
     }
@@ -270,7 +262,7 @@ impl LspEngine {
         if let Some(path) = uri_to_path(&params.text_document.uri) {
             if let Some(change) = params.content_changes.into_iter().last() {
                 if let Some(fid) = self.index.update_file(&path, &change.text) {
-                    self.open_docs.insert(fid, change.text);
+                    self.index.set_text_overlay(fid, change.text);
                 }
             }
         }
@@ -285,9 +277,17 @@ impl LspEngine {
                 .text
                 .or_else(|| std::fs::read_to_string(&path).ok());
             if let Some(t) = text {
+                let was_open = self
+                    .index
+                    .file_id_for_path(&path)
+                    .is_some_and(|fid| self.index.text_overlays.contains_key(&fid));
                 if let Some(fid) = self.index.update_file(&path, &t) {
-                    if self.open_docs.contains_key(&fid) {
-                        self.open_docs.insert(fid, t);
+                    // Only open documents keep a buffer overlay; a non-open didSave must not
+                    // shadow later watched-file updates.
+                    if was_open {
+                        self.index.set_text_overlay(fid, t);
+                    } else {
+                        self.index.clear_text_overlay(fid);
                     }
                 }
             }
@@ -298,11 +298,15 @@ impl LspEngine {
     pub fn handle_did_close(&mut self, params: DidCloseTextDocumentParams) {
         if let Some(path) = uri_to_path(&params.text_document.uri) {
             if let Some(fid) = self.index.file_id_for_path(&path) {
-                self.open_docs.remove(&fid);
+                self.index.clear_text_overlay(fid);
             }
             if path.is_file() {
                 if let Ok(disk_text) = std::fs::read_to_string(&path) {
                     let _ = self.index.update_file(&path, &disk_text);
+                }
+                // Closed document: drop the overlay so watched-file events are authoritative.
+                if let Some(fid) = self.index.file_id_for_path(&path) {
+                    self.index.clear_text_overlay(fid);
                 }
             } else {
                 self.index.remove_file(&path);
@@ -326,7 +330,7 @@ impl LspEngine {
                     // then removes the file because it is gone from disk), exactly like the
                     // CHANGED branch below (#218).
                     if let Some(fid) = self.index.file_id_for_path(&path) {
-                        if self.open_docs.contains_key(&fid) {
+                        if self.index.text_overlays.contains_key(&fid) {
                             continue;
                         }
                     }
@@ -337,7 +341,7 @@ impl LspEngine {
                         continue;
                     }
                     if let Some(fid) = self.index.file_id_for_path(&path) {
-                        if self.open_docs.contains_key(&fid) {
+                        if self.index.text_overlays.contains_key(&fid) {
                             continue;
                         }
                     }
@@ -348,7 +352,11 @@ impl LspEngine {
                         continue;
                     }
                     if let Ok(text) = std::fs::read_to_string(&path) {
-                        let _ = self.index.update_file(&path, &text);
+                        if let Some(fid) = self.index.update_file(&path, &text) {
+                            // Not an open document: do not keep an overlay that would hide
+                            // subsequent watched-file changes.
+                            self.index.clear_text_overlay(fid);
+                        }
                     }
                 }
                 _ => {}
@@ -662,11 +670,7 @@ impl LspEngine {
         let fid = self.resolve_file_id(&params.text_document_position.text_document.uri)?;
         let pos = params.text_document_position.position;
         let (line, utf8_col) = self.lsp_pos_to_utf8(fid, pos);
-        let text = self.open_docs.get(&fid).cloned().or_else(|| {
-            self.index
-                .get_file(fid)
-                .and_then(|f| std::fs::read_to_string(&f.path).ok())
-        })?;
+        let text = self.index.file_text(fid).map(|t| t.into_owned())?;
 
         let result = complete_at(&self.index, fid, &text, line, utf8_col);
         let items: Vec<CompletionItem> = result
@@ -745,11 +749,7 @@ impl LspEngine {
         let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
         let pos = params.text_document_position_params.position;
         let (line, utf8_col) = self.lsp_pos_to_utf8(fid, pos);
-        let source_text = self.open_docs.get(&fid).cloned().or_else(|| {
-            self.index
-                .get_file(fid)
-                .and_then(|f| std::fs::read_to_string(&f.path).ok())
-        })?;
+        let source_text = self.index.file_text(fid).map(|t| t.into_owned())?;
 
         let result = signature_help_at(&self.index, fid, &source_text, line, utf8_col)?;
         let signatures = result
@@ -804,11 +804,7 @@ impl LspEngine {
         let uri = params.text_document.uri;
         let fid = self.resolve_file_id(&uri)?;
         let (line, utf8_col) = self.lsp_pos_to_utf8(fid, params.range.start);
-        let source_text = self.open_docs.get(&fid).cloned().or_else(|| {
-            self.index
-                .get_file(fid)
-                .and_then(|f| std::fs::read_to_string(&f.path).ok())
-        })?;
+        let source_text = self.index.file_text(fid).map(|t| t.into_owned())?;
 
         let suggestions = code_actions_at_with_overlays(
             &self.index,
@@ -816,7 +812,7 @@ impl LspEngine {
             &source_text,
             line,
             utf8_col,
-            &self.open_docs,
+            &self.index.text_overlays,
         );
         if suggestions.is_empty() {
             return Some(Vec::new());
@@ -907,15 +903,7 @@ impl LspEngine {
             .get_file(fid)
             .map_or(false, |f| f.summary.has_non_ascii);
         let line_idx = if has_non_ascii {
-            self.open_docs
-                .get(&fid)
-                .cloned()
-                .or_else(|| {
-                    self.index
-                        .get_file(fid)
-                        .and_then(|f| std::fs::read_to_string(&f.path).ok())
-                })
-                .map(utf16::LineIndex::new)
+            self.index.file_text(fid).map(|t| utf16::LineIndex::new(t.into_owned()))
         } else {
             None
         };
@@ -962,11 +950,7 @@ impl LspEngine {
 
     pub fn handle_inlay_hints(&mut self, params: InlayHintParams) -> Option<Vec<InlayHint>> {
         let fid = self.resolve_file_id(&params.text_document.uri)?;
-        let source_text = self.open_docs.get(&fid).cloned().or_else(|| {
-            self.index
-                .get_file(fid)
-                .and_then(|f| std::fs::read_to_string(&f.path).ok())
-        });
+        let source_text = self.index.file_text(fid).map(|t| t.into_owned());
         let hints = match source_text.as_deref() {
             Some(src) => inlay_hints_with_source(
                 &self.index,

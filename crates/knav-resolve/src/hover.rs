@@ -4,7 +4,7 @@ use crate::resolve::{
 };
 use knav_binary::BinaryClassKind;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
-use knav_syntax::{DeclKind, DeclSummary, OccKind, SourceLanguage, TextSpan};
+use knav_syntax::{DeclKind, DeclSummary, OccKind, ParamSummary, SourceLanguage, TextSpan};
 
 use crate::types::TypeExpr;
 
@@ -297,15 +297,7 @@ pub fn format_decl_signature(d: &DeclSummary) -> String {
 
     match d.kind {
         DeclKind::Function | DeclKind::Constructor => {
-            let params = d
-                .params
-                .iter()
-                .map(|p| match &p.type_ref {
-                    Some(t) => format!("{}: {t}", p.name),
-                    None => p.name.clone(),
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+            let params = format_params(&d.params);
             // A type-parameter list must be separated from the receiver/name: `fun <T> List<T>.x()`.
             let tp = if tparams.is_empty() {
                 String::new()
@@ -345,9 +337,30 @@ pub fn format_decl_signature(d: &DeclSummary) -> String {
             } else {
                 format!(" : {}", d.supertypes.join(", "))
             };
-            format!("{pfx}{kw} {}{tparams}{supers}", d.name)
+            // #214: a Kotlin class declaration stores its primary constructor parameters on the
+            // class decl itself (`class Person(val name: String, ...)`), so render them like a
+            // function signature instead of dropping them.
+            let params = if d.kind == DeclKind::Class && !d.params.is_empty() {
+                format!("({})", format_params(&d.params))
+            } else {
+                String::new()
+            };
+            format!("{pfx}{kw} {}{tparams}{params}{supers}", d.name)
         }
     }
+}
+
+/// Renders a parameter list body (`name: Type, ...`) shared by functions, constructors and
+/// class primary constructors.
+fn format_params(params: &[ParamSummary]) -> String {
+    params
+        .iter()
+        .map(|p| match &p.type_ref {
+            Some(t) => format!("{}: {t}", p.name),
+            None => p.name.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn format_decl_hover(idx: &WorkspaceIndex, did: DeclId) -> String {

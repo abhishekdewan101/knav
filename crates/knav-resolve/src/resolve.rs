@@ -625,7 +625,20 @@ fn function_type_param_label_span(
     ordinal: usize,
 ) -> Option<TextSpan> {
     let d = idx.decl(owner);
-    let text = std::fs::read_to_string(&idx.file(owner.file).path).ok()?;
+    // Never slice disk text with in-memory spans: verify the declaration name still sits at its
+    // recorded span before trusting the buffer text (#138).
+    let text = idx.file_text(owner.file)?;
+    let (ns, ne) = (
+        d.name_span.start_byte as usize,
+        d.name_span.end_byte as usize,
+    );
+    if ne > text.len()
+        || !text.is_char_boundary(ns)
+        || !text.is_char_boundary(ne)
+        || &text[ns..ne] != d.name.as_str()
+    {
+        return None;
+    }
     let start = d.full_span.start_byte as usize;
     let end = (d.full_span.end_byte as usize).min(text.len());
     let region = text.get(start..end)?;
@@ -2373,7 +2386,7 @@ fn resolve_unqualified_expr_inner(
     // Only workspace extensions are consulted below, so skip the source read entirely when no
     // extension has this name (the common case on large generated files).
     let literal_recv = if idx.extension_by_name.contains_key(occ.name.as_str()) {
-        infer_literal_receiver_from_source(idx, file_id, occ.span.start_byte)
+        infer_literal_receiver_from_source(idx, file_id, occ)
     } else {
         None
     };
@@ -3416,46 +3429,21 @@ fn occ_followed_by_call_paren(
     file_id: FileId,
     occ: &IdentOccurrence,
 ) -> bool {
-    let f = idx.file(file_id);
-    let Ok(src) = std::fs::read_to_string(&f.path) else {
+    let Some(src) = idx.file_text(file_id) else {
         return false;
     };
-    let end = occ.span.end_byte as usize;
-    // Spans come from the in-memory buffer; the text from disk. After an unsaved edit the
-    // offset may not even be a char boundary, so slicing must be guarded.
-    if end > src.len() || !src.is_char_boundary(end) {
+    let (start, end) = (occ.span.start_byte as usize, occ.span.end_byte as usize);
+    // Spans come from the in-memory buffer; only trust the text when the occurrence still sits
+    // exactly at its recorded span (an unsaved edit may shift every offset, #138).
+    if end > src.len()
+        || start > end
+        || !src.is_char_boundary(start)
+        || !src.is_char_boundary(end)
+        || &src[start..end] != occ.name.as_str()
+    {
         return false;
     }
     src[end..].trim_start().starts_with('(')
-}
-
-/// Read at most `len` bytes of `path` starting at byte offset `start`.
-/// Avoids materializing a whole (possibly multi-megabyte generated) source file when a
-/// resolution step only needs a few hundred bytes around an occurrence.
-fn read_source_range(path: &std::path::Path, start: usize, len: usize) -> Option<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
-    if len == 0 {
-        return Some(Vec::new());
-    }
-    let mut f = std::fs::File::open(path).ok()?;
-    let file_len = f.metadata().ok()?.len() as usize;
-    if start >= file_len {
-        return Some(Vec::new());
-    }
-    f.seek(SeekFrom::Start(start as u64)).ok()?;
-    let want = len.min(file_len - start);
-    let mut buf = vec![0u8; want];
-    let mut read = 0;
-    while read < want {
-        match f.read(&mut buf[read..]) {
-            Ok(0) => break,
-            Ok(n) => read += n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return None,
-        }
-    }
-    buf.truncate(read);
-    Some(buf)
 }
 
 fn literal_receiver_type_from_prefix(prefix: &str) -> Option<TypeExpr> {
@@ -3489,29 +3477,22 @@ fn literal_receiver_type_from_prefix(prefix: &str) -> Option<TypeExpr> {
 }
 
 /// Infer the Kotlin type of a literal receiver written immediately before `.name`
-/// (`"x".name`, `1.name`, `true.name`, `'c'.name`, `1.5f.name`).
+/// (`"x".name`, `1.name`, `true.name`, `'c'.name`, `1.5f.name`) from the live buffer text.
 fn infer_literal_receiver_from_source(
     idx: &WorkspaceIndex,
     file_id: FileId,
-    start_byte: u32,
+    occ: &IdentOccurrence,
 ) -> Option<TypeExpr> {
-    let f = idx.file(file_id);
-    let start = start_byte as usize;
-    // Only a short window before the occurrence is needed to classify the receiver token.
-    const WINDOW: usize = 512;
-    let window_start = start.saturating_sub(WINDOW);
-    let bytes = read_source_range(&f.path, window_start, start - window_start)?;
-    // A window that starts mid-token cannot be trusted; fall back to the exact full read.
-    let starts_clean = window_start == 0
-        || bytes.first().is_some_and(|b| {
-            b.is_ascii_whitespace() || matches!(b, b'(' | b',' | b'=' | b'+' | b'-' | b'*' | b'/')
-        });
-    if starts_clean {
-        let text = String::from_utf8_lossy(&bytes);
-        return literal_receiver_type_from_prefix(text.trim_end());
-    }
-    let src = std::fs::read_to_string(&f.path).ok()?;
-    if start > src.len() || !src.is_char_boundary(start) {
+    let src = idx.file_text(file_id)?;
+    let (start, end) = (occ.span.start_byte as usize, occ.span.end_byte as usize);
+    // Only infer from text that still matches the indexed occurrence; a shifted offset after an
+    // unsaved edit must fall back instead of reading the wrong receiver token (#138).
+    if end > src.len()
+        || start > end
+        || !src.is_char_boundary(start)
+        || !src.is_char_boundary(end)
+        || &src[start..end] != occ.name.as_str()
+    {
         return None;
     }
     literal_receiver_type_from_prefix(src[..start].trim_end())
@@ -4034,7 +4015,64 @@ pub(crate) fn expand_typealias(
             }
         }
     }
+    // Binary Kotlin `@Metadata` typealiases (`typealias RowContent = RowScope.() -> Unit`):
+    // expand with generic substitution, mirroring the workspace branch above.
+    if let Some(ta) = binary_typealias_for(idx, file_id, ty, mode) {
+        let mapping: Vec<(String, String)> = ta
+            .type_params
+            .iter()
+            .zip(ty.args.iter())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut expanded = TypeExpr::parse(&ta.target).substitute(&mapping);
+        if ty.nullable {
+            expanded.nullable = true;
+        }
+        return expand_typealias(idx, file_id, &expanded, enclosing, mode, depth + 1);
+    }
     ty.clone()
+}
+
+/// Pick a decoded binary typealias for `ty`: an exact FQN lookup when qualified, otherwise the
+/// best-ranked simple-name candidate (same package > explicit import > default/wildcard import,
+/// then lexicographic FQN for determinism). Unrelated-package aliases are Lenient-only.
+fn binary_typealias_for(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    ty: &TypeExpr,
+    mode: ResolveMode,
+) -> Option<knav_binary::BinaryTypeAlias> {
+    if ty.base.contains('.') {
+        return idx.binary.lookup_typealias(&ty.base).cloned();
+    }
+    let file = idx.file(file_id);
+    let simple = ty.simple_base();
+    let mut best: Option<(u8, &str)> = None;
+    for fqn in idx.binary.lookup_typealias_simple(simple) {
+        let pkg = fqn.rsplit_once('.').map(|(p, _)| p).unwrap_or("");
+        let rank = if pkg == file.summary.package {
+            0
+        } else if file
+            .summary
+            .imports
+            .iter()
+            .any(|imp| !imp.is_wildcard && imp.path.as_str() == fqn)
+        {
+            1
+        } else if binary_package_in_unqualified_scope(idx, file_id, pkg) {
+            2
+        } else {
+            3
+        };
+        if rank == 3 && mode == ResolveMode::Strict {
+            continue;
+        }
+        let key = (rank, fqn.as_str());
+        if best.map_or(true, |b| key < b) {
+            best = Some(key);
+        }
+    }
+    best.and_then(|(_, fqn)| idx.binary.lookup_typealias(fqn).cloned())
 }
 
 pub fn infer_local_binding_type(
@@ -5943,6 +5981,7 @@ pub(crate) fn enclosing_binary_dispatch_scopes(
 ) -> Vec<String> {
     let mut scopes: Vec<String> = Vec::new();
     for ty in enclosing_implicit_receiver_types(idx, file_id, from_enclosing, at_byte, mode) {
+        let ty = expand_typealias(idx, file_id, &ty, from_enclosing, mode, 0);
         match resolve_type_target_with_mode(idx, file_id, &ty.base, from_enclosing, mode) {
             Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
                 if !scopes.contains(&fqn) {
@@ -6274,8 +6313,18 @@ fn enclosing_lambda_receiver_types(
                             }
                         }
                         for m in cands {
-                            if let Some(ty) = select_binary_lambda_param_type(m, arg_index, arg_name) {
-                                if let Some(lrecv) = TypeExpr::parse(&ty).function_receiver_type() {
+                            if let Some(ty) =
+                                select_binary_lambda_param_type(m, arg_index, arg_name)
+                            {
+                                let expanded = expand_typealias(
+                                    idx,
+                                    file_id,
+                                    &TypeExpr::parse(&ty),
+                                    from_enclosing,
+                                    mode,
+                                    0,
+                                );
+                                if let Some(lrecv) = expanded.function_receiver_type() {
                                     push_receiver_type(
                                         &mut out,
                                         normalize_receiver_type(
@@ -6497,7 +6546,7 @@ fn infer_with_receiver_type(
     // Prefer an exact parse of the first argument from the on-disk text: among the argument's
     // occurrences, take the outermost one (the one at parenthesis depth 0, latest in source).
     // `with(make(o))` must infer `make`'s return type, not `o`'s parameter type.
-    if let Some(chain) = with_first_argument_chain(file, with_end, lambda_start) {
+    if let Some(chain) = with_first_argument_chain(idx, file_id, with_end, lambda_start) {
         return infer_chain_type_with_mode(idx, file_id, &chain, lambda_start, enclosing, mode, 0);
     }
     // Fallback (disk copy stale/unreadable): the outermost occurrence of the argument, i.e. the
@@ -6533,15 +6582,17 @@ fn infer_with_receiver_type(
     infer_chain_type_with_mode(idx, file_id, &chain, lambda_start, enclosing, mode, 0)
 }
 
-/// Resolve the chain of `with(<first argument>)` from the on-disk source, keeping only the
-/// outermost occurrence of the argument expression. Returns `None` when the disk text no longer
+/// Resolve the chain of `with(<first argument>)` from the live buffer text, keeping only the
+/// outermost occurrence of the argument expression. Returns `None` when the text no longer
 /// matches the in-memory index (unsaved edits), so callers can fall back conservatively.
 fn with_first_argument_chain(
-    file: &knav_index::IndexedFile,
+    idx: &WorkspaceIndex,
+    file_id: FileId,
     with_end: u32,
     lambda_start: u32,
 ) -> Option<Vec<String>> {
-    let src = std::fs::read_to_string(&file.path).ok()?;
+    let file = idx.file(file_id);
+    let src = idx.file_text(file_id)?;
     let bytes = src.as_bytes();
     let we = with_end as usize;
     if we > src.len() || !src.is_char_boundary(we) || !src[..we].ends_with("with") {

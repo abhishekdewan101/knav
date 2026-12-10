@@ -1083,12 +1083,12 @@ fn r2_h6_l2_symlink_unsaved_deleted_and_lifecycle() {
 
     // 4. didSave on a non-open file does NOT leak into open_docs
     let keep_uri = path_to_uri(&kt.join("Keep.kt")).unwrap();
-    let open_before = engine.open_docs.len();
+    let open_before = engine.index.text_overlays.len();
     engine.handle_did_save(DidSaveTextDocumentParams {
         text_document: TextDocumentIdentifier { uri: keep_uri },
         text: Some("package com.ex\nclass Keep\n".to_string()),
     });
-    assert_eq!(engine.open_docs.len(), open_before);
+    assert_eq!(engine.index.text_overlays.len(), open_before);
 }
 
 /// R2-M1, M2, M3, M4, L1: Visibility enforcement (Java private field vs public getter + Kotlin
@@ -9989,7 +9989,7 @@ fn watched_files_deleted_preserves_open_document_overlay() {
         },
     });
     let fid = engine.index.file_id_for_path(&a_kt).unwrap();
-    assert!(engine.open_docs.contains_key(&fid));
+    assert!(engine.index.text_overlays.contains_key(&fid));
 
     // The file disappears from disk while the buffer is still open.
     std::fs::remove_file(&a_kt).unwrap();
@@ -10001,7 +10001,7 @@ fn watched_files_deleted_preserves_open_document_overlay() {
     });
 
     assert!(
-        engine.open_docs.contains_key(&fid),
+        engine.index.text_overlays.contains_key(&fid),
         "open overlay must survive a watched-file DELETED event"
     );
     assert_eq!(
@@ -10050,7 +10050,7 @@ fn watched_files_deleted_preserves_open_document_overlay() {
     engine.handle_did_close(DidCloseTextDocumentParams {
         text_document: TextDocumentIdentifier { uri },
     });
-    assert!(engine.open_docs.is_empty());
+    assert!(engine.index.text_overlays.is_empty());
     assert!(engine.index.file_id_for_path(&a_kt).is_none());
 }
 
@@ -10123,5 +10123,225 @@ fn version_catalog_accessors_are_navigable() {
         markup.value.contains("com.android.application"),
         "hover must show the plugin id: {}",
         markup.value
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #138/#139: unsaved-edit overlays must drive inference and reference walks
+// ---------------------------------------------------------------------------
+
+fn open_buffer_engine(
+    root: &std::path::Path,
+    rel: &str,
+    src: &str,
+) -> (LspEngine, knav_index::FileId, Uri) {
+    std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/p")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let path = root.join(rel);
+    std::fs::write(&path, src).unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&path).unwrap();
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "kotlin".to_string(),
+            version: 1,
+            text: src.to_string(),
+        },
+    });
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    (engine, fid, uri)
+}
+
+fn unsaved_change(engine: &mut LspEngine, uri: &Uri, edited: &str) {
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: uri.clone(),
+            version: 2,
+        },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: edited.to_string(),
+        }],
+    });
+}
+
+fn unsaved_prepend(engine: &mut LspEngine, uri: &Uri, src: &str, prefix: &str) -> String {
+    let edited = format!("{prefix}{src}");
+    unsaved_change(engine, uri, &edited);
+    edited
+}
+
+/// #138: a literal receiver (`1.pick()`) must keep resolving to the `Int` extension after an
+/// unsaved edit shifts every in-memory span past the on-disk text.
+#[test]
+fn unsaved_edit_keeps_literal_receiver_inference() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let no_pad = r#"package p
+fun String.pick(): String = this
+fun Int.pick(): Int = this
+
+fun use() {
+    val a = "s".pick()
+    val b = 1.pick()
+}
+"#;
+    // Size the comment so deleting it shifts the `pick` span exactly onto the `"s".` of the
+    // previous line: disk-based inference would then wrongly say `String`.
+    let after_str_dot = no_pad.find("\"s\".pick").unwrap() + 4;
+    let int_pick = no_pad.find("1.pick").unwrap() + 2;
+    let pad_len = int_pick - after_str_dot;
+    let pad = format!("//{}\n", "x".repeat(pad_len - 3));
+    assert_eq!(pad.len(), pad_len);
+    let src = format!("package p\n{pad}{}", &no_pad["package p\n".len()..]);
+    let (mut engine, fid, uri) = open_buffer_engine(root, "app/src/main/kotlin/p/Lit.kt", &src);
+    let (line, col) = pos_in(&src, "val b", "pick");
+    let before = resolve_at(&engine.index, fid, line, col).expect("literal receiver resolves");
+    let ResolvedTarget::WorkspaceDecl(before_did) = before else {
+        panic!("expected workspace extension");
+    };
+    assert_eq!(engine.index.decl(before_did).receiver_type.as_deref(), Some("Int"));
+
+    // Delete the comment without saving: in-memory offsets shift left while disk is unchanged.
+    let edited = src.replacen(&pad, "", 1);
+    unsaved_change(&mut engine, &uri, &edited);
+    let after = resolve_at(&engine.index, fid, line - 1, col).expect("literal receiver resolves");
+    let ResolvedTarget::WorkspaceDecl(after_did) = after else {
+        panic!("expected workspace extension");
+    };
+    assert_eq!(
+        after_did, before_did,
+        "unsaved edit must not change literal-receiver inference"
+    );
+}
+
+/// #138: `w.active()` must prefer the same-named function extension over the property even
+/// when an unsaved edit has shifted the occurrence past the on-disk call parenthesis.
+#[test]
+fn unsaved_edit_keeps_zero_arg_call_preferring_function() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let src = r#"package p
+
+class Widget {
+    val active: Boolean = false
+}
+
+fun Widget.active(): Boolean = true
+
+fun use(w: Widget) {
+    val x = w.active()
+}
+"#;
+    let (mut engine, fid, uri) = open_buffer_engine(root, "app/src/main/kotlin/p/W.kt", src);
+    let (line, col) = pos_in(src, "val x", "active");
+    let before = resolve_at(&engine.index, fid, line, col).expect("zero-arg call resolves");
+    let ResolvedTarget::WorkspaceDecl(before_did) = before else {
+        panic!("expected workspace decl");
+    };
+    assert_eq!(engine.index.decl(before_did).kind, DeclKind::Function);
+
+    unsaved_prepend(&mut engine, &uri, src, "// unsaved edit shifts every span\n");
+    let after = resolve_at(&engine.index, fid, line + 1, col).expect("zero-arg call resolves");
+    let ResolvedTarget::WorkspaceDecl(after_did) = after else {
+        panic!("expected workspace decl");
+    };
+    assert_eq!(
+        after_did, before_did,
+        "unsaved edit must not rebind the zero-arg call to the property"
+    );
+    assert_eq!(engine.index.decl(after_did).kind, DeclKind::Function);
+}
+
+/// #138: `with(make(h)) { target() }` must infer the receiver from the first argument chain,
+/// not from the last occurrence inside it, after an unsaved edit.
+#[test]
+fn unsaved_edit_keeps_with_argument_chain_inference() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let src = r#"package p
+
+class Holder { fun target(): Int = 1 }
+class Other { fun target(): String = "x" }
+
+object factory {
+    fun make(h: Holder): Other = Other()
+}
+
+fun use(h: Holder) {
+    val x = with(factory.make(h)) {
+        target()
+    }
+}
+"#;
+    let (mut engine, fid, uri) = open_buffer_engine(root, "app/src/main/kotlin/p/With.kt", src);
+    let (line, col) = pos_in(src, "    target()", "target");
+    let before = resolve_at(&engine.index, fid, line, col).expect("with receiver resolves");
+    let ResolvedTarget::WorkspaceDecl(before_did) = before else {
+        panic!("expected workspace decl");
+    };
+    assert_eq!(engine.index.decl(before_did).parent_idx.map(|p| engine.index.decl(DeclId { file: fid, idx: p }).name.clone()).as_deref(), Some("Other"));
+
+    // 13 bytes: lands exactly on the inner call parenthesis in the shifted disk text, so the
+    // old span-based parser would read `h` instead of `factory.make`.
+    unsaved_prepend(&mut engine, &uri, src, "// 123456789\n");
+    let after = resolve_at(&engine.index, fid, line + 1, col).expect("with receiver resolves");
+    let ResolvedTarget::WorkspaceDecl(after_did) = after else {
+        panic!("expected workspace decl");
+    };
+    assert_eq!(
+        after_did, before_did,
+        "unsaved edit must keep the with(...) first-argument receiver"
+    );
+}
+
+/// #139: generic supertype arguments must come from the live buffer so an unsaved edit does not
+/// silently drop the `T -> String` substitution and lose the override reference.
+#[test]
+fn unsaved_edit_keeps_generic_supertype_substitution_for_references() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let src = r#"package p
+
+open class Base<T> {
+    open fun put(v: List<T>) = Unit
+}
+
+class Impl : Base<String>() {
+    override fun put(v: List<String>) = Unit
+}
+"#;
+    let (mut engine, fid, uri) = open_buffer_engine(root, "app/src/main/kotlin/p/Gen.kt", src);
+    let (line, col) = pos_in(src, "open fun put", "put");
+    let before = find_references(&engine.index, fid, line, col, true);
+    let before_count = before.len();
+    assert!(
+        before_count >= 2,
+        "baseline must reference Base.put and Impl.put: {before:?}"
+    );
+
+    unsaved_prepend(&mut engine, &uri, src, "// unsaved edit shifts every span\n");
+    let after = find_references(&engine.index, fid, line + 1, col, true);
+    assert_eq!(
+        after.len(),
+        before_count,
+        "unsaved edit must not drop the Impl.put override reference: {after:?}"
+    );
+    let rename_before = plan_rename(&engine.index, fid, line + 1, col, "fetch")
+        .expect("rename stays admissible after unsaved edit");
+    assert!(
+        rename_before.len() >= 2,
+        "rename must cover the override too: {rename_before:?}"
     );
 }

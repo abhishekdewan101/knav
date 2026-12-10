@@ -38,7 +38,7 @@ pub use types::TypeExpr;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember, BinaryTypeAlias};
     use knav_index::{BuildOptions, WorkspaceIndex, canonicalize_best_effort};
     use tempfile::tempdir;
 
@@ -170,6 +170,48 @@ fun HomeScreen(repo: ArticleRepo, tag: JavaTag, other: OtherItem) {
         )
         .unwrap();
         (tmp, idx)
+    }
+
+    /// Writes a single-module Kotlin fixture. `<|>` marks the cursor and is stripped before
+    /// indexing; returns the clean text plus the cursor's 0-based `(line, utf8_col)`.
+    fn build_cursor_fixture(
+        marked: &str,
+    ) -> (
+        tempfile::TempDir,
+        WorkspaceIndex,
+        knav_index::FileId,
+        String,
+        u32,
+        u32,
+    ) {
+        let at = marked.find("<|>").expect("cursor marker");
+        let line = marked[..at].matches('\n').count() as u32;
+        let line_start = marked[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let col = (at - line_start) as u32;
+        let clean = marked.replace("<|>", "");
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+        std::fs::write(&path, &clean).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        (tmp, idx, fid, clean, line, col)
+    }
+
+    fn signature_at_marker(marked: &str) -> Option<SignatureHelpResult> {
+        let (_tmp, idx, fid, clean, line, col) = build_cursor_fixture(marked);
+        signature_help_at(&idx, fid, &clean, line, col)
     }
 
     #[test]
@@ -4995,6 +5037,116 @@ class AliasNamed : NamedAlias {
         );
     }
 
+    /// #162: binary `@Metadata` typealiases expand during resolution, including generic
+    /// substitution in function types (`typealias CtxContent<T> = T.() -> Unit`).
+    #[test]
+    fn binary_typealias_expands_in_dispatch_scope() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+import com.lib.RowScopeAlias
+import com.lib.Wrapper
+import com.lib.WithCtx
+
+fun use() {
+    Wrapper {
+        Modifier.weight(1f)
+    }
+    WithCtx {
+        Modifier.weight(1f)
+    }
+}
+
+fun useAlias(x: RowScopeAlias) {
+    x.apply {
+        Modifier.weight(1f)
+    }
+}
+"#,
+        )]);
+        let mut wrapper_facade = mk_binary_class(
+            "com.lib.WrapperKt",
+            BinaryClassKind::FileFacade,
+            vec![mk_binary_member(
+                "Wrapper",
+                true,
+                None,
+                &[("content", "RowContent")],
+                &[],
+                "Unit",
+            )],
+        );
+        wrapper_facade.typealiases = vec![
+            BinaryTypeAlias {
+                name: "RowContent".to_string(),
+                target: "androidx.compose.foundation.layout.RowScope.() -> Unit".to_string(),
+                type_params: Vec::new(),
+            },
+            BinaryTypeAlias {
+                name: "RowScopeAlias".to_string(),
+                target: "androidx.compose.foundation.layout.RowScope".to_string(),
+                type_params: Vec::new(),
+            },
+        ];
+        let mut ctx_facade = mk_binary_class(
+            "com.lib.WithCtxKt",
+            BinaryClassKind::FileFacade,
+            vec![mk_binary_member(
+                "WithCtx",
+                true,
+                None,
+                &[("content", "CtxContent<RowScope>")],
+                &[],
+                "Unit",
+            )],
+        );
+        ctx_facade.typealiases = vec![BinaryTypeAlias {
+            name: "CtxContent".to_string(),
+            target: "T.() -> Unit".to_string(),
+            type_params: vec!["T".to_string()],
+        }];
+        add_binary_classes(
+            &mut idx,
+            vec![
+                wrapper_facade,
+                ctx_facade,
+                mk_binary_class(
+                    "androidx.compose.foundation.layout.RowScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member(
+                        "weight",
+                        true,
+                        Some("androidx.compose.ui.Modifier"),
+                        &[("weight", "Float")],
+                        &[],
+                        "androidx.compose.ui.Modifier",
+                    )],
+                ),
+                mk_binary_class("androidx.compose.ui.Modifier", BinaryClassKind::Class, vec![]),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        for nth in 0..3 {
+            match resolve_occ(
+                &idx,
+                fid,
+                "weight",
+                Some(knav_syntax::OccKind::MemberCall),
+                Some("Modifier"),
+                nth,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                    assert_eq!(fqn, "androidx.compose.foundation.layout.RowScope");
+                    assert_eq!(member_name.as_deref(), Some("weight"));
+                }
+                other => panic!("expected RowScope.weight via binary typealias, got {other:?}"),
+            }
+        }
+    }
+
     /// #124: R references are one global namespace per resource name, not per caller module.
     #[test]
     fn android_resource_references_are_not_partitioned_by_namespace() {
@@ -5193,6 +5345,174 @@ public class User {
             format_decl_signature(&ctor),
             "constructor <T> More(value: T)"
         );
+    }
+
+    /// #214: class signatures carry the primary constructor parameters (hover + completion detail).
+    #[test]
+    fn hover_class_shows_primary_constructor_params() {
+        use knav_syntax::{
+            DeclKind, DeclModifiers, DeclSummary, ParamSummary, TextSpan, Visibility,
+        };
+
+        let mut cls = DeclSummary {
+            name: "Person".to_string(),
+            fqn: "p.Person".to_string(),
+            kind: DeclKind::Class,
+            visibility: Visibility::Public,
+            modifiers: DeclModifiers::default(),
+            parent_idx: None,
+            receiver_type: None,
+            type_params: Vec::new(),
+            type_param_spans: Vec::new(),
+            params: vec![
+                ParamSummary {
+                    name: "name".to_string(),
+                    type_ref: Some("String".to_string()),
+                    has_default: false,
+                    is_vararg: false,
+                    span: TextSpan::default(),
+                },
+                ParamSummary {
+                    name: "age".to_string(),
+                    type_ref: Some("Int".to_string()),
+                    has_default: false,
+                    is_vararg: false,
+                    span: TextSpan::default(),
+                },
+            ],
+            return_type: None,
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc: None,
+            name_span: TextSpan::default(),
+            full_span: TextSpan::default(),
+        };
+        assert_eq!(
+            format_decl_signature(&cls),
+            "class Person(name: String, age: Int)"
+        );
+        cls.params.clear();
+        assert_eq!(format_decl_signature(&cls), "class Person");
+
+        // End to end: hovering the imported `Article` data class shows its constructor params.
+        let (tmp, idx) = build_multi_module_fixture();
+        let home = tmp
+            .path()
+            .join("feature/home/src/main/kotlin/com/ex/home/HomeScreen.kt");
+        let fid = idx.file_id_for_path(&home).unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "Article",
+            Some(knav_syntax::OccKind::ImportRef),
+            None,
+            0,
+        );
+        let hover = hover_at(&idx, fid, line, col).expect("hover on Article import");
+        assert!(
+            hover
+                .markdown
+                .contains("data class Article(id: String, title: String)"),
+            "class hover must show constructor params: {}",
+            hover.markdown
+        );
+    }
+
+    /// #213: signature help must survive entering a lambda argument, parenthesized or trailing.
+    #[test]
+    fn signature_help_inside_lambda_arguments() {
+        let trailing = r#"package com.app
+
+fun render(title: String, count: Int = 0, content: () -> Unit) {}
+
+fun demo() {
+    render("hi") {<|>
+        val q = 1
+    }
+}
+"#;
+        let sh = signature_at_marker(trailing).expect("trailing lambda signature");
+        assert_eq!(sh.active_parameter, Some(2), "trailing lambda binds `content`");
+        assert!(
+            sh.signatures[sh.active_signature as usize]
+                .label
+                .contains("content: () -> Unit")
+        );
+
+        let parenthesized = r#"package com.app
+
+fun render(title: String, count: Int = 0, content: () -> Unit) {}
+
+fun demo() {
+    render("hi", 1, {<|> })
+}
+"#;
+        let sh = signature_at_marker(parenthesized).expect("parenthesized lambda signature");
+        assert_eq!(sh.active_parameter, Some(2));
+
+        // `foo {` (no argument list) is a trailing lambda too.
+        let no_parens = r#"package com.app
+
+fun render(title: String, count: Int = 0, content: () -> Unit) {}
+
+fun demo() {
+    render {<|> }
+}
+"#;
+        let sh = signature_at_marker(no_parens).expect("paren-less lambda signature");
+        assert_eq!(sh.active_parameter, Some(2));
+
+        // Control-flow / declaration blocks are still not calls.
+        let block = r#"package com.app
+
+fun demo(x: Boolean) {
+    if (x) {<|>
+        val q = 1
+    }
+}
+"#;
+        assert!(
+            signature_at_marker(block).is_none(),
+            "control-flow blocks are not calls"
+        );
+    }
+
+    /// #215: a string literal is an argument; signature help must stay visible inside it.
+    #[test]
+    fn signature_help_inside_string_arguments() {
+        let inside = r#"package com.app
+
+fun render(title: String, count: Int = 0, content: () -> Unit) {}
+
+fun demo() {
+    render("hi<|>")
+}
+"#;
+        let sh = signature_at_marker(inside).expect("string argument signature");
+        assert_eq!(sh.active_parameter, Some(0));
+
+        let not_a_call = r#"package com.app
+
+fun demo() {
+    val s = "foo(<|>"
+}
+"#;
+        assert!(
+            signature_at_marker(not_a_call).is_none(),
+            "a `(` inside a string is not a call"
+        );
+
+        // An interpolated expression is code again.
+        let interpolated = r#"package com.app
+
+fun render(title: String, count: Int = 0, content: () -> Unit) {}
+
+fun demo() {
+    render("hi ${1 + 2}<|>")
+}
+"#;
+        let sh = signature_at_marker(interpolated).expect("interpolation signature");
+        assert_eq!(sh.active_parameter, Some(0));
     }
 
     /// #41: `R` import segments and fully-qualified `pkg.R` chains resolve to the Android
@@ -6517,6 +6837,42 @@ val ktx = libs.androidx.core.ktx
         assert!(
             labels.iter().any(|l| l == "let"),
             "Kotlin Any scope functions must stay available: {labels:?}"
+        );
+    }
+
+    /// #139: generic supertype arguments must be recovered from the live buffer text. An unsaved
+    /// edit shifts every span, so reading disk without an overlay used to fall back to the bare
+    /// supertype and silently drop `T -> String` substitution.
+    #[test]
+    fn supertype_args_come_from_buffer_after_unsaved_edit() {
+        let src = r#"package p
+
+class Base<T> {
+    fun put(v: T) = Unit
+}
+
+class Impl : Base<String>() {
+    override fun put(v: String) = Unit
+}
+"#;
+        let (tmp, mut idx) =
+            build_single_file(&[("app/src/main/kotlin/p/Gen.kt", src)]);
+        let path = tmp.path().join("app/src/main/kotlin/p/Gen.kt");
+        let impl_did = *idx
+            .fqn_to_decls
+            .get("p.Impl")
+            .and_then(|v| v.first())
+            .expect("Impl indexed");
+
+        // didChange without saving: the index summary now has shifted spans, disk is unchanged.
+        let edited = format!("// unsaved edit shifts every span\n{src}");
+        idx.update_file(&path, &edited).unwrap();
+
+        let mut cache = rustc_hash::FxHashMap::default();
+        let sups = crate::code_actions::supertype_exprs_with_args(&idx, impl_did, &mut cache);
+        assert!(
+            sups.iter().any(|s| s.contains("Base<String>")),
+            "generic supertype arguments must survive an unsaved edit: {sups:?}"
         );
     }
 

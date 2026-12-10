@@ -447,6 +447,17 @@ fn split_top_level_type_args(s: &str) -> Vec<&str> {
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BinaryTypeAlias {
+    /// Simple alias name as written in source (`RowContent`).
+    pub name: String,
+    /// Expanded target type (`RowScope.() -> Unit`, `List<T>`).
+    pub target: String,
+    /// Declared type parameter names, in order, for generic substitution.
+    #[serde(default)]
+    pub type_params: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BinaryClass {
     pub fqn: String,
@@ -461,7 +472,7 @@ pub struct BinaryClass {
     #[serde(default)]
     pub type_params: Vec<String>,
     #[serde(default)]
-    pub typealiases: Vec<(String, String)>,
+    pub typealiases: Vec<BinaryTypeAlias>,
     /// Index into `BinaryIndex.jars`, or `BUILTIN_JAR_ID` for synthetic Kotlin stdlib builtins.
     #[serde(skip)]
     pub jar_id: u32,
@@ -487,7 +498,7 @@ struct CachedJarDataRef<'a> {
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 23;
+const CACHE_FORMAT_VERSION: u32 = 24;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -496,8 +507,10 @@ pub struct BinaryIndex {
     pub classes: Vec<BinaryClass>,
     pub by_fqn: FxHashMap<String, u32>,
     pub by_simple_name: FxHashMap<String, Vec<u32>>,
-    /// Decoded Kotlin `@Metadata` typealiases (`alias_fqn` -> `expanded_target_type`)
-    pub typealiases: FxHashMap<String, String>,
+    /// Decoded Kotlin `@Metadata` typealiases (`alias_fqn` -> alias definition)
+    pub typealiases: FxHashMap<String, BinaryTypeAlias>,
+    /// Derived map: alias simple name -> sorted alias FQNs (deterministic unqualified lookup)
+    pub typealiases_by_simple_name: FxHashMap<String, Vec<String>>,
     /// Package-level Kotlin facade functions/properties: (package, member_name) -> (class_idx, member_idx)
     pub facade_members: FxHashMap<(String, String), Vec<(u32, u32)>>,
     /// Top-level facade members by simple name (for wildcard/extension resolution)
@@ -602,6 +615,7 @@ impl BinaryIndex {
         self.by_fqn.clear();
         self.by_simple_name.clear();
         self.typealiases.clear();
+        self.typealiases_by_simple_name.clear();
         self.facade_members.clear();
         self.facade_by_name.clear();
         self.subtypes.clear();
@@ -760,9 +774,10 @@ impl BinaryIndex {
         }
         // Collect Kotlin `@Metadata` typealiases from all classes/facades and wire them into
         // `typealiases`, `by_fqn`, `by_simple_name`, `by_package`, and `sorted_classes`!
-        let mut collected_aliases: Vec<(String, String, String, String, u32)> = Vec::new();
+        let mut collected_aliases: Vec<(String, BinaryTypeAlias, String, u32)> = Vec::new();
         for cls in &self.classes {
-            for (aname, target_ty) in &cls.typealiases {
+            for ta in &cls.typealiases {
+                let aname = &ta.name;
                 let (alias_pkg, alias_fqn) = if cls.kind == BinaryClassKind::FileFacade {
                     let fqn = if cls.package.is_empty() {
                         aname.clone()
@@ -773,16 +788,12 @@ impl BinaryIndex {
                 } else {
                     (cls.package.clone(), format!("{}.{aname}", cls.fqn))
                 };
-                collected_aliases.push((
-                    alias_pkg,
-                    aname.clone(),
-                    alias_fqn,
-                    target_ty.clone(),
-                    cls.jar_id,
-                ));
+                collected_aliases.push((alias_pkg, ta.clone(), alias_fqn, cls.jar_id));
             }
         }
-        for (alias_pkg, aname, alias_fqn, target_ty, jar_id) in collected_aliases {
+        for (alias_pkg, ta, alias_fqn, jar_id) in collected_aliases {
+            let aname = ta.name.clone();
+            let target_ty = ta.target.clone();
             let target_base = target_ty
                 .split('<')
                 .next()
@@ -792,7 +803,14 @@ impl BinaryIndex {
             let mapped_target = map_jvm_fqn_to_kotlin(target_base);
             self.typealiases
                 .entry(alias_fqn.clone())
-                .or_insert_with(|| target_ty.clone());
+                .or_insert_with(|| ta.clone());
+            let simple_entry = self
+                .typealiases_by_simple_name
+                .entry(aname.clone())
+                .or_default();
+            if !simple_entry.contains(&alias_fqn) {
+                simple_entry.push(alias_fqn.clone());
+            }
             if self.by_fqn.contains_key(&alias_fqn) {
                 continue;
             }
@@ -853,6 +871,9 @@ impl BinaryIndex {
             }
         }
 
+        for aliases in self.typealiases_by_simple_name.values_mut() {
+            aliases.sort_unstable();
+        }
         self.sorted_classes.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         self.sorted_facade_members
             .sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -865,8 +886,16 @@ impl BinaryIndex {
         }
     }
 
-    pub fn lookup_typealias(&self, fqn: &str) -> Option<&str> {
-        self.typealiases.get(fqn).map(|s| s.as_str())
+    pub fn lookup_typealias(&self, fqn: &str) -> Option<&BinaryTypeAlias> {
+        self.typealiases.get(fqn)
+    }
+
+    /// Candidate alias FQNs for an unqualified alias name, sorted for determinism.
+    pub fn lookup_typealias_simple(&self, name: &str) -> &[String] {
+        self.typealiases_by_simple_name
+            .get(name)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
     }
 
     pub fn lookup_fqn(&self, fqn: &str) -> Option<&BinaryClass> {
@@ -1933,7 +1962,11 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                 km.typealiases
                     .iter()
                     .filter(|ta| ta.is_public)
-                    .map(|ta| (ta.name.clone(), ta.expanded_type.clone()))
+                    .map(|ta| BinaryTypeAlias {
+                        name: ta.name.clone(),
+                        target: ta.expanded_type.clone(),
+                        type_params: ta.type_params.clone(),
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -4555,6 +4588,60 @@ mod tests {
             "kotlin.io.println must still shadow the synthetic kotlin.println stub"
         );
         assert!(!idx.lookup_facade_member("kotlin.io", "println").is_empty());
+    }
+
+    /// #162: decoded typealiases keep their target and type parameters, and the simple-name
+    /// index is deterministic (sorted) so resolution never depends on JAR scan order.
+    #[test]
+    fn typealias_lookup_exposes_target_and_type_params() {
+        fn facade_with_aliases(pkg: &str, aliases: Vec<BinaryTypeAlias>) -> BinaryClass {
+            BinaryClass {
+                fqn: format!("{pkg}.ContainerKt"),
+                simple_name: "ContainerKt".to_string(),
+                package: pkg.to_string(),
+                kind: BinaryClassKind::FileFacade,
+                super_fqn: None,
+                interfaces: Vec::new(),
+                members: Vec::new(),
+                ctor_params: Vec::new(),
+                type_params: Vec::new(),
+                typealiases: aliases,
+                jar_id: BUILTIN_JAR_ID,
+            }
+        }
+        let row = BinaryTypeAlias {
+            name: "RowContent".to_string(),
+            target: "RowScope.() -> Unit".to_string(),
+            type_params: Vec::new(),
+        };
+        let ctx = BinaryTypeAlias {
+            name: "CtxContent".to_string(),
+            target: "T.() -> Unit".to_string(),
+            type_params: vec!["T".to_string()],
+        };
+        let mut idx = BinaryIndex {
+            classes: vec![
+                facade_with_aliases("com.other", vec![ctx.clone()]),
+                facade_with_aliases("com.example", vec![row.clone(), ctx.clone()]),
+            ],
+            ..BinaryIndex::default()
+        };
+        idx.rebuild_maps();
+
+        assert_eq!(idx.lookup_typealias("com.example.RowContent"), Some(&row));
+        let decoded = idx
+            .lookup_typealias("com.example.CtxContent")
+            .expect("com.example.CtxContent");
+        assert_eq!(decoded.target, "T.() -> Unit");
+        assert_eq!(decoded.type_params, vec!["T".to_string()]);
+        assert_eq!(
+            idx.lookup_typealias_simple("CtxContent").to_vec(),
+            vec![
+                "com.example.CtxContent".to_string(),
+                "com.other.CtxContent".to_string()
+            ]
+        );
+        assert!(idx.lookup_typealias("com.example.Missing").is_none());
     }
 }
 
