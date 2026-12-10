@@ -8,7 +8,7 @@ use knav_resolve::{
 use knav_syntax::{OccKind, Symbol, TextSpan};
 use lsp_types::*;
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -1127,6 +1127,13 @@ fn same_span(a: &TextSpan, b: &TextSpan) -> bool {
     a.start_byte == b.start_byte && a.end_byte == b.end_byte
 }
 
+/// I2 family membership: a declaration is only the same declaration when both its
+/// file identity and its name span match. Identical byte offsets in a different
+/// module (the synthetic generator emits the same shapes everywhere) are not family.
+fn family_contains(family: &FxHashSet<(FileId, TextSpan)>, file: FileId, span: TextSpan) -> bool {
+    family.contains(&(file, span))
+}
+
 fn span_in(list: &[(PathBuf, TextSpan)], path: &Path, span: TextSpan) -> bool {
     list.iter().any(|(p, s)| p == path && same_span(s, &span))
 }
@@ -1219,10 +1226,10 @@ fn run_invariants(
         };
         let refs_all = find_references_for_decl(&engine.index, d, true);
         let refs_nd = find_references_for_decl(&engine.index, d, false);
-        let family: Vec<(PathBuf, TextSpan)> = refs_all
+        let family: FxHashSet<(FileId, TextSpan)> = refs_all
             .iter()
             .filter(|r| r.is_declaration)
-            .map(|r| (r.path.clone(), r.span))
+            .map(|r| (r.file_id, r.span))
             .collect();
         all_ref_spans.extend(refs_all.iter().map(|r| (r.path.clone(), r.span)));
 
@@ -1319,9 +1326,7 @@ fn run_invariants(
                         resolve_at_with_mode(&engine.index, fid, line, col, ResolveMode::Strict)
                     {
                         let dd_span = engine.index.decl(dd).name_span;
-                        let in_family = family
-                            .iter()
-                            .any(|(_, s)| same_span(s, &dd_span));
+                        let in_family = family_contains(&family, dd.file, dd_span);
                         if in_family {
                             let hit_span = TextSpan {
                                 start_byte: hit as u32,
@@ -2083,6 +2088,31 @@ mod tests {
         assert_eq!(set.len(), 50);
         assert!(a.iter().all(|&i| i < 1000));
         assert_eq!(sample_indices(3, 10, &mut SplitMix64::new(1)).len(), 3);
+    }
+
+    #[test]
+    fn i2_family_identity_includes_file_not_only_span() {
+        let span = TextSpan {
+            start_byte: 42,
+            end_byte: 50,
+            start_line: 2,
+            start_col: 28,
+            end_line: 2,
+            end_col: 36,
+        };
+        let mut family = FxHashSet::default();
+        family.insert((FileId(0), span));
+        // Same file and span: the declaration itself.
+        assert!(family_contains(&family, FileId(0), span));
+        // Identical span in another file is a different declaration.
+        assert!(!family_contains(&family, FileId(1), span));
+        // Same file, different span is also a different declaration.
+        let other = TextSpan {
+            start_byte: 10,
+            end_byte: 18,
+            ..span
+        };
+        assert!(!family_contains(&family, FileId(0), other));
     }
 
     #[test]
