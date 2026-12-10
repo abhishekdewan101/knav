@@ -617,7 +617,10 @@ fn sample_ids(idx: &WorkspaceIndex, root: &Path, points: &[SamplePoint]) -> Vec<
 }
 
 fn rel_path(root: &Path, p: &Path) -> String {
-    p.strip_prefix(root)
+    // Canonicalize the root so sample IDs (and therefore fingerprints) do not depend
+    // on whether the caller spelled the workspace path as `.bench/x` or an absolute path.
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    p.strip_prefix(&root)
         .unwrap_or(p)
         .to_string_lossy()
         .replace('\\', "/")
@@ -2272,6 +2275,19 @@ mod tests {
         let back: BaselineFile = serde_json::from_str(&raw).unwrap();
         assert_eq!(back.report.resolution.score.unwrap().knav_score, 70.0);
         assert_eq!(back.machine, "test/arch");
+    }
+
+    #[test]
+    fn rel_path_canonicalizes_the_root_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a/b.kt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "").unwrap();
+        // Index paths are canonicalized, so only the root spelling may vary.
+        let canon = file.canonicalize().unwrap();
+        let weird = dir.path().join("a/..");
+        assert_eq!(rel_path(&weird, &canon), "a/b.kt");
+        assert_eq!(rel_path(dir.path(), &canon), "a/b.kt");
     }
 
     #[test]

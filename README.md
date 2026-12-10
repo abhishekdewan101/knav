@@ -78,6 +78,28 @@ Measured on Apple Silicon across twelve real-world Android / Kotlin / Compose / 
 
 Reproduce with `./scripts/bench-corpus.sh` and `./scripts/run-regression.sh`.
 
+### Targets
+
+The ratchet stops regressions; the ladder points at the next hole. Every benchmark run prints
+the same table live (`knav bench <root> --ratchet <baseline> --targets benchmarks/targets.json`).
+Sorted by gap to target.
+
+| Workspace | KNAV Score | Target | Gap | Bottleneck | Completion top-1 | Top-1 target |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| NowInAndroid | **86.49** | 92.00 | +5.51 | members 79.2 | 57.8% | 75.0% |
+| Thunderbird | **87.52** | 92.52 | +5.00 | calls 78.0 | 62.2% | 72.2% |
+| DuckDuckGo | **87.62** | 92.62 | +5.00 | calls 75.0 | 58.2% | 68.2% |
+| CatchUp | **85.87** | 90.87 | +5.00 | members 81.3 | 49.8% | 59.8% |
+| OkHttp | **83.38** | 88.38 | +5.00 | calls 68.4 | 63.2% | 73.2% |
+| Arrow | **78.55** | 83.55 | +5.00 | members 70.2 | 32.8% | 42.8% |
+| Circuit | **83.58** | 88.58 | +5.00 | members 73.8 | 55.5% | 65.5% |
+| NewPipe | **80.09** | 85.09 | +5.00 | members 75.0 | 51.8% | 61.8% |
+| Metro | **78.91** | 83.91 | +5.00 | types 71.2 | 48.8% | 58.8% |
+| Detekt | **69.61** | 74.61 | +5.00 | types 44.4 | 53.5% | 63.5% |
+| SQLDelight | **69.10** | 74.10 | +5.00 | members 65.3 | 50.0% | 60.0% |
+| Coil | **92.73** | 95.00 | +2.27 | members 86.6 | 62.0% | 72.0% |
+| Synth250 | **100.00** | 100.00 | +0.00 | types 100.0 | 78.8% | 90.0% |
+
 ---
 
 ## Installation

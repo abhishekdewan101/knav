@@ -2,15 +2,15 @@
   "format_version": 1,
   "machine": "aarch64/macos/Apple M1 Max",
   "report": {
-    "root": ".bench/nowinandroid",
+    "root": "/Users/adewan/Documents/workspace/knav/.bench/nowinandroid",
     "modules": 36,
     "files": 309,
     "decls": 2046,
     "binary_classes": 25848,
     "android_resources": 115,
-    "cold_index_ms": 1190.22,
-    "warm_index_ms": 221.2,
-    "rss_mb": 183.86,
+    "cold_index_ms": 1201.58,
+    "warm_index_ms": 226.34,
+    "rss_mb": 182.7,
     "resolution": {
       "total_occurrences": 27417,
       "resolved_total": 23780,
@@ -163,10 +163,10 @@
       "mrr": 0.676,
       "latency": {
         "count": 400,
-        "p50_ms": 0.205,
-        "p95_ms": 0.481,
-        "p99_ms": 0.585,
-        "max_ms": 0.948
+        "p50_ms": 0.212,
+        "p95_ms": 0.504,
+        "p99_ms": 0.615,
+        "max_ms": 0.945
       },
       "sample_misses": [
         "MemberCall:apply (prefix=ap)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.054,
-      "p95_ms": 1.714,
-      "p99_ms": 2.424,
-      "max_ms": 2.907
+      "p50_ms": 0.049,
+      "p95_ms": 1.843,
+      "p99_ms": 2.511,
+      "max_ms": 2.738
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.087,
-      "p95_ms": 0.546,
-      "p99_ms": 1.159,
-      "max_ms": 3.201
+      "p50_ms": 0.089,
+      "p95_ms": 0.612,
+      "p99_ms": 1.253,
+      "max_ms": 3.252
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.01,
-      "p95_ms": 0.086,
-      "p99_ms": 0.223,
-      "max_ms": 0.348
+      "p95_ms": 0.098,
+      "p99_ms": 0.227,
+      "max_ms": 0.416
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.205,
-      "p95_ms": 0.3,
-      "p99_ms": 0.358,
-      "max_ms": 0.368
+      "p50_ms": 0.208,
+      "p95_ms": 0.323,
+      "p99_ms": 0.375,
+      "max_ms": 0.403
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.004,
       "p95_ms": 0.041,
-      "p99_ms": 0.054,
-      "max_ms": 0.07
+      "p99_ms": 0.052,
+      "max_ms": 0.066
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.336,
-      "p95_ms": 1.518,
-      "p99_ms": 2.619,
-      "max_ms": 3.066
+      "p50_ms": 0.328,
+      "p95_ms": 1.569,
+      "p99_ms": 2.556,
+      "max_ms": 2.987
     },
     "invariants": {
       "invariants": [
@@ -242,7 +242,7 @@
           "passed": 59,
           "total": 60,
           "failures": [
-            "/Users/adewan/Documents/workspace/knav/.bench/nowinandroid/core/data/src/test/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/OfflineFirstTopicsRepositoryTest.kt: `Synchronizer` missing=1 checked=26 first=/Users/adewan/Documents/workspace/knav/.bench/nowinandroid/core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/SyncUtilities.kt:35:58"
+            "core/data/src/test/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/OfflineFirstTopicsRepositoryTest.kt: `Synchronizer` missing=1 checked=26 first=core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/SyncUtilities.kt:35:58"
           ],
           "notes": []
         },
@@ -271,9 +271,9 @@
       "lenient_strict_divergence": 0
     },
     "seed": 0,
-    "sample_fingerprint": "30d1c2dcf3e74759",
-    "completion_fingerprint": "1eb6a7ca13cc0036",
-    "correctness_fingerprint": "a6f444fdb2689dbe",
+    "sample_fingerprint": "71bf5ced276914df",
+    "completion_fingerprint": "ebf055b77f9cd66e",
+    "correctness_fingerprint": "8019dd3f30bf8e5a",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

@@ -90,6 +90,8 @@ Invariant failures already recorded (do not "fix" the benchmark to hide them):
   correctly but is absent from findReferences.
 - arrow I2 48/60: `Either` references missing (hit cap reached).
 - okhttp I1/I2 58/60, sqldelight I2 56/60, metro I2 58/60, coil I1/I2 59/60.
+- #164: arrow references p95 32.5 ms / max 564 ms. The arrow gate ceiling is a 40 ms
+  debt ceiling, not a target - do not treat it as acceptable latency.
 
 ## 4. Validate before doing anything else
 
