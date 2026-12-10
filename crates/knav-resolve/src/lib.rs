@@ -1044,6 +1044,65 @@ fun use(w: Words) {
         }
     }
 
+    /// #155: candidates with the same scope tier and the same match rank must prefer the
+    /// closer (shorter) name instead of falling back to alphabetical order.
+    #[test]
+    fn completion_equal_score_prefers_shorter_label_over_alphabetical() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+fun use() {
+    val PlaylistPlayQueue = 1
+    val PlayQueue = 2
+    val x = Pla
+}
+"#,
+        )]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let labels = complete_after_marker(&idx, "p/Use.kt", &source, "val x = Pla");
+        let long = labels
+            .iter()
+            .position(|l| l == "PlaylistPlayQueue")
+            .expect("PlaylistPlayQueue missing");
+        let short = labels
+            .iter()
+            .position(|l| l == "PlayQueue")
+            .expect("PlayQueue missing");
+        assert!(
+            short < long,
+            "shorter same-score candidate must rank first: {labels:?}"
+        );
+    }
+
+    /// #156: an exact-case prefix match must outrank a case-insensitive one even when the
+    /// latter sits in a nearer scope tier.
+    #[test]
+    fn completion_exact_case_match_outranks_case_insensitive_match() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+fun use() {
+    val stringResource = 1
+    val x = Str
+}
+"#,
+        )]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let labels = complete_after_marker(&idx, "p/Use.kt", &source, "val x = Str");
+        let insensitive = labels
+            .iter()
+            .position(|l| l == "stringResource")
+            .expect("stringResource missing");
+        let exact = labels
+            .iter()
+            .position(|l| l == "String")
+            .expect("String missing");
+        assert!(
+            exact < insensitive,
+            "exact-case String must outrank case-insensitive stringResource: {labels:?}"
+        );
+    }
+
     fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
