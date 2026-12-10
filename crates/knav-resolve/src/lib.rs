@@ -2220,6 +2220,34 @@ fun use(e: MyEx) { e.printStackTrace() }
         );
     }
 
+    /// #192: `catch (e: Exception)` members resolve through the synthetic builtin hierarchy
+    /// (`kotlin.Exception` -> `kotlin.Throwable` -> `kotlin.Any`).
+    #[test]
+    fn catch_block_exception_resolves_throwable_members() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun probe() {
+    try {
+        println("x")
+    } catch (e: Exception) {
+        val msg = e.message
+        val c = e.cause
+        println("$msg $c")
+    }
+}
+"#,
+        )]);
+        let builtins = knav_binary::BinaryIndex::build(&[], None, None);
+        add_binary_classes(&mut idx, builtins.classes);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        expect_binary(&idx, fid, "message", 0, "kotlin.Throwable", "message");
+        expect_binary(&idx, fid, "cause", 0, "kotlin.Throwable", "cause");
+    }
+
     /// #59: static/companion access through an `actual typealias` follows the alias RHS.
     #[test]
     fn actual_typealias_static_member_resolves() {
