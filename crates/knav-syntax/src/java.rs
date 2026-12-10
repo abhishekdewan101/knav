@@ -57,6 +57,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
         occurrences: Vec::new(),
         locals: Vec::new(),
         anon_counter: 0,
+        switch_subject_hint: None,
     };
     ctx.walk_node(tree.root_node(), None);
 
@@ -84,6 +85,9 @@ struct JavaCtx<'a> {
     locals: Vec<LocalBinding>,
     /// Monotonic counter for unique synthetic names of anonymous class bodies.
     anon_counter: usize,
+    /// While walking a `switch_label`: the simple switch subject name, so unqualified enum
+    /// constants (`case RED:`) can be bound to the subject's enum type.
+    switch_subject_hint: Option<String>,
 }
 
 impl<'a> JavaCtx<'a> {
@@ -165,6 +169,8 @@ impl<'a> JavaCtx<'a> {
             "method_invocation" => self.handle_method_invocation(node, enclosing),
             "field_access" => self.handle_field_access(node, enclosing),
             "scoped_type_identifier" => self.handle_scoped_type(node, enclosing),
+            "switch_expression" => self.handle_switch_expression(node, enclosing),
+            "switch_label" => self.handle_switch_label(node, enclosing),
             "type_parameter" => {
                 // Emit DeclName on the declared Java type parameter (`class Box<T extends Foo>`) and walk bounds!
                 let mut seen_name = false;
@@ -211,7 +217,7 @@ impl<'a> JavaCtx<'a> {
                         qualifier_chain: Vec::new().into(),
                         enclosing_decl: enclosing,
                         arg_count: None,
-                        callee_hint: None,
+                        callee_hint: self.switch_subject_hint.as_deref().map(Into::into),
                     });
                 }
             }
@@ -244,6 +250,45 @@ impl<'a> JavaCtx<'a> {
                     callee_hint: None,
                 });
                 prefix.push(name);
+            }
+        }
+    }
+
+    fn handle_switch_expression(&mut self, node: Node, enclosing: Option<u32>) {
+        // Only a bare identifier subject (`switch (c)`, `switch (color)`) is inferred; anything
+        // more complex stays unresolved rather than guessing a type.
+        let mut pc = node.walk();
+        let subject = node
+            .children(&mut pc)
+            .find(|ch| ch.kind() == "parenthesized_expression")
+            .and_then(|paren| {
+                let mut qc = paren.walk();
+                let named: Vec<Node> = paren.children(&mut qc).filter(|ch| ch.is_named()).collect();
+                match named.as_slice() {
+                    [only] if only.kind() == "identifier" => Some(self.text(*only).to_string()),
+                    _ => None,
+                }
+            });
+        let prev = std::mem::replace(&mut self.switch_subject_hint, subject);
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            self.walk_node(ch, enclosing);
+        }
+        self.switch_subject_hint = prev;
+    }
+
+    fn handle_switch_label(&mut self, node: Node, enclosing: Option<u32>) {
+        // `case RED:` / `case RED, GREEN:`: only identifiers that are direct children are
+        // unqualified enum constants. Nested expressions (`case Color.RED`, `case FOO + 1`)
+        // keep their normal resolution and never inherit the enum hint.
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "identifier" {
+                self.walk_node(ch, enclosing);
+            } else {
+                let saved = self.switch_subject_hint.take();
+                self.walk_node(ch, enclosing);
+                self.switch_subject_hint = saved;
             }
         }
     }

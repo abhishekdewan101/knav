@@ -1272,6 +1272,106 @@ fun test() {
         assert!(labels.iter().any(|l| l == "Mode.BBB"), "{labels:?}");
     }
 
+    /// `(line, column)` of the `nth` (0-based) occurrence of `needle` in `source`.
+    fn line_col_of(source: &str, needle: &str, nth: usize) -> (u32, u32) {
+        let byte = source
+            .match_indices(needle)
+            .nth(nth)
+            .unwrap_or_else(|| panic!("missing occurrence {nth} of {needle:?}"))
+            .0;
+        let before = &source[..byte];
+        let line = before.matches('\n').count() as u32;
+        let col = before.rsplit('\n').next().map_or(0, |l| l.len()) as u32;
+        (line, col)
+    }
+
+    /// #183: renaming an enum entry must also rewrite the unqualified forms the language
+    /// requires/allows: Kotlin `when` branches and Java `switch` case labels.
+    #[test]
+    fn enum_entry_references_include_unqualified_when_and_java_switch_labels() {
+        let kt = r#"package p
+
+enum class Color { RED, GREEN }
+
+fun ktQualified(c: Color): String = when (c) {
+    Color.RED -> "q"
+    else -> "e"
+}
+
+fun ktUnqualified(c: Color): String = when (c) {
+    RED -> "u"
+    else -> "e"
+}
+"#;
+        let java = r#"package p;
+
+public class UseColor {
+    String describe(Color c) {
+        switch (c) {
+            case RED: return "r";
+            default: return "d";
+        }
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/p/Color.kt", kt),
+            ("app/src/main/java/p/UseColor.java", java),
+        ]);
+        let kt_path = tmp.path().join("app/src/main/kotlin/p/Color.kt");
+        let java_path = tmp.path().join("app/src/main/java/p/UseColor.java");
+        let kt_fid = idx.file_id_for_path(&kt_path).unwrap();
+        let java_fid = idx.file_id_for_path(&java_path).unwrap();
+        let (line, col) = line_col_of(kt, "RED", 0);
+
+        let refs = find_references(&idx, kt_fid, line, col, false);
+        assert_eq!(
+            refs.len(),
+            3,
+            "expected Color.RED, unqualified RED and case RED: {refs:?}"
+        );
+        assert!(
+            refs.iter().any(|r| r.file_id == java_fid),
+            "Java case RED missing: {refs:?}"
+        );
+        let unqualified = line_col_of(kt, "RED", 2);
+        assert!(
+            refs.iter().any(
+                |r| r.file_id == kt_fid && (r.span.start_line, r.span.start_col) == unqualified
+            ),
+            "unqualified when RED missing: {refs:?}"
+        );
+
+        let edits = plan_rename(&idx, kt_fid, line, col, "CRIMSON").expect("rename enum entry");
+        assert_eq!(edits.len(), 4, "declaration + 3 references: {edits:?}");
+        assert!(
+            edits.iter().any(|e| e.path.ends_with("UseColor.java")),
+            "Java case RED not renamed: {edits:?}"
+        );
+    }
+
+    /// Resolve at the first occurrence of `marker` in `source` (the marker's start column).
+    fn resolve_at_marker(
+        idx: &WorkspaceIndex,
+        path_suffix: &str,
+        source: &str,
+        marker: &str,
+    ) -> Option<ResolvedTarget> {
+        let fid = *idx
+            .path_to_file
+            .iter()
+            .find(|(p, _)| p.to_string_lossy().ends_with(path_suffix))
+            .map(|(_, id)| id)
+            .expect("indexed file");
+        let (line, text) = source
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains(marker))
+            .expect("marker line");
+        let col = text.find(marker).expect("marker column") as u32;
+        resolve_at(idx, fid, line as u32, col)
+    }
+
     fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
@@ -1603,6 +1703,122 @@ fun f() {
             }
             other => panic!("expected ConsoleKt.println, got {other:?}"),
         }
+    }
+
+    /// #177: annotation elements are methods, not constructor parameters, so `@Ann(value = ...)`
+    /// must resolve the named argument to the element method (workspace and binary annotations).
+    #[test]
+    fn annotation_element_named_arguments_resolve() {
+        let kt = r#"package p
+
+@Ann(value = "x")
+fun f() {}
+"#;
+        let (tmp, mut idx) = build_single_file(&[
+            (
+                "app/src/main/java/p/Ann.java",
+                "package p;\npublic @interface Ann { String value(); }\n",
+            ),
+            ("app/src/main/kotlin/p/Use.kt", kt),
+        ]);
+        match resolve_at_marker(&idx, "Use.kt", kt, "value").expect("workspace annotation element") {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                assert_eq!(idx.decl(did).name, "value");
+                assert_eq!(idx.decl(did).kind, knav_syntax::DeclKind::Function);
+            }
+            other => panic!("expected Ann.value, got {other:?}"),
+        }
+
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "p.Marker",
+                BinaryClassKind::Annotation,
+                vec![mk_binary_member(
+                    "count",
+                    true,
+                    None,
+                    &[],
+                    &[],
+                    "Int",
+                )],
+            )],
+        );
+        let kt2 = "package p\n\n@Marker(count = 2)\nfun g() {}\n";
+        let path = tmp.path().join("app/src/main/kotlin/p/Use2.kt");
+        std::fs::write(&path, kt2).unwrap();
+        idx.update_file(&path, kt2).unwrap();
+        match resolve_at_marker(&idx, "Use2.kt", kt2, "count").expect("binary annotation element")
+        {
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                assert_eq!(fqn, "p.Marker");
+                assert_eq!(member_name.as_deref(), Some("count"));
+            }
+            other => panic!("expected Marker.count, got {other:?}"),
+        }
+    }
+
+    /// #178: function-type parameter labels (`(input: String) -> Unit`) are source-level names,
+    /// not `FunctionN.invoke(p1)`, and must resolve as named arguments.
+    #[test]
+    fn function_type_parameter_labels_resolve_as_named_args() {
+        let source = r#"package p
+
+fun use(block: (input: String) -> Unit) {
+    block(input = "hello")
+}
+
+val callback: (name: String, count: Int) -> Unit = { _, _ -> }
+
+fun call() {
+    callback(count = 1, name = "x")
+}
+"#;
+        let (_tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", source)]);
+        for (marker, expected) in [("input =", "input"), ("count =", "count"), ("name =", "name")] {
+            match resolve_at_marker(&idx, "A.kt", source, marker).expect(marker) {
+                ResolvedTarget::NamedParam { param_name, .. } => {
+                    assert_eq!(param_name, expected, "{marker}");
+                }
+                other => panic!("expected named parameter {expected}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #179: enum entry constructor calls (`SMALL(dp = 8)`) are named arguments too.
+    #[test]
+    fn enum_entry_named_argument_unifies_with_primary_ctor_property() {
+        let source = r#"package p
+
+enum class Size(val dp: Int) {
+    SMALL(dp = 8),
+    LARGE(dp = 16),
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Size.kt", source)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Size.kt"))
+            .unwrap();
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrence_at(3, 10)
+            .map(|(_, o)| o)
+            .expect("NamedArg occurrence for dp");
+        assert_eq!(occ.kind, knav_syntax::OccKind::NamedArg);
+        assert_eq!(occ.callee_hint.as_deref(), Some("Size"));
+        match resolve_at_marker(&idx, "Size.kt", source, "dp =").expect("enum entry named arg") {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                assert_eq!(idx.decl(did).name, "dp");
+                assert_eq!(idx.decl(did).kind, knav_syntax::DeclKind::Property);
+            }
+            other => panic!("expected Size.dp property, got {other:?}"),
+        }
+        let edits = plan_rename(&idx, fid, 3, 10, "dpSize").expect("rename from enum entry label");
+        assert!(
+            edits.iter().any(|e| e.span.start_line == 3),
+            "rename missed the enum entry label: {edits:?}"
+        );
     }
 
     /// #22: explicitly and wildcard-imported binary object/Companion member extensions resolve on
@@ -6210,4 +6426,98 @@ val ktx = libs.androidx.core.ktx
             "reference family must contain the declaration: {refs:?}"
         );
     }
+
+    /// #193: Kotlin default imports are Kotlin-only. In a Java file `Int`/`Unit`/`List` may
+    /// only be offered together with an explicit auto-import, and Kotlin's synthetic `Any`
+    /// scope functions (`let`, `run`, `apply`, ...) must not appear as implicit members.
+    #[test]
+    fn completion_java_does_not_treat_kotlin_defaults_as_implicit() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/java/p/Use.java",
+            "package p;\npublic class Use {\n    void f(String s) {\n        Object a = Int;\n        Object b = Unit;\n        Object c = List;\n        s.\n    }\n}\n",
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class("kotlin.Int", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class("kotlin.Unit", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class(
+                    "kotlin.collections.List",
+                    BinaryClassKind::Class,
+                    Vec::new(),
+                ),
+                mk_binary_class("java.lang.String", BinaryClassKind::Class, Vec::new()),
+            ],
+        );
+        let path = tmp.path().join("app/src/main/java/p/Use.java");
+        let source = std::fs::read_to_string(&path).unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+
+        for (line, prefix) in [(3u32, "Int"), (4, "Unit"), (5, "List")] {
+            let col = source.lines().nth(line as usize).unwrap().find(prefix).unwrap() as u32
+                + prefix.len() as u32;
+            let items = complete_at(&idx, fid, &source, line, col).items;
+            let hits: Vec<_> = items.iter().filter(|i| i.label == prefix).collect();
+            assert!(!hits.is_empty(), "{prefix} must still be offered: {items:?}");
+            assert!(
+                hits.iter().all(|i| i.auto_import.is_some()),
+                "{prefix} is not implicitly imported in Java: {hits:?}"
+            );
+        }
+
+        let line = 6u32;
+        let col = source.lines().nth(line as usize).unwrap().find("s.").unwrap() as u32 + 2;
+        let labels: Vec<_> = complete_at(&idx, fid, &source, line, col)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        for kotlin_only in ["let", "run", "apply", "also", "takeIf", "takeUnless"] {
+            assert!(
+                !labels.iter().any(|l| l == kotlin_only),
+                "Kotlin Any member `{kotlin_only}` leaked into Java completion: {labels:?}"
+            );
+        }
+    }
+
+    /// #193 counterpart: Kotlin files keep the implicit stdlib behavior.
+    #[test]
+    fn completion_kotlin_still_treats_defaults_as_implicit() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            "package p\nfun f(s: String) {\n    Int\n    s.\n}\n",
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class("kotlin.Int", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class("kotlin.String", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class("java.lang.String", BinaryClassKind::Class, Vec::new()),
+            ],
+        );
+        let path = tmp.path().join("app/src/main/kotlin/p/Use.kt");
+        let source = std::fs::read_to_string(&path).unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+
+        let items = complete_at(&idx, fid, &source, 2, 7).items;
+        let int = items
+            .iter()
+            .find(|i| i.label == "Int")
+            .unwrap_or_else(|| panic!("Int missing: {items:?}"));
+        assert!(
+            int.auto_import.is_none(),
+            "kotlin.Int needs no import in Kotlin: {int:?}"
+        );
+
+        let labels: Vec<_> = complete_at(&idx, fid, &source, 3, 6)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert!(
+            labels.iter().any(|l| l == "let"),
+            "Kotlin Any scope functions must stay available: {labels:?}"
+        );
+    }
+
 }

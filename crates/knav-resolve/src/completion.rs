@@ -3048,6 +3048,12 @@ fn collect_binary_type_members(
     let mut saw_object = false;
 
     while let Some((fqn, prio_offset)) = queue.pop_front() {
+        // Kotlin's synthetic `Any` members include the stdlib scope functions (`let`, `run`,
+        // `apply`, ...), which are implicit in Kotlin but NOT in Java: Java only inherits the
+        // real `java.lang.Object` surface. Never inject `kotlin.Any` into Java completion.
+        if fqn == "kotlin.Any" && !is_kotlin {
+            continue;
+        }
         if steps > 24 || !visited.insert(fqn.clone()) {
             continue;
         }
@@ -3115,7 +3121,7 @@ fn collect_binary_type_members(
     // `java/lang/Object` super at indexing time, so the hierarchy often never reaches them;
     // offer their members with a demoted priority instead of omitting them silently.
     for (fqn, already_seen) in [("kotlin.Any", saw_any), ("java.lang.Object", saw_object)] {
-        if already_seen {
+        if already_seen || (fqn == "kotlin.Any" && !is_kotlin) {
             continue;
         }
         let Some(cls) = idx.binary.lookup_fqn(fqn) else {

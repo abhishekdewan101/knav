@@ -108,7 +108,7 @@ struct WorkspaceFileCacheRef<'a> {
 //      same-arity overload selection (#149).
 // v24: literal receivers (`"x".length`, `1.toString()`) contribute a synthetic `(lit:T)`
 //      root segment to qualifier chains (#115).
-const WORKSPACE_CACHE_VERSION: u32 = 24;
+const WORKSPACE_CACHE_VERSION: u32 = 25;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference` or the manifest stamp layout changes.

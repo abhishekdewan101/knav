@@ -140,3 +140,11 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   calls 87.91 -> 75.95 below the absolute gate (Gradle DSL symbols need #158), so #135
   stays open until Gradle DSL symbols are indexed. NIA 86.98 -> 87.10; all 12 corpus
   repos + synth pass gate + ratchet.
+
+- 2026-12-10 (iteration 7 DONE, improvements-v10): merged #183 (enum entry refs in Java
+  switch + Kotlin when), #177/#178/#179 (annotation-element, function-type and enum-entry
+  named args), #193 (no Kotlin default imports in Java completion). #144/#145/#146 (cached
+  JAR seeding) were implemented and then REVERTED: seeding doubled NIA binary classes
+  (25.8k -> 56k) and blew the absolute gate (cold 2.1s > 2s, warm 404 > 250 ms, RSS 350 MB);
+  the issues stay open with the measurements. Also bumped WORKSPACE_CACHE_VERSION to 25
+  for the extractor changes and repaired a merge conflict in the #183/#177 test module.

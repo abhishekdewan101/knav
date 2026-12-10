@@ -8,23 +8,23 @@
     "decls": 129935,
     "binary_classes": 19003,
     "android_resources": 75609,
-    "cold_index_ms": 2253.01,
-    "warm_index_ms": 961.38,
-    "rss_mb": 939.75,
+    "cold_index_ms": 2308.19,
+    "warm_index_ms": 953.93,
+    "rss_mb": 933.45,
     "resolution": {
       "total_occurrences": 1384404,
-      "resolved_total": 1231305,
-      "resolution_pct": 88.94,
-      "workspace_hits": 698666,
-      "local_hits": 145341,
-      "binary_hits": 363618,
+      "resolved_total": 1231536,
+      "resolution_pct": 88.96,
+      "workspace_hits": 698815,
+      "local_hits": 145352,
+      "binary_hits": 363689,
       "android_res_hits": 23680,
       "type_refs_total": 174181,
       "type_refs_resolved": 165638,
       "calls_total": 233088,
-      "calls_resolved": 176324,
+      "calls_resolved": 176323,
       "member_refs_total": 361335,
-      "member_refs_resolved": 305675,
+      "member_refs_resolved": 305681,
       "top_unresolved": [
         [
           "whenever",
@@ -64,7 +64,7 @@
         ],
         [
           "value",
-          969
+          965
         ],
         [
           "verifyNoInteractions",
@@ -115,23 +115,23 @@
         },
         "calls": {
           "total": 232465,
-          "resolved": 175701,
+          "resolved": 175700,
           "pct": 75.58
         },
         "members": {
-          "total": 361327,
-          "resolved": 305667,
+          "total": 361330,
+          "resolved": 305676,
           "pct": 84.6
         },
         "named_args": {
-          "total": 86335,
-          "resolved": 83104,
-          "pct": 96.26
+          "total": 87026,
+          "resolved": 83866,
+          "pct": 96.37
         },
         "refs": {
-          "total": 270510,
-          "resolved": 259236,
-          "pct": 95.83
+          "total": 269805,
+          "resolved": 258686,
+          "pct": 95.88
         },
         "imports": {
           "total": 114708,
@@ -141,7 +141,7 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 87.88,
+        "knav_score": 87.91,
         "bottleneck": 75.58,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
@@ -154,19 +154,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 354,
-      "top5_hits": 361,
-      "any_hits": 361,
-      "top1_pct": 88.5,
-      "top5_pct": 90.25,
-      "any_pct": 90.25,
-      "mrr": 0.894,
+      "top1_hits": 352,
+      "top5_hits": 359,
+      "any_hits": 359,
+      "top1_pct": 88.0,
+      "top5_pct": 89.75,
+      "any_pct": 89.75,
+      "mrr": 0.889,
       "latency": {
         "count": 400,
-        "p50_ms": 2.6,
-        "p95_ms": 5.496,
-        "p99_ms": 6.128,
-        "max_ms": 7.257
+        "p50_ms": 2.723,
+        "p95_ms": 5.893,
+        "p99_ms": 6.566,
+        "max_ms": 7.199
       },
       "sample_misses": [
         "MemberCall:bindViewToPosition (prefix=bin)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.045,
-      "p95_ms": 1.3,
-      "p99_ms": 1.806,
-      "max_ms": 2.294
+      "p50_ms": 0.048,
+      "p95_ms": 1.283,
+      "p99_ms": 1.744,
+      "max_ms": 2.308
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.207,
-      "p95_ms": 3.21,
-      "p99_ms": 20.922,
-      "max_ms": 29.683
+      "p50_ms": 0.219,
+      "p95_ms": 4.348,
+      "p99_ms": 25.47,
+      "max_ms": 28.121
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.028,
-      "p95_ms": 0.325,
-      "p99_ms": 0.571,
-      "max_ms": 1.47
+      "p50_ms": 0.03,
+      "p95_ms": 0.338,
+      "p99_ms": 0.605,
+      "max_ms": 1.622
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 1.006,
-      "p95_ms": 2.214,
-      "p99_ms": 2.548,
-      "max_ms": 2.774
+      "p50_ms": 1.052,
+      "p95_ms": 2.238,
+      "p99_ms": 2.476,
+      "max_ms": 2.964
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.012,
-      "p95_ms": 0.078,
-      "p99_ms": 0.114,
-      "max_ms": 0.277
+      "p50_ms": 0.013,
+      "p95_ms": 0.071,
+      "p99_ms": 0.116,
+      "max_ms": 0.261
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 4.102,
-      "p95_ms": 18.054,
-      "p99_ms": 34.96,
-      "max_ms": 39.494
+      "p50_ms": 4.147,
+      "p95_ms": 19.87,
+      "p99_ms": 34.958,
+      "max_ms": 39.449
     },
     "invariants": {
       "invariants": [
@@ -277,7 +277,7 @@
     },
     "seed": 0,
     "sample_fingerprint": "dad14f1dfe8a0e4e",
-    "completion_fingerprint": "15ec4c9a2b79763f",
+    "completion_fingerprint": "f6d31a0358230533",
     "correctness_fingerprint": "ba248c28dd18739a",
     "machine": "aarch64/macos/Apple M1 Max"
   }

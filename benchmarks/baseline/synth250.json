@@ -8,9 +8,9 @@
     "decls": 4340,
     "binary_classes": 14227,
     "android_resources": 249,
-    "cold_index_ms": 399.58,
-    "warm_index_ms": 142.19,
-    "rss_mb": 132.19,
+    "cold_index_ms": 398.11,
+    "warm_index_ms": 140.82,
+    "rss_mb": 130.28,
     "resolution": {
       "total_occurrences": 22215,
       "resolved_total": 22215,
@@ -82,10 +82,10 @@
       "mrr": 0.963,
       "latency": {
         "count": 400,
-        "p50_ms": 0.139,
-        "p95_ms": 0.307,
-        "p99_ms": 0.369,
-        "max_ms": 0.559
+        "p50_ms": 0.136,
+        "p95_ms": 0.306,
+        "p99_ms": 0.341,
+        "max_ms": 0.642
       },
       "sample_misses": [
         "NamedArg:endIndex = (prefix=end)",
@@ -106,44 +106,44 @@
     "definition": {
       "count": 250,
       "p50_ms": 0.003,
-      "p95_ms": 1.37,
-      "p99_ms": 2.0,
-      "max_ms": 2.314
+      "p95_ms": 1.35,
+      "p99_ms": 1.997,
+      "max_ms": 2.266
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.057,
-      "p95_ms": 1.173,
-      "p99_ms": 2.359,
-      "max_ms": 2.454
+      "p50_ms": 0.05,
+      "p95_ms": 1.204,
+      "p99_ms": 2.169,
+      "max_ms": 2.389
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.002,
-      "p95_ms": 0.018,
-      "p99_ms": 0.022,
-      "max_ms": 0.025
+      "p50_ms": 0.003,
+      "p95_ms": 0.022,
+      "p99_ms": 0.031,
+      "max_ms": 0.035
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.064,
-      "p95_ms": 0.082,
+      "p50_ms": 0.063,
+      "p95_ms": 0.081,
       "p99_ms": 0.108,
-      "max_ms": 0.125
+      "max_ms": 0.118
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.001,
-      "p95_ms": 0.006,
-      "p99_ms": 0.008,
-      "max_ms": 0.01
+      "p50_ms": 0.002,
+      "p95_ms": 0.008,
+      "p99_ms": 0.018,
+      "max_ms": 0.02
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.143,
-      "p95_ms": 0.456,
-      "p99_ms": 0.47,
-      "max_ms": 0.572
+      "p50_ms": 0.142,
+      "p95_ms": 0.462,
+      "p99_ms": 0.474,
+      "max_ms": 0.586
     },
     "invariants": {
       "invariants": [

@@ -336,6 +336,30 @@ public class J {
         );
     }
 
+    /// #179: enum entry constructor calls emit their named arguments like any other ctor call.
+    #[test]
+    fn enum_entry_constructor_named_arguments_are_indexed() {
+        let src = r#"
+enum class Size(val dp: Int) {
+    SMALL(dp = 8),
+    LARGE(dp = 16),
+}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        let named: Vec<_> = p
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "dp" && o.kind == OccKind::NamedArg)
+            .collect();
+        assert_eq!(named.len(), 2, "expected 2 enum-entry NamedArgs: {named:?}");
+        assert!(
+            named
+                .iter()
+                .all(|o| o.callee_hint.as_deref() == Some("Size")),
+            "enum entry named arg must hint the enum class: {named:?}"
+        );
+    }
+
     #[test]
     fn zed_kotlin_highlights_query_compiles_cleanly() {
         let query_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -218,6 +218,16 @@ pub fn resolve_occurrence_with_mode(
             if let Some((decl_id, param_span)) =
                 resolve_named_arg_target(idx, file_id, occ, callee, mode)
             {
+                // Annotation elements are the named-arg target declaration itself (`@Ann(value = ...)`
+                // -> `Ann.value()`), not a parameter of it: return the member so references and
+                // rename use the normal declaration family (#177).
+                let dd = idx.decl(decl_id);
+                if dd.kind == DeclKind::Function
+                    && dd.name == occ.name
+                    && dd.name_span == param_span
+                {
+                    return Some(ResolvedTarget::WorkspaceDecl(decl_id));
+                }
                 // If this parameter is a primary constructor `val`/`var` property, unify identity
                 // directly with the WorkspaceDecl property! The resolved target can be the type
                 // itself or its primary `Constructor` (e.g. `this(prop = ...)` delegation).
@@ -339,6 +349,14 @@ fn resolve_named_arg_target(
                         mode,
                         0,
                     );
+                    if let Some(hit) = function_type_named_arg_target(
+                        idx,
+                        occ,
+                        &expanded,
+                        Some(callee_did),
+                    ) {
+                        return Some(hit);
+                    }
                     if let Some(ResolvedTarget::WorkspaceDecl(inv_did)) =
                         resolve_member_on_type_with_mode(
                             idx,
@@ -370,6 +388,13 @@ fn resolve_named_arg_target(
                 infer_local_binding_type_with_mode(idx, lf, lb, occ.enclosing_decl, mode, 0)
             {
                 let expanded = expand_typealias(idx, lf, &local_ty, occ.enclosing_decl, mode, 0);
+                let owner = occ.enclosing_decl.map(|d| DeclId {
+                    file: file_id,
+                    idx: d,
+                });
+                if let Some(hit) = function_type_named_arg_target(idx, occ, &expanded, owner) {
+                    return Some(hit);
+                }
                 if let Some(ResolvedTarget::WorkspaceDecl(inv_did)) =
                     resolve_member_on_type_with_mode(
                         idx,
@@ -478,6 +503,32 @@ fn resolve_named_arg_target(
                     return Some(hit);
                 }
             }
+            // Java/Kotlin annotation elements are zero-arg methods, not constructor parameters:
+            // `@Ann(value = "x")` must bind `value` to `Ann.value()` (#177).
+            if cd.kind == DeclKind::AnnotationClass {
+                let elements: Vec<DeclId> = idx
+                    .members_of(callee_did)
+                    .iter()
+                    .copied()
+                    .filter(|&m| {
+                        let md = idx.decl(m);
+                        md.kind == DeclKind::Function
+                            && md.name == *param_name
+                            && md.params.is_empty()
+                            && is_decl_visible_from(
+                                idx,
+                                file_id,
+                                occ.enclosing_decl,
+                                m,
+                            )
+                    })
+                    .collect();
+                if let Some(best) =
+                    pick_best_decl(idx, file.module_id, &elements, occ.arg_count, &[])
+                {
+                    return Some((best, idx.decl(best).name_span));
+                }
+            }
         } else if cd.kind == DeclKind::Constructor {
             // `this(prop = ...)`: primary-ctor `val`/`var` parameters live as Property members of
             // the owning type, not as Constructor params. Return the owner + property span so the
@@ -498,6 +549,11 @@ fn resolve_named_arg_target(
             if let Some(ret_ty) = infer_decl_type_with_mode(idx, callee_did, mode, 0) {
                 let expanded =
                     expand_typealias(idx, callee_did.file, &ret_ty, cd.parent_idx, mode, 0);
+                if let Some(hit) =
+                    function_type_named_arg_target(idx, occ, &expanded, Some(callee_did))
+                {
+                    return Some(hit);
+                }
                 if let Some(ResolvedTarget::WorkspaceDecl(inv_did)) =
                     resolve_member_on_type_with_mode(
                         idx,
@@ -539,6 +595,67 @@ fn resolve_named_arg_target(
         return Some((best, p.span));
     }
     None
+}
+
+/// #178: a named argument on a function-typed value (`block(input = ...)`) names a source-level
+/// label of the function type, not `FunctionN.invoke`'s synthetic `p1`.
+fn function_type_named_arg_target(
+    idx: &WorkspaceIndex,
+    occ: &IdentOccurrence,
+    ty: &TypeExpr,
+    owner: Option<DeclId>,
+) -> Option<(DeclId, TextSpan)> {
+    let arity = ty.function_arity()?;
+    let param_index = (0..arity).find(|&i| {
+        ty.function_param_name(i)
+            .is_some_and(|n| n == occ.name.as_str())
+    })?;
+    let owner = owner?;
+    let span = function_type_param_label_span(idx, owner, &occ.name, param_index)
+        .unwrap_or_else(|| idx.decl(owner).name_span);
+    Some((owner, span))
+}
+
+/// Best-effort source span for a function-type parameter label. `TypeExpr` is text-only, so the
+/// label is located inside the owner declaration's indexed source range.
+fn function_type_param_label_span(
+    idx: &WorkspaceIndex,
+    owner: DeclId,
+    label: &str,
+    ordinal: usize,
+) -> Option<TextSpan> {
+    let d = idx.decl(owner);
+    let text = std::fs::read_to_string(&idx.file(owner.file).path).ok()?;
+    let start = d.full_span.start_byte as usize;
+    let end = (d.full_span.end_byte as usize).min(text.len());
+    let region = text.get(start..end)?;
+    let mut hits = Vec::new();
+    let mut from = 0usize;
+    while let Some(rel) = region[from..].find(label) {
+        let abs = from + rel;
+        let before = region[..abs].chars().next_back();
+        let after = region[abs + label.len()..].trim_start();
+        if after.starts_with(':')
+            && !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            hits.push(abs);
+        }
+        from = abs + label.len();
+    }
+    let rel = *hits.get(ordinal).or_else(|| hits.first())?;
+    let byte = start + rel;
+    let prefix = &text[..byte];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+    let line_start = prefix.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let col = (byte - line_start) as u32;
+    Some(TextSpan {
+        start_byte: byte as u32,
+        end_byte: (byte + label.len()) as u32,
+        start_line: line,
+        start_col: col,
+        end_line: line,
+        end_col: col + label.len() as u32,
+    })
 }
 
 /// Resolve a named argument whose callee is a binary symbol to the matching binary member
@@ -586,6 +703,20 @@ fn resolve_binary_named_arg_target(
                 fqn: cls.fqn.clone(),
                 member_name: None,
             });
+        }
+        // Binary annotation attributes are zero-arg instance methods (#177).
+        if cls.kind == knav_binary::BinaryClassKind::Annotation {
+            if let Some(m) = cls.members.iter().find(|m| {
+                m.is_method()
+                    && !m.is_static()
+                    && m.param_types().is_empty()
+                    && &*m.name == param_name
+            }) {
+                return Some(ResolvedTarget::BinarySymbol {
+                    fqn: cls.fqn.clone(),
+                    member_name: Some(m.name.to_string()),
+                });
+            }
         }
     }
     // The callee resolved to one facade overload that does not declare this parameter (e.g. the
@@ -1801,6 +1932,71 @@ pub(crate) fn resolve_qualifier_as_binary_fqn(
 }
 
 fn resolve_unqualified_expr(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+    mode: ResolveMode,
+) -> Option<ResolvedTarget> {
+    resolve_unqualified_expr_inner(idx, file_id, occ, mode)
+        .or_else(|| resolve_enum_entry_hint(idx, file_id, occ, mode))
+}
+
+/// Binds an unqualified enum constant in a `when` branch or Java `switch` label to the entry of
+/// the subject's enum type (`when (c) { RED -> }`, `case RED:`). The syntax extractor records the
+/// simple subject name in `callee_hint`; this is a fallback only, so ordinary lexical/import
+/// lookup always wins and an unrelated same-named symbol is never re-bound.
+fn resolve_enum_entry_hint(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+    mode: ResolveMode,
+) -> Option<ResolvedTarget> {
+    if occ.kind != OccKind::SimpleRef || !occ.qualifier_chain.is_empty() {
+        return None;
+    }
+    let subject = occ.callee_hint.as_deref()?;
+    let synth = IdentOccurrence {
+        name: (subject.to_string()).into(),
+        span: occ.span,
+        kind: OccKind::SimpleRef,
+        qualifier_chain: Vec::new().into(),
+        enclosing_decl: occ.enclosing_decl,
+        arg_count: None,
+        callee_hint: None,
+    };
+    let subject_ty = match resolve_occurrence_with_mode(idx, file_id, &synth, mode)? {
+        ResolvedTarget::LocalVar {
+            file, binding_idx, ..
+        } => {
+            let lb = &idx.file(file).summary.locals[binding_idx];
+            infer_local_binding_type_with_mode(idx, file, lb, occ.enclosing_decl, mode, 0)?
+        }
+        ResolvedTarget::WorkspaceDecl(did) => infer_decl_type_with_mode(idx, did, mode, 0)?,
+        ResolvedTarget::NamedParam { decl, span, .. } => {
+            let p = idx.decl(decl).params.iter().find(|p| p.span == span)?;
+            TypeExpr::parse(p.type_ref.as_deref()?)
+        }
+        _ => return None,
+    };
+    match resolve_member_on_type_with_mode(
+        idx,
+        file_id,
+        &subject_ty,
+        &occ.name,
+        None,
+        occ.enclosing_decl,
+        mode,
+        true,
+        true,
+    )? {
+        ResolvedTarget::WorkspaceDecl(did) if idx.decl(did).kind == DeclKind::EnumEntry => {
+            Some(ResolvedTarget::WorkspaceDecl(did))
+        }
+        _ => None,
+    }
+}
+
+fn resolve_unqualified_expr_inner(
     idx: &WorkspaceIndex,
     file_id: FileId,
     occ: &IdentOccurrence,
