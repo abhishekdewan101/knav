@@ -1809,6 +1809,16 @@ pub fn can_rename_at(
                     d.name
                 ));
             }
+            // A `@JvmName` pins a JVM accessor that rename never rewrites, and its literal may be
+            // unreadable under unsaved edits: always refuse.
+            if matches!(d.kind, DeclKind::Property | DeclKind::Field)
+                && crate::resolve::property_has_jvm_name_annotation(idx, *did)
+            {
+                return Err(format!(
+                    "Cannot safely rename `{}`: a @JvmName annotation pins a JVM accessor name",
+                    d.name
+                ));
+            }
             d.name.clone()
         }
         ResolvedTarget::LocalVar {

@@ -427,7 +427,28 @@ fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
             break;
         }
     }
-    for name in ambiguous {
+    // Drop ambiguous names AND every constant derived from one: a dependent may have been
+    // evaluated with an arbitrary one of the conflicting values.
+    let mut poisoned = ambiguous;
+    loop {
+        let mut added = false;
+        for (name, expr) in &decls {
+            if poisoned.contains(name) {
+                continue;
+            }
+            let references_poisoned = expr
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|t| poisoned.contains(t));
+            if references_poisoned {
+                poisoned.insert(name.clone());
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    for name in poisoned {
         map.remove(&name);
     }
     map
@@ -1903,7 +1924,8 @@ fn eval_gradle_string_expr(
     let mut i = start;
     let mut out = String::new();
     loop {
-        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        // A term may start on the next line after a `+` continuation.
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if i >= bytes.len() {
@@ -2260,7 +2282,7 @@ mod tests {
         let root = tmp.path();
         std::fs::write(
             root.join("settings.gradle.kts"),
-            r#"include(":app", ":qual", ":amb", ":interp", ":groovy", ":trunc", ":concat", ":uni")"#,
+            r#"include(":app", ":qual", ":amb", ":interp", ":groovy", ":trunc", ":concat", ":uni", ":multiline", ":derived")"#,
         )
         .unwrap();
         std::fs::create_dir_all(root.join("buildSrc/src/main/kotlin")).unwrap();
@@ -2290,6 +2312,16 @@ mod tests {
             ("groovy", r#"android { namespace = 'com.single.quoted' }"#, None),
             ("concat", r#"android { namespace = FULL }"#, None),
             ("uni", r#"android { namespace = UNI }"#, None),
+            (
+                "multiline",
+                "android { namespace = APP_ID +\n        \".ml\" }",
+                None,
+            ),
+            (
+                "derived",
+                r#"android { namespace = DERIVED }"#,
+                Some(r#"<manifest package="com.derived.fallback"/>"#),
+            ),
             (
                 "trunc",
                 r#"android { namespace = APP_ID + NOPE }"#,
@@ -2326,6 +2358,16 @@ mod tests {
             "constants must be evaluated, not truncated at the first literal"
         );
         assert_eq!(ns(":uni").as_deref(), Some("com.exämple"));
+        assert_eq!(
+            ns(":multiline").as_deref(),
+            Some("org.example.ml"),
+            "a `+` continuation on the next line must not be truncated"
+        );
+        assert_eq!(
+            ns(":derived").as_deref(),
+            Some("com.derived.fallback"),
+            "a constant derived from an ambiguous one must not keep an arbitrary value"
+        );
         assert_eq!(
             ns(":trunc").as_deref(),
             Some("com.trunc.fallback"),

@@ -7,7 +7,9 @@ pub mod semantic_tokens;
 pub mod signature_help;
 pub mod types;
 
-pub use code_actions::{CodeActionEdit, CodeActionSuggestion, code_actions_at};
+pub use code_actions::{
+    CodeActionEdit, CodeActionSuggestion, code_actions_at, code_actions_at_with_overlays,
+};
 pub use completion::{
     AutoImportEdit, CompletionCandidate, CompletionKind, CompletionResult, complete_at,
 };
@@ -1271,6 +1273,26 @@ fun use(h: Host, o: Other) {
                 for occ in &occs {
                     let _ = resolve_occurrence(&idx, fid, occ);
                 }
+            }
+        }
+    }
+
+    /// `this(prop = ...)` in a secondary constructor must unify with the primary-ctor property.
+    #[test]
+    fn secondary_ctor_delegation_named_arg_unifies_with_ctor_property() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            "package p\n\nclass C(var displayIndex: Int) {\n    constructor(s: String) : this(displayIndex = s.length)\n    fun read(): Int = displayIndex\n}\n",
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_at_with_mode(&idx, fid, 3, 34, mode) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, "p.C.displayIndex", "{mode:?}")
+                }
+                other => panic!("{mode:?}: {other:?}"),
             }
         }
     }

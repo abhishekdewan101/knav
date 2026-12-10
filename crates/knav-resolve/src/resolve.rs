@@ -219,9 +219,20 @@ pub fn resolve_occurrence_with_mode(
                 resolve_named_arg_target(idx, file_id, occ, callee, mode)
             {
                 // If this parameter is a primary constructor `val`/`var` property, unify identity
-                // directly with the WorkspaceDecl property!
-                if idx.decl(decl_id).kind.is_type() {
-                    if let Some(&prop_id) = idx.members_of(decl_id).iter().find(|&&m| {
+                // directly with the WorkspaceDecl property! The resolved target can be the type
+                // itself or its primary `Constructor` (e.g. `this(prop = ...)` delegation).
+                let owner_type = if idx.decl(decl_id).kind.is_type() {
+                    Some(decl_id)
+                } else if idx.decl(decl_id).kind == DeclKind::Constructor {
+                    idx.decl(decl_id).parent_idx.map(|pidx| DeclId {
+                        file: decl_id.file,
+                        idx: pidx,
+                    })
+                } else {
+                    None
+                };
+                if let Some(owner) = owner_type {
+                    if let Some(&prop_id) = idx.members_of(owner).iter().find(|&&m| {
                         let md = idx.decl(m);
                         md.kind == DeclKind::Property
                             && md.name == occ.name
@@ -464,6 +475,22 @@ fn resolve_named_arg_target(
             ) {
                 if let Some(hit) = lookup_param_on(inv_did) {
                     return Some(hit);
+                }
+            }
+        } else if cd.kind == DeclKind::Constructor {
+            // `this(prop = ...)`: primary-ctor `val`/`var` parameters live as Property members of
+            // the owning type, not as Constructor params. Return the owner + property span so the
+            // caller's identity unification yields the property.
+            if let Some(pidx) = cd.parent_idx {
+                let owner = DeclId {
+                    file: callee_did.file,
+                    idx: pidx,
+                };
+                if let Some(&prop) = idx.members_of(owner).iter().find(|&&m| {
+                    let md = idx.decl(m);
+                    md.kind == DeclKind::Property && md.name == *param_name
+                }) {
+                    return Some((owner, idx.decl(prop).name_span));
                 }
             }
         } else if cd.kind == DeclKind::Function {
@@ -6203,10 +6230,10 @@ fn java_accessor_property_names(name: &str) -> Vec<String> {
 
 /// JVM names declared through `@get:JvmName("...")` / `@set:JvmName` / `@JvmName` on a property.
 /// Only reads source when the occurrence index shows a `JvmName` annotation on this declaration.
-pub(crate) fn property_jvm_names(idx: &WorkspaceIndex, decl: DeclId) -> Vec<String> {
+fn jvm_name_annotation_spans(idx: &WorkspaceIndex, decl: DeclId) -> Vec<TextSpan> {
     let f = idx.file(decl.file);
     let d = idx.decl(decl);
-    let mut spans: Vec<TextSpan> = Vec::new();
+    let mut spans = Vec::new();
     for o in &f.summary.occurrences {
         if o.name != "JvmName" || o.kind != OccKind::AnnotationRef {
             continue;
@@ -6214,8 +6241,8 @@ pub(crate) fn property_jvm_names(idx: &WorkspaceIndex, decl: DeclId) -> Vec<Stri
         if o.enclosing_decl == Some(decl.idx) {
             spans.push(o.span);
         } else if let Some(pidx) = d.parent_idx {
-            // Annotations on primary-constructor parameters are owned by the class, not the
-            // property: attribute them to the property they immediately precede.
+            // Annotations on primary-constructor parameters are owned by the class: attribute
+            // them to the property they immediately precede.
             if o.enclosing_decl == Some(pidx) && o.span.end_byte <= d.name_span.start_byte {
                 let next_decl_name = f
                     .summary
@@ -6231,15 +6258,31 @@ pub(crate) fn property_jvm_names(idx: &WorkspaceIndex, decl: DeclId) -> Vec<Stri
             }
         }
     }
+    spans
+}
+
+/// True when a `@JvmName` pins a JVM accessor of this property. Rename refuses such properties
+/// because the annotation itself is never rewritten (and its literal may not be trustable).
+pub(crate) fn property_has_jvm_name_annotation(idx: &WorkspaceIndex, decl: DeclId) -> bool {
+    !jvm_name_annotation_spans(idx, decl).is_empty()
+}
+
+pub(crate) fn property_jvm_names(idx: &WorkspaceIndex, decl: DeclId) -> Vec<String> {
+    let spans = jvm_name_annotation_spans(idx, decl);
     if spans.is_empty() {
         return Vec::new();
     }
+    let f = idx.file(decl.file);
     let Ok(src) = std::fs::read_to_string(&f.path) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for span in spans {
-        // `src.get` is None when the span is not on a char boundary (unsaved edit).
+        // Trust the span only when the on-disk copy still has the annotation there: spans come
+        // from the in-memory buffer and may be stale after unsaved edits.
+        if src.get(span.start_byte as usize..span.end_byte as usize) != Some("JvmName") {
+            continue;
+        }
         let Some(rest) = src.get(span.end_byte as usize..) else {
             continue;
         };
@@ -6247,7 +6290,10 @@ pub(crate) fn property_jvm_names(idx: &WorkspaceIndex, decl: DeclId) -> Vec<Stri
         let after = &rest[open + 1..];
         let Some(close) = after.find(')') else { continue };
         let inner = after[..close].trim();
-        if let Some(name) = inner.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        // Accept both `"fetch"` and the named-argument form `name = "fetch"`.
+        let mut parts = inner.split('"');
+        parts.next();
+        if let Some(name) = parts.next() {
             if !name.is_empty() && !out.iter().any(|n| n == name) {
                 out.push(name.to_string());
             }

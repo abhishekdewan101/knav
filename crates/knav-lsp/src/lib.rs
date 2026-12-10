@@ -4,7 +4,8 @@ pub mod utf16;
 use anyhow::Result;
 use knav_index::{BuildOptions, DeclId, FileId, WorkspaceIndex};
 use knav_resolve::{
-    call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at, code_actions_at,
+    call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at,
+    code_actions_at_with_overlays,
     collect_semantic_tokens, complete_at, find_implementations, find_references,
     format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source, plan_rename, resolve_at,
     resolve_type_definition, signature_help_at, type_hierarchy_subtypes,
@@ -755,7 +756,14 @@ impl LspEngine {
                 .and_then(|f| std::fs::read_to_string(&f.path).ok())
         })?;
 
-        let suggestions = code_actions_at(&self.index, fid, &source_text, line, utf8_col);
+        let suggestions = code_actions_at_with_overlays(
+            &self.index,
+            fid,
+            &source_text,
+            line,
+            utf8_col,
+            &self.open_docs,
+        );
         if suggestions.is_empty() {
             return Some(Vec::new());
         }

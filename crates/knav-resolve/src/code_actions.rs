@@ -39,13 +39,41 @@ pub fn code_actions_at(
     line: u32,
     utf8_col: u32,
 ) -> Vec<CodeActionSuggestion> {
+    code_actions_at_with_overlays(
+        idx,
+        file_id,
+        source_text,
+        line,
+        utf8_col,
+        &FxHashMap::default(),
+    )
+}
+
+/// Like [`code_actions_at`], but `overlays` holds unsaved buffer text for open documents so
+/// cross-file analysis (e.g. an interface member with a default body) never reads stale disk.
+pub fn code_actions_at_with_overlays(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+    line: u32,
+    utf8_col: u32,
+    overlays: &FxHashMap<FileId, String>,
+) -> Vec<CodeActionSuggestion> {
     let Some(file) = idx.get_file(file_id) else {
         return Vec::new();
     };
     let mut actions = Vec::new();
 
     collect_auto_import_actions(idx, file_id, source_text, line, utf8_col, &mut actions);
-    collect_implement_members_action(idx, file_id, source_text, line, utf8_col, &mut actions);
+    collect_implement_members_action(
+        idx,
+        file_id,
+        source_text,
+        line,
+        utf8_col,
+        overlays,
+        &mut actions,
+    );
 
     // Deduplicate identical titles
     let mut seen = FxHashSet::default();
@@ -192,6 +220,7 @@ fn collect_implement_members_action(
     source_text: &str,
     line: u32,
     utf8_col: u32,
+    overlays: &FxHashMap<FileId, String>,
     out: &mut Vec<CodeActionSuggestion>,
 ) {
     let file = idx.file(file_id);
@@ -237,7 +266,10 @@ fn collect_implement_members_action(
         }
     }
 
-    let mut file_text_cache: FxHashMap<FileId, Option<String>> = FxHashMap::default();
+    let mut file_text_cache: FxHashMap<FileId, Option<String>> = overlays
+        .iter()
+        .map(|(fid, text)| (*fid, Some(text.clone())))
+        .collect();
     file_text_cache.insert(file_id, Some(source_text.to_string()));
 
     let cls_end_byte = (cls_decl.full_span.end_byte as usize).min(source_text.len());

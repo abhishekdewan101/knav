@@ -8,8 +8,16 @@ pub fn path_to_uri(path: &Path) -> Option<Uri> {
     } else {
         std::env::current_dir().ok()?.join(path)
     };
-    let s = abs.to_string_lossy();
-    let encoded = percent_encode_path(&s);
+    // Encode the raw OS bytes: `to_string_lossy` would map non-UTF-8 path bytes to U+FFFD and
+    // the URI could never round-trip back to the real path.
+    #[cfg(unix)]
+    let raw: Vec<u8> = {
+        use std::os::unix::ffi::OsStrExt;
+        abs.as_os_str().as_bytes().to_vec()
+    };
+    #[cfg(not(unix))]
+    let raw: Vec<u8> = abs.to_string_lossy().as_bytes().to_vec();
+    let encoded = percent_encode_path(&raw);
     let uri_str = if encoded.starts_with('/') {
         format!("file://{encoded}")
     } else {
@@ -27,21 +35,31 @@ pub fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
     let decoded = percent_decode(rest);
     // Handle Windows drive letter `/C:/...` -> `C:/...`
-    let cleaned = if decoded.len() >= 3
-        && decoded.as_bytes()[0] == b'/'
-        && decoded.as_bytes()[1].is_ascii_alphabetic()
-        && decoded.as_bytes()[2] == b':'
+    let cleaned: &[u8] = if decoded.len() >= 3
+        && decoded[0] == b'/'
+        && decoded[1].is_ascii_alphabetic()
+        && decoded[2] == b':'
     {
         &decoded[1..]
     } else {
-        decoded.as_str()
+        &decoded
     };
-    Some(PathBuf::from(cleaned))
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(PathBuf::from(std::ffi::OsString::from_vec(
+            cleaned.to_vec(),
+        )))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(PathBuf::from(String::from_utf8_lossy(cleaned).into_owned()))
+    }
 }
 
-fn percent_encode_path(s: &str) -> String {
+fn percent_encode_path(s: &[u8]) -> String {
     let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
+    for &b in s {
         let keep = b.is_ascii_alphanumeric()
             || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~');
         if keep {
@@ -53,7 +71,7 @@ fn percent_encode_path(s: &str) -> String {
     out
 }
 
-fn percent_decode(s: &str) -> String {
+fn percent_decode(s: &str) -> Vec<u8> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -70,5 +88,20 @@ fn percent_decode(s: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_paths_round_trip() {
+        use super::*;
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let p = PathBuf::from(OsStr::from_bytes(b"/tmp/knav-\xff\xfe-dir/\x80.kt"));
+        let uri = path_to_uri(&p).unwrap();
+        assert!(!uri.as_str().contains('\u{FFFD}'), "{}", uri.as_str());
+        assert_eq!(uri_to_path(&uri).unwrap(), p);
+    }
 }

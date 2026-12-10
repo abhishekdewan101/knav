@@ -8189,7 +8189,10 @@ public class User {
     )
     .unwrap();
     let kt_src = r#"package com.ex
-class Pinned(@get:JvmName("getPinned") val pinned: Int)
+class Pinned(
+    @get:JvmName("getPinned") val pinned: Int,
+    @get:JvmName(name = "getCount") val count: Int,
+)
 "#;
     std::fs::write(kt.join("Pinned.kt"), kt_src).unwrap();
     let engine = LspEngine::open_workspace(
@@ -8206,6 +8209,12 @@ class Pinned(@get:JvmName("getPinned") val pinned: Int)
     assert!(
         plan_rename(&engine.index, fid, l, c, "locked").is_err(),
         "@get:JvmName accessor on a ctor property must block rename"
+    );
+    // Named-argument form `@get:JvmName(name = "...")` must be recognized too.
+    let (l, c) = pos_in(kt_src, "val count", "count");
+    assert!(
+        plan_rename(&engine.index, fid, l, c, "total").is_err(),
+        "@get:JvmName(name = ...) must block rename"
     );
 }
 
