@@ -458,7 +458,7 @@ struct CachedJarDataRef<'a> {
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 18;
+const CACHE_FORMAT_VERSION: u32 = 19;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -4127,5 +4127,179 @@ mod source_and_stub_tests {
             "{text}"
         );
         assert!(text.contains("var count: Int"), "{text}");
+    }
+
+    // ---- Kotlin @Metadata protobuf field-number regressions (#187, #188, #189) ----
+
+    fn push_varint(buf: &mut Vec<u8>, mut v: u64) {
+        loop {
+            let mut b = (v & 0x7F) as u8;
+            v >>= 7;
+            if v != 0 {
+                b |= 0x80;
+            }
+            buf.push(b);
+            if v == 0 {
+                break;
+            }
+        }
+    }
+
+    fn push_tag(buf: &mut Vec<u8>, field: u32, wire: u8) {
+        push_varint(buf, ((field as u64) << 3) | (wire as u64));
+    }
+
+    fn push_len_delim(buf: &mut Vec<u8>, field: u32, data: &[u8]) {
+        push_tag(buf, field, 2);
+        push_varint(buf, data.len() as u64);
+        buf.extend_from_slice(data);
+    }
+
+    /// Build `@Metadata` with an empty StringTableTypes and a mode-1 (UTF-8 raw) `d1`
+    /// so the protobuf payload round-trips byte-for-byte.
+    fn raw_metadata(
+        kind: i32,
+        payload: &[u8],
+        strings: &[&str],
+    ) -> classfile::RawKotlinMetadata {
+        let mut stream = Vec::new();
+        push_varint(&mut stream, 0); // empty StringTableTypes
+        stream.extend_from_slice(payload);
+        let d1: String = std::iter::once('\0')
+            .chain(stream.iter().map(|&b| char::from_u32(b as u32).unwrap()))
+            .collect();
+        classfile::RawKotlinMetadata {
+            kind,
+            d1: vec![d1],
+            d2: strings.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn type_with_class_name(class_name_idx: u64) -> Vec<u8> {
+        let mut ty = Vec::new();
+        push_tag(&mut ty, 6, 0);
+        push_varint(&mut ty, class_name_idx);
+        ty
+    }
+
+    #[test]
+    fn package_type_table_is_decoded_from_field_30() {
+        // #187: ProtoBuf.Package.type_table = 30 (not 7), so Function/Property
+        // return_type_id (7/9) and receiver_type_id (8/10) resolve for file facades.
+        let strings = ["kotlin/String", "f", "p"];
+        let mut tt = Vec::new();
+        push_len_delim(&mut tt, 1, &type_with_class_name(0));
+
+        let mut f = Vec::new();
+        push_tag(&mut f, 2, 0);
+        push_varint(&mut f, 1); // name = "f"
+        push_tag(&mut f, 7, 0);
+        push_varint(&mut f, 0); // return_type_id
+        push_tag(&mut f, 8, 0);
+        push_varint(&mut f, 0); // receiver_type_id
+
+        let mut p = Vec::new();
+        push_tag(&mut p, 2, 0);
+        push_varint(&mut p, 2); // name = "p"
+        push_tag(&mut p, 9, 0);
+        push_varint(&mut p, 0); // return_type_id
+        push_tag(&mut p, 10, 0);
+        push_varint(&mut p, 0); // receiver_type_id
+
+        let mut pkg = Vec::new();
+        push_len_delim(&mut pkg, 3, &f);
+        push_len_delim(&mut pkg, 4, &p);
+        push_len_delim(&mut pkg, 30, &tt);
+
+        let meta = kotlin_meta::decode_metadata(&raw_metadata(2, &pkg, &strings));
+        assert_eq!(
+            meta.functions[0].return_type.as_deref(),
+            Some("kotlin.String")
+        );
+        assert_eq!(
+            meta.functions[0].receiver_type.as_deref(),
+            Some("kotlin.String")
+        );
+        assert_eq!(
+            meta.properties[0].return_type.as_deref(),
+            Some("kotlin.String")
+        );
+        assert_eq!(
+            meta.properties[0].receiver_type.as_deref(),
+            Some("kotlin.String")
+        );
+    }
+
+    #[test]
+    fn value_parameter_type_id_and_vararg_element_type_use_proto_field_numbers() {
+        // #188: ValueParameter.type_id = 5 (varint) and vararg_element_type = 4 (message).
+        let strings = ["kotlin/Int", "x", "xs", "f"];
+        let mut tt = Vec::new();
+        push_len_delim(&mut tt, 1, &type_with_class_name(0));
+
+        let mut vp_x = Vec::new();
+        push_tag(&mut vp_x, 2, 0);
+        push_varint(&mut vp_x, 1); // name = "x"
+        push_tag(&mut vp_x, 5, 0);
+        push_varint(&mut vp_x, 0); // type_id
+
+        let mut vp_xs = Vec::new();
+        push_tag(&mut vp_xs, 2, 0);
+        push_varint(&mut vp_xs, 2); // name = "xs"
+        push_len_delim(&mut vp_xs, 4, &type_with_class_name(0)); // vararg_element_type
+
+        let mut f = Vec::new();
+        push_tag(&mut f, 2, 0);
+        push_varint(&mut f, 3); // name = "f"
+        push_len_delim(&mut f, 6, &vp_x);
+        push_len_delim(&mut f, 6, &vp_xs);
+
+        let mut pkg = Vec::new();
+        push_len_delim(&mut pkg, 3, &f);
+        push_len_delim(&mut pkg, 30, &tt);
+
+        let meta = kotlin_meta::decode_metadata(&raw_metadata(2, &pkg, &strings));
+        let params = &meta.functions[0].params;
+        assert_eq!(params.len(), 2);
+        assert_eq!(params[0].ty.as_deref(), Some("kotlin.Int"));
+        assert!(!params[0].is_vararg);
+        assert_eq!(params[1].ty.as_deref(), Some("kotlin.Int"));
+        assert!(params[1].is_vararg);
+    }
+
+    #[test]
+    fn property_setter_flags_are_decoded_from_field_8() {
+        // #189: Property.setter_flags = 8 (field 14 is `annotation`).
+        let strings = ["privateSetVar", "publicSetVar"];
+
+        let mut private_set = Vec::new();
+        push_tag(&mut private_set, 11, 0);
+        push_varint(&mut private_set, (3 << 1) | (1 << 8)); // PUBLIC var
+        push_tag(&mut private_set, 8, 0);
+        push_varint(&mut private_set, 1 << 1); // PRIVATE setter
+        push_tag(&mut private_set, 2, 0);
+        push_varint(&mut private_set, 0);
+
+        let mut public_set = Vec::new();
+        push_tag(&mut public_set, 11, 0);
+        push_varint(&mut public_set, (3 << 1) | (1 << 8)); // PUBLIC var
+        push_tag(&mut public_set, 8, 0);
+        push_varint(&mut public_set, 3 << 1); // PUBLIC setter
+        push_tag(&mut public_set, 2, 0);
+        push_varint(&mut public_set, 1);
+
+        let mut pkg = Vec::new();
+        push_len_delim(&mut pkg, 4, &private_set);
+        push_len_delim(&mut pkg, 4, &public_set);
+
+        let meta = kotlin_meta::decode_metadata(&raw_metadata(2, &pkg, &strings));
+        assert!(
+            !meta.properties[0].is_var,
+            "var with private set must not be marked publicly mutable"
+        );
+        assert!(
+            meta.properties[1].is_var,
+            "var with public set must stay mutable"
+        );
     }
 }
