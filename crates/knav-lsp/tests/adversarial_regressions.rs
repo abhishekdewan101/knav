@@ -8301,6 +8301,8 @@ public class User {
 class Holder {
     @get:JvmName("getValue")
     val value: Int = 1
+    @get:[Suppress("unused") JvmName("getCount")]
+    val count: Int = 2
 }
 "#;
     std::fs::write(kt.join("Holder.kt"), kt_src).unwrap();
@@ -8319,6 +8321,12 @@ class Holder {
     assert!(
         plan_rename(&engine.index, fid, l, c, "amount").is_err(),
         "@JvmName accessor used from Java must block rename"
+    );
+    // Grouped annotation with JvmName not first: still recorded.
+    let (l, c) = pos_in(kt_src, "val count", "count");
+    assert!(
+        plan_rename(&engine.index, fid, l, c, "total").is_err(),
+        "grouped @get:[... JvmName] must block rename"
     );
 }
 

@@ -6239,12 +6239,10 @@ fn jvm_name_annotations_for(idx: &WorkspaceIndex, decl: DeclId) -> Vec<String> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for (span, name) in anns {
-        let within_decl =
-            span.start_byte >= d.full_span.start_byte && span.end_byte <= d.full_span.end_byte;
+    for (span, name, owner) in anns {
         // Annotations on primary-constructor parameters are owned by the class: attribute them
         // to the property they immediately precede.
-        let ctor_owned = !within_decl
+        let ctor_owned = *owner == d.parent_idx
             && d.parent_idx.is_some()
             && f
                 .summary
@@ -6253,7 +6251,9 @@ fn jvm_name_annotations_for(idx: &WorkspaceIndex, decl: DeclId) -> Vec<String> {
                 .filter(|n| n.kind == OccKind::DeclName && n.span.start_byte >= span.end_byte)
                 .min_by_key(|n| n.span.start_byte)
                 .is_some_and(|n| n.span == d.name_span);
-        if (within_decl || ctor_owned) && !out.iter().any(|n| n == name) {
+        // Ownership must match exactly: span containment would also claim annotations of
+        // declarations nested inside this property's span.
+        if (*owner == Some(decl.idx) || ctor_owned) && !out.iter().any(|n| n == name) {
             out.push(name.clone());
         }
     }

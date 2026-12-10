@@ -1277,6 +1277,34 @@ fun use(h: Host, o: Other) {
         }
     }
 
+    /// A nested declaration's @JvmName must not be attributed to the enclosing property.
+    #[test]
+    fn jvm_name_annotations_are_attributed_to_their_owner() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Holder {
+    val outer: Any = object {
+        @get:JvmName("getInner")
+        val inner: Int = 1
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let names = |target: &str| -> Vec<String> {
+            let did = (0..idx.file(fid).summary.decls.len())
+                .map(|i| knav_index::DeclId { file: fid, idx: i as u32 })
+                .find(|d| idx.decl(*d).name == target)
+                .unwrap_or_else(|| panic!("missing {target}"));
+            crate::resolve::property_jvm_names(&idx, did)
+        };
+        assert!(names("outer").is_empty(), "outer: {:?}", names("outer"));
+        assert_eq!(names("inner"), vec!["getInner".to_string()]);
+    }
+
     /// `this(prop = ...)` in a secondary constructor must unify with the primary-ctor property.
     #[test]
     fn secondary_ctor_delegation_named_arg_unifies_with_ctor_property() {

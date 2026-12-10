@@ -80,7 +80,7 @@ struct KtCtx<'a> {
     occurrences: Vec<IdentOccurrence>,
     locals: Vec<LocalBinding>,
     smart_casts: Vec<SmartCast>,
-    jvm_name_annotations: Vec<(TextSpan, String)>,
+    jvm_name_annotations: Vec<(TextSpan, String, Option<u32>)>,
 }
 
 impl<'a> KtCtx<'a> {
@@ -2379,19 +2379,14 @@ impl<'a> KtCtx<'a> {
         // Record `@JvmName(...)` while parsing: it pins a JVM accessor name that rename cannot
         // rewrite, and the literal is only reliably available from the buffer being parsed.
         let raw = self.text(node);
-        if annotation_simple_name(raw)
-            .split_whitespace()
-            .any(|t| t == "JvmName")
-        {
-            if let Some(name) = parse_jvm_name_literal(raw) {
-                let span = self.span(node);
-                if !self
-                    .jvm_name_annotations
-                    .iter()
-                    .any(|(s, n)| *s == span && n == &name)
-                {
-                    self.jvm_name_annotations.push((span, name));
-                }
+        for name in jvm_name_literals(raw) {
+            let span = self.span(node);
+            if !self
+                .jvm_name_annotations
+                .iter()
+                .any(|(s, n, _)| *s == span && n == &name)
+            {
+                self.jvm_name_annotations.push((span, name, enclosing));
             }
         }
         let mut c = node.walk();
@@ -3339,7 +3334,49 @@ fn clean_type_text(s: &str) -> String {
     s.trim().replace('\n', " ")
 }
 
-/// Extract the pinned name from `@JvmName("x")` / `@get:JvmName(name = "x")`.
+/// Every `JvmName("...")` pinned name in an annotation's raw text. Scans outside string
+/// literals so `@Suppress("JvmName")` or grouped `@get:[Suppress("x") JvmName("y")]` are handled.
+fn jvm_name_literals(raw: &str) -> Vec<String> {
+    let bytes = raw.as_bytes();
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != q {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            _ => {
+                if raw[i..].starts_with("JvmName")
+                    && (i == 0 || !is_ident(bytes[i - 1]))
+                    && bytes
+                        .get(i + "JvmName".len())
+                        .is_none_or(|b| !is_ident(*b))
+                {
+                    let after = i + "JvmName".len();
+                    if let Some(name) = parse_jvm_name_literal(&raw[after..]) {
+                        if !out.contains(&name) {
+                            out.push(name);
+                        }
+                    }
+                    i = after;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Extract the pinned name from `("x")` / `(name = "x")` following a `JvmName` token.
 fn parse_jvm_name_literal(raw: &str) -> Option<String> {
     let open = raw.find('(')?;
     let after = &raw[open + 1..];

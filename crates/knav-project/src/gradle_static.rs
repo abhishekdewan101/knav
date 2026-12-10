@@ -436,8 +436,7 @@ fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
             if poisoned.contains(name) {
                 continue;
             }
-            let references_poisoned = expr
-                .split(|c: char| !c.is_alphanumeric() && c != '_')
+            let references_poisoned = ident_tokens_outside_strings(expr)
                 .any(|t| poisoned.contains(t));
             if references_poisoned {
                 poisoned.insert(name.clone());
@@ -1864,6 +1863,41 @@ fn regex_nested_arg() -> &'static Regex {
     R.get_or_init(|| Regex::new(r#"\bnested\s*\(\s*["']([^"']+)["']"#).unwrap())
 }
 
+/// Identifier tokens of an expression, skipping string-literal contents.
+fn ident_tokens_outside_strings(expr: &str) -> impl Iterator<Item = &str> {
+    let bytes = expr.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != q {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            _ => {
+                if bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' {
+                    let st = i;
+                    while i < bytes.len()
+                        && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
+                    {
+                        i += 1;
+                    }
+                    tokens.push(&expr[st..i]);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    tokens.into_iter()
+}
+
 fn regex_build_const() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
@@ -2282,13 +2316,13 @@ mod tests {
         let root = tmp.path();
         std::fs::write(
             root.join("settings.gradle.kts"),
-            r#"include(":app", ":qual", ":amb", ":interp", ":groovy", ":trunc", ":concat", ":uni", ":multiline", ":derived")"#,
+            r#"include(":app", ":qual", ":amb", ":interp", ":groovy", ":trunc", ":concat", ":uni", ":multiline", ":derived", ":literal")"#,
         )
         .unwrap();
         std::fs::create_dir_all(root.join("buildSrc/src/main/kotlin")).unwrap();
         std::fs::write(
             root.join("buildSrc/src/main/kotlin/A.kt"),
-            "const val APP_ID = \"org.example\"\nconst val SUFFIX = \".feature\"\nconst val FULL = APP_ID + SUFFIX\nconst val UNI = \"com.exämple\"\nconst val DUP = \"first\"\n",
+            "const val APP_ID = \"org.example\"\nconst val SUFFIX = \".feature\"\nconst val FULL = APP_ID + SUFFIX\nconst val UNI = \"com.exämple\"\nconst val DUP = \"first\"\nconst val DERIVED = DUP + \".x\"\nconst val LITERAL = \"DUP\"\n",
         )
         .unwrap();
         std::fs::write(
@@ -2322,6 +2356,7 @@ mod tests {
                 r#"android { namespace = DERIVED }"#,
                 Some(r#"<manifest package="com.derived.fallback"/>"#),
             ),
+            ("literal", r#"android { namespace = LITERAL }"#, None),
             (
                 "trunc",
                 r#"android { namespace = APP_ID + NOPE }"#,
@@ -2367,6 +2402,11 @@ mod tests {
             ns(":derived").as_deref(),
             Some("com.derived.fallback"),
             "a constant derived from an ambiguous one must not keep an arbitrary value"
+        );
+        assert_eq!(
+            ns(":literal").as_deref(),
+            Some("DUP"),
+            "string-literal content must not count as a constant reference"
         );
         assert_eq!(
             ns(":trunc").as_deref(),
