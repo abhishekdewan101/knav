@@ -2007,14 +2007,7 @@ fn resolve_unqualified_expr(
     }
 
     // 6. Implicit Kotlin stdlib & java.lang binary types / facade functions
-    for pkg in [
-        "kotlin",
-        "kotlin.collections",
-        "kotlin.text",
-        "kotlin.io",
-        "kotlin.ranges",
-        "java.lang",
-    ] {
+    for &pkg in crate::imports::default_import_packages(file.summary.language) {
         let fqn = format!("{pkg}.{}", occ.name);
         if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
             return Some(ResolvedTarget::BinarySymbol {
@@ -2187,7 +2180,7 @@ pub fn resolve_type_target_with_mode(
         }
     }
 
-    for pkg in ["kotlin", "kotlin.collections", "kotlin.text", "java.lang"] {
+    for &pkg in crate::imports::default_import_packages(file.summary.language) {
         let fqn = format!("{pkg}.{simple}");
         if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
             return Some(ResolvedTarget::BinarySymbol {
@@ -2242,7 +2235,7 @@ fn decl_in_unqualified_scope(
     if df.summary.package == file.summary.package {
         return true;
     }
-    if crate::completion::KOTLIN_DEFAULT_IMPORT_PACKAGES.contains(&df.summary.package.as_str()) {
+    if crate::imports::is_default_import_package(&df.summary.package, file.summary.language) {
         return true;
     }
     file.summary.imports.iter().any(|imp| {
@@ -2264,7 +2257,7 @@ fn binary_package_in_unqualified_scope(
     if package == file.summary.package {
         return true;
     }
-    if crate::completion::KOTLIN_DEFAULT_IMPORT_PACKAGES.contains(&package) {
+    if crate::imports::is_default_import_package(package, file.summary.language) {
         return true;
     }
     file.summary
@@ -3278,7 +3271,7 @@ fn infer_root_segment_type(
     // 4b. Default-imported Kotlin stdlib top-level function (`listOf`, `maxOf`, `emptyList`, ...):
     //     `val xs = listOf(1)` must infer `List<T>` even without an explicit import (#46).
     let mut default_hits: Vec<(&knav_binary::BinaryClass, &knav_binary::BinaryMember)> = Vec::new();
-    for pkg in crate::completion::KOTLIN_DEFAULT_IMPORT_PACKAGES {
+    for &pkg in crate::imports::default_import_packages(file.summary.language) {
         default_hits.extend(idx.binary.lookup_facade_member(pkg, seg));
     }
     if !default_hits.is_empty() {
@@ -5648,16 +5641,9 @@ fn resolve_binary_extension(
     }
 
     // Kotlin implicitly imports stdlib packages (`kotlin`, `kotlin.collections`, `kotlin.text`,
-    // `kotlin.io`, `kotlin.ranges`, `kotlin.sequences`) — check them in BOTH Strict and Lenient modes!
+    // `kotlin.io`, `kotlin.ranges`, `kotlin.sequences`, ...) — check them in BOTH Strict and Lenient modes!
     if file.summary.language == knav_syntax::SourceLanguage::Kotlin {
-        for pkg in [
-            "kotlin.collections",
-            "kotlin.text",
-            "kotlin",
-            "kotlin.sequences",
-            "kotlin.ranges",
-            "kotlin.io",
-        ] {
+        for &pkg in crate::imports::KOTLIN_DEFAULT_IMPORT_PACKAGES {
             let hits = idx.binary.lookup_facade_member(pkg, name);
             if let Some((bcls, bmem)) = pick_binary_ext(
                 idx,

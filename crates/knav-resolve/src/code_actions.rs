@@ -1,7 +1,7 @@
 use crate::completion::{
-    KOTLIN_DEFAULT_IMPORT_PACKAGES, compute_import_anchor, is_ident_byte,
-    is_inside_comment_or_plain_string, line_col_to_byte,
+    compute_import_anchor, is_ident_byte, is_inside_comment_or_plain_string, line_col_to_byte,
 };
+use crate::imports::is_default_import_package;
 use crate::resolve::{
     ResolveMode, ResolvedTarget, is_decl_visible_from, resolve_occurrence_with_mode,
     resolve_type_target_with_mode,
@@ -1262,12 +1262,7 @@ fn needs_import(idx: &WorkspaceIndex, file_id: FileId, fqn: &str) -> bool {
     if pkg == file.summary.package {
         return false;
     }
-    if file.summary.language == SourceLanguage::Kotlin
-        && KOTLIN_DEFAULT_IMPORT_PACKAGES.contains(&pkg)
-    {
-        return false;
-    }
-    if file.summary.language == SourceLanguage::Java && pkg == "java.lang" {
+    if is_default_import_package(&pkg, file.summary.language) {
         return false;
     }
     !file

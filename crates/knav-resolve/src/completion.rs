@@ -1,4 +1,5 @@
 use crate::hover::format_decl_signature;
+use crate::imports::{default_import_packages, is_default_import_package};
 use crate::resolve::{
     ResolveMode, ResolvedTarget, collect_receiver_simple_names, enclosing_binary_dispatch_scopes,
     enclosing_extension_receiver, enclosing_instance_type_chain, enclosing_type_chain,
@@ -329,20 +330,6 @@ impl CandidateCollector {
     }
 }
 
-/// Kotlin/JVM packages that are implicitly imported and never need an explicit import.
-pub(crate) const KOTLIN_DEFAULT_IMPORT_PACKAGES: &[&str] = &[
-    "java.lang",
-    "kotlin",
-    "kotlin.annotation",
-    "kotlin.collections",
-    "kotlin.comparisons",
-    "kotlin.io",
-    "kotlin.ranges",
-    "kotlin.sequences",
-    "kotlin.text",
-    "kotlin.jvm",
-];
-
 #[derive(Debug, Clone)]
 pub(crate) struct ImportAnchor {
     pub(crate) insert_line: u32,
@@ -498,12 +485,7 @@ fn make_auto_import_if_needed(
         return None;
     }
     // Implicit Kotlin stdlib / java.lang packages don't need explicit imports
-    if file.summary.language == SourceLanguage::Kotlin
-        && KOTLIN_DEFAULT_IMPORT_PACKAGES.contains(&pkg)
-    {
-        return None;
-    }
-    if file.summary.language == SourceLanguage::Java && pkg == "java.lang" {
+    if is_default_import_package(&pkg, file.summary.language) {
         return None;
     }
     // Already imported explicitly or via wildcard
@@ -3042,14 +3024,7 @@ fn collect_extensions_for_type(
 
     // 3. Binary FileFacade extensions (imported, implicit Kotlin stdlib, or matching prefix with auto-import!)
     let mut imported_pkgs: FxHashSet<&str> = FxHashSet::default();
-    for pkg in [
-        "kotlin",
-        "kotlin.collections",
-        "kotlin.text",
-        "kotlin.sequences",
-        "kotlin.ranges",
-        "kotlin.io",
-    ] {
+    for &pkg in default_import_packages(file.summary.language) {
         imported_pkgs.insert(pkg);
     }
     let mut imported_fqns: FxHashSet<&str> = FxHashSet::default();
@@ -3739,7 +3714,7 @@ fn complete_identifier(
 
     // 4. Implicit Kotlin stdlib builtins & core types / Java java.lang types (rank 2)
     if file.summary.language == SourceLanguage::Kotlin {
-        for pkg in ["kotlin", "kotlin.collections", "kotlin.text"] {
+        for &pkg in default_import_packages(SourceLanguage::Kotlin) {
             if let Some(bcls) = idx.binary.lookup_fqn(&format!("{pkg}.BuiltinsKt")) {
                 for m in &bcls.members {
                     if m.receiver_type.is_none() && matches_query(&m.name, prefix, &prefix_lower) {
@@ -3877,7 +3852,7 @@ fn complete_identifier(
 
         // Kotlin/JVM default-import packages BEFORE the capped global prefix search so
         // `InterruptedException` / `AnnotationTarget` are never truncated out.
-        for pkg in KOTLIN_DEFAULT_IMPORT_PACKAGES {
+        for &pkg in default_import_packages(file.summary.language) {
             for bcls in idx.binary.lookup_package_classes(pkg) {
                 if bcls.simple_name.contains('$') {
                     continue;
@@ -5036,7 +5011,7 @@ fn complete_type_position(
         }
 
         // Kotlin/JVM default-import packages BEFORE the capped global prefix search.
-        for pkg in KOTLIN_DEFAULT_IMPORT_PACKAGES {
+        for &pkg in default_import_packages(file.summary.language) {
             for bcls in idx.binary.lookup_package_classes(pkg) {
                 if bcls.simple_name.contains('$') {
                     continue;

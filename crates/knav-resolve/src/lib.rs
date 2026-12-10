@@ -1,6 +1,7 @@
 pub mod code_actions;
 pub mod completion;
 pub mod hover;
+pub mod imports;
 pub mod references;
 pub mod resolve;
 pub mod semantic_tokens;
@@ -1138,6 +1139,80 @@ fun f() {
                 }) => assert_eq!(m, name, "wrong member at {line}:{col}"),
                 other => panic!("expected binary {name} at {line}:{col}, got {other:?}"),
             }
+        }
+    }
+
+    /// #176: Kotlin default imports (`kotlin.sequences`, `kotlin.comparisons`,
+    /// `kotlin.ranges`, ...) must resolve identically in Strict and Lenient modes.
+    #[test]
+    fn strict_and_lenient_agree_on_kotlin_default_imports() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun f(): Sequence<Int> = sequenceOf(1, 2)
+fun g(xs: List<Int>) = xs.sortedWith(compareBy { it })
+fun h(r: IntRange) = r
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "kotlin.sequences.Sequence",
+                    BinaryClassKind::Interface,
+                    Vec::new(),
+                ),
+                mk_binary_class(
+                    "kotlin.ranges.IntRange",
+                    BinaryClassKind::Class,
+                    Vec::new(),
+                ),
+                mk_binary_class(
+                    "kotlin.sequences.SequencesKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "sequenceOf",
+                        false,
+                        None,
+                        &[("elements", "kotlin.Array<out T>")],
+                        &[true],
+                        "Sequence<T>",
+                    )],
+                ),
+                mk_binary_class(
+                    "kotlin.comparisons.ComparisonsKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "compareBy",
+                        false,
+                        None,
+                        &[("selector", "kotlin.Function1<T, K>")],
+                        &[false],
+                        "Comparator<T>",
+                    )],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for name in ["Sequence", "sequenceOf", "compareBy", "IntRange"] {
+            let occ = idx
+                .file(fid)
+                .summary
+                .occurrences
+                .iter()
+                .find(|o| o.name == name)
+                .unwrap_or_else(|| panic!("missing occurrence {name}"));
+            let strict = resolve_occurrence_with_mode(&idx, fid, occ, ResolveMode::Strict);
+            let lenient = resolve_occurrence_with_mode(&idx, fid, occ, ResolveMode::Lenient);
+            assert!(lenient.is_some(), "{name} must resolve in Lenient mode");
+            assert_eq!(
+                format!("{strict:?}"),
+                format!("{lenient:?}"),
+                "{name}: Strict and Lenient must agree"
+            );
         }
     }
 
