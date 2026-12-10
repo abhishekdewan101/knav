@@ -921,9 +921,126 @@ pub(crate) fn find_enclosing_type_param(
     None
 }
 
+/// Full type written at `occ` (`qualifier_chain` + name).
+fn occurrence_type_expr(occ: &IdentOccurrence) -> TypeExpr {
+    let mut full = occ.qualifier_chain.join(".");
+    if !full.is_empty() {
+        full.push('.');
+    }
+    full.push_str(&occ.name);
+    TypeExpr::parse(&full)
+}
+
+/// Identifier tokens of a type expression, in source order (`Map<K, V>` -> Map, K, V).
+fn type_ident_tokens(raw: &str) -> Vec<String> {
+    const KEYWORDS: &[&str] = &[
+        "out",
+        "in",
+        "suspend",
+        "fun",
+        "vararg",
+        "noinline",
+        "crossinline",
+    ];
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            if !KEYWORDS.contains(&cur.as_str()) {
+                out.push(std::mem::take(&mut cur));
+            } else {
+                cur.clear();
+            }
+        }
+    }
+    if !cur.is_empty() && !KEYWORDS.contains(&cur.as_str()) {
+        out.push(cur);
+    }
+    out
+}
+
+/// End byte of the occurrence run spelling `type_str` at/after `from`, or `from` when the
+/// type cannot be located. Used to skip parameter/return types before the `where` clause.
+fn skip_type_expr_run(
+    occs: &[&IdentOccurrence],
+    from: u32,
+    type_str: &str,
+    allow_supertype_root: bool,
+) -> u32 {
+    let tokens = type_ident_tokens(type_str);
+    let Some(first) = tokens.first() else {
+        return from;
+    };
+    let Some(start_pos) = occs.iter().position(|o| {
+        o.span.start_byte >= from
+            && o.name == first.as_str()
+            && (o.kind == OccKind::TypeRef
+                || (allow_supertype_root && o.kind == OccKind::SupertypeRef))
+    }) else {
+        return from;
+    };
+    let mut pos = start_pos;
+    let mut end = occs[pos].span.end_byte;
+    for tok in &tokens[1..] {
+        let mut j = pos + 1;
+        while j < occs.len()
+            && matches!(occs[j].kind, OccKind::TypeRef | OccKind::AnnotationRef)
+            && occs[j].name != tok.as_str()
+        {
+            j += 1;
+        }
+        if j < occs.len() && occs[j].name == tok.as_str() {
+            end = occs[j].span.end_byte;
+            pos = j;
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+/// Start byte of the receiver type that immediately precedes the declaration name.
+fn receiver_type_ref_start(
+    occs: &[&IdentOccurrence],
+    name_span: TextSpan,
+    receiver_type: &str,
+) -> Option<u32> {
+    let name_pos = occs
+        .iter()
+        .position(|o| o.kind == OccKind::DeclName && o.span == name_span)?;
+    let mut run: Vec<&IdentOccurrence> = Vec::new();
+    let mut i = name_pos;
+    while i > 0 {
+        i -= 1;
+        if matches!(occs[i].kind, OccKind::TypeRef | OccKind::AnnotationRef) {
+            run.push(occs[i]);
+        } else {
+            break;
+        }
+    }
+    run.reverse();
+    let tokens = type_ident_tokens(receiver_type);
+    if tokens.is_empty() || run.len() < tokens.len() {
+        return None;
+    }
+    let tail = &run[run.len() - tokens.len()..];
+    if tail
+        .iter()
+        .zip(tokens.iter())
+        .all(|(o, t)| o.name == t.as_str())
+    {
+        Some(tail[0].span.start_byte)
+    } else {
+        None
+    }
+}
+
 /// Declared upper bounds of type parameter `name` on `decl`, recovered from the existing
-/// summary: bound type references are emitted between this parameter's name span and the next
-/// parameter's span (or the declaration name). Only the root bound is returned.
+/// summary. Kotlin writes the declaration name before `<...>` and before `where`, so the
+/// bound window is derived from the declaration header rather than `name_span`. ALL bounds
+/// are returned (inline, `where T : A, T : B`), in source order.
 fn type_param_upper_bounds(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -935,35 +1052,109 @@ fn type_param_upper_bounds(
         return Vec::new();
     };
     let span = d.type_param_spans[pos].1;
-    let next_start = d
-        .type_param_spans
-        .get(pos + 1)
-        .map(|(_, s)| s.start_byte)
-        .unwrap_or(d.name_span.start_byte);
     let file = idx.file(file_id);
-    let mut best: Option<&IdentOccurrence> = None;
-    for occ in &file.summary.occurrences {
-        if occ.enclosing_decl != Some(decl.idx)
-            || occ.kind != OccKind::TypeRef
-            || occ.span.start_byte <= span.end_byte
-            || occ.span.start_byte >= next_start
+    let occs: Vec<&IdentOccurrence> = file
+        .summary
+        .occurrences
+        .iter()
+        .filter(|o| o.enclosing_decl == Some(decl.idx))
+        .collect();
+
+    let mut bounds: Vec<TypeExpr> = Vec::new();
+    let mut add = |occ: &IdentOccurrence| {
+        if d.type_params.iter().any(|t| t == occ.name.as_ref()) {
+            return;
+        }
+        let te = occurrence_type_expr(occ);
+        if !bounds.contains(&te) {
+            bounds.push(te);
+        }
+    };
+
+    // Inline bounds `<T : Bound, U : Other>`: between this parameter's name and the next
+    // parameter (or the end of the type-parameter list / receiver / declaration name).
+    let inline_end = if let Some((_, next)) = d.type_param_spans.get(pos + 1) {
+        next.start_byte
+    } else if d.kind.is_type() {
+        let mut end = d.full_span.end_byte;
+        for o in &occs {
+            if o.kind == OccKind::SupertypeRef {
+                end = end.min(o.span.start_byte);
+            }
+        }
+        for p in &d.params {
+            end = end.min(p.span.start_byte);
+        }
+        for child in &file.summary.decls {
+            if child.parent_idx == Some(decl.idx) {
+                end = end.min(child.full_span.start_byte);
+            }
+        }
+        end
+    } else if d.modifiers.is_extension {
+        receiver_type_ref_start(&occs, d.name_span, d.receiver_type.as_deref().unwrap_or(""))
+            .unwrap_or(d.name_span.start_byte)
+    } else {
+        d.name_span.start_byte
+    };
+    for o in &occs {
+        if o.kind == OccKind::TypeRef
+            && o.span.start_byte > span.end_byte
+            && o.span.start_byte < inline_end
+        {
+            add(o);
+        }
+    }
+
+    // `where` clause bounds: start after parameter/return types so they cannot be mistaken
+    // for constraint markers.
+    let mut where_start = span.end_byte;
+    for p in &d.params {
+        where_start = where_start.max(p.span.end_byte);
+        if let Some(tr) = &p.type_ref {
+            where_start = where_start.max(skip_type_expr_run(&occs, p.span.end_byte, tr, false));
+        }
+    }
+    if !d.kind.is_type() {
+        if let Some(rt) = &d.return_type {
+            where_start = where_start.max(skip_type_expr_run(&occs, where_start, rt, false));
+        }
+    }
+    let where_end = if d.kind.is_type() {
+        let mut end = d.full_span.end_byte;
+        for child in &file.summary.decls {
+            if child.parent_idx == Some(decl.idx) {
+                end = end.min(child.full_span.start_byte);
+            }
+        }
+        end
+    } else {
+        let mut end = d.full_span.end_byte;
+        for o in &occs {
+            if o.span.start_byte >= where_start
+                && !matches!(o.kind, OccKind::TypeRef | OccKind::AnnotationRef)
+            {
+                end = end.min(o.span.start_byte);
+                break;
+            }
+        }
+        end
+    };
+    let mut marker: Option<&str> = None;
+    for o in &occs {
+        if o.kind != OccKind::TypeRef
+            || o.span.start_byte < where_start
+            || o.span.start_byte >= where_end
         {
             continue;
         }
-        if best.map_or(true, |b| occ.span.start_byte < b.span.start_byte) {
-            best = Some(occ);
+        if d.type_params.iter().any(|t| t == o.name.as_ref()) {
+            marker = Some(o.name.as_ref());
+        } else if marker.is_some() {
+            add(o);
         }
     }
-    best.map(|occ| {
-        let mut full = occ.qualifier_chain.join(".");
-        if !full.is_empty() {
-            full.push('.');
-        }
-        full.push_str(&occ.name);
-        TypeExpr::parse(&full)
-    })
-    .into_iter()
-    .collect()
+    bounds
 }
 
 fn resolve_fqn_target(
@@ -2392,7 +2583,10 @@ pub(crate) fn infer_chain_type_ex(
                         resolved_step = Some((TypeExpr::parse(&d.fqn), true));
                         break;
                     } else if let Some(ref rt) = d.return_type {
-                        resolved_step = Some((substitute_type_params(idx, sup_ty, did, rt), false));
+                        resolved_step = Some((
+                            substitute_type_params(idx, file_id, enclosing, mode, sup_ty, did, rt),
+                            false,
+                        ));
                         break;
                     } else if let Some(inferred) =
                         infer_decl_type_with_mode(idx, did, mode, depth + 1)
@@ -2506,7 +2700,8 @@ pub(crate) fn infer_chain_type_ex(
                     current_type = TypeExpr::parse(&d.fqn);
                     is_type_ref = !seg_is_call;
                 } else if let Some(ref rt) = d.return_type {
-                    let subbed = substitute_type_params(idx, &current_type, did, rt);
+                    let subbed =
+                        substitute_type_params(idx, file_id, enclosing, mode, &current_type, did, rt);
                     current_type = qualify_return_type(idx, did, subbed, mode);
                     is_type_ref = false;
                 } else if let Some(InitExprHint::Chain { segments, .. }) = &d.init_hint {
@@ -3771,6 +3966,9 @@ fn extract_destructured_component_type(
             if let Some(rt) = infer_decl_type_with_mode(idx, comp_did, mode, depth + 1) {
                 return Some(substitute_type_params(
                     idx,
+                    file_id,
+                    enclosing,
+                    mode,
                     &expanded,
                     comp_did,
                     &rt.format(),
@@ -3838,16 +4036,188 @@ fn qualify_return_type(
     ty
 }
 
+/// Record a type-parameter binding, letting the most specific (latest) binding win.
+fn set_type_param_mapping(mapping: &mut Vec<(String, String)>, name: &str, value: String) {
+    if let Some(entry) = mapping.iter_mut().find(|(k, _)| k == name) {
+        entry.1 = value;
+    } else {
+        mapping.push((name.to_string(), value));
+    }
+}
+
+/// Interpret the flat `TypeRef` occurrence run that follows a `SupertypeRef` as the
+/// supertype's top-level type arguments. `DeclSummary::supertypes` strips arguments, so this
+/// is the only argument information available from the summary alone.
+fn recover_supertype_args(
+    flat: &[String],
+    expected: usize,
+    decl_type_params: &[String],
+) -> Vec<String> {
+    if expected == 0 || flat.is_empty() {
+        return Vec::new();
+    }
+    if flat.len() <= expected {
+        return flat.to_vec();
+    }
+    if expected == 1 {
+        // A `where` clause after the supertype contributes extra TypeRefs (`where T : Bound`):
+        // its first name is a type parameter of the declaring type, so keep only the real arg.
+        if decl_type_params.iter().any(|t| t == &flat[1]) {
+            return vec![flat[0].clone()];
+        }
+        // Nested generic argument: `Base<Map<K, V>>` flattens to Map, K, V.
+        return vec![format!("{}<{}>", flat[0], flat[1..].join(", "))];
+    }
+    flat[..expected].to_vec()
+}
+
+/// Direct workspace supertypes of `decl` together with their recovered top-level type
+/// arguments, in declaration order.
+fn direct_supertype_bindings(
+    idx: &WorkspaceIndex,
+    decl: DeclId,
+    mode: ResolveMode,
+) -> Vec<(DeclId, Vec<String>)> {
+    let d = idx.decl(decl);
+    if d.supertypes.is_empty() {
+        return Vec::new();
+    }
+    let file = idx.file(decl.file);
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    let mut saw_decl_name = false;
+    for occ in &file.summary.occurrences {
+        if occ.enclosing_decl != Some(decl.idx) {
+            continue;
+        }
+        match occ.kind {
+            OccKind::SupertypeRef => {
+                let mut full = occ.qualifier_chain.join(".");
+                if !full.is_empty() {
+                    full.push('.');
+                }
+                full.push_str(&occ.name);
+                groups.push((full, Vec::new()));
+                saw_decl_name = false;
+            }
+            OccKind::TypeRef => {
+                // Parameter/body type references after the constructor are not supertype args.
+                if saw_decl_name {
+                    continue;
+                }
+                if let Some((_, args)) = groups.last_mut() {
+                    let mut full = occ.qualifier_chain.join(".");
+                    if !full.is_empty() {
+                        full.push('.');
+                    }
+                    full.push_str(&occ.name);
+                    args.push(full);
+                }
+            }
+            OccKind::DeclName => {
+                if d.params.iter().any(|p| p.span == occ.span) {
+                    saw_decl_name = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for (base, flat) in groups {
+        let Some(ResolvedTarget::WorkspaceDecl(sup)) =
+            resolve_type_target_with_mode(idx, decl.file, &base, d.parent_idx, mode)
+        else {
+            continue;
+        };
+        if !idx.decl(sup).kind.is_type() {
+            continue;
+        }
+        let args = recover_supertype_args(&flat, idx.decl(sup).type_params.len(), &d.type_params);
+        out.push((sup, args));
+    }
+    out
+}
+
+/// Map the type parameters of `target` (a member owner) to concrete arguments by walking
+/// `recv`'s own declaration and its supertype graph. This makes inherited generic member
+/// return types (`Leaf -> Mid<Marker> -> Root<Marker>`) and inner-class outer arguments
+/// (`Outer<Marker>.Inner`) substitutable.
+fn receiver_type_param_mapping(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    recv: &TypeExpr,
+    target: DeclId,
+) -> Option<Vec<(String, String)>> {
+    let expanded = expand_typealias(idx, file_id, recv, enclosing, mode, 0);
+    let Some(ResolvedTarget::WorkspaceDecl(start)) =
+        resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, mode)
+    else {
+        return None;
+    };
+    if !idx.decl(start).kind.is_type() {
+        return None;
+    }
+
+    let mut root_mapping: Vec<(String, String)> = Vec::new();
+    // Enclosing types first (outermost -> innermost), then the receiver's own parameters so
+    // inner declarations shadow outer ones with the same name.
+    let mut ancestors = Vec::new();
+    let mut parent = idx.decl(start).parent_idx;
+    while let Some(pidx) = parent {
+        let pdid = DeclId {
+            file: start.file,
+            idx: pidx,
+        };
+        let p = idx.decl(pdid);
+        if p.kind.is_type() {
+            ancestors.push(pdid);
+        }
+        parent = p.parent_idx;
+    }
+    for anc in ancestors.into_iter().rev() {
+        let ad = idx.decl(anc);
+        if let Some((_, args)) = expanded.outer_args.iter().find(|(h, _)| h == &ad.name) {
+            for (tp, arg) in ad.type_params.iter().zip(args.iter()) {
+                set_type_param_mapping(&mut root_mapping, tp, arg.clone());
+            }
+        }
+    }
+    for (tp, arg) in idx.decl(start).type_params.iter().zip(expanded.args.iter()) {
+        set_type_param_mapping(&mut root_mapping, tp, arg.clone());
+    }
+
+    let mut visited: rustc_hash::FxHashSet<DeclId> = rustc_hash::FxHashSet::default();
+    let mut queue = std::collections::VecDeque::from([(start, root_mapping)]);
+    while let Some((curr, mapping)) = queue.pop_front() {
+        if curr == target {
+            return Some(mapping);
+        }
+        if !visited.insert(curr) {
+            continue;
+        }
+        for (sup, sup_args) in direct_supertype_bindings(idx, curr, mode) {
+            let mut next = mapping.clone();
+            for (tp, arg) in idx.decl(sup).type_params.iter().zip(sup_args.iter()) {
+                let concrete = TypeExpr::parse(arg).substitute(&mapping).format();
+                set_type_param_mapping(&mut next, tp, concrete);
+            }
+            queue.push_back((sup, next));
+        }
+    }
+    None
+}
+
 fn substitute_type_params(
     idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
     recv: &TypeExpr,
     member_did: DeclId,
     raw_ret: &str,
 ) -> TypeExpr {
     let parsed = TypeExpr::parse(raw_ret);
-    if recv.args.is_empty() {
-        return parsed;
-    }
     let member = idx.decl(member_did);
     let mut mapping: Vec<(String, String)> = Vec::new();
     if let Some(parent_idx) = member.parent_idx {
@@ -3855,9 +4225,14 @@ fn substitute_type_params(
             file: member_did.file,
             idx: parent_idx,
         });
-        for (tp, arg) in owner.type_params.iter().zip(recv.args.iter()) {
-            if !mapping.iter().any(|(k, _)| k == tp) {
-                mapping.push((tp.clone(), arg.clone()));
+        if let Some(m) = receiver_type_param_mapping(idx, file_id, enclosing, mode, recv, DeclId {
+            file: member_did.file,
+            idx: parent_idx,
+        }) {
+            mapping = m;
+        } else {
+            for (tp, arg) in owner.type_params.iter().zip(recv.args.iter()) {
+                set_type_param_mapping(&mut mapping, tp, arg.clone());
             }
         }
     }
@@ -3868,11 +4243,11 @@ fn substitute_type_params(
         if ext_recv.simple_base() == recv.simple_base() {
             for (i, arg) in ext_recv.args.iter().enumerate() {
                 let tp = arg.trim();
-                if member.type_params.iter().any(|p| p == tp)
-                    && !mapping.iter().any(|(k, _)| k == tp)
-                {
+                if member.type_params.iter().any(|p| p == tp) {
                     if let Some(actual) = recv.args.get(i) {
-                        mapping.push((tp.to_string(), actual.clone()));
+                        if !mapping.iter().any(|(k, _)| k == tp) {
+                            mapping.push((tp.to_string(), actual.clone()));
+                        }
                     }
                 }
             }

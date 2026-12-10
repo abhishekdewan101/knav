@@ -10,6 +10,9 @@ pub struct TypeExpr {
     pub nullable: bool,
     /// True for JVM/Kotlin array types written with a `[]`/`...` suffix (`String[]`, `int[]`).
     pub is_array: bool,
+    /// Arguments of enclosing qualified segments, outermost first:
+    /// `Outer<A>.Inner<B>` -> `[("Outer", ["A"])]` with `base = "Outer.Inner"`, `args = ["B"]`.
+    pub outer_args: Vec<(String, Vec<String>)>,
 }
 
 impl TypeExpr {
@@ -41,6 +44,7 @@ impl TypeExpr {
                 args: Vec::new(),
                 nullable: true,
                 is_array,
+                outer_args: Vec::new(),
             };
         }
         // Handle Kotlin function types `(A) -> B`, `((A) -> B)?`, `suspend (A) -> B`, or `Receiver.(A) -> B`
@@ -50,6 +54,7 @@ impl TypeExpr {
                 args: Vec::new(),
                 nullable,
                 is_array,
+                outer_args: Vec::new(),
             };
         }
 
@@ -60,6 +65,7 @@ impl TypeExpr {
             let segs = split_top_level_dots(s);
             let mut base_parts = Vec::with_capacity(segs.len());
             let mut last_args = Vec::new();
+            let mut outer_args: Vec<(String, Vec<String>)> = Vec::new();
             for (i, seg) in segs.iter().enumerate() {
                 let is_last = i + 1 == segs.len();
                 if let Some(lt) = seg.find('<') {
@@ -71,8 +77,11 @@ impl TypeExpr {
                         } else {
                             base_parts.push(format!("{head}{tail}"));
                         }
+                        let seg_args = split_top_level_args(&seg[lt + 1..gt]);
                         if is_last && tail.is_empty() {
-                            last_args = split_top_level_args(&seg[lt + 1..gt]);
+                            last_args = seg_args;
+                        } else {
+                            outer_args.push((head.to_string(), seg_args));
                         }
                         continue;
                     }
@@ -84,6 +93,7 @@ impl TypeExpr {
                 args: last_args,
                 nullable,
                 is_array,
+                outer_args,
             };
         }
 
@@ -92,6 +102,7 @@ impl TypeExpr {
             args: Vec::new(),
             nullable,
             is_array,
+            outer_args: Vec::new(),
         }
     }
 
@@ -101,10 +112,47 @@ impl TypeExpr {
 
     /// Format this `TypeExpr` back into canonical Kotlin syntax, preserving nested generic arguments.
     pub fn format(&self) -> String {
-        let mut out = if self.args.is_empty() {
-            self.base.clone()
+        let mut out = if self.outer_args.is_empty() {
+            if self.args.is_empty() {
+                self.base.clone()
+            } else {
+                format!("{}<{}>", self.base, self.args.join(", "))
+            }
         } else {
-            format!("{}<{}>", self.base, self.args.join(", "))
+            // Re-attach recorded enclosing arguments to their matching qualified segments.
+            let segs: Vec<&str> = self.base.split('.').collect();
+            let mut oi = 0usize;
+            let mut parts: Vec<String> = Vec::with_capacity(segs.len());
+            for (i, seg) in segs.iter().enumerate() {
+                let is_last = i + 1 == segs.len();
+                if is_last {
+                    if self.args.is_empty() {
+                        parts.push((*seg).to_string());
+                    } else {
+                        parts.push(format!("{}<{}>", seg, self.args.join(", ")));
+                    }
+                    continue;
+                }
+                let mut matched = None;
+                for j in oi..self.outer_args.len() {
+                    if self.outer_args[j].0 == *seg {
+                        matched = Some(j);
+                        break;
+                    }
+                }
+                if let Some(j) = matched {
+                    let args = &self.outer_args[j].1;
+                    if args.is_empty() {
+                        parts.push((*seg).to_string());
+                    } else {
+                        parts.push(format!("{}<{}>", seg, args.join(", ")));
+                    }
+                    oi = j + 1;
+                } else {
+                    parts.push((*seg).to_string());
+                }
+            }
+            parts.join(".")
         };
         if self.is_array {
             out.push_str("[]");
@@ -116,12 +164,12 @@ impl TypeExpr {
     }
 
     /// Recursively substitute generic type parameters (e.g. `A -> Alpha`, `B -> Beta`)
-    /// in both the base type and nested generic arguments (e.g. `List<B>` -> `List<Beta>`).
+    /// in the base type, top-level arguments, and enclosing-segment arguments.
     pub fn substitute(&self, mapping: &[(String, String)]) -> TypeExpr {
         if mapping.is_empty() {
             return self.clone();
         }
-        if self.args.is_empty() {
+        if self.args.is_empty() && self.outer_args.is_empty() {
             if let Some((_, replacement)) = mapping.iter().find(|(k, _)| k == &self.base) {
                 let mut repl = TypeExpr::parse(strip_variance(replacement));
                 if self.nullable {
@@ -131,31 +179,16 @@ impl TypeExpr {
             }
             return self.clone();
         }
-        let new_args = self
-            .args
-            .iter()
-            .map(|a| {
-                let trimmed = a.trim();
-                let (prefix, inner) = if let Some(rest) = trimmed.strip_prefix("out ") {
-                    ("out ", rest.trim())
-                } else if let Some(rest) = trimmed.strip_prefix("in ") {
-                    ("in ", rest.trim())
-                } else {
-                    ("", trimmed)
-                };
-                let subbed = TypeExpr::parse(inner).substitute(mapping).format();
-                if prefix.is_empty() {
-                    subbed
-                } else {
-                    format!("{prefix}{subbed}")
-                }
-            })
-            .collect();
         TypeExpr {
             base: self.base.clone(),
-            args: new_args,
+            args: substitute_arg_list(&self.args, mapping),
             nullable: self.nullable,
             is_array: self.is_array,
+            outer_args: self
+                .outer_args
+                .iter()
+                .map(|(head, args)| (head.clone(), substitute_arg_list(args, mapping)))
+                .collect(),
         }
     }
 
@@ -168,6 +201,7 @@ impl TypeExpr {
                 args: self.args.clone(),
                 nullable: false,
                 is_array: false,
+                outer_args: Vec::new(),
             });
         }
         let b = self.simple_base();
@@ -226,6 +260,27 @@ impl TypeExpr {
         }
         Some(TypeExpr::parse(recv))
     }
+}
+
+fn substitute_arg_list(args: &[String], mapping: &[(String, String)]) -> Vec<String> {
+    args.iter()
+        .map(|a| {
+            let trimmed = a.trim();
+            let (prefix, inner) = if let Some(rest) = trimmed.strip_prefix("out ") {
+                ("out ", rest.trim())
+            } else if let Some(rest) = trimmed.strip_prefix("in ") {
+                ("in ", rest.trim())
+            } else {
+                ("", trimmed)
+            };
+            let subbed = TypeExpr::parse(inner).substitute(mapping).format();
+            if prefix.is_empty() {
+                subbed
+            } else {
+                format!("{prefix}{subbed}")
+            }
+        })
+        .collect()
 }
 
 fn strip_variance(s: &str) -> &str {
@@ -476,6 +531,7 @@ pub fn infer_stdlib_step(recv: &TypeExpr, member: &str) -> Option<TypeExpr> {
                 args: vec![elem.format()],
                 nullable: false,
                 is_array: false,
+                outer_args: Vec::new(),
             })
         }
         "stateIn" | "asStateFlow" => {
@@ -485,6 +541,7 @@ pub fn infer_stdlib_step(recv: &TypeExpr, member: &str) -> Option<TypeExpr> {
                 args: vec![elem.format()],
                 nullable: false,
                 is_array: false,
+                outer_args: Vec::new(),
             })
         }
         "first" | "firstOrNull" | "last" | "lastOrNull" | "single" | "singleOrNull" | "get"
@@ -502,12 +559,14 @@ pub fn infer_stdlib_step(recv: &TypeExpr, member: &str) -> Option<TypeExpr> {
             args: vec![k.clone()],
             nullable: false,
             is_array: false,
+            outer_args: Vec::new(),
         }),
         "values" => recv.args.get(1).map(|v| TypeExpr {
             base: "Collection".to_string(),
             args: vec![v.clone()],
             nullable: false,
             is_array: false,
+            outer_args: Vec::new(),
         }),
         _ => None,
     }
