@@ -1775,6 +1775,9 @@ pub fn can_rename_at(
                     idx.decl(*did).fqn
                 ));
             }
+            if idx.file(did.file).path.extension().and_then(|e| e.to_str()) == Some("toml") {
+                return Err("Cannot rename version-catalog accessors".to_string());
+            }
             let d = idx.decl(*did);
             if occ.kind == OccKind::MemberCall
                 && occ.name == "copy"

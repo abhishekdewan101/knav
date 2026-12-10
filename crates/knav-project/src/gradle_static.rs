@@ -1,6 +1,6 @@
 use crate::{
-    LibraryEntry, ModelTier, ModuleDep, ModuleId, ModuleInfo, SourceSet, SourceSetKind,
-    WorkspaceModel,
+    BuildScript, CatalogEntryKind, LibraryEntry, ModelTier, ModuleDep, ModuleId, ModuleInfo,
+    SourceSet, SourceSetKind, TextSpan, VersionCatalogEntry, VersionCatalogModel, WorkspaceModel,
 };
 use anyhow::Result;
 use rayon::prelude::*;
@@ -19,6 +19,8 @@ struct VersionCatalog {
     bundles: FxHashMap<String, Vec<String>>,
     /// plugin alias -> plugin id (`[plugins] foo = { id = "com.x.foo" }`)
     plugins: FxHashMap<String, String>,
+    /// Per-file accessor trees persisted into `WorkspaceModel` (libs.* navigation).
+    models: Vec<VersionCatalogModel>,
 }
 
 /// Instant Tier-0 static multi-module Gradle + Android discovery.
@@ -135,6 +137,12 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         );
     }
 
+    let root_module = modules
+        .iter()
+        .find(|m| m.gradle_path == ":")
+        .map(|m| m.id);
+    let build_scripts = discover_build_scripts(root, &modules, root_module);
+
     Ok(WorkspaceModel {
         root: root.to_path_buf(),
         tier: ModelTier::StaticZeroGradle,
@@ -147,7 +155,58 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         visible_modules: Vec::new(),
         module_ranks: Vec::new(),
         reverse_dependents: Vec::new(),
+        build_scripts,
+        version_catalogs: catalog.models.clone(),
     })
+}
+
+/// Collect Gradle Kotlin build scripts (`.kts`) under `root`, excluding build output and
+/// tool caches. Each script is attributed to its deepest containing module so resolution
+/// and visibility behave like the module that owns the script.
+fn discover_build_scripts(
+    root: &Path,
+    modules: &[ModuleInfo],
+    root_module: Option<ModuleId>,
+) -> Vec<BuildScript> {
+    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut out: Vec<BuildScript> = Vec::new();
+    for entry in WalkDir::new(&canonical_root)
+        .max_depth(20)
+        .into_iter()
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            !matches!(
+                name.as_ref(),
+                ".git"
+                    | ".gradle"
+                    | ".idea"
+                    | ".knav"
+                    | "build"
+                    | "target"
+                    | "node_modules"
+                    | ".bench"
+            )
+        })
+        .flatten()
+    {
+        if !entry.file_type().is_file()
+            || entry.path().extension().and_then(|e| e.to_str()) != Some("kts")
+        {
+            continue;
+        }
+        let path = entry.path().to_path_buf();
+        let module_id = modules
+            .iter()
+            .filter(|m| path.starts_with(&m.dir))
+            .max_by_key(|m| m.dir.as_os_str().len())
+            .map(|m| m.id)
+            .or(root_module)
+            .unwrap_or(ModuleId(0));
+        out.push(BuildScript { path, module_id });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out.dedup_by(|a, b| a.path == b.path);
+    out
 }
 
 fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
@@ -928,6 +987,7 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
                 SourceSetKind::Test => "test".to_string(),
                 SourceSetKind::AndroidTest => "androidTest".to_string(),
                 SourceSetKind::TestFixtures => "testFixtures".to_string(),
+                SourceSetKind::BuildScript => "buildScript".to_string(),
             },
             kind,
             source_dirs: Vec::new(),
@@ -1160,6 +1220,7 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
         SourceSetKind::TestFixtures => 1,
         SourceSetKind::Test => 2,
         SourceSetKind::AndroidTest => 3,
+        SourceSetKind::BuildScript => 4,
     });
     out
 }
@@ -1182,7 +1243,7 @@ fn contains_source_file(dir: &Path) -> bool {
             e.file_type().is_file()
                 && matches!(
                     e.path().extension().and_then(|x| x.to_str()),
-                    Some("kt" | "java")
+                    Some("kt" | "kts" | "java")
                 )
         })
 }
@@ -1195,7 +1256,7 @@ fn dir_has_direct_source_file(dir: &Path) -> bool {
         e.path().is_file()
             && matches!(
                 e.path().extension().and_then(|x| x.to_str()),
-                Some("kt" | "java")
+                Some("kt" | "kts" | "java")
             )
     })
 }
@@ -1244,6 +1305,7 @@ fn classify_generated_path(gen_root: &Path, dir: &Path) -> SourceSetKind {
                 }
             }
             SourceSetKind::Main => {}
+            SourceSetKind::BuildScript => {}
         }
     }
     kind
@@ -1513,10 +1575,42 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
         let Ok(text) = std::fs::read_to_string(&toml_path) else {
             continue;
         };
+        let catalog_name = toml_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".versions.toml"))
+            .unwrap_or("libs")
+            .to_string();
+        let line_offsets = line_start_offsets(&text);
+        // (section, alias, line, key byte offset, key byte length)
+        let mut raw_entries: Vec<(Section, String, u32, u32, u32)> = Vec::new();
+        let record_key = |entries: &mut Vec<(Section, String, u32, u32, u32)>,
+                          sec: Section,
+                          alias: &str,
+                          line_no: usize,
+                          line_text: &str,
+                          offsets: &[usize]| {
+            let trimmed_start = line_text.len() - line_text.trim_start().len();
+            let raw_key_len = line_text
+                .trim_start()
+                .split('=')
+                .next()
+                .unwrap_or(alias)
+                .trim()
+                .len();
+            let start = offsets.get(line_no).copied().unwrap_or(0) + trimmed_start;
+            entries.push((
+                sec,
+                alias.to_string(),
+                line_no as u32,
+                start as u32,
+                raw_key_len as u32,
+            ));
+        };
 
         // Pass 1: collect all `[versions]` first so section order never breaks `version.ref`!
         let mut section = Section::None;
-        for line in text.lines() {
+        for (line_no, line) in text.lines().enumerate() {
             let trimmed = strip_toml_comment(line).trim();
             if trimmed.is_empty() {
                 continue;
@@ -1539,6 +1633,14 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
                         .map(|c| c[1].to_string())
                         .or_else(|| re_str.captures(rhs).map(|c| c[1].to_string()));
                     if let Some(id) = id {
+                        record_key(
+                            &mut raw_entries,
+                            Section::Plugins,
+                            &alias,
+                            line_no,
+                            line,
+                            &line_offsets,
+                        );
                         cat.plugins.insert(alias, id);
                     }
                 }
@@ -1546,9 +1648,25 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
             }
             if section == Section::Versions {
                 if let Some(cap) = re_kv.captures(trimmed) {
+                    record_key(
+                        &mut raw_entries,
+                        Section::Versions,
+                        &cap[1],
+                        line_no,
+                        line,
+                        &line_offsets,
+                    );
                     cat.versions.insert(cap[1].to_string(), cap[2].to_string());
                 } else if let Some((lhs, rhs)) = trimmed.split_once('=') {
                     if let Some(rc) = re_req_ver.captures(rhs) {
+                        record_key(
+                            &mut raw_entries,
+                            Section::Versions,
+                            lhs.trim(),
+                            line_no,
+                            line,
+                            &line_offsets,
+                        );
                         cat.versions
                             .insert(lhs.trim().to_string(), rc[1].to_string());
                     }
@@ -1562,7 +1680,12 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
         let mut open_braces = 0i32;
         let mut open_brackets = 0i32;
 
-        let flush_entry = |sec: Section, entry: &str, cat: &mut VersionCatalog| {
+        let lines: Vec<&str> = text.lines().collect();
+        let flush_entry = |sec: Section,
+                           entry: &str,
+                           line_no: usize,
+                           entries: &mut Vec<(Section, String, u32, u32, u32)>,
+                           cat: &mut VersionCatalog| {
             let Some((lhs, rhs)) = entry.split_once('=') else {
                 return;
             };
@@ -1578,6 +1701,14 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
                         let parts: Vec<&str> = inner.split(':').collect();
                         if parts.len() >= 2 {
                             let ver = parts.get(2).map(|s| s.to_string());
+                            record_key(
+                                entries,
+                                sec,
+                                &alias,
+                                line_no,
+                                lines.get(line_no).copied().unwrap_or(""),
+                                &line_offsets,
+                            );
                             cat.libraries
                                 .insert(alias, (parts[0].to_string(), parts[1].to_string(), ver));
                         }
@@ -1601,6 +1732,14 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
                                         .and_then(|c| cat.versions.get(&c[1]).cloned())
                                 })
                                 .or_else(|| re_inline_pref.captures(rhs).map(|c| c[1].to_string()));
+                            record_key(
+                                entries,
+                                sec,
+                                &alias,
+                                line_no,
+                                lines.get(line_no).copied().unwrap_or(""),
+                                &line_offsets,
+                            );
                             cat.libraries.insert(alias, (g, a, ver));
                         }
                     }
@@ -1611,6 +1750,14 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
                         .map(|c| c[1].replace(['-', '_'], "."))
                         .collect();
                     if !members.is_empty() {
+                        record_key(
+                            entries,
+                            sec,
+                            &alias,
+                            line_no,
+                            lines.get(line_no).copied().unwrap_or(""),
+                            &line_offsets,
+                        );
                         cat.bundles.insert(alias, members);
                     }
                 }
@@ -1618,14 +1765,15 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
             }
         };
 
-        for line in text.lines() {
+        let mut accum_line = 0usize;
+        for (line_no, line) in text.lines().enumerate() {
             let trimmed = strip_toml_comment(line).trim();
             if trimmed.is_empty() {
                 continue;
             }
             if open_braces == 0 && open_brackets == 0 && trimmed.starts_with('[') {
                 if !accum.is_empty() {
-                    flush_entry(section, &accum, &mut cat);
+                    flush_entry(section, &accum, accum_line, &mut raw_entries, &mut cat);
                     accum.clear();
                 }
                 section = match trimmed {
@@ -1637,7 +1785,9 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
                 continue;
             }
             if matches!(section, Section::Libraries | Section::Bundles) {
-                if !accum.is_empty() {
+                if accum.is_empty() {
+                    accum_line = line_no;
+                } else {
                     accum.push(' ');
                 }
                 accum.push_str(trimmed);
@@ -1676,17 +1826,81 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
                 if open_braces <= 0 && open_brackets <= 0 {
                     open_braces = 0;
                     open_brackets = 0;
-                    flush_entry(section, &accum, &mut cat);
+                    flush_entry(section, &accum, accum_line, &mut raw_entries, &mut cat);
                     accum.clear();
                 }
             }
         }
         if !accum.is_empty() {
-            flush_entry(section, &accum, &mut cat);
+            flush_entry(section, &accum, accum_line, &mut raw_entries, &mut cat);
         }
+
+        // Materialize the accessor tree for `libs.*` navigation/completion.
+        let mut entries: Vec<VersionCatalogEntry> = Vec::new();
+        for (sec, alias, line, start, len) in raw_entries {
+            let (prefix, kind) = match sec {
+                Section::Versions => ("versions", CatalogEntryKind::Version),
+                // Library accessors live directly under the catalog root (`libs.androidx.core.ktx`).
+                Section::Libraries => ("", CatalogEntryKind::Library),
+                Section::Bundles => ("bundles", CatalogEntryKind::Bundle),
+                Section::Plugins => ("plugins", CatalogEntryKind::Plugin),
+                Section::None | Section::Other => continue,
+            };
+            let value = match kind {
+                CatalogEntryKind::Version => cat.versions.get(&alias).cloned(),
+                CatalogEntryKind::Library => cat.libraries.get(&alias).map(|(g, a, v)| match v {
+                    Some(v) => format!("{g}:{a}:{v}"),
+                    None => format!("{g}:{a}"),
+                }),
+                CatalogEntryKind::Bundle => cat.bundles.get(&alias).map(|b| b.join(", ")),
+                CatalogEntryKind::Plugin => cat.plugins.get(&alias).cloned(),
+            };
+            let mut path = Vec::new();
+            if !prefix.is_empty() {
+                path.push(prefix.to_string());
+            }
+            path.extend(
+                alias
+                    .split('.')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string()),
+            );
+            entries.push(VersionCatalogEntry {
+                path,
+                kind,
+                span: TextSpan {
+                    start_byte: start,
+                    end_byte: start + len,
+                    start_line: line,
+                    start_col: start - line_offsets.get(line as usize).copied().unwrap_or(0) as u32,
+                    end_line: line,
+                    end_col: start - line_offsets.get(line as usize).copied().unwrap_or(0) as u32
+                        + len,
+                },
+                value,
+            });
+        }
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        entries.dedup_by(|a, b| a.path == b.path);
+        cat.models.push(VersionCatalogModel {
+            name: catalog_name,
+            toml_path,
+            entries,
+        });
     }
 
     cat
+}
+
+/// Byte offset of each line start (for TOML key spans).
+fn line_start_offsets(text: &str) -> Vec<usize> {
+    let mut out = vec![0usize];
+    for (i, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            out.push(i + 1);
+        }
+    }
+    out
 }
 
 /// Strip `#` comments from a TOML line only when outside single/double quoted strings.
@@ -3063,5 +3277,95 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
             deps.iter().any(|d| d.target == nav && d.is_api),
             "precompiled script convention plugin deps must be applied: {deps:?}"
         );
+    }
+
+    #[test]
+    fn build_scripts_and_version_catalog_accessors_are_discovered() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::write(root.join("build.gradle.kts"), "plugins {}\n").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "plugins {}\n").unwrap();
+        std::fs::create_dir_all(root.join("app/build/generated/source")).unwrap();
+        std::fs::write(
+            root.join("app/build/generated/source/Ignored.gradle.kts"),
+            "// build output must never be indexed\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("build-logic/src/main/kotlin")).unwrap();
+        std::fs::write(
+            root.join("build-logic/src/main/kotlin/convention.gradle.kts"),
+            "package com.ex\n",
+        )
+        .unwrap();
+
+        let toml = r#"[versions]
+kotlin = "2.0.0"
+
+[libraries]
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "kotlin" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "kotlin" }
+"#;
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::write(root.join("gradle/libs.versions.toml"), toml).unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let canon_root = std::fs::canonicalize(root).unwrap();
+        let scripts: Vec<String> = model
+            .build_scripts
+            .iter()
+            .map(|b| {
+                b.path
+                    .strip_prefix(&canon_root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        assert!(scripts.contains(&"app/build.gradle.kts".to_string()), "{scripts:?}");
+        assert!(scripts.contains(&"settings.gradle.kts".to_string()), "{scripts:?}");
+        assert!(
+            scripts.contains(&"build-logic/src/main/kotlin/convention.gradle.kts".to_string()),
+            "{scripts:?}"
+        );
+        assert!(
+            !scripts.iter().any(|s| s.contains("/build/")),
+            "build output must be excluded: {scripts:?}"
+        );
+
+        assert_eq!(model.version_catalogs.len(), 1);
+        let cat = &model.version_catalogs[0];
+        assert_eq!(cat.name, "libs");
+        let paths: Vec<Vec<String>> = cat.entries.iter().map(|e| e.path.clone()).collect();
+        assert!(paths.contains(&vec!["versions".into(), "kotlin".into()]));
+        assert!(paths.contains(&vec![
+            "androidx".into(),
+            "core".into(),
+            "ktx".into()
+        ]));
+        assert!(paths.contains(&vec![
+            "plugins".into(),
+            "android".into(),
+            "application".into()
+        ]));
+        let lib = cat
+            .entries
+            .iter()
+            .find(|e| e.path == ["androidx", "core", "ktx"])
+            .unwrap();
+        assert_eq!(lib.value.as_deref(), Some("androidx.core:core-ktx:2.0.0"));
+        assert_eq!(
+            &toml[lib.span.start_byte as usize..lib.span.end_byte as usize],
+            "androidx-core-ktx"
+        );
+        let plugin = cat
+            .entries
+            .iter()
+            .find(|e| e.path == ["plugins", "android", "application"])
+            .unwrap();
+        assert_eq!(plugin.value.as_deref(), Some("com.android.application"));
     }
 }

@@ -6056,4 +6056,173 @@ fun useH() {
         }
     }
 
+    /// #137: `libs.*` accessors resolve to the version-catalog TOML, hover shows coordinates,
+    /// and member completion works in both `.kts` build scripts and regular `.kt` files.
+    #[test]
+    fn version_catalog_accessors_resolve_hover_and_complete() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")
+").unwrap();
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        let toml = r#"[versions]
+kotlin = "2.0.0"
+
+[libraries]
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "kotlin" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "kotlin" }
+"#;
+        std::fs::write(root.join("gradle/libs.versions.toml"), toml).unwrap();
+
+        let build_script = root.join("app/build.gradle.kts");
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/ex")).unwrap();
+        let build_src = r#"plugins {
+    alias(libs.plugins.android.application)
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+}
+"#;
+        std::fs::write(&build_script, build_src).unwrap();
+        let kt_src = "package com.ex
+val ktx = libs.androidx.core.ktx
+";
+        let kt = root.join("app/src/main/kotlin/com/ex/Use.kt");
+        std::fs::write(&kt, kt_src).unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&build_script).expect("build script indexed");
+
+        let target = resolve_occ(
+            &idx,
+            fid,
+            "application",
+            None,
+            Some("libs"),
+            0,
+            ResolveMode::Strict,
+        )
+        .expect("libs.plugins.android.application must resolve");
+        let ResolvedTarget::WorkspaceDecl(plugin_did) = target else {
+            panic!("expected workspace decl, got {target:?}");
+        };
+        assert_eq!(idx.decl(plugin_did).fqn, "libs.plugins.android.application");
+        assert_eq!(
+            idx.file(plugin_did.file).path,
+            std::fs::canonicalize(root.join("gradle/libs.versions.toml")).unwrap()
+        );
+        let key = &toml[idx.decl(plugin_did).name_span.start_byte as usize
+            ..idx.decl(plugin_did).name_span.end_byte as usize];
+        assert_eq!(key, "android-application");
+
+        let (line, col) = occ_pos(&idx, fid, "ktx", None, Some("libs"), 0);
+        let hover = hover_at(&idx, fid, line, col).expect("hover on catalog library");
+        assert!(
+            hover.markdown.contains("androidx.core:core-ktx:2.0.0"),
+            "hover must show coordinates: {}",
+            hover.markdown
+        );
+
+        let labels = complete_after_marker(
+            &idx,
+            "build.gradle.kts",
+            "dependencies {
+    implementation(libs.)
+}
+",
+            "libs.",
+        );
+        assert!(labels.iter().any(|l| l == "androidx"), "{labels:?}");
+        let labels = complete_after_marker(&idx, "Use.kt", "val x = libs.plugins.
+", "libs.plugins.");
+        assert!(labels.iter().any(|l| l == "android"), "{labels:?}");
+
+        let (line, col) = occ_pos(&idx, fid, "libs", None, None, 0);
+        assert!(
+            can_rename_at(&idx, fid, line, col).is_err(),
+            "catalog accessors must never be renamed"
+        );
+    }
+
+    /// #135: declarations from build-logic Kotlin sources are navigable from a
+    /// `build.gradle.kts` script, and references are found across `.kts` and `.kt` files.
+    #[test]
+    fn build_script_references_resolve_to_build_logic_sources() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")
+").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/ex")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "plugins {}
+").unwrap();
+        std::fs::create_dir_all(root.join("build-logic/src/main/kotlin/com/ex")).unwrap();
+        std::fs::write(root.join("build-logic/build.gradle.kts"), "plugins {}
+").unwrap();
+        std::fs::write(
+            root.join("build-logic/src/main/kotlin/com/ex/Constants.kt"),
+            "package com.ex
+
+const val APP_ID = \"com.ex.app\"
+",
+        )
+        .unwrap();
+        let script = root.join("build.gradle.kts");
+        std::fs::write(
+            &script,
+            "import com.ex.APP_ID
+
+val applicationId = APP_ID
+",
+        )
+        .unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&script).expect("build script indexed");
+        let target = resolve_occ(
+            &idx,
+            fid,
+            "APP_ID",
+            Some(knav_syntax::OccKind::SimpleRef),
+            None,
+            0,
+            ResolveMode::Strict,
+        )
+        .expect("APP_ID from build-logic must resolve in build.gradle.kts");
+        let ResolvedTarget::WorkspaceDecl(did) = target else {
+            panic!("expected workspace decl, got {target:?}");
+        };
+        assert_eq!(idx.decl(did).fqn, "com.ex.APP_ID");
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "APP_ID",
+            Some(knav_syntax::OccKind::SimpleRef),
+            None,
+            0,
+        );
+        let refs = find_references(&idx, fid, line, col, true);
+        assert!(
+            refs.iter().any(|r| r.file_id == fid),
+            "references must include the build script: {refs:?}"
+        );
+    }
 }

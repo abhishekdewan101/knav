@@ -1933,6 +1933,13 @@ fn resolve_unqualified_expr(
         }
     }
 
+    // 1c. Version-catalog accessor root (`libs`) when no local binding shadows it.
+    if occ.qualifier_chain.is_empty() {
+        if let Some(root) = version_catalog_root_decl(idx, &occ.name) {
+            return Some(ResolvedTarget::WorkspaceDecl(root));
+        }
+    }
+
     // Type parameter used as an expression receiver (`T::class`, `T::class.java`): locals win
     // above, but a type parameter beats member/import lookup.
     if matches!(occ.kind, OccKind::SimpleRef) {
@@ -2323,6 +2330,26 @@ pub fn resolve_type_target(
     resolve_type_target_with_mode(idx, file_id, type_name, enclosing, ResolveMode::Lenient)
 }
 
+/// Root declaration of a synthesized version-catalog accessor tree (`libs`), when a catalog
+/// with that name exists in the workspace.
+fn version_catalog_root_decl(idx: &WorkspaceIndex, name: &str) -> Option<DeclId> {
+    let cat = idx
+        .project
+        .version_catalogs
+        .iter()
+        .find(|c| c.name == name)?;
+    let fid = idx.file_id_for_path(&cat.toml_path)?;
+    let file = idx.file(fid);
+    file.summary
+        .decls
+        .iter()
+        .position(|d| d.parent_idx.is_none() && d.name == cat.name)
+        .map(|i| DeclId {
+            file: fid,
+            idx: i as u32,
+        })
+}
+
 pub fn resolve_type_target_with_mode(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -2342,6 +2369,14 @@ pub fn resolve_type_target_with_mode(
                 name: simple.to_string(),
                 span,
             });
+        }
+    }
+
+    // Version-catalog accessor roots (`libs`, or a custom `<name>.versions.toml` catalog) are
+    // synthesized as objects in the catalog TOML file, independent of the caller's package.
+    if !clean.base.contains('.') && clean.args.is_empty() {
+        if let Some(root) = version_catalog_root_decl(idx, simple) {
+            return Some(ResolvedTarget::WorkspaceDecl(root));
         }
     }
 

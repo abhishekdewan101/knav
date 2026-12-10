@@ -9871,25 +9871,21 @@ fn watched_files_dynamic_registration_request() {
             GlobPattern::Relative(_) => panic!("expected a string glob pattern"),
         })
         .collect();
-    for ext in ["kt", "java", "xml"] {
+    for ext in ["kt", "kts", "java", "xml"] {
         assert!(
             patterns.iter().any(|p| p == &format!("**/*.{ext}")),
-            "watchers must cover Kotlin, Java and XML as separate patterns: {patterns:?}"
+            "watchers must cover Kotlin, Kotlin scripts, Java and XML as separate patterns: {patterns:?}"
         );
     }
     assert!(
         !patterns.iter().any(|p| p.contains('{') || p.contains('}')),
         "brace expansion is not guaranteed by LSP client globs: {patterns:?}"
     );
-    assert!(
-        !patterns.iter().any(|p| p.contains("kts")),
-        "Gradle scripts are not indexed workspace sources: {patterns:?}"
-    );
 }
 
 /// Watched-file events must be scoped exactly like startup discovery: `.kts` Gradle
-/// scripts and files under `build/` that are not declared generated source roots never
-/// enter the index, while real source files still do.
+/// scripts under the workspace root are indexed, while files under `build/` that are not
+/// declared generated source roots never enter the index.
 #[test]
 fn watched_files_only_index_workspace_sources() {
     let tmp = tempdir().unwrap();
@@ -9910,7 +9906,7 @@ fn watched_files_only_index_workspace_sources() {
     )
     .unwrap();
 
-    // `.kts` below a real source dir: rejected by extension, not just by location.
+    // `.kts` below a real source dir: a Kotlin script, admitted as a build script.
     let gradle_script = kt.join("scripts.kts");
     std::fs::write(&gradle_script, "val scriptOnly = 1\n").unwrap();
     // Build output outside the declared source/generated roots: rejected by location.
@@ -9918,6 +9914,8 @@ fn watched_files_only_index_workspace_sources() {
     std::fs::create_dir_all(&build_dir).unwrap();
     let build_output = build_dir.join("Built.kt");
     std::fs::write(&build_output, "package com.ex\nclass BuiltOnly\n").unwrap();
+    let build_script_output = build_dir.join("Generated.gradle.kts");
+    std::fs::write(&build_script_output, "val generated = 1\n").unwrap();
 
     engine.handle_watched_files(DidChangeWatchedFilesParams {
         changes: vec![
@@ -9929,16 +9927,24 @@ fn watched_files_only_index_workspace_sources() {
                 uri: path_to_uri(&build_output).unwrap(),
                 typ: FileChangeType::CREATED,
             },
+            FileEvent {
+                uri: path_to_uri(&build_script_output).unwrap(),
+                typ: FileChangeType::CREATED,
+            },
         ],
     });
 
     assert!(
-        engine.index.file_id_for_path(&gradle_script).is_none(),
-        ".kts must never be indexed by the watcher"
+        engine.index.file_id_for_path(&gradle_script).is_some(),
+        ".kts under a workspace source root must be indexed"
     );
     assert!(
         engine.index.file_id_for_path(&build_output).is_none(),
         "build output outside declared source roots must not be indexed"
+    );
+    assert!(
+        engine.index.file_id_for_path(&build_script_output).is_none(),
+        "build-script output under build/ must not be indexed"
     );
     assert!(engine.index.search_symbols("BuiltOnly", 10).is_empty());
 
@@ -10052,4 +10058,75 @@ fn watched_files_deleted_preserves_open_document_overlay() {
     });
     assert!(engine.open_docs.is_empty());
     assert!(engine.index.file_id_for_path(&a_kt).is_none());
+}
+
+/// #137: `libs.*` accessors in a Gradle `.kts` script are navigable through the LSP:
+/// go-to-definition lands on the alias key in `gradle/libs.versions.toml` and hover shows
+/// the resolved coordinates.
+#[test]
+fn version_catalog_accessors_are_navigable_from_gradle_kts() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("gradle")).unwrap();
+    std::fs::write(
+        root.join("gradle/libs.versions.toml"),
+        "[versions]\nkotlin = \"2.0.0\"\n\n[libraries]\nandroidx-core-ktx = { group = \"androidx.core\", name = \"core-ktx\", version.ref = \"kotlin\" }\n\n[plugins]\nandroid-application = { id = \"com.android.application\", version.ref = \"kotlin\" }\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    let script = root.join("app/build.gradle.kts");
+    let src = "plugins {\n    alias(libs.plugins.android.application)\n}\n\ndependencies {\n    implementation(libs.androidx.core.ktx)\n}\n";
+    std::fs::write(&script, src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&std::fs::canonicalize(&script).unwrap()).unwrap();
+    let line_no = src.lines().position(|l| l.contains("android.application")).unwrap() as u32;
+    let line = src.lines().nth(line_no as usize).unwrap();
+    let col = line.find("application").unwrap() as u32;
+
+    let def = engine
+        .handle_definition(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(line_no, col),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("definition on libs.plugins.android.application");
+    let GotoDefinitionResponse::Scalar(loc) = def else {
+        panic!("expected a single location, got {def:?}");
+    };
+    assert!(
+        loc.uri.as_str().ends_with("gradle/libs.versions.toml"),
+        "definition must open the version catalog, got {}",
+        loc.uri.as_str()
+    );
+
+    let hover = engine
+        .handle_hover(HoverParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position: Position::new(line_no, col),
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .expect("hover on catalog plugin accessor");
+    let HoverContents::Markup(markup) = hover.contents else {
+        panic!("expected markdown hover");
+    };
+    assert!(
+        markup.value.contains("com.android.application"),
+        "hover must show the plugin id: {}",
+        markup.value
+    );
 }
