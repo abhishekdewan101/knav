@@ -33,11 +33,11 @@ knav-cli  ──► knav-lsp ──► knav-resolve ──► knav-index ──�
 | --- | --- | --- |
 | `knav-project` | `crates/knav-project` | Tier-0 static Gradle discovery (`gradle_static.rs`: Kotlin & Groovy DSL, `libs.versions.toml` with quoted brackets/hashes + out-of-order sections + `[bundles]`, `projects.*` accessors, `includeBuild`, namespaces), Tier-1 `.knav/project.json` loader (`json_model.rs`), Android SDK & Gradle cache JAR/AAR discovery (`sdk.rs`, excluding KMP metadata-only `-all.jar` archives and selecting largest primary JAR deterministically), and precomputed O(1) `module_ranks`. |
 | `knav-android` | `crates/knav-android` | Parallel `roxmltree` + filesystem indexer for `res/` (`strings`, `colors`, `drawables`, `layouts`/`@+id`, `dimens`, `styles`, etc.) with UTF-8-safe preview truncation, strict/non-transitive namespace lookup, and live `didSave`/`didChangeWatchedFiles` XML re-indexing. |
-| `knav-binary` | `crates/knav-binary` | Pure-Rust JVMS Ch. 4 `.class` bytecode reader (`classfile.rs`), Kotlin `@Metadata` BitEncoding + protobuf decoder (`kotlin_meta.rs`, decoding `ValueParameter` names/defaults/value-class types, `Constructor` params, `param_count` for overload scoring, `FileFacade` top-level/extension functions & properties, AND non-static member extensions like `RowScope.weight` / `BoxScope.align`), `.jar`/`.aar` (`classes.jar`) indexer with `postcard` disk cache (`CACHE_FORMAT_VERSION = 18`), O(log N) prefix indexes (`sorted_classes`, `sorted_facade_members`), `lookup_member_extensions_on`, and `*-sources.jar` / Kotlin stub materializer. |
+| `knav-binary` | `crates/knav-binary` | Pure-Rust JVMS Ch. 4 `.class` bytecode reader (`classfile.rs`), Kotlin `@Metadata` BitEncoding + protobuf decoder (`kotlin_meta.rs`, decoding `ValueParameter` names/defaults/value-class types, `Constructor` params, `param_count` for overload scoring, `FileFacade` top-level/extension functions & properties, AND non-static member extensions like `RowScope.weight` / `BoxScope.align`), `.jar`/`.aar` (`classes.jar`) indexer with `postcard` disk cache (`CACHE_FORMAT_VERSION = 20`), O(log N) prefix indexes (`sorted_classes`, `sorted_facade_members`), `lookup_member_extensions_on`, and `*-sources.jar` / Kotlin stub materializer. |
 | `knav-syntax` | `crates/knav-syntax` | Parallel Tree-sitter CST extractors (`kotlin.rs` using `brokk-tree-sitter-kotlin`, `java.rs` using `tree-sitter-java`) emitting `ParsedFileSummary` (`decls`, `occurrences`, `locals`, `smart_casts`, `has_non_ascii`), plus compile-time validation test `zed_kotlin_highlights_query_compiles_cleanly` for `editors/zed-extension/languages/kotlin/highlights.scm`. |
-| `knav-index` | `crates/knav-index` | `WorkspaceIndex` holding `files`, `path_to_file`, `fqn_to_decls`, `name_to_decls`, `pkg_to_decls`, `extension_by_name`, `members_by_parent`, `subtypes_by_super` (including import-aliased & typealias supertypes), O(1) `FxHashSet<FileId>` inverted posting lists (`ident_to_files`, `alias_to_files`), persistent `.knav/cache/workspace_files.bin` (`WORKSPACE_CACHE_VERSION = 18`), `canonicalize_best_effort`, and clean incremental `update_file`/`remove_file` (with full cleanup in `remove_file_from_tables`). |
+| `knav-index` | `crates/knav-index` | `WorkspaceIndex` holding `files`, `path_to_file`, `fqn_to_decls`, `name_to_decls`, `pkg_to_decls`, `extension_by_name`, `members_by_parent`, `subtypes_by_super` (including import-aliased & typealias supertypes), O(1) `FxHashSet<FileId>` inverted posting lists (`ident_to_files`, `alias_to_files`), persistent `.knav/cache/workspace_files.bin` (`WORKSPACE_CACHE_VERSION = 20`), `canonicalize_best_effort`, and clean incremental `update_file`/`remove_file` (with full cleanup in `remove_file_from_tables`). |
 | `knav-resolve` | `crates/knav-resolve` | `ResolveMode::{Lenient, Strict}` semantic resolver (`resolve.rs`), `TypeExpr` arrow-safe generic parser/formatter/substitutor + stdlib reactive steps (`types.rs`), semantically verified `find_references`, `find_implementations`, `call_hierarchy_{incoming,outgoing}`, `type_hierarchy_{supertypes,subtypes}`, KMP `expect`/`actual` unification, shared `can_rename_at`, `plan_rename` (`references.rs`), `hover_at`/`inlay_hints_with_source` (inferred types + positional param hints, `hover.rs`), `complete_at` autocomplete engine (fuzzy/camelCase, type-position, expected-type, trailing-lambda & `override` stubs, `completion.rs`), `signature_help_at` (`signature_help.rs`), `code_actions_at` (auto-import & implement missing members, `code_actions.rs`), and LSP 3.17 `collect_semantic_tokens` (`semantic_tokens.rs`). |
-| `knav-lsp` | `crates/knav-lsp` | Transport-independent `LspEngine` + `lsp-server` stdio loop (`lib.rs`, including `completion`, `signatureHelp`, `codeAction`, and `inlayHint`), URI codec (`uri.rs`), bidirectional UTF-16↔UTF-8 codec + `LineIndex` (`utf16.rs`), E2E tests (`tests/lsp_e2e.rs`), and 60-test adversarial/LSP regression suite (`tests/adversarial_regressions.rs`). |
+| `knav-lsp` | `crates/knav-lsp` | Transport-independent `LspEngine` + `lsp-server` stdio loop (`lib.rs`, including `completion`, `signatureHelp`, `codeAction`, and `inlayHint`), URI codec (`uri.rs`), bidirectional UTF-16↔UTF-8 codec + `LineIndex` (`utf16.rs`), E2E tests (`tests/lsp_e2e.rs`), and 90-test adversarial/LSP regression suite (`tests/adversarial_regressions.rs`). |
 | `knav-cli` | `crates/knav-cli` | `knav` CLI binary (`serve`, `--stdio`, `inspect`, `index`, `stats`, `bench --gate`, `verify`, `gen-synth`). |
 | Zed Extension & Highlighting | `editors/zed-extension/`, `editors/zed/`, `scripts/install-zed-highlights.sh` | Upgraded Tree-sitter `highlights.scm` (Kotlin + Gradle KTS), `semantic_token_rules.json` (Jetpack Compose `@Composable` magenta/pink, `suspend`, extensions, Android `R.*`, mutable `var` underline, `@Deprecated` strikethrough, smart casts, named args), and installer script into Zed's installed extensions directory. |
 
@@ -55,7 +55,7 @@ knav-cli  ──► knav-lsp ──► knav-resolve ──► knav-index ──�
 - In `Strict` mode:
   - Never perform global workspace-wide fallback across unrelated types/packages.
   - Preserve `LocalVar` / `Property` identity on `operator fun invoke` calls (`localGreeter("a")` stays bound to `localGreeter` so `references`/`rename` unify cleanly; `resolve_named_arg_target` still resolves `invoke` on `LocalVar`/`Property` for named arguments like `g(greeting = "hi")`).
-  - Only match extensions that are in enclosing dispatch scope, explicitly/wildcard imported, same-package, or implicit Kotlin stdlib (`kotlin.*`, `kotlin.collections.*`, `kotlin.text.*`, `kotlin.sequences.*`, `kotlin.ranges.*`, `kotlin.io.*`).
+  - Only match extensions that are in enclosing dispatch scope, explicitly/wildcard imported, same-package, or implicit Kotlin stdlib (the single default-import list in `crates/knav-resolve/src/imports.rs`).
 
 ### 3.2 Rename Safety & `prepareRename` / `rename` Parity
 - Both `LspEngine::handle_prepare_rename` and `plan_rename` call **`knav_resolve::can_rename_at`**. Never duplicate admissibility checks between them.
@@ -106,8 +106,8 @@ knav-cli  ──► knav-lsp ──► knav-resolve ──► knav-index ──�
 - **Symlink safety:** Always use `canonicalize_best_effort(path)` (never raw `std::fs::canonicalize`) so unsaved new files, deleted files, and macOS `/var` → `/private/var` symlinks match reliably (including Android XML `didSave`).
 - **O(1) ASCII fast-path:** When `!ParsedFileSummary.has_non_ascii`, `lsp_pos_to_utf8` and `span_to_lsp_range` return in O(1) with zero disk reads. For non-ASCII files, batch handlers cache `utf16::LineIndex` per file per request.
 - **Disk cache versioning (MANDATORY on schema/extractor changes):**
-  - Bump **`WORKSPACE_CACHE_VERSION`** (currently **`18`**) in `crates/knav-index/src/lib.rs` whenever ANY serialized struct in `knav-syntax::model` OR the syntax extraction output changes.
-  - Bump **`CACHE_FORMAT_VERSION`** (currently **`18`**) in `crates/knav-binary/src/lib.rs` whenever ANY serialized struct in `knav-binary` OR bytecode/metadata decoding changes.
+  - Bump **`WORKSPACE_CACHE_VERSION`** (currently **`20`**) in `crates/knav-index/src/lib.rs` whenever ANY serialized struct in `knav-syntax::model` OR the syntax extraction output changes. `load_file_cache` also rejects trailing bytes (`postcard::take_from_bytes`), so a layout mismatch can never silently decode.
+  - Bump **`CACHE_FORMAT_VERSION`** (currently **`20`**) in `crates/knav-binary/src/lib.rs` whenever ANY serialized struct in `knav-binary` OR bytecode/metadata decoding changes.
 
 ---
 
@@ -142,6 +142,9 @@ chmod +x "$HOME/.local/bin/knav" /opt/homebrew/bin/knav
 ### Kotlin `@Metadata` Protobuf (`crates/knav-binary/src/kotlin_meta.rs`)
 Double-check field numbers against official `org.jetbrains.kotlin.metadata` (`metadata.proto`):
 - `Function` / `Property`: `old_flags = 1`, `name = 2` (NOT `6`!), `return_type = 3`, `return_type_id = 7` (`Function`) / `9` (`Property`), `receiver_type = 5`, `receiver_type_id = 8` (`Function`) / `10` (`Property`), `value_parameter = 6` (`Function`).
+- `Package` / `Class`: `type_table = 30` (NEVER `7`).
+- `ValueParameter`: `type = 3`, `vararg_element_type = 4` (message), `type_id = 5` (varint), `vararg_element_type_id = 6`.
+- `Property`: `getter_flags = 7`, `setter_flags = 8` (field `14` is `annotation`, NOT setter flags).
 - `Type`: `argument = 2`, `nullable = 3`, `class_name = 6`, `type_parameter_name = 9`.
 - `FileFacade` overloads (e.g. `Int.dp`, `Float.dp`, `Double.dp`) and `k=4` multi-file facades: always store overloads as `Vec<...>` and score by `(arity_diff, recv_rank)`; never synthesize a `Composer` receiver on top-level `@Composable val` properties.
 
@@ -153,7 +156,7 @@ Double-check field numbers against official `org.jetbrains.kotlin.metadata` (`me
 
 ## 5. Known Boundaries & High-Value Future Work
 
-`knav` has passed 8 full adversarial review rounds (reaching **0 Critical** findings in Round 8, 98 tests, 87.01% resolution on `nowinandroid`, 100% on `synth250`). If you pick this repo up later, here are the highest-leverage next improvements:
+`knav` has passed 8 full adversarial review rounds (reaching **0 Critical** findings in Round 8, 268 tests, 87.01% resolution on `nowinandroid`, 100% on `synth250`). If you pick this repo up later, here are the highest-leverage next improvements:
 
 1. **Binary lambda-receiver decoding in `kotlin_meta.rs`:**
    - Currently `enclosing_binary_dispatch_scopes` in `crates/knav-resolve/src/resolve.rs` maps standard Compose DSL builders (`Row`, `Column`, `Box`, `LazyColumn`, `AnimatedVisibility`, etc.) plus workspace receiver-lambda functions and `apply`/`run`.
@@ -173,8 +176,8 @@ Double-check field numbers against official `org.jetbrains.kotlin.metadata` (`me
 
 ### Fast inner loop
 ```bash
-cargo test --workspace                                      # All 98 unit, E2E, completion, and adversarial tests
-cargo test -p knav-lsp --test adversarial_regressions       # 60-test adversarial & completion regression suite
+cargo test --workspace                                      # All 268 unit, E2E, completion, and adversarial tests
+cargo test -p knav-lsp --test adversarial_regressions       # 90-test adversarial & completion regression suite
 cargo test -p knav-syntax                                   # Tree-sitter extractors + Zed highlights.scm query compile test
 cargo test -p knav-resolve                                  # Multi-module resolution tests
 cargo test -p knav-binary                                   # Bytecode + Kotlin @Metadata + stdlib/android.jar tests

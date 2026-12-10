@@ -1659,7 +1659,7 @@ pub struct RatchetMetrics {
     pub completion_top5: f64,
     pub completion_mrr: f64,
     pub legacy_resolution: f64,
-    pub invariants: Vec<(String, usize)>,
+    pub invariants: Vec<(String, usize, usize)>,
 }
 
 pub fn ratchet_metrics(r: &BenchmarkReport) -> RatchetMetrics {
@@ -1677,7 +1677,7 @@ pub fn ratchet_metrics(r: &BenchmarkReport) -> RatchetMetrics {
             .invariants
             .invariants
             .iter()
-            .map(|i| (i.id.clone(), i.passed))
+            .map(|i| (i.id.clone(), i.passed, i.total))
             .collect(),
     }
 }
@@ -1728,17 +1728,26 @@ pub fn compare_ratchet(cur: &RatchetMetrics, base: &RatchetMetrics) -> (Vec<Stri
         base.legacy_resolution,
         TOL_BUCKET,
     );
-    for (id, b) in &base.invariants {
-        let c = cur
-            .invariants
-            .iter()
-            .find(|(i, _)| i == id)
-            .map(|(_, c)| *c)
-            .unwrap_or(0);
-        if c < *b {
-            fail.push(format!("invariant {id} {c} passes < baseline {b}"));
-        } else if c > *b {
-            imp.push(format!("invariant {id} {c} > baseline {b}"));
+    // Invariants are compared by FAILURE COUNT, not raw passes: the number of checks
+    // depends on how much of the workspace resolves (I4 = unresolved occurrences, I3 =
+    // renameable declarations), so improving resolution shrinks the total. A raw pass
+    // comparison would then reject an improvement (41/41 -> 37/37) and hide a real one.
+    for (id, b_passed, b_total) in &base.invariants {
+        match cur.invariants.iter().find(|(i, _, _)| i == id) {
+            Some((_, c_passed, c_total)) => {
+                let b_fail = b_total.saturating_sub(*b_passed);
+                let c_fail = c_total.saturating_sub(*c_passed);
+                if c_fail > b_fail {
+                    fail.push(format!(
+                        "invariant {id} {c_fail} failures > baseline {b_fail} ({c_passed}/{c_total} vs {b_passed}/{b_total})"
+                    ));
+                } else if c_fail < b_fail {
+                    imp.push(format!(
+                        "invariant {id} {c_fail} failures < baseline {b_fail} ({c_passed}/{c_total} vs {b_passed}/{b_total})"
+                    ));
+                }
+            }
+            None => fail.push(format!("invariant {id} missing from current report")),
         }
     }
     (fail, imp)
@@ -2131,7 +2140,7 @@ mod tests {
             completion_top5: 90.0,
             completion_mrr: 0.7,
             legacy_resolution: 85.0,
-            invariants: vec![("I1".into(), inv)],
+            invariants: vec![("I1".into(), inv, 60)],
         }
     }
 
@@ -2144,6 +2153,38 @@ mod tests {
         assert!(fail.iter().any(|f| f.contains("calls")));
         let (fail, _) = compare_ratchet(&metrics(70.0, 80.0, 49), &base);
         assert!(fail.iter().any(|f| f.contains("invariant")));
+    }
+
+    #[test]
+    fn ratchet_compares_invariant_failures_not_raw_passes() {
+        // 41/41 -> 37/37: the total shrank because resolution improved. No failures either
+        // side, so this is not a regression (raw pass comparison would reject it).
+        let base = RatchetMetrics {
+            invariants: vec![("I4".into(), 41, 41)],
+            ..metrics(70.0, 80.0, 41)
+        };
+        let cur = RatchetMetrics {
+            invariants: vec![("I4".into(), 37, 37)],
+            ..metrics(70.0, 80.0, 37)
+        };
+        let (fail, _) = compare_ratchet(&cur, &base);
+        assert!(!fail.iter().any(|f| f.contains("invariant")), "{fail:?}");
+
+        // A new failure is still caught even when the total shrank: 36/37 vs 41/41.
+        let worse = RatchetMetrics {
+            invariants: vec![("I4".into(), 36, 37)],
+            ..metrics(70.0, 80.0, 36)
+        };
+        let (fail, _) = compare_ratchet(&worse, &base);
+        assert!(fail.iter().any(|f| f.contains("invariant")), "{fail:?}");
+
+        // A missing invariant is a failure, not a silent pass.
+        let missing = RatchetMetrics {
+            invariants: vec![],
+            ..metrics(70.0, 80.0, 41)
+        };
+        let (fail, _) = compare_ratchet(&missing, &base);
+        assert!(fail.iter().any(|f| f.contains("missing")), "{fail:?}");
     }
 
     #[test]

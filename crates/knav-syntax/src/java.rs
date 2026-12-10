@@ -44,6 +44,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
             smart_casts: Vec::new(),
             has_non_ascii,
             jvm_name_annotations: Vec::new(),
+            labels: Vec::new(),
         };
     };
 
@@ -68,6 +69,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
         smart_casts: Vec::new(),
         has_non_ascii,
         jvm_name_annotations: Vec::new(),
+        labels: Vec::new(),
     }
 }
 

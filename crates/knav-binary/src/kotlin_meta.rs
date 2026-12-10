@@ -556,7 +556,7 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
 /// - field 3: repeated Function
 /// - field 4: repeated Property
 /// - field 5: repeated TypeAlias
-/// - field 7: TypeTable
+/// - field 30: TypeTable
 fn parse_package_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinClassMeta) {
     let mut type_table = RawTypeTable::empty();
     let empty_tps: FxHashMap<u32, String> = FxHashMap::default();
@@ -565,7 +565,7 @@ fn parse_package_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotli
         let Some((field, wire)) = read_tag(bytes, &mut pos) else {
             break;
         };
-        if field == 7 && wire == 2 {
+        if field == 30 && wire == 2 {
             if let Some(tt) = read_len_delim(bytes, &mut pos) {
                 type_table = parse_raw_type_table(tt);
             }
@@ -755,8 +755,8 @@ fn parse_constructor_proto(
 /// Parse `ProtoBuf.ValueParameter` (Kotlin `metadata.proto`):
 /// - field 1: flags (`DECLARES_DEFAULT_VALUE` = bit 1)
 /// - field 2: name (varint string index)
-/// - field 3: type (`ProtoBuf.Type`) / field 4: type_id (index into `TypeTable`)
-/// - field 5: vararg_element_type / field 6: vararg_element_type_id
+/// - field 3: type (`ProtoBuf.Type`) / field 5: type_id (index into `TypeTable`)
+/// - field 4: vararg_element_type / field 6: vararg_element_type_id
 fn parse_value_parameter_proto(
     bytes: &[u8],
     strings: &[String],
@@ -778,13 +778,13 @@ fn parse_value_parameter_proto(
                 let tb = read_len_delim(bytes, &mut pos)?;
                 ty = parse_type_proto(tb, strings, type_table, type_params, 0);
             }
-            (4, 0) => {
+            (5, 0) => {
                 let tid = read_varint(bytes, &mut pos)? as usize;
                 if ty.is_none() {
                     ty = type_table.resolve(tid, strings, type_params, 0);
                 }
             }
-            (5, 2) => {
+            (4, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
                 vararg_ty = parse_type_proto(tb, strings, type_table, type_params, 0);
             }
@@ -819,7 +819,7 @@ fn parse_value_parameter_proto(
 /// - field 3: return_type (Type) / field 9: return_type_id
 /// - field 4: repeated TypeParameter
 /// - field 5: receiver_type (Type) / field 10: receiver_type_id
-/// - field 14: setter_flags (visibility of setter for `var ... private set`)
+/// - field 8: setter_flags (visibility of setter for `var ... private set`; field 7 is getter_flags)
 fn parse_property_proto(
     bytes: &[u8],
     strings: &[String],
@@ -839,7 +839,7 @@ fn parse_property_proto(
         match (field, wire) {
             (1, 0) if flags.is_none() => flags = Some(read_varint(bytes, &mut pos)?),
             (11, 0) => flags = Some(read_varint(bytes, &mut pos)?),
-            (14, 0) => setter_flags = Some(read_varint(bytes, &mut pos)?),
+            (8, 0) => setter_flags = Some(read_varint(bytes, &mut pos)?),
             (2, 0) => name_idx = Some(read_varint(bytes, &mut pos)? as usize),
             (3, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
@@ -1440,7 +1440,7 @@ mod tests {
         let mut priv_set_prop = Vec::new();
         push_tag(&mut priv_set_prop, 11, 0);
         push_varint(&mut priv_set_prop, (3 << 1) | (1 << 8));
-        push_tag(&mut priv_set_prop, 14, 0);
+        push_tag(&mut priv_set_prop, 8, 0);
         push_varint(&mut priv_set_prop, 1 << 1); // private set
         push_tag(&mut priv_set_prop, 2, 0);
         push_varint(&mut priv_set_prop, 5); // readOnlyVar

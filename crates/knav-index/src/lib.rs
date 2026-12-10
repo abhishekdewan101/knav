@@ -73,7 +73,11 @@ struct WorkspaceFileCacheRef<'a> {
 }
 
 // v14: `CachedFileEntry` gained `mtime_nanos` and a content `hash`.
-const WORKSPACE_CACHE_VERSION: u32 = 18;
+// v19: `ParsedFileSummary::jvm_name_annotations` changed from `Vec<(TextSpan, String)>`
+//      to `Vec<(TextSpan, String, Option<u32>)>`; postcard is not self-describing, so the
+//      version gate (plus the trailing-byte check in `load_file_cache`) is the only
+//      reliable layout guard (#217).
+const WORKSPACE_CACHE_VERSION: u32 = 20;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -802,6 +806,40 @@ impl WorkspaceIndex {
         Ok(index)
     }
 
+    /// Classify `path` exactly like startup discovery (`collect_workspace_files`).
+    ///
+    /// Only `.kt`/`.java` files below a declared source or generated source directory
+    /// are workspace sources; returns `(module, source set, is_generated)` for them.
+    /// Gradle scripts (`.kts`) and arbitrary files under `build/` are not sources.
+    pub fn classify_source_path(&self, path: &Path) -> Option<(ModuleId, SourceSetKind, bool)> {
+        self.classify_canonical_source_path(&canonicalize_best_effort(path))
+    }
+
+    fn classify_canonical_source_path(
+        &self,
+        canon: &Path,
+    ) -> Option<(ModuleId, SourceSetKind, bool)> {
+        if !matches!(
+            canon.extension().and_then(|e| e.to_str()),
+            Some("kt" | "java")
+        ) {
+            return None;
+        }
+        // Deepest containing root wins when roots nest (a generated dir inside a source dir).
+        let mut best: Option<(usize, ModuleId, SourceSetKind, bool)> = None;
+        for (mod_id, ss_kind, dir, is_generated) in self.project.all_source_dirs() {
+            let dir_canon = canonicalize_best_effort(&dir);
+            if !canon.starts_with(&dir_canon) {
+                continue;
+            }
+            let depth = dir_canon.as_os_str().len();
+            if best.map_or(true, |(best_depth, ..)| depth > best_depth) {
+                best = Some((depth, mod_id, ss_kind, is_generated));
+            }
+        }
+        best.map(|(_, module_id, source_set, is_generated)| (module_id, source_set, is_generated))
+    }
+
     pub fn is_external_path(&self, path: &Path) -> bool {
         let canon = canonicalize_best_effort(path);
         let cache_canon = canonicalize_best_effort(&self.cache_dir);
@@ -1029,14 +1067,24 @@ impl WorkspaceIndex {
             fid
         } else {
             let fid = FileId(self.files.len() as u32);
-            let module_id = self.project.module_for_path(&canon).unwrap_or(ModuleId(0));
-            let source_set = infer_source_set_kind(&canon);
+            // Keep the startup classification for known sources; files outside the
+            // declared source roots (open scratch files, external stubs) fall back to
+            // the previous path-based inference.
+            let (module_id, source_set, is_generated) = self
+                .classify_canonical_source_path(&canon)
+                .unwrap_or_else(|| {
+                    (
+                        self.project.module_for_path(&canon).unwrap_or(ModuleId(0)),
+                        infer_source_set_kind(&canon),
+                        false,
+                    )
+                });
             self.files.push(IndexedFile {
                 id: fid,
                 path: canon.clone(),
                 module_id,
                 source_set,
-                is_generated: false,
+                is_generated,
                 is_external,
                 is_deleted: false,
                 summary: new_summary,
@@ -1075,6 +1123,7 @@ impl WorkspaceIndex {
             smart_casts: Vec::new(),
             has_non_ascii: false,
             jvm_name_annotations: Vec::new(),
+            labels: Vec::new(),
         };
         self.path_to_file.remove(&canon);
         self.path_to_file.remove(path);
@@ -1721,10 +1770,14 @@ fn load_file_cache(cache_dir: &Path) -> Vec<CachedFileEntry> {
     let Ok(bytes) = std::fs::read(&p) else {
         return Vec::new();
     };
-    let Ok(cache) = postcard::from_bytes::<WorkspaceFileCache>(&bytes) else {
+    // `from_bytes` ignores trailing bytes (postcard is not self-describing), so a cache
+    // written with a different `ParsedFileSummary` layout could otherwise decode into a
+    // corrupted summary while still passing the version check. Require the payload to be
+    // consumed exactly.
+    let Ok((cache, rest)) = postcard::take_from_bytes::<WorkspaceFileCache>(&bytes) else {
         return Vec::new();
     };
-    if cache.format_version != WORKSPACE_CACHE_VERSION {
+    if !rest.is_empty() || cache.format_version != WORKSPACE_CACHE_VERSION {
         return Vec::new();
     }
     cache.entries
@@ -2009,6 +2062,58 @@ mod tests {
         assert_eq!(third.last_stats.parsed_fresh, 1);
         assert!(third.name_to_decls.contains_key("betaTwoX"));
         assert!(!third.name_to_decls.contains_key("alphaOne"));
+    }
+
+    /// #217: a cache written by an older `ParsedFileSummary` layout carries an older
+    /// format version and must be rejected before postcard can misinterpret the summary.
+    /// Trailing bytes after a valid payload must also be rejected.
+    #[test]
+    fn workspace_cache_rejects_stale_layout_and_trailing_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_dir = tmp.path().join(".knav/cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let cache_path = cache_dir.join("workspace_files.bin");
+        let src = tmp.path().join("A.kt");
+        fs::write(&src, "class A\n").unwrap();
+        let summary = parse_file(&src, "class A\n").unwrap();
+
+        // 18 is the version that shipped before `jvm_name_annotations` changed tuple arity.
+        // A non-empty entry makes acceptance distinguishable from a clean rejection.
+        let stale = WorkspaceFileCacheRef {
+            format_version: 18,
+            entries: vec![CachedFileEntryRef {
+                path: &src,
+                size: 8,
+                mtime_secs: 0,
+                mtime_nanos: 0,
+                hash: [0u8; 32],
+                summary: &summary,
+            }],
+        };
+        fs::write(&cache_path, postcard::to_allocvec(&stale).unwrap()).unwrap();
+        assert!(
+            load_file_cache(&cache_dir).is_empty(),
+            "a cache from a previous summary layout must be rejected"
+        );
+
+        let current = WorkspaceFileCacheRef {
+            format_version: WORKSPACE_CACHE_VERSION,
+            entries: vec![CachedFileEntryRef {
+                path: &src,
+                size: 8,
+                mtime_secs: 0,
+                mtime_nanos: 0,
+                hash: [0u8; 32],
+                summary: &summary,
+            }],
+        };
+        let mut bytes = postcard::to_allocvec(&current).unwrap();
+        bytes.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+        fs::write(&cache_path, bytes).unwrap();
+        assert!(
+            load_file_cache(&cache_dir).is_empty(),
+            "trailing bytes must never decode as a valid cache"
+        );
     }
 
     /// #24: a fully warm build (zero freshly parsed files) must not re-serialize the workspace

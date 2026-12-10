@@ -1,8 +1,8 @@
 use crate::resolve::{
     ResolveMode, ResolvedTarget, TargetIdentity, collect_receiver_simple_names,
-    enclosing_instance_type_chain, expand_typealias, is_subtype_of, property_jvm_names,
-    resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode, resolve_type_target_with_mode,
-    to_java_getter, to_java_is_getter, to_java_setter,
+    enclosing_instance_type_chain, expand_typealias, is_subtype_of, java_accessor_property_names,
+    property_jvm_names, resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode,
+    resolve_type_target_with_mode, to_java_getter, to_java_is_getter, to_java_setter,
 };
 use crate::types::TypeExpr;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
@@ -360,6 +360,27 @@ fn find_references_for_local(
     out
 }
 
+/// Does an occurrence name refer to `target_name`? Ordinary identifiers match exactly (or via
+/// an import alias / JVM accessor search name). A labeled `this@Label` matches when its label
+/// does, so `this@Outer` belongs to the references of `Outer` (#165).
+fn occurrence_name_matches(
+    occ_name: &str,
+    target_name: &str,
+    local_alias: Option<&str>,
+    search_names: &[String],
+) -> bool {
+    if occ_name == target_name
+        || local_alias == Some(occ_name)
+        || search_names.iter().any(|n| n == occ_name)
+    {
+        return true;
+    }
+    match occ_name.strip_prefix("this@") {
+        Some(label) => label == target_name || search_names.iter().any(|n| n == label),
+        None => false,
+    }
+}
+
 pub fn find_references_for_decl(
     idx: &WorkspaceIndex,
     target_decl: DeclId,
@@ -397,10 +418,26 @@ pub fn find_references_for_decl(
                 search_names.push(n);
             }
         }
+    } else if decl.kind.is_callable() {
+        // Inverse direction (#166): a Java accessor (`getBadge`/`isActive`/`setBadge`) is used in
+        // Kotlin as a synthetic property (`helper.badge`). Strict resolution below still verifies
+        // each candidate against the exact declaration, so unrelated same-named accessors on
+        // other types never leak in.
+        for n in java_accessor_property_names(&target_name) {
+            if !search_names.contains(&n) {
+                search_names.push(n);
+            }
+        }
     }
     let mut candidate_set: FxHashSet<FileId> = FxHashSet::default();
     for name in &search_names {
         if let Some(files) = idx.ident_to_files.get(name.as_str()) {
+            for &fid in files {
+                candidate_set.insert(fid);
+            }
+        }
+        // Labeled `this@Label` occurrences are indexed under the full `this@Label` name (#165).
+        if let Some(files) = idx.ident_to_files.get(format!("this@{name}").as_str()) {
             for &fid in files {
                 candidate_set.insert(fid);
             }
@@ -474,10 +511,23 @@ pub fn find_references_for_decl(
 
             let mut local = Vec::new();
             for occ in &f.summary.occurrences {
-                let name_matches = occ.name == target_name
-                    || local_alias == Some(occ.name.as_str())
-                    || search_names.iter().any(|n| n == &occ.name);
+                let name_matches = occurrence_name_matches(
+                    &occ.name,
+                    &target_name,
+                    local_alias,
+                    &search_names,
+                );
                 if !name_matches {
+                    continue;
+                }
+                // A lambda / loop label with the same name shadows the declaration label:
+                // `this@Label` then refers to the lambda, not to our declaration. Conservatively
+                // drop it (a label is only in scope after its `Label@` token).
+                if let Some(label) = occ.name.strip_prefix("this@")
+                    && f.summary.labels.iter().any(|(n, sp)| {
+                        n == label && sp.start_byte <= occ.span.start_byte
+                    })
+                {
                     continue;
                 }
                 let is_decl = occ.kind == OccKind::DeclName
@@ -1884,15 +1934,117 @@ pub fn can_rename_at(
         }
     };
 
+    // `this@Label` is a reference to the labeled declaration, not an import alias. Rename it
+    // by rewriting only the label suffix, so report the declaration name (which `plan_rename`
+    // matches references against) and the label's own span for `prepareRename`.
+    if let Some(label) = occ.name.strip_prefix("this@") {
+        if matches!(target, ResolvedTarget::WorkspaceDecl(_))
+            && label == target_orig_name
+            && !f
+                .summary
+                .labels
+                .iter()
+                .any(|(n, sp)| n == label && sp.start_byte <= occ.span.start_byte)
+        {
+            let mut label_span = occ.span;
+            label_span.start_byte = label_span.end_byte - label.len() as u32;
+            label_span.start_col = label_span.end_col - label.len() as u32;
+            label_span.start_line = label_span.end_line;
+            return Ok((target, label_span, target_orig_name));
+        }
+        return Err(format!(
+            "Cannot rename `{target_orig_name}` from the labeled reference `{}`; rename at the declaration",
+            occ.name
+        ));
+    }
+
     // Reject import-alias usages (`import pkg.Foo as Bar` when cursor is on `Bar`)
     if occ.name != target_orig_name {
+        // A Kotlin synthetic-property access (`helper.badge`) names the property, not the Java
+        // accessor (`getBadge`) it resolves to. Renaming only one half would break the other.
+        let accessor_alias = match &target {
+            ResolvedTarget::WorkspaceDecl(did) if idx.decl(*did).kind.is_callable() => {
+                java_accessor_property_names(target_orig_name.as_str())
+                    .into_iter()
+                    .any(|p| p == occ.name)
+            }
+            _ => false,
+        };
+        if accessor_alias {
+            return Err(format!(
+                "Cannot rename `{target_orig_name}` from its Kotlin synthetic-property access `{}`; rename the Java accessor declaration instead",
+                occ.name
+            ));
+        }
         return Err(format!(
             "Cannot rename `{}` through an import alias `{}`; rename at the original declaration",
             target_orig_name, occ.name
         ));
     }
 
+    // Renaming a Java accessor (`getBadge`) would leave every Kotlin synthetic-property access
+    // (`helper.badge`) pointing at the old name, and renaming it to a non-accessor would remove
+    // the property entirely. Refuse instead of silently breaking Kotlin callers.
+    if let ResolvedTarget::WorkspaceDecl(did) = &target
+        && let Some(prop) = java_accessor_property_conflict(idx, *did)
+    {
+        return Err(format!(
+            "Cannot rename `{target_orig_name}`: it is a Java accessor used as Kotlin synthetic property `{prop}`"
+        ));
+    }
+
     Ok((target, occ.span, occ.name.to_string()))
+}
+
+/// The Kotlin synthetic-property name (`badge` for `getBadge`) through which a Java accessor is
+/// also used, if any. Rename must refuse in that case: a JVM accessor rename cannot rename the
+/// Kotlin property consistently.
+fn java_accessor_property_conflict(idx: &WorkspaceIndex, did: DeclId) -> Option<String> {
+    let d = idx.decl(did);
+    if !d.kind.is_callable() {
+        return None;
+    }
+    // `isEmpty` derives `["empty", "isEmpty"]`; its own name is an ordinary method call, never a
+    // synthetic-property access, so it must not count as a conflict with itself.
+    let props: Vec<String> = java_accessor_property_names(&d.name)
+        .into_iter()
+        .filter(|p| p != &d.name)
+        .collect();
+    if props.is_empty() {
+        return None;
+    }
+    // Kotlin resolves `helper.badge = x` to the property's getter (or setter), so the accessor's
+    // own references alone are not enough: include sibling accessors of the same Java property.
+    let mut family = vec![did];
+    if let Some(pidx) = d.parent_idx {
+        for &m in idx.members_of(DeclId {
+            file: did.file,
+            idx: pidx,
+        }) {
+            if m == did {
+                continue;
+            }
+            let md = idx.decl(m);
+            if md.kind.is_callable()
+                && java_accessor_property_names(&md.name)
+                    .iter()
+                    .any(|p| props.contains(p))
+            {
+                family.push(m);
+            }
+        }
+    }
+    for member in family {
+        for r in find_references_for_decl(idx, member, false) {
+            let f = idx.file(r.file_id);
+            if let Some(occ) = f.summary.occurrences.iter().find(|o| o.span == r.span)
+                && props.iter().any(|p| p == &occ.name)
+            {
+                return Some(occ.name.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Plan a semantically verified rename across the workspace (rejecting invalid identifiers,
@@ -1952,6 +2104,7 @@ pub fn plan_rename(
     // (e.g. `val a` -> `b` when `b` already exists in the same scope, or a property renamed to a
     // local that shadows it at a use site). Prefer rejecting over producing silently rebinding code.
     check_new_name_capture(idx, &target, &target_orig_name, new_name, &refs)?;
+    check_label_capture(idx, &target_orig_name, new_name, &refs)?;
 
     // Renaming a type parameter must not capture an existing type in scope at the cursor OR at
     // any reference site (e.g. `T` -> `State` while `State` is imported, or an inner `<State>`).
@@ -2041,7 +2194,27 @@ pub fn plan_rename(
             .iter()
             .find(|o| o.span == r.span)
             .map(|o| o.name.clone());
+        let mut edit_span = r.span;
         let new_text = match occ_name.as_deref() {
+            // `this@Label`: rename ONLY the label suffix so the `this@` prefix is preserved (#165).
+            // The label is the suffix of the occurrence span (whitespace-tolerant `this @Label`),
+            // so derive its start from the end instead of assuming a fixed `this@` prefix. A
+            // labeled occurrence whose label is not the rename target is skipped, never replaced
+            // wholesale (which would drop the `this@`).
+            Some(n) if n.starts_with("this@") => {
+                let label = n.strip_prefix("this@").unwrap_or("");
+                let target_label = target_orig_name
+                    .strip_prefix("this@")
+                    .unwrap_or(target_orig_name.as_str());
+                if label != target_label {
+                    continue;
+                }
+                let label_len = label.len() as u32;
+                edit_span.start_byte = edit_span.end_byte - label_len;
+                edit_span.start_line = edit_span.end_line;
+                edit_span.start_col = edit_span.end_col - label_len;
+                new_name.to_string()
+            }
             // Java call sites name the JVM accessor (`getValue`, `isActive`, `setActive`), not the
             // Kotlin property, so map them to the renamed accessor instead of the bare new name.
             // A `@JvmName` accessor is pinned by its annotation, which is not renamed: reject.
@@ -2084,7 +2257,7 @@ pub fn plan_rename(
         };
         raw_edits.push(RenameEdit {
             path: r.path,
-            span: r.span,
+            span: edit_span,
             new_text,
         });
     }
@@ -2110,6 +2283,52 @@ pub fn plan_rename(
         return Err("No references found to rename".to_string());
     }
     Ok(edits)
+}
+
+/// Reject renaming a label (`this@Label`) to a name that is already a label in a referencing
+/// file: the rewritten `this@New` would silently retarget the other label.
+fn check_label_capture(
+    idx: &WorkspaceIndex,
+    orig_name: &str,
+    new_name: &str,
+    refs: &[ReferenceLocation],
+) -> Result<(), String> {
+    if new_name == orig_name {
+        return Ok(());
+    }
+    let target_label = orig_name.strip_prefix("this@").unwrap_or(orig_name);
+    let mut referencing_files: FxHashSet<FileId> = FxHashSet::default();
+    for r in refs {
+        if let Some(occ) = idx
+            .file(r.file_id)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.span == r.span)
+            && occ.name.strip_prefix("this@") == Some(target_label)
+        {
+            referencing_files.insert(r.file_id);
+        }
+    }
+    for fid in referencing_files {
+        let f = idx.file(fid);
+        if f.summary.labels.iter().any(|(n, _)| n == new_name) {
+            return Err(format!(
+                "Cannot rename `{orig_name}` to `{new_name}`: a label `{new_name}@` already exists in scope"
+            ));
+        }
+        if f
+            .summary
+            .occurrences
+            .iter()
+            .any(|o| o.name.strip_prefix("this@") == Some(new_name))
+        {
+            return Err(format!(
+                "Cannot rename `{orig_name}` to `{new_name}`: `this@{new_name}` already exists"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Reject a rename when the requested new name is already bound to a different symbol at the

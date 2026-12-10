@@ -509,3 +509,11 @@ pub fn map_jvm_internal_to_kotlin(internal: &str) -> String {
         other => other.replace('/', ".").replace('$', "."),
     }
 }
+
+/// Map a JVM internal class name to the fully-qualified identity used for binary
+/// supertype/interface edges (#194). Unlike [`map_jvm_internal_to_kotlin`], which produces
+/// short display names for member types, supertype edges must stay resolvable through
+/// `BinaryIndex::by_fqn` (e.g. `java/util/List` -> `java.util.List`, never bare `List`).
+pub fn map_jvm_internal_to_binary_fqn(internal: &str) -> String {
+    internal.replace('/', ".").replace('$', ".")
+}

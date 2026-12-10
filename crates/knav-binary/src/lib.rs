@@ -4,7 +4,7 @@ pub mod kotlin_meta;
 use classfile::{
     ACC_ANNOTATION, ACC_ENUM, ACC_FINAL, ACC_INTERFACE, ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC,
     ACC_VARARGS,
-    jvm_descriptor_to_kotlin, map_jvm_internal_to_kotlin, parse_class_file,
+    jvm_descriptor_to_kotlin, map_jvm_internal_to_binary_fqn, parse_class_file,
     parse_method_descriptor,
 };
 use rayon::prelude::*;
@@ -458,7 +458,7 @@ struct CachedJarDataRef<'a> {
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 18;
+const CACHE_FORMAT_VERSION: u32 = 20;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -1081,6 +1081,8 @@ const BUILTIN_JVM_COUNTERPARTS: &[(&str, &str)] = &[
     ("kotlin.collections.MutableSet", "java.util.Set"),
     ("kotlin.collections.Map", "java.util.Map"),
     ("kotlin.collections.MutableMap", "java.util.Map"),
+    ("kotlin.Throwable", "java.lang.Throwable"),
+    ("kotlin.Exception", "java.lang.Exception"),
 ];
 
 /// Merge the members of real JVM classes (and their supertypes) into the synthetic Kotlin
@@ -1374,11 +1376,11 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
             .super_name
             .as_deref()
             .filter(|&s| s != "java/lang/Object")
-            .map(map_jvm_internal_to_kotlin);
+            .map(map_jvm_internal_to_binary_fqn);
         let interfaces: Vec<String> = parsed
             .interfaces
             .iter()
-            .map(|s| map_jvm_internal_to_kotlin(s))
+            .map(|s| map_jvm_internal_to_binary_fqn(s))
             .collect();
 
         let mut members = Vec::new();
@@ -2480,23 +2482,31 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             ret,
         )
     };
+    let mk_class_ext = |pkg: &str,
+                        simple: &str,
+                        kind: BinaryClassKind,
+                        super_fqn: Option<&str>,
+                        interfaces: &[&str],
+                        members: Vec<BinaryMember>| BinaryClass {
+        fqn: format!("{pkg}.{simple}"),
+        simple_name: simple.to_string(),
+        package: pkg.to_string(),
+        kind,
+        super_fqn: match super_fqn {
+            Some(s) => Some(s.to_string()),
+            None if simple == "Any" => None,
+            None => Some("kotlin.Any".to_string()),
+        },
+        interfaces: interfaces.iter().map(|s| s.to_string()).collect(),
+        members,
+        ctor_params: Vec::new(),
+        type_params: Vec::new(),
+        typealiases: Vec::new(),
+        jar_id: BUILTIN_JAR_ID,
+    };
     let mk_class =
-        |pkg: &str, simple: &str, kind: BinaryClassKind, members: Vec<BinaryMember>| BinaryClass {
-            fqn: format!("{pkg}.{simple}"),
-            simple_name: simple.to_string(),
-            package: pkg.to_string(),
-            kind,
-            super_fqn: if simple == "Any" {
-                None
-            } else {
-                Some("kotlin.Any".to_string())
-            },
-            interfaces: Vec::new(),
-            members,
-            ctor_params: Vec::new(),
-            type_params: Vec::new(),
-            typealiases: Vec::new(),
-            jar_id: BUILTIN_JAR_ID,
+        |pkg: &str, simple: &str, kind: BinaryClassKind, members: Vec<BinaryMember>| {
+            mk_class_ext(pkg, simple, kind, None, &[], members)
         };
 
     let any_members = vec![
@@ -2863,7 +2873,14 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             BinaryClassKind::Interface,
             string_members.clone(),
         ),
-        mk_class("kotlin", "String", BinaryClassKind::Class, string_members),
+        mk_class_ext(
+            "kotlin",
+            "String",
+            BinaryClassKind::Class,
+            None,
+            &["kotlin.CharSequence"],
+            string_members,
+        ),
         mk_class(
             "kotlin",
             "Throwable",
@@ -2873,7 +2890,14 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
                 mk_mem("cause", false, "Throwable?"),
             ],
         ),
-        mk_class("kotlin", "Exception", BinaryClassKind::Class, vec![]),
+        mk_class_ext(
+            "kotlin",
+            "Exception",
+            BinaryClassKind::Class,
+            Some("kotlin.Throwable"),
+            &[],
+            vec![],
+        ),
         mk_class(
             "kotlin",
             "Array",
@@ -2969,34 +2993,44 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             BinaryClassKind::Interface,
             iterable_members.clone(),
         ),
-        mk_class(
+        mk_class_ext(
             "kotlin.collections",
             "Collection",
             BinaryClassKind::Interface,
+            None,
+            &["kotlin.collections.Iterable"],
             collection_members.clone(),
         ),
-        mk_class(
+        mk_class_ext(
             "kotlin.collections",
             "List",
             BinaryClassKind::Interface,
+            None,
+            &["kotlin.collections.Collection"],
             list_members.clone(),
         ),
-        mk_class(
+        mk_class_ext(
             "kotlin.collections",
             "MutableList",
             BinaryClassKind::Interface,
+            None,
+            &["kotlin.collections.List"],
             mutable_list_members.clone(),
         ),
-        mk_class(
+        mk_class_ext(
             "kotlin.collections",
             "Set",
             BinaryClassKind::Interface,
+            None,
+            &["kotlin.collections.Collection"],
             set_members.clone(),
         ),
-        mk_class(
+        mk_class_ext(
             "kotlin.collections",
             "MutableSet",
             BinaryClassKind::Interface,
+            None,
+            &["kotlin.collections.Set"],
             mutable_set_members.clone(),
         ),
         mk_class(
@@ -3005,10 +3039,12 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             BinaryClassKind::Interface,
             map_members.clone(),
         ),
-        mk_class(
+        mk_class_ext(
             "kotlin.collections",
             "MutableMap",
             BinaryClassKind::Interface,
+            None,
+            &["kotlin.collections.Map"],
             mutable_map_members.clone(),
         ),
         mk_class(
@@ -3018,6 +3054,24 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             iterable_members,
         ),
     ];
+
+    // Signed numeric builtins share the `kotlin.Number` supertype so `toInt()`/`toDouble()` etc.
+    // declared on Number are reachable from Int/Long/Float/Double. Unsigned types
+    // (UInt/ULong/UByte/UShort) are deliberately NOT Numbers in Kotlin: they are value
+    // classes extending Comparable/Any, so they keep the default `kotlin.Any` supertype.
+    for cls in &mut out {
+        if matches!(
+            cls.fqn.as_str(),
+            "kotlin.Byte"
+                | "kotlin.Short"
+                | "kotlin.Int"
+                | "kotlin.Long"
+                | "kotlin.Float"
+                | "kotlin.Double"
+        ) {
+            cls.super_fqn = Some("kotlin.Number".to_string());
+        }
+    }
 
     // Core kotlin.* & kotlin.collections.* top-level facade functions + universal scope extensions
     let stdlib_fns: &[(&str, &str, Option<&str>, &str)] = &[
@@ -3468,6 +3522,224 @@ mod tests {
             is.iter().any(|(_, m)| m.return_type.contains('T')),
             "expected metadata-only assertIs: T, got {:?}",
             is.iter().map(|(_, m)| &m.return_type).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn builtin_exception_inherits_throwable_members() {
+        let idx = BinaryIndex::build(&[], None, None);
+        let exception = idx.lookup_fqn("kotlin.Exception").expect("kotlin.Exception");
+        assert_eq!(
+            exception.super_fqn.as_deref(),
+            Some("kotlin.Throwable"),
+            "kotlin.Exception must extend kotlin.Throwable"
+        );
+        assert!(
+            idx.subtypes
+                .get("kotlin.Throwable")
+                .map_or(false, |v| !v.is_empty()),
+            "kotlin.Exception must be registered as a subtype of kotlin.Throwable"
+        );
+    }
+
+    #[test]
+    fn builtin_supertype_edges_are_declared() {
+        let idx = BinaryIndex::build(&[], None, None);
+        let sup = |fqn: &str| idx.lookup_fqn(fqn).and_then(|c| c.super_fqn.as_deref());
+        let ifaces = |fqn: &str| {
+            idx.lookup_fqn(fqn)
+                .map(|c| c.interfaces.iter().map(|s| s.as_str()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        assert_eq!(sup("kotlin.Int"), Some("kotlin.Number"));
+        assert_eq!(sup("kotlin.Double"), Some("kotlin.Number"));
+        assert_eq!(sup("kotlin.Exception"), Some("kotlin.Throwable"));
+        assert!(ifaces("kotlin.String").contains(&"kotlin.CharSequence"));
+        assert!(ifaces("kotlin.collections.Collection").contains(&"kotlin.collections.Iterable"));
+        assert!(ifaces("kotlin.collections.List").contains(&"kotlin.collections.Collection"));
+        assert!(ifaces("kotlin.collections.MutableList").contains(&"kotlin.collections.List"));
+        assert!(ifaces("kotlin.collections.Set").contains(&"kotlin.collections.Collection"));
+        assert!(ifaces("kotlin.collections.MutableSet").contains(&"kotlin.collections.Set"));
+        assert!(ifaces("kotlin.collections.MutableMap").contains(&"kotlin.collections.Map"));
+    }
+
+    #[test]
+    fn unsigned_types_are_not_numbers() {
+        let idx = BinaryIndex::build(&[], None, None);
+        let number_subtypes = idx
+            .subtypes
+            .get("kotlin.Number")
+            .cloned()
+            .unwrap_or_default();
+        let fqn_of = |ci: u32| idx.classes[ci as usize].fqn.as_str();
+        for unsigned in [
+            "kotlin.UInt",
+            "kotlin.ULong",
+            "kotlin.UByte",
+            "kotlin.UShort",
+        ] {
+            let cls = idx
+                .lookup_fqn(unsigned)
+                .unwrap_or_else(|| panic!("{unsigned}"));
+            assert_ne!(
+                cls.super_fqn.as_deref(),
+                Some("kotlin.Number"),
+                "{unsigned} must not extend kotlin.Number"
+            );
+            assert!(
+                !number_subtypes.iter().any(|&ci| fqn_of(ci) == unsigned),
+                "{unsigned} must not be registered as a subtype of kotlin.Number"
+            );
+        }
+        assert!(
+            number_subtypes.iter().any(|&ci| fqn_of(ci) == "kotlin.Int"),
+            "signed numeric types must remain Number subtypes"
+        );
+    }
+
+    #[test]
+    fn jvm_supertype_names_map_to_binary_fqns_independently() {
+        use std::io::{Cursor, Write};
+
+        // Minimal JVM class file: `public class com/example/Child extends java/util/Map$Entry`.
+        // The raw supertype name is written literally here (not produced by the mapping helper),
+        // so this exercises the production mapping in `read_classes_from_zip` end-to-end.
+        let mut class_bytes = Vec::new();
+        class_bytes.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+        class_bytes.extend_from_slice(&0u16.to_be_bytes()); // minor
+        class_bytes.extend_from_slice(&52u16.to_be_bytes()); // major
+        class_bytes.extend_from_slice(&5u16.to_be_bytes()); // constant pool count
+        for (class_idx, utf8) in [(1u16, "com/example/Child"), (3, "java/util/Map$Entry")] {
+            class_bytes.push(1); // Utf8
+            class_bytes.extend_from_slice(&(utf8.len() as u16).to_be_bytes());
+            class_bytes.extend_from_slice(utf8.as_bytes());
+            class_bytes.push(7); // Class
+            class_bytes.extend_from_slice(&class_idx.to_be_bytes());
+        }
+        class_bytes.extend_from_slice(&0x0021u16.to_be_bytes()); // public | super
+        class_bytes.extend_from_slice(&2u16.to_be_bytes()); // this_class
+        class_bytes.extend_from_slice(&4u16.to_be_bytes()); // super_class
+        class_bytes.extend_from_slice(&[0; 8]); // interfaces, fields, methods, attributes
+
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            zip.start_file(
+                "com/example/Child.class",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&class_bytes).unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let classes = read_classes_from_zip(&mut archive);
+        let child = classes
+            .iter()
+            .find(|c| c.fqn == "com.example.Child")
+            .expect("Child class must be indexed");
+        assert_eq!(child.super_fqn.as_deref(), Some("java.util.Map.Entry"));
+    }
+
+    #[test]
+    fn binary_supertype_edges_are_fqns_resolvable_by_lookup() {
+        let mut classes = builtin_kotlin_classes();
+        classes.push(BinaryClass {
+            fqn: "java.util.Collection".to_string(),
+            simple_name: "Collection".to_string(),
+            package: "java.util".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember::new(
+                "stream",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "Any",
+            )],
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: 0,
+        });
+        classes.push(BinaryClass {
+            fqn: "java.util.List".to_string(),
+            simple_name: "List".to_string(),
+            package: "java.util".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: Some("java.util.Collection".to_string()),
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: 0,
+        });
+        classes.push(BinaryClass {
+            fqn: "com.example.MyList".to_string(),
+            simple_name: "MyList".to_string(),
+            package: "com.example".to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: vec![map_jvm_internal_to_binary_fqn("java/util/List")],
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: 0,
+        });
+        let mut idx = BinaryIndex {
+            classes,
+            ..BinaryIndex::default()
+        };
+        idx.rebuild_maps();
+
+        // Nested JVM types must use the same `$` -> `.` identity as `BinaryClass.fqn`.
+        assert_eq!(
+            map_jvm_internal_to_binary_fqn("java/util/Map$Entry"),
+            "java.util.Map.Entry"
+        );
+        // The JDK member merge must walk the now-resolvable JVM supertype chain too.
+        assert!(
+            idx.lookup_fqn("kotlin.collections.List")
+                .expect("kotlin.collections.List")
+                .members
+                .iter()
+                .any(|m| &*m.name == "stream"),
+            "Collection.stream must merge into kotlin.collections.List via java.util.List"
+        );
+
+        let my_list = idx.lookup_fqn("com.example.MyList").expect("MyList");
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut queue: Vec<String> = my_list.interfaces.clone();
+        let mut found_stream = false;
+        while let Some(fqn) = queue.pop() {
+            if !seen.insert(fqn.clone()) {
+                continue;
+            }
+            let Some(cls) = idx.lookup_fqn(&fqn) else {
+                continue;
+            };
+            if cls.members.iter().any(|m| &*m.name == "stream") {
+                found_stream = true;
+            }
+            if let Some(ref s) = cls.super_fqn {
+                queue.push(s.clone());
+            }
+            queue.extend(cls.interfaces.iter().cloned());
+        }
+        assert!(
+            found_stream,
+            "Collection.stream unreachable from MyList through {:?}",
+            my_list.interfaces
         );
     }
 
@@ -4127,5 +4399,179 @@ mod source_and_stub_tests {
             "{text}"
         );
         assert!(text.contains("var count: Int"), "{text}");
+    }
+
+    // ---- Kotlin @Metadata protobuf field-number regressions (#187, #188, #189) ----
+
+    fn push_varint(buf: &mut Vec<u8>, mut v: u64) {
+        loop {
+            let mut b = (v & 0x7F) as u8;
+            v >>= 7;
+            if v != 0 {
+                b |= 0x80;
+            }
+            buf.push(b);
+            if v == 0 {
+                break;
+            }
+        }
+    }
+
+    fn push_tag(buf: &mut Vec<u8>, field: u32, wire: u8) {
+        push_varint(buf, ((field as u64) << 3) | (wire as u64));
+    }
+
+    fn push_len_delim(buf: &mut Vec<u8>, field: u32, data: &[u8]) {
+        push_tag(buf, field, 2);
+        push_varint(buf, data.len() as u64);
+        buf.extend_from_slice(data);
+    }
+
+    /// Build `@Metadata` with an empty StringTableTypes and a mode-1 (UTF-8 raw) `d1`
+    /// so the protobuf payload round-trips byte-for-byte.
+    fn raw_metadata(
+        kind: i32,
+        payload: &[u8],
+        strings: &[&str],
+    ) -> classfile::RawKotlinMetadata {
+        let mut stream = Vec::new();
+        push_varint(&mut stream, 0); // empty StringTableTypes
+        stream.extend_from_slice(payload);
+        let d1: String = std::iter::once('\0')
+            .chain(stream.iter().map(|&b| char::from_u32(b as u32).unwrap()))
+            .collect();
+        classfile::RawKotlinMetadata {
+            kind,
+            d1: vec![d1],
+            d2: strings.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn type_with_class_name(class_name_idx: u64) -> Vec<u8> {
+        let mut ty = Vec::new();
+        push_tag(&mut ty, 6, 0);
+        push_varint(&mut ty, class_name_idx);
+        ty
+    }
+
+    #[test]
+    fn package_type_table_is_decoded_from_field_30() {
+        // #187: ProtoBuf.Package.type_table = 30 (not 7), so Function/Property
+        // return_type_id (7/9) and receiver_type_id (8/10) resolve for file facades.
+        let strings = ["kotlin/String", "f", "p"];
+        let mut tt = Vec::new();
+        push_len_delim(&mut tt, 1, &type_with_class_name(0));
+
+        let mut f = Vec::new();
+        push_tag(&mut f, 2, 0);
+        push_varint(&mut f, 1); // name = "f"
+        push_tag(&mut f, 7, 0);
+        push_varint(&mut f, 0); // return_type_id
+        push_tag(&mut f, 8, 0);
+        push_varint(&mut f, 0); // receiver_type_id
+
+        let mut p = Vec::new();
+        push_tag(&mut p, 2, 0);
+        push_varint(&mut p, 2); // name = "p"
+        push_tag(&mut p, 9, 0);
+        push_varint(&mut p, 0); // return_type_id
+        push_tag(&mut p, 10, 0);
+        push_varint(&mut p, 0); // receiver_type_id
+
+        let mut pkg = Vec::new();
+        push_len_delim(&mut pkg, 3, &f);
+        push_len_delim(&mut pkg, 4, &p);
+        push_len_delim(&mut pkg, 30, &tt);
+
+        let meta = kotlin_meta::decode_metadata(&raw_metadata(2, &pkg, &strings));
+        assert_eq!(
+            meta.functions[0].return_type.as_deref(),
+            Some("kotlin.String")
+        );
+        assert_eq!(
+            meta.functions[0].receiver_type.as_deref(),
+            Some("kotlin.String")
+        );
+        assert_eq!(
+            meta.properties[0].return_type.as_deref(),
+            Some("kotlin.String")
+        );
+        assert_eq!(
+            meta.properties[0].receiver_type.as_deref(),
+            Some("kotlin.String")
+        );
+    }
+
+    #[test]
+    fn value_parameter_type_id_and_vararg_element_type_use_proto_field_numbers() {
+        // #188: ValueParameter.type_id = 5 (varint) and vararg_element_type = 4 (message).
+        let strings = ["kotlin/Int", "x", "xs", "f"];
+        let mut tt = Vec::new();
+        push_len_delim(&mut tt, 1, &type_with_class_name(0));
+
+        let mut vp_x = Vec::new();
+        push_tag(&mut vp_x, 2, 0);
+        push_varint(&mut vp_x, 1); // name = "x"
+        push_tag(&mut vp_x, 5, 0);
+        push_varint(&mut vp_x, 0); // type_id
+
+        let mut vp_xs = Vec::new();
+        push_tag(&mut vp_xs, 2, 0);
+        push_varint(&mut vp_xs, 2); // name = "xs"
+        push_len_delim(&mut vp_xs, 4, &type_with_class_name(0)); // vararg_element_type
+
+        let mut f = Vec::new();
+        push_tag(&mut f, 2, 0);
+        push_varint(&mut f, 3); // name = "f"
+        push_len_delim(&mut f, 6, &vp_x);
+        push_len_delim(&mut f, 6, &vp_xs);
+
+        let mut pkg = Vec::new();
+        push_len_delim(&mut pkg, 3, &f);
+        push_len_delim(&mut pkg, 30, &tt);
+
+        let meta = kotlin_meta::decode_metadata(&raw_metadata(2, &pkg, &strings));
+        let params = &meta.functions[0].params;
+        assert_eq!(params.len(), 2);
+        assert_eq!(params[0].ty.as_deref(), Some("kotlin.Int"));
+        assert!(!params[0].is_vararg);
+        assert_eq!(params[1].ty.as_deref(), Some("kotlin.Int"));
+        assert!(params[1].is_vararg);
+    }
+
+    #[test]
+    fn property_setter_flags_are_decoded_from_field_8() {
+        // #189: Property.setter_flags = 8 (field 14 is `annotation`).
+        let strings = ["privateSetVar", "publicSetVar"];
+
+        let mut private_set = Vec::new();
+        push_tag(&mut private_set, 11, 0);
+        push_varint(&mut private_set, (3 << 1) | (1 << 8)); // PUBLIC var
+        push_tag(&mut private_set, 8, 0);
+        push_varint(&mut private_set, 1 << 1); // PRIVATE setter
+        push_tag(&mut private_set, 2, 0);
+        push_varint(&mut private_set, 0);
+
+        let mut public_set = Vec::new();
+        push_tag(&mut public_set, 11, 0);
+        push_varint(&mut public_set, (3 << 1) | (1 << 8)); // PUBLIC var
+        push_tag(&mut public_set, 8, 0);
+        push_varint(&mut public_set, 3 << 1); // PUBLIC setter
+        push_tag(&mut public_set, 2, 0);
+        push_varint(&mut public_set, 1);
+
+        let mut pkg = Vec::new();
+        push_len_delim(&mut pkg, 4, &private_set);
+        push_len_delim(&mut pkg, 4, &public_set);
+
+        let meta = kotlin_meta::decode_metadata(&raw_metadata(2, &pkg, &strings));
+        assert!(
+            !meta.properties[0].is_var,
+            "var with private set must not be marked publicly mutable"
+        );
+        assert!(
+            meta.properties[1].is_var,
+            "var with public set must stay mutable"
+        );
     }
 }

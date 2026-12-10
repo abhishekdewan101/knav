@@ -570,6 +570,10 @@ pub struct ParsedFileSummary {
     /// disk text).
     #[serde(default)]
     pub jvm_name_annotations: Vec<(TextSpan, String, Option<u32>)>,
+    /// Lambda / loop / `return@` labels (`foo@`) with their name and span, recorded while
+    /// parsing so rename safety can detect a label that would be captured or retargeted.
+    #[serde(default)]
+    pub labels: Vec<(String, TextSpan)>,
 }
 
 impl ParsedFileSummary {

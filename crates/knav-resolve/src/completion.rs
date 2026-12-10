@@ -1,4 +1,5 @@
 use crate::hover::format_decl_signature;
+use crate::imports::{default_import_packages, is_default_import_package};
 use crate::resolve::{
     ResolveMode, ResolvedTarget, collect_receiver_simple_names, enclosing_binary_dispatch_scopes,
     enclosing_extension_receiver, enclosing_instance_type_chain, enclosing_type_chain,
@@ -144,7 +145,11 @@ pub fn complete_at(
         CursorContext::TypePosition { prefix, .. } => prefix.clone(),
         CursorContext::Identifier { prefix, .. } => prefix.clone(),
     };
-    let mut collector = CandidateCollector::new(MAX_COMPLETION_ITEMS, active_query);
+    // The identifier under the caret may extend past it (`toS|tring`). The backward prefix
+    // still drives candidate collection (a mistyped suffix must not shrink the list), but the
+    // complete word is an extra ranking signal so the word itself sorts first (#181).
+    let full_query = identifier_around(source_text, cursor_byte);
+    let mut collector = CandidateCollector::new(MAX_COMPLETION_ITEMS, active_query, full_query);
 
     match ctx {
         CursorContext::Import { typed_path } => {
@@ -253,18 +258,21 @@ struct CandidateCollector {
     max_items: usize,
     query: String,
     query_lower: String,
+    /// Complete identifier under the caret (`toS|tring` -> `toString`), when it has a suffix.
+    full_query: Option<String>,
     is_incomplete: bool,
     seen: FxHashMap<String, usize>,
     items: Vec<CompletionCandidate>,
 }
 
 impl CandidateCollector {
-    fn new(max_items: usize, query: String) -> Self {
+    fn new(max_items: usize, query: String, full_query: Option<String>) -> Self {
         let query_lower = query.to_lowercase();
         Self {
             max_items,
             query,
             query_lower,
+            full_query,
             is_incomplete: false,
             seen: FxHashMap::default(),
             items: Vec::new(),
@@ -307,7 +315,14 @@ impl CandidateCollector {
     fn finish(mut self) -> CompletionResult {
         for item in &mut self.items {
             let clean_label = item.label.trim_end_matches(" =");
-            let match_rank = match_score(clean_label, &self.query, &self.query_lower).unwrap_or(4);
+            let mut match_rank =
+                match_score(clean_label, &self.query, &self.query_lower).unwrap_or(4);
+            // Exact match on the whole identifier under the caret beats every same-prefix name.
+            if let Some(full) = self.full_query.as_deref() {
+                if clean_label == full {
+                    match_rank = 0;
+                }
+            }
             let penalty = if match_rank >= 3 { 2 } else { 0 };
             let effective_tier = item.sort_priority.saturating_add(penalty);
             item.sort_priority = effective_tier.saturating_mul(10).saturating_add(match_rank);
@@ -328,20 +343,6 @@ impl CandidateCollector {
         }
     }
 }
-
-/// Kotlin/JVM packages that are implicitly imported and never need an explicit import.
-pub(crate) const KOTLIN_DEFAULT_IMPORT_PACKAGES: &[&str] = &[
-    "java.lang",
-    "kotlin",
-    "kotlin.annotation",
-    "kotlin.collections",
-    "kotlin.comparisons",
-    "kotlin.io",
-    "kotlin.ranges",
-    "kotlin.sequences",
-    "kotlin.text",
-    "kotlin.jvm",
-];
 
 #[derive(Debug, Clone)]
 pub(crate) struct ImportAnchor {
@@ -498,12 +499,7 @@ fn make_auto_import_if_needed(
         return None;
     }
     // Implicit Kotlin stdlib / java.lang packages don't need explicit imports
-    if file.summary.language == SourceLanguage::Kotlin
-        && KOTLIN_DEFAULT_IMPORT_PACKAGES.contains(&pkg)
-    {
-        return None;
-    }
-    if file.summary.language == SourceLanguage::Java && pkg == "java.lang" {
+    if is_default_import_package(&pkg, file.summary.language) {
         return None;
     }
     // Already imported explicitly or via wildcard
@@ -938,6 +934,25 @@ fn code_mask(bytes: &[u8]) -> Vec<bool> {
 
 pub(crate) fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Complete identifier spanning the caret, e.g. `toS|tring` -> `toString`. Returns `None` when
+/// the caret is at the end of the word (no suffix), preserving prefix-only completion behavior.
+fn identifier_around(text: &str, cursor_byte: u32) -> Option<String> {
+    let end = (cursor_byte as usize).min(text.len());
+    let bytes = text.as_bytes();
+    let mut start = end;
+    while start > 0 && is_ident_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    let mut stop = end;
+    while stop < bytes.len() && is_ident_byte(bytes[stop]) {
+        stop += 1;
+    }
+    if stop == end || start == end {
+        return None;
+    }
+    Some(text[start..stop].to_string())
 }
 
 fn classify_cursor_context(text: &str, cursor_byte: u32, lang: SourceLanguage) -> CursorContext {
@@ -2303,6 +2318,7 @@ fn complete_member(
     out: &mut CandidateCollector,
 ) {
     let file = idx.file(file_id);
+    let is_kotlin = file.summary.language == SourceLanguage::Kotlin;
     let prefix_lower = prefix.to_lowercase();
 
     // 0a. Parenthesized Kotlin cast receiver: `(expr as TargetType).<prefix>`
@@ -2337,6 +2353,8 @@ fn complete_member(
                 &prefix_lower,
                 true,
                 false,
+                false,
+                is_kotlin,
                 is_callable_ref,
                 1,
                 out,
@@ -2559,6 +2577,8 @@ fn complete_member(
             &prefix_lower,
             true,
             !is_callable_ref,
+            binary_root_is_object(idx, &bin_fqn),
+            is_kotlin,
             is_callable_ref,
             1,
             out,
@@ -2676,6 +2696,8 @@ fn collect_members_for_type(
                 prefix_lower,
                 include_companion,
                 static_only,
+                binary_root_is_object(idx, &fqn),
+                idx.file(file_id).summary.language == SourceLanguage::Kotlin,
                 is_callable_ref,
                 1,
                 out,
@@ -2712,6 +2734,13 @@ fn collect_workspace_type_members(
     out: &mut CandidateCollector,
 ) {
     let is_kotlin = idx.file(file_id).summary.language == SourceLanguage::Kotlin;
+    // On a type qualifier whose ROOT is an `object`/`companion object` (`Registry.toString()`),
+    // inherited instance members stay accessible. Mirrors `root_allows_instance_members` in
+    // `lookup_member_in_workspace_type_ex`.
+    let root_is_object = matches!(
+        idx.decl(type_decl).kind,
+        DeclKind::Object | DeclKind::CompanionObject
+    );
     let mut visited = FxHashSet::default();
     let mut queue = std::collections::VecDeque::from([type_decl]);
 
@@ -2847,6 +2876,8 @@ fn collect_workspace_type_members(
                         prefix_lower,
                         false,
                         static_only,
+                        root_is_object,
+                        is_kotlin,
                         is_callable_ref,
                         base_prio + 1,
                         out,
@@ -2856,6 +2887,36 @@ fn collect_workspace_type_members(
             }
         }
     }
+
+    // Every type implicitly inherits `Any` (and JVM `java.lang.Object`). A Kotlin class with no
+    // explicit supertype has an empty `supertypes` list, so the BFS above never reaches them;
+    // add the universal members with a demoted priority instead (#180).
+    if is_kotlin {
+        collect_binary_type_members(
+            idx,
+            "kotlin.Any",
+            prefix_lower,
+            false,
+            static_only,
+            root_is_object,
+            true,
+            is_callable_ref,
+            base_prio.saturating_add(2),
+            out,
+        );
+    }
+    collect_binary_type_members(
+        idx,
+        "java.lang.Object",
+        prefix_lower,
+        false,
+        static_only,
+        root_is_object,
+        is_kotlin,
+        is_callable_ref,
+        base_prio.saturating_add(2),
+        out,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2865,19 +2926,30 @@ fn collect_binary_type_members(
     prefix_lower: &str,
     include_companion: bool,
     static_only: bool,
+    root_is_object: bool,
+    is_kotlin: bool,
     is_callable_ref: bool,
     base_prio: u8,
     out: &mut CandidateCollector,
 ) {
     let mut visited = FxHashSet::default();
-    let mut queue = std::collections::VecDeque::from([start_fqn.to_string()]);
+    // `(fqn, priority offset)`: the universal `Any`/`Object` members are demoted (#180).
+    let mut queue = std::collections::VecDeque::from([(start_fqn.to_string(), 0u8)]);
     let mut steps = 0usize;
+    let mut saw_any = false;
+    let mut saw_object = false;
 
-    while let Some(fqn) = queue.pop_front() {
+    while let Some((fqn, prio_offset)) = queue.pop_front() {
         if steps > 24 || !visited.insert(fqn.clone()) {
             continue;
         }
         steps += 1;
+        let member_prio = base_prio.saturating_add(prio_offset);
+        if fqn == "kotlin.Any" {
+            saw_any = true;
+        } else if fqn == "java.lang.Object" {
+            saw_object = true;
+        }
 
         // Suggest nested binary classes (`AlertDialog.Builder`, `Modifier.Element`, `Build.VERSION`)
         // via O(1) `nested_by_outer` lookup, ONLY on static/type qualifiers or callable references!
@@ -2889,9 +2961,9 @@ fn collect_binary_type_members(
                 if matches_prefix(&cls.simple_name, prefix_lower) {
                     // `Companion` is offered last on an empty prefix, normally when typed.
                     let prio = if cls.simple_name == "Companion" && prefix_lower.is_empty() {
-                        base_prio.saturating_add(3)
+                        member_prio.saturating_add(3)
                     } else {
-                        base_prio
+                        member_prio
                     };
                     out.push(make_binary_class_candidate(cls, prio, None));
                 }
@@ -2901,37 +2973,107 @@ fn collect_binary_type_members(
         let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
             continue;
         };
-        let is_obj_or_comp = cls.kind == BinaryClassKind::Object || fqn.ends_with(".Companion");
-        for m in &cls.members {
-            if m.receiver_type.is_some() {
-                continue;
-            }
-            if static_only && !is_obj_or_comp && !m.is_static() {
-                continue;
-            }
-            if matches_prefix(&m.name, prefix_lower) {
-                out.push(make_binary_member_candidate(
-                    cls,
-                    m,
-                    base_prio,
-                    None,
-                    is_callable_ref,
-                ));
-            }
-        }
+        push_binary_members(
+            cls,
+            &fqn,
+            prefix_lower,
+            static_only,
+            root_is_object,
+            is_kotlin,
+            is_callable_ref,
+            member_prio,
+            out,
+        );
         if include_companion && !fqn.ends_with(".Companion") {
             let comp = format!("{fqn}.Companion");
             if idx.binary.lookup_fqn(&comp).is_some() {
-                queue.push_back(comp);
+                queue.push_back((comp, prio_offset));
             }
         }
         if let Some(ref sup) = cls.super_fqn {
-            if sup != "java.lang.Object" {
-                queue.push_back(sup.clone());
-            }
+            let off = if sup == "java.lang.Object" || sup == "kotlin.Any" {
+                prio_offset.saturating_add(2)
+            } else {
+                prio_offset
+            };
+            queue.push_back((sup.clone(), off));
         }
         for iface in &cls.interfaces {
-            queue.push_back(iface.clone());
+            queue.push_back((iface.clone(), prio_offset));
+        }
+    }
+
+    // Every Kotlin/Java type inherits `Any`/`java.lang.Object`. Jar classes drop their
+    // `java/lang/Object` super at indexing time, so the hierarchy often never reaches them;
+    // offer their members with a demoted priority instead of omitting them silently.
+    for (fqn, already_seen) in [("kotlin.Any", saw_any), ("java.lang.Object", saw_object)] {
+        if already_seen {
+            continue;
+        }
+        let Some(cls) = idx.binary.lookup_fqn(fqn) else {
+            continue;
+        };
+        push_binary_members(
+            cls,
+            fqn,
+            prefix_lower,
+            static_only,
+            root_is_object,
+            is_kotlin,
+            is_callable_ref,
+            base_prio.saturating_add(2),
+            out,
+        );
+    }
+}
+
+/// Is a binary type qualifier rooted at an `object` (or a `Companion`)? Instance members inherited
+/// from its supertypes stay accessible on such a qualifier (`Registry.toString()`).
+fn binary_root_is_object(idx: &WorkspaceIndex, fqn: &str) -> bool {
+    fqn.ends_with(".Companion")
+        || idx
+            .binary
+            .lookup_fqn(fqn)
+            .is_some_and(|c| c.kind == BinaryClassKind::Object)
+}
+
+/// Emit the members of one binary class that are visible at a completion site.
+#[allow(clippy::too_many_arguments)]
+fn push_binary_members(
+    cls: &BinaryClass,
+    fqn: &str,
+    prefix_lower: &str,
+    static_only: bool,
+    root_is_object: bool,
+    is_kotlin: bool,
+    is_callable_ref: bool,
+    prio: u8,
+    out: &mut CandidateCollector,
+) {
+    let is_obj_or_comp = cls.kind == BinaryClassKind::Object || fqn.ends_with(".Companion");
+    // Kotlin's `Any` only exposes `equals`/`hashCode`/`toString`: the JVM `Object`-only members
+    // (`getClass`, `wait`, `notify`, `clone`, ...) are not callable from Kotlin source.
+    let hide_jvm_object_members = is_kotlin && fqn == "java.lang.Object";
+    for m in &cls.members {
+        if m.receiver_type.is_some() {
+            continue;
+        }
+        if hide_jvm_object_members && !matches!(&*m.name, "equals" | "hashCode" | "toString") {
+            continue;
+        }
+        // On a qualifier rooted at an `object`/`companion object`, inherited instance members
+        // stay accessible (mirrors `root_allows_instance_members` in the resolver).
+        if static_only && !root_is_object && !is_obj_or_comp && !m.is_static() {
+            continue;
+        }
+        if matches_prefix(&m.name, prefix_lower) {
+            out.push(make_binary_member_candidate(
+                cls,
+                m,
+                prio,
+                None,
+                is_callable_ref,
+            ));
         }
     }
 }
@@ -3042,14 +3184,7 @@ fn collect_extensions_for_type(
 
     // 3. Binary FileFacade extensions (imported, implicit Kotlin stdlib, or matching prefix with auto-import!)
     let mut imported_pkgs: FxHashSet<&str> = FxHashSet::default();
-    for pkg in [
-        "kotlin",
-        "kotlin.collections",
-        "kotlin.text",
-        "kotlin.sequences",
-        "kotlin.ranges",
-        "kotlin.io",
-    ] {
+    for &pkg in default_import_packages(file.summary.language) {
         imported_pkgs.insert(pkg);
     }
     let mut imported_fqns: FxHashSet<&str> = FxHashSet::default();
@@ -3739,7 +3874,7 @@ fn complete_identifier(
 
     // 4. Implicit Kotlin stdlib builtins & core types / Java java.lang types (rank 2)
     if file.summary.language == SourceLanguage::Kotlin {
-        for pkg in ["kotlin", "kotlin.collections", "kotlin.text"] {
+        for &pkg in default_import_packages(SourceLanguage::Kotlin) {
             if let Some(bcls) = idx.binary.lookup_fqn(&format!("{pkg}.BuiltinsKt")) {
                 for m in &bcls.members {
                     if m.receiver_type.is_none() && matches_query(&m.name, prefix, &prefix_lower) {
@@ -3877,7 +4012,7 @@ fn complete_identifier(
 
         // Kotlin/JVM default-import packages BEFORE the capped global prefix search so
         // `InterruptedException` / `AnnotationTarget` are never truncated out.
-        for pkg in KOTLIN_DEFAULT_IMPORT_PACKAGES {
+        for &pkg in default_import_packages(file.summary.language) {
             for bcls in idx.binary.lookup_package_classes(pkg) {
                 if bcls.simple_name.contains('$') {
                     continue;
@@ -5036,7 +5171,7 @@ fn complete_type_position(
         }
 
         // Kotlin/JVM default-import packages BEFORE the capped global prefix search.
-        for pkg in KOTLIN_DEFAULT_IMPORT_PACKAGES {
+        for &pkg in default_import_packages(file.summary.language) {
             for bcls in idx.binary.lookup_package_classes(pkg) {
                 if bcls.simple_name.contains('$') {
                     continue;

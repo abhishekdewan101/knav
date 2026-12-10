@@ -90,7 +90,7 @@ knav bench .bench/nowinandroid --queries 250 \
 | completion top1 / top5 | 2.0 pp |
 | completion MRR | 0.02 |
 | legacy resolution | 0.25 pp |
-| invariant passes | 0 (a single lost pass fails) |
+| invariant failures | 0 (a single new failure fails; pass counts are not compared because the check total moves with resolution) |
 
 `--update` is monotone: it refuses to lower a number unless `--force` is passed, so the
 baseline can only ratchet upward. It also refuses to compare or update across machines

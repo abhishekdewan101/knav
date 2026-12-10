@@ -1,6 +1,7 @@
 pub mod code_actions;
 pub mod completion;
 pub mod hover;
+pub mod imports;
 pub mod references;
 pub mod resolve;
 pub mod semantic_tokens;
@@ -694,6 +695,34 @@ fun make() = Foo("x")
             .collect()
     }
 
+    /// Complete at a `|` caret placed *inside* a word (`toS|tring`), returning labels in rank order.
+    fn complete_at_caret(
+        idx: &WorkspaceIndex,
+        path_suffix: &str,
+        source: &str,
+        caret_marker: &str,
+    ) -> Vec<String> {
+        let fid = *idx
+            .path_to_file
+            .iter()
+            .find(|(p, _)| p.to_string_lossy().ends_with(path_suffix))
+            .map(|(_, id)| id)
+            .expect("indexed file");
+        let line_idx = source
+            .lines()
+            .position(|l| l.contains(caret_marker))
+            .expect("marker line") as u32;
+        let line = source.lines().nth(line_idx as usize).unwrap();
+        let caret_col = (line.find(caret_marker).unwrap()
+            + caret_marker.find('|').expect("caret")) as u32;
+        let clean_source = source.replacen(caret_marker, &caret_marker.replace('|', ""), 1);
+        complete_at(idx, fid, &clean_source, line_idx, caret_col)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect()
+    }
+
     /// #125: name completion must keep the same prefix / camelCase / substring / package
     /// results while using the sorted index instead of scanning `name_to_decls`.
     #[test]
@@ -792,6 +821,229 @@ fun use() {
         assert!(!labels.iter().any(|l| l == "BetaTwo"), "{labels:?}");
     }
 
+    /// #180: a workspace class with no explicit supertype still inherits `Any`,
+    /// so member completion must offer `toString`/`hashCode`/`equals` (after its own members).
+    #[test]
+    fn completion_member_offers_implicit_any_members_for_workspace_types() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+class Foo {
+    fun bar() = 1
+}
+fun f(foo: Foo) {
+    foo.toStr
+    foo.hashC
+    foo.eq
+    foo.
+}
+"#,
+        )]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+
+        let all = complete_after_marker(&idx, "p/Use.kt", &source, "foo.");
+        let bar = all.iter().position(|l| l == "bar").expect("own member bar");
+        let to_string = all
+            .iter()
+            .position(|l| l == "toString")
+            .expect("implicit Any.toString");
+        assert!(bar < to_string, "own members must rank first: {all:?}");
+
+        let ts = complete_after_marker(&idx, "p/Use.kt", &source, "foo.toStr");
+        assert!(ts.iter().any(|l| l == "toString"), "{ts:?}");
+        let hc = complete_after_marker(&idx, "p/Use.kt", &source, "foo.hashC");
+        assert!(hc.iter().any(|l| l == "hashCode"), "{hc:?}");
+        let eq = complete_after_marker(&idx, "p/Use.kt", &source, "foo.eq");
+        assert!(eq.iter().any(|l| l == "equals"), "{eq:?}");
+    }
+
+    /// #180: jar classes lose their `java/lang/Object` super during indexing, so binary
+    /// member completion must still offer `Any.toString`/`hashCode`/`equals`. Kotlin source can
+    /// never call JVM `Object`-only members (`getClass`, `wait`, ...), so those stay hidden.
+    #[test]
+    fn completion_member_offers_universal_members_for_binary_types() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+fun g(sb: java.lang.StringBuilder) {
+    sb.toStr
+    sb.hashC
+    sb.eq
+    sb.getCl
+    sb.wai
+}
+"#,
+        )]);
+        let object = mk_binary_class(
+            "java.lang.Object",
+            BinaryClassKind::Class,
+            vec![
+                mk_binary_member("getClass", true, None, &[], &[], "java.lang.Class"),
+                mk_binary_member("wait", true, None, &[], &[], "Unit"),
+            ],
+        );
+        let builder = mk_binary_class("java.lang.StringBuilder", BinaryClassKind::Class, Vec::new());
+        add_binary_classes(&mut idx, vec![object, builder]);
+
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        for (marker, expected) in [
+            ("sb.toStr", "toString"),
+            ("sb.hashC", "hashCode"),
+            ("sb.eq", "equals"),
+        ] {
+            let labels = complete_after_marker(&idx, "p/Use.kt", &source, marker);
+            assert!(labels.iter().any(|l| l == expected), "{marker}: {labels:?}");
+        }
+        for (marker, hidden) in [("sb.getCl", "getClass"), ("sb.wai", "wait")] {
+            let labels = complete_after_marker(&idx, "p/Use.kt", &source, marker);
+            assert!(!labels.iter().any(|l| l == hidden), "{marker}: {labels:?}");
+        }
+    }
+
+    /// P2: the universal `java.lang.Object` pass is only valid for Java sources - a Kotlin
+    /// receiver sees `Any` members, never `Object.getClass`.
+    #[test]
+    fn completion_member_hides_jvm_object_members_from_kotlin_receivers() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+class Foo
+fun f(foo: Foo) {
+    foo.getCl
+    foo.toStr
+}
+"#,
+        )]);
+        let object = mk_binary_class(
+            "java.lang.Object",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "getClass",
+                true,
+                None,
+                &[],
+                &[],
+                "java.lang.Class",
+            )],
+        );
+        add_binary_classes(&mut idx, vec![object]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let gc = complete_after_marker(&idx, "p/Use.kt", &source, "foo.getCl");
+        assert!(!gc.iter().any(|l| l == "getClass"), "{gc:?}");
+        let ts = complete_after_marker(&idx, "p/Use.kt", &source, "foo.toStr");
+        assert!(ts.iter().any(|l| l == "toString"), "{ts:?}");
+    }
+
+    /// P2: a Java source keeps the full `java.lang.Object` surface.
+    #[test]
+    fn completion_member_keeps_jvm_object_members_for_java_sources() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/java/p/Use.java",
+            r#"package p;
+public class Use {
+    void f(java.lang.StringBuilder sb) {
+        sb.getCl
+    }
+}
+"#,
+        )]);
+        let object = mk_binary_class(
+            "java.lang.Object",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "getClass",
+                true,
+                None,
+                &[],
+                &[],
+                "java.lang.Class",
+            )],
+        );
+        let builder = mk_binary_class("java.lang.StringBuilder", BinaryClassKind::Class, Vec::new());
+        add_binary_classes(&mut idx, vec![object, builder]);
+
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/java/p/Use.java")).unwrap();
+        let gc = complete_after_marker(&idx, "p/Use.java", &source, "sb.getCl");
+        assert!(gc.iter().any(|l| l == "getClass"), "{gc:?}");
+    }
+
+    /// P2: `object Registry` is an instance, so `Registry.toString()` is legal - the universal
+    /// `Any` pass must not filter its instance members away on an object type qualifier.
+    #[test]
+    fn completion_object_qualifier_offers_inherited_any_members() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Registry.kt",
+            r#"package p
+object Registry {
+    fun own() = 1
+}
+fun use() {
+    Registry.toStr
+    Registry.hashC
+    Registry.own
+}
+"#,
+        )]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Registry.kt"))
+            .unwrap();
+        let ts = complete_after_marker(&idx, "p/Registry.kt", &source, "Registry.toStr");
+        assert!(ts.iter().any(|l| l == "toString"), "{ts:?}");
+        let hc = complete_after_marker(&idx, "p/Registry.kt", &source, "Registry.hashC");
+        assert!(hc.iter().any(|l| l == "hashCode"), "{hc:?}");
+        let own = complete_after_marker(&idx, "p/Registry.kt", &source, "Registry.own");
+        assert!(own.iter().any(|l| l == "own"), "{own:?}");
+    }
+
+    /// P2: a plain *class* qualifier is not an instance - `Foo.toString` must stay out.
+    #[test]
+    fn completion_class_qualifier_hides_instance_any_members() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Foo.kt",
+            r#"package p
+class Foo {
+    companion object {
+        fun make() = Foo()
+    }
+}
+fun use() {
+    Foo.toStr
+    Foo.ma
+}
+"#,
+        )]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Foo.kt")).unwrap();
+        let ts = complete_after_marker(&idx, "p/Foo.kt", &source, "Foo.toStr");
+        assert!(!ts.iter().any(|l| l == "toString"), "{ts:?}");
+        let mk = complete_after_marker(&idx, "p/Foo.kt", &source, "Foo.ma");
+        assert!(mk.iter().any(|l| l == "make"), "{mk:?}");
+    }
+
+    /// #181: completing inside a word ranks the whole identifier under the caret first,
+    /// while the backward prefix still collects every same-prefix candidate.
+    #[test]
+    fn completion_mid_identifier_ranks_the_full_word_first() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+class Words {
+    fun toSet() = 1
+    fun toShortArray() = 2
+    fun toSortedSet() = 3
+    override fun toString(): String = "w"
+}
+fun use(w: Words) {
+    w.toS|tring
+}
+"#,
+        )]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let labels = complete_at_caret(&idx, "p/Use.kt", &source, "w.toS|tring");
+        assert_eq!(labels.first().map(String::as_str), Some("toString"), "{labels:?}");
+        for other in ["toSet", "toShortArray", "toSortedSet"] {
+            assert!(labels.iter().any(|l| l == other), "missing {other}: {labels:?}");
+        }
+    }
+
     fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
@@ -865,6 +1117,142 @@ fun takes(xs: List<Int>) {
                 }
                 other => panic!("expected CollectionsKt.{name}, got {other:?}"),
             }
+        }
+    }
+
+    /// #173: an arity-mismatched member on a nearer binary class must not shadow an
+    /// exact-arity inherited overload from a binary supertype.
+    #[test]
+    fn binary_member_lookup_continues_bfs_for_exact_arity_overload() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun probe(s: Sub) = s.greet(1)
+"#,
+        )]);
+        let mut sub = mk_binary_class(
+            "p.Sub",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "greet",
+                true,
+                None,
+                &[("x", "Int"), ("y", "Int")],
+                &[false, false],
+                "String",
+            )],
+        );
+        sub.super_fqn = Some("p.Base".to_string());
+        let base = mk_binary_class(
+            "p.Base",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "greet",
+                true,
+                None,
+                &[("x", "Int")],
+                &[false],
+                "String",
+            )],
+        );
+        add_binary_classes(&mut idx, vec![sub, base]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 2, 22).expect("greet(1)") {
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                assert_eq!(fqn, "p.Base");
+                assert_eq!(member_name.as_deref(), Some("greet"));
+            }
+            other => panic!("expected p.Base.greet, got {other:?}"),
+        }
+    }
+
+    /// #173: a workspace class's arity-mismatched member must not suppress the binary-supertype
+    /// lookup when an exact-arity inherited overload exists.
+    #[test]
+    fn workspace_member_does_not_shadow_binary_supertype_exact_arity() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+open class Sub : Base() {
+    fun greet(x: Int, y: Int) = "yo"
+}
+
+fun probe(s: Sub) = s.greet(1)
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "p.Base",
+                BinaryClassKind::Class,
+                vec![mk_binary_member(
+                    "greet",
+                    true,
+                    None,
+                    &[("x", "Int")],
+                    &[false],
+                    "String",
+                )],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 6, 22).expect("greet(1)") {
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                assert_eq!(fqn, "p.Base");
+                assert_eq!(member_name.as_deref(), Some("greet"));
+            }
+            other => panic!("expected p.Base.greet, got {other:?}"),
+        }
+    }
+
+    /// #173: when BOTH the workspace member and the inherited binary member have the wrong
+    /// arity, the better-arity binary candidate must win the fallback arbitration - this reaches
+    /// the penalty comparison, not the exact-arity early return.
+    #[test]
+    fn workspace_member_loses_fallback_arbitration_to_better_arity_binary() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+open class Sub : Base() {
+    fun greet(x: Int) = "one"
+}
+
+fun probe(s: Sub) = s.greet(1, 2, 3)
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "p.Base",
+                BinaryClassKind::Class,
+                vec![mk_binary_member(
+                    "greet",
+                    true,
+                    None,
+                    &[("a", "Int"), ("b", "Int"), ("c", "Int"), ("d", "Int")],
+                    &[false, false, false, false],
+                    "String",
+                )],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        // Workspace `Sub.greet` is 1-param (penalty 3 for 3 args); inherited `Base.greet` is
+        // 4-param (penalty 1) - both mismatch, so the fallback comparison decides.
+        match resolve_at(&idx, fid, 6, 22).expect("greet(1, 2, 3)") {
+            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                assert_eq!(fqn, "p.Base");
+                assert_eq!(member_name.as_deref(), Some("greet"));
+            }
+            other => panic!("expected p.Base.greet, got {other:?}"),
         }
     }
 
@@ -1138,6 +1526,80 @@ fun f() {
                 }) => assert_eq!(m, name, "wrong member at {line}:{col}"),
                 other => panic!("expected binary {name} at {line}:{col}, got {other:?}"),
             }
+        }
+    }
+
+    /// #176: Kotlin default imports (`kotlin.sequences`, `kotlin.comparisons`,
+    /// `kotlin.ranges`, ...) must resolve identically in Strict and Lenient modes.
+    #[test]
+    fn strict_and_lenient_agree_on_kotlin_default_imports() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun f(): Sequence<Int> = sequenceOf(1, 2)
+fun g(xs: List<Int>) = xs.sortedWith(compareBy { it })
+fun h(r: IntRange) = r
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "kotlin.sequences.Sequence",
+                    BinaryClassKind::Interface,
+                    Vec::new(),
+                ),
+                mk_binary_class(
+                    "kotlin.ranges.IntRange",
+                    BinaryClassKind::Class,
+                    Vec::new(),
+                ),
+                mk_binary_class(
+                    "kotlin.sequences.SequencesKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "sequenceOf",
+                        false,
+                        None,
+                        &[("elements", "kotlin.Array<out T>")],
+                        &[true],
+                        "Sequence<T>",
+                    )],
+                ),
+                mk_binary_class(
+                    "kotlin.comparisons.ComparisonsKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "compareBy",
+                        false,
+                        None,
+                        &[("selector", "kotlin.Function1<T, K>")],
+                        &[false],
+                        "Comparator<T>",
+                    )],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for name in ["Sequence", "sequenceOf", "compareBy", "IntRange"] {
+            let occ = idx
+                .file(fid)
+                .summary
+                .occurrences
+                .iter()
+                .find(|o| o.name == name)
+                .unwrap_or_else(|| panic!("missing occurrence {name}"));
+            let strict = resolve_occurrence_with_mode(&idx, fid, occ, ResolveMode::Strict);
+            let lenient = resolve_occurrence_with_mode(&idx, fid, occ, ResolveMode::Lenient);
+            assert!(lenient.is_some(), "{name} must resolve in Lenient mode");
+            assert_eq!(
+                format!("{strict:?}"),
+                format!("{lenient:?}"),
+                "{name}: Strict and Lenient must agree"
+            );
         }
     }
 
@@ -1929,6 +2391,34 @@ fun use(e: MyEx) { e.printStackTrace() }
         );
     }
 
+    /// #192: `catch (e: Exception)` members resolve through the synthetic builtin hierarchy
+    /// (`kotlin.Exception` -> `kotlin.Throwable` -> `kotlin.Any`).
+    #[test]
+    fn catch_block_exception_resolves_throwable_members() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun probe() {
+    try {
+        println("x")
+    } catch (e: Exception) {
+        val msg = e.message
+        val c = e.cause
+        println("$msg $c")
+    }
+}
+"#,
+        )]);
+        let builtins = knav_binary::BinaryIndex::build(&[], None, None);
+        add_binary_classes(&mut idx, builtins.classes);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        expect_binary(&idx, fid, "message", 0, "kotlin.Throwable", "message");
+        expect_binary(&idx, fid, "cause", 0, "kotlin.Throwable", "cause");
+    }
+
     /// #59: static/companion access through an `actual typealias` follows the alias RHS.
     #[test]
     fn actual_typealias_static_member_resolves() {
@@ -2259,6 +2749,123 @@ public class User {
             )
             .is_err(),
             "@JvmName accessor rename must be refused"
+        );
+    }
+
+    /// #166: findReferences on a Java getter must include Kotlin synthetic-property accesses
+    /// (`helper.badge` for `JavaHelper.getBadge()`) in BOTH directions, and must keep the
+    /// cursor occurrence. An unrelated type's same-named accessor must never be pulled in.
+    #[test]
+    fn java_getter_references_include_kotlin_synthetic_property_access() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/java/p/JavaHelper.java",
+                r#"package p;
+public class JavaHelper {
+    public String getBadge() { return "b"; }
+    public void setBadge(String b) {}
+}
+"#,
+            ),
+            (
+                "app/src/main/java/p/OtherHelper.java",
+                r#"package p;
+public class OtherHelper {
+    public String getBadge() { return "o"; }
+}
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                r#"package p
+
+fun use(helper: JavaHelper, other: OtherHelper) {
+    val badge = helper.badge
+    val unrelated = other.badge
+    println(badge + unrelated)
+    helper.badge = "x"
+}
+"#,
+            ),
+        ]);
+        let jfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/JavaHelper.java"))
+            .unwrap();
+        let kfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+
+        let kotlin_access_spans = |qual: &str| -> Vec<knav_syntax::TextSpan> {
+            idx.file(kfid)
+                .summary
+                .occurrences
+                .iter()
+                .filter(|o| {
+                    o.name == "badge"
+                        && o.qualifier_chain.first().map(String::as_str) == Some(qual)
+                })
+                .map(|o| o.span)
+                .collect()
+        };
+        let helper_spans = kotlin_access_spans("helper");
+        assert!(!helper_spans.is_empty(), "missing helper.badge occurrences");
+        let unrelated_spans = kotlin_access_spans("other");
+        assert!(!unrelated_spans.is_empty(), "missing other.badge occurrences");
+
+        // Direction 1: from the Java getter declaration to the Kotlin synthetic accesses.
+        let (jl, jc) = occ_pos(
+            &idx,
+            jfid,
+            "getBadge",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let refs = find_references(&idx, jfid, jl, jc, true);
+        for span in &helper_spans {
+            assert!(
+                refs.iter().any(|r| r.file_id == kfid && r.span == *span),
+                "Kotlin synthetic access at {span:?} missing from Java getter references: {refs:?}"
+            );
+        }
+        for span in &unrelated_spans {
+            assert!(
+                !refs.iter().any(|r| r.file_id == kfid && r.span == *span),
+                "unrelated other.badge at {span:?} leaked into Java getter references"
+            );
+        }
+
+        // Direction 2: from the Kotlin synthetic access, keep the cursor occurrence and find
+        // the Java getter declaration.
+        let cursor = helper_spans[0];
+        let krefs = find_references(&idx, kfid, cursor.start_line, cursor.start_col, true);
+        assert!(
+            krefs.iter().any(|r| r.file_id == kfid && r.span == cursor),
+            "cursor occurrence at {cursor:?} dropped from its own references: {krefs:?}"
+        );
+        assert!(
+            krefs
+                .iter()
+                .any(|r| r.file_id == jfid && r.is_declaration),
+            "Java getter declaration missing from Kotlin access references: {krefs:?}"
+        );
+        for span in &unrelated_spans {
+            assert!(
+                !krefs.iter().any(|r| r.file_id == kfid && r.span == *span),
+                "unrelated other.badge at {span:?} leaked into Kotlin access references"
+            );
+        }
+
+        // Rename across the Java/Kotlin accessor boundary stays refused, but the reason must be
+        // accurate (not the misleading "import alias" message) from both directions.
+        let err = can_rename_at(&idx, kfid, cursor.start_line, cursor.start_col)
+            .expect_err("rename at synthetic property access must be refused");
+        assert!(err.contains("synthetic-property access"), "{err}");
+        let err = can_rename_at(&idx, jfid, jl, jc)
+            .expect_err("rename of a Java accessor used as a Kotlin property must be refused");
+        assert!(
+            err.contains("used as Kotlin synthetic property"),
+            "{err}"
         );
     }
 
@@ -2627,6 +3234,101 @@ fun String.ext() { println(this@ext) }
                 other => panic!("{label} unresolved: {other:?}"),
             }
         }
+    }
+
+    /// #165: `this@Label` occurrences belong to the references of the labeled type/extension,
+    /// and rename rewrites ONLY the label suffix (never the `this@` prefix).
+    #[test]
+    fn labeled_this_is_referenced_and_renamed_by_label_only() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Outer {
+    inner class Inner {
+        fun f(): Outer = this@Outer
+        fun g(): Inner = this@Inner
+        fun h(): Int = this@Outer.member
+    }
+    fun member(): Int = 1
+}
+fun String.ext(): String = this@ext
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+
+        // Both the bare `this@Outer` and the `this@Outer` qualifier of `this@Outer.member`
+        // are emitted as occurrences with a span covering exactly `this@Outer`.
+        let outer_spans: Vec<_> = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "this@Outer")
+            .map(|o| o.span)
+            .collect();
+        assert_eq!(outer_spans.len(), 2, "expected bare + qualified this@Outer");
+
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "Outer",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let refs = find_references(&idx, fid, line, col, true);
+        for span in &outer_spans {
+            assert!(
+                refs.iter().any(|r| r.span == *span),
+                "references missed this@Outer at {span:?}: {refs:?}"
+            );
+        }
+
+        let edits = plan_rename(&idx, fid, line, col, "Renamed").expect("rename Outer");
+        for span in &outer_spans {
+            assert!(
+                edits.iter().any(|e| e.span.start_byte == span.start_byte + "this@".len() as u32
+                    && e.span.end_byte == span.end_byte
+                    && e.new_text == "Renamed"),
+                "rename must replace only the label of this@Outer: {edits:?}"
+            );
+            assert!(
+                !edits.iter().any(|e| e.span == *span),
+                "rename replaced the whole this@Outer instead of just the label: {edits:?}"
+            );
+        }
+
+        // Extension function label: `this@ext` references/renames `fun String.ext`.
+        let ext_span = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "this@ext")
+            .map(|o| o.span)
+            .expect("this@ext occurrence");
+        let (eline, ecol) = occ_pos(
+            &idx,
+            fid,
+            "ext",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let erefs = find_references(&idx, fid, eline, ecol, true);
+        assert!(
+            erefs.iter().any(|r| r.span == ext_span),
+            "references missed this@ext: {erefs:?}"
+        );
+        let eedits = plan_rename(&idx, fid, eline, ecol, "ext2").expect("rename ext");
+        assert!(
+            eedits.iter().any(|e| e.span.start_byte == ext_span.start_byte + "this@".len() as u32
+                && e.span.end_byte == ext_span.end_byte
+                && e.new_text == "ext2"),
+            "rename must replace only the label of this@ext: {eedits:?}"
+        );
     }
 
     /// #114: `this(...)` / `super(...)` constructor delegation keywords are references.
@@ -3341,6 +4043,242 @@ fun Dependency.link(indent: Int) = buildString {
         for occ in &idx.file(fid).summary.occurrences {
             let _ = resolve_occurrence(&idx, fid, occ);
         }
+    }
+
+    /// #165 follow-up: rename started ON a `this@Label` occurrence must rewrite only the label
+    /// suffix and still include the declaration edit (never replace the whole `this@Label`).
+    #[test]
+    fn labeled_this_rename_from_use_site_is_suffix_only_and_keeps_declaration() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Outer {
+    inner class Inner {
+        fun f(): Outer = this@Outer
+    }
+    fun member(): Int = 1
+}
+fun String.ext(): String = this@ext
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let occ = |name: &str| -> knav_syntax::TextSpan {
+            idx.file(fid)
+                .summary
+                .occurrences
+                .iter()
+                .find(|o| o.name == name)
+                .unwrap_or_else(|| panic!("missing {name} occurrence"))
+                .span
+        };
+        let decl_span = |name: &str| -> knav_syntax::TextSpan {
+            idx.file(fid)
+                .summary
+                .occurrences
+                .iter()
+                .find(|o| o.name == name && o.kind == knav_syntax::OccKind::DeclName)
+                .unwrap_or_else(|| panic!("missing {name} declaration"))
+                .span
+        };
+
+        for (label, decl, new_name) in [
+            ("this@Outer", "Outer", "Renamed"),
+            ("this@ext", "ext", "ext2"),
+        ] {
+            let use_span = occ(label);
+            let (target, span, placeholder) =
+                can_rename_at(&idx, fid, use_span.start_line, use_span.start_col)
+                    .unwrap_or_else(|e| panic!("prepare rename at {label} failed: {e}"));
+            assert!(matches!(target, ResolvedTarget::WorkspaceDecl(_)));
+            assert_eq!(placeholder, decl);
+            assert_eq!(span.start_byte, use_span.start_byte + "this@".len() as u32);
+            assert_eq!(span.end_byte, use_span.end_byte);
+
+            let edits = plan_rename(&idx, fid, use_span.start_line, use_span.start_col, new_name)
+                .unwrap_or_else(|e| panic!("rename from {label} failed: {e}"));
+            assert!(
+                edits
+                    .iter()
+                    .any(|e| e.span == decl_span(decl) && e.new_text == new_name),
+                "rename from {label} dropped the declaration edit: {edits:?}"
+            );
+            assert!(
+                edits.iter().any(|e| e.span.start_byte
+                    == use_span.start_byte + "this@".len() as u32
+                    && e.span.end_byte == use_span.end_byte
+                    && e.new_text == new_name),
+                "rename from {label} must rewrite only the label suffix: {edits:?}"
+            );
+            assert!(
+                !edits.iter().any(|e| e.span == use_span),
+                "rename from {label} replaced the whole occurrence: {edits:?}"
+            );
+        }
+    }
+
+    /// #166 follow-up: `is*` functions derive their own name as a synthetic-property name, which
+    /// used to make rename refuse `fun isEmpty()` as a conflict with itself.
+    #[test]
+    fn rename_of_is_prefixed_function_is_not_rejected_as_java_accessor() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/java/p/JavaHelper.java",
+                r#"package p;
+public class JavaHelper {
+    public boolean isEmpty() { return false; }
+}
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                r#"package p
+
+fun use(helper: JavaHelper) {
+    val e = helper.isEmpty()
+}
+"#,
+            ),
+        ]);
+        let jfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/JavaHelper.java"))
+            .unwrap();
+        let (jl, jc) = occ_pos(
+            &idx,
+            jfid,
+            "isEmpty",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let edits = plan_rename(&idx, jfid, jl, jc, "isBlank")
+            .expect("renaming an is* function must not be refused as its own accessor");
+        assert!(edits.iter().any(|e| e.new_text == "isBlank"));
+    }
+
+    /// #166 follow-up: renaming a Java setter must be refused when Kotlin uses the synthetic
+    /// property (`helper.badge = x` resolves to the getter, so the setter's own refs miss it).
+    #[test]
+    fn java_setter_rename_refused_when_kotlin_property_assignment_exists() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/java/p/JavaHelper.java",
+                r#"package p;
+public class JavaHelper {
+    private String badge;
+    public String getBadge() { return badge; }
+    public void setBadge(String b) { badge = b; }
+}
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                r#"package p
+
+fun use(helper: JavaHelper) {
+    helper.badge = "x"
+}
+"#,
+            ),
+        ]);
+        let jfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/JavaHelper.java"))
+            .unwrap();
+        let (sl, sc) = occ_pos(
+            &idx,
+            jfid,
+            "setBadge",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let err = can_rename_at(&idx, jfid, sl, sc)
+            .expect_err("setter rename must be refused while Kotlin assigns the property");
+        assert!(err.contains("synthetic property `badge`"), "{err}");
+    }
+
+    /// #165 follow-up: renaming a label must not capture an existing lambda label.
+    #[test]
+    fn label_rename_refuses_capture_by_existing_lambda_label() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Outer {
+    fun f() {
+        run Renamed@ { println(this@Outer) }
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "Outer",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let err = plan_rename(&idx, fid, line, col, "Renamed")
+            .expect_err("renaming the label to an existing lambda label must be refused");
+        assert!(err.contains("label `Renamed@` already exists"), "{err}");
+        // A fresh name still renames the label suffix.
+        let edits = plan_rename(&idx, fid, line, col, "Fresh").expect("rename to a fresh label");
+        assert!(edits.iter().any(|e| e.new_text == "Fresh"));
+    }
+
+    /// #165 follow-up: a same-named lambda label shadows the declaration label; references and
+    /// rename must not cross into it.
+    #[test]
+    fn labeled_this_references_do_not_cross_shadowing_labels() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Target {
+    fun direct(): Target = this@Target
+    fun shadowed() {
+        run Target@ { println(this@Target) }
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let labeled: Vec<_> = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "this@Target")
+            .map(|o| o.span)
+            .collect();
+        assert_eq!(labeled.len(), 2, "expected direct + shadowed this@Target");
+
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "Target",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let refs = find_references(&idx, fid, line, col, true);
+        assert!(
+            refs.iter().any(|r| r.span == labeled[0]),
+            "direct this@Target must be a reference: {refs:?}"
+        );
+        assert!(
+            !refs.iter().any(|r| r.span == labeled[1]),
+            "shadowed this@Target leaked into the references: {refs:?}"
+        );
+        assert!(
+            can_rename_at(&idx, fid, labeled[1].start_line, labeled[1].start_col).is_err(),
+            "rename from a shadowed this@Target must be refused"
+        );
     }
 
 }

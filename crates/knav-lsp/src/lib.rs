@@ -54,6 +54,47 @@ impl LspEngine {
         }
     }
 
+    /// Build the `client/registerCapability` request for watched-file notifications.
+    ///
+    /// `workspace/didChangeWatchedFiles` has no static server capability in LSP: a client
+    /// only sends it after the server dynamically registers for it. Returns `None` when
+    /// the client does not support dynamic registration (#216).
+    pub fn watched_files_registration_request(client_caps: &ClientCapabilities) -> Option<Request> {
+        let dynamic = client_caps
+            .workspace
+            .as_ref()
+            .and_then(|w| w.did_change_watched_files.as_ref())
+            .and_then(|d| d.dynamic_registration)
+            .unwrap_or(false);
+        if !dynamic {
+            return None;
+        }
+        // One watcher per pattern: LSP client globs do not guarantee brace expansion,
+        // and `.kts` is deliberately absent because startup discovery only indexes
+        // `.kt`/`.java` sources (Gradle scripts are not workspace sources).
+        let options = DidChangeWatchedFilesRegistrationOptions {
+            watchers: ["**/*.kt", "**/*.java", "**/*.xml"]
+                .into_iter()
+                .map(|glob| FileSystemWatcher {
+                    glob_pattern: GlobPattern::String(glob.to_string()),
+                    kind: None,
+                })
+                .collect(),
+        };
+        let params = RegistrationParams {
+            registrations: vec![Registration {
+                id: "knav-watched-files".to_string(),
+                method: "workspace/didChangeWatchedFiles".to_string(),
+                register_options: serde_json::to_value(options).ok(),
+            }],
+        };
+        Some(Request {
+            id: RequestId::from(1),
+            method: "client/registerCapability".to_string(),
+            params: serde_json::to_value(params).ok()?,
+        })
+    }
+
     pub fn server_capabilities_json() -> serde_json::Value {
         let caps = ServerCapabilities {
             text_document_sync: Some(TextDocumentSyncCapability::Options(
@@ -279,8 +320,15 @@ impl LspEngine {
                     if self.try_sync_android_resource(&path, true, None) {
                         continue;
                     }
+                    // An open document is authoritative over disk: a DELETED event for a
+                    // file the client still has open must NOT drop the buffer overlay or
+                    // tombstone the index entry. The overlay is discarded on didClose (which
+                    // then removes the file because it is gone from disk), exactly like the
+                    // CHANGED branch below (#218).
                     if let Some(fid) = self.index.file_id_for_path(&path) {
-                        self.open_docs.remove(&fid);
+                        if self.open_docs.contains_key(&fid) {
+                            continue;
+                        }
                     }
                     self.index.remove_file(&path);
                 }
@@ -292,6 +340,12 @@ impl LspEngine {
                         if self.open_docs.contains_key(&fid) {
                             continue;
                         }
+                    }
+                    // Mirror startup discovery: only `.kt`/`.java` files under a declared
+                    // source or generated source dir enter the index. This keeps `.kts`
+                    // Gradle scripts and stray `build/` outputs out of the workspace.
+                    if self.index.classify_source_path(&path).is_none() {
+                        continue;
                     }
                     if let Ok(text) = std::fs::read_to_string(&path) {
                         let _ = self.index.update_file(&path, &text);
@@ -1121,12 +1175,29 @@ impl LspEngine {
     }
 }
 
+/// Send the watched-files dynamic registration request to the client when it supports it.
+/// The client's response is ignored by the main loop.
+pub fn register_watched_files(
+    connection: &Connection,
+    client_caps: &ClientCapabilities,
+) -> Result<()> {
+    if let Some(req) = LspEngine::watched_files_registration_request(client_caps) {
+        connection.sender.send(Message::Request(req))?;
+    }
+    Ok(())
+}
+
 /// Run the LSP server over stdio until the client sends `shutdown` + `exit`.
 pub fn run_stdio_server(opts: BuildOptions) -> Result<()> {
     let (connection, io_threads) = Connection::stdio();
     let server_caps = LspEngine::server_capabilities_json();
     let init_params_val = connection.initialize(server_caps)?;
     let init_params: InitializeParams = serde_json::from_value(init_params_val)?;
+
+    // `Connection::initialize` has already consumed the `initialized` notification, so the
+    // server may now send requests to the client. Register for watched files when supported
+    // so disk changes outside the editor actually reach the index (#216).
+    register_watched_files(&connection, &init_params.capabilities)?;
 
     let root = extract_root_path(&init_params)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
