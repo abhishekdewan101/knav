@@ -695,6 +695,34 @@ fun make() = Foo("x")
             .collect()
     }
 
+    /// Complete at a `|` caret placed *inside* a word (`toS|tring`), returning labels in rank order.
+    fn complete_at_caret(
+        idx: &WorkspaceIndex,
+        path_suffix: &str,
+        source: &str,
+        caret_marker: &str,
+    ) -> Vec<String> {
+        let fid = *idx
+            .path_to_file
+            .iter()
+            .find(|(p, _)| p.to_string_lossy().ends_with(path_suffix))
+            .map(|(_, id)| id)
+            .expect("indexed file");
+        let line_idx = source
+            .lines()
+            .position(|l| l.contains(caret_marker))
+            .expect("marker line") as u32;
+        let line = source.lines().nth(line_idx as usize).unwrap();
+        let caret_col = (line.find(caret_marker).unwrap()
+            + caret_marker.find('|').expect("caret")) as u32;
+        let clean_source = source.replacen(caret_marker, &caret_marker.replace('|', ""), 1);
+        complete_at(idx, fid, &clean_source, line_idx, caret_col)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect()
+    }
+
     /// #125: name completion must keep the same prefix / camelCase / substring / package
     /// results while using the sorted index instead of scanning `name_to_decls`.
     #[test]
@@ -791,6 +819,103 @@ fun use() {
         idx.update_file(&path, removed).unwrap();
         let labels = complete_after_marker(&idx, "p/A.kt", removed, "val b = Bet");
         assert!(!labels.iter().any(|l| l == "BetaTwo"), "{labels:?}");
+    }
+
+    /// #180: a workspace class with no explicit supertype still inherits `Any`,
+    /// so member completion must offer `toString`/`hashCode`/`equals` (after its own members).
+    #[test]
+    fn completion_member_offers_implicit_any_members_for_workspace_types() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+class Foo {
+    fun bar() = 1
+}
+fun f(foo: Foo) {
+    foo.toStr
+    foo.hashC
+    foo.eq
+    foo.
+}
+"#,
+        )]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+
+        let all = complete_after_marker(&idx, "p/Use.kt", &source, "foo.");
+        let bar = all.iter().position(|l| l == "bar").expect("own member bar");
+        let to_string = all
+            .iter()
+            .position(|l| l == "toString")
+            .expect("implicit Any.toString");
+        assert!(bar < to_string, "own members must rank first: {all:?}");
+
+        let ts = complete_after_marker(&idx, "p/Use.kt", &source, "foo.toStr");
+        assert!(ts.iter().any(|l| l == "toString"), "{ts:?}");
+        let hc = complete_after_marker(&idx, "p/Use.kt", &source, "foo.hashC");
+        assert!(hc.iter().any(|l| l == "hashCode"), "{hc:?}");
+        let eq = complete_after_marker(&idx, "p/Use.kt", &source, "foo.eq");
+        assert!(eq.iter().any(|l| l == "equals"), "{eq:?}");
+    }
+
+    /// #180: jar classes lose their `java/lang/Object` super during indexing, so binary
+    /// member completion must still offer `Any.toString` and `Object.getClass`.
+    #[test]
+    fn completion_member_offers_universal_members_for_binary_types() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+fun g(sb: java.lang.StringBuilder) {
+    sb.toStr
+    sb.getCl
+}
+"#,
+        )]);
+        let object = mk_binary_class(
+            "java.lang.Object",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "getClass",
+                true,
+                None,
+                &[],
+                &[],
+                "java.lang.Class",
+            )],
+        );
+        let builder = mk_binary_class("java.lang.StringBuilder", BinaryClassKind::Class, Vec::new());
+        add_binary_classes(&mut idx, vec![object, builder]);
+
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let ts = complete_after_marker(&idx, "p/Use.kt", &source, "sb.toStr");
+        assert!(ts.iter().any(|l| l == "toString"), "{ts:?}");
+        let gc = complete_after_marker(&idx, "p/Use.kt", &source, "sb.getCl");
+        assert!(gc.iter().any(|l| l == "getClass"), "{gc:?}");
+    }
+
+    /// #181: completing inside a word ranks the whole identifier under the caret first,
+    /// while the backward prefix still collects every same-prefix candidate.
+    #[test]
+    fn completion_mid_identifier_ranks_the_full_word_first() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+class Words {
+    fun toSet() = 1
+    fun toShortArray() = 2
+    fun toSortedSet() = 3
+    override fun toString(): String = "w"
+}
+fun use(w: Words) {
+    w.toS|tring
+}
+"#,
+        )]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let labels = complete_at_caret(&idx, "p/Use.kt", &source, "w.toS|tring");
+        assert_eq!(labels.first().map(String::as_str), Some("toString"), "{labels:?}");
+        for other in ["toSet", "toShortArray", "toSortedSet"] {
+            assert!(labels.iter().any(|l| l == other), "missing {other}: {labels:?}");
+        }
     }
 
     fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
