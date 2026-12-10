@@ -6143,4 +6143,71 @@ val ktx = libs.androidx.core.ktx
             "catalog accessors must never be renamed"
         );
     }
+
+    /// Regression: the `libs` root is a synthesized declaration with no `DeclName`
+    /// occurrence. Go-to-definition (Lenient) and Strict references must agree on it,
+    /// and the declaration must be part of its own reference family.
+    #[test]
+    fn version_catalog_accessor_definition_matches_references() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")").unwrap();
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::write(
+            root.join("gradle/libs.versions.toml"),
+            "[libraries]\nandroidx-core-ktx = { group = \"androidx.core\", name = \"core-ktx\", version = \"1.0.0\" }\n",
+        )
+        .unwrap();
+        let src = root.join("app/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(&src).unwrap();
+        let kt = src.join("Use.kt");
+        std::fs::write(&kt, "package com.ex\nval ktx = libs.androidx.core.ktx\n").unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&kt).expect("Kotlin source indexed");
+
+        let strict = resolve_occ(
+            &idx,
+            fid,
+            "libs",
+            None,
+            None,
+            0,
+            ResolveMode::Strict,
+        )
+        .expect("Strict must resolve the libs root");
+        let ResolvedTarget::WorkspaceDecl(did) = strict else {
+            panic!("expected workspace decl, got {strict:?}");
+        };
+        let lenient = resolve_occ(
+            &idx,
+            fid,
+            "libs",
+            None,
+            None,
+            0,
+            ResolveMode::Lenient,
+        )
+        .expect("definition must resolve the libs root");
+        let ResolvedTarget::WorkspaceDecl(def_did) = lenient else {
+            panic!("expected workspace decl, got {lenient:?}");
+        };
+        assert_eq!(def_did, did, "definition and Strict must agree on `libs`");
+
+        let refs = find_references_for_decl(&idx, did, true);
+        assert!(
+            refs.iter().any(|r| r.is_declaration
+                && r.file_id == did.file
+                && r.span == idx.decl(did).name_span),
+            "reference family must contain the declaration: {refs:?}"
+        );
+    }
 }
