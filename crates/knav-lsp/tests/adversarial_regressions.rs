@@ -1,13 +1,13 @@
 use knav_android::{AndroidResourceIndex, ResourceKind};
 use knav_index::{BuildOptions, DeclId};
-use knav_lsp::{LspEngine, dispatch_request, path_to_uri};
+use knav_lsp::{LspEngine, dispatch_request, path_to_uri, register_watched_files};
 use knav_project::WorkspaceModel;
 use knav_resolve::{
     ResolveMode, ResolvedTarget, find_implementations, find_references, plan_rename, resolve_at,
     resolve_at_with_mode,
 };
 use knav_syntax::{DeclKind, Visibility, kotlin::parse_kotlin};
-use lsp_server::{ErrorCode, Request, RequestId};
+use lsp_server::{ErrorCode, Message, Request, RequestId};
 use lsp_types::*;
 use tempfile::tempdir;
 
@@ -9821,4 +9821,159 @@ fn package_semantic_tokens_type_param_declaration_and_local_function() {
             .unwrap_or_else(|| panic!("Java type parameter token {needle}"));
         assert_ne!(tok.modifiers & MOD_DECLARATION, 0, "Java type param {needle}");
     }
+}
+
+/// #216: `workspace/didChangeWatchedFiles` is dynamic-registration only (LSP has no static
+/// server capability for it), so the server must ask the client to register watchers.
+#[test]
+fn watched_files_dynamic_registration_request() {
+    assert!(
+        LspEngine::watched_files_registration_request(&ClientCapabilities::default()).is_none(),
+        "no registration request without dynamicRegistration support"
+    );
+
+    let caps = ClientCapabilities {
+        workspace: Some(WorkspaceClientCapabilities {
+            did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {
+                dynamic_registration: Some(true),
+                relative_pattern_support: None,
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let req = LspEngine::watched_files_registration_request(&caps).expect("registration request");
+    assert_eq!(req.method, "client/registerCapability");
+
+    // The server actually sends the registration request over the connection.
+    let (server_conn, client_conn) = lsp_server::Connection::memory();
+    register_watched_files(&server_conn, &caps).unwrap();
+    match client_conn.receiver.recv().unwrap() {
+        Message::Request(sent) => assert_eq!(sent.method, "client/registerCapability"),
+        other => panic!("expected registerCapability request, got {other:?}"),
+    }
+    // ... and stays silent when the client cannot handle dynamic registration.
+    let (server_conn, client_conn) = lsp_server::Connection::memory();
+    register_watched_files(&server_conn, &ClientCapabilities::default()).unwrap();
+    assert!(client_conn.receiver.try_recv().is_err());
+
+    let params: RegistrationParams = serde_json::from_value(req.params).unwrap();
+    assert_eq!(params.registrations.len(), 1);
+    let reg = &params.registrations[0];
+    assert_eq!(reg.method, "workspace/didChangeWatchedFiles");
+    let opts: DidChangeWatchedFilesRegistrationOptions =
+        serde_json::from_value(reg.register_options.clone().unwrap()).unwrap();
+    let patterns: Vec<String> = opts
+        .watchers
+        .into_iter()
+        .map(|w| match w.glob_pattern {
+            GlobPattern::String(s) => s,
+            GlobPattern::Relative(_) => panic!("expected a string glob pattern"),
+        })
+        .collect();
+    assert!(
+        patterns
+            .iter()
+            .any(|p| p.contains("kt") && p.contains("java") && p.contains("xml")),
+        "watchers must cover Kotlin, Java and XML: {patterns:?}"
+    );
+}
+
+/// #218: a watched-file DELETED event for a document the client still has open must keep
+/// the buffer overlay (and index entry) alive until didClose, mirroring the CHANGED branch.
+#[test]
+fn watched_files_deleted_preserves_open_document_overlay() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let a_kt = kt.join("A.kt");
+    std::fs::write(&a_kt, "package com.ex\nclass OnDiskOnly\n").unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let uri = path_to_uri(&a_kt).unwrap();
+    let text = "package com.ex\nclass OpenBuffer {\n    fun unsavedOnly(): Int = 1\n    fun caller() {\n        unsaved\n    }\n}\n";
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "kotlin".to_string(),
+            version: 1,
+            text: text.to_string(),
+        },
+    });
+    let fid = engine.index.file_id_for_path(&a_kt).unwrap();
+    assert!(engine.open_docs.contains_key(&fid));
+
+    // The file disappears from disk while the buffer is still open.
+    std::fs::remove_file(&a_kt).unwrap();
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: uri.clone(),
+            typ: FileChangeType::DELETED,
+        }],
+    });
+
+    assert!(
+        engine.open_docs.contains_key(&fid),
+        "open overlay must survive a watched-file DELETED event"
+    );
+    assert_eq!(
+        engine.index.file_id_for_path(&a_kt),
+        Some(fid),
+        "index path mapping must survive while the document is open"
+    );
+
+    // Completion is served from the unsaved buffer, not from disk.
+    let completion = engine
+        .handle_completion(CompletionParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(4, 15),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: None,
+        })
+        .expect("completion from open overlay after disk deletion");
+    let items = match completion {
+        CompletionResponse::List(list) => list.items,
+        CompletionResponse::Array(items) => items,
+    };
+    assert!(
+        items.iter().any(|i| i.label == "unsavedOnly"),
+        "expected unsavedOnly from the open buffer, got {:?}",
+        items.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // Hover resolves the open buffer's class name too.
+    assert!(
+        engine
+            .handle_hover(HoverParams {
+                text_document_position_params: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(1, 8),
+                },
+                work_done_progress_params: Default::default(),
+            })
+            .is_some(),
+        "hover must still resolve against the open buffer"
+    );
+
+    // didClose is what finally drops the overlay and tombstones the deleted file.
+    engine.handle_did_close(DidCloseTextDocumentParams {
+        text_document: TextDocumentIdentifier { uri },
+    });
+    assert!(engine.open_docs.is_empty());
+    assert!(engine.index.file_id_for_path(&a_kt).is_none());
 }

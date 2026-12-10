@@ -73,7 +73,11 @@ struct WorkspaceFileCacheRef<'a> {
 }
 
 // v14: `CachedFileEntry` gained `mtime_nanos` and a content `hash`.
-const WORKSPACE_CACHE_VERSION: u32 = 18;
+// v19: `ParsedFileSummary::jvm_name_annotations` changed from `Vec<(TextSpan, String)>`
+//      to `Vec<(TextSpan, String, Option<u32>)>`; postcard is not self-describing, so the
+//      version gate (plus the trailing-byte check in `load_file_cache`) is the only
+//      reliable layout guard (#217).
+const WORKSPACE_CACHE_VERSION: u32 = 19;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -1721,10 +1725,14 @@ fn load_file_cache(cache_dir: &Path) -> Vec<CachedFileEntry> {
     let Ok(bytes) = std::fs::read(&p) else {
         return Vec::new();
     };
-    let Ok(cache) = postcard::from_bytes::<WorkspaceFileCache>(&bytes) else {
+    // `from_bytes` ignores trailing bytes (postcard is not self-describing), so a cache
+    // written with a different `ParsedFileSummary` layout could otherwise decode into a
+    // corrupted summary while still passing the version check. Require the payload to be
+    // consumed exactly.
+    let Ok((cache, rest)) = postcard::take_from_bytes::<WorkspaceFileCache>(&bytes) else {
         return Vec::new();
     };
-    if cache.format_version != WORKSPACE_CACHE_VERSION {
+    if !rest.is_empty() || cache.format_version != WORKSPACE_CACHE_VERSION {
         return Vec::new();
     }
     cache.entries
@@ -2009,6 +2017,58 @@ mod tests {
         assert_eq!(third.last_stats.parsed_fresh, 1);
         assert!(third.name_to_decls.contains_key("betaTwoX"));
         assert!(!third.name_to_decls.contains_key("alphaOne"));
+    }
+
+    /// #217: a cache written by an older `ParsedFileSummary` layout carries an older
+    /// format version and must be rejected before postcard can misinterpret the summary.
+    /// Trailing bytes after a valid payload must also be rejected.
+    #[test]
+    fn workspace_cache_rejects_stale_layout_and_trailing_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_dir = tmp.path().join(".knav/cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let cache_path = cache_dir.join("workspace_files.bin");
+        let src = tmp.path().join("A.kt");
+        fs::write(&src, "class A\n").unwrap();
+        let summary = parse_file(&src, "class A\n").unwrap();
+
+        // 18 is the version that shipped before `jvm_name_annotations` changed tuple arity.
+        // A non-empty entry makes acceptance distinguishable from a clean rejection.
+        let stale = WorkspaceFileCacheRef {
+            format_version: 18,
+            entries: vec![CachedFileEntryRef {
+                path: &src,
+                size: 8,
+                mtime_secs: 0,
+                mtime_nanos: 0,
+                hash: [0u8; 32],
+                summary: &summary,
+            }],
+        };
+        fs::write(&cache_path, postcard::to_allocvec(&stale).unwrap()).unwrap();
+        assert!(
+            load_file_cache(&cache_dir).is_empty(),
+            "a cache from a previous summary layout must be rejected"
+        );
+
+        let current = WorkspaceFileCacheRef {
+            format_version: WORKSPACE_CACHE_VERSION,
+            entries: vec![CachedFileEntryRef {
+                path: &src,
+                size: 8,
+                mtime_secs: 0,
+                mtime_nanos: 0,
+                hash: [0u8; 32],
+                summary: &summary,
+            }],
+        };
+        let mut bytes = postcard::to_allocvec(&current).unwrap();
+        bytes.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+        fs::write(&cache_path, bytes).unwrap();
+        assert!(
+            load_file_cache(&cache_dir).is_empty(),
+            "trailing bytes must never decode as a valid cache"
+        );
     }
 
     /// #24: a fully warm build (zero freshly parsed files) must not re-serialize the workspace
