@@ -4824,11 +4824,20 @@ fn lookup_member_in_workspace_type_ex(
             } else if arg_count.is_none() && (md.name == getter_name || md.name == is_getter_name) {
                 getter_matches.push(m);
             } else if is_property && arg_count.map_or(true, |a| a <= 1) {
-                if let Some(rank) = accessor_props.iter().position(|p| p == &md.name) {
-                    getter_matches.push(m);
-                    accessor_rank.insert(m, rank as u8);
-                } else if property_jvm_names(idx, m).iter().any(|n| n == member_name) {
-                    getter_matches.push(m);
+                // `const val` / `@JvmField` are plain JVM fields: Java has no `getX()`/`setX()`
+                // accessor for them, so never synthesize one (#102).
+                let has_jvm_accessors = !md.modifiers.is_const && !md.modifiers.is_jvm_field;
+                // A Java setter only exists for a mutable property: `setActive` is the setter of
+                // both `var active` and `var isActive`, but a `val` has none.
+                let is_setter_use = member_name == to_java_setter(&md.name);
+                let setter_allowed = !is_setter_use || md.modifiers.is_mutable;
+                if has_jvm_accessors && setter_allowed {
+                    if let Some(rank) = accessor_props.iter().position(|p| p == &md.name) {
+                        getter_matches.push(m);
+                        accessor_rank.insert(m, rank as u8);
+                    } else if property_jvm_names(idx, m).iter().any(|n| n == member_name) {
+                        getter_matches.push(m);
+                    }
                 }
             } else if is_property
                 && arg_count.map_or(true, |a| a <= 1)

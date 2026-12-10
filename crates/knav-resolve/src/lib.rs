@@ -3415,6 +3415,113 @@ public class User {
         );
     }
 
+    /// #102: a Java setter call can only target a mutable Kotlin property. `setActive` is the
+    /// JVM setter of BOTH `var active` and `var isActive`, but when `active` is a `val` only
+    /// `isActive` has a setter - resolving to the `val` makes rename/refs follow a method that
+    /// does not exist in the bytecode.
+    #[test]
+    fn java_setter_accessor_only_targets_mutable_kotlin_property() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Model.kt",
+                r#"package p
+
+class Flags {
+    val active: Boolean = true
+    var isActive: Boolean = false
+}
+"#,
+            ),
+            (
+                "app/src/main/java/p/User.java",
+                r#"package p;
+public class User {
+    int use() {
+        Flags f = new Flags();
+        f.setActive(true);
+        boolean a = f.getActive();
+        boolean b = f.isActive();
+        return (a ? 1 : 0) + (b ? 1 : 0);
+    }
+}
+"#,
+            ),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/User.java"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "setActive", 0) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Flags.isActive")
+            }
+            other => panic!("expected p.Flags.isActive for setActive, got {other:?}"),
+        }
+        match resolve_nth(&idx, fid, "getActive", 0) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Flags.active")
+            }
+            other => panic!("expected p.Flags.active for getActive, got {other:?}"),
+        }
+        match resolve_nth(&idx, fid, "isActive", 0) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Flags.isActive")
+            }
+            other => panic!("expected p.Flags.isActive for isActive, got {other:?}"),
+        }
+    }
+
+    /// #102: `const val` and `@JvmField val` are exposed to Java as FIELDS - there is no
+    /// `getX()` accessor in the bytecode, so resolving one would make references/rename follow a
+    /// method that cannot exist. The field names themselves must keep resolving.
+    #[test]
+    fn java_accessor_does_not_resolve_const_or_jvm_field() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Model.kt",
+                r#"package p
+
+object Consts {
+    const val limit: Int = 3
+    @JvmField val field: Int = 4
+}
+"#,
+            ),
+            (
+                "app/src/main/java/p/User.java",
+                r#"package p;
+public class User {
+    int use() {
+        int a = Consts.getLimit();
+        int b = Consts.getField();
+        return a + b + Consts.limit + Consts.field;
+    }
+}
+"#,
+            ),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/User.java"))
+            .unwrap();
+        assert!(
+            resolve_nth(&idx, fid, "getLimit", 0).is_none(),
+            "const val has no Java getter: {:?}",
+            resolve_nth(&idx, fid, "getLimit", 0)
+        );
+        assert!(
+            resolve_nth(&idx, fid, "getField", 0).is_none(),
+            "@JvmField val has no Java getter: {:?}",
+            resolve_nth(&idx, fid, "getField", 0)
+        );
+        for (name, expected) in [("limit", "p.Consts.limit"), ("field", "p.Consts.field")] {
+            match resolve_nth(&idx, fid, name, 0) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, expected, "{name}")
+                }
+                other => panic!("expected {expected} for {name}, got {other:?}"),
+            }
+        }
+    }
+
     /// #166: findReferences on a Java getter must include Kotlin synthetic-property accesses
     /// (`helper.badge` for `JavaHelper.getBadge()`) in BOTH directions, and must keep the
     /// cursor occurrence. An unrelated type's same-named accessor must never be pulled in.
