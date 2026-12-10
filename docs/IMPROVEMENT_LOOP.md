@@ -1,0 +1,78 @@
+# Improvement Loop
+
+This document is the durable memory of the ongoing improvement loop. If you are an agent
+picking this up (possibly after a context loss), read this file first, then `AGENTS.md`,
+`benchmarks/README.md` and `docs/HANDOFF.md`.
+
+## Mission
+
+Keep raising the KNAV Score and correctness of `knav` until the user stops the loop. Work
+the backlog in priority order, keep every gate green, and never trade correctness for a
+number. One loop iteration = one wave of fixes merged to `main` with the gate re-run.
+
+## Process (per iteration)
+
+1. **Pick** the top item(s) from the Work Queue below (priority order, at most 4 fix
+   packages per wave - the user was rate-limited before, so waves are mandatory).
+2. **Branch**: `git checkout main && git checkout -b improvements-vN` (N increments per
+   iteration that is not already on a branch).
+3. **Fix wave**: launch at most 4 subagents in one message, each with
+   `isolation: "worktree"`, its own branch `fix/vN-<issue>-<slug>`, and a self-contained
+   prompt (reproduce first -> fix -> regression test -> `cargo test -p <crate>` ->
+   commit). Never two agents on the same files; cluster issues by file.
+4. **Merge serially**: `git rebase improvements-vN <branch>`, then
+   `git checkout improvements-vN && git merge --ff-only <branch>`. Resolve conflicts
+   yourself; never drop a regression test. Verify every agent's claimed commit with
+   `git cat-file -t <sha>` before trusting its report.
+5. **Verify**: `cargo clean -p knav-syntax` (worktrees leave CARGO_MANIFEST_DIR-stale
+   artifacts), then `cargo test --workspace` (zero warnings).
+6. **Gate**: `./scripts/run-regression.sh` AND `./scripts/bench-corpus.sh` must pass on
+   the branch. If a ratchet fails: investigate; a real regression is a bug, a sample-set
+   shift is a measurement bug (fix the measurement with a test, never the baseline).
+7. **Merge**: `git checkout main && git merge --no-ff improvements-vN`, re-run
+   `./scripts/run-regression.sh` on `main`.
+8. **Lock in**: if the score genuinely rose, re-record baselines with
+   `./scripts/record-baselines.sh` (monotone `--update`; never `--force` without a
+   written reason). Close fixed issues with a one-line evidence comment; keep
+   half-fixed ones open with an update.
+9. **Record**: append one line to the Progress Log, update the Work Queue, then start the
+   next iteration.
+
+## Work Queue (priority order)
+
+1. Re-record baselines after the `improvements-v3` gains (completion top1 57.75 -> 76.75
+   on NowInAndroid, calls +0.22, synth I1 60/60) - DONE in iteration 1.
+2. References completeness (the red I2s): #167 (I2 oracle lacks file identity - fix the
+   measurement first), #165 (NowInAndroid `Synchronizer` `this@Label` at
+   SyncUtilities.kt:35), constructor-property references (synth250 I2 27/60), arrow
+   `Either` refs (I2 48/60, hit cap).
+2. Members bucket (the bottleneck almost everywhere: circuit 73.8, arrow 70.2,
+   sqldelight 65.3, nowinandroid 79.3 vs target 90): #171, #172, #175, #161, #104-#106.
+3. Types bucket: #168, #169, #170, #113, #131.
+4. Calls bucket: #149, #150, #151, #128, #130.
+5. Perf debt: #164 (arrow references p95), #219, #220.
+6. Completion quality: #155, #156, #182 (synth named_args fixture hole).
+7. Everything else in priority order from `gh issue list --state open`.
+
+## Guardrails (never violate)
+
+- Stagger: max 4 subagents per wave (the 10-reviewer wave is the only exception).
+- One subagent per branch/worktree; never two agents on the same files in one wave.
+- Never lower a baseline or gate floor; `--force` only with a written reason.
+- Ground truth and baselines are only valid for the pins in
+  `benchmarks/corpus.lock.json`.
+- Bump `WORKSPACE_CACHE_VERSION` / `CACHE_FORMAT_VERSION` on any serialized-struct or
+  extractor change (AGENTS.md 3.6), and update the docs.
+- macOS ARM64: `rm -f` a binary before copying it.
+- Fix flaky measurements (more samples, medians), never thresholds.
+- Strict mode for references/rename/hierarchy/semantic tokens; never weaken rename safety
+  to make a test pass.
+
+## Progress Log
+
+- 2026-12-10 (improvements-v3, merged as 56578ad): 20-agent sweep filed 54 issues;
+  8 fix packages closed 14 issues; 10-lens review -> confirmed fixes merged, 2 perf
+  follow-ups (#219/#220), docs drift fixed; ratchet now compares invariant failures
+  instead of raw passes. Gate green on main.
+- 2026-12-10 (iteration 1, this doc): baselines re-recorded; next wave targets #167,
+  #165, the members cluster (#171/#172/#175), and a binary facade issue.
