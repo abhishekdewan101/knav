@@ -3055,8 +3055,10 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         ),
     ];
 
-    // Numeric builtins share the `kotlin.Number` supertype so `toInt()`/`toDouble()` etc.
-    // declared on Number are reachable from Int/Long/Float/Double (and unsigned types).
+    // Signed numeric builtins share the `kotlin.Number` supertype so `toInt()`/`toDouble()` etc.
+    // declared on Number are reachable from Int/Long/Float/Double. Unsigned types
+    // (UInt/ULong/UByte/UShort) are deliberately NOT Numbers in Kotlin: they are value
+    // classes extending Comparable/Any, so they keep the default `kotlin.Any` supertype.
     for cls in &mut out {
         if matches!(
             cls.fqn.as_str(),
@@ -3066,10 +3068,6 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
                 | "kotlin.Long"
                 | "kotlin.Float"
                 | "kotlin.Double"
-                | "kotlin.UByte"
-                | "kotlin.UShort"
-                | "kotlin.UInt"
-                | "kotlin.ULong"
         ) {
             cls.super_fqn = Some("kotlin.Number".to_string());
         }
@@ -3542,6 +3540,105 @@ mod tests {
                 .map_or(false, |v| !v.is_empty()),
             "kotlin.Exception must be registered as a subtype of kotlin.Throwable"
         );
+    }
+
+    #[test]
+    fn builtin_supertype_edges_are_declared() {
+        let idx = BinaryIndex::build(&[], None, None);
+        let sup = |fqn: &str| idx.lookup_fqn(fqn).and_then(|c| c.super_fqn.as_deref());
+        let ifaces = |fqn: &str| {
+            idx.lookup_fqn(fqn)
+                .map(|c| c.interfaces.iter().map(|s| s.as_str()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        assert_eq!(sup("kotlin.Int"), Some("kotlin.Number"));
+        assert_eq!(sup("kotlin.Double"), Some("kotlin.Number"));
+        assert_eq!(sup("kotlin.Exception"), Some("kotlin.Throwable"));
+        assert!(ifaces("kotlin.String").contains(&"kotlin.CharSequence"));
+        assert!(ifaces("kotlin.collections.Collection").contains(&"kotlin.collections.Iterable"));
+        assert!(ifaces("kotlin.collections.List").contains(&"kotlin.collections.Collection"));
+        assert!(ifaces("kotlin.collections.MutableList").contains(&"kotlin.collections.List"));
+        assert!(ifaces("kotlin.collections.Set").contains(&"kotlin.collections.Collection"));
+        assert!(ifaces("kotlin.collections.MutableSet").contains(&"kotlin.collections.Set"));
+        assert!(ifaces("kotlin.collections.MutableMap").contains(&"kotlin.collections.Map"));
+    }
+
+    #[test]
+    fn unsigned_types_are_not_numbers() {
+        let idx = BinaryIndex::build(&[], None, None);
+        let number_subtypes = idx
+            .subtypes
+            .get("kotlin.Number")
+            .cloned()
+            .unwrap_or_default();
+        let fqn_of = |ci: u32| idx.classes[ci as usize].fqn.as_str();
+        for unsigned in [
+            "kotlin.UInt",
+            "kotlin.ULong",
+            "kotlin.UByte",
+            "kotlin.UShort",
+        ] {
+            let cls = idx
+                .lookup_fqn(unsigned)
+                .unwrap_or_else(|| panic!("{unsigned}"));
+            assert_ne!(
+                cls.super_fqn.as_deref(),
+                Some("kotlin.Number"),
+                "{unsigned} must not extend kotlin.Number"
+            );
+            assert!(
+                !number_subtypes.iter().any(|&ci| fqn_of(ci) == unsigned),
+                "{unsigned} must not be registered as a subtype of kotlin.Number"
+            );
+        }
+        assert!(
+            number_subtypes.iter().any(|&ci| fqn_of(ci) == "kotlin.Int"),
+            "signed numeric types must remain Number subtypes"
+        );
+    }
+
+    #[test]
+    fn jvm_supertype_names_map_to_binary_fqns_independently() {
+        use std::io::{Cursor, Write};
+
+        // Minimal JVM class file: `public class com/example/Child extends java/util/Map$Entry`.
+        // The raw supertype name is written literally here (not produced by the mapping helper),
+        // so this exercises the production mapping in `read_classes_from_zip` end-to-end.
+        let mut class_bytes = Vec::new();
+        class_bytes.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+        class_bytes.extend_from_slice(&0u16.to_be_bytes()); // minor
+        class_bytes.extend_from_slice(&52u16.to_be_bytes()); // major
+        class_bytes.extend_from_slice(&5u16.to_be_bytes()); // constant pool count
+        for (class_idx, utf8) in [(1u16, "com/example/Child"), (3, "java/util/Map$Entry")] {
+            class_bytes.push(1); // Utf8
+            class_bytes.extend_from_slice(&(utf8.len() as u16).to_be_bytes());
+            class_bytes.extend_from_slice(utf8.as_bytes());
+            class_bytes.push(7); // Class
+            class_bytes.extend_from_slice(&class_idx.to_be_bytes());
+        }
+        class_bytes.extend_from_slice(&0x0021u16.to_be_bytes()); // public | super
+        class_bytes.extend_from_slice(&2u16.to_be_bytes()); // this_class
+        class_bytes.extend_from_slice(&4u16.to_be_bytes()); // super_class
+        class_bytes.extend_from_slice(&[0; 8]); // interfaces, fields, methods, attributes
+
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            zip.start_file(
+                "com/example/Child.class",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&class_bytes).unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let classes = read_classes_from_zip(&mut archive);
+        let child = classes
+            .iter()
+            .find(|c| c.fqn == "com.example.Child")
+            .expect("Child class must be indexed");
+        assert_eq!(child.super_fqn.as_deref(), Some("java.util.Map.Entry"));
     }
 
     #[test]
