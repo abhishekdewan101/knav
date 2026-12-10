@@ -154,3 +154,11 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   ctor params in class hover), #138/#139 (index-owned text overlays threaded into
   inference and references), #162 (binary @Metadata typealias expansion). NIA 87.23;
   all 12 corpus repos + synth pass gate + ratchet.
+
+- 2026-12-10 (iteration 9 DONE, improvements-v12): merged #158 (Gradle Kotlin DSL jars:
+  +875 NIA classes, gate still green), #161 (context-parameter receiver scopes),
+  #147/#160 (R.* XML references and R.<kind> imports), #207/#208/#209 (code actions:
+  binary abstract members, enums, organize/remove imports). Follow-up d1f98a6 fixed a
+  coil I1 regression that #158 exposed (operator invoke fallback on local non-callable
+  vals). bench.rs adapted to path-only XML references. NIA 87.47; all 12 corpus repos +
+  synth pass gate + ratchet. #135 (.kts indexing) is now unblocked by #158 - next.
