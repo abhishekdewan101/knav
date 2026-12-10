@@ -2337,6 +2337,123 @@ public class User {
         );
     }
 
+    /// #166: findReferences on a Java getter must include Kotlin synthetic-property accesses
+    /// (`helper.badge` for `JavaHelper.getBadge()`) in BOTH directions, and must keep the
+    /// cursor occurrence. An unrelated type's same-named accessor must never be pulled in.
+    #[test]
+    fn java_getter_references_include_kotlin_synthetic_property_access() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/java/p/JavaHelper.java",
+                r#"package p;
+public class JavaHelper {
+    public String getBadge() { return "b"; }
+    public void setBadge(String b) {}
+}
+"#,
+            ),
+            (
+                "app/src/main/java/p/OtherHelper.java",
+                r#"package p;
+public class OtherHelper {
+    public String getBadge() { return "o"; }
+}
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                r#"package p
+
+fun use(helper: JavaHelper, other: OtherHelper) {
+    val badge = helper.badge
+    val unrelated = other.badge
+    println(badge + unrelated)
+    helper.badge = "x"
+}
+"#,
+            ),
+        ]);
+        let jfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/JavaHelper.java"))
+            .unwrap();
+        let kfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+
+        let kotlin_access_spans = |qual: &str| -> Vec<knav_syntax::TextSpan> {
+            idx.file(kfid)
+                .summary
+                .occurrences
+                .iter()
+                .filter(|o| {
+                    o.name == "badge"
+                        && o.qualifier_chain.first().map(String::as_str) == Some(qual)
+                })
+                .map(|o| o.span)
+                .collect()
+        };
+        let helper_spans = kotlin_access_spans("helper");
+        assert!(!helper_spans.is_empty(), "missing helper.badge occurrences");
+        let unrelated_spans = kotlin_access_spans("other");
+        assert!(!unrelated_spans.is_empty(), "missing other.badge occurrences");
+
+        // Direction 1: from the Java getter declaration to the Kotlin synthetic accesses.
+        let (jl, jc) = occ_pos(
+            &idx,
+            jfid,
+            "getBadge",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let refs = find_references(&idx, jfid, jl, jc, true);
+        for span in &helper_spans {
+            assert!(
+                refs.iter().any(|r| r.file_id == kfid && r.span == *span),
+                "Kotlin synthetic access at {span:?} missing from Java getter references: {refs:?}"
+            );
+        }
+        for span in &unrelated_spans {
+            assert!(
+                !refs.iter().any(|r| r.file_id == kfid && r.span == *span),
+                "unrelated other.badge at {span:?} leaked into Java getter references"
+            );
+        }
+
+        // Direction 2: from the Kotlin synthetic access, keep the cursor occurrence and find
+        // the Java getter declaration.
+        let cursor = helper_spans[0];
+        let krefs = find_references(&idx, kfid, cursor.start_line, cursor.start_col, true);
+        assert!(
+            krefs.iter().any(|r| r.file_id == kfid && r.span == cursor),
+            "cursor occurrence at {cursor:?} dropped from its own references: {krefs:?}"
+        );
+        assert!(
+            krefs
+                .iter()
+                .any(|r| r.file_id == jfid && r.is_declaration),
+            "Java getter declaration missing from Kotlin access references: {krefs:?}"
+        );
+        for span in &unrelated_spans {
+            assert!(
+                !krefs.iter().any(|r| r.file_id == kfid && r.span == *span),
+                "unrelated other.badge at {span:?} leaked into Kotlin access references"
+            );
+        }
+
+        // Rename across the Java/Kotlin accessor boundary stays refused, but the reason must be
+        // accurate (not the misleading "import alias" message) from both directions.
+        let err = can_rename_at(&idx, kfid, cursor.start_line, cursor.start_col)
+            .expect_err("rename at synthetic property access must be refused");
+        assert!(err.contains("synthetic-property access"), "{err}");
+        let err = can_rename_at(&idx, jfid, jl, jc)
+            .expect_err("rename of a Java accessor used as a Kotlin property must be refused");
+        assert!(
+            err.contains("used as Kotlin synthetic property"),
+            "{err}"
+        );
+    }
+
     fn occ_pos(
         idx: &WorkspaceIndex,
         fid: knav_index::FileId,

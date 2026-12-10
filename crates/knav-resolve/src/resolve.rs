@@ -6173,7 +6173,7 @@ fn arg_count_penalty(d: &DeclSummary, arg_count: Option<u16>) -> u32 {
 
 /// Inverse of `to_java_getter`/`to_java_is_getter` for Java call sites of Kotlin properties:
 /// `getValue` -> `value`, `setMut` -> `mut`, `isActive` -> `active` (and `isActive`).
-fn java_accessor_property_names(name: &str) -> Vec<String> {
+pub(crate) fn java_accessor_property_names(name: &str) -> Vec<String> {
     let decap = |s: &str| -> String {
         let mut chars = s.chars();
         match chars.next() {

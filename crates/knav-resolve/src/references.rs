@@ -1,8 +1,8 @@
 use crate::resolve::{
     ResolveMode, ResolvedTarget, TargetIdentity, collect_receiver_simple_names,
-    enclosing_instance_type_chain, expand_typealias, is_subtype_of, property_jvm_names,
-    resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode, resolve_type_target_with_mode,
-    to_java_getter, to_java_is_getter, to_java_setter,
+    enclosing_instance_type_chain, expand_typealias, is_subtype_of, java_accessor_property_names,
+    property_jvm_names, resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode,
+    resolve_type_target_with_mode, to_java_getter, to_java_is_getter, to_java_setter,
 };
 use crate::types::TypeExpr;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
@@ -414,6 +414,16 @@ pub fn find_references_for_decl(
             }
         }
         for n in property_jvm_names(idx, target_decl) {
+            if !search_names.contains(&n) {
+                search_names.push(n);
+            }
+        }
+    } else if decl.kind.is_callable() {
+        // Inverse direction (#166): a Java accessor (`getBadge`/`isActive`/`setBadge`) is used in
+        // Kotlin as a synthetic property (`helper.badge`). Strict resolution below still verifies
+        // each candidate against the exact declaration, so unrelated same-named accessors on
+        // other types never leak in.
+        for n in java_accessor_property_names(&target_name) {
             if !search_names.contains(&n) {
                 search_names.push(n);
             }
@@ -1916,13 +1926,63 @@ pub fn can_rename_at(
 
     // Reject import-alias usages (`import pkg.Foo as Bar` when cursor is on `Bar`)
     if occ.name != target_orig_name {
+        // A Kotlin synthetic-property access (`helper.badge`) names the property, not the Java
+        // accessor (`getBadge`) it resolves to. Renaming only one half would break the other.
+        let accessor_alias = match &target {
+            ResolvedTarget::WorkspaceDecl(did) if idx.decl(*did).kind.is_callable() => {
+                java_accessor_property_names(target_orig_name.as_str())
+                    .into_iter()
+                    .any(|p| p == occ.name)
+            }
+            _ => false,
+        };
+        if accessor_alias {
+            return Err(format!(
+                "Cannot rename `{target_orig_name}` from its Kotlin synthetic-property access `{}`; rename the Java accessor declaration instead",
+                occ.name
+            ));
+        }
         return Err(format!(
             "Cannot rename `{}` through an import alias `{}`; rename at the original declaration",
             target_orig_name, occ.name
         ));
     }
 
+    // Renaming a Java accessor (`getBadge`) would leave every Kotlin synthetic-property access
+    // (`helper.badge`) pointing at the old name, and renaming it to a non-accessor would remove
+    // the property entirely. Refuse instead of silently breaking Kotlin callers.
+    if let ResolvedTarget::WorkspaceDecl(did) = &target
+        && let Some(prop) = java_accessor_property_conflict(idx, *did)
+    {
+        return Err(format!(
+            "Cannot rename `{target_orig_name}`: it is a Java accessor used as Kotlin synthetic property `{prop}`"
+        ));
+    }
+
     Ok((target, occ.span, occ.name.to_string()))
+}
+
+/// The Kotlin synthetic-property name (`badge` for `getBadge`) through which a Java accessor is
+/// also used, if any. Rename must refuse in that case: a JVM accessor rename cannot rename the
+/// Kotlin property consistently.
+fn java_accessor_property_conflict(idx: &WorkspaceIndex, did: DeclId) -> Option<String> {
+    let d = idx.decl(did);
+    if !d.kind.is_callable() {
+        return None;
+    }
+    let props = java_accessor_property_names(&d.name);
+    if props.is_empty() {
+        return None;
+    }
+    for r in find_references_for_decl(idx, did, false) {
+        let f = idx.file(r.file_id);
+        if let Some(occ) = f.summary.occurrences.iter().find(|o| o.span == r.span)
+            && props.iter().any(|p| p == &occ.name)
+        {
+            return Some(occ.name.to_string());
+        }
+    }
+    None
 }
 
 /// Plan a semantically verified rename across the workspace (rejecting invalid identifiers,
