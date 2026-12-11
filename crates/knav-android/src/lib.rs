@@ -980,7 +980,9 @@ fn parse_values_xml(
                         }
                     }),
                 });
-                if child.attribute("format").is_some() && !attr_name.starts_with("android:") {
+                // aapt compiles every non-framework `<attr>` child into `R.attr`, with or
+                // without an explicit `format=` (#309).
+                if !attr_name.starts_with("android:") {
                     out.push(ResourceEntry {
                         module_id,
                         namespace: namespace.map(|s| s.to_string()),
@@ -1452,6 +1454,53 @@ mod tests {
             "@fraction/... must be recorded as a reference"
         );
         assert_eq!(refs[0].name, "guideline_start");
+    }
+
+    #[test]
+    fn styleable_attr_children_register_attr_without_format() {
+        // Regression for #309: aapt compiles every `<attr>` child of a styleable into
+        // `R.attr`, not just the ones carrying an explicit `format=`.
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        std::fs::create_dir_all(res.join("values")).unwrap();
+        std::fs::write(
+            res.join("values/attrs.xml"),
+            r#"<resources>
+    <declare-styleable name="PirPlatformIconsView">
+        <attr name="pirPlatformsVisible">
+            <flag name="ios" value="1"/>
+            <flag name="android" value="2"/>
+        </attr>
+        <attr name="placeholder"/>
+        <attr name="android:frameworkAttr"/>
+        <attr name="formatted" format="color"/>
+    </declare-styleable>
+</resources>"#,
+        )
+        .unwrap();
+
+        let idx = AndroidResourceIndex::build(&[(0, None, vec![res])]);
+        for name in ["pirPlatformsVisible", "placeholder", "formatted"] {
+            assert_eq!(
+                idx.lookup(None, ResourceKind::Attr, name, &[0]).len(),
+                1,
+                "R.attr.{name} must exist"
+            );
+        }
+        assert_eq!(
+            idx.lookup(
+                None,
+                ResourceKind::Styleable,
+                "PirPlatformIconsView_pirPlatformsVisible",
+                &[0]
+            )
+            .len(),
+            1
+        );
+        assert!(
+            idx.lookup(None, ResourceKind::Attr, "android_frameworkAttr", &[0])
+                .is_empty()
+        );
     }
 
     #[test]
