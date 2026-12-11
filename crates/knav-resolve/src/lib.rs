@@ -5012,6 +5012,117 @@ fun use(helper: JavaHelper, other: OtherHelper) {
         );
     }
 
+    /// #238: a Java accessor override (`getTitle`) is part of the reference family of the
+    /// Kotlin property it implements (`val title`). References must include the Java
+    /// declaration and every call site, and rename must rewrite the accessor (or refuse) -
+    /// never emit a Kotlin-only edit set that leaves the Java override dangling.
+    #[test]
+    fn java_accessor_override_joins_kotlin_property_reference_family() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Model.kt",
+                "package p\ninterface Named { val title: String }\n",
+            ),
+            (
+                "app/src/main/java/p/JavaImpl.java",
+                r#"package p;
+public class JavaImpl implements Named {
+    @Override public String getTitle() { return "j"; }
+}
+"#,
+            ),
+            (
+                "app/src/main/java/p/JavaUse.java",
+                r#"package p;
+public class JavaUse { void use(JavaImpl j) { String s = j.getTitle(); } }
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/Unrelated.kt",
+                "package p\nclass Unrelated { val title: String = \"u\" }\n",
+            ),
+            (
+                "app/src/main/java/p/UnrelatedJava.java",
+                r#"package p;
+public class UnrelatedJava { public String getTitle() { return "u"; } }
+"#,
+            ),
+        ]);
+        let kfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Model.kt"))
+            .unwrap();
+        let jfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/JavaImpl.java"))
+            .unwrap();
+        let ufid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/JavaUse.java"))
+            .unwrap();
+        let unrelated_fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/UnrelatedJava.java"))
+            .unwrap();
+
+        let java_accessor_spans = |fid: knav_index::FileId| -> Vec<knav_syntax::TextSpan> {
+            idx.file(fid)
+                .summary
+                .occurrences
+                .iter()
+                .filter(|o| o.name == "getTitle")
+                .map(|o| o.span)
+                .collect()
+        };
+        let impl_spans = java_accessor_spans(jfid);
+        let use_spans = java_accessor_spans(ufid);
+        assert!(!impl_spans.is_empty() && !use_spans.is_empty());
+
+        let (line, col) = occ_pos(
+            &idx,
+            kfid,
+            "title",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let refs = find_references(&idx, kfid, line, col, true);
+        for (fid, spans) in [(jfid, &impl_spans), (ufid, &use_spans)] {
+            for span in spans {
+                assert!(
+                    refs.iter().any(|r| r.file_id == Some(fid) && r.span == *span),
+                    "Java accessor occurrence {span:?} in {fid:?} missing from Kotlin property references: {refs:?}"
+                );
+            }
+        }
+        for span in java_accessor_spans(unrelated_fid) {
+            assert!(
+                !refs.iter().any(|r| r.file_id == Some(unrelated_fid) && r.span == span),
+                "unrelated getTitle at {span:?} leaked into the property family"
+            );
+        }
+
+        match plan_rename(&idx, kfid, line, col, "heading") {
+            Ok(edits) => {
+                for (fid, spans) in [(jfid, &impl_spans), (ufid, &use_spans)] {
+                    let path = &idx.file(fid).path;
+                    for span in spans {
+                        let edit = edits
+                            .iter()
+                            .find(|e| e.path == *path && e.span == *span)
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "rename left Java accessor occurrence {span:?} in {path:?} dangling: {edits:?}"
+                                )
+                            });
+                        assert_eq!(edit.new_text, "getHeading");
+                    }
+                }
+            }
+            // Refusing is safe (no dangling edit set), but the reason must be explicit.
+            Err(err) => assert!(
+                err.contains("Java accessor") || err.contains("synthetic"),
+                "rename refused for an unrelated reason: {err}"
+            ),
+        }
+    }
+
     fn occ_pos(
         idx: &WorkspaceIndex,
         fid: knav_index::FileId,
