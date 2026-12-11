@@ -298,3 +298,8 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   (default-imported stdlib typealiases resolve in type positions) in 62dd42b. Gate PASSED
   (NIA 87.52, synth 100.00); all 12 corpus repos pass (arrow +0.17, metro +0.10, detekt +0.10,
   circuit/okhttp +0.03 - within tolerance, no re-record). Queue left: #264, #269.
+
+- 2026-12-11 (iteration 26 DONE, improvements-v29): merged #264 (binary extension outranks an
+  arity-mismatched workspace member) and #269 (binary BFS ranks exact-arity candidates by
+  argument-type match across the whole hierarchy) in 9fe32ed. Gate PASSED (NIA 87.52, synth
+  100.00); all 12 corpus repos pass gate + ratchet. Queue drained - next wave is a fresh sweep.
