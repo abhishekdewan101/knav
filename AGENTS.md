@@ -173,6 +173,8 @@ Double-check field numbers against official `org.jetbrains.kotlin.metadata` (`me
    - Run `knav stats .bench/nowinandroid` to inspect the live top unresolved symbols (typically generated Hilt/Dagger/Protobuf/BuildConfig/Room symbols not built yet, third-party binary DSL lambda receivers, or complex multi-step chained generics).
 5. **Android XML resource rename & Gradle KTS semantic tokens:**
    - `R.*` navigation, hover, and `findReferences` work today; `can_rename_at` intentionally defers XML resource rename until safe cross-XML/Kotlin/Java rename edits are added.
+6. **klib / KMP metadata:** `knav-binary` indexes JVM `.class`/`.jar`/`.aar` bytecode only, not Kotlin/Native or klib metadata. KMP projects are supported through their JVM artifacts; klib-only dependencies are a known limitation (decided 2026-12-11) and klib-heavy corpus repos are not added until it is lifted.
+7. **Build systems:** Gradle (Kotlin & Groovy DSL) static discovery is supported; Bazel support is planned. Maven project discovery is out of scope (Bazel only, decided 2026-12-11). `pom.xml` files are still parsed for *artifact* metadata in `sdk.rs`.
 
 ---
 

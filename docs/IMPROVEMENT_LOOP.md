@@ -378,3 +378,11 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   apply-from attribution, interpolated versions). #323 was REVERTED (4866836): its String/JDK
   merge broke the synth NamedArg ground-truth case (bisected 2f56bde passes / 5935bf8 fails).
   Gate + 12/12 corpus green.
+
+## Decisions (2026-12-11)
+
+- klib / KMP metadata: KNOWN LIMITATION for now (AGENTS.md 5.6); no klib-heavy corpus repos until lifted.
+- Build systems: Bazel only (AGENTS.md 5.7); Maven project discovery is out of scope.
+- `.kts` indexing: build scripts are indexed for navigation but excluded from scored buckets and sampling in
+  `bench` (a documented measurement scope, not a resolution claim). Acceptance for that item: NIA calls
+  >= 88.10 (the current baseline, no tolerance) and all three sample fingerprints measured equal before/after.
