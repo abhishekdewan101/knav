@@ -1212,6 +1212,8 @@ const BUILTIN_JVM_COUNTERPARTS: &[(&str, &str)] = &[
     ("kotlin.collections.MutableMap", "java.util.Map"),
     ("kotlin.Throwable", "java.lang.Throwable"),
     ("kotlin.Exception", "java.lang.Exception"),
+    ("kotlin.String", "java.lang.String"),
+    ("kotlin.CharSequence", "java.lang.CharSequence"),
 ];
 
 /// Merge the members of real JVM classes (and their supertypes) into the synthetic Kotlin
@@ -3101,6 +3103,10 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         mk_mem("endsWith", true, "Boolean"),
         mk_mem("replace", true, "String"),
         mk_mem("substring", true, "String"),
+        mk_mem_params("get", "Char", &["Int"]),
+        mk_mem_params("plus", "String", &["Any?"]),
+        mk_mem_params("subSequence", "CharSequence", &["Int", "Int"]),
+        mk_mem_params("compareTo", "Int", &["String"]),
         BinaryMember::new(
             "format",
             true,
@@ -3293,7 +3299,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             "String",
             BinaryClassKind::Class,
             None,
-            &["kotlin.CharSequence"],
+            &["kotlin.CharSequence", "kotlin.Comparable"],
             string_members,
         ),
         mk_class(
@@ -4123,6 +4129,137 @@ mod tests {
             idx.lookup_fqn("kotlin.Int").unwrap().super_fqn.as_deref(),
             Some("kotlin.Number"),
             "adding Comparable must not replace the Number supertype"
+        );
+    }
+
+    #[test]
+    fn string_builtin_exposes_builtin_members_and_comparable() {
+        // #323: `plus`/`get`/`subSequence`/`compareTo` are builtin members of kotlin.String.
+        let idx = BinaryIndex::build(&[], None, None);
+        let string = idx.lookup_fqn("kotlin.String").unwrap();
+        let member = |name: &str| {
+            string
+                .members
+                .iter()
+                .find(|m| &*m.name == name)
+                .unwrap_or_else(|| panic!("kotlin.String.{name} missing"))
+        };
+        assert_eq!(member("plus").return_type.as_ref(), "String");
+        assert_eq!(member("get").return_type.as_ref(), "Char");
+        assert_eq!(member("get").param_types().len(), 1);
+        assert_eq!(member("subSequence").return_type.as_ref(), "CharSequence");
+        assert_eq!(member("compareTo").return_type.as_ref(), "Int");
+        assert!(string.interfaces.iter().any(|i| i == "kotlin.CharSequence"));
+        assert!(
+            string.interfaces.iter().any(|i| i == "kotlin.Comparable"),
+            "kotlin.String must implement kotlin.Comparable, got {:?}",
+            string.interfaces
+        );
+    }
+
+    #[test]
+    fn string_builtin_merges_with_real_jvm_class_without_duplicate_fqns() {
+        // #323: the synthetic kotlin.String shadows java.lang.String for the unqualified
+        // name, so the JDK members must be merged into it rather than staying unreachable.
+        let mut classes = builtin_kotlin_classes();
+        classes.push(BinaryClass {
+            fqn: "java.lang.String".to_string(),
+            simple_name: "String".to_string(),
+            package: "java.lang".to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            value_class_underlying: None,
+            interfaces: vec!["kotlin.CharSequence".to_string()],
+            members: vec![
+                BinaryMember::new(
+                    "charAt",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    vec!["Int".to_string()],
+                    vec!["index".to_string()],
+                    &[],
+                    "Char",
+                ),
+                BinaryMember::new(
+                    "length",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    &[],
+                    "Int",
+                ),
+            ],
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: 0,
+        });
+        classes.push(BinaryClass {
+            fqn: "java.lang.CharSequence".to_string(),
+            simple_name: "CharSequence".to_string(),
+            package: "java.lang".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            value_class_underlying: None,
+            interfaces: Vec::new(),
+            members: vec![BinaryMember::new(
+                "chars",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "Any",
+            )],
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: 0,
+        });
+        let mut idx = BinaryIndex {
+            classes,
+            ..BinaryIndex::default()
+        };
+        idx.rebuild_maps();
+        let string_count = idx
+            .classes
+            .iter()
+            .filter(|c| c.fqn == "kotlin.String")
+            .count();
+        assert_eq!(string_count, 1, "kotlin.String must stay a single FQN entry");
+        let string = idx.lookup_fqn("kotlin.String").unwrap();
+        assert!(
+            string.members.iter().any(|m| &*m.name == "charAt"),
+            "java.lang.String.charAt must be merged into kotlin.String"
+        );
+        assert_eq!(
+            string.members.iter().filter(|m| &*m.name == "length").count(),
+            1,
+            "a same-name/same-arity JDK member must replace, not duplicate, the synthetic one"
+        );
+        assert!(
+            idx.lookup_fqn("kotlin.CharSequence")
+                .unwrap()
+                .members
+                .iter()
+                .any(|m| &*m.name == "chars"),
+            "java.lang.CharSequence.chars must be merged into kotlin.CharSequence"
         );
     }
 
