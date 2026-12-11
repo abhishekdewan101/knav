@@ -11326,3 +11326,52 @@ fun run(h: Holder) {
     assert_eq!(slice.data[0].delta_line, 5);
     assert_eq!(slice.data[0].delta_start, 20);
 }
+
+/// #274: renaming a public top-level Java type must send `RenameFile` before text edits.
+#[test]
+fn java_public_type_rename_emits_rename_file_document_change() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let java = root.join("app/src/main/java/p");
+    std::fs::create_dir_all(&java).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(java.join("Foo.java"), "package p;\npublic class Foo { }\n").unwrap();
+    std::fs::write(
+        java.join("Use.java"),
+        "package p;\nclass Use { Foo f = new Foo(); }\n",
+    )
+    .unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&std::fs::canonicalize(java.join("Foo.java")).unwrap()).unwrap();
+    let edit = engine
+        .handle_rename(RenameParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position: Position::new(1, 13),
+            },
+            new_name: "Bar".to_string(),
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap();
+    let Some(DocumentChanges::Operations(ops)) = edit.document_changes else {
+        panic!("expected documentChanges operations: {edit:?}");
+    };
+    let Some(DocumentChangeOperation::Op(ResourceOp::Rename(rename))) = ops.first() else {
+        panic!("RenameFile must be the first operation: {ops:?}");
+    };
+    assert!(rename.old_uri.as_str().ends_with("Foo.java"), "{rename:?}");
+    assert!(rename.new_uri.as_str().ends_with("Bar.java"), "{rename:?}");
+    assert!(
+        ops.iter().skip(1).all(|op| matches!(op, DocumentChangeOperation::Edit(_))),
+        "text edits must follow the file operation: {ops:?}"
+    );
+}

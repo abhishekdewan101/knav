@@ -661,7 +661,19 @@ impl LspEngine {
 
         let mut cache = FxHashMap::default();
         let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
+        let mut file_renames: Vec<RenameFile> = Vec::new();
         for e in edits {
+            if let Some((from, to)) = e.file_rename {
+                if let (Some(old_uri), Some(new_uri)) = (path_to_uri(&from), path_to_uri(&to)) {
+                    file_renames.push(RenameFile {
+                        old_uri,
+                        new_uri,
+                        options: None,
+                        annotation_id: None,
+                    });
+                }
+                continue;
+            }
             if let Some(uri) = path_to_uri(&e.path) {
                 let range = self.span_to_lsp_range_path_cached(&e.path, e.span, &mut cache);
                 changes.entry(uri).or_default().push(TextEdit {
@@ -671,8 +683,30 @@ impl LspEngine {
             }
         }
 
+        if file_renames.is_empty() {
+            return Ok(WorkspaceEdit {
+                changes: Some(changes),
+                ..Default::default()
+            });
+        }
+
+        // Resource operations must precede text edits (LSP 3.17 `documentChanges`): the file
+        // is renamed first and the edits then apply to its new URI (#274).
+        let mut operations: Vec<DocumentChangeOperation> = file_renames
+            .into_iter()
+            .map(|r| DocumentChangeOperation::Op(ResourceOp::Rename(r)))
+            .collect();
+        let mut uris: Vec<Uri> = changes.keys().cloned().collect();
+        uris.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        for uri in uris {
+            let edits = changes.remove(&uri).unwrap_or_default();
+            operations.push(DocumentChangeOperation::Edit(TextDocumentEdit {
+                text_document: OptionalVersionedTextDocumentIdentifier { uri, version: None },
+                edits: edits.into_iter().map(OneOf::Left).collect(),
+            }));
+        }
         Ok(WorkspaceEdit {
-            changes: Some(changes),
+            document_changes: Some(DocumentChanges::Operations(operations)),
             ..Default::default()
         })
     }

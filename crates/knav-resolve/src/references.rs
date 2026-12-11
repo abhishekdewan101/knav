@@ -34,6 +34,9 @@ pub struct RenameEdit {
     pub path: PathBuf,
     pub span: TextSpan,
     pub new_text: String,
+    /// When set, this entry is a file operation (`from` -> `to`), not a text edit. The LSP
+    /// layer emits it as a `RenameFile` document change before applying text edits (#274).
+    pub file_rename: Option<(PathBuf, PathBuf)>,
 }
 
 /// Semantically verified `findReferences` across the entire multi-module workspace.
@@ -3432,6 +3435,7 @@ pub fn plan_android_resource_rename(
             path: entry.file.clone(),
             span,
             new_text: new_name.to_string(),
+            file_rename: None,
         });
     }
     for reference in collect_android_rename_references(idx, kind, name, namespace)? {
@@ -3454,6 +3458,7 @@ pub fn plan_android_resource_rename(
                 end_col: reference.col + (reference.end_byte - reference.start_byte) as u32,
             },
             new_text: new_name.to_string(),
+            file_rename: None,
         });
     }
 
@@ -3484,6 +3489,7 @@ pub fn plan_android_resource_rename(
                         path: f.path.clone(),
                         span: occ.span,
                         new_text: new_name.to_string(),
+                        file_rename: None,
                     }),
                     (None, Some(_)) => {
                         return Err(format!(
@@ -3992,6 +3998,7 @@ pub fn plan_rename(
             path: r.path,
             span: edit_span,
             new_text,
+            file_rename: None,
         });
     }
 
@@ -4012,10 +4019,72 @@ pub fn plan_rename(
         edits.push(e);
     }
 
+    // A public top-level Java type must live in a file named after it. Emit the file rename
+    // as a separate non-text entry (appended after the sorted, non-overlapping text edits) so
+    // the LSP layer can send `RenameFile` before the edits (#274). Kotlin is file-name
+    // independent and never gets one.
+    let file_rename = match &target {
+        ResolvedTarget::WorkspaceDecl(did) => {
+            java_public_type_file_rename(idx, *did, &target_orig_name, new_name)?
+        }
+        _ => None,
+    };
+    if let Some((from, to)) = file_rename {
+        edits.push(RenameEdit {
+            path: from.clone(),
+            span: TextSpan::default(),
+            new_text: new_name.to_string(),
+            file_rename: Some((from, to)),
+        });
+    }
+
     if edits.is_empty() {
         return Err("No references found to rename".to_string());
     }
     Ok(edits)
+}
+
+/// A public top-level Java type must be declared in a file with the same name. Returns the
+/// `(old, new)` file operation for `plan_rename`, or an error when the target file already
+/// exists (#274).
+fn java_public_type_file_rename(
+    idx: &WorkspaceIndex,
+    did: DeclId,
+    orig_name: &str,
+    new_name: &str,
+) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    let d = idx.decl(did);
+    if d.parent_idx.is_some() || !d.kind.is_type() || d.name != orig_name {
+        return Ok(None);
+    }
+    let f = idx.file(did.file);
+    if f.is_external || f.summary.language != SourceLanguage::Java {
+        return Ok(None);
+    }
+    if f.path.file_stem().and_then(|s| s.to_str()) != Some(orig_name) {
+        return Ok(None);
+    }
+    // The Java extractor defaults a missing modifier to `Public`, so verify the source really
+    // says `public` before assuming the file-name constraint applies.
+    let Some(text) = idx.file_text(did.file) else {
+        return Ok(None);
+    };
+    let line_start = (d.name_span.start_byte as usize).saturating_sub(d.name_span.start_col as usize);
+    let prefix = &text[line_start..d.name_span.start_byte as usize];
+    if !prefix.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "public") {
+        return Ok(None);
+    }
+    let new_path = f.path.with_file_name(format!("{new_name}.java"));
+    if new_path == f.path {
+        return Ok(None);
+    }
+    if new_path.exists() || idx.path_to_file.contains_key(&new_path) {
+        return Err(format!(
+            "Cannot rename `{orig_name}` to `{new_name}`: {} already exists",
+            new_path.display()
+        ));
+    }
+    Ok(Some((f.path.clone(), new_path)))
 }
 
 /// Reject renaming a label (`this@Label`) to a name that is already a label in a referencing
@@ -5165,5 +5234,57 @@ fun use(cb: Callback) {
                 "{origin}: rename missed the named argument: {edits:?}"
             );
         }
+    }
+
+    /// #274: a public top-level Java type must take its `.java` file with it, while Kotlin
+    /// (file-name independent) must never emit a file operation.
+    #[test]
+    fn public_java_type_rename_emits_file_rename() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/java/p/Foo.java",
+                "package p;\npublic class Foo { }\n",
+            ),
+            (
+                "app/src/main/java/p/Use.java",
+                "package p;\nclass Use { Foo f = new Foo(); }\n",
+            ),
+            (
+                "app/src/main/kotlin/p/KFoo.kt",
+                "package p\nclass KFoo\n",
+            ),
+        ]);
+        let fid = file_id(&idx, &tmp, "app/src/main/java/p/Foo.java");
+        let (line, col) = occ_pos(&idx, fid, "Foo", Some(OccKind::DeclName), 0);
+        let edits = plan_rename(&idx, fid, line, col, "Bar").expect("java type rename");
+        let file_op = edits
+            .iter()
+            .find_map(|e| e.file_rename.clone())
+            .expect("missing RenameFile edit");
+        assert!(file_op.0.ends_with("Foo.java"), "{file_op:?}");
+        assert!(file_op.1.ends_with("Bar.java"), "{file_op:?}");
+        // Text edits stay sorted and non-overlapping per file; the file op is not a text edit.
+        let mut by_file: std::collections::BTreeMap<&std::path::Path, Vec<&RenameEdit>> =
+            Default::default();
+        for e in edits.iter().filter(|e| e.file_rename.is_none()) {
+            by_file.entry(e.path.as_path()).or_default().push(e);
+        }
+        for (path, file_edits) in by_file {
+            for pair in file_edits.windows(2) {
+                assert!(
+                    pair[0].span.end_byte <= pair[1].span.start_byte,
+                    "overlapping edits in {}: {pair:?}",
+                    path.display()
+                );
+            }
+        }
+
+        let kfid = file_id(&idx, &tmp, "app/src/main/kotlin/p/KFoo.kt");
+        let (kline, kcol) = occ_pos(&idx, kfid, "KFoo", Some(OccKind::DeclName), 0);
+        let kedits = plan_rename(&idx, kfid, kline, kcol, "KBaz").expect("kotlin rename");
+        assert!(
+            kedits.iter().all(|e| e.file_rename.is_none()),
+            "Kotlin must never emit a file rename: {kedits:?}"
+        );
     }
 }
