@@ -1209,11 +1209,11 @@ impl WorkspaceIndex {
         }
 
         for f in &self.files {
-            if f.is_generated || f.is_external || f.is_deleted {
+            if !indexes_workspace_symbols(f) {
                 continue;
             }
             for (idx, d) in f.summary.decls.iter().enumerate() {
-                if matches!(d.kind, DeclKind::CompanionObject) || d.name == "AnonymousObject" {
+                if !is_symbol_search_decl(d) {
                     continue;
                 }
                 self.symbol_index.insert(
@@ -1448,14 +1448,16 @@ impl WorkspaceIndex {
                 }
             }
         }
-        for (idx, d) in old.summary.decls.iter().enumerate() {
-            if !matches!(d.kind, DeclKind::CompanionObject) && d.name != "AnonymousObject" {
-                let did = DeclId {
-                    file: fid,
-                    idx: idx as u32,
-                };
-                self.symbol_index.remove(did);
-                self.symbol_index.remove_name(did, &d.name);
+        if indexes_workspace_symbols(old) {
+            for (idx, d) in old.summary.decls.iter().enumerate() {
+                if is_symbol_search_decl(d) {
+                    let did = DeclId {
+                        file: fid,
+                        idx: idx as u32,
+                    };
+                    self.symbol_index.remove(did);
+                    self.symbol_index.remove_name(did, &d.name);
+                }
             }
         }
         for occ in &old.summary.occurrences {
@@ -1567,15 +1569,17 @@ impl WorkspaceIndex {
             }
         }
 
-        for (idx, d) in f.summary.decls.iter().enumerate() {
-            if !matches!(d.kind, DeclKind::CompanionObject) && d.name != "AnonymousObject" {
-                self.symbol_index.insert(
-                    DeclId {
-                        file: fid,
-                        idx: idx as u32,
-                    },
-                    &d.name,
-                );
+        if indexes_workspace_symbols(f) {
+            for (idx, d) in f.summary.decls.iter().enumerate() {
+                if is_symbol_search_decl(d) {
+                    self.symbol_index.insert(
+                        DeclId {
+                            file: fid,
+                            idx: idx as u32,
+                        },
+                        &d.name,
+                    );
+                }
             }
         }
         for occ in &f.summary.occurrences {
@@ -2630,6 +2634,20 @@ fn infer_source_set_kind(path: &Path) -> SourceSetKind {
     }
 }
 
+/// Whether `f` contributes declarations to `workspace/symbol`.
+///
+/// Generated sources (Hilt/Room/BuildConfig output), external library files and removed files
+/// are deliberately excluded. Incremental insert/remove must use this exact predicate so an
+/// edit during a session can never resurrect a file that a fresh startup hides (#286).
+fn indexes_workspace_symbols(f: &IndexedFile) -> bool {
+    !f.is_generated && !f.is_external && !f.is_deleted
+}
+
+/// Whether `d` is surfaced by `workspace/symbol` (companion and anonymous objects are not).
+fn is_symbol_search_decl(d: &DeclSummary) -> bool {
+    !matches!(d.kind, DeclKind::CompanionObject) && d.name != "AnonymousObject"
+}
+
 fn pascal_case(name: &str) -> String {
     name.split(|c: char| c == '_' || c == '-' || c == '.')
         .filter(|s| !s.is_empty())
@@ -3119,6 +3137,48 @@ mod tests {
 
         index.remove_file(&file);
         assert!(index.search_symbols("Omega", 10).is_empty());
+    }
+
+    /// #286: a generated source edited during a session must stay out of `workspace/symbol`,
+    /// exactly like a fresh startup, while completion still sees its declarations.
+    #[test]
+    fn generated_file_edits_never_enter_workspace_symbol() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        let gen_dir = root.join("build/generated/source/kapt/main");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&gen_dir).unwrap();
+        let generated = gen_dir.join("G.kt");
+        fs::write(&generated, "package com.example.gen\nclass GeneratedThing\n").unwrap();
+
+        let mut model = single_module_model(&root, &src);
+        model.modules[0].source_sets[0].generated_dirs = vec![gen_dir.clone()];
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut index = WorkspaceIndex::build_from_model(model, opts).unwrap();
+
+        assert!(index.search_symbols("GeneratedThing", 10).is_empty());
+        // Completion is name-based and intentionally keeps generated declarations.
+        assert!(index.name_to_decls.contains_key("GeneratedThing"));
+
+        // Regenerating the file (watched CHANGED / didOpen) must not flip it into the symbol index.
+        index
+            .update_file(
+                &generated,
+                "package com.example.gen\nclass GeneratedThing\nclass FreshGenerated\n",
+            )
+            .unwrap();
+        assert!(index.search_symbols("GeneratedThing", 10).is_empty());
+        assert!(index.search_symbols("FreshGenerated", 10).is_empty());
+        assert!(index.name_to_decls.contains_key("FreshGenerated"));
+
+        // Removal must not leave a dangling symbol posting behind either.
+        index.remove_file(&generated);
+        assert!(index.search_symbols("FreshGenerated", 10).is_empty());
     }
 
     /// Regression: `CompletionIndex::names` postings are removed with `binary_search`, so they
