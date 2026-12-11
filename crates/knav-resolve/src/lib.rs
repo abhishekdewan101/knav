@@ -6317,6 +6317,143 @@ fun useAlias(x: RowScopeAlias) {
         }
     }
 
+    /// #236: binary member return types must substitute EVERY receiver type argument,
+    /// not just the single-argument heuristic (`Pair.first`, `Map.Entry.value`,
+    /// `Map.getValue`, `Function2.invoke`).
+    #[test]
+    fn binary_member_return_types_substitute_all_type_arguments() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+class Item { fun title(): String = "" }
+
+fun usePair(p: com.lib.Pair<Item, Int>) {
+    val a = p.first
+    a.title()
+}
+
+fun useEntry(e: com.lib.Map.Entry<String, Item>) {
+    val b = e.value
+    b.title()
+}
+
+fun useGetValue(m: com.lib.Map<String, Item>) {
+    val c = m.getValue("k")
+    c.title()
+}
+
+fun useInvoke(cb: com.lib.Function2<Int, Int, Item>) {
+    val d = cb.invoke(1, 2)
+    d.title()
+}
+"#,
+        )]);
+        let mut pair = mk_binary_class(
+            "com.lib.Pair",
+            BinaryClassKind::Class,
+            vec![
+                mk_binary_member("first", false, None, &[], &[], "A"),
+                mk_binary_member("second", false, None, &[], &[], "B"),
+            ],
+        );
+        pair.type_params = vec!["A".to_string(), "B".to_string()];
+        let mut entry = mk_binary_class(
+            "com.lib.Map.Entry",
+            BinaryClassKind::Interface,
+            vec![mk_binary_member("value", false, None, &[], &[], "V")],
+        );
+        entry.type_params = vec!["K".to_string(), "V".to_string()];
+        let map = mk_binary_class("com.lib.Map", BinaryClassKind::Interface, vec![]);
+        let maps_kt = mk_binary_class(
+            "com.lib.MapsKt",
+            BinaryClassKind::FileFacade,
+            vec![mk_binary_member(
+                "getValue",
+                true,
+                Some("com.lib.Map<K, V>"),
+                &[("key", "K")],
+                &[],
+                "V",
+            )
+            .with_type_params(&["K".to_string(), "V".to_string()])],
+        );
+        let mut function2 = mk_binary_class(
+            "com.lib.Function2",
+            BinaryClassKind::Interface,
+            vec![mk_binary_member(
+                "invoke",
+                true,
+                None,
+                &[("p1", "P1"), ("p2", "P2")],
+                &[],
+                "R",
+            )],
+        );
+        function2.type_params = vec![
+            "P1".to_string(),
+            "P2".to_string(),
+            "R".to_string(),
+        ];
+        add_binary_classes(&mut idx, vec![pair, entry, map, maps_kt, function2]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        for local in ["a", "b", "c", "d"] {
+            let ty =
+                local_type(&idx, fid, local).unwrap_or_else(|| panic!("{local} inferred no type"));
+            assert_eq!(ty.simple_base(), "Item", "{local}: {}", ty.format());
+        }
+    }
+
+    /// #242: a binary `@Metadata` typealias referenced from a type position
+    /// (`import kotlin.test.Test` + `@Test`) resolves to its target in both modes.
+    #[test]
+    fn binary_typealias_resolves_in_type_positions() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+import kotlin.test.Test
+
+class Example {
+    @Test fun works() {}
+}
+"#,
+        )]);
+        let junit = mk_binary_class("org.junit.Test", BinaryClassKind::Annotation, Vec::new());
+        // `@file:JvmPackageName("kotlin.test.junit.annotations")` puts the JVM facade in a
+        // subpackage even though the Kotlin declaration is `kotlin.test.Test`.
+        let mut facade = mk_binary_class(
+            "kotlin.test.junit.annotations.AnnotationsKt",
+            BinaryClassKind::FileFacade,
+            Vec::new(),
+        );
+        facade.typealiases = vec![BinaryTypeAlias {
+            name: "Test".to_string(),
+            target: "org.junit.Test".to_string(),
+            type_params: Vec::new(),
+        }];
+        add_binary_classes(&mut idx, vec![junit, facade]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_occ(
+                &idx,
+                fid,
+                "Test",
+                Some(knav_syntax::OccKind::AnnotationRef),
+                None,
+                0,
+                mode,
+            ) {
+                Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
+                    assert_eq!(fqn, "org.junit.Test", "mode {mode:?}")
+                }
+                other => panic!("expected kotlin.test.Test -> org.junit.Test, got {other:?}"),
+            }
+        }
+    }
+
     /// #203: a generic typealias whose RHS is a function type (or an annotated type argument)
     /// must substitute its type parameters structurally.
     #[test]

@@ -2921,6 +2921,18 @@ pub fn resolve_type_target_with_mode(
             {
                 return Some(t);
             }
+            // The imported FQN may name a binary `@Metadata` typealias whose registered FQN
+            // uses the JVM package (`@file:JvmPackageName`), e.g. `kotlin.test.Test` is
+            // declared in `kotlin.test.junit.annotations` (#242).
+            if let Some(t) = resolve_binary_typealias_target(
+                idx,
+                file_id,
+                enclosing,
+                &TypeExpr::parse(&imp.path),
+                mode,
+            ) {
+                return Some(t);
+            }
         }
     }
 
@@ -2970,6 +2982,11 @@ pub fn resolve_type_target_with_mode(
         }
         let fqn = format!("{}.{simple}", imp.path);
         if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &fqn, None, &[], true) {
+            return Some(t);
+        }
+        if let Some(t) =
+            resolve_binary_typealias_target(idx, file_id, enclosing, &TypeExpr::parse(&fqn), mode)
+        {
             return Some(t);
         }
     }
@@ -3199,11 +3216,7 @@ pub(crate) fn infer_chain_type_ex(
                                 .or_else(|| bcls.members.iter().find(|m| &*m.name == mname))
                             {
                                 resolved_step = Some((
-                                    substitute_binary_return_type(
-                                        sup_ty,
-                                        &mname,
-                                        &bmem.return_type,
-                                    ),
+                                    substitute_binary_return_type(sup_ty, bcls, bmem),
                                     false,
                                 ));
                                 break;
@@ -3413,8 +3426,8 @@ pub(crate) fn infer_chain_type_ex(
                             let is_t_recv = bmem.receiver_type.as_deref() == Some("T");
                             let subbed = substitute_binary_return_type_ex(
                                 &current_type,
-                                &mname,
-                                &bmem.return_type,
+                                bcls,
+                                bmem,
                                 is_t_recv,
                             );
                             // If a stdlib container step gives a sharper parameterized type than an
@@ -3463,8 +3476,12 @@ pub(crate) fn infer_chain_type_ex(
     ))
 }
 
-fn substitute_binary_return_type(recv: &TypeExpr, member_name: &str, raw_ret: &str) -> TypeExpr {
-    substitute_binary_return_type_ex(recv, member_name, raw_ret, false)
+fn substitute_binary_return_type(
+    recv: &TypeExpr,
+    bcls: &knav_binary::BinaryClass,
+    bmem: &knav_binary::BinaryMember,
+) -> TypeExpr {
+    substitute_binary_return_type_ex(recv, bcls, bmem, false)
 }
 
 /// True when `seg` is invoked as a call (with parentheses) before `at_byte` in `file`.
@@ -3499,13 +3516,62 @@ fn call_result_type(t: &TypeExpr) -> Option<TypeExpr> {
     None
 }
 
+/// Map a binary receiver's type arguments onto the type parameters that the resolved
+/// member actually sees:
+/// - member extensions (`fun <K, V> Map<K, V>.getValue(...)`) use the receiver type
+///   declared in their own metadata (`Map<K, V>`);
+/// - regular/inherited members use the type parameters of the class that declares them
+///   (`Pair<A, B>.first`, `Map.Entry<K, V>.value`, `Function2<P1, P2, R>.invoke`).
+///
+/// A member's own type parameters shadow same-named class parameters, so they are never
+/// bound from the receiver.
+fn binary_receiver_type_mapping(
+    recv: &TypeExpr,
+    bcls: &knav_binary::BinaryClass,
+    bmem: &knav_binary::BinaryMember,
+) -> Vec<(String, String)> {
+    let mut mapping: Vec<(String, String)> = Vec::new();
+    let member_tps = bmem.type_params();
+    let mut insert = |name: &str, value: &str| {
+        if !name.is_empty()
+            && !value.is_empty()
+            && !mapping.iter().any(|(existing, _)| existing == name)
+        {
+            mapping.push((name.to_string(), value.to_string()));
+        }
+    };
+    if let Some(raw_recv) = bmem.receiver_type.as_deref() {
+        let declared_recv = TypeExpr::parse(raw_recv);
+        for (param, arg) in declared_recv.args.iter().zip(recv.args.iter()) {
+            let param = TypeExpr::parse(param);
+            if !param.args.is_empty() {
+                continue;
+            }
+            let is_var = is_simple_type_param(&param.base)
+                || member_tps.iter().any(|t| t.as_ref() == param.base);
+            if is_var {
+                insert(&param.base, arg);
+            }
+        }
+    } else {
+        for (param, arg) in bcls.type_params.iter().zip(recv.args.iter()) {
+            if member_tps.iter().any(|t| t.as_ref() == param.as_str()) {
+                continue;
+            }
+            insert(param, arg);
+        }
+    }
+    mapping
+}
+
 fn substitute_binary_return_type_ex(
     recv: &TypeExpr,
-    member_name: &str,
-    raw_ret: &str,
+    bcls: &knav_binary::BinaryClass,
+    bmem: &knav_binary::BinaryMember,
     is_t_receiver: bool,
 ) -> TypeExpr {
-    let parsed = TypeExpr::parse(raw_ret);
+    let member_name = bmem.name.as_ref();
+    let parsed = TypeExpr::parse(&bmem.return_type);
     let sb = parsed.simple_base();
     if is_t_receiver && sb == "T" {
         let mut out = recv.clone();
@@ -3514,14 +3580,24 @@ fn substitute_binary_return_type_ex(
         }
         return out;
     }
-    if recv.args.len() == 1 {
+    let mapping = binary_receiver_type_mapping(recv, bcls, bmem);
+    if mapping.iter().any(|(param, _)| param == sb) {
+        return parsed.substitute(&mapping);
+    }
+    // Legacy fallback for synthetic binaries without `@Metadata` type parameters: a
+    // single type argument still binds a one-letter return type variable.
+    if mapping.is_empty() && recv.args.len() == 1 {
         let is_single_type_param = sb.len() == 1 && sb.chars().all(|c| c.is_ascii_uppercase());
         if is_single_type_param
             || (member_name == "current"
                 && recv.simple_base().contains("CompositionLocal")
                 && matches!(sb, "Object" | "Any"))
         {
-            return TypeExpr::parse(&recv.args[0]);
+            let mut out = TypeExpr::parse(&recv.args[0]);
+            if parsed.nullable {
+                out.nullable = true;
+            }
+            return out;
         }
     }
     parsed
@@ -3965,10 +4041,7 @@ fn infer_root_segment_type(
                         .find(|m| &*m.name == mname && !m.is_method())
                         .or_else(|| bcls.members.iter().find(|m| &*m.name == mname))
                     {
-                        return Some((
-                            substitute_binary_return_type(&ext_ty, &mname, &bmem.return_type),
-                            false,
-                        ));
+                        return Some((substitute_binary_return_type(&ext_ty, bcls, bmem), false));
                     }
                 }
             }
@@ -3993,10 +4066,7 @@ fn infer_root_segment_type(
             }) => {
                 if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
                     if let Some(bmem) = bcls.members.iter().find(|m| &*m.name == mname) {
-                        return Some((
-                            substitute_binary_return_type(&recv_ty, &mname, &bmem.return_type),
-                            false,
-                        ));
+                        return Some((substitute_binary_return_type(&recv_ty, bcls, bmem), false));
                     }
                 }
             }
@@ -4028,8 +4098,8 @@ fn infer_root_segment_type(
                         return Some((
                             substitute_binary_return_type(
                                 &TypeExpr::parse(&idx.decl(enc_type).fqn),
-                                &mname,
-                                &bmem.return_type,
+                                bcls,
+                                bmem,
                             ),
                             false,
                         ));
@@ -4404,7 +4474,41 @@ fn binary_typealias_for(
     mode: ResolveMode,
 ) -> Option<knav_binary::BinaryTypeAlias> {
     if ty.base.contains('.') {
-        return idx.binary.lookup_typealias(&ty.base).cloned();
+        if let Some(ta) = idx.binary.lookup_typealias(&ty.base) {
+            return Some(ta.clone());
+        }
+        // `@file:JvmPackageName` moves a Kotlin declaration into a JVM subpackage, so an
+        // imported Kotlin FQN (`kotlin.test.Test`) may not equal the registered alias FQN
+        // (`kotlin.test.junit.annotations.Test`). Prefer aliases in the requested package or
+        // one of its descendants; parent-package aliases are Lenient-only.
+        let (pkg, simple) = ty.base.rsplit_once('.')?;
+        let mut best: Option<(u8, &str)> = None;
+        for fqn in idx.binary.lookup_typealias_simple(simple) {
+            let alias_pkg = fqn.rsplit_once('.').map(|(p, _)| p).unwrap_or("");
+            let rank = if alias_pkg == pkg {
+                1
+            } else if alias_pkg
+                .strip_prefix(pkg)
+                .is_some_and(|rest| rest.starts_with('.'))
+            {
+                2
+            } else if pkg
+                .strip_prefix(alias_pkg)
+                .is_some_and(|rest| rest.starts_with('.'))
+            {
+                3
+            } else {
+                continue;
+            };
+            if rank == 3 && mode == ResolveMode::Strict {
+                continue;
+            }
+            let key = (rank, fqn.as_str());
+            if best.map_or(true, |b| key < b) {
+                best = Some(key);
+            }
+        }
+        return best.and_then(|(_, fqn)| idx.binary.lookup_typealias(fqn).cloned());
     }
     let file = idx.file(file_id);
     let simple = ty.simple_base();
@@ -4434,6 +4538,38 @@ fn binary_typealias_for(
         }
     }
     best.and_then(|(_, fqn)| idx.binary.lookup_typealias(fqn).cloned())
+}
+
+/// Resolve a type-position reference through a binary `@Metadata` typealias, substituting
+/// the alias's own type parameters and then resolving the expansion.
+fn resolve_binary_typealias_target(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    ty: &TypeExpr,
+    mode: ResolveMode,
+) -> Option<ResolvedTarget> {
+    let ta = binary_typealias_for(idx, file_id, ty, mode)?;
+    let mapping: Vec<(String, String)> = ta
+        .type_params
+        .iter()
+        .zip(ty.args.iter())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut target = TypeExpr::parse(&ta.target).substitute(&mapping);
+    if ty.nullable {
+        target.nullable = true;
+    }
+    if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &target.base, None, &[], true) {
+        return Some(t);
+    }
+    target
+        .base
+        .contains('.')
+        .then(|| ResolvedTarget::BinarySymbol {
+            fqn: target.base,
+            member_name: None,
+        })
 }
 
 pub fn infer_local_binding_type(
