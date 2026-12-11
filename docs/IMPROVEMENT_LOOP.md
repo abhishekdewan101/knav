@@ -316,3 +316,11 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   declaration order), #277/#279 narrow redo (named companions found structurally; receiver
   identity rejects only genuinely unrelated FQNs - catchup members back at 83.19, ratchet green)
   in 64cf3ac. A metadata sweep filed #283/#284. Gate + 12/12 corpus green (coil +0.03, thunderbird +0.02).
+
+- 2026-12-11 (iteration 29 DONE, improvements-v32): merged #278/#280/#281/#282 (facade arg hints,
+  binary generic params neutral, parenthesized lambda positional, same-package facade Strict
+  lookup), #283/#284 (constructor visibility with the metadata.proto default=6 classification and
+  non-public ctors kept resolvable, value-class unboxing; CACHE_FORMAT_VERSION 24 -> 26), and a
+  startup-perf package (ZIP central-directory scan, single JAR class parse): NIA warm 253-255 ->
+  179.7 ms, cold ~1900 -> 1536 ms. Metro named_args was restored to baseline after the #283
+  narrowing. Gate + 12/12 corpus green.
