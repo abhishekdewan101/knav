@@ -1102,7 +1102,9 @@ fn looks_like_type_args(bytes: &[u8], open: usize) -> bool {
             b'>' if !(p > 0 && bytes[p - 1] == b'-') => {
                 depth -= 1;
                 if depth == 0 {
-                    return true;
+                    // A comparison (`1 < 2, 3 > 4`) also has a `>` before the next separator:
+                    // only accept the angle list when its content actually looks like types.
+                    return type_arg_list_is_plausible(bytes, open, p);
                 }
             }
             b')' | b';' | b'{' if depth == 1 => return false,
@@ -1111,6 +1113,34 @@ fn looks_like_type_args(bytes: &[u8], open: usize) -> bool {
         p += 1;
     }
     false
+}
+
+/// Validate the speculative `<...>` found by [`looks_like_type_args`]: the closing `>` must
+/// directly follow a type-like token and the contents must not be bare numeric operands.
+/// `pair(1 < 2, 3 > 4)` is rejected while `emptyMap<String, Int>()` and `Map<(Int) -> Unit, X>`
+/// are accepted.
+fn type_arg_list_is_plausible(bytes: &[u8], open: usize, close: usize) -> bool {
+    if close == open + 1 {
+        return false;
+    }
+    let prev = bytes[close - 1];
+    if !(prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'>' | b'?' | b')' | b']')) {
+        return false;
+    }
+    let mut seg_start = open + 1;
+    let mut segments = Vec::new();
+    for (i, &b) in bytes[open + 1..close].iter().enumerate() {
+        if b == b',' {
+            segments.push(&bytes[seg_start..open + 1 + i]);
+            seg_start = open + 2 + i;
+        }
+    }
+    segments.push(&bytes[seg_start..close]);
+    segments.iter().all(|seg| {
+        let text = String::from_utf8_lossy(seg);
+        let trimmed = text.trim();
+        !trimmed.is_empty() && !trimmed.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 fn extract_positional_arg_spans(
@@ -1317,4 +1347,78 @@ fn offset_to_line_col_fast(line_starts: &[usize], byte_offset: usize) -> (u32, u
         .saturating_sub(1);
     let col = byte_offset.saturating_sub(line_starts[line]);
     (line as u32, col as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use knav_index::{BuildOptions, WorkspaceIndex};
+    use tempfile::tempdir;
+
+    fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        for (rel, content) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        (tmp, idx)
+    }
+
+    fn param_labels(hints: &[InlayTypeHint]) -> Vec<String> {
+        hints
+            .iter()
+            .filter(|h| h.is_param_hint)
+            .map(|h| h.label.clone())
+            .collect()
+    }
+
+    fn line_of(src: &str, needle: &str) -> u32 {
+        src.lines()
+            .position(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle:?}")) as u32
+    }
+
+    /// #362: `pair(1 < 2, 3 > 4)` is two arguments, not one generic argument list.
+    #[test]
+    fn comparison_operators_are_not_generic_arguments() {
+        let src = r#"package p
+
+fun pair(alpha: Int, beta: Int) {}
+
+fun useAll() {
+    pair(1 < 2, 3 > 4)
+    val xs = listOf<String>("a")
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Pair.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Pair.kt"))
+            .unwrap();
+        let hints = inlay_hints_with_source(&idx, fid, src, 0, 20);
+        let call_line = line_of(src, "pair(1 < 2");
+        let labels: Vec<String> = hints
+            .iter()
+            .filter(|h| h.is_param_hint && h.line == call_line)
+            .map(|h| h.label.clone())
+            .collect();
+        assert_eq!(
+            labels,
+            vec!["alpha =", "beta ="],
+            "comparison must not merge the two call arguments: {labels:?}"
+        );
+    }
 }
