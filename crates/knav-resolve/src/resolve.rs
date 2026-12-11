@@ -4132,12 +4132,31 @@ fn infer_root_segment_type(
 
     // 0 & 1. Local variable / parameter / smart-cast narrowing (respecting inner shadowing & ctor-param scope!)
     let local_in_scope = find_local_in_scope_for(file, seg, at_byte, enclosing);
-    if let Some(sc) = find_smart_cast(&file.summary.smart_casts, seg, at_byte) {
+    if let Some(sc) = find_smart_cast_any(&file.summary.smart_casts, seg, at_byte) {
         let shadowed = local_in_scope.map_or(false, |(_, lb)| {
             lb.decl_span.start_byte >= sc.scope_span.start_byte
         });
         if !shadowed {
-            return Some((TypeExpr::parse(&sc.cast_type), false));
+            if sc.cast_type == NON_NULL_SMART_CAST {
+                // Null-check narrowing (`x != null`, `x?.let`): keep the declaration's type
+                // but drop `?`. Without a local declaration we fall through to the ordinary
+                // member lookup below, which already ignores nullability.
+                if let Some((_, lb)) = local_in_scope {
+                    if let Some(mut ty) = infer_local_binding_type_with_mode(
+                        idx,
+                        file_id,
+                        lb,
+                        enclosing,
+                        mode,
+                        depth + 1,
+                    ) {
+                        ty.nullable = false;
+                        return Some((ty, false));
+                    }
+                }
+            } else {
+                return Some((TypeExpr::parse(&sc.cast_type), false));
+            }
         }
     }
     if let Some((_, lb)) = local_in_scope {
@@ -4468,7 +4487,23 @@ fn infer_decl_type_with_mode(
     None
 }
 
+/// Non-null narrowing marker stored in [`SmartCast::cast_type`] by the syntax extractor for
+/// null checks (`if (x != null)`, `if (x == null) return`, `x?.let { ... }`). The narrowed
+/// variable keeps its declared type but loses nullability.
+pub const NON_NULL_SMART_CAST: &str = knav_syntax::kotlin::NON_NULL_SMART_CAST;
+
 pub fn find_smart_cast<'a>(
+    smart_casts: &'a [SmartCast],
+    name: &str,
+    at_byte: u32,
+) -> Option<&'a SmartCast> {
+    // Callers that turn a cast into a concrete type (completion) cannot interpret the
+    // non-null marker, which carries no type of its own.
+    find_smart_cast_any(smart_casts, name, at_byte).filter(|sc| sc.cast_type != NON_NULL_SMART_CAST)
+}
+
+/// Like [`find_smart_cast`], but also returns non-null narrowing casts.
+fn find_smart_cast_any<'a>(
     smart_casts: &'a [SmartCast],
     name: &str,
     at_byte: u32,
@@ -4497,7 +4532,7 @@ pub fn active_smart_cast<'a>(
         return None;
     }
     let file = idx.get_file(file_id)?;
-    let sc = find_smart_cast(&file.summary.smart_casts, &occ.name, occ.span.start_byte)?;
+    let sc = find_smart_cast_any(&file.summary.smart_casts, &occ.name, occ.span.start_byte)?;
     match target {
         ResolvedTarget::LocalVar {
             file: lf,
@@ -4524,6 +4559,30 @@ pub fn active_smart_cast<'a>(
         }
         _ => None,
     }
+}
+
+/// The type a null-check smart cast narrows `target` to: its declared/inferred type with
+/// nullability removed. Used for `textDocument/typeDefinition` and hover on `x` inside
+/// `if (x != null)` / `x?.let { ... }`.
+fn non_null_smart_cast_type(
+    idx: &WorkspaceIndex,
+    target: &ResolvedTarget,
+    occ: &IdentOccurrence,
+) -> Option<TypeExpr> {
+    let mut ty = match target {
+        ResolvedTarget::LocalVar {
+            file: lf,
+            binding_idx,
+            ..
+        } => {
+            let lb = &idx.file(*lf).summary.locals[*binding_idx];
+            infer_local_binding_type(idx, *lf, lb, occ.enclosing_decl, 0)?
+        }
+        ResolvedTarget::WorkspaceDecl(did) => infer_decl_type(idx, *did, 0)?,
+        _ => return None,
+    };
+    ty.nullable = false;
+    Some(ty)
 }
 
 /// For an `expect class Foo` (or any declaration resolved to the expect side), find the
@@ -8604,11 +8663,17 @@ pub fn resolve_type_definition(
     let file = idx.file(file_id);
     let (_, occ) = file.summary.occurrence_at(line, col)?;
     let target = resolve_occurrence(idx, file_id, occ)?;
-    // Respect active smart casts (`if (s is Loaded) { val x = s }`)!
+    // Respect active smart casts (`if (s is Loaded) { val x = s }`, `if (s != null) ...`)!
     if let Some(sc) = active_smart_cast(idx, file_id, occ, &target) {
-        let sc_ty = TypeExpr::parse(&sc.cast_type);
-        if let Some(t) = resolve_type_target(idx, file_id, &sc_ty.base, occ.enclosing_decl) {
-            return Some(t);
+        let sc_ty = if sc.cast_type == NON_NULL_SMART_CAST {
+            non_null_smart_cast_type(idx, &target, occ)
+        } else {
+            Some(TypeExpr::parse(&sc.cast_type))
+        };
+        if let Some(sc_ty) = sc_ty {
+            if let Some(t) = resolve_type_target(idx, file_id, &sc_ty.base, occ.enclosing_decl) {
+                return Some(t);
+            }
         }
     }
     match target {
@@ -10773,5 +10838,84 @@ fun use(i: Impl) {
             .expect("local `s` binding");
         let s_ty = infer_local_binding_type(&idx, fid, s, None, 0).expect("inferred type of `s`");
         assert_eq!(s_ty.simple_base(), "String");
+    }
+
+    /// #297: null checks narrow exactly like `is` checks. `x` in `if (x != null)` and the
+    /// parameter of `x?.let` are known non-null, so they carry the `smartCast` modifier and
+    /// their type lookup drops `?`; the `else` branch, a shadowing local, and
+    /// `x?.forEach { it }` (whose parameter is an element) must not be narrowed.
+    #[test]
+    fn null_check_smart_cast_modifier_and_narrowed_type() {
+        use crate::semantic_tokens::{MOD_SMART_CAST, collect_semantic_tokens};
+
+        let src = r#"package p
+class Widget(val name: String) { fun draw() {} }
+fun render(x: Widget?) {
+    if (x != null) {
+        x.draw()
+        x.name
+    } else {
+        x.hashCode()
+    }
+    if (x != null) {
+        val x = "shadow"
+        x.length
+    }
+    x?.let { it.draw(); it.name }
+    x?.forEach { it.hashCode() }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let file = idx.file(fid);
+        let toks = collect_semantic_tokens(&idx, fid);
+        let at = |needle: &str| src.find(needle).unwrap() as u32;
+        let has_smart_cast = |needle: &str| {
+            let byte = at(needle);
+            toks.iter()
+                .any(|t| t.span.start_byte == byte && t.modifiers & MOD_SMART_CAST != 0)
+        };
+
+        assert!(has_smart_cast("x.draw()"), "x inside `if (x != null)`");
+        assert!(has_smart_cast("x.name"), "x.name inside `if (x != null)`");
+        assert!(
+            !has_smart_cast("x.hashCode()"),
+            "the else of `x != null` is the null branch"
+        );
+        assert!(
+            !has_smart_cast("x.length"),
+            "inner `val x` shadows the narrowed parameter"
+        );
+        assert!(
+            has_smart_cast("it.draw()"),
+            "?.let narrows its implicit parameter"
+        );
+        assert!(
+            has_smart_cast("it.name"),
+            "?.let narrows its implicit parameter"
+        );
+        assert!(
+            !has_smart_cast("it.hashCode()"),
+            "?.forEach's parameter is an element, not the receiver"
+        );
+
+        // The narrowed type drops nullability for member/type lookup.
+        let occ = |needle: &str| {
+            let byte = at(needle);
+            file.summary
+                .occurrences
+                .iter()
+                .find(|o| o.span.start_byte == byte)
+                .unwrap()
+        };
+        let target = resolve_occurrence(&idx, fid, occ("x.name")).expect("x.name target");
+        let ty = non_null_smart_cast_type(&idx, &target, occ("x.name")).expect("non-null type");
+        assert_eq!(ty.format(), "Widget");
+        assert!(!ty.nullable);
+        let target = resolve_occurrence(&idx, fid, occ("it.name")).expect("it.name target");
+        let ty = non_null_smart_cast_type(&idx, &target, occ("it.name")).expect("non-null it");
+        assert_eq!(ty.format(), "Widget");
+        assert!(!ty.nullable);
     }
 }

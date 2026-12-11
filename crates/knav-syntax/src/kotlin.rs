@@ -8,6 +8,12 @@ thread_local! {
 }
 const MAX_CST_WALK_DEPTH: u32 = 128;
 
+/// Marker stored in `SmartCast::cast_type` for null-check narrowing (`if (x != null) ...`,
+/// `if (x == null) return`, `x?.let { ... }`): the narrowed variable keeps its declared type but
+/// loses nullability. No Kotlin type can be named this (`-` is not an identifier character), so
+/// it can never collide with a real `is`-check cast type.
+pub const NON_NULL_SMART_CAST: &str = "non-null";
+
 struct CstDepthGuard;
 
 impl CstDepthGuard {
@@ -1888,6 +1894,19 @@ impl<'a> KtCtx<'a> {
                     }
                 }
             }
+            "equality_expression" => {
+                // `if (x != null) { ... }`: in the positive branch `x` is provably non-null.
+                // `x == null` in the positive branch only narrows to `null`, which we skip.
+                if let Some((vn, is_eq_null)) = self.extract_null_check(node) {
+                    if !is_eq_null {
+                        self.smart_casts.push(SmartCast {
+                            var_name: vn,
+                            cast_type: NON_NULL_SMART_CAST.to_string(),
+                            scope_span: body_span,
+                        });
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1914,7 +1933,39 @@ impl<'a> KtCtx<'a> {
                     }
                 }
             }
+            "equality_expression" => {
+                // `if (x == null) return` / `else`: when the condition is false, `x` is non-null.
+                // (`x != null` being false means `x` is null - no non-null narrowing.)
+                if let Some((vn, is_eq_null)) = self.extract_null_check(node) {
+                    if is_eq_null {
+                        self.smart_casts.push(SmartCast {
+                            var_name: vn,
+                            cast_type: NON_NULL_SMART_CAST.to_string(),
+                            scope_span: target_span,
+                        });
+                    }
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Recognize a bare `x == null` / `x != null` (either operand order).
+    /// Returns `(name, is_eq_null)` only for a plain identifier compared against the `null`
+    /// literal, so `holder.state != null` (a member chain) is never mis-narrowed.
+    fn extract_null_check(&self, node: Node) -> Option<(String, bool)> {
+        let ops = self.code_children(node);
+        if ops.len() != 2 {
+            return None;
+        }
+        if !ops.iter().any(|n| n.kind() == "null_literal") {
+            return None;
+        }
+        let ident = ops.iter().find(|n| n.kind() == "simple_identifier")?;
+        match self.binary_operator_text(node)?.as_str() {
+            "==" => Some((self.text(*ident).to_string(), true)),
+            "!=" => Some((self.text(*ident).to_string(), false)),
+            _ => None,
         }
     }
 
@@ -2224,7 +2275,121 @@ impl<'a> KtCtx<'a> {
                 callee_chain.as_deref(),
                 arg_count,
             );
+            if let (Some(cn), Some(chain)) = (callee, callee_chain.as_deref()) {
+                self.record_safe_call_lambda_narrowing(cn, suf, chain);
+            }
         }
+    }
+
+    /// `x?.let { it ... }` / `x?.also { it ... }`: a safe call `?.` unwraps the receiver, so the
+    /// lambda's single parameter is provably non-null inside the lambda body. Recorded as a
+    /// null-narrowing `SmartCast` on that parameter (never a synthetic `LocalBinding`).
+    /// Anything we cannot prove (declared parameter type, multiple parameters, other safe-call
+    /// functions whose lambda parameter is not the receiver, e.g. `x?.forEach { it }`) is left
+    /// alone.
+    fn record_safe_call_lambda_narrowing(
+        &mut self,
+        callee: Node,
+        suffix: Node,
+        callee_chain: &[String],
+    ) {
+        let Some(name) = callee_chain.last() else {
+            return;
+        };
+        if (name != "let" && name != "also") || !self.has_safe_call_to(callee, name) {
+            return;
+        }
+        let mut lambda = None;
+        let mut c = suffix.walk();
+        for ch in suffix.children(&mut c) {
+            match ch.kind() {
+                "lambda_literal" => lambda = Some(ch),
+                "annotated_lambda" => {
+                    let mut ac = ch.walk();
+                    for sub in ch.children(&mut ac) {
+                        if sub.kind() == "lambda_literal" {
+                            lambda = Some(sub);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(lambda) = lambda else {
+            return;
+        };
+        let mut params: Vec<(String, bool)> = Vec::new();
+        let mut body = None;
+        let mut lc = lambda.walk();
+        for ch in lambda.children(&mut lc) {
+            match ch.kind() {
+                "lambda_parameters" => {
+                    let mut pc = ch.walk();
+                    for p in ch.children(&mut pc) {
+                        match p.kind() {
+                            "variable_declaration" => {
+                                if let Some((vn, vt)) = self.extract_var_decl(p) {
+                                    params.push((self.text(vn).to_string(), vt.is_some()));
+                                }
+                            }
+                            "multi_variable_declaration" => return,
+                            _ => {}
+                        }
+                    }
+                }
+                "statements" => body = Some(ch),
+                _ => {}
+            }
+        }
+        let Some(body) = body else {
+            return;
+        };
+        let scope_span = self.span(body);
+        let narrowed = if params.is_empty() {
+            // Implicit `it` (`handle_lambda` binds it because the callee chain is known).
+            Some("it".to_string())
+        } else if params.len() == 1 && !params[0].1 {
+            Some(params[0].0.clone())
+        } else {
+            None
+        };
+        if let Some(var_name) = narrowed {
+            self.smart_casts.push(SmartCast {
+                var_name,
+                cast_type: NON_NULL_SMART_CAST.to_string(),
+                scope_span,
+            });
+        }
+    }
+
+    /// True when `name` is reached through a safe call (`?.name`) somewhere in `callee`.
+    fn has_safe_call_to(&self, callee: Node, name: &str) -> bool {
+        let mut stack = vec![callee];
+        while let Some(node) = stack.pop() {
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                match ch.kind() {
+                    "navigation_expression" => stack.push(ch),
+                    "navigation_suffix" => {
+                        let mut ident = None;
+                        let mut safe = false;
+                        let mut sc = ch.walk();
+                        for sub in ch.children(&mut sc) {
+                            match sub.kind() {
+                                "simple_identifier" => ident = Some(self.text(sub)),
+                                "?." => safe = true,
+                                _ => {}
+                            }
+                        }
+                        if safe && ident == Some(name) {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
     }
 
     fn walk_call_suffix(
@@ -4099,5 +4264,90 @@ fun probe() {
                 .any(|h| matches!(h.value(), ArgTypeHint::Lambda { arity: Some(1) })),
             "`pick({{ x -> }})` must carry the explicit lambda arity: {hints:?}"
         );
+    }
+
+    /// #297: null checks narrow like `is` checks. `if (x != null)`, `if (x == null) return` and
+    /// `x?.let { it }` (a safe call unwraps the receiver) record a non-null `SmartCast`; the
+    /// `else` of `x != null`, the code after `if (x != null) return`, and `x?.forEach { it }`
+    /// (whose parameter is an element, not the receiver) must NOT be narrowed.
+    #[test]
+    fn null_check_smart_casts_are_recorded() {
+        let src = r#"package p
+class Widget { fun draw() {} }
+fun positive(x: Widget?) {
+    if (x != null) {
+        x.draw()
+    } else {
+        x.hashCode()
+    }
+}
+fun earlyReturn(x: Widget?) {
+    if (x == null) return
+    x.draw()
+}
+fun negativeAfterReturn(x: Widget?) {
+    if (x != null) return
+    x.hashCode()
+}
+fun safeCall(x: Widget?) {
+    x?.let { it.draw() }
+    x?.let { y -> y.draw() }
+    x?.forEach { it.hashCode() }
+}
+"#;
+        let p = parse_kotlin(src);
+        let nth = |needle: &str, n: usize| -> u32 {
+            let mut from = 0;
+            let mut pos = 0;
+            for _ in 0..=n {
+                pos = from + src[from..].find(needle).unwrap();
+                from = pos + needle.len();
+            }
+            pos as u32 + 1
+        };
+        let narrowed = |name: &str, at: u32| {
+            p.smart_casts.iter().any(|sc| {
+                sc.var_name == name
+                    && sc.cast_type == NON_NULL_SMART_CAST
+                    && sc.scope_span.contains_byte(at)
+            })
+        };
+        assert!(
+            narrowed("x", nth("x.draw()", 0)),
+            "if (x != null) body: {:?}",
+            p.smart_casts
+        );
+        assert!(
+            narrowed("x", nth("x.draw()", 1)),
+            "after `if (x == null) return`: {:?}",
+            p.smart_casts
+        );
+        assert!(
+            !narrowed("x", nth("x.hashCode()", 0)),
+            "the else of `x != null` is the null branch: {:?}",
+            p.smart_casts
+        );
+        assert!(
+            !narrowed("x", nth("x.hashCode()", 1)),
+            "after `if (x != null) return` x is null: {:?}",
+            p.smart_casts
+        );
+        assert!(
+            narrowed("it", nth("it.draw()", 0)),
+            "?.let implicit it: {:?}",
+            p.smart_casts
+        );
+        assert!(
+            narrowed("y", nth("y.draw()", 0)),
+            "?.let explicit y: {:?}",
+            p.smart_casts
+        );
+        assert!(
+            !narrowed("it", nth("it.hashCode()", 0)),
+            "?.forEach parameter is an element, never the receiver: {:?}",
+            p.smart_casts
+        );
+        // Narrowing is never modelled as a synthetic local binding.
+        assert!(!p.locals.iter().any(|lb| lb.name == NON_NULL_SMART_CAST));
     }
 }
