@@ -1799,17 +1799,30 @@ pub fn compare_ratchet(cur: &RatchetMetrics, base: &RatchetMetrics) -> (Vec<Stri
 /// because a tail blow-up is exactly what p50 hides (issue #210); max gets a wider factor
 /// because a single outlier is inherently noisier than a percentile.
 const PERF_INDEX_FACTOR: f64 = 2.0;
+/// Absolute floors below which a ratio is noise, not a regression: sub-millisecond
+/// latency jitter and a few ms of index-time variance are not actionable.
+const PERF_INDEX_FLOOR_MS: f64 = 50.0;
+const PERF_LATENCY_FLOOR_MS: f64 = 1.0;
 const PERF_RSS_FACTOR: f64 = 1.5;
 const PERF_P50_FACTOR: f64 = 2.0;
 const PERF_P95_FACTOR: f64 = 1.5;
 const PERF_MAX_FACTOR: f64 = 2.0;
 
-fn perf_cmp(failures: &mut Vec<String>, name: &str, current: f64, baseline: f64, factor: f64) {
+fn perf_cmp(
+    failures: &mut Vec<String>,
+    name: &str,
+    current: f64,
+    baseline: f64,
+    factor: f64,
+    floor: f64,
+) {
     // A zero baseline means the phase produced no samples on the baseline run.
     if baseline <= 0.0 {
         return;
     }
-    if current > baseline * factor {
+    // Both the relative factor AND an absolute floor must be exceeded: otherwise a
+    // 0.2 ms -> 0.3 ms hover jitter fails the ratchet and teaches nothing.
+    if current > baseline * factor && current > baseline + floor {
         failures.push(format!(
             "{name} {current:.3} > baseline {baseline:.3} x{factor}"
         ));
@@ -1847,6 +1860,7 @@ pub fn compare_perf(current: &BenchmarkReport, baseline: &BenchmarkReport) -> Ve
         current.cold_index_ms,
         baseline.cold_index_ms,
         PERF_INDEX_FACTOR,
+        PERF_INDEX_FLOOR_MS,
     );
     perf_cmp(
         &mut failures,
@@ -1854,6 +1868,7 @@ pub fn compare_perf(current: &BenchmarkReport, baseline: &BenchmarkReport) -> Ve
         current.warm_index_ms,
         baseline.warm_index_ms,
         PERF_INDEX_FACTOR,
+        PERF_INDEX_FLOOR_MS,
     );
     perf_cmp_rss(&mut failures, current.rss_mb, baseline.rss_mb);
 
@@ -1889,6 +1904,7 @@ pub fn compare_perf(current: &BenchmarkReport, baseline: &BenchmarkReport) -> Ve
             cur.p50_ms,
             base.p50_ms,
             PERF_P50_FACTOR,
+            PERF_LATENCY_FLOOR_MS,
         );
         perf_cmp(
             &mut failures,
@@ -1896,6 +1912,7 @@ pub fn compare_perf(current: &BenchmarkReport, baseline: &BenchmarkReport) -> Ve
             cur.p95_ms,
             base.p95_ms,
             PERF_P95_FACTOR,
+            PERF_LATENCY_FLOOR_MS,
         );
         perf_cmp(
             &mut failures,
@@ -1903,6 +1920,7 @@ pub fn compare_perf(current: &BenchmarkReport, baseline: &BenchmarkReport) -> Ve
             cur.max_ms,
             base.max_ms,
             PERF_MAX_FACTOR,
+            PERF_LATENCY_FLOOR_MS,
         );
     }
     failures
@@ -2672,6 +2690,22 @@ mod tests {
         let mut noisy = r.clone();
         noisy.definition = latency(1.9, 14.0, 39.0);
         update_baseline(&path, &noisy, false).unwrap();
+    }
+
+    #[test]
+    fn perf_ratchet_ignores_sub_millisecond_latency_noise() {
+        let mut base = report_with(70.0, 50.0, 9);
+        base.definition = latency(0.1, 0.2, 0.5);
+        // Ratios exceeded (>=1.5x) but the absolute deltas are sub-millisecond jitter.
+        let mut noisy = base.clone();
+        noisy.definition = latency(0.2, 0.35, 0.9);
+        let failures = compare_perf(&noisy, &base);
+        assert!(failures.is_empty(), "{failures:?}");
+        // A millisecond-scale regression is still caught.
+        let mut real = base.clone();
+        real.definition = latency(1.0, 5.0, 8.0);
+        let failures = compare_perf(&real, &base);
+        assert!(!failures.is_empty());
     }
 
     #[test]

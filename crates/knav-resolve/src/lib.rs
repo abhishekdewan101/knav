@@ -4407,6 +4407,186 @@ public class User {
         );
     }
 
+    /// #224: a binary-symbol reference search must consider every spelling of the member
+    /// (Java accessor <-> Kotlin synthetic property) and import aliases of a binary type,
+    /// while Strict resolution keeps unrelated same-named members out.
+    #[test]
+    fn binary_accessor_references_include_cursor_property_and_import_alias() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+import java.io.File as F
+
+fun f(t: Thread): String = t.name
+
+fun g(file: F): String = file.name
+
+fun h(o: Other): String = o.name
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "java.lang.Thread",
+                    BinaryClassKind::Class,
+                    vec![
+                        mk_binary_member("getName", true, None, &[], &[], "kotlin.String"),
+                        mk_binary_member(
+                            "setName",
+                            true,
+                            None,
+                            &[("name", "kotlin.String")],
+                            &[false],
+                            "kotlin.Unit",
+                        ),
+                    ],
+                ),
+                mk_binary_class(
+                    "java.io.File",
+                    BinaryClassKind::Class,
+                    vec![mk_binary_member(
+                        "getName",
+                        true,
+                        None,
+                        &[],
+                        &[],
+                        "kotlin.String",
+                    )],
+                ),
+                mk_binary_class(
+                    "java.lang.Other",
+                    BinaryClassKind::Class,
+                    vec![mk_binary_member(
+                        "getName",
+                        true,
+                        None,
+                        &[],
+                        &[],
+                        "kotlin.String",
+                    )],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let span_of = |qual: &str| {
+            idx.file(fid)
+                .summary
+                .occurrences
+                .iter()
+                .find(|o| {
+                    o.name == "name"
+                        && o.qualifier_chain.first().map(String::as_str) == Some(qual)
+                })
+                .map(|o| o.span)
+                .unwrap_or_else(|| panic!("missing {qual}.name"))
+        };
+        let thread_span = span_of("t");
+
+        // Cursor on `t.name` (a Kotlin synthetic-property access of `Thread.getName`).
+        let refs = find_references(
+            &idx,
+            fid,
+            thread_span.start_line,
+            thread_span.start_col,
+            true,
+        );
+        assert!(
+            refs.iter().any(|r| r.file_id == Some(fid) && r.span == thread_span),
+            "cursor occurrence t.name dropped from its own references: {refs:?}"
+        );
+        assert!(
+            !refs.iter().any(|r| r.span == span_of("o")),
+            "unrelated Other.name leaked into Thread.getName references"
+        );
+
+        // The aliased binary type `F` is a reference to `java.io.File`.
+        let alias_occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "F")
+            .last()
+            .cloned()
+            .expect("aliased type occurrence");
+        let alias_refs = find_references(
+            &idx,
+            fid,
+            alias_occ.span.start_line,
+            alias_occ.span.start_col,
+            true,
+        );
+        assert!(
+            alias_refs
+                .iter()
+                .any(|r| r.file_id == Some(fid) && r.span == alias_occ.span),
+            "aliased binary type occurrence dropped from its own references: {alias_refs:?}"
+        );
+    }
+
+    /// #225: Java accesses a Kotlin `object` through `Foo.INSTANCE`; that occurrence must be
+    /// part of the object's reference set (including when the cursor is on it).
+    #[test]
+    fn object_references_include_java_instance_field() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/S.kt",
+                "package p\nobject Singleton { fun hello(): Int = 1 }\n",
+            ),
+            (
+                "app/src/main/java/p/J.java",
+                "package p;\nclass J { int h = Singleton.INSTANCE.hello(); }\n",
+            ),
+        ]);
+        let kfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/S.kt"))
+            .unwrap();
+        let jfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/J.java"))
+            .unwrap();
+        let instance = idx
+            .file(jfid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "INSTANCE")
+            .cloned()
+            .expect("INSTANCE occurrence");
+
+        let (line, col) = occ_pos(
+            &idx,
+            kfid,
+            "Singleton",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let refs = find_references(&idx, kfid, line, col, true);
+        assert!(
+            refs.iter()
+                .any(|r| r.file_id == Some(jfid) && r.span == instance.span),
+            "Java Singleton.INSTANCE missing from object references: {refs:?}"
+        );
+
+        let from_instance = find_references(
+            &idx,
+            jfid,
+            instance.span.start_line,
+            instance.span.start_col,
+            true,
+        );
+        assert!(
+            from_instance
+                .iter()
+                .any(|r| r.file_id == Some(jfid) && r.span == instance.span),
+            "cursor INSTANCE occurrence dropped from its own references: {from_instance:?}"
+        );
+    }
+
     /// #102: a Java setter call can only target a mutable Kotlin property. `setActive` is the
     /// JVM setter of BOTH `var active` and `var isActive`, but when `active` is a `val` only
     /// `isActive` has a setter - resolving to the `val` makes rename/refs follow a method that
@@ -7542,6 +7722,49 @@ class Target {
         );
     }
 
+    /// #226: a same-named label in a sibling function is out of scope and must not hide a
+    /// `this@Label` reference; only a label whose construct contains the occurrence shadows it.
+    #[test]
+    fn labeled_this_shadowing_is_scope_aware() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+class Target {
+    fun a() { run Target@ { println("x") } }
+    fun b(): Target = this@Target
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let labeled = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "this@Target")
+            .cloned()
+            .expect("this@Target occurrence");
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "Target",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let refs = find_references(&idx, fid, line, col, true);
+        assert!(
+            refs.iter().any(|r| r.span == labeled.span),
+            "this@Target outside the sibling lambda's scope was dropped: {refs:?}"
+        );
+        assert!(
+            can_rename_at(&idx, fid, labeled.span.start_line, labeled.span.start_col).is_ok(),
+            "prepareRename from an in-scope this@Target must be admissible"
+        );
+    }
+
     /// #107: a rename that introduces a new explicit import must not silently shadow an
     /// existing symbol that a referencing file obtains through a wildcard import.
     #[test]
@@ -8444,4 +8667,72 @@ class Impl : Base<String>() {
             "package p\n\nimport p.a.*\nimport p.b.B as Bee\nimport p.ops.plus\n\nclass C(val b: Bee)\n"
         );
     }
+    /// #227: a local extension function declared inside a function body is in dispatch scope,
+    /// so an explicit-receiver call resolves exactly like a top-level extension.
+    #[test]
+    fn local_extension_function_is_in_dispatch_scope() {
+        let source = r#"package p
+
+class Target
+class Other
+
+fun use(t: Target, o: Other) {
+    fun Target.fmt() = "t"
+    fun Other.fmt() = "o"
+    t.fmt()
+    o.fmt()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", source)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (nth, recv) in [(0, "Target"), (1, "Other")] {
+            let (line, col) = line_col_of(source, ".fmt()", nth + 2);
+            match resolve_at_with_mode(&idx, fid, line, col + 1, ResolveMode::Strict) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, "p.use.fmt");
+                    assert_eq!(idx.decl(did).receiver_type.as_deref(), Some(recv));
+                }
+                other => panic!("expected local extension {recv}.fmt, got {other:?}"),
+            }
+        }
+    }
+
+    /// #228: member extensions declared in a class are in dispatch scope when that class is an
+    /// implicit receiver (`with`/`apply`/`run`, receiver lambda, enclosing extension receiver).
+    #[test]
+    fn member_extensions_of_implicit_receivers_resolve() {
+        let source = r#"package p
+
+class Host {
+    fun Target.fmt() = 1
+}
+class Target
+
+fun use(h: Host) {
+    with(h) { Target().fmt() }
+    h.apply { Target().fmt() }
+    h.run { Target().fmt() }
+}
+
+fun Host.ext() {
+    Target().fmt()
+}
+
+fun build(block: Host.() -> Unit) {}
+fun useLambda() {
+    build { Target().fmt() }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", source)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for nth in 0..5 {
+            let (line, col) = line_col_of(source, "Target().fmt()", nth);
+            resolve_ws_strict(&idx, fid, line, col + 9, "p.Host.fmt");
+        }
+    }
+
 }

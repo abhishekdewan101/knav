@@ -84,16 +84,25 @@ pub fn find_references(
         }
 
         ResolvedTarget::BinarySymbol { fqn, member_name } => {
-            let search_name = member_name
-                .as_deref()
-                .or_else(|| fqn.rsplit('.').next())
-                .unwrap_or(&fqn)
-                .to_string();
-            let mut candidate_files: Vec<FileId> = idx
-                .ident_to_files
-                .get(search_name.as_str())
-                .map(|s| s.iter().copied().collect())
-                .unwrap_or_default();
+            // A binary member can be reached under several spellings: a Java accessor
+            // (`getName`) is a Kotlin synthetic property (`name`) and vice versa; a binary
+            // type can be imported under an alias (#224). Gather every spelling, but verify
+            // each candidate against the exact `BinarySymbol` identity below so unrelated
+            // same-named members never leak in.
+            let search_names = binary_reference_search_names(&fqn, member_name.as_deref());
+            let primary_name = search_names.first().cloned().unwrap_or_default();
+            let mut candidate_set: FxHashSet<FileId> = FxHashSet::default();
+            for name in &search_names {
+                if let Some(files) = idx.ident_to_files.get(name.as_str()) {
+                    candidate_set.extend(files.iter().copied());
+                }
+            }
+            if member_name.is_none()
+                && let Some(files) = idx.alias_to_files.get(primary_name.as_str())
+            {
+                candidate_set.extend(files.iter().copied());
+            }
+            let mut candidate_files: Vec<FileId> = candidate_set.into_iter().collect();
 
             // Cheap necessary-condition prefilter (see `binary_type_reachable_from_file`):
             // for a binary *type* target, an unqualified occurrence can only refer to it when
@@ -101,7 +110,7 @@ pub fn find_references(
             let filter_unqualified = member_name.is_none()
                 && !idx
                     .name_to_decls
-                    .get(search_name.as_str())
+                    .get(primary_name.as_str())
                     .is_some_and(|decls| {
                         decls
                             .iter()
@@ -111,21 +120,29 @@ pub fn find_references(
                 candidate_files.retain(|&fid| {
                     binary_type_reachable_from_file(idx, fid, &fqn)
                         || idx.file(fid).summary.occurrences.iter().any(|occ| {
-                            occ.name == search_name
+                            search_names.iter().any(|n| n == &occ.name)
                                 && (!occ.qualifier_chain.is_empty()
                                     || matches!(occ.kind, OccKind::ImportRef | OccKind::DeclName))
                         })
                 });
             }
 
-            let expected = TargetIdentity::BinarySymbol(fqn, member_name);
+            let expected = TargetIdentity::BinarySymbol(fqn.clone(), member_name.clone());
+            let is_type_target = member_name.is_none();
             let mut out: Vec<ReferenceLocation> = candidate_files
                 .par_iter()
                 .flat_map(|&fid| {
                     let f = idx.file(fid);
+                    let local_alias = if is_type_target {
+                        local_alias_for(idx, fid, &fqn)
+                    } else {
+                        None
+                    };
                     let mut local = Vec::new();
                     for occ in &f.summary.occurrences {
-                        if occ.name != search_name {
+                        if !search_names.iter().any(|n| n == &occ.name)
+                            && local_alias.as_deref() != Some(occ.name.as_str())
+                        {
                             continue;
                         }
                         if resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict)
@@ -356,6 +373,40 @@ fn binary_type_reachable_from_file(idx: &WorkspaceIndex, fid: FileId, fqn: &str)
     false
 }
 
+fn push_unique_name(names: &mut Vec<String>, name: String) {
+    if !name.is_empty() && !names.iter().any(|n| n == &name) {
+        names.push(name);
+    }
+}
+
+/// Every source-level spelling that can name the binary symbol `(fqn, member_name)`.
+/// Java accessors and Kotlin synthetic properties are two views of the same JVM member, so
+/// both directions are included: `getName` -> `name` and `name` -> `getName`/`isName`/`setName`.
+/// A type target is additionally reachable through an import alias (handled per file).
+fn binary_reference_search_names(fqn: &str, member_name: Option<&str>) -> Vec<String> {
+    let mut names = Vec::new();
+    match member_name {
+        Some(m) => {
+            push_unique_name(&mut names, m.to_string());
+            for n in java_accessor_property_names(m) {
+                push_unique_name(&mut names, n);
+            }
+            push_unique_name(&mut names, to_java_getter(m));
+            push_unique_name(&mut names, to_java_is_getter(m));
+            push_unique_name(&mut names, to_java_setter(m));
+            // Boolean `isFoo` properties expose `setFoo`, not `setIsFoo`.
+            if m.starts_with("is") && m.len() > 2 {
+                push_unique_name(&mut names, to_java_setter(&m[2..]));
+            }
+        }
+        None => push_unique_name(
+            &mut names,
+            fqn.rsplit('.').next().unwrap_or(fqn).to_string(),
+        ),
+    }
+    names
+}
+
 fn find_references_for_type_param(
     idx: &WorkspaceIndex,
     file: FileId,
@@ -564,6 +615,13 @@ fn reference_search(idx: &WorkspaceIndex, target_decl: DeclId) -> ReferenceSearc
     // Gather candidate files via O(1) inverted index (+ any import aliases and Java
     // accessor/synthetic names for Kotlin properties: `getValue`, `setValue`, `isActive`, ...).
     let mut search_names: Vec<String> = vec![target_name.clone()];
+    // Java reaches a Kotlin `object` (and a companion) through its JVM `INSTANCE` field:
+    // `Singleton.INSTANCE.hello()`. The occurrence is semantically a reference to the object
+    // declaration even though its name differs (#225). Strict resolution below discards
+    // unrelated `INSTANCE` fields, so this cannot leak across types.
+    if matches!(decl.kind, DeclKind::Object | DeclKind::CompanionObject) {
+        search_names.push("INSTANCE".to_string());
+    }
     if matches!(decl.kind, DeclKind::Property | DeclKind::Field) {
         for n in [
             to_java_getter(target_name),
@@ -703,13 +761,13 @@ fn classify_reference_occurrence(
         return None;
     }
     // A lambda / loop label with the same name shadows the declaration label:
-    // `this@Label` then refers to the lambda, not to our declaration. Conservatively
-    // drop it (a label is only in scope after its `Label@` token).
+    // `this@Label` then refers to the lambda, not to our declaration. Only a declaring
+    // label whose own construct contains this occurrence can shadow it: a same-named label
+    // in a sibling function or an earlier unrelated lambda is out of scope (#226).
     if let Some(label) = occ.name.strip_prefix("this@")
-        && f.summary
-            .labels
-            .iter()
-            .any(|(n, sp)| n == label && sp.start_byte <= occ.span.start_byte)
+        && f.summary.labels.iter().any(|l| {
+            l.is_declaration && l.name == label && l.scope_span.contains_byte(occ.span.start_byte)
+        })
     {
         return None;
     }
@@ -2254,11 +2312,11 @@ pub fn can_rename_at(
     if let Some(label) = occ.name.strip_prefix("this@") {
         if matches!(target, ResolvedTarget::WorkspaceDecl(_))
             && label == target_orig_name
-            && !f
-                .summary
-                .labels
-                .iter()
-                .any(|(n, sp)| n == label && sp.start_byte <= occ.span.start_byte)
+            && !f.summary.labels.iter().any(|l| {
+                l.is_declaration
+                    && l.name == label
+                    && l.scope_span.contains_byte(occ.span.start_byte)
+            })
         {
             let mut label_span = occ.span;
             label_span.start_byte = label_span.end_byte - label.len() as u32;
@@ -3332,7 +3390,7 @@ fn check_label_capture(
     }
     for fid in referencing_files {
         let f = idx.file(fid);
-        if f.summary.labels.iter().any(|(n, _)| n == new_name) {
+        if f.summary.labels.iter().any(|l| l.name == new_name) {
             return Err(format!(
                 "Cannot rename `{orig_name}` to `{new_name}`: a label `{new_name}@` already exists in scope"
             ));
