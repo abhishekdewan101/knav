@@ -95,6 +95,7 @@ pub fn signature_help_at(
         enclosing_decl: enclosing,
         arg_count: None,
         callee_hint: None,
+        qualifier_segment: false,
     };
 
     let mut resolved = resolve_occurrence_with_mode(idx, file_id, &synth, ResolveMode::Lenient)

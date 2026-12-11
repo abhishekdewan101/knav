@@ -238,6 +238,7 @@ impl<'a> KtCtx<'a> {
                                 enclosing_decl: None,
                                 arg_count: None,
                                 callee_hint: None,
+                                qualifier_segment: false,
                             });
                         }
                     }
@@ -267,6 +268,7 @@ impl<'a> KtCtx<'a> {
                             enclosing_decl: None,
                             arg_count: None,
                             callee_hint: None,
+                            qualifier_segment: false,
                         });
                     }
                     prefix.push(name);
@@ -324,6 +326,7 @@ impl<'a> KtCtx<'a> {
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: self.enum_subject_hint.as_deref().map(Into::into),
+                        qualifier_segment: false,
                     });
                 }
             }
@@ -364,6 +367,7 @@ impl<'a> KtCtx<'a> {
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
+                        qualifier_segment: false,
                     });
                 } else {
                     let mut cursor = node.walk();
@@ -607,6 +611,7 @@ impl<'a> KtCtx<'a> {
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
+            qualifier_segment: false,
         });
 
         // Register primary constructor `val`/`var` properties as member declarations ONLY
@@ -643,6 +648,7 @@ impl<'a> KtCtx<'a> {
                 enclosing_decl: Some(pidx),
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             });
         }
 
@@ -713,6 +719,7 @@ impl<'a> KtCtx<'a> {
                     enclosing_decl: Some(decl_idx),
                     arg_count: None,
                     callee_hint: None,
+                    qualifier_segment: false,
                 });
                 self.locals.push(LocalBinding {
                     name: p.name,
@@ -835,6 +842,7 @@ impl<'a> KtCtx<'a> {
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             });
         }
 
@@ -906,6 +914,7 @@ impl<'a> KtCtx<'a> {
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
+            qualifier_segment: false,
         });
 
         let mut c = node.walk();
@@ -965,6 +974,7 @@ impl<'a> KtCtx<'a> {
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
+            qualifier_segment: false,
         });
 
         let mut c = node.walk();
@@ -1098,6 +1108,7 @@ impl<'a> KtCtx<'a> {
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
+            qualifier_segment: false,
         });
 
         // Register parameters as local bindings scoped to function + emit DeclName for rename/hover/refs!
@@ -1110,6 +1121,7 @@ impl<'a> KtCtx<'a> {
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             });
             self.locals.push(LocalBinding {
                 name: p.name.clone(),
@@ -1207,6 +1219,7 @@ impl<'a> KtCtx<'a> {
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             });
             self.locals.push(LocalBinding {
                 name: p.name.clone(),
@@ -1272,6 +1285,7 @@ impl<'a> KtCtx<'a> {
                             enclosing_decl: Some(decl_idx),
                             arg_count: argc,
                             callee_hint: target_name.map(|s| s.into()),
+                            qualifier_segment: false,
                         });
                         self.record_call_arg_hints(span, Some(&hints));
                     }
@@ -1415,6 +1429,7 @@ impl<'a> KtCtx<'a> {
                     enclosing_decl: enclosing,
                     arg_count: None,
                     callee_hint: None,
+                    qualifier_segment: false,
                 });
             }
             // Walk type refs and initializer expressions
@@ -1487,6 +1502,7 @@ impl<'a> KtCtx<'a> {
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             });
         }
 
@@ -1600,6 +1616,7 @@ impl<'a> KtCtx<'a> {
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             });
         }
 
@@ -1668,6 +1685,7 @@ impl<'a> KtCtx<'a> {
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
+                        qualifier_segment: false,
                     });
                 } else if let Some(sv) = simple_subject {
                     subject_var = Some(sv);
@@ -2051,6 +2069,7 @@ impl<'a> KtCtx<'a> {
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             });
         }
         let mut c = node.walk();
@@ -2108,6 +2127,7 @@ impl<'a> KtCtx<'a> {
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             });
         }
         let mut c = node.walk();
@@ -2149,6 +2169,7 @@ impl<'a> KtCtx<'a> {
                 enclosing_decl: enclosing,
                 arg_count: Some(1),
                 callee_hint: None,
+                qualifier_segment: false,
             });
             self.record_call_arg_hints(span, Some(&[hint]));
             self.walk_node(rhs, enclosing);
@@ -2208,6 +2229,7 @@ impl<'a> KtCtx<'a> {
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
+                        qualifier_segment: false,
                     });
                 }
             } else {
@@ -2225,6 +2247,7 @@ impl<'a> KtCtx<'a> {
                     enclosing_decl: enclosing,
                     arg_count: None,
                     callee_hint: None,
+                    qualifier_segment: false,
                 });
             }
         }
@@ -2262,6 +2285,7 @@ impl<'a> KtCtx<'a> {
                         enclosing_decl: enclosing,
                         arg_count,
                         callee_hint: None,
+                        qualifier_segment: false,
                     });
                     self.record_call_arg_hints(span, arg_hints.as_deref());
                 }
@@ -2477,6 +2501,7 @@ impl<'a> KtCtx<'a> {
                     enclosing_decl: enclosing,
                     arg_count,
                     callee_hint: callee_name.map(|s| s.into()),
+                    qualifier_segment: false,
                 });
             } else if ch.kind() == "lambda_literal" {
                 // Lambdas passed as regular (positional or named) arguments still bind implicit `it` (#67)
@@ -2548,6 +2573,7 @@ impl<'a> KtCtx<'a> {
                                 enclosing_decl: enclosing,
                                 arg_count: None,
                                 callee_hint: None,
+                                qualifier_segment: false,
                             });
                             pidx += 1;
                         }
@@ -2585,6 +2611,7 @@ impl<'a> KtCtx<'a> {
                                         enclosing_decl: enclosing,
                                         arg_count: None,
                                         callee_hint: None,
+                                        qualifier_segment: false,
                                     });
                                     pidx += 1;
                                 }
@@ -2704,6 +2731,7 @@ impl<'a> KtCtx<'a> {
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
+                        qualifier_segment: false,
                     });
                 }
             } else {
@@ -2744,6 +2772,7 @@ impl<'a> KtCtx<'a> {
                 enclosing_decl: enclosing,
                 arg_count: argc,
                 callee_hint: None,
+                qualifier_segment: false,
             });
             if argc.is_some() {
                 self.record_call_arg_hints(span, call_arg_hints);
@@ -2776,6 +2805,7 @@ impl<'a> KtCtx<'a> {
 
         let mut prefix = Vec::new();
         let last_idx = segs.len().saturating_sub(1);
+        let mut seen_type_segment = false;
         for (i, seg) in segs.into_iter().enumerate() {
             let name = self.text(seg).to_string();
             // For qualified annotations `@com.ex.MyAnn`, only mark the final segment as AnnotationRef!
@@ -2784,6 +2814,14 @@ impl<'a> KtCtx<'a> {
             } else {
                 kind
             };
+            // #234: leading lowercase segments of `com.probe.Dog` are package qualifiers, not
+            // type references. Keep them as `TypeRef` (so resolution and sampling are unchanged)
+            // but mark them unscored. Mirrors the import extractor's type-like rule.
+            let is_type_like = name.chars().next().is_some_and(|c| c.is_uppercase());
+            let qualifier_segment = i < last_idx && !seen_type_segment && !is_type_like;
+            if is_type_like {
+                seen_type_segment = true;
+            }
             self.occurrences.push(IdentOccurrence {
                 name: (name.clone()).into(),
                 span: self.span(seg),
@@ -2792,6 +2830,7 @@ impl<'a> KtCtx<'a> {
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment,
             });
             prefix.push(name);
         }
@@ -2884,6 +2923,7 @@ impl<'a> KtCtx<'a> {
                                 enclosing_decl: enclosing,
                                 arg_count: None,
                                 callee_hint: None,
+                                qualifier_segment: false,
                             });
                             self.locals.push(LocalBinding {
                                 name,
@@ -2944,6 +2984,7 @@ impl<'a> KtCtx<'a> {
                                     enclosing_decl: enclosing,
                                     arg_count: None,
                                     callee_hint: None,
+                                    qualifier_segment: false,
                                 });
                             }
                             "user_type" | "nullable_type" | "function_type" | "not_nullable_type" => {

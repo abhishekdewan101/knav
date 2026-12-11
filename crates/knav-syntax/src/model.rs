@@ -1041,6 +1041,11 @@ pub struct IdentOccurrence {
     pub arg_count: Option<u16>,
     /// For `NamedArg` (e.g. `Foo(title = "x")`): callee name if statically visible.
     pub callee_hint: Option<Symbol>,
+    /// True for a non-terminal package/qualifier segment of a dotted type name
+    /// (`com`/`probe` in `com.probe.Dog`). The kind stays `TypeRef` so resolution and
+    /// sampling are unchanged; the benchmark does not score it (#234).
+    #[serde(default)]
+    pub qualifier_segment: bool,
 }
 
 /// Lightweight static type of a call argument expression, used only to rank same-arity

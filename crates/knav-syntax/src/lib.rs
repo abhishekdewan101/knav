@@ -1239,4 +1239,70 @@ class Sub extends Base {
         assert!(summary.jvm_name_annotations.is_empty());
     }
 
+    /// #234: package qualifier segments of a dotted type name stay `TypeRef` (resolution and
+    /// sampling are unchanged) but are flagged as unscored. `Outer.Inner` keeps both segments
+    /// scored because the first type-like segment opens the type part of the name.
+    #[test]
+    fn package_qualifier_segments_of_dotted_types_are_flagged() {
+        let src = "package p\nclass Dog\nclass Inner\nclass Outer { class Inner }\nfun use() {\n    val a: com.probe.Dog = Dog()\n    val b: Outer.Inner<Dog>? = null\n    @kotlinx.coroutines.ExperimentalCoroutinesApi val c = 1\n}\n";
+        let p = crate::kotlin::parse_kotlin(src);
+        let flagged = |name: &str, prefix: &[&str]| {
+            p.occurrences
+                .iter()
+                .find(|o| {
+                    o.name == name
+                        && o.qualifier_chain
+                            .as_slice()
+                            .iter()
+                            .map(String::as_str)
+                            .eq(prefix.iter().copied())
+                })
+                .map(|o| o.qualifier_segment)
+        };
+        assert_eq!(flagged("com", &[]), Some(true), "`com` is a package qualifier");
+        assert_eq!(flagged("probe", &["com"]), Some(true), "`probe` is a package qualifier");
+        assert_eq!(flagged("Dog", &["com", "probe"]), Some(false), "`Dog` is the type");
+        assert_eq!(flagged("Outer", &[]), Some(false), "`Outer` is a type");
+        assert_eq!(flagged("Inner", &["Outer"]), Some(false), "`Inner` is a type");
+        assert_eq!(
+            flagged("kotlinx", &[]),
+            Some(true),
+            "annotation package qualifier"
+        );
+        assert_eq!(
+            flagged("coroutines", &["kotlinx"]),
+            Some(true),
+            "annotation package qualifier"
+        );
+        assert_eq!(
+            flagged("ExperimentalCoroutinesApi", &["kotlinx", "coroutines"]),
+            Some(false),
+            "the annotation type itself stays scored"
+        );
+
+        let jp = crate::java::parse_java(
+            "package p; class J { private java.util.ArrayList<Dog> xs; }\n",
+        );
+        let jflagged = |name: &str, prefix: &[&str]| {
+            jp.occurrences
+                .iter()
+                .find(|o| {
+                    o.name == name
+                        && o.qualifier_chain
+                            .as_slice()
+                            .iter()
+                            .map(String::as_str)
+                            .eq(prefix.iter().copied())
+                })
+                .map(|o| o.qualifier_segment)
+        };
+        assert_eq!(jflagged("java", &[]), Some(true), "`java` is a package qualifier");
+        assert_eq!(jflagged("util", &["java"]), Some(true), "`util` is a package qualifier");
+        assert_eq!(
+            jflagged("ArrayList", &["java", "util"]),
+            Some(false),
+            "`ArrayList` is the type"
+        );
+    }
+
 }

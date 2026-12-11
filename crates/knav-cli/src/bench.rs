@@ -5,7 +5,7 @@ use knav_resolve::{
     complete_at, find_references_for_decl, plan_rename, resolve_at_with_mode, resolve_occurrence,
     resolve_occurrence_with_mode, ResolveMode, ResolvedTarget,
 };
-use knav_syntax::{ImportDecl, OccKind, Symbol, TextSpan};
+use knav_syntax::{IdentOccurrence, ImportDecl, OccKind, Symbol, TextSpan};
 use lsp_types::*;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -38,8 +38,16 @@ impl BucketStat {
 /// Fixed bucket order, shared by the parallel accumulation and the score.
 pub const BUCKET_NAMES: [&str; 6] = ["types", "calls", "members", "named_args", "refs", "imports"];
 
-fn bucket_index(kind: OccKind) -> Option<usize> {
-    match kind {
+/// Scored bucket for an occurrence, or `None` when it is reported but not scored.
+///
+/// Package qualifier segments of dotted type names (`com`/`probe` in `com.probe.Dog`)
+/// stay `TypeRef` so resolution and sampling are byte-for-byte identical, but they are
+/// permanent misses by construction and must not drag the `types` bucket down (#234).
+fn bucket_index(occ: &IdentOccurrence) -> Option<usize> {
+    if occ.qualifier_segment {
+        return None;
+    }
+    match occ.kind {
         OccKind::DeclName => None,
         OccKind::TypeRef | OccKind::SupertypeRef | OccKind::AnnotationRef => Some(0),
         OccKind::Call => Some(1),
@@ -48,6 +56,26 @@ fn bucket_index(kind: OccKind) -> Option<usize> {
         OccKind::ImportRef => Some(5),
         OccKind::SimpleRef => Some(4),
     }
+}
+
+/// Accuracy sample predicate: every non-declaration occurrence, scored or not.
+fn accuracy_sampleable(o: &IdentOccurrence) -> bool {
+    o.kind != OccKind::DeclName
+}
+
+/// Completion sample predicate: unchanged by scoring, so qualifier segments are sampled too.
+fn completion_sampleable(o: &IdentOccurrence) -> bool {
+    matches!(
+        o.kind,
+        OccKind::MemberAccess
+            | OccKind::MemberCall
+            | OccKind::NamedArg
+            | OccKind::AnnotationRef
+            | OccKind::Call
+            | OccKind::TypeRef
+            | OccKind::SimpleRef
+    ) && o.name.len() >= 2
+        && o.name.is_ascii()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -472,11 +500,27 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
                 }
 
                 let target = resolve_occurrence(idx, f.id, occ);
+                // Misflagging guard: a package qualifier is never a type, so it must never
+                // resolve to a workspace or binary type. If it does, the segment was a real
+                // type-like qualifier and must stay scored.
+                debug_assert!(
+                    !occ.qualifier_segment
+                        || !matches!(
+                            &target,
+                            Some(
+                                ResolvedTarget::WorkspaceDecl(_)
+                                    | ResolvedTarget::BinarySymbol { .. }
+                            )
+                        ),
+                    "qualifier segment `{}` at {} resolved to a type",
+                    occ.name,
+                    occ.span.start_byte
+                );
                 let is_local = matches!(
                     &target,
                     Some(ResolvedTarget::LocalVar { .. }) | Some(ResolvedTarget::TypeParam { .. })
                 );
-                let bi = bucket_index(occ.kind);
+                let bi = bucket_index(occ);
                 if let Some(bi) = bi {
                     if !is_local {
                         s.buckets[bi].total += 1;
@@ -922,30 +966,21 @@ pub fn run_benchmark(
 
     // ---- sampling (before the index moves into the engine) ----
     let order = sorted_file_order(&warm_idx);
-    let accuracy_points = sample_occurrences(&warm_idx, &order, queries, seed ^ 0xA11CE, |o| {
-        o.kind != OccKind::DeclName
-    });
-    let completion_points =
-        sample_occurrences(&warm_idx, &order, (queries * 2).clamp(50, 400), seed ^ 0xC0B1E7, |o| {
-            matches!(
-                o.kind,
-                OccKind::MemberAccess
-                    | OccKind::MemberCall
-                    | OccKind::NamedArg
-                    | OccKind::AnnotationRef
-                    | OccKind::Call
-                    | OccKind::TypeRef
-                    | OccKind::SimpleRef
-            ) && o.name.len() >= 2
-                && o.name.is_ascii()
-        });
+    let accuracy_points =
+        sample_occurrences(&warm_idx, &order, queries, seed ^ 0xA11CE, accuracy_sampleable);
+    let completion_points = sample_occurrences(
+        &warm_idx,
+        &order,
+        (queries * 2).clamp(50, 400),
+        seed ^ 0xC0B1E7,
+        completion_sampleable,
+    );
     let decl_points = sample_decls(&warm_idx, &order, queries.min(200), seed ^ 0xDEC1);
     let mut correctness_points = Vec::new();
     {
         let mut rng = SplitMix64::new(seed ^ 0x5EED);
-        let pool = sample_occurrences(&warm_idx, &order, 600, seed ^ 0x5EED0, |o| {
-            o.kind != OccKind::DeclName
-        });
+        let pool =
+            sample_occurrences(&warm_idx, &order, 600, seed ^ 0x5EED0, accuracy_sampleable);
         for p in pool {
             let f = &warm_idx.files[p.file];
             let occ = &f.summary.occurrences[p.occ];
@@ -2526,19 +2561,43 @@ mod tests {
         assert!(!family_contains(&family, FileId(0), other));
     }
 
+    fn occurrence(kind: OccKind, qualifier_segment: bool) -> IdentOccurrence {
+        IdentOccurrence {
+            name: "probe".into(),
+            span: TextSpan::default(),
+            kind,
+            qualifier_chain: Vec::new().into(),
+            enclosing_decl: None,
+            arg_count: None,
+            callee_hint: None,
+            qualifier_segment,
+        }
+    }
+
     #[test]
     fn bucket_classification_covers_every_kind() {
-        assert_eq!(bucket_index(OccKind::DeclName), None);
-        assert_eq!(bucket_index(OccKind::TypeRef), Some(0));
-        assert_eq!(bucket_index(OccKind::SupertypeRef), Some(0));
-        assert_eq!(bucket_index(OccKind::AnnotationRef), Some(0));
-        assert_eq!(bucket_index(OccKind::Call), Some(1));
-        assert_eq!(bucket_index(OccKind::MemberCall), Some(2));
-        assert_eq!(bucket_index(OccKind::MemberAccess), Some(2));
-        assert_eq!(bucket_index(OccKind::CallableRef), Some(2));
-        assert_eq!(bucket_index(OccKind::NamedArg), Some(3));
-        assert_eq!(bucket_index(OccKind::SimpleRef), Some(4));
-        assert_eq!(bucket_index(OccKind::ImportRef), Some(5));
+        let b = |kind| bucket_index(&occurrence(kind, false));
+        assert_eq!(b(OccKind::DeclName), None);
+        assert_eq!(b(OccKind::TypeRef), Some(0));
+        assert_eq!(b(OccKind::SupertypeRef), Some(0));
+        assert_eq!(b(OccKind::AnnotationRef), Some(0));
+        assert_eq!(b(OccKind::Call), Some(1));
+        assert_eq!(b(OccKind::MemberCall), Some(2));
+        assert_eq!(b(OccKind::MemberAccess), Some(2));
+        assert_eq!(b(OccKind::CallableRef), Some(2));
+        assert_eq!(b(OccKind::NamedArg), Some(3));
+        assert_eq!(b(OccKind::SimpleRef), Some(4));
+        assert_eq!(b(OccKind::ImportRef), Some(5));
+    }
+
+    #[test]
+    fn qualifier_segment_is_unscored_but_still_sampled() {
+        let q = occurrence(OccKind::TypeRef, true);
+        assert_eq!(bucket_index(&q), None, "qualifier segments are not scored");
+        assert!(accuracy_sampleable(&q), "accuracy sampling is unchanged");
+        assert!(completion_sampleable(&q), "completion sampling is unchanged");
+        let t = occurrence(OccKind::TypeRef, false);
+        assert_eq!(bucket_index(&t), Some(0));
     }
 
     #[test]

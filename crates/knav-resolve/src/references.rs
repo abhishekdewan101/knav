@@ -4509,6 +4509,7 @@ fn check_new_name_capture(
             enclosing_decl: occ.enclosing_decl,
             arg_count: occ.arg_count,
             callee_hint: occ.callee_hint,
+            qualifier_segment: false,
         };
         if let Some(res) = resolve_occurrence_with_mode(idx, fid, &probe, ResolveMode::Strict) {
             if !resolved_matches_rename_target(idx, target, &family, &res) {

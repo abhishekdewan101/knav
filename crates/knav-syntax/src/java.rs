@@ -191,6 +191,7 @@ impl<'a> JavaCtx<'a> {
                             enclosing_decl: enclosing,
                             arg_count: None,
                             callee_hint: None,
+                            qualifier_segment: false,
                         });
                     } else {
                         self.walk_node(ch, enclosing);
@@ -209,6 +210,7 @@ impl<'a> JavaCtx<'a> {
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
+                        qualifier_segment: false,
                     });
                 }
             }
@@ -245,6 +247,7 @@ impl<'a> JavaCtx<'a> {
                                 enclosing_decl: enclosing,
                                 arg_count: None,
                                 callee_hint: callee_hint.clone().map(Into::into),
+                                qualifier_segment: false,
                             });
                         }
                     } else {
@@ -263,6 +266,7 @@ impl<'a> JavaCtx<'a> {
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: self.switch_subject_hint.as_deref().map(Into::into),
+                        qualifier_segment: false,
                     });
                 }
             }
@@ -283,8 +287,18 @@ impl<'a> JavaCtx<'a> {
         let mut segments: Vec<(String, TextSpan)> = Vec::new();
         self.collect_scoped_type_segments(node, enclosing, &mut segments);
         let mut prefix: Vec<String> = Vec::with_capacity(segments.len());
-        for (name, span) in segments {
+        let last_idx = segments.len().saturating_sub(1);
+        let mut seen_type_segment = false;
+        for (i, (name, span)) in segments.into_iter().enumerate() {
             if !name.is_empty() {
+                // #234: leading lowercase segments (`java.util` in `java.util.ArrayList`) are
+                // package qualifiers, not type references. Keep `TypeRef` for resolution and
+                // sampling, but mark them unscored.
+                let is_type_like = name.chars().next().is_some_and(|c| c.is_uppercase());
+                let qualifier_segment = i < last_idx && !seen_type_segment && !is_type_like;
+                if is_type_like {
+                    seen_type_segment = true;
+                }
                 self.occurrences.push(IdentOccurrence {
                     name: (name.clone()).into(),
                     span,
@@ -293,6 +307,7 @@ impl<'a> JavaCtx<'a> {
                     enclosing_decl: enclosing,
                     arg_count: None,
                     callee_hint: None,
+                    qualifier_segment,
                 });
                 prefix.push(name);
             }
@@ -425,6 +440,7 @@ impl<'a> JavaCtx<'a> {
                             enclosing_decl: None,
                             arg_count: None,
                             callee_hint: None,
+                            qualifier_segment: false,
                         });
                     }
                     prefix.push(name);
@@ -571,6 +587,7 @@ impl<'a> JavaCtx<'a> {
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
+            qualifier_segment: false,
         });
 
         let record_fqn = self.decls[decl_idx as usize].fqn.clone();
@@ -615,6 +632,7 @@ impl<'a> JavaCtx<'a> {
                 enclosing_decl: Some(cidx),
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             });
         }
 
@@ -783,6 +801,7 @@ impl<'a> JavaCtx<'a> {
             enclosing_decl: enclosing,
             arg_count: None,
             callee_hint: None,
+            qualifier_segment: false,
         });
     }
 
@@ -847,6 +866,7 @@ impl<'a> JavaCtx<'a> {
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
+                        qualifier_segment: false,
                     });
                 }
                 "record_pattern_body" => {
@@ -919,6 +939,7 @@ impl<'a> JavaCtx<'a> {
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
+            qualifier_segment: false,
         });
         let mut c = node.walk();
         for ch in node.children(&mut c) {
@@ -1033,6 +1054,7 @@ impl<'a> JavaCtx<'a> {
             enclosing_decl: enclosing,
             arg_count,
             callee_hint: None,
+            qualifier_segment: false,
         });
     }
 
@@ -1111,6 +1133,7 @@ impl<'a> JavaCtx<'a> {
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
+            qualifier_segment: false,
         });
 
         for p in &params {
@@ -1122,6 +1145,7 @@ impl<'a> JavaCtx<'a> {
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             });
             self.locals.push(LocalBinding {
                 name: p.name.clone(),
@@ -1200,6 +1224,7 @@ impl<'a> JavaCtx<'a> {
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             });
         }
         for p in &params {
@@ -1211,6 +1236,7 @@ impl<'a> JavaCtx<'a> {
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             });
             self.locals.push(LocalBinding {
                 name: p.name.clone(),
@@ -1290,6 +1316,7 @@ impl<'a> JavaCtx<'a> {
                 enclosing_decl: Some(decl_idx),
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             });
         }
         // Bind the implicit parameters in the compact constructor body. The declaration site is
@@ -1346,6 +1373,7 @@ impl<'a> JavaCtx<'a> {
                 enclosing_decl: enclosing,
                 arg_count: args.map(count_java_args),
                 callee_hint: None,
+                qualifier_segment: false,
             });
         }
         let kw_id = ctor_kw.map(|k| k.id());
@@ -1426,6 +1454,7 @@ impl<'a> JavaCtx<'a> {
             enclosing_decl: Some(decl_idx),
             arg_count: None,
             callee_hint: None,
+            qualifier_segment: false,
         });
         let mut c = node.walk();
         for ch in node.children(&mut c) {
@@ -1484,6 +1513,7 @@ impl<'a> JavaCtx<'a> {
                         enclosing_decl: Some(decl_idx),
                         arg_count: None,
                         callee_hint: None,
+                        qualifier_segment: false,
                     });
                     if let Some(val) = ch.child_by_field_name("value") {
                         self.walk_node(val, Some(decl_idx));
@@ -1554,6 +1584,7 @@ impl<'a> JavaCtx<'a> {
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
+                        qualifier_segment: false,
                     });
                 }
                 if let Some(val) = ch.child_by_field_name("value") {
@@ -1612,6 +1643,7 @@ impl<'a> JavaCtx<'a> {
                                 enclosing_decl: enclosing,
                                 arg_count: None,
                                 callee_hint: None,
+                                qualifier_segment: false,
                             });
                         }
                         let name_id = name_node.map(|n| n.id());
@@ -1671,6 +1703,7 @@ impl<'a> JavaCtx<'a> {
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             });
         }
 
@@ -1721,6 +1754,7 @@ impl<'a> JavaCtx<'a> {
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
+                        qualifier_segment: false,
                     });
                 }
                 let mut pc = ch.walk();
@@ -1763,6 +1797,7 @@ impl<'a> JavaCtx<'a> {
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
+                        qualifier_segment: false,
                     });
                 }
                 "inferred_parameters" => {
@@ -1791,6 +1826,7 @@ impl<'a> JavaCtx<'a> {
                                 enclosing_decl: enclosing,
                                 arg_count: None,
                                 callee_hint: None,
+                                qualifier_segment: false,
                             });
                         }
                     }
@@ -1817,6 +1853,7 @@ impl<'a> JavaCtx<'a> {
                             enclosing_decl: enclosing,
                             arg_count: None,
                             callee_hint: None,
+                            qualifier_segment: false,
                         });
                     }
                     self.walk_formal_params_refs(pn, enclosing);
@@ -1880,6 +1917,7 @@ impl<'a> JavaCtx<'a> {
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
+                        qualifier_segment: false,
                     });
                 }
             }
@@ -1900,6 +1938,7 @@ impl<'a> JavaCtx<'a> {
                     enclosing_decl: enclosing,
                     arg_count: None,
                     callee_hint: None,
+                    qualifier_segment: false,
                 });
             }
         }
@@ -1933,6 +1972,7 @@ impl<'a> JavaCtx<'a> {
                 enclosing_decl: enclosing,
                 arg_count,
                 callee_hint: None,
+                qualifier_segment: false,
             });
         }
         if let Some(a) = args {
@@ -2120,6 +2160,7 @@ impl<'a> JavaCtx<'a> {
                     enclosing_decl: enclosing,
                     arg_count: None,
                     callee_hint: None,
+                    qualifier_segment: false,
                 });
             }
         }

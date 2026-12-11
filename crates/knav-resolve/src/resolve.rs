@@ -338,6 +338,7 @@ fn resolve_named_arg_target(
         enclosing_decl: occ.enclosing_decl,
         arg_count: occ.arg_count,
         callee_hint: None,
+        qualifier_segment: false,
     };
     let mut resolved_callee_did: Option<DeclId> = None;
     match resolve_occurrence_with_mode(idx, file_id, &synth_callee, mode) {
@@ -722,6 +723,7 @@ fn resolve_binary_named_arg_target(
         enclosing_decl: occ.enclosing_decl,
         arg_count: occ.arg_count,
         callee_hint: None,
+        qualifier_segment: false,
     };
     let (fqn, member_name) = match resolve_occurrence_with_mode(idx, file_id, &synth_callee, mode)?
     {
@@ -2157,6 +2159,7 @@ fn resolve_enum_entry_hint(
         enclosing_decl: occ.enclosing_decl,
         arg_count: None,
         callee_hint: None,
+        qualifier_segment: false,
     };
     let subject_ty = match resolve_occurrence_with_mode(idx, file_id, &synth, mode)? {
         ResolvedTarget::LocalVar {
@@ -5066,6 +5069,7 @@ fn infer_init_hint_type(
                     enclosing_decl: enclosing,
                     arg_count: None,
                     callee_hint: None,
+                    qualifier_segment: false,
                 };
                 let target = match resolve_occurrence_with_mode(idx, file_id, &synth_callee, mode)
                 {
@@ -7679,6 +7683,7 @@ fn enclosing_lambda_receiver_types_matching(
                 enclosing_decl: from_enclosing,
                 arg_count: None,
                 callee_hint: None,
+                qualifier_segment: false,
             };
             let mut workspace_callee = false;
             match resolve_occurrence_with_mode(idx, file_id, &synth, mode) {

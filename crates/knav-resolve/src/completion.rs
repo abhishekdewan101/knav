@@ -3960,6 +3960,7 @@ fn complete_named_args(
         enclosing_decl: enclosing,
         arg_count: None,
         callee_hint: None,
+        qualifier_segment: false,
     };
 
     let resolved = resolve_occurrence_with_mode(idx, file_id, &synth, ResolveMode::Lenient)
@@ -6356,6 +6357,7 @@ fn infer_assignment_target_type(
         enclosing_decl: enclosing,
         arg_count: None,
         callee_hint: None,
+        qualifier_segment: false,
     };
     match resolve_occurrence_with_mode(idx, file_id, &synth, ResolveMode::Lenient)? {
         ResolvedTarget::LocalVar { binding_idx, .. } => {
@@ -6485,6 +6487,7 @@ fn infer_expected_call_arg_type(
                         enclosing_decl: enclosing,
                         arg_count: None,
                         callee_hint: None,
+                        qualifier_segment: false,
                     };
                     let resolved =
                         resolve_occurrence_with_mode(idx, file_id, &synth, ResolveMode::Lenient)?;
