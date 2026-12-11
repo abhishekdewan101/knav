@@ -4910,7 +4910,34 @@ pub(crate) fn expand_typealias(
     mode: ResolveMode,
     depth: u8,
 ) -> TypeExpr {
-    if depth > 4 {
+    let mut visited_aliases: Vec<DeclId> = Vec::new();
+    let mut visited_binary: Vec<(String, String)> = Vec::new();
+    expand_typealias_guarded(
+        idx,
+        file_id,
+        ty,
+        enclosing,
+        mode,
+        depth,
+        &mut visited_aliases,
+        &mut visited_binary,
+    )
+}
+
+/// Expand a typealias chain until a non-alias type is reached. `visited_*` break alias cycles
+/// (`typealias A = B; typealias B = A`) so an acyclic chain of any length expands fully; `depth`
+/// is only a last-resort guard against pathological input.
+fn expand_typealias_guarded(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    ty: &TypeExpr,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    depth: u8,
+    visited_aliases: &mut Vec<DeclId>,
+    visited_binary: &mut Vec<(String, String)>,
+) -> TypeExpr {
+    if depth == u8::MAX {
         return ty.clone();
     }
     if let Some(ResolvedTarget::WorkspaceDecl(did)) =
@@ -4923,6 +4950,9 @@ pub(crate) fn expand_typealias(
             actual_typealias_for(idx, file_id, did)
         };
         if let Some(alias_did) = alias_did {
+            if visited_aliases.contains(&alias_did) {
+                return ty.clone();
+            }
             let ad = idx.decl(alias_did);
             if let Some(ref rhs) = ad.return_type {
                 let mapping: Vec<(String, String)> = ad
@@ -4935,13 +4965,27 @@ pub(crate) fn expand_typealias(
                 if ty.nullable {
                     expanded.nullable = true;
                 }
-                return expand_typealias(idx, alias_did.file, &expanded, ad.parent_idx, mode, depth + 1);
+                visited_aliases.push(alias_did);
+                return expand_typealias_guarded(
+                    idx,
+                    alias_did.file,
+                    &expanded,
+                    ad.parent_idx,
+                    mode,
+                    depth + 1,
+                    visited_aliases,
+                    visited_binary,
+                );
             }
         }
     }
     // Binary Kotlin `@Metadata` typealiases (`typealias RowContent = RowScope.() -> Unit`):
     // expand with generic substitution, mirroring the workspace branch above.
     if let Some(ta) = binary_typealias_for(idx, file_id, ty, mode) {
+        let key = (ta.name.clone(), ta.target.clone());
+        if visited_binary.contains(&key) {
+            return ty.clone();
+        }
         let mapping: Vec<(String, String)> = ta
             .type_params
             .iter()
@@ -4952,7 +4996,17 @@ pub(crate) fn expand_typealias(
         if ty.nullable {
             expanded.nullable = true;
         }
-        return expand_typealias(idx, file_id, &expanded, enclosing, mode, depth + 1);
+        visited_binary.push(key);
+        return expand_typealias_guarded(
+            idx,
+            file_id,
+            &expanded,
+            enclosing,
+            mode,
+            depth + 1,
+            visited_aliases,
+            visited_binary,
+        );
     }
     ty.clone()
 }
@@ -12026,6 +12080,65 @@ fun use(i: Impl) {
             .expect("local `s` binding");
         let s_ty = infer_local_binding_type(&idx, fid, s, None, 0).expect("inferred type of `s`");
         assert_eq!(s_ty.simple_base(), "String");
+    }
+
+    /// #358: a typealias chain longer than five must expand fully (the old fixed depth cap
+    /// silently returned a partially expanded alias, hiding the function-type labels), and a
+    /// cyclic alias must terminate instead of recursing forever.
+    #[test]
+    fn long_typealias_chain_expands_fully_and_cycles_terminate() {
+        let src = r#"package p
+
+typealias A = B
+typealias B = C
+typealias C = D
+typealias D = E
+typealias E = F
+typealias F = Handler
+typealias Handler = (value: Int) -> Unit
+
+typealias LoopA = LoopB
+typealias LoopB = LoopA
+
+fun use(h: A) {
+    h(value = 1)
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+
+        let expanded = expand_typealias(
+            &idx,
+            fid,
+            &TypeExpr::parse("A"),
+            None,
+            ResolveMode::Lenient,
+            0,
+        );
+        assert_eq!(expanded.format(), "(value: Int) -> Unit");
+        assert_eq!(expanded.function_arity(), Some(1));
+        assert_eq!(expanded.function_param_name(0).as_deref(), Some("value"));
+
+        // The named argument sees the fully expanded function type, not the alias name.
+        match resolve_first_occ(&idx, fid, "value", OccKind::NamedArg) {
+            Some(ResolvedTarget::NamedParam { param_name, .. }) => {
+                assert_eq!(param_name.as_str(), "value")
+            }
+            other => panic!("expected named parameter `value`, got {other:?}"),
+        }
+
+        // A cycle must break deterministically rather than hang or overflow the stack.
+        let cyclic = expand_typealias(
+            &idx,
+            fid,
+            &TypeExpr::parse("LoopA"),
+            None,
+            ResolveMode::Lenient,
+            0,
+        );
+        assert_eq!(cyclic.format(), "LoopA");
     }
 
     /// #297: null checks narrow exactly like `is` checks. `x` in `if (x != null)` and the
