@@ -10412,4 +10412,41 @@ fun cases(l: MutableList<String>, s: String, m: MutableMap<String, Int>) {
         }
     }
 
+    /// #372: `: super(name = ...)` delegates to the superclass constructor even when an
+    /// interface is listed first in the supertype list.
+    #[test]
+    fn secondary_ctor_super_named_arg_skips_interface_supertype() {
+        let src = r#"package p
+
+open class Base(val name: String)
+interface Marker
+
+class Sub : Marker, Base(name = "x") {
+    constructor() : super(name = "y")
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let named: Vec<_> = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.kind == knav_syntax::OccKind::NamedArg && o.name == "name")
+            .cloned()
+            .collect();
+        assert_eq!(named.len(), 2, "Base(name = ...) and super(name = ...)");
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_occurrence_with_mode(&idx, fid, &named[1], mode) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                    idx.decl(did).fqn,
+                    "p.Base.name",
+                    "{mode:?}: : super(name = ...) must bind Base.name"
+                ),
+                other => panic!("{mode:?}: expected Base.name, got {other:?}"),
+            }
+        }
+    }
 }

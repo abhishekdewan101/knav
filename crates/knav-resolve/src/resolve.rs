@@ -266,46 +266,16 @@ pub fn resolve_occurrence_with_mode(
             if let Some((decl_id, param_span)) =
                 resolve_named_arg_target(idx, file_id, occ, callee, mode)
             {
-                // Annotation elements are the named-arg target declaration itself (`@Ann(value = ...)`
-                // -> `Ann.value()`), not a parameter of it: return the member so references and
-                // rename use the normal declaration family (#177).
-                let dd = idx.decl(decl_id);
-                if dd.kind == DeclKind::Function
-                    && dd.name == occ.name
-                    && dd.name_span == param_span
-                {
-                    return Some(ResolvedTarget::WorkspaceDecl(decl_id));
-                }
-                // If this parameter is a primary constructor `val`/`var` property, unify identity
-                // directly with the WorkspaceDecl property! The resolved target can be the type
-                // itself or its primary `Constructor` (e.g. `this(prop = ...)` delegation).
-                let owner_type = if idx.decl(decl_id).kind.is_type() {
-                    Some(decl_id)
-                } else if idx.decl(decl_id).kind == DeclKind::Constructor {
-                    idx.decl(decl_id).parent_idx.map(|pidx| DeclId {
-                        file: decl_id.file,
-                        idx: pidx,
-                    })
-                } else {
-                    None
-                };
-                if let Some(owner) = owner_type {
-                    if let Some(&prop_id) = idx.members_of(owner).iter().find(|&&m| {
-                        let md = idx.decl(m);
-                        md.kind == DeclKind::Property
-                            && md.name == occ.name
-                            && md.name_span == param_span
-                    }) {
-                        return Some(ResolvedTarget::WorkspaceDecl(prop_id));
-                    }
-                }
-                return Some(ResolvedTarget::NamedParam {
-                    decl: decl_id,
-                    param_name: occ.name.to_string(),
-                    span: param_span,
-                });
+                return Some(named_param_identity(idx, occ, decl_id, param_span));
             }
             if let Some(target) = resolve_binary_named_arg_target(idx, file_id, occ, callee, mode) {
+                return Some(target);
+            }
+            // `constructor() : super(name = ...)` delegates to the superclass constructor, but
+            // the extractor can only hint the first supertype, which may be an interface (#372).
+            if let Some(target) =
+                resolve_super_delegation_named_arg(idx, file_id, occ, callee, mode)
+            {
                 return Some(target);
             }
             if mode == ResolveMode::Lenient {
@@ -332,6 +302,49 @@ pub fn resolve_occurrence_with_mode(
 
     // 6. Unqualified expression / call / simple reference
     resolve_unqualified_expr(idx, file_id, occ, mode)
+}
+
+/// Identity of a resolved named-argument parameter: annotation elements and primary-constructor
+/// `val`/`var` parameters unify with their member declaration instead of a bare parameter.
+fn named_param_identity(
+    idx: &WorkspaceIndex,
+    occ: &IdentOccurrence,
+    decl_id: DeclId,
+    param_span: TextSpan,
+) -> ResolvedTarget {
+    // Annotation elements are the named-arg target declaration itself (`@Ann(value = ...)`
+    // -> `Ann.value()`), not a parameter of it: return the member so references and
+    // rename use the normal declaration family (#177).
+    let dd = idx.decl(decl_id);
+    if dd.kind == DeclKind::Function && dd.name == occ.name && dd.name_span == param_span {
+        return ResolvedTarget::WorkspaceDecl(decl_id);
+    }
+    // If this parameter is a primary constructor `val`/`var` property, unify identity
+    // directly with the WorkspaceDecl property! The resolved target can be the type
+    // itself or its primary `Constructor` (e.g. `this(prop = ...)` delegation).
+    let owner_type = if idx.decl(decl_id).kind.is_type() {
+        Some(decl_id)
+    } else if idx.decl(decl_id).kind == DeclKind::Constructor {
+        idx.decl(decl_id).parent_idx.map(|pidx| DeclId {
+            file: decl_id.file,
+            idx: pidx,
+        })
+    } else {
+        None
+    };
+    if let Some(owner) = owner_type {
+        if let Some(&prop_id) = idx.members_of(owner).iter().find(|&&m| {
+            let md = idx.decl(m);
+            md.kind == DeclKind::Property && md.name == occ.name && md.name_span == param_span
+        }) {
+            return ResolvedTarget::WorkspaceDecl(prop_id);
+        }
+    }
+    ResolvedTarget::NamedParam {
+        decl: decl_id,
+        param_name: occ.name.to_string(),
+        span: param_span,
+    }
 }
 
 fn resolve_named_arg_target(
@@ -647,6 +660,103 @@ fn resolve_named_arg_target(
             .iter()
             .find(|p| p.name == *param_name)?;
         return Some((best, p.span));
+    }
+    None
+}
+
+/// #372: `: super(name = ...)` always delegates to the superclass constructor, never to an
+/// interface, even when the supertype list puts an interface first (so the extractor's
+/// `callee_hint` names the interface). Retry every non-interface supertype of the enclosing
+/// constructor's owner.
+fn resolve_super_delegation_named_arg(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+    callee: &str,
+    mode: ResolveMode,
+) -> Option<ResolvedTarget> {
+    let enc_idx = occ.enclosing_decl?;
+    let enc = DeclId {
+        file: file_id,
+        idx: enc_idx,
+    };
+    if idx.decl(enc).kind != DeclKind::Constructor {
+        return None;
+    }
+    let parent_idx = idx.decl(enc).parent_idx?;
+    let parent = DeclId {
+        file: file_id,
+        idx: parent_idx,
+    };
+    let pdecl = idx.decl(parent);
+    // Only `super(...)`: the hint names one of the owner's supertypes.
+    if !pdecl
+        .supertypes
+        .iter()
+        .any(|s| TypeExpr::parse(s).simple_base() == callee)
+    {
+        return None;
+    }
+    let param_name = &occ.name;
+    for sup in &pdecl.supertypes {
+        let base = TypeExpr::parse(sup).base;
+        let Some(target) =
+            resolve_type_target_with_mode(idx, file_id, &base, Some(parent_idx), mode)
+        else {
+            continue;
+        };
+        match target {
+            ResolvedTarget::WorkspaceDecl(td) => {
+                let td_decl = idx.decl(td);
+                if td_decl.kind == DeclKind::Interface {
+                    continue;
+                }
+                if let Some(p) = td_decl.params.iter().find(|p| p.name == *param_name) {
+                    return Some(named_param_identity(idx, occ, td, p.span));
+                }
+                let ctors: Vec<DeclId> = idx
+                    .members_of(td)
+                    .iter()
+                    .copied()
+                    .filter(|&m| {
+                        let md = idx.decl(m);
+                        md.kind == DeclKind::Constructor
+                            && md.params.iter().any(|p| p.name == *param_name)
+                    })
+                    .collect();
+                if let Some(best) = pick_best_decl(idx, file_id, &ctors, occ.arg_count, &[]) {
+                    if let Some(p) = idx.decl(best).params.iter().find(|p| p.name == *param_name) {
+                        return Some(named_param_identity(idx, occ, best, p.span));
+                    }
+                }
+                // Primary-constructor `val`/`var` parameters live as Property members.
+                if let Some(&prop) = idx.members_of(td).iter().find(|&&m| {
+                    let md = idx.decl(m);
+                    md.kind == DeclKind::Property && md.name == *param_name
+                }) {
+                    return Some(ResolvedTarget::WorkspaceDecl(prop));
+                }
+            }
+            ResolvedTarget::BinarySymbol { fqn, .. } => {
+                let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
+                    continue;
+                };
+                if cls.kind == knav_binary::BinaryClassKind::Interface {
+                    continue;
+                }
+                if cls.ctor_params.iter().any(|ps| {
+                    ps.iter()
+                        .any(|p| p.name.as_str() == param_name.as_str())
+                }) {
+                    return Some(ResolvedTarget::BinarySymbol {
+                        fqn: cls.fqn.clone(),
+                        member_name: None,
+                        member_index: None,
+                    });
+                }
+            }
+            _ => continue,
+        }
     }
     None
 }
