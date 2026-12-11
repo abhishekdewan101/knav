@@ -482,6 +482,7 @@ pub fn resolve_cached_libraries(
     resolve_cached_libraries_with_roots(coordinates, &cache_root, maven_root.as_deref())
 }
 
+#[cfg(test)]
 fn resolve_cached_libraries_with_root(
     coordinates: &[(String, String, Option<String>)],
     cache_root: &Path,
@@ -780,6 +781,7 @@ pub fn resolve_cached_libraries_scoped(
     )
 }
 
+#[cfg(test)]
 fn resolve_cached_libraries_scoped_with_root(
     root: &Path,
     coordinates: &[(String, String, Option<String>)],
