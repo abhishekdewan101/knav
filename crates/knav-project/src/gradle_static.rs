@@ -1765,11 +1765,13 @@ fn classify_generated_path(gen_root: &Path, dir: &Path) -> SourceSetKind {
     kind
 }
 
-/// `sourceSets.<name>.kotlin.srcDir("...")` declarations, tagged with the enclosing
-/// source-set kind.
+/// `sourceSets.<name>.kotlin.srcDir("...")` declarations, tagged with the source-set
+/// kind. Every string argument is kept, and the source-set name is inferred from the
+/// receiver chain (`sourceSets["androidTest"]`, `sourceSets.getByName("main")`,
+/// `sourceSets.commonMain`) so declarations inside unnamed `if { ... }` blocks survive.
 fn declared_source_dirs(text: &str) -> Vec<(SourceSetKind, String)> {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r#"srcDirs?\s*\(\s*["']([^"']+)["']"#).unwrap());
+    let re = RE.get_or_init(|| Regex::new(r#"srcDirs?\s*\("#).unwrap());
     let blocks = named_brace_blocks(text);
     let structural = |name: &str| {
         matches!(
@@ -1778,19 +1780,158 @@ fn declared_source_dirs(text: &str) -> Vec<(SourceSetKind, String)> {
         )
     };
     let mut out = Vec::new();
-    for cap in re.captures_iter(text) {
-        let pos = cap.get(0).map(|m| m.start()).unwrap_or(0);
-        let mut containing: Vec<&(String, usize, usize)> = blocks
-            .iter()
-            .filter(|(_, open, close)| *open < pos && pos < *close)
-            .collect();
-        containing.sort_by_key(|(_, open, close)| close - open);
-        let name = containing
-            .iter()
-            .map(|(n, _, _)| n.as_str())
-            .find(|n| !structural(n) && !n.is_empty());
-        if let Some(name) = name {
-            out.push((classify_source_set(name), cap[1].to_string()));
+    for m in re.find_iter(text) {
+        let pos = m.start();
+        let args_start = m.end();
+        let Some(args_end) = matching_paren(text, args_start) else {
+            continue;
+        };
+        let receiver = receiver_chain_before(text, pos);
+        let name = source_set_name_from_receiver(receiver).or_else(|| {
+            let mut containing: Vec<&(String, usize, usize)> = blocks
+                .iter()
+                .filter(|(_, open, close)| *open < pos && pos < *close)
+                .collect();
+            containing.sort_by_key(|(_, open, close)| close - open);
+            containing
+                .iter()
+                .map(|(n, _, _)| n.as_str())
+                .find(|n| !structural(n) && !n.is_empty())
+                .map(str::to_string)
+        });
+        let Some(name) = name else {
+            continue;
+        };
+        let kind = classify_source_set(&name);
+        for dir in string_literals(&text[args_start..args_end]) {
+            out.push((kind, dir));
+        }
+    }
+    out
+}
+
+/// The receiver/statement text immediately preceding `srcDir(s)(` on its line.
+fn receiver_chain_before(text: &str, pos: usize) -> &str {
+    let start = text[..pos]
+        .rfind(|c| matches!(c, '\n' | ';' | '{' | '}'))
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    &text[start..pos]
+}
+
+/// Source-set name from a Gradle receiver chain, if the chain names one explicitly.
+fn source_set_name_from_receiver(receiver: &str) -> Option<String> {
+    static BRACKET: OnceLock<Regex> = OnceLock::new();
+    static GET: OnceLock<Regex> = OnceLock::new();
+    static DOT: OnceLock<Regex> = OnceLock::new();
+    let bracket = BRACKET.get_or_init(|| {
+        Regex::new(r#"sourceSets\s*\[\s*["']([^"']+)["']\s*\]"#).unwrap()
+    });
+    if let Some(cap) = bracket.captures(receiver) {
+        return Some(cap[1].to_string());
+    }
+    let get = GET.get_or_init(|| {
+        Regex::new(
+            r#"sourceSets\s*\.\s*(?:getByName|create|maybeCreate|named)\s*\(\s*["']([^"']+)["']"#,
+        )
+        .unwrap()
+    });
+    if let Some(cap) = get.captures(receiver) {
+        return Some(cap[1].to_string());
+    }
+    let dot = DOT.get_or_init(|| {
+        Regex::new(r#"sourceSets\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)"#).unwrap()
+    });
+    let cap = dot.captures(receiver)?;
+    let name = &cap[1];
+    if matches!(
+        name,
+        "getByName" | "create" | "maybeCreate" | "named" | "configureEach"
+    ) {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+/// Byte index of the `)` matching the `(` that was just consumed at `from - 1`.
+fn matching_paren(text: &str, from: usize) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut i = from;
+    while i < text.len() {
+        let c = text[i..].chars().next()?;
+        match c {
+            '"' | '\'' => {
+                i = skip_string_literal(text, i);
+                continue;
+            }
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += c.len_utf8();
+    }
+    None
+}
+
+/// Byte index just past the string literal starting at `start`.
+fn skip_string_literal(text: &str, start: usize) -> usize {
+    let quote = text[start..].chars().next().unwrap_or('"');
+    let triple = quote == '"' && text[start..].starts_with("\"\"\"");
+    let mut i = start + if triple { 3 } else { quote.len_utf8() };
+    while i < text.len() {
+        if triple {
+            if text[i..].starts_with("\"\"\"") {
+                return i + 3;
+            }
+            i += text[i..].chars().next().map_or(1, |c| c.len_utf8());
+            continue;
+        }
+        let c = text[i..].chars().next().unwrap_or(' ');
+        if c == '\\' {
+            i += c.len_utf8();
+            if i < text.len() {
+                i += text[i..].chars().next().map_or(1, |x| x.len_utf8());
+            }
+            continue;
+        }
+        i += c.len_utf8();
+        if c == quote || c == '\n' {
+            return i;
+        }
+    }
+    i
+}
+
+/// Every string literal value in `text` (quotes stripped).
+fn string_literals(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        let c = text[i..].chars().next().unwrap_or(' ');
+        if c == '"' || c == '\'' {
+            let end = skip_string_literal(text, i);
+            let raw = &text[i..end];
+            let triple = c == '"' && raw.starts_with("\"\"\"");
+            let inner = if triple {
+                raw.strip_prefix("\"\"\"")
+                    .and_then(|r| r.strip_suffix("\"\"\""))
+                    .unwrap_or("")
+            } else {
+                raw.strip_prefix(c)
+                    .and_then(|r| r.strip_suffix(c))
+                    .unwrap_or(raw)
+            };
+            if !inner.is_empty() {
+                out.push(inner.to_string());
+            }
+            i = end;
+        } else {
+            i += c.len_utf8();
         }
     }
     out
@@ -3691,6 +3832,64 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         assert!(
             test.contains(&&module.join("shared/test/kotlin")),
             "test: {test:?}"
+        );
+    }
+
+    /// #303: `srcDirs(...)` must contribute every argument, and the source-set name must
+    /// come from the receiver chain even inside an unnamed `if { ... }` block.
+    #[test]
+    fn src_dirs_keep_all_arguments_and_use_receiver_chain() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        for p in [
+            "extraTest/a",
+            "extraTest/b",
+            "extraTest/kotlin",
+            "extraTest2/c",
+        ] {
+            std::fs::create_dir_all(module.join(p)).unwrap();
+        }
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            android {
+                sourceSets["androidTest"].java.srcDirs(
+                    "extraTest/a",
+                    "extraTest/b"
+                )
+            }
+            if (androidBuild) {
+                sourceSets.getByName("androidTest").kotlin.srcDir("extraTest2/c")
+            }
+            kotlin {
+                sourceSets {
+                    commonMain { kotlin.srcDir("extraTest/kotlin") }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        let mut is_android = false;
+        let sets = discover_source_sets(module, &mut is_android);
+        let android_test: Vec<_> = sets
+            .iter()
+            .filter(|s| s.kind == SourceSetKind::AndroidTest)
+            .flat_map(|s| s.source_dirs.iter().cloned())
+            .collect();
+        for p in ["extraTest/a", "extraTest/b", "extraTest2/c"] {
+            assert!(
+                android_test.contains(&module.join(p)),
+                "missing {p} in androidTest: {android_test:?}"
+            );
+        }
+        let main: Vec<_> = sets
+            .iter()
+            .filter(|s| s.kind == SourceSetKind::Main)
+            .flat_map(|s| s.source_dirs.iter().cloned())
+            .collect();
+        assert!(
+            main.contains(&module.join("extraTest/kotlin")),
+            "main: {main:?}"
         );
     }
 
