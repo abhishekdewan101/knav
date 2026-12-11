@@ -5541,6 +5541,22 @@ fn infer_expected_type_at_cursor(
         return Some(exp);
     }
 
+    // 1b. Branch of an enclosing `when` / `if-else`: inherit the expected type of the whole
+    //     expression instead of treating `else` / `->` as an opaque prefix.
+    if let Some(pos) = enclosing_branch_expected_type_position(before) {
+        if pos < end {
+            if let Some(exp) = infer_expected_type_at_cursor(
+                idx,
+                file_id,
+                source_text,
+                pos as u32,
+                enclosing,
+            ) {
+                return Some(exp);
+            }
+        }
+    }
+
     // 2. Typed local/property initializer (or expression-bodied function/getter):
     //    `val/var name: Type = <prefix>`, `fun f(): Type = <prefix>`, `val p: Type get() = <prefix>`
     if let Some(before_eq) = pre.strip_suffix('=').filter(|s| {
@@ -5573,6 +5589,13 @@ fn infer_expected_type_at_cursor(
             // represented as a declaration, so recover the property header from raw text.
             if let Some(ty) = enclosing_property_type_from_text(before) {
                 return Some(TypeExpr::parse(&ty));
+            }
+            // Assignment target (`lhs = <prefix>`): use the declared type of the LHS rather
+            // than falling through to the enclosing function's return type.
+            if let Some(ty) =
+                infer_assignment_target_type(idx, file_id, stmt, cursor_byte, enclosing)
+            {
+                return Some(ty);
             }
             let file = idx.file(file_id);
             let mut cur = enclosing;
@@ -5613,6 +5636,203 @@ fn infer_expected_type_at_cursor(
     }
 
     None
+}
+
+/// If the caret sits in a `when` / `if-else` branch, return the byte offset of the `when` / `if`
+/// keyword whose expected type the branch inherits.
+fn enclosing_branch_expected_type_position(before: &str) -> Option<usize> {
+    let bytes = before.as_bytes();
+    let mask = needs_code_mask(bytes).then(|| code_mask(bytes));
+    let masked = |i: usize| mask.as_ref().map_or(true, |m| m[i]);
+
+    // `... else <caret>` without a block: the branch inherits the `if` expression's type.
+    if let Some(head) = strip_trailing_keyword(before.trim_end(), "else") {
+        if let Some(pos) = matching_if_position(head, &mask) {
+            return Some(pos);
+        }
+    }
+
+    let mut depth = 0i32;
+    let mut i = bytes.len();
+    while i > 0 {
+        i -= 1;
+        if !masked(i) {
+            continue;
+        }
+        match bytes[i] {
+            b'}' => depth += 1,
+            b'{' => {
+                if depth > 0 {
+                    depth -= 1;
+                    continue;
+                }
+                let pre_brace = before[..i].trim_end();
+                // A branch body block (`1 -> { ... }`, `else { ... }`): keep walking outward to
+                // the `when` / `if` that owns it.
+                if pre_brace.ends_with("->") {
+                    continue;
+                }
+                if let Some(pos) = trailing_keyword_header(pre_brace, "when") {
+                    return Some(pos);
+                }
+                if let Some(pos) = trailing_keyword_header(pre_brace, "if") {
+                    return Some(pos);
+                }
+                if let Some(head) = strip_trailing_keyword(pre_brace, "else") {
+                    return matching_if_position(head, &mask);
+                }
+                return None;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Byte offset of the keyword ending `pre` (`when (x)` -> `when`, `if (c)` -> `if`).
+fn trailing_keyword_header(pre: &str, kw: &str) -> Option<usize> {
+    let trimmed = pre.trim_end();
+    if let Some(head) = strip_trailing_keyword(trimmed, kw) {
+        // `when {` without a subject.
+        return Some(head.len());
+    }
+    if !trimmed.ends_with(')') {
+        return None;
+    }
+    let open = find_matching_open_backward(trimmed.as_bytes(), trimmed.len() - 1, b'(', b')')?;
+    let head = trimmed[..open].trim_end();
+    strip_trailing_keyword(head, kw).map(|rest| rest.len())
+}
+
+/// Match each `else` in `text` with its nearest preceding unmatched `if`; return the last `if`
+/// still unmatched (the one the next `else` belongs to).
+fn matching_if_position(text: &str, mask: &Option<Vec<bool>>) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let masked = |i: usize| mask.as_ref().map_or(true, |m| m[i]);
+    let mut stack: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !masked(i) || !is_ident_byte(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && masked(i) && is_ident_byte(bytes[i]) {
+            i += 1;
+        }
+        match &text[start..i] {
+            "if" => stack.push(start),
+            "else" => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    stack.pop()
+}
+
+/// Qualifier chain on the LHS of an assignment (`b`, `this.x`, `holder.state`), if the text is
+/// a plain chain rather than a declaration or an expression.
+fn assignment_target_chain(lhs: &str) -> Option<Vec<String>> {
+    let lhs = lhs.trim_end();
+    if lhs.is_empty() || !is_ident_byte(*lhs.as_bytes().last()?) {
+        return None;
+    }
+    if !lhs
+        .bytes()
+        .all(|b| is_ident_byte(b) || b == b'.' || b == b'@')
+    {
+        return None;
+    }
+    let chain = scan_qualifier_chain_backward(lhs, lhs.len());
+    let first = chain.first()?;
+    if matches!(
+        first.as_str(),
+        "fun" | "val" | "var" | "return" | "if" | "when" | "else" | "class" | "object"
+            | "for" | "while" | "is" | "as"
+    ) {
+        return None;
+    }
+    Some(chain)
+}
+
+/// Type of the assignment target (`lhs`) by resolving it exactly like a reference occurrence.
+fn infer_assignment_target_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    lhs: &str,
+    cursor_byte: u32,
+    enclosing: Option<u32>,
+) -> Option<TypeExpr> {
+    let chain = assignment_target_chain(lhs)?;
+    let name = chain.last()?.clone();
+    let qualifiers = chain[..chain.len() - 1].to_vec();
+    // Use the real occurrence span of the LHS name (resolution validates that the source text
+    // at the span still matches the name); fall back to a zero-width span at the caret.
+    let span = idx
+        .file(file_id)
+        .summary
+        .occurrences
+        .iter()
+        .filter(|o| &*o.name == name && o.span.end_byte <= cursor_byte)
+        .max_by_key(|o| o.span.end_byte)
+        .map(|o| o.span)
+        .unwrap_or(TextSpan {
+            start_byte: cursor_byte,
+            end_byte: cursor_byte,
+            ..TextSpan::default()
+        });
+    let synth = IdentOccurrence {
+        name: name.into(),
+        span,
+        kind: if qualifiers.is_empty() {
+            OccKind::SimpleRef
+        } else {
+            OccKind::MemberAccess
+        },
+        qualifier_chain: qualifiers.into(),
+        enclosing_decl: enclosing,
+        arg_count: None,
+        callee_hint: None,
+    };
+    match resolve_occurrence_with_mode(idx, file_id, &synth, ResolveMode::Lenient)? {
+        ResolvedTarget::LocalVar { binding_idx, .. } => {
+            let lb = idx.file(file_id).summary.locals.get(binding_idx)?;
+            infer_local_binding_type(idx, file_id, lb, enclosing, 0)
+        }
+        ResolvedTarget::NamedParam { decl, param_name, .. } => {
+            let d = idx.decl(decl);
+            d.params
+                .iter()
+                .find(|p| p.name == param_name)
+                .and_then(|p| p.type_ref.as_deref())
+                .map(TypeExpr::parse)
+        }
+        ResolvedTarget::WorkspaceDecl(did) => {
+            let d = idx.decl(did);
+            d.return_type.as_deref().map(TypeExpr::parse)
+        }
+        ResolvedTarget::BinarySymbol {
+            fqn,
+            member_name,
+            member_index,
+        } => {
+            let cls = idx.binary.lookup_fqn(&fqn)?;
+            if let Some(mname) = member_name {
+                let m = cls
+                    .members
+                    .iter()
+                    .filter(|m| m.name.as_ref() == mname.as_str())
+                    .nth(member_index.unwrap_or(0) as usize)?;
+                Some(TypeExpr::parse(&knav_binary::format_binary_type_display(
+                    &m.return_type,
+                )))
+            } else {
+                Some(TypeExpr::parse(&fqn))
+            }
+        }
+        _ => None,
+    }
 }
 
 fn infer_expected_call_arg_type(
@@ -6160,6 +6380,48 @@ mod scope_regression_tests {
              }\n",
         );
         assert!(labels.iter().any(|l| l == "alpha"), "{labels:?}");
+    }
+
+    #[test]
+    fn expected_type_is_propagated_into_when_branches() {
+        let labels = complete_labels(
+            "package com.app\n\
+             sealed interface UiState { data object Loading : UiState; data class Ready(val n: Int) : UiState }\n\
+             fun render(k: Int): Int {\n\
+                 val state: UiState = when (k) {\n\
+                     1 -> Lo|\n\
+                     else -> Loading\n\
+                 }\n\
+                 return 0\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l == "Loading"), "{labels:?}");
+    }
+
+    #[test]
+    fn expected_type_is_propagated_into_if_else_branches() {
+        let labels = complete_labels(
+            "package com.app\n\
+             sealed interface A { data object A1 : A }\n\
+             fun f(c: Boolean) {\n\
+                 val a: A = if (c) A1 else |\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l.ends_with("A1")), "{labels:?}");
+    }
+
+    #[test]
+    fn assignment_target_uses_declared_lhs_type_not_function_return_type() {
+        let labels = complete_labels(
+            "package com.app\n\
+             sealed interface A { data object A1 : A }\n\
+             sealed interface B { data object B1 : B }\n\
+             fun f(): A {\n\
+                 var b: B = B1\n\
+                 b = |\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l.ends_with("B1")), "{labels:?}");
     }
 
     #[test]
