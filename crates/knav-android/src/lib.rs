@@ -788,7 +788,7 @@ fn index_single_res_file(
     if base_folder == "values" {
         if is_xml {
             if let Some(text) = read_text(&canon, text_override) {
-                parse_values_xml(module_id, namespace, &canon, &text, out);
+                parse_values_xml(module_id, namespace, &canon, &text, out, refs);
                 parse_xml_references(module_id, namespace, &canon, &text, refs);
             }
         }
@@ -864,6 +864,7 @@ fn parse_values_xml(
     path: &Path,
     text: &str,
     out: &mut Vec<ResourceEntry>,
+    refs: &mut Vec<ResourceReference>,
 ) {
     let Ok(doc) = roxmltree::Document::parse(text) else {
         return;
@@ -932,6 +933,21 @@ fn parse_values_xml(
             name_span,
         });
 
+        // `<style parent="X">` (and the implicit parent of a dotted name) references another
+        // style even when the value omits the `@style/` prefix (#308).
+        if tag == "style" {
+            push_style_parent_references(
+                module_id,
+                namespace,
+                path,
+                &line_starts,
+                node,
+                raw_name,
+                name_range.start,
+                refs,
+            );
+        }
+
         // `<declare-styleable name="Badge"><attr name="badgeColor" format="color"/></declare-styleable>`
         // generates BOTH `R.styleable.Badge_badgeColor` and `R.attr.badgeColor`!
         if tag == "declare-styleable" {
@@ -985,6 +1001,66 @@ fn parse_values_xml(
                 }
             }
         }
+    }
+}
+
+/// Index the style a `<style>` element inherits from: the explicit `parent="..."` value
+/// (aapt accepts it without the `@style/` prefix) or, when no `parent` attribute is present,
+/// the implicit parent of a dotted style name (`LightTheme.YouTube` inherits `LightTheme`).
+/// Framework (`android:`) parents are skipped: they never resolve to this workspace's `R`.
+fn push_style_parent_references(
+    module_id: u32,
+    namespace: Option<&str>,
+    path: &Path,
+    line_starts: &[usize],
+    node: roxmltree::Node<'_, '_>,
+    raw_name: &str,
+    name_start: usize,
+    out: &mut Vec<ResourceReference>,
+) {
+    let style_name = raw_name.trim();
+    let mut emit = |name: &str, start: usize, end: usize| {
+        let (line, col) = offset_to_line_col(line_starts, start);
+        out.push(ResourceReference {
+            module_id,
+            namespace: namespace.map(|s| s.to_string()),
+            kind: ResourceKind::Style,
+            name: normalize_resource_name(name),
+            file: path.to_path_buf(),
+            line,
+            col,
+            start_byte: start,
+            end_byte: end,
+            is_declaration: false,
+        });
+    };
+
+    if let Some(parent) = node.attribute_node("parent") {
+        let raw = parent.value();
+        let trimmed = raw.trim();
+        // `@style/...` / `?attr/...` are handled by the generic reference scanner, and an
+        // empty parent explicitly disables inheritance.
+        if trimmed.is_empty()
+            || trimmed.starts_with('@')
+            || trimmed.starts_with('?')
+            || trimmed.contains(':')
+        {
+            return;
+        }
+        let leading = raw.len() - raw.trim_start().len();
+        let start = parent.range_value().start + leading;
+        emit(trimmed, start, start + trimmed.len());
+        return;
+    }
+
+    // No explicit parent: a dotted name inherits from everything before the last segment.
+    if let Some((parent, _)) = style_name.rsplit_once('.') {
+        if parent.is_empty() {
+            return;
+        }
+        let leading = raw_name.len() - raw_name.trim_start().len();
+        let start = name_start + leading;
+        emit(parent, start, start + parent.len());
     }
 }
 
@@ -1688,6 +1764,60 @@ mod tests {
             idx.references_to(None, ResourceKind::String, "ok", false)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn indexes_bare_and_implicit_style_parent_references() {
+        // Regression for #308: aapt accepts `parent="X"` without `@style/`, and a dotted
+        // style name implicitly inherits from the name minus its last segment.
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        std::fs::create_dir_all(res.join("values")).unwrap();
+        let styles = r#"<resources xmlns:android="http://schemas.android.com/apk/res/android">
+    <style name="Base.LightTheme"/>
+    <style name="LightTheme" parent="Base.LightTheme"/>
+    <style name="LightSettingsTheme" parent="LightTheme"/>
+    <style name="LightTheme.YouTube"/>
+    <style name="FrameworkChild" parent="android:Theme.Material.Light"/>
+    <style name="NoParent" parent=""/>
+</resources>"#;
+        let path = res.join("values/styles.xml");
+        std::fs::write(&path, styles).unwrap();
+
+        let idx =
+            AndroidResourceIndex::build(&[(0, Some("com.example.app".to_string()), vec![res])]);
+
+        let base = idx.references_to(None, ResourceKind::Style, "Base_LightTheme", false);
+        assert_eq!(base.len(), 1, "dotted parent must normalize like R.style: {base:?}");
+        assert_eq!(
+            &styles[base[0].start_byte..base[0].end_byte],
+            "Base.LightTheme"
+        );
+
+        let light = idx.references_to(None, ResourceKind::Style, "LightTheme", false);
+        assert_eq!(light.len(), 2, "explicit + implicit parent: {light:?}");
+        assert!(
+            light
+                .iter()
+                .all(|r| &styles[r.start_byte..r.end_byte] == "LightTheme")
+        );
+
+        // `android:` parents are framework references; `parent=""` disables inheritance.
+        assert!(
+            idx.references_to(None, ResourceKind::Style, "Theme_Material_Light", false)
+                .is_empty()
+        );
+        assert!(
+            idx.references_to(None, ResourceKind::Style, "NoParent", false)
+                .is_empty()
+        );
+
+        // The parent value resolves back to the reference for go-to-definition.
+        let at = idx
+            .reference_at(&path, light[0].start_byte)
+            .expect("reference at parent value");
+        assert_eq!(at.kind, ResourceKind::Style);
+        assert_eq!(at.name, "LightTheme");
     }
 
     #[test]

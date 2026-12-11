@@ -128,7 +128,7 @@ const WORKSPACE_CACHE_VERSION: u32 = 34;
 /// v4: the manifest stores a content hash for files whose stat stamp cannot be trusted
 ///     (coarse timestamps / no ctime), so a same-size rewrite inside one tick is detected
 ///     (#221).
-const ANDROID_RES_CACHE_VERSION: u32 = 4;
+const ANDROID_RES_CACHE_VERSION: u32 = 5;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
