@@ -1919,6 +1919,17 @@ fn resolved_target_matches_import(
                 || member_name
                     .as_ref()
                     .is_some_and(|m| format!("{fqn}.{m}") == path)
+                // #359: a top-level extension/property lives in a JVM file facade
+                // (`...layout.PaddingKt`) but is imported by its package-level declaration
+                // path (`...layout.padding`). Dropping that import breaks compilation.
+                || member_name.as_ref().is_some_and(|m| {
+                    idx.binary
+                        .lookup_fqn(fqn)
+                        .is_some_and(|c| c.kind == BinaryClassKind::FileFacade)
+                        && fqn
+                            .rsplit_once('.')
+                            .is_some_and(|(pkg, _)| format!("{pkg}.{m}") == path)
+                })
         }
         // Resource/namespace imports cannot be matched by FQN: keep them.
         ResolvedTarget::AndroidResource { .. } | ResolvedTarget::AndroidNamespace { .. } => true,
@@ -2421,6 +2432,7 @@ fn byte_to_line_col(text: &str, byte_offset: usize) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use knav_binary::{BinaryClass, BinaryMember};
     use knav_index::BuildOptions;
     use tempfile::tempdir;
 
@@ -2479,6 +2491,45 @@ mod tests {
         apply_edits(src, &organize.edits)
     }
 
+    fn mk_binary_class(
+        fqn: &str,
+        kind: BinaryClassKind,
+        members: Vec<BinaryMember>,
+    ) -> BinaryClass {
+        let (package, simple) = fqn.rsplit_once('.').unwrap_or(("", fqn));
+        BinaryClass {
+            fqn: fqn.to_string(),
+            simple_name: simple.to_string(),
+            package: package.to_string(),
+            kind,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members,
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            value_class_underlying: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
+        }
+    }
+
+    fn mk_binary_member(name: &str, receiver: Option<&str>) -> BinaryMember {
+        BinaryMember::new(
+            name,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            receiver.map(str::to_string),
+            Vec::new(),
+            Vec::new(),
+            &[],
+            "Unit",
+        )
+    }
+
     /// #360: `import static a.B.c;` must keep the `static` keyword (and the Java `;`) when
     /// organize-imports rewrites the import block, otherwise the file stops compiling.
     #[test]
@@ -2500,4 +2551,50 @@ mod tests {
         );
     }
 
+    /// #359: an extension function imported by its package-level path is used when the resolved
+    /// target is the JVM facade class (`p.ext.Helper` + member `foo`), never dropped as unused.
+    #[test]
+    fn organize_imports_keeps_binary_extension_function_import() {
+        let src = "package p\n\nimport p.base.Base\nimport p.ext.foo\nimport p.unused.X\n\nfun f(b: Base) = b.foo()\n";
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        idx.binary.classes.push(mk_binary_class(
+            "p.base.Base",
+            BinaryClassKind::Class,
+            Vec::new(),
+        ));
+        idx.binary.classes.push(mk_binary_class(
+            "p.ext.Helper",
+            BinaryClassKind::FileFacade,
+            vec![mk_binary_member("foo", Some("p.base.Base"))],
+        ));
+        idx.binary.rebuild_maps();
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let file = idx.file(fid);
+        let occ = file
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| &*o.name == "foo" && o.kind != OccKind::ImportRef)
+            .expect("foo occurrence");
+        let target = resolve_occurrence_with_mode(&idx, fid, occ, ResolveMode::Strict)
+            .unwrap_or_else(|| panic!("foo must resolve to the binary extension"));
+        match &target {
+            ResolvedTarget::BinarySymbol { fqn, member_name, .. } => {
+                assert_eq!(fqn, "p.ext.Helper");
+                assert_eq!(member_name.as_deref(), Some("foo"));
+            }
+            other => panic!("expected BinarySymbol, got {other:?}"),
+        }
+        let applied = organize(src, &idx, fid);
+        assert!(
+            applied.contains("import p.ext.foo"),
+            "extension-function import must be kept: {applied}"
+        );
+        assert!(
+            !applied.contains("p.unused.X"),
+            "truly unused import must still be removed: {applied}"
+        );
+    }
 }
