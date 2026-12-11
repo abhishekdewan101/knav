@@ -1,3 +1,4 @@
+pub mod bazel_static;
 pub mod gradle_static;
 pub mod json_model;
 pub mod sdk;
@@ -252,17 +253,36 @@ pub struct WorkspaceModel {
     pub version_catalogs: Vec<VersionCatalogModel>,
 }
 
+/// True when the workspace has a Gradle settings file at its root.
+fn has_gradle_settings(root: &Path) -> bool {
+    root.join("settings.gradle").is_file() || root.join("settings.gradle.kts").is_file()
+}
+
+/// Tier-0 routing: Gradle settings -> Bazel root -> the existing Gradle walk fallback.
+/// A Bazel workspace is only chosen when no Gradle settings exist, so polyglot checkouts keep
+/// their Gradle project model.
+fn discover_tier0(root: &Path) -> Result<WorkspaceModel> {
+    if has_gradle_settings(root) {
+        gradle_static::discover_static(root)
+    } else if bazel_static::is_bazel_root(root) {
+        bazel_static::discover_bazel(root)
+    } else {
+        gradle_static::discover_static(root)
+    }
+}
+
 impl WorkspaceModel {
     /// Load workspace using Tier 1 JSON model if present, otherwise Tier 0 instant static discovery.
+    /// Tier-0 precedence is Gradle settings -> Bazel root -> Gradle walk fallback.
     pub fn discover(root: &Path) -> Result<Self> {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let mut model = if let Some(json_path) = json_model::find_model_json(&root) {
             match json_model::load_model_json(&root, &json_path) {
                 Ok(m) => m,
-                Err(_) => gradle_static::discover_static(&root)?,
+                Err(_) => discover_tier0(&root)?,
             }
         } else {
-            gradle_static::discover_static(&root)?
+            discover_tier0(&root)?
         };
         model.finalize_graphs();
         Ok(model)
