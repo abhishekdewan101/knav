@@ -4446,6 +4446,96 @@ fn strip_java_override_header(trimmed_line: &str) -> Option<CursorContext> {
     })
 }
 
+/// Identity of a member already declared in the class, used to suppress duplicate override
+/// stubs. Overloads are distinct members, so the key carries the erased parameter type list
+/// (arity alone would collapse `render(State)` and `render(State, Boolean)`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct DeclaredMember {
+    name: String,
+    is_fn: bool,
+    /// Erased parameter type bases. An empty entry is a wildcard (raw-text fallback).
+    params: Vec<String>,
+}
+
+impl DeclaredMember {
+    fn from_decl(md: &DeclSummary) -> Self {
+        let is_fn = md.kind == DeclKind::Function;
+        Self {
+            name: md.name.clone(),
+            is_fn,
+            params: if is_fn {
+                md.params
+                    .iter()
+                    .map(|p| erased_type_base(p.type_ref.as_deref().unwrap_or("Any")))
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    fn matches(
+        &self,
+        name: &str,
+        is_fn: bool,
+        params: &[String],
+        type_params: &[String],
+    ) -> bool {
+        if self.name != name || self.is_fn != is_fn || self.params.len() != params.len() {
+            return false;
+        }
+        self.params.iter().zip(params).all(|(declared, sup)| {
+            declared.is_empty()
+                || declared == sup
+                || is_type_variable(declared, type_params)
+                || is_type_variable(sup, type_params)
+        })
+    }
+}
+
+/// Base type name with generic arguments and nullability erased (`List<String>?` -> `List`).
+fn erased_type_base(raw: &str) -> String {
+    let base = TypeExpr::parse(raw).base;
+    let base = base.trim().trim_end_matches('?').trim();
+    base.rsplit('.').next().unwrap_or(base).to_string()
+}
+
+fn is_type_variable(name: &str, type_params: &[String]) -> bool {
+    let t = name.trim_end_matches('?').trim();
+    type_params
+        .iter()
+        .any(|tp| tp.split(':').next().unwrap_or(tp).trim() == t)
+        || (t.len() == 1 && t.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+}
+
+/// Arity of a raw `fun name(...)` fragment, as wildcard parameter entries.
+fn wildcard_params(after_fun: &str) -> Vec<String> {
+    let Some(open) = after_fun.find('(') else {
+        return Vec::new();
+    };
+    let bytes = after_fun.as_bytes();
+    let mut depth = 0i32;
+    let mut arity = if after_fun[open + 1..].trim_start().starts_with(')') {
+        0
+    } else {
+        1
+    };
+    for i in open..bytes.len() {
+        match bytes[i] {
+            b'(' | b'<' | b'[' => depth += 1,
+            b')' | b'>' | b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            b',' if depth == 1 => arity += 1,
+            _ => {}
+        }
+    }
+    vec![String::new(); arity]
+}
+
 #[allow(clippy::too_many_arguments)]
 fn complete_override(
     idx: &WorkspaceIndex,
@@ -4483,7 +4573,7 @@ fn complete_override(
     };
 
     let enc_did = enclosing_type_decl(idx, file_id, enclosing);
-    let mut already_declared: FxHashSet<(String, bool)> = FxHashSet::default();
+    let mut already_declared: FxHashSet<DeclaredMember> = FxHashSet::default();
     let mut visited_ws: FxHashSet<DeclId> = FxHashSet::default();
     let mut visited_bin: FxHashSet<String> = FxHashSet::default();
     let mut ws_queue: std::collections::VecDeque<(DeclId, TypeExpr)> =
@@ -4506,7 +4596,7 @@ fn complete_override(
                 md.kind,
                 DeclKind::Function | DeclKind::Property | DeclKind::Field
             ) {
-                already_declared.insert((md.name.clone(), md.kind == DeclKind::Function));
+                already_declared.insert(DeclaredMember::from_decl(md));
             }
         }
     }
@@ -4595,7 +4685,11 @@ fn complete_override(
                         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                         .collect();
                     if !name.is_empty() && after_fun.contains('(') {
-                        already_declared.insert((name, true));
+                        already_declared.insert(DeclaredMember {
+                            name,
+                            is_fn: true,
+                            params: wildcard_params(after_fun),
+                        });
                     }
                 } else if let Some(after_val) =
                     t.split("val ").nth(1).or_else(|| t.split("var ").nth(1))
@@ -4606,7 +4700,11 @@ fn complete_override(
                         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                         .collect();
                     if !name.is_empty() && (after_val.contains(':') || after_val.contains('=')) {
-                        already_declared.insert((name, false));
+                        already_declared.insert(DeclaredMember {
+                            name,
+                            is_fn: false,
+                            params: Vec::new(),
+                        });
                     }
                 }
             }
@@ -4663,7 +4761,19 @@ fn complete_override(
             if matches!(md.visibility, knav_syntax::Visibility::Private) || md.modifiers.is_static {
                 continue;
             }
-            if already_declared.contains(&(md.name.clone(), is_fn)) {
+            if already_declared.iter().any(|d| {
+                d.matches(
+                    &md.name,
+                    is_fn,
+                    &md.params
+                        .iter()
+                        .map(|p| {
+                            erased_type_base(p.type_ref.as_deref().unwrap_or("Any"))
+                        })
+                        .collect::<Vec<_>>(),
+                    &cd.type_params,
+                )
+            }) {
                 continue;
             }
             match filter {
@@ -4808,7 +4918,19 @@ fn complete_override(
                 continue;
             }
             let is_fn = m.is_method();
-            if already_declared.contains(&(m.name.to_string(), is_fn)) {
+            if already_declared.iter().any(|d| {
+                d.matches(
+                    &m.name,
+                    is_fn,
+                    &m.param_types()
+                        .iter()
+                        .map(|t| {
+                            erased_type_base(&knav_binary::format_binary_type_display(t))
+                        })
+                        .collect::<Vec<_>>(),
+                    &cls.type_params,
+                )
+            }) {
                 continue;
             }
             match filter {
@@ -6325,6 +6447,14 @@ mod scope_regression_tests {
     /// Build a one-file project from `marked` (caret written as `|`) and return the labels
     /// offered at the caret, in completion order.
     fn complete_labels(marked: &str) -> Vec<String> {
+        complete_items(marked)
+            .into_iter()
+            .map(|i| i.label)
+            .collect()
+    }
+
+    /// Like [`complete_labels`], but keeps the full candidates (label, detail).
+    fn complete_items(marked: &str) -> Vec<CompletionCandidate> {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
@@ -6348,11 +6478,7 @@ mod scope_regression_tests {
         let line = before.matches('\n').count() as u32;
         let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
         let col = (caret - line_start) as u32;
-        complete_at(&idx, fid, &src, line, col)
-            .items
-            .into_iter()
-            .map(|i| i.label)
-            .collect()
+        complete_at(&idx, fid, &src, line, col).items
     }
 
     #[test]
@@ -6450,6 +6576,58 @@ mod scope_regression_tests {
         );
         assert!(!labels.iter().any(|l| l == "count"), "{labels:?}");
         assert!(labels.iter().any(|l| l == "Int"), "{labels:?}");
+    }
+
+    #[test]
+    fn override_stub_offers_the_remaining_overload_after_one_is_declared() {
+        let items = complete_items(
+            "package com.app\n\
+             class State\n\
+             interface Renderer { fun render(s: State); fun render(s: State, force: Boolean) }\n\
+             class R : Renderer {\n\
+                 override fun render(s: State) { }\n\
+                 override |\n\
+             }\n",
+        );
+        let renders: Vec<&CompletionCandidate> =
+            items.iter().filter(|i| i.label == "render").collect();
+        assert!(
+            renders.iter().any(|i| i
+                .detail
+                .as_deref()
+                .unwrap_or("")
+                .contains("force")),
+            "{:?}",
+            renders.iter().map(|i| &i.detail).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn override_stub_keeps_same_name_members_with_different_arity() {
+        let items = complete_items(
+            "package com.app\n\
+             class Bundle\n\
+             open class Activity {\n\
+                 open fun onSaveInstanceState(outState: Bundle) {}\n\
+                 open fun onSaveInstanceState(outState: Bundle, p: Bundle) {}\n\
+             }\n\
+             class MyActivity : Activity() {\n\
+                 override fun onSaveInstanceState(outState: Bundle) { }\n\
+                 override |\n\
+             }\n",
+        );
+        assert!(
+            items.iter().any(|i| {
+                i.label == "onSaveInstanceState"
+                    && i.detail.as_deref().unwrap_or("").contains("p: Bundle")
+            }),
+            "{:?}",
+            items
+                .iter()
+                .filter(|i| i.label == "onSaveInstanceState")
+                .map(|i| &i.detail)
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
