@@ -16,6 +16,9 @@
 //! - External jars are only found when the artifact already exists in the local Maven/Gradle
 //!   cache (or Bazel has already materialized it on this machine).
 //! - List/dict comprehensions are skipped safely rather than evaluated.
+//! - Source ownership is directory-granular ([`SourceSet::source_dirs`]): a target listing
+//!   `A.kt` owns `A.kt`'s parent directory, so an undeclared sibling or a nested subpackage
+//!   source can be indexed by the enclosing target.
 
 use crate::{
     LibraryEntry, ModelTier, ModuleDep, ModuleId, ModuleInfo, SourceSet, SourceSetKind,
@@ -1384,6 +1387,12 @@ fn strip_comments(src: &str) -> String {
             i += 1;
             continue;
         }
+        if ch == '#' {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
         if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
@@ -1849,5 +1858,278 @@ kt_jvm_library(name = "dep", srcs = [x for x in ["C.kt"]])
         assert!(!glob_match("*.kt", "a/A.kt"));
         assert!(glob_match("**/*Test.kt", "a/ATest.kt"));
         assert!(glob_match("a?c.kt", "abc.kt"));
+    }
+
+    /// Real-checkout validation against the pinned `rules_kotlin` survey checkout
+    /// (`.bench/survey/rules_kotlin`). Skipped when the checkout is absent; set
+    /// `KNAV_BAZEL_SURVEY_ROOT` to point at another copy.
+    fn rules_kotlin_checkout() -> Option<PathBuf> {
+        if let Ok(dir) = std::env::var("KNAV_BAZEL_SURVEY_ROOT") {
+            let dir = PathBuf::from(dir);
+            return dir.is_dir().then_some(dir);
+        }
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.bench/survey/rules_kotlin");
+        dir.is_dir().then_some(dir)
+    }
+
+    /// JVM/Android rule names declared directly in BUILD files (not expanded macros).
+    const DECLARED_RULES: &[&str] = &[
+        "kt_jvm_library",
+        "kt_jvm_binary",
+        "kt_jvm_test",
+        "kt_jvm_import",
+        "java_library",
+        "java_binary",
+        "java_test",
+        "java_import",
+        "kt_android_library",
+        "kt_android_local_test",
+        "android_library",
+        "android_binary",
+        "android_local_test",
+    ];
+
+    fn declared_target_count(root: &Path) -> usize {
+        let mut count = 0;
+        for (_, path) in find_build_files(root) {
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            for line in strip_comments(&text).lines() {
+                let line = line.trim_start();
+                for rule in DECLARED_RULES {
+                    if let Some(rest) = line.strip_prefix(rule) {
+                        if rest.trim_start().starts_with('(') {
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    /// Every source file a target declares: literal files, expanded globs, directory srcs.
+    fn target_source_files(root: &Path, target: &RawTarget) -> Vec<PathBuf> {
+        let pkg_dir = root.join(&target.pkg);
+        let mut out = Vec::new();
+        for src in &target.srcs {
+            if is_label(src) {
+                continue;
+            }
+            let path = pkg_dir.join(src);
+            if path.is_file() {
+                if matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("kt" | "java")
+                ) {
+                    out.push(path);
+                }
+            } else if path.is_dir() {
+                for entry in WalkDir::new(&path).into_iter().flatten() {
+                    if entry.file_type().is_file()
+                        && matches!(
+                            entry.path().extension().and_then(|e| e.to_str()),
+                            Some("kt" | "java")
+                        )
+                    {
+                        out.push(entry.path().to_path_buf());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn declared_source_files(root: &Path) -> FxHashSet<PathBuf> {
+        let mut out = FxHashSet::default();
+        for (pkg, path) in find_build_files(root) {
+            for target in parse_build_file(root, &pkg, &path) {
+                out.extend(target_source_files(root, &target));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn rules_kotlin_survey_matches_build_declarations() {
+        let Some(root) = rules_kotlin_checkout() else {
+            eprintln!("rules_kotlin survey checkout absent; skipping");
+            return;
+        };
+        let mut model = discover_bazel(&root).unwrap();
+        model.finalize_graphs();
+
+        // 1. Module count is in the right ballpark of BUILD-declared targets. Macros and
+        //    `srcs`+`deps` helper rules add targets, so the parser may find more, never fewer.
+        let declared = declared_target_count(&root);
+        assert!(declared > 100, "unexpectedly few BUILD targets: {declared}");
+        assert!(
+            model.modules.len() >= declared,
+            "{} modules < {declared} declared targets",
+            model.modules.len()
+        );
+        assert!(
+            model.modules.len() <= declared * 3 / 2,
+            "{} modules far above {declared} declared targets",
+            model.modules.len()
+        );
+        assert!(
+            model
+                .modules
+                .iter()
+                .any(|m| m.gradle_path == "//examples/env_demo:env_demo"),
+            "hash-comment BUILD file was not parsed"
+        );
+
+        // 2. Negative invariant: indexed sources are a subset of the union of all `srcs`,
+        //    up to the directory granularity of `SourceSet::source_dirs`. A target that lists
+        //    `A.kt` owns the whole parent directory, so an undeclared sibling or a nested
+        //    subpackage source may be indexed; such a file must share its directory with a
+        //    declared source or live in a nested Bazel package, and the over-index must stay
+        //    under 10% (a regression that widens globs would blow this up).
+        let declared_files = declared_source_files(&root);
+        let declared_dirs: FxHashSet<&Path> =
+            declared_files.iter().filter_map(|f| f.parent()).collect();
+        let indexed = indexed_files(&model);
+        let mut undeclared = 0usize;
+        for (module, files) in &indexed {
+            for file in files {
+                if declared_files.contains(file) {
+                    continue;
+                }
+                let module = model.module(*module).unwrap();
+                let parent = file.parent().unwrap();
+                let nested_package = parent
+                    .ancestors()
+                    .take_while(|d| *d != module.dir)
+                    .any(|d| d.join("BUILD").is_file() || d.join("BUILD.bazel").is_file());
+                assert!(
+                    declared_dirs.contains(parent) || nested_package,
+                    "{} indexed source {} outside every declared srcs directory",
+                    module.gradle_path,
+                    file.display()
+                );
+                undeclared += 1;
+            }
+        }
+        let indexed_total: usize = indexed.values().map(Vec::len).sum();
+        assert!(
+            undeclared * 10 <= indexed_total,
+            "{undeclared} of {indexed_total} indexed files are not declared in any srcs"
+        );
+
+        // 3. Source dirs never escape their package (globs stop at package boundaries).
+        for module in &model.modules {
+            for dir in module.source_sets.iter().flat_map(|s| &s.source_dirs) {
+                assert!(
+                    dir.starts_with(&module.dir),
+                    "{} source dir {} escapes {}",
+                    module.gradle_path,
+                    dir.display(),
+                    module.dir.display()
+                );
+            }
+        }
+
+        // 4. Declared test rules stay test-only and none of their sources are dropped.
+        //    (File ownership is directory-granular, so a test file can share a source dir with
+        //    a main target; the guarantee validated here is the test target's own kind.)
+        let indexed_set: FxHashSet<&PathBuf> = indexed.values().flatten().collect();
+        let mut test_targets = 0usize;
+        for (pkg, path) in find_build_files(&root) {
+            for target in parse_build_file(&root, &pkg, &path) {
+                if !target.is_test_rule {
+                    continue;
+                }
+                let label = target_label(&target.pkg, &target.name);
+                let Some(module) = model.modules.iter().find(|m| m.gradle_path == label) else {
+                    continue;
+                };
+                test_targets += 1;
+                for source_set in &module.source_sets {
+                    assert_eq!(
+                        source_set.kind,
+                        SourceSetKind::Test,
+                        "{label} is not a test source set"
+                    );
+                }
+                let files = target_source_files(&root, &target);
+                assert_eq!(
+                    files.is_empty(),
+                    module.source_sets.is_empty(),
+                    "{label} source-set presence does not match its srcs"
+                );
+                for file in files {
+                    assert!(
+                        indexed_set.contains(&file),
+                        "{label} test source {} was not indexed",
+                        file.display()
+                    );
+                }
+            }
+        }
+        assert!(test_targets > 0);
+
+        // 5. Every `@maven//:artifact` label resolves to coordinates in its lock file.
+        let mut workspaces: Vec<PathBuf> = Vec::new();
+        for entry in WalkDir::new(&root).into_iter().flatten() {
+            if entry.file_type().is_file()
+                && entry.file_name() == "MODULE.bazel"
+                && entry
+                    .path()
+                    .parent()
+                    .is_some_and(|d| d.join("maven_install.json").is_file())
+            {
+                workspaces.push(entry.path().parent().unwrap().to_path_buf());
+            }
+        }
+        workspaces.sort();
+        workspaces.dedup();
+        assert!(!workspaces.is_empty(), "no maven_install workspace found");
+        let mut resolved = 0usize;
+        for workspace in &workspaces {
+            let external = ExternalIndex::load(workspace);
+            for entry in WalkDir::new(workspace).into_iter().flatten() {
+                let name = entry.file_name().to_string_lossy();
+                if !entry.file_type().is_file() || (name != "BUILD" && name != "BUILD.bazel") {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(entry.path()) else {
+                    continue;
+                };
+                for token in text.split('"') {
+                    if token.starts_with('@') && token.contains("//:") {
+                        let library = external.resolve(token).unwrap_or_else(|| {
+                            panic!("{token} in {} did not resolve", entry.path().display())
+                        });
+                        assert!(library.coordinates.is_some(), "{token}");
+                        resolved += 1;
+                    }
+                }
+            }
+        }
+        assert!(resolved > 20, "only {resolved} maven labels resolved");
+    }
+
+    #[test]
+    fn hash_comments_do_not_corrupt_identifiers() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "pkg/BUILD.bazel",
+            r#"
+# Example mentioning kt_jvm_library in a comment
+kt_jvm_library(
+    name = "lib",
+    srcs = ["A.kt"],
+    # and deps in another comment
+    deps = [],
+)
+"#,
+        );
+        write(dir.path(), "pkg/A.kt", "class A");
+        let model = discover_bazel(dir.path()).unwrap();
+        target(&model, "//pkg:lib");
     }
 }
