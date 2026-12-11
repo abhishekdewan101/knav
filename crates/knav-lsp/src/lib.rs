@@ -20,7 +20,9 @@ use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestI
 use lsp_types::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 pub use uri::{path_to_uri, uri_to_path};
@@ -33,20 +35,36 @@ struct HierarchyData {
     fqn: String,
 }
 
+/// Open buffer for a document that has no filesystem path (VS Code `untitled:`, Neovim unnamed
+/// buffers). The text is kept here and only materialized into a transient external index file
+/// when a text-only feature (completion/hover/signature help) asks for it (#320).
+#[derive(Debug, Clone)]
+struct NonFileDocument {
+    text: String,
+    language_id: String,
+}
+
 /// Core stateful LSP engine decoupled from stdio transport so both the real LSP server
 /// and automated integration/benchmark suites run the exact same code paths.
 pub struct LspEngine {
     pub index: WorkspaceIndex,
+    non_file_documents: HashMap<Uri, NonFileDocument>,
 }
 
 impl LspEngine {
     pub fn open_workspace(root: &Path, opts: BuildOptions) -> Result<Self> {
         let index = WorkspaceIndex::build(root, opts)?;
-        Ok(Self { index })
+        Ok(Self {
+            index,
+            non_file_documents: HashMap::new(),
+        })
     }
 
     pub fn from_index(index: WorkspaceIndex) -> Self {
-        Self { index }
+        Self {
+            index,
+            non_file_documents: HashMap::new(),
+        }
     }
 
     /// Build the `client/registerCapability` request for watched-file notifications.
@@ -268,16 +286,32 @@ impl LspEngine {
             if let Some(fid) = self.index.update_file(&path, &text) {
                 self.index.set_text_overlay(fid, text);
             }
+        } else {
+            // No filesystem path (`untitled:`, unnamed buffers): keep the buffer so text-only
+            // features can serve it instead of silently dropping the document (#320).
+            self.non_file_documents.insert(
+                params.text_document.uri,
+                NonFileDocument {
+                    text: params.text_document.text,
+                    language_id: params.text_document.language_id,
+                },
+            );
         }
     }
 
     pub fn handle_did_change(&mut self, params: DidChangeTextDocumentParams) {
-        let Some(path) = uri_to_path(&params.text_document.uri) else {
-            return;
-        };
         if params.content_changes.is_empty() {
             return;
         }
+        let Some(path) = uri_to_path(&params.text_document.uri) else {
+            let Some(doc) = self.non_file_documents.get_mut(&params.text_document.uri) else {
+                return;
+            };
+            for change in &params.content_changes {
+                apply_content_change(&mut doc.text, change);
+            }
+            return;
+        };
         // Incremental sync: apply each change in order to the current buffer text. A change
         // without a range is a FULL replacement and resets the buffer (FULL remains supported
         // for clients that still send whole documents).
@@ -364,7 +398,47 @@ impl LspEngine {
             } else {
                 self.index.remove_file(&path);
             }
+        } else if let Some(doc) = self.non_file_documents.remove(&params.text_document.uri) {
+            // Drop the transient external file backing this buffer, if a request materialized it.
+            if let Some(path) = self.transient_path(&params.text_document.uri, &doc.language_id) {
+                self.index.remove_file(&path);
+            }
         }
+    }
+
+    /// Extension for a transient non-file document. Only languages knav can parse get a
+    /// materialized buffer; everything else degrades to `None` instead of mis-parsing XML/JSON
+    /// scratch buffers as Kotlin.
+    fn non_file_extension(language_id: &str) -> Option<&'static str> {
+        match language_id {
+            "kotlin" | "kotlinscript" => Some("kt"),
+            "java" => Some("java"),
+            _ => None,
+        }
+    }
+
+    /// Deterministic path under the external cache dir for a non-file URI. Being under
+    /// `.knav/cache` keeps the transient index entry `is_external`, so a scratch buffer never
+    /// pollutes workspace lookup tables or becomes renameable.
+    fn transient_path(&self, uri: &Uri, language_id: &str) -> Option<PathBuf> {
+        let ext = Self::non_file_extension(language_id)?;
+        let mut hasher = DefaultHasher::new();
+        uri.as_str().hash(&mut hasher);
+        Some(
+            self.index
+                .cache_dir
+                .join("untitled")
+                .join(format!("{:016x}.{ext}", hasher.finish())),
+        )
+    }
+
+    /// Materialize (or refresh) the transient index file for a non-file URI and return its id.
+    fn sync_non_file_document(&mut self, uri: &Uri) -> Option<FileId> {
+        let (path, text) = {
+            let doc = self.non_file_documents.get(uri)?;
+            (self.transient_path(uri, &doc.language_id)?, doc.text.clone())
+        };
+        self.index.update_file(&path, &text)
     }
 
     pub fn handle_watched_files(&mut self, params: DidChangeWatchedFilesParams) {
@@ -574,7 +648,10 @@ impl LspEngine {
     pub fn handle_hover(&mut self, params: HoverParams) -> Option<Hover> {
         let uri = &params.text_document_position_params.text_document.uri;
         let position = params.text_document_position_params.position;
-        if let Some(fid) = self.resolve_file_id(uri) {
+        let file_id = self
+            .resolve_file_id(uri)
+            .or_else(|| self.sync_non_file_document(uri));
+        if let Some(fid) = file_id {
             let (line, col) = self.lsp_pos_to_utf8(fid, position);
             let info = hover_at(&self.index, fid, line, col)?;
             return Some(Hover {
@@ -892,7 +969,10 @@ impl LspEngine {
     ) -> Option<CompletionResponse> {
         let uri = &params.text_document_position.text_document.uri;
         let pos = params.text_document_position.position;
-        let result = if let Some(fid) = self.resolve_file_id(uri) {
+        let file_id = self
+            .resolve_file_id(uri)
+            .or_else(|| self.sync_non_file_document(uri));
+        let result = if let Some(fid) = file_id {
             let (line, utf8_col) = self.lsp_pos_to_utf8(fid, pos);
             let text = self.index.file_text(fid).map(|t| t.into_owned())?;
             complete_at(&self.index, fid, &text, line, utf8_col)
@@ -915,7 +995,13 @@ impl LspEngine {
         &mut self,
         params: SignatureHelpParams,
     ) -> Option<SignatureHelp> {
-        let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
+        let fid = self
+            .resolve_file_id(&params.text_document_position_params.text_document.uri)
+            .or_else(|| {
+                self.sync_non_file_document(
+                    &params.text_document_position_params.text_document.uri,
+                )
+            })?;
         let pos = params.text_document_position_params.position;
         let (line, utf8_col) = self.lsp_pos_to_utf8(fid, pos);
         let source_text = self.index.file_text(fid).map(|t| t.into_owned())?;

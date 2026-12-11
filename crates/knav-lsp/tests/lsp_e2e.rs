@@ -298,3 +298,62 @@ class LocalFeedRepo : FeedRepo { override suspend fun fetchFeed(): List<FeedItem
         _ => panic!("expected extraBadge after didChange"),
     }
 }
+
+/// #320: a scratch buffer without a `file:` URI must still receive didChange and serve
+/// completion/hover from its text instead of being silently dropped.
+#[test]
+fn e2e_non_file_uri_buffer_gets_did_change_completion_and_hover() {
+    let (_tmp, mut engine) = setup_e2e_workspace();
+    let uri: Uri = "untitled:Untitled-1".parse().unwrap();
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "kotlin".to_string(),
+            version: 1,
+            text: "package p\nfun f() { val x = 1; x. }\n".to_string(),
+        },
+    });
+    // Full-document didChange: if the notification were dropped, the buffer below would still
+    // be the old `x = 1` text and neither completion nor hover would resolve at line 2.
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: uri.clone(),
+            version: 2,
+        },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: "package p\nimport com.app.model.FeedRepo\nfun f(repo: FeedRepo) { repo. }\n"
+                .to_string(),
+        }],
+    });
+
+    let completion = engine
+        .handle_completion(CompletionParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(2, 29),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: None,
+        })
+        .expect("completion on a non-file URI");
+    let CompletionResponse::List(list) = completion else {
+        panic!("expected a completion list");
+    };
+    assert!(
+        list.items.iter().any(|i| i.label == "fetchFeed"),
+        "expected FeedRepo.fetchFeed from the edited scratch buffer: {:?}",
+        list.items.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    let hover = engine.handle_hover(HoverParams {
+        text_document_position_params: TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri },
+            position: Position::new(2, 13),
+        },
+        work_done_progress_params: Default::default(),
+    });
+    assert!(hover.is_some(), "hover on FeedRepo in a scratch buffer");
+}
