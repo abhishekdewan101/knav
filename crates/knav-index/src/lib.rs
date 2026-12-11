@@ -106,9 +106,7 @@ struct WorkspaceFileCacheRef<'a> {
 // v27: `ArgTypeHint::Named` records named-argument labels, and
 //      `ParsedFileSummary::where_bound_spans` separates `where` bounds from supertype args
 //      (#149 follow-up).
-// v28: package qualifier segments of dotted type names are no longer emitted as `TypeRef`
-//      occurrences (#234).
-const WORKSPACE_CACHE_VERSION: u32 = 28;
+const WORKSPACE_CACHE_VERSION: u32 = 27;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.

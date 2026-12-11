@@ -240,28 +240,17 @@ impl<'a> JavaCtx<'a> {
         let mut segments: Vec<(String, TextSpan)> = Vec::new();
         self.collect_scoped_type_segments(node, enclosing, &mut segments);
         let mut prefix: Vec<String> = Vec::with_capacity(segments.len());
-        let last_idx = segments.len().saturating_sub(1);
-        let mut seen_type_segment = false;
-        for (i, (name, span)) in segments.into_iter().enumerate() {
+        for (name, span) in segments {
             if !name.is_empty() {
-                // #234: leading lowercase segments (`java.util` in `java.util.ArrayList`) are
-                // package qualifiers, not type references.
-                let is_type_like = name.chars().next().map_or(false, |c| c.is_uppercase());
-                let is_package_segment = i < last_idx && !seen_type_segment && !is_type_like;
-                if is_type_like {
-                    seen_type_segment = true;
-                }
-                if !is_package_segment {
-                    self.occurrences.push(IdentOccurrence {
-                        name: (name.clone()).into(),
-                        span,
-                        kind: OccKind::TypeRef,
-                        qualifier_chain: (prefix.clone()).into(),
-                        enclosing_decl: enclosing,
-                        arg_count: None,
-                        callee_hint: None,
-                    });
-                }
+                self.occurrences.push(IdentOccurrence {
+                    name: (name.clone()).into(),
+                    span,
+                    kind: OccKind::TypeRef,
+                    qualifier_chain: (prefix.clone()).into(),
+                    enclosing_decl: enclosing,
+                    arg_count: None,
+                    callee_hint: None,
+                });
                 prefix.push(name);
             }
         }
