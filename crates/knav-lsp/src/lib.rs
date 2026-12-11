@@ -1480,6 +1480,18 @@ pub fn register_watched_files(
     Ok(())
 }
 
+/// Build the workspace index once and record the `initialize` capabilities on the engine
+/// that actually serves the session (#366).
+fn open_engine(
+    root: &Path,
+    opts: BuildOptions,
+    capabilities: ClientCapabilities,
+) -> Result<LspEngine> {
+    let mut engine = LspEngine::open_workspace(root, opts)?;
+    engine.set_client_capabilities(capabilities);
+    Ok(engine)
+}
+
 /// Run the LSP server over stdio until the client sends `shutdown` + `exit`.
 pub fn run_stdio_server(opts: BuildOptions) -> Result<()> {
     let (connection, io_threads) = Connection::stdio();
@@ -1495,11 +1507,9 @@ pub fn run_stdio_server(opts: BuildOptions) -> Result<()> {
     let root = extract_root_path(&init_params)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-    let mut engine = LspEngine::open_workspace(&root, opts)?;
-    engine.set_client_capabilities(init_params.capabilities.clone());
     eprintln!("[knav] indexing workspace {}...", root.display());
     let t0 = std::time::Instant::now();
-    let mut engine = LspEngine::open_workspace(&root, opts)?;
+    let mut engine = open_engine(&root, opts, init_params.capabilities.clone())?;
     eprintln!(
         "[knav] ready in {:.0}ms ({} modules, {} files, {} decls, {} bin classes, {} xml resources)",
         t0.elapsed().as_secs_f64() * 1000.0,
@@ -1985,5 +1995,72 @@ fn decl_kind_to_lsp(kind: DeclKind) -> SymbolKind {
         DeclKind::Property => SymbolKind::PROPERTY,
         DeclKind::Field => SymbolKind::FIELD,
         DeclKind::Constructor => SymbolKind::CONSTRUCTOR,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_opts() -> BuildOptions {
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        }
+    }
+
+    fn test_workspace() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let kt = root.join("app/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")").unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            "android { namespace = \"com.ex\" }",
+        )
+        .unwrap();
+        std::fs::write(
+            kt.join("Repo.kt"),
+            "package com.ex\nclass Repo {\n    fun fetch() {}\n}\n",
+        )
+        .unwrap();
+        tmp
+    }
+
+    /// #366: the engine that serves the session must carry the `initialize` capabilities
+    /// (the stdio setup used to record them on a discarded engine).
+    #[test]
+    fn open_engine_keeps_initialize_capabilities_for_document_symbol() {
+        let tmp = test_workspace();
+        let capabilities = ClientCapabilities {
+            text_document: Some(TextDocumentClientCapabilities {
+                document_symbol: Some(DocumentSymbolClientCapabilities {
+                    hierarchical_document_symbol_support: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut engine = open_engine(tmp.path(), test_opts(), capabilities).unwrap();
+        let path = std::fs::canonicalize(
+            tmp.path().join("app/src/main/kotlin/com/ex/Repo.kt"),
+        )
+        .unwrap();
+        let response = engine
+            .handle_document_symbol(DocumentSymbolParams {
+                text_document: TextDocumentIdentifier {
+                    uri: path_to_uri(&path).unwrap(),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .unwrap();
+        assert!(
+            matches!(response, DocumentSymbolResponse::Nested(_)),
+            "hierarchical capability must survive engine construction: {response:?}"
+        );
     }
 }
