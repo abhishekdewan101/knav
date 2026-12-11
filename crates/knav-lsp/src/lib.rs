@@ -2003,7 +2003,7 @@ fn decl_kind_to_lsp(kind: DeclKind) -> SymbolKind {
         DeclKind::EnumClass => SymbolKind::ENUM,
         DeclKind::EnumEntry => SymbolKind::ENUM_MEMBER,
         DeclKind::AnnotationClass => SymbolKind::INTERFACE,
-        DeclKind::TypeAlias => SymbolKind::TYPE_PARAMETER,
+        DeclKind::TypeAlias => SymbolKind::CLASS,
         DeclKind::Function => SymbolKind::FUNCTION,
         DeclKind::Property => SymbolKind::PROPERTY,
         DeclKind::Field => SymbolKind::FIELD,
@@ -2075,5 +2075,12 @@ mod tests {
             matches!(response, DocumentSymbolResponse::Nested(_)),
             "hierarchical capability must survive engine construction: {response:?}"
         );
+    }
+
+    /// #368: LSP has no dedicated type-alias kind; a typealias is a type, not a `<T>`
+    /// type parameter.
+    #[test]
+    fn typealias_maps_to_a_type_symbol_kind() {
+        assert_eq!(decl_kind_to_lsp(DeclKind::TypeAlias), SymbolKind::CLASS);
     }
 }
