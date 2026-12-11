@@ -273,6 +273,7 @@ impl CompletionRankStats {
     }
 
     /// Queries found at ranks 2..=5: the size of the top1-vs-top5 gap.
+    #[cfg(test)]
     pub fn rank_misses(&self) -> usize {
         self.rank_histogram[1..].iter().sum()
     }
