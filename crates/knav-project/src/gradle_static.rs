@@ -53,6 +53,8 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     // Top-level string constants declared in `buildSrc`/`build-logic` (e.g.
     // `const val APP_ID = "org.example.app"`) are commonly used as Android namespaces.
     let build_constants = discover_build_constants(root);
+    // Project properties (`GROUP`, interpolated dependency versions, ...).
+    let gradle_properties = read_gradle_properties(root);
 
     // Parse every module's build.gradle(.kts), AndroidManifest.xml, and source roots in parallel.
     let parsed: Vec<(
@@ -78,6 +80,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
                 &convention_plugins,
                 &convention_artifacts,
                 &build_constants,
+                &gradle_properties,
                 root_group.as_deref(),
             )
         })
@@ -830,6 +833,7 @@ fn parse_module(
     convention_plugins: &FxHashMap<String, Vec<(String, bool)>>,
     convention_artifacts: &FxHashMap<String, GeneratedArtifacts>,
     build_constants: &FxHashMap<String, String>,
+    gradle_properties: &FxHashMap<String, String>,
     root_group: Option<&str>,
 ) -> (
     ModuleInfo,
@@ -889,6 +893,7 @@ fn parse_module(
                 normalized_to_id,
                 catalog,
                 build_constants,
+                gradle_properties,
                 &mut deps_set,
                 &mut coords,
             );
@@ -944,6 +949,7 @@ fn parse_module(
                     normalized_to_id,
                     catalog,
                     build_constants,
+                    gradle_properties,
                     &mut deps_set,
                     &mut coords,
                 );
@@ -1161,7 +1167,8 @@ fn collect_dependency_coords(
     accessor_to_id: &FxHashMap<String, ModuleId>,
     normalized_to_id: &FxHashMap<String, ModuleId>,
     catalog: &VersionCatalog,
-    _build_constants: &FxHashMap<String, String>,
+    build_constants: &FxHashMap<String, String>,
+    gradle_properties: &FxHashMap<String, String>,
     deps_set: &mut FxHashMap<(ModuleId, bool), bool>,
     coords: &mut Vec<(String, String, Option<String>)>,
 ) {
@@ -1243,15 +1250,94 @@ fn collect_dependency_coords(
         ));
     }
 
-    // Direct string Maven coordinates: implementation("group:name:ver"), or
-    // version-less "group:name" for BOM-managed / workspace-published artifacts.
+    // Direct string Maven coordinates: implementation("group:name:ver"), or version-less
+    // "group:name" for BOM-managed / workspace-published artifacts. Interpolated versions are
+    // resolved from the catalog/properties when possible, otherwise kept version-less.
     for cap in regex_dep_maven().captures_iter(text) {
-        coords.push((
-            cap[1].to_string(),
-            cap[2].to_string(),
-            cap.get(3).map(|m| m.as_str().to_string()),
-        ));
+        let version = cap.get(3).and_then(|m| {
+            resolve_dependency_version(
+                m.as_str(),
+                catalog,
+                build_constants,
+                gradle_properties,
+            )
+        });
+        coords.push((cap[1].to_string(), cap[2].to_string(), version));
     }
+}
+
+/// Resolve a Gradle dependency version expression: string literals plus `$name` /
+/// `${libs.versions.name.get()}` interpolations. Returns `None` when any part is unknown.
+fn resolve_dependency_version(
+    expr: &str,
+    catalog: &VersionCatalog,
+    build_constants: &FxHashMap<String, String>,
+    gradle_properties: &FxHashMap<String, String>,
+) -> Option<String> {
+    let bytes = expr.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                let close = expr[i + 2..].find('}')? + i + 2;
+                out.push_str(&resolve_version_token(
+                    &expr[i + 2..close],
+                    catalog,
+                    build_constants,
+                    gradle_properties,
+                )?);
+                i = close + 1;
+            } else {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric()
+                        || bytes[end] == b'_'
+                        || bytes[end] == b'.')
+                {
+                    end += 1;
+                }
+                if end == start {
+                    return None;
+                }
+                out.push_str(&resolve_version_token(
+                    &expr[start..end],
+                    catalog,
+                    build_constants,
+                    gradle_properties,
+                )?);
+                i = end;
+            }
+        } else if bytes[i].is_ascii() {
+            out.push(bytes[i] as char);
+            i += 1;
+        } else {
+            return None;
+        }
+    }
+    // Maven classifiers (`1.2.3:runtime`) are not part of the version.
+    let version = out.split(':').next().unwrap_or_default().trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+fn resolve_version_token(
+    token: &str,
+    catalog: &VersionCatalog,
+    build_constants: &FxHashMap<String, String>,
+    gradle_properties: &FxHashMap<String, String>,
+) -> Option<String> {
+    let token = token.trim();
+    let token = token.strip_suffix(".get()").unwrap_or(token);
+    if let Some(rest) = token.strip_prefix("libs.versions.") {
+        let name = rest.split('.').next().unwrap_or(rest);
+        return catalog.versions.get(name).cloned();
+    }
+    let simple = token.rsplit('.').next().unwrap_or(token);
+    build_constants
+        .get(simple)
+        .or_else(|| gradle_properties.get(simple))
+        .cloned()
 }
 
 fn resolve_gradle_script_expr(expr: &str, module_dir: &Path, root: &Path) -> Option<PathBuf> {
@@ -3189,10 +3275,7 @@ fn regex_dep_libs() -> &'static Regex {
 fn regex_dep_maven() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(
-            r#"["']([A-Za-z0-9_.\-]+):([A-Za-z0-9_.\-]+)(?::([A-Za-z0-9_.\-+]+))?["']"#,
-        )
-        .unwrap()
+        Regex::new(r#"["']([A-Za-z0-9_.\-]+):([A-Za-z0-9_.\-]+)(?::([^"'\s]*))?["']"#).unwrap()
     })
 }
 
@@ -3327,6 +3410,7 @@ mod tests {
         gradle_path: &str,
         catalog: &VersionCatalog,
         build_constants: &FxHashMap<String, String>,
+        gradle_properties: &FxHashMap<String, String>,
         projects: &[(&str, ModuleId)],
     ) -> (ModuleInfo, Vec<(String, String, Option<String>)>) {
         let mut path_to_id: FxHashMap<String, ModuleId> = FxHashMap::default();
@@ -3348,6 +3432,7 @@ mod tests {
             &FxHashMap::default(),
             &FxHashMap::default(),
             build_constants,
+            gradle_properties,
             None,
         );
         (module, coords)
@@ -4969,6 +5054,7 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
             ":app",
             &catalog,
             &FxHashMap::default(),
+            &FxHashMap::default(),
             &[],
         );
         for artifact in ["kotlin-test", "kotlin-reflect", "kotlin-test-junit5"] {
@@ -5020,6 +5106,7 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
             ":app",
             &catalog,
             &FxHashMap::default(),
+            &FxHashMap::default(),
             &[(":lint-rules", ModuleId(1))],
         );
         assert!(
@@ -5037,5 +5124,61 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
         );
     }
 
+    /// #329: interpolated versions resolve from the catalog/build constants/Gradle properties,
+    /// and an unresolvable version keeps the `group:artifact` coordinate version-less.
+    #[test]
+    fn interpolated_dependency_versions_are_resolved_or_kept_versionless() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::write(
+            root.join("gradle/libs.versions.toml"),
+            "[versions]\njacoco = \"0.8.12\"\nkotlin = \"2.0.21\"\n",
+        )
+        .unwrap();
+        let module = root.join("app");
+        std::fs::create_dir_all(module.join("src/main/kotlin")).unwrap();
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            dependencies {
+                api("io.arrow-kt:arrow-platform:${version}")
+                jacocoAgentRuntime("org.jacoco:org.jacoco.agent:${libs.versions.jacoco.get()}:runtime")
+                compileOnly("com.android.tools.lint:lint-api:$lint_version")
+                classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:${libs.versions.kotlin.get()}")
+                implementation("com.ex:unresolved:$unknown")
+            }
+            "#,
+        )
+        .unwrap();
 
+        let catalog = parse_version_catalogs(root);
+        let mut constants = FxHashMap::default();
+        constants.insert("version".to_string(), "1.2.3".to_string());
+        let mut properties = FxHashMap::default();
+        properties.insert("lint_version".to_string(), "31.0.0".to_string());
+        let (_, coords) = parse_module_deps(
+            root,
+            &module,
+            ":app",
+            &catalog,
+            &constants,
+            &properties,
+            &[],
+        );
+        let coord = |artifact: &str| {
+            coords
+                .iter()
+                .find(|(_, a, _)| a == artifact)
+                .map(|(_, _, v)| v.clone())
+        };
+        assert_eq!(coord("arrow-platform"), Some(Some("1.2.3".to_string())));
+        assert_eq!(coord("org.jacoco.agent"), Some(Some("0.8.12".to_string())));
+        assert_eq!(coord("lint-api"), Some(Some("31.0.0".to_string())));
+        assert_eq!(
+            coord("kotlin-gradle-plugin"),
+            Some(Some("2.0.21".to_string()))
+        );
+        assert_eq!(coord("unresolved"), Some(None));
+    }
 }
