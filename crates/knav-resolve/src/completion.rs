@@ -57,6 +57,25 @@ pub struct CompletionCandidate {
     pub auto_import: Option<AutoImportEdit>,
 }
 
+impl CompletionCandidate {
+    /// Canonical, lexicographically sortable encoding of the exact comparator key used by
+    /// `CandidateCollector::finish` (priority, auto-import tier, label length, lowercase label,
+    /// original label). The LSP emits this as `sortText`, so a client that sorts by `sortText`
+    /// cannot reorder what knav already ranked.
+    pub fn sort_key(&self) -> String {
+        let lower = self.label.to_lowercase();
+        format!(
+            "{:03}{}{:05}{:05}{}{}",
+            self.sort_priority,
+            u8::from(self.auto_import.is_some()),
+            self.label.len(),
+            lower.len(),
+            lower,
+            self.label
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CompletionResult {
     pub is_incomplete: bool,
@@ -5947,5 +5966,47 @@ mod lexer_tests {
             find_matching_open_backward(src.as_bytes(), src.len() - 1, b'(', b')'),
             Some(expect)
         );
+    }
+}
+
+#[cfg(test)]
+mod ranking_tests {
+    use super::*;
+
+    fn cand(label: &str, priority: u8, auto_import: bool, deprecated: bool) -> CompletionCandidate {
+        CompletionCandidate {
+            label: label.to_string(),
+            kind: CompletionKind::Function,
+            detail: None,
+            documentation: None,
+            sort_priority: priority,
+            insert_text: None,
+            is_snippet: false,
+            is_deprecated: deprecated,
+            auto_import: auto_import.then(|| AutoImportEdit {
+                fqn: format!("pkg.{label}"),
+                insert_line: 1,
+                insert_text: format!("import pkg.{label}"),
+            }),
+        }
+    }
+
+    #[test]
+    fn lsp_sort_key_matches_finish_order() {
+        let mut c = CandidateCollector::new(100, "si".to_string(), None);
+        // `size` (len 4) and `single` (len 6) tie on match rank and priority.
+        c.push(cand("size", 1, false, false));
+        c.push(cand("single", 1, false, false));
+        // Equal priority/length: in-scope beats auto-import.
+        c.push(cand("sizing", 1, false, false));
+        c.push(cand("sizzle", 1, true, false));
+        let items = c.finish().items;
+        let labels: Vec<String> = items.iter().map(|i| i.label.clone()).collect();
+        assert_eq!(labels, ["size", "single", "sizing", "sizzle"]);
+
+        let mut by_key = items;
+        by_key.sort_by_cached_key(|i| i.sort_key());
+        let key_labels: Vec<String> = by_key.iter().map(|i| i.label.clone()).collect();
+        assert_eq!(labels, key_labels);
     }
 }
