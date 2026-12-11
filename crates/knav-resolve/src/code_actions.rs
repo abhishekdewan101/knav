@@ -1605,16 +1605,77 @@ fn resolved_target_matches_import(
     }
 }
 
+/// Names referenced from KDoc `[Link]` / Javadoc `{@link Link}` documentation. Comment text is
+/// never an `IdentOccurrence`, so import hygiene has to consult the doc blocks directly (#294).
+fn doc_referenced_names(source_text: &str) -> FxHashSet<String> {
+    let mut out = FxHashSet::default();
+    let mut rest = source_text;
+    while let Some(start) = rest.find("/**") {
+        let after = &rest[start + 3..];
+        let Some(end) = after.find("*/") else {
+            break;
+        };
+        collect_doc_refs(&after[..end], &mut out);
+        rest = &after[end + 2..];
+    }
+    out
+}
+
+fn collect_doc_refs(doc: &str, out: &mut FxHashSet<String>) {
+    // KDoc: `[Widget]`, `[Widget.member]`, `[label][Widget]`.
+    let mut rest = doc;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(']') else {
+            break;
+        };
+        insert_doc_target_idents(&after[..close], out);
+        rest = &after[close + 1..];
+    }
+    // Javadoc: `{@link Widget}` / `{@linkplain Widget#member}`.
+    for tag in ["{@link", "{@linkplain"] {
+        let mut rest = doc;
+        while let Some(open) = rest.find(tag) {
+            let after = &rest[open + tag.len()..];
+            let Some(close) = after.find('}') else {
+                break;
+            };
+            insert_doc_target_idents(&after[..close], out);
+            rest = &after[close + 1..];
+        }
+    }
+}
+
+fn insert_doc_target_idents(target: &str, out: &mut FxHashSet<String>) {
+    let mut cur = String::new();
+    for c in target.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            cur.push(c);
+        } else if !cur.is_empty() {
+            out.insert(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.insert(cur);
+    }
+}
+
 /// An import is unused when its bound name has no occurrence in the file that resolves back to
-/// it. Wildcard, operator and unresolvable imports are kept conservatively (#209).
-fn import_is_unused(idx: &WorkspaceIndex, file_id: FileId, imp: &ImportDecl) -> bool {
+/// it. Wildcard, operator, unresolvable and doc-referenced imports are kept conservatively (#209,
+/// #294).
+fn import_is_unused(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    imp: &ImportDecl,
+    doc_refs: &FxHashSet<String>,
+) -> bool {
     if imp.is_wildcard {
         return false;
     }
     let Some(name) = import_binding_name(imp) else {
         return false;
     };
-    if is_operator_like_import_name(name) {
+    if is_operator_like_import_name(name) || doc_refs.contains(name) {
         return false;
     }
     let file = idx.file(file_id);
@@ -1635,11 +1696,12 @@ fn import_is_unused(idx: &WorkspaceIndex, file_id: FileId, imp: &ImportDecl) -> 
     true
 }
 
-fn unused_import_indices(idx: &WorkspaceIndex, file_id: FileId) -> FxHashSet<usize> {
+fn unused_import_indices(idx: &WorkspaceIndex, file_id: FileId, source_text: &str) -> FxHashSet<usize> {
     let file = idx.file(file_id);
+    let doc_refs = doc_referenced_names(source_text);
     let mut out = FxHashSet::default();
     for (i, imp) in file.summary.imports.iter().enumerate() {
-        if import_is_unused(idx, file_id, imp) {
+        if import_is_unused(idx, file_id, imp, &doc_refs) {
             out.insert(i);
         }
     }
@@ -1680,7 +1742,7 @@ fn collect_import_hygiene_actions(
     if imports.is_empty() {
         return;
     }
-    let unused = unused_import_indices(idx, file_id);
+    let unused = unused_import_indices(idx, file_id, source_text);
 
     // Per-import quickfix when the cursor sits on an unused import line.
     for (i, imp) in imports.iter().enumerate() {

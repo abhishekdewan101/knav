@@ -9771,6 +9771,40 @@ class Impl : Base<String>() {
         );
     }
 
+    /// #294: KDoc `[Widget]` and Javadoc `{@link Widget}` references are usages, so organize
+    /// imports must keep the import that resolves them (and still drop a truly unused one).
+    #[test]
+    fn code_actions_organize_imports_keeps_doc_referenced_imports() {
+        let kt = "package p\n\nimport p.model.Widget\nimport p.unused.X\n\n/** Renders a [Widget]. */\nfun render() = Unit\n";
+        let java = "package p;\n\nimport p.model.Widget;\nimport p.unused.X;\n\n/** Renders a {@link Widget}. */\nclass Screen {}\n";
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/p/Screen.kt", kt),
+            ("app/src/main/java/p/Screen.java", java),
+            ("app/src/main/kotlin/p/model/Widget.kt", "package p.model\nclass Widget\n"),
+        ]);
+
+        for (rel, src) in [
+            ("app/src/main/kotlin/p/Screen.kt", kt),
+            ("app/src/main/java/p/Screen.java", java),
+        ] {
+            let fid = idx.file_id_for_path(&tmp.path().join(rel)).unwrap();
+            let actions = crate::code_actions_at(&idx, fid, src, 0, 0);
+            let organize = actions
+                .iter()
+                .find(|a| a.title == "Organize imports")
+                .unwrap_or_else(|| panic!("expected Organize imports for {rel}: {actions:?}"));
+            let applied = apply_code_action_edits(src, &organize.edits);
+            assert!(
+                applied.contains("p.model.Widget"),
+                "doc-referenced import must be kept in {rel}: {applied}"
+            );
+            assert!(
+                !applied.contains("p.unused.X"),
+                "truly unused import must still be removed in {rel}: {applied}"
+            );
+        }
+    }
+
     /// #249: safe delete removes a declaration (and its whole line block) when nothing references it.
     #[test]
     fn code_actions_safe_delete_unreferenced_declaration() {
