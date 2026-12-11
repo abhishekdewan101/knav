@@ -9945,7 +9945,7 @@ fn completion_override_substitutes_generic_supertype_arguments() {
         .unwrap_or_else(|| panic!("compare missing: {:?}", labels(&items)));
     let ins = item.insert_text.as_deref().unwrap_or("");
     assert!(
-        ins.contains("a: String") && ins.contains("b: String"),
+        ins.contains("String a") && ins.contains("String b"),
         "binary override stub did not substitute Comparator<String>: {ins:?}"
     );
 }

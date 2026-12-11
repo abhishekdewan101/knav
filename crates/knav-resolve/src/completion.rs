@@ -100,6 +100,10 @@ enum CursorContext {
     Annotation {
         prefix: String,
     },
+    /// Label position after `@` in `return@`, `break@`, `continue@`, `this@`, `super@` (#350).
+    Label {
+        prefix: String,
+    },
     Override {
         filter: OverrideFilter,
         has_suspend: bool,
@@ -186,7 +190,10 @@ pub fn complete_at(
 
     let enclosing = find_enclosing_decl_at_or_before(file, cursor_byte, line);
     let import_anchor = compute_import_anchor(source_text, file.summary.language);
-    let ctx = classify_cursor_context(source_text, cursor_byte, file.summary.language);
+    // Lex the prefix once per request and share the mask with every scanner below (#346).
+    let code_mask = optional_code_mask(&source_text.as_bytes()[..cursor_byte as usize]);
+    let code_mask = code_mask.as_deref();
+    let ctx = classify_cursor_context(source_text, cursor_byte, file.summary.language, code_mask);
 
     let active_query = match &ctx {
         CursorContext::Import { typed_path } => typed_path
@@ -195,6 +202,7 @@ pub fn complete_at(
             .unwrap_or(typed_path.as_str())
             .to_string(),
         CursorContext::Annotation { prefix } => prefix.clone(),
+        CursorContext::Label { prefix } => prefix.clone(),
         CursorContext::Override { prefix, .. } => prefix.clone(),
         CursorContext::Member { prefix, .. } => prefix.clone(),
         CursorContext::TypePosition { prefix, .. } => prefix.clone(),
@@ -220,6 +228,15 @@ pub fn complete_at(
                 &mut collector,
             );
         }
+        CursorContext::Label { prefix } => {
+            complete_labels(
+                &file.summary,
+                source_text,
+                cursor_byte,
+                &prefix,
+                &mut collector,
+            );
+        }
         CursorContext::Override {
             filter,
             has_suspend,
@@ -234,6 +251,7 @@ pub fn complete_at(
                 filter,
                 has_suspend,
                 &prefix,
+                file.summary.language,
                 &mut collector,
             );
         }
@@ -259,6 +277,7 @@ pub fn complete_at(
                     &prefix,
                     is_callable_ref,
                     &import_anchor,
+                    code_mask,
                     &mut collector,
                 );
             }
@@ -301,6 +320,7 @@ pub fn complete_at(
                 cursor_byte,
                 &prefix,
                 &import_anchor,
+                code_mask,
                 &mut collector,
             );
         }
@@ -917,10 +937,34 @@ fn needs_code_mask(bytes: &[u8]) -> bool {
     bytes.iter().any(|&b| matches!(b, b'"' | b'\'' | b'/'))
 }
 
+// Test-only counter proving a completion request lexes the prefix once (#346).
+#[cfg(test)]
+thread_local! {
+    static CODE_MASK_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_code_mask_calls() {
+    CODE_MASK_CALLS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+fn code_mask_calls() -> usize {
+    CODE_MASK_CALLS.with(|c| c.get())
+}
+
+/// Code mask for `bytes`, or `None` when the slice has no strings/comments so every byte is code.
+/// Callers that scan the same prefix repeatedly should compute this once and pass it down (#346).
+fn optional_code_mask(bytes: &[u8]) -> Option<Vec<bool>> {
+    needs_code_mask(bytes).then(|| code_mask(bytes))
+}
+
 /// Marks bytes that are executable code (outside comments, strings and char literals).
 /// Kotlin `${...}` string templates are code: the template braces are balanced and nested
 /// strings, chars and comments inside the template are masked normally (#325).
 fn code_mask(bytes: &[u8]) -> Vec<bool> {
+    #[cfg(test)]
+    CODE_MASK_CALLS.with(|c| c.set(c.get() + 1));
     let mut mask = vec![true; bytes.len()];
     let mut i = 0usize;
     mask_code(bytes, &mut mask, &mut i, false);
@@ -1085,9 +1129,15 @@ fn identifier_around(text: &str, cursor_byte: u32) -> Option<String> {
     Some(text[start..stop].to_string())
 }
 
-fn classify_cursor_context(text: &str, cursor_byte: u32, lang: SourceLanguage) -> CursorContext {
+fn classify_cursor_context(
+    text: &str,
+    cursor_byte: u32,
+    lang: SourceLanguage,
+    code_mask: Option<&[bool]>,
+) -> CursorContext {
     let end = (cursor_byte as usize).min(text.len());
     let before = &text[..end];
+    let mask = code_mask.filter(|m| m.len() >= end).map(|m| &m[..end]);
     let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
     let line_before = &before[line_start..];
     let trimmed_line = line_before.trim_start();
@@ -1133,6 +1183,17 @@ fn classify_cursor_context(text: &str, cursor_byte: u32, lang: SourceLanguage) -
 
     // 2. Annotation (`@Comp` or `@get:Comp`)
     if prefix_start > 0 && bytes[prefix_start - 1] == b'@' {
+        // `return@`, `break@`, `continue@`, `this@`, `super@` take a label, not an annotation (#350).
+        let mut kw_start = prefix_start - 1;
+        while kw_start > 0 && is_ident_byte(bytes[kw_start - 1]) {
+            kw_start -= 1;
+        }
+        if matches!(
+            &before[kw_start..prefix_start - 1],
+            "return" | "break" | "continue" | "this" | "super"
+        ) {
+            return CursorContext::Label { prefix };
+        }
         return CursorContext::Annotation { prefix };
     }
     if prefix_start > 1 && bytes[prefix_start - 1] == b':' {
@@ -1150,7 +1211,7 @@ fn classify_cursor_context(text: &str, cursor_byte: u32, lang: SourceLanguage) -
 
     // 3. Callable reference (`Foo::bar` or `::top`)
     if p >= 2 && bytes[p - 1] == b':' && bytes[p - 2] == b':' {
-        let chain = scan_qualifier_chain_backward(before, p - 2);
+        let chain = scan_qualifier_chain_backward_masked(before, p - 2, mask);
         if !chain.is_empty() {
             return CursorContext::Member {
                 qualifier_chain: chain,
@@ -1167,7 +1228,7 @@ fn classify_cursor_context(text: &str, cursor_byte: u32, lang: SourceLanguage) -
         } else {
             p - 1
         };
-        let chain = scan_qualifier_chain_backward(before, dot_pos);
+        let chain = scan_qualifier_chain_backward_masked(before, dot_pos, mask);
         if !chain.is_empty() {
             return CursorContext::Member {
                 qualifier_chain: chain,
@@ -1186,7 +1247,7 @@ fn classify_cursor_context(text: &str, cursor_byte: u32, lang: SourceLanguage) -
     }
 
     // 5. Unqualified identifier (possibly inside a call's named-argument position)
-    let call_arg_context = detect_call_arg_context(before, prefix_start);
+    let call_arg_context = detect_call_arg_context_masked(before, prefix_start, mask);
     CursorContext::Identifier {
         prefix,
         call_arg_context,
@@ -1197,7 +1258,16 @@ fn classify_cursor_context(text: &str, cursor_byte: u32, lang: SourceLanguage) -
 /// (e.g. `Modifier.padding(8.dp)` -> `["Modifier", "padding"]`,
 /// `new Request.Builder().url(u)` -> `["Request", "Builder()", "url"]`,
 /// `this@Outer` -> `["this@Outer"]`, `super<Base>` -> `["super<Base>"]`).
-pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec<String> {
+pub(crate) fn scan_qualifier_chain_backward(before: &str, pos: usize) -> Vec<String> {
+    scan_qualifier_chain_backward_masked(before, pos, None)
+}
+
+/// [`scan_qualifier_chain_backward`] reusing a code mask aligned with `before` (#346).
+fn scan_qualifier_chain_backward_masked(
+    before: &str,
+    mut pos: usize,
+    mask: Option<&[bool]>,
+) -> Vec<String> {
     let bytes = before.as_bytes();
     let mut rev_segments: Vec<String> = Vec::new();
 
@@ -1277,7 +1347,8 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
         }
         // Skip trailing lambda `{ ... }` (e.g. `u.apply { }.name`)
         if pos > 0 && bytes[pos - 1] == b'}' {
-            if let Some(open) = find_matching_open_backward(bytes, pos - 1, b'{', b'}') {
+            if let Some(open) = find_matching_open_backward_masked(bytes, pos - 1, b'{', b'}', mask)
+            {
                 pos = open;
                 while pos > 0 && bytes[pos - 1].is_ascii_whitespace() {
                     pos -= 1;
@@ -1289,7 +1360,8 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
         // Track & skip balanced call arguments `(...)`
         let mut had_call_parens = false;
         if pos > 0 && bytes[pos - 1] == b')' {
-            if let Some(open) = find_matching_open_backward(bytes, pos - 1, b'(', b')') {
+            if let Some(open) = find_matching_open_backward_masked(bytes, pos - 1, b'(', b')', mask)
+            {
                 // Check if this is a parenthesized expression `(expr)` (nothing ident-like before `(`)
                 let mut before_paren = open;
                 while before_paren > 0 && bytes[before_paren - 1].is_ascii_whitespace() {
@@ -1305,6 +1377,12 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
                     let inner = before[open + 1..pos - 1].trim();
                     if let Some(cast_ty) = extract_kotlin_cast_type(inner) {
                         rev_segments.push(format!("(as:{cast_ty})"));
+                    } else if let Some((_, rhs)) = split_top_level_elvis(inner) {
+                        // `(a ?: b).` : the receiver is the Elvis right-hand side expression (#349).
+                        let rhs_chain = scan_qualifier_chain_backward_masked(rhs, rhs.len(), mask);
+                        for seg in rhs_chain.into_iter().rev() {
+                            rev_segments.push(seg);
+                        }
                     }
                     break;
                 }
@@ -1314,7 +1392,8 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
         }
         // Skip balanced indexing `[...]`
         while pos > 0 && bytes[pos - 1] == b']' {
-            if let Some(open) = find_matching_open_backward(bytes, pos - 1, b'[', b']') {
+            if let Some(open) = find_matching_open_backward_masked(bytes, pos - 1, b'[', b']', mask)
+            {
                 pos = open;
                 while pos > 0 && bytes[pos - 1].is_ascii_whitespace() {
                     pos -= 1;
@@ -1326,7 +1405,8 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
         // Check `super<Type>` or generic type args `Foo<Int>`
         let mut super_angle: Option<String> = None;
         if pos > 0 && bytes[pos - 1] == b'>' {
-            if let Some(open) = find_matching_open_backward(bytes, pos - 1, b'<', b'>') {
+            if let Some(open) = find_matching_open_backward_masked(bytes, pos - 1, b'<', b'>', mask)
+            {
                 let inner = before[open + 1..pos - 1].trim().to_string();
                 let mut before_lt = open;
                 while before_lt > 0 && bytes[before_lt - 1].is_ascii_whitespace() {
@@ -1428,22 +1508,72 @@ pub(crate) fn scan_qualifier_chain_backward(before: &str, mut pos: usize) -> Vec
     rev_segments
 }
 
+/// Split `expr` at its last top-level Elvis operator `?:` (`a ?: b ?: c` -> (`a ?: b`, `c`)).
+/// Used to treat `(a ?: b).` as a receiver rooted at the fallback expression (#349).
+fn split_top_level_elvis(expr: &str) -> Option<(&str, &str)> {
+    let bytes = expr.as_bytes();
+    let mut depth = 0i32;
+    let mut last = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'?' if depth == 0 && bytes.get(i + 1) == Some(&b':') => {
+                last = Some(i);
+                i += 1;
+            }
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != q {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    last.map(|i| (&expr[..i], expr[i + 2..].trim_start()))
+}
+
 fn find_matching_open_backward(
     bytes: &[u8],
     close_pos: usize,
     open: u8,
     close: u8,
 ) -> Option<usize> {
+    find_matching_open_backward_masked(bytes, close_pos, open, close, None)
+}
+
+/// [`find_matching_open_backward`] reusing a code mask aligned with `bytes` (computed once per
+/// request by the caller). `None` falls back to building the mask for this slice.
+fn find_matching_open_backward_masked(
+    bytes: &[u8],
+    close_pos: usize,
+    open: u8,
+    close: u8,
+    mask: Option<&[bool]>,
+) -> Option<usize> {
     if bytes.is_empty() || close_pos >= bytes.len() {
         return None;
     }
     // Ignore brackets that live inside strings, char literals or comments.
     let slice = &bytes[..=close_pos];
-    let mask = needs_code_mask(slice).then(|| code_mask(slice));
+    let owned;
+    let mask = match mask {
+        Some(m) if m.len() > close_pos => Some(&m[..=close_pos]),
+        _ => {
+            owned = optional_code_mask(slice);
+            owned.as_deref()
+        }
+    };
     let mut depth = 0i32;
     let mut i = close_pos;
     loop {
-        if mask.as_ref().map_or(true, |m| m[i]) {
+        if mask.map_or(true, |m| m[i]) {
             if bytes[i] == close {
                 depth += 1;
             } else if bytes[i] == open {
@@ -1461,10 +1591,27 @@ fn find_matching_open_backward(
 }
 
 /// Detect whether cursor is in a Kotlin named-argument position: `callee(foo = 1, pre<cursor>)`
+#[cfg(test)]
 fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgContext> {
+    detect_call_arg_context_masked(before, prefix_start, None)
+}
+
+/// [`detect_call_arg_context`] reusing a code mask aligned with `before` (#346).
+fn detect_call_arg_context_masked(
+    before: &str,
+    prefix_start: usize,
+    mask: Option<&[bool]>,
+) -> Option<CallArgContext> {
     let bytes = before.as_bytes();
     let limit = prefix_start.min(bytes.len());
-    let mask = needs_code_mask(&bytes[..limit]).then(|| code_mask(&bytes[..limit]));
+    let owned;
+    let mask = match mask {
+        Some(m) if m.len() >= limit => Some(&m[..limit]),
+        _ => {
+            owned = optional_code_mask(&bytes[..limit]);
+            owned.as_deref()
+        }
+    };
     let mut depth_paren = 0i32;
     let mut depth_brace = 0i32;
     let mut depth_bracket = 0i32;
@@ -1474,7 +1621,7 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
 
     while i > 0 {
         i -= 1;
-        if !mask.as_ref().map_or(true, |m| m[i]) {
+        if !mask.map_or(true, |m| m[i]) {
             continue;
         }
         let b = bytes[i];
@@ -1499,7 +1646,7 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
                     if seen_eq_in_cur_arg || cur_arg_has_other_tokens {
                         return None;
                     }
-                    let callee_chain = scan_qualifier_chain_backward(before, i);
+                    let callee_chain = scan_qualifier_chain_backward_masked(before, i, mask);
                     if callee_chain.is_empty() {
                         return None;
                     }
@@ -1514,6 +1661,7 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
                     return Some(build_call_arg_context(
                         callee_chain,
                         &before[i + 1..prefix_start],
+                        mask.map(|m| &m[i + 1..prefix_start]),
                     ));
                 }
                 depth_paren -= 1;
@@ -1525,7 +1673,7 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
                 // Keep scanning backward to find the enclosing `(`
                 while i > 0 {
                     i -= 1;
-                    if !mask.as_ref().map_or(true, |m| m[i]) {
+                    if !mask.map_or(true, |m| m[i]) {
                         continue;
                     }
                     match bytes[i] {
@@ -1546,7 +1694,8 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
                         }
                         b'(' => {
                             if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 {
-                                let callee_chain = scan_qualifier_chain_backward(before, i);
+                                let callee_chain =
+                                    scan_qualifier_chain_backward_masked(before, i, mask);
                                 if callee_chain.is_empty() {
                                     return None;
                                 }
@@ -1560,6 +1709,7 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
                                 return Some(build_call_arg_context(
                                     callee_chain,
                                     &before[i + 1..prefix_start],
+                                    mask.map(|m| &m[i + 1..prefix_start]),
                                 ));
                             }
                             depth_paren -= 1;
@@ -1586,8 +1736,12 @@ fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgC
     None
 }
 
-fn build_call_arg_context(callee_chain: Vec<String>, args_slice: &str) -> CallArgContext {
-    let arg_segments = extract_arg_segments(args_slice);
+fn build_call_arg_context(
+    callee_chain: Vec<String>,
+    args_slice: &str,
+    mask: Option<&[bool]>,
+) -> CallArgContext {
+    let arg_segments = extract_arg_segments_masked(args_slice, mask);
     let used_named_args = arg_segments.iter().flatten().cloned().collect();
     CallArgContext {
         callee_chain,
@@ -1598,16 +1752,29 @@ fn build_call_arg_context(callee_chain: Vec<String>, args_slice: &str) -> CallAr
 
 /// Classify each top-level argument before the cursor as named (`Some(name)`) or
 /// positional (`None`). Commas inside strings, comments, brackets, parens or braces are ignored.
+#[cfg(test)]
 fn extract_arg_segments(args_slice: &str) -> Vec<Option<String>> {
+    extract_arg_segments_masked(args_slice, None)
+}
+
+/// [`extract_arg_segments`] reusing a code mask aligned with `args_slice` (#346).
+fn extract_arg_segments_masked(args_slice: &str, mask: Option<&[bool]>) -> Vec<Option<String>> {
     let mut segments = Vec::new();
     let mut depth_p = 0i32;
     let mut depth_b = 0i32;
     let mut depth_k = 0i32;
     let mut seg_start = 0usize;
     let bytes = args_slice.as_bytes();
-    let mask = needs_code_mask(bytes).then(|| code_mask(bytes));
+    let owned;
+    let mask = match mask {
+        Some(m) if m.len() >= bytes.len() => Some(&m[..bytes.len()]),
+        _ => {
+            owned = optional_code_mask(bytes);
+            owned.as_deref()
+        }
+    };
     for (i, &b) in bytes.iter().enumerate() {
-        if !mask.as_ref().map_or(true, |m| m[i]) {
+        if !mask.map_or(true, |m| m[i]) {
             continue;
         }
         match b {
@@ -1618,18 +1785,26 @@ fn extract_arg_segments(args_slice: &str) -> Vec<Option<String>> {
             b'[' => depth_k += 1,
             b']' => depth_k -= 1,
             b',' if depth_p == 0 && depth_b == 0 && depth_k == 0 => {
-                push_arg_segment(&mut segments, &args_slice[seg_start..i]);
+                push_arg_segment(
+                    &mut segments,
+                    &args_slice[seg_start..i],
+                    mask.map(|m| &m[seg_start..i]),
+                );
                 seg_start = i + 1;
             }
             _ => {}
         }
     }
-    push_arg_segment(&mut segments, &args_slice[seg_start..]);
+    push_arg_segment(
+        &mut segments,
+        &args_slice[seg_start..],
+        mask.map(|m| &m[seg_start..]),
+    );
     segments
 }
 
-fn push_arg_segment(segments: &mut Vec<Option<String>>, segment: &str) {
-    if let Some(name) = named_arg_name(segment) {
+fn push_arg_segment(segments: &mut Vec<Option<String>>, segment: &str, mask: Option<&[bool]>) {
+    if let Some(name) = named_arg_name_masked(segment, mask) {
         segments.push(Some(name));
     } else if !segment.trim().is_empty() {
         segments.push(None);
@@ -1637,14 +1812,21 @@ fn push_arg_segment(segments: &mut Vec<Option<String>>, segment: &str) {
 }
 
 /// `name = expr` at the top level of `segment`, excluding `==`, `!=`, `<=`, `>=`, `+=`, ...
-fn named_arg_name(segment: &str) -> Option<String> {
+fn named_arg_name_masked(segment: &str, mask: Option<&[bool]>) -> Option<String> {
     let bytes = segment.as_bytes();
-    let mask = needs_code_mask(bytes).then(|| code_mask(bytes));
+    let owned;
+    let mask = match mask {
+        Some(m) if m.len() >= bytes.len() => Some(&m[..bytes.len()]),
+        _ => {
+            owned = optional_code_mask(bytes);
+            owned.as_deref()
+        }
+    };
     let mut depth_p = 0i32;
     let mut depth_b = 0i32;
     let mut depth_k = 0i32;
     for (i, &b) in bytes.iter().enumerate() {
-        if !mask.as_ref().map_or(true, |m| m[i]) {
+        if !mask.map_or(true, |m| m[i]) {
             continue;
         }
         match b {
@@ -2767,6 +2949,7 @@ fn complete_member(
     prefix: &str,
     is_callable_ref: bool,
     import_anchor: &ImportAnchor,
+    code_mask: Option<&[bool]>,
     out: &mut CandidateCollector,
 ) {
     let file = idx.file(file_id);
@@ -2780,6 +2963,7 @@ fn complete_member(
         source_text_for_completion,
         cursor_byte,
         enclosing,
+        code_mask,
     );
 
     // 0a. Parenthesized Kotlin cast receiver: `(expr as TargetType).<prefix>`
@@ -3921,6 +4105,83 @@ fn complete_annotation(
     }
 }
 
+/// Labels in scope for `return@` / `break@` / `continue@` / `this@` / `super@` (#350):
+/// explicitly declared labels whose scope contains the caret, enclosing function/type names, and
+/// the implicit label of every enclosing lambda (its callee name).
+fn complete_labels(
+    summary: &knav_syntax::ParsedFileSummary,
+    source_text: &str,
+    cursor_byte: u32,
+    prefix: &str,
+    out: &mut CandidateCollector,
+) {
+    let prefix_lower = prefix.to_lowercase();
+    let mut seen: FxHashSet<String> = FxHashSet::default();
+    let mut push = |name: &str, out: &mut CandidateCollector| {
+        if name.is_empty()
+            || !seen.insert(name.to_string())
+            || !matches_query(name, prefix, &prefix_lower)
+        {
+            return;
+        }
+        out.push(CompletionCandidate {
+            label: name.to_string(),
+            kind: CompletionKind::Keyword,
+            detail: Some("label".to_string()),
+            documentation: None,
+            sort_priority: 0,
+            insert_text: None,
+            is_snippet: false,
+            is_deprecated: false,
+            auto_import: None,
+        });
+    };
+
+    // 1. Explicit `label@` declarations whose scope contains the caret.
+    for lb in &summary.labels {
+        if lb.is_declaration && lb.scope_span.contains_byte(cursor_byte) {
+            push(&lb.name, out);
+        }
+    }
+    // 2. Enclosing function/type names (`this@Outer`, `return@fun`).
+    for d in &summary.decls {
+        if d.full_span.contains_byte(cursor_byte) {
+            push(&d.name, out);
+        }
+    }
+    // 3. Implicit lambda labels: callee name of each enclosing `{ ... }` (bounded).
+    let before = &source_text[..cursor_byte as usize];
+    let bytes = before.as_bytes();
+    let mut depth = 0i32;
+    let mut i = bytes.len();
+    let mut lambdas = 0usize;
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b'}' => depth += 1,
+            b'{' if depth > 0 => depth -= 1,
+            b'{' => {
+                let pre = before[..i].trim_end();
+                let chain = scan_qualifier_chain_backward(pre, pre.len());
+                if let Some(name) = chain.last() {
+                    let name = name.trim_end_matches("()");
+                    if !name.is_empty()
+                        && name.bytes().all(is_ident_byte)
+                        && !matches!(name, "fun" | "class" | "object" | "if" | "when" | "else")
+                    {
+                        push(name, out);
+                    }
+                }
+                lambdas += 1;
+                if lambdas >= 16 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Named-argument candidates keep the callee's parameter declaration order: the index is folded
 /// into `sort_priority` (clamped to the 0..=9 band `finish` preserves) so the comparator cannot
 /// reorder the signature by label length or alphabet.
@@ -4227,13 +4488,20 @@ fn complete_identifier(
     cursor_byte: u32,
     prefix: &str,
     import_anchor: &ImportAnchor,
+    code_mask: Option<&[bool]>,
     out: &mut CandidateCollector,
 ) {
     let file = idx.file(file_id);
     let prefix_lower = prefix.to_lowercase();
     // 0. Expected-type contextual values (enum entries, sealed subtypes, companion constants, booleans)
-    let expected_type =
-        infer_expected_type_at_cursor(idx, file_id, source_text, cursor_byte, enclosing);
+    let expected_type = infer_expected_type_at_cursor(
+        idx,
+        file_id,
+        source_text,
+        cursor_byte,
+        enclosing,
+        code_mask,
+    );
     let expected_simple = expected_type.as_ref().map(|t| t.simple_base().to_string());
     if let Some(ref exp_ty) = expected_type {
         complete_expected_type_values(idx, file_id, enclosing, exp_ty, prefix, &prefix_lower, out);
@@ -4827,16 +5095,93 @@ fn strip_java_override_header(trimmed_line: &str) -> Option<CursorContext> {
             break;
         }
     }
-    if !rest.is_empty() {
-        return None;
-    }
+    // Accept an optional return type and a partially typed member name:
+    // `@Override public ` / `@Override public void ` / `@Override public void on` /
+    // `@Override public List<String> ge`. A lone type token is not a member prefix.
+    let rest = rest.trim();
+    let last = rest.split_whitespace().next_back().unwrap_or("");
+    let single_token = rest.split_whitespace().count() <= 1;
+    let prefix = if last.is_empty()
+        || !last.bytes().all(is_ident_byte)
+        || is_java_type_word(last)
+        || (single_token && last.starts_with(char::is_uppercase))
+    {
+        String::new()
+    } else {
+        last.to_string()
+    };
     Some(CursorContext::Override {
         filter: OverrideFilter::Any,
         has_suspend: false,
-        prefix: String::new(),
+        prefix,
     })
 }
 
+/// Java type/keyword tokens that are never a member-name prefix.
+fn is_java_type_word(word: &str) -> bool {
+    matches!(
+        word,
+        "void"
+            | "int"
+            | "long"
+            | "short"
+            | "byte"
+            | "char"
+            | "boolean"
+            | "float"
+            | "double"
+    )
+}
+
+/// Kotlin display type -> Java display type for override stubs (`Int?` -> `int`, `Unit` -> `void`).
+fn java_type_display(raw: &str) -> String {
+    let s = raw.trim().trim_end_matches('?').trim();
+    match s {
+        "Unit" | "Void" => "void".to_string(),
+        "Int" => "int".to_string(),
+        "Long" => "long".to_string(),
+        "Short" => "short".to_string(),
+        "Byte" => "byte".to_string(),
+        "Char" => "char".to_string(),
+        "Boolean" => "boolean".to_string(),
+        "Float" => "float".to_string(),
+        "Double" => "double".to_string(),
+        "Any" => "Object".to_string(),
+        _ => s.to_string(),
+    }
+}
+
+/// Render a Java method override stub: `public void onDraw(Canvas canvas) { ... }` (#348).
+fn java_override_method(
+    visibility: &str,
+    name: &str,
+    type_params: &[String],
+    ret: &str,
+    params: &[(String, String, bool)],
+) -> String {
+    let tp = if type_params.is_empty() {
+        String::new()
+    } else {
+        format!("<{}> ", type_params.join(", "))
+    };
+    let params_str = params
+        .iter()
+        .map(|(ty, pname, vararg)| {
+            if *vararg {
+                format!("{ty}... {pname}")
+            } else {
+                format!("{ty} {pname}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{visibility}{tp}{ret} {name}({params_str}) {{\n    $0\n}}")
+}
+
+/// Render a Java field override stub: `public Foo bar;` (#348).
+fn java_override_field(visibility: &str, name: &str, ty: &str) -> String {
+    format!("{visibility}{ty} {name};")
+}
 /// Identity of a member already declared in the class, used to suppress duplicate override
 /// stubs. Overloads are distinct members, so the key carries the erased parameter type list
 /// (arity alone would collapse `render(State)` and `render(State, Boolean)`).
@@ -4937,6 +5282,7 @@ fn complete_override(
     filter: OverrideFilter,
     has_suspend: bool,
     prefix: &str,
+    lang: SourceLanguage,
     out: &mut CandidateCollector,
 ) {
     // Always find the innermost unclosed `{` before cursor to detect incomplete class headers
@@ -4964,6 +5310,22 @@ fn complete_override(
     };
 
     let enc_did = enclosing_type_decl(idx, file_id, enclosing);
+    // Java stubs must use Java syntax and only add `public ` when the line has no visibility yet.
+    let is_java = lang == SourceLanguage::Java;
+    let line_start = source_text[..(cursor_byte as usize).min(source_text.len())]
+        .rfind('\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let line_before_cursor = &source_text[line_start..(cursor_byte as usize).min(source_text.len())];
+    let java_visibility = if is_java
+        && !["public ", "protected ", "private "]
+            .iter()
+            .any(|v| line_before_cursor.contains(v))
+    {
+        "public "
+    } else {
+        ""
+    };
     let mut already_declared: FxHashSet<DeclaredMember> = FxHashSet::default();
     let mut visited_ws: FxHashSet<DeclId> = FxHashSet::default();
     let mut visited_bin: FxHashSet<String> = FxHashSet::default();
@@ -5176,7 +5538,40 @@ fn complete_override(
             if !matches_query(&md.name, prefix, &prefix_lower) {
                 continue;
             }
-            let snippet = if is_fn {
+            let snippet = if is_java {
+                let sig_mapping: Vec<(String, String)> = type_mapping
+                    .iter()
+                    .filter(|(k, _)| !md.type_params.contains(k))
+                    .cloned()
+                    .collect();
+                if is_fn {
+                    let ret = java_type_display(
+                        &TypeExpr::parse(md.return_type.as_deref().unwrap_or("Unit"))
+                            .substitute(&sig_mapping)
+                            .format(),
+                    );
+                    let params = md
+                        .params
+                        .iter()
+                        .map(|p| {
+                            let ty = java_type_display(
+                                &TypeExpr::parse(p.type_ref.as_deref().unwrap_or("Any"))
+                                    .substitute(&sig_mapping)
+                                    .format(),
+                            );
+                            (ty, p.name.clone(), p.is_vararg)
+                        })
+                        .collect::<Vec<_>>();
+                    java_override_method(java_visibility, &md.name, &md.type_params, &ret, &params)
+                } else {
+                    let ty = java_type_display(
+                        &TypeExpr::parse(md.return_type.as_deref().unwrap_or("Any"))
+                            .substitute(&type_mapping)
+                            .format(),
+                    );
+                    java_override_field(java_visibility, &md.name, &ty)
+                }
+            } else if is_fn {
                 let susp = if md.modifiers.is_suspend && !has_suspend {
                     "suspend "
                 } else {
@@ -5333,7 +5728,48 @@ fn complete_override(
             if !matches_query(&m.name, prefix, &prefix_lower) {
                 continue;
             }
-            let snippet = if is_fn {
+            let snippet = if is_java {
+                let own_type_params = m.type_params.as_deref().unwrap_or(&[]);
+                let sig_mapping: Vec<(String, String)> = type_mapping
+                    .iter()
+                    .filter(|(k, _)| !own_type_params.iter().any(|tp| tp.as_ref() == k.as_str()))
+                    .cloned()
+                    .collect();
+                if is_fn {
+                    let ret = java_type_display(&knav_binary::format_binary_type_display(
+                        &TypeExpr::parse(&m.return_type)
+                            .substitute(&sig_mapping)
+                            .format(),
+                    ));
+                    let pnames = m.param_names();
+                    let params = m
+                        .param_types()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, ty)| {
+                            let ty = java_type_display(&knav_binary::format_binary_type_display(
+                                &TypeExpr::parse(ty).substitute(&sig_mapping).format(),
+                            ));
+                            let pname = pnames
+                                .get(i)
+                                .filter(|n| !n.is_empty())
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|| format!("p{i}"));
+                            (ty, pname, m.param_is_vararg(i))
+                        })
+                        .collect::<Vec<_>>();
+                    let type_params: Vec<String> =
+                        own_type_params.iter().map(|s| s.to_string()).collect();
+                    java_override_method(java_visibility, &m.name, &type_params, &ret, &params)
+                } else {
+                    let ty = java_type_display(&knav_binary::format_binary_type_display(
+                        &TypeExpr::parse(&m.return_type)
+                            .substitute(&type_mapping)
+                            .format(),
+                    ));
+                    java_override_field(java_visibility, &m.name, &ty)
+                }
+            } else if is_fn {
                 let susp = if m.is_suspend() && !has_suspend {
                     "suspend "
                 } else {
@@ -5525,8 +5961,12 @@ fn detect_type_position(
         }
     }
 
-    // 3. Kotlin `:` type annotation / return type / supertype (not `::`)
-    if lang == SourceLanguage::Kotlin && bytes[p - 1] == b':' && (p < 2 || bytes[p - 2] != b':') {
+    // 3. Kotlin `:` type annotation / return type / supertype (not `::` and not the Elvis
+    //    operator `?:`, whose right-hand side is a value expression) (#349)
+    if lang == SourceLanguage::Kotlin
+        && bytes[p - 1] == b':'
+        && (p < 2 || (bytes[p - 2] != b':' && bytes[p - 2] != b'?'))
+    {
         return Some(None);
     }
 
@@ -6066,6 +6506,9 @@ fn strip_trailing_receiver_expr(pre: &str) -> &str {
             }
             b if is_ident_byte(b) => i -= 1,
             b'.' => i -= 1,
+            // Elvis `?:` is an operator, not a type annotation: strip it and keep walking so the
+            // declared expected type of the whole initializer survives (#349).
+            b':' if i >= 2 && bytes[i - 2] == b'?' => i -= 2,
             _ => break,
         }
     }
@@ -6082,10 +6525,12 @@ fn infer_expected_type_at_cursor(
     source_text: &str,
     cursor_byte: u32,
     enclosing: Option<u32>,
+    code_mask: Option<&[bool]>,
 ) -> Option<TypeExpr> {
     let end = (cursor_byte as usize).min(source_text.len());
     let before = &source_text[..end];
     let bytes = before.as_bytes();
+    let mask = code_mask.filter(|m| m.len() >= end).map(|m| &m[..end]);
 
     // Strip the current partial identifier prefix
     let mut prefix_start = bytes.len();
@@ -6098,15 +6543,21 @@ fn infer_expected_type_at_cursor(
     let init_pre = strip_trailing_receiver_expr(pre);
 
     // 1. Inside a call argument (`callee(param = <prefix>)` or `callee(a, <prefix>)`)
-    if let Some(exp) =
-        infer_expected_call_arg_type(idx, file_id, before, prefix_start, cursor_byte, enclosing)
-    {
+    if let Some(exp) = infer_expected_call_arg_type(
+        idx,
+        file_id,
+        before,
+        prefix_start,
+        cursor_byte,
+        enclosing,
+        mask,
+    ) {
         return Some(exp);
     }
 
     // 1b. Branch of an enclosing `when` / `if-else`: inherit the expected type of the whole
     //     expression instead of treating `else` / `->` as an opaque prefix.
-    if let Some(pos) = enclosing_branch_expected_type_position(before) {
+    if let Some(pos) = enclosing_branch_expected_type_position(before, mask) {
         if pos < end {
             if let Some(exp) = infer_expected_type_at_cursor(
                 idx,
@@ -6114,6 +6565,7 @@ fn infer_expected_type_at_cursor(
                 source_text,
                 pos as u32,
                 enclosing,
+                mask.map(|m| &m[..pos]),
             ) {
                 return Some(exp);
             }
@@ -6203,14 +6655,24 @@ fn infer_expected_type_at_cursor(
 
 /// If the caret sits in a `when` / `if-else` branch, return the byte offset of the `when` / `if`
 /// keyword whose expected type the branch inherits.
-fn enclosing_branch_expected_type_position(before: &str) -> Option<usize> {
+fn enclosing_branch_expected_type_position(
+    before: &str,
+    mask: Option<&[bool]>,
+) -> Option<usize> {
     let bytes = before.as_bytes();
-    let mask = needs_code_mask(bytes).then(|| code_mask(bytes));
-    let masked = |i: usize| mask.as_ref().map_or(true, |m| m[i]);
+    let owned;
+    let mask = match mask {
+        Some(m) if m.len() >= bytes.len() => Some(&m[..bytes.len()]),
+        _ => {
+            owned = optional_code_mask(bytes);
+            owned.as_deref()
+        }
+    };
+    let masked = |i: usize| mask.map_or(true, |m| m[i]);
 
     // `... else <caret>` without a block: the branch inherits the `if` expression's type.
     if let Some(head) = strip_trailing_keyword(before.trim_end(), "else") {
-        if let Some(pos) = matching_if_position(head, &mask) {
+        if let Some(pos) = matching_if_position(head, mask) {
             return Some(pos);
         }
     }
@@ -6235,14 +6697,14 @@ fn enclosing_branch_expected_type_position(before: &str) -> Option<usize> {
                 if pre_brace.ends_with("->") {
                     continue;
                 }
-                if let Some(pos) = trailing_keyword_header(pre_brace, "when") {
+                if let Some(pos) = trailing_keyword_header(pre_brace, "when", mask) {
                     return Some(pos);
                 }
-                if let Some(pos) = trailing_keyword_header(pre_brace, "if") {
+                if let Some(pos) = trailing_keyword_header(pre_brace, "if", mask) {
                     return Some(pos);
                 }
                 if let Some(head) = strip_trailing_keyword(pre_brace, "else") {
-                    return matching_if_position(head, &mask);
+                    return matching_if_position(head, mask);
                 }
                 return None;
             }
@@ -6253,7 +6715,7 @@ fn enclosing_branch_expected_type_position(before: &str) -> Option<usize> {
 }
 
 /// Byte offset of the keyword ending `pre` (`when (x)` -> `when`, `if (c)` -> `if`).
-fn trailing_keyword_header(pre: &str, kw: &str) -> Option<usize> {
+fn trailing_keyword_header(pre: &str, kw: &str, mask: Option<&[bool]>) -> Option<usize> {
     let trimmed = pre.trim_end();
     if let Some(head) = strip_trailing_keyword(trimmed, kw) {
         // `when {` without a subject.
@@ -6262,16 +6724,22 @@ fn trailing_keyword_header(pre: &str, kw: &str) -> Option<usize> {
     if !trimmed.ends_with(')') {
         return None;
     }
-    let open = find_matching_open_backward(trimmed.as_bytes(), trimmed.len() - 1, b'(', b')')?;
+    let open = find_matching_open_backward_masked(
+        trimmed.as_bytes(),
+        trimmed.len() - 1,
+        b'(',
+        b')',
+        mask,
+    )?;
     let head = trimmed[..open].trim_end();
     strip_trailing_keyword(head, kw).map(|rest| rest.len())
 }
 
 /// Match each `else` in `text` with its nearest preceding unmatched `if`; return the last `if`
 /// still unmatched (the one the next `else` belongs to).
-fn matching_if_position(text: &str, mask: &Option<Vec<bool>>) -> Option<usize> {
+fn matching_if_position(text: &str, mask: Option<&[bool]>) -> Option<usize> {
     let bytes = text.as_bytes();
-    let masked = |i: usize| mask.as_ref().map_or(true, |m| m[i]);
+    let masked = |i: usize| mask.map_or(true, |m| m[i]);
     let mut stack: Vec<usize> = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
@@ -6406,12 +6874,20 @@ fn infer_expected_call_arg_type(
     prefix_start: usize,
     cursor_byte: u32,
     enclosing: Option<u32>,
+    code_mask: Option<&[bool]>,
 ) -> Option<TypeExpr> {
     let bytes = before.as_bytes();
     let limit = prefix_start.min(bytes.len());
     // Mask strings, char literals and comments: a comma inside `"a,b"` is not an argument
     // separator.
-    let mask = needs_code_mask(&bytes[..limit]).then(|| code_mask(&bytes[..limit]));
+    let owned;
+    let mask = match code_mask {
+        Some(m) if m.len() >= limit => Some(&m[..limit]),
+        _ => {
+            owned = optional_code_mask(&bytes[..limit]);
+            owned.as_deref()
+        }
+    };
     let mut i = prefix_start;
     let mut dp = 0i32;
     let mut db = 0i32;
@@ -6422,7 +6898,7 @@ fn infer_expected_call_arg_type(
 
     while i > 0 {
         i -= 1;
-        if !mask.as_ref().map_or(true, |m| m[i]) {
+        if !mask.map_or(true, |m| m[i]) {
             continue;
         }
         match bytes[i] {
@@ -6453,7 +6929,7 @@ fn infer_expected_call_arg_type(
                     if !found_comma {
                         cur_arg_start = i + 1;
                     }
-                    let callee_chain = scan_qualifier_chain_backward(before, i);
+                    let callee_chain = scan_qualifier_chain_backward_masked(before, i, mask);
                     let callee_raw = callee_chain.last()?;
                     let callee = callee_raw.trim_end_matches("()");
                     if matches!(
@@ -6970,14 +7446,20 @@ mod scope_regression_tests {
 
     /// Like [`complete_labels`], but keeps the full candidates (label, detail).
     fn complete_items(marked: &str) -> Vec<CompletionCandidate> {
+        complete_items_in(marked, "app/src/main/kotlin/com/app/Demo.kt")
+    }
+
+    /// Like [`complete_items`], but indexes `marked` as `rel_path` (e.g. a `.java` file).
+    fn complete_items_in(marked: &str, rel_path: &str) -> Vec<CompletionCandidate> {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
-        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
         std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
         let caret = marked.find('|').expect("caret marker");
         let src = marked.replacen('|', "", 1);
-        let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+        let path = root.join(rel_path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &src).unwrap();
         let idx = WorkspaceIndex::build(
             root,
@@ -7215,5 +7697,130 @@ mod scope_regression_tests {
              }\n",
         );
         assert!(labels.iter().any(|l| l == "buildThing"), "{labels:?}");
+    }
+
+    /// #349: `a ?: <caret>` is a value position, not a type annotation.
+    #[test]
+    fn elvis_rhs_is_a_value_position() {
+        let labels = complete_labels(
+            "package com.app\n\
+             class Foo\n\
+             fun use(a: Foo?, b: Foo?) {\n\
+                 val x = a ?: |\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l == "b"), "{labels:?}");
+    }
+
+    /// #349: the declared expected type survives across the Elvis operator.
+    #[test]
+    fn elvis_rhs_keeps_the_declared_expected_type() {
+        let labels = complete_labels(
+            "package com.app\n\
+             enum class Color { RED, GREEN }\n\
+             fun use(c: Color?) {\n\
+                 val x: Color = c ?: |\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l.ends_with("RED")), "{labels:?}");
+        assert!(labels.iter().any(|l| l.ends_with("GREEN")), "{labels:?}");
+    }
+
+    /// #349: a parenthesized Elvis expression is a valid receiver.
+    #[test]
+    fn elvis_parenthesized_receiver_completes_members() {
+        let labels = complete_labels(
+            "package com.app\n\
+             class Foo { fun member() {} }\n\
+             fun use(a: Foo?, b: Foo?) {\n\
+                 (a ?: b).|\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l == "member"), "{labels:?}");
+    }
+
+    /// #350: `return@` completes labels in scope, not annotations.
+    #[test]
+    fn return_at_completes_labels_not_annotations() {
+        let labels = complete_labels(
+            "package com.app\n\
+             annotation class Composable\n\
+             fun f() {\n\
+                 listOf(1).forEach { return@| }\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l == "forEach"), "{labels:?}");
+        assert!(!labels.iter().any(|l| l == "Composable"), "{labels:?}");
+    }
+
+    /// #350: `this@` completes enclosing class/function labels.
+    #[test]
+    fn this_at_completes_enclosing_labels() {
+        let labels = complete_labels(
+            "package com.app\n\
+             class Outer {\n\
+                 inner class Inner {\n\
+                     fun f() { this@| }\n\
+                 }\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l == "Outer"), "{labels:?}");
+    }
+
+    /// #348: Java override stubs use Java syntax, not Kotlin `fun`/`name: Type`.
+    #[test]
+    fn java_override_stub_uses_java_syntax() {
+        let items = complete_items_in(
+            "package com.app;\n\
+             class Base { public void onDraw(int canvas) {} }\n\
+             class MyView extends Base {\n\
+                 @Override public |\n\
+             }\n",
+            "app/src/main/java/com/app/Demo.java",
+        );
+        let stub = items
+            .iter()
+            .find(|i| i.label == "onDraw")
+            .and_then(|i| i.insert_text.as_deref())
+            .unwrap_or_else(|| panic!("onDraw stub: {items:?}"));
+        assert!(stub.starts_with("void onDraw(int canvas)"), "{stub:?}");
+        assert!(!stub.contains("fun "), "{stub:?}");
+        assert!(!stub.contains(": "), "{stub:?}");
+    }
+
+    /// #348: a typed return type (`@Override public void |`) still triggers the stub.
+    #[test]
+    fn java_override_stub_triggers_after_typed_return_type() {
+        let items = complete_items_in(
+            "package com.app;\n\
+             class Base { public void onDraw(int canvas) {} }\n\
+             class MyView extends Base {\n\
+                 @Override public void |\n\
+             }\n",
+            "app/src/main/java/com/app/Demo.java",
+        );
+        assert!(items.iter().any(|i| i.label == "onDraw"), "{items:?}");
+    }
+
+    /// #346: a chained receiver with brackets, call arguments and strings must lex the prefix
+    /// once per request instead of once per bracket/argument segment.
+    #[test]
+    fn chained_receiver_lexes_the_prefix_once() {
+        reset_code_mask_calls();
+        let labels = complete_labels(
+            "package com.app\n\
+             class Qux { fun member() {} }\n\
+             fun qux(): Qux = Qux()\n\
+             fun f(foo: String) {\n\
+                 val s = \"a(b,c)\"\n\
+                 foo.substring(1, 2).trim()[0].toString().qux<Int>().|\n\
+             }\n",
+        );
+        let _ = labels;
+        assert!(
+            code_mask_calls() <= 1,
+            "code mask rebuilt {} times",
+            code_mask_calls()
+        );
     }
 }
