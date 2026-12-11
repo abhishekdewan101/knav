@@ -5836,19 +5836,24 @@ fn resolve_member_on_type_ex_h(
         }
 
         // 4. Binary FileFacade + member extensions (`Modifier.padding`, `RowScope.weight`, `BoxScope.align`, `WindowInsets.safeDrawing`)
-        if fallback_ws_member.is_none() {
-            if let Some(bin_ext) = resolve_binary_extension(
-                idx,
-                file_id,
-                enclosing,
-                at_byte,
-                Some(&expanded),
-                member_name,
-                arg_count,
-                arg_hints,
-                mode,
-                include_companion,
-            ) {
+        if let Some(bin_ext) = resolve_binary_extension(
+            idx,
+            file_id,
+            enclosing,
+            at_byte,
+            Some(&expanded),
+            member_name,
+            arg_count,
+            arg_hints,
+            mode,
+            include_companion,
+        ) {
+            // #264: a workspace member with the wrong arity is only a fallback. An exact-arity
+            // binary member extension still wins (AGENTS.md 3.3), exactly like the workspace
+            // extension step above.
+            if fallback_ws_member.is_none()
+                || binary_target_arity_penalty(idx, &bin_ext, arg_count) == 0
+            {
                 return Some(bin_ext);
             }
         }
@@ -6550,9 +6555,26 @@ fn lookup_member_in_binary_type(
             };
             let penalty = binary_arity_penalty(m, arg_count);
             if penalty == 0 {
-                return Some(target);
-            }
-            if fallback_member.as_ref().is_none_or(|(p, _)| penalty < *p) {
+                // #269: exact arity alone is not enough - keep collecting across the BFS so a
+                // nearer class cannot shadow a later exact-arity overload with a better
+                // argument-type match. `best_exact` ranks all of them jointly after the loop.
+                let arg_penalty = binary_arg_type_penalty(idx, m, arg_hints);
+                if arg_penalty == 0 {
+                    return Some(target);
+                }
+                let cand = (
+                    arg_penalty,
+                    binary_default_penalty(m, arg_count),
+                    depth,
+                    m.is_method(),
+                    cls.fqn.clone(),
+                    m.name.to_string(),
+                    mi as u32,
+                );
+                if best_exact.as_ref().is_none_or(|b| cand < *b) {
+                    best_exact = Some(cand);
+                }
+            } else if fallback_member.as_ref().is_none_or(|(p, _)| penalty < *p) {
                 fallback_member = Some((penalty, target));
             }
         }
@@ -9664,9 +9686,49 @@ mod tests {
         }
     }
 
+    fn mk_binary_member(
+        name: &str,
+        is_method: bool,
+        receiver: Option<&str>,
+        params: &[(&str, &str)],
+        defaults: &[bool],
+        ret: &str,
+    ) -> BinaryMember {
+        BinaryMember::new(
+            name,
+            is_method,
+            false,
+            false,
+            false,
+            false,
+            false,
+            receiver.map(str::to_string),
+            params.iter().map(|(_, t)| t.to_string()).collect(),
+            params.iter().map(|(n, _)| n.to_string()).collect(),
+            defaults,
+            ret,
+        )
+    }
+
     fn add_binary_classes(idx: &mut WorkspaceIndex, classes: Vec<BinaryClass>) {
         idx.binary.classes.extend(classes);
         idx.binary.rebuild_maps();
+    }
+
+    fn resolve_first_occ(
+        idx: &WorkspaceIndex,
+        fid: FileId,
+        name: &str,
+        kind: OccKind,
+    ) -> Option<ResolvedTarget> {
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == name && o.kind == kind)?
+            .clone();
+        resolve_occurrence(idx, fid, &occ)
     }
 
     fn resolve_nth(
@@ -9738,6 +9800,120 @@ fun probe() {
                 "render(prefix = 1) {{ }} must bind the lambda overload"
             ),
             other => panic!("expected the lambda overload, got {other:?}"),
+        }
+    }
+
+    /// #264: an arity-mismatched workspace member must not suppress an exact-arity binary
+    /// member extension that is in dispatch scope.
+    #[test]
+    fn arity_mismatched_workspace_member_does_not_suppress_binary_member_extension() {
+        let src = r#"package p
+import com.lib.Wrapper
+
+class Widget {
+    fun weight(): Int = 0
+}
+
+fun use(w: Widget) {
+    Wrapper {
+        w.weight(1f)
+    }
+}
+"#;
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let mut wrapper_facade = mk_binary_class(
+            "com.lib.WrapperKt",
+            BinaryClassKind::FileFacade,
+            vec![mk_binary_member(
+                "Wrapper",
+                true,
+                None,
+                &[("content", "RowContent")],
+                &[],
+                "Unit",
+            )],
+        );
+        wrapper_facade.typealiases = vec![BinaryTypeAlias {
+            name: "RowContent".to_string(),
+            target: "androidx.compose.foundation.layout.RowScope.() -> Unit".to_string(),
+            type_params: Vec::new(),
+        }];
+        add_binary_classes(
+            &mut idx,
+            vec![
+                wrapper_facade,
+                mk_binary_class(
+                    "androidx.compose.foundation.layout.RowScope",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member(
+                        "weight",
+                        true,
+                        Some("Widget"),
+                        &[("weight", "Float")],
+                        &[],
+                        "Unit",
+                    )],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ(&idx, fid, "weight", OccKind::MemberCall) {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name, .. }) => {
+                assert_eq!(fqn, "androidx.compose.foundation.layout.RowScope");
+                assert_eq!(member_name.as_deref(), Some("weight"));
+            }
+            other => panic!("exact-arity binary member extension lost to {other:?}"),
+        }
+    }
+
+    /// #269: exact-arity binary members must be ranked jointly across the whole supertype
+    /// BFS by argument-type match, not by class distance.
+    #[test]
+    fn binary_exact_arity_member_ranks_across_bfs_by_argument_type() {
+        let src = r#"package p
+
+fun use(b: B) {
+    b.f("s")
+}
+"#;
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let a = mk_binary_class(
+            "p.A",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "f",
+                true,
+                None,
+                &[("x", "kotlin.String")],
+                &[],
+                "Unit",
+            )],
+        );
+        let mut b = mk_binary_class(
+            "p.B",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "f",
+                true,
+                None,
+                &[("x", "kotlin.Int")],
+                &[],
+                "Unit",
+            )],
+        );
+        b.super_fqn = Some("p.A".to_string());
+        add_binary_classes(&mut idx, vec![a, b]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ(&idx, fid, "f", OccKind::MemberCall) {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name, .. }) => {
+                assert_eq!(fqn, "p.A", "B.f(Int) must not shadow applicable A.f(String)");
+                assert_eq!(member_name.as_deref(), Some("f"));
+            }
+            other => panic!("expected A.f(String), got {other:?}"),
         }
     }
 
