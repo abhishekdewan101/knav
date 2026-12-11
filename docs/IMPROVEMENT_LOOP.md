@@ -405,3 +405,11 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   artifact root, reported only; WORKSPACE_CACHE_VERSION 37 -> 38) + a warm-startup optimization
   (DDG warm 1647 -> 1343-1380 ms over 3 runs, NIA 226 -> 195; the gate was never lowered).
   Gate + 12/12 corpus green. New queue: #337-#339.
+
+- 2026-12-11 (iteration 43 DONE, improvements-v45): merged #339 (scope rank: explicit import <
+  same package < star import < default), #337 (static imports through a differing JVM owner),
+  #332 (Bazel discovery validated against rules_kotlin: 124 packages, 169 independently counted
+  rules vs 217 parser modules, subset invariant held). #338 (Kotlin write -> Java bean setter) was
+  merged then REVERTED (b58ebbe): synth references p95 0.413 -> 4.986 ms, 12x, perf ratchet; bisect
+  b52218c passes at 0.435. Two DDG refs p95 spikes (17.02, 16.16) were re-measured at 8.86/7.98/11.09
+  and passed. Gate + 12/12 corpus green.
