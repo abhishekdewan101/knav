@@ -2842,16 +2842,62 @@ fn regex_compose_package() -> &'static Regex {
     })
 }
 
+/// Parse the root `gradle.properties` into a plain key/value map. Gradle properties are a
+/// `java.util.Properties` file: `key=value`, `key: value`, `#`/`!` comments, and blank lines.
+fn read_gradle_properties(root: &Path) -> FxHashMap<String, String> {
+    let mut out = FxHashMap::default();
+    let Ok(text) = std::fs::read_to_string(root.join("gradle.properties")) else {
+        return out;
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
+            continue;
+        }
+        let split = line.find(['=', ':']);
+        let Some(idx) = split else { continue };
+        let key = line[..idx].trim();
+        let value = line[idx + 1..].trim();
+        if !key.is_empty() {
+            out.insert(key.to_string(), value.to_string());
+        }
+    }
+    out
+}
+
 /// Root project `group = "..."` / `group '...'`, used as the Compose resources package prefix.
+/// Falls back to the `GROUP`/`group` Gradle property when the root build script has no literal
+/// (the common Compose Multiplatform `GROUP=...` in `gradle.properties` setup).
 pub(crate) fn discover_root_group(root: &Path) -> Option<String> {
+    let properties = read_gradle_properties(root);
     let build_file = ["build.gradle.kts", "build.gradle"]
         .iter()
         .map(|f| root.join(f))
-        .find(|p| p.is_file())?;
-    let text = std::fs::read_to_string(build_file).ok()?;
-    let text = strip_comments(&text);
-    let re = Regex::new(r#"(?m)^\s*group\s*(?:=\s*)?["']([A-Za-z0-9_.\-]+)["']"#).ok()?;
-    re.captures(&text).map(|c| c[1].to_string())
+        .find(|p| p.is_file());
+    if let Some(build_file) = build_file {
+        if let Ok(raw) = std::fs::read_to_string(build_file) {
+            let text = strip_comments(&raw);
+            let re = Regex::new(r#"(?m)^\s*group\s*(?:=\s*)?["']([A-Za-z0-9_.\-]+)["']"#).ok()?;
+            if let Some(cap) = re.captures(&text) {
+                return Some(cap[1].to_string());
+            }
+            // `group = property("GROUP")` / `group = providers.gradleProperty("GROUP").get()`
+            let re_prop = Regex::new(
+                r#"(?m)^\s*group\s*(?:=\s*)?(?:property|providers\.gradleProperty)\s*\(\s*["']([^"']+)["']"#,
+            )
+            .ok()?;
+            if let Some(cap) = re_prop.captures(&text) {
+                if let Some(value) = properties.get(&cap[1]) {
+                    return Some(value.clone());
+                }
+            }
+        }
+    }
+    properties
+        .get("GROUP")
+        .or_else(|| properties.get("group"))
+        .filter(|g| !g.is_empty())
+        .cloned()
 }
 
 /// `composeResources` directories for a module: the standard `src/<sourceSet>/composeResources`
@@ -2899,7 +2945,11 @@ fn default_compose_package(root_group: Option<&str>, gradle_path: &str, dir: &Pa
         })
         .unwrap_or_else(|| "module".to_string());
     match root_group.filter(|g| !g.is_empty()) {
-        Some(group) => format!("{group}.{module}.generated.resources"),
+        Some(group) => {
+            // A group like `io.coil-kt.coil3` is not a valid package identifier.
+            let group = group.replace(['-', '_'], "_");
+            format!("{group}.{module}.generated.resources")
+        }
         None => format!("{module}.generated.resources"),
     }
 }
@@ -4827,6 +4877,31 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
             Some("com.example.home.generated.resources")
         );
         assert_eq!(home_mod.compose_resources_dirs.len(), 1);
+    }
+
+    /// #326: the default Compose resources package must use the `GROUP` Gradle property when the
+    /// root build script has no literal group, and must sanitize dashes into `_`.
+    #[test]
+    fn compose_default_package_uses_gradle_properties_group_and_sanitizes_dashes() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":samples:compose")"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("gradle.properties"), "GROUP=io.coil-kt.coil3\n").unwrap();
+
+        let compose = root.join("samples/compose");
+        std::fs::create_dir_all(compose.join("src/commonMain/composeResources/drawable")).unwrap();
+        std::fs::write(compose.join("build.gradle.kts"), "").unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let module = model.module(model.path_to_id[":samples:compose"]).unwrap();
+        assert_eq!(
+            module.compose_resources_package.as_deref(),
+            Some("io.coil_kt.coil3.compose.generated.resources")
+        );
     }
 
 
