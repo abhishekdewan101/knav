@@ -809,6 +809,23 @@ fn ctor_param_types(cls: &knav_binary::BinaryClass, arg_count: usize) -> Option<
     Some(m.param_types().iter().map(|t| t.to_string()).collect())
 }
 
+fn ctor_param_names(cls: &knav_binary::BinaryClass, arg_count: usize) -> Option<Vec<String>> {
+    if let Some(ps) = cls
+        .ctor_params
+        .iter()
+        .filter(|ps| ps.len() >= arg_count)
+        .min_by_key(|ps| ps.len())
+    {
+        return Some(ps.iter().map(|p| p.name.clone()).collect());
+    }
+    let m = cls
+        .members
+        .iter()
+        .filter(|m| &*m.name == knav_binary::HIDDEN_CTOR_MEMBER && m.param_types().len() >= arg_count)
+        .min_by_key(|m| m.param_types().len())?;
+    Some(m.param_names().iter().map(|n| n.to_string()).collect())
+}
+
 fn pick_binary_member_with_param<'a>(
     cls: &'a knav_binary::BinaryClass,
     member_name: &str,
@@ -3893,83 +3910,170 @@ fn refine_generic_call_result(
     if arg_count == 0 {
         return None;
     }
-    // Named arguments do not preserve positional order; the single-argument case is unambiguous.
-    if arg_count > 1
-        && file.summary.occurrences.iter().any(|o| {
-            o.kind == OccKind::NamedArg
-                && o.span.start_byte > callee_occ.span.end_byte
-                && o.span.start_byte < end_byte
-        })
-    {
-        return None;
-    }
-    let after: Vec<&IdentOccurrence> = file
-        .summary
-        .occurrences
-        .iter()
-        .filter(|o| {
-            o.span.start_byte > callee_occ.span.end_byte
-                && o.span.end_byte <= end_byte
-                && !matches!(
-                    o.kind,
-                    OccKind::NamedArg | OccKind::ImportRef | OccKind::DeclName
-                )
-        })
-        .collect();
-    if after.len() != arg_count {
-        return None;
-    }
-    let param_types: Vec<String> = match resolve_occurrence_with_mode(idx, file_id, callee_occ, mode)? {
-        ResolvedTarget::WorkspaceDecl(did) => idx
-            .decl(did)
-            .params
-            .iter()
-            .map(|p| p.type_ref.clone().unwrap_or_default())
-            .collect(),
-        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
-            let cls = idx.binary.lookup_fqn(&fqn)?;
-            match member_name.as_deref() {
-                Some(mn) => {
-                    let m = cls
-                        .members
+    let (param_types, param_names): (Vec<String>, Vec<String>) =
+        match resolve_occurrence_with_mode(idx, file_id, callee_occ, mode)? {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                let d = idx.decl(did);
+                (
+                    d.params
                         .iter()
-                        .filter(|m| &*m.name == mn)
-                        .min_by_key(|m| binary_arity_penalty(m, Some(arg_count as u16)))?;
-                    m.param_types().iter().map(|t| t.to_string()).collect()
-                }
-                None => ctor_param_types(cls, arg_count)?,
+                        .map(|p| p.type_ref.clone().unwrap_or_default())
+                        .collect(),
+                    d.params.iter().map(|p| p.name.clone()).collect(),
+                )
             }
-        }
-        _ => return None,
-    };
+            ResolvedTarget::BinarySymbol {
+                fqn,
+                member_name,
+                ..
+            } => {
+                let cls = idx.binary.lookup_fqn(&fqn)?;
+                match member_name.as_deref() {
+                    Some(mn) => {
+                        let m = cls
+                            .members
+                            .iter()
+                            .filter(|m| &*m.name == mn)
+                            .min_by_key(|m| binary_arity_penalty(m, Some(arg_count as u16)))?;
+                        (
+                            m.param_types().iter().map(|t| t.to_string()).collect(),
+                            m.param_names().iter().map(|n| n.to_string()).collect(),
+                        )
+                    }
+                    None => (
+                        ctor_param_types(cls, arg_count)?,
+                        ctor_param_names(cls, arg_count).unwrap_or_default(),
+                    ),
+                }
+            }
+            _ => return None,
+        };
     let mut mapping: Vec<(String, String)> = Vec::new();
-    for (i, arg_occ) in after.iter().enumerate() {
-        let Some(pt) = param_types.get(i).filter(|t| !t.is_empty()) else {
-            continue;
-        };
-        let mentioned: Vec<&String> = unbound
+    // Argument hints are recorded once per written argument (named arguments keep their
+    // name), so each hint pairs with its parameter even when an argument expression
+    // contains nested calls (#353).
+    let hints = file.summary.call_arg_hints(callee_occ.span);
+    if hints.len() == arg_count {
+        let mut used = vec![false; param_types.len()];
+        let mut next_slot = 0usize;
+        for hint in hints {
+            let param_idx = match hint.name() {
+                Some(name) => param_names.iter().position(|p| p == name),
+                None => {
+                    while next_slot < param_types.len() && used[next_slot] {
+                        next_slot += 1;
+                    }
+                    let slot = (next_slot < param_types.len()).then_some(next_slot);
+                    next_slot += 1;
+                    slot
+                }
+            };
+            let Some(pi) = param_idx else { continue };
+            if let Some(u) = used.get_mut(pi) {
+                *u = true;
+            }
+            let Some(pt) = param_types.get(pi).filter(|t| !t.is_empty()) else {
+                continue;
+            };
+            let mentioned: Vec<&String> = unbound
+                .iter()
+                .filter(|tp| type_mentions_param(pt, tp))
+                .collect();
+            if mentioned.len() != 1 {
+                continue;
+            }
+            let tp = mentioned[0];
+            if mapping.iter().any(|(k, _)| k == tp) {
+                continue;
+            }
+            let Some(arg_ty) = arg_hint_type(idx, file_id, hint.value(), enclosing, mode, depth + 1)
+            else {
+                continue;
+            };
+            if arg_ty.base == *tp && arg_ty.args.is_empty() {
+                continue;
+            }
+            mapping.push((tp.clone(), arg_ty.format()));
+        }
+    }
+    if mapping.is_empty() {
+        // Fallback for calls without argument hints: only simple positional calls are
+        // refined, where every argument contributes exactly one occurrence after the
+        // callee, so `localOf(a + b)` or nested multi-occurrence expressions are never
+        // guessed.
+        if arg_count > 1
+            && file.summary.occurrences.iter().any(|o| {
+                o.kind == OccKind::NamedArg
+                    && o.span.start_byte > callee_occ.span.end_byte
+                    && o.span.start_byte < end_byte
+            })
+        {
+            return None;
+        }
+        let after: Vec<&IdentOccurrence> = file
+            .summary
+            .occurrences
             .iter()
-            .filter(|tp| type_mentions_param(pt, tp))
+            .filter(|o| {
+                o.span.start_byte > callee_occ.span.end_byte
+                    && o.span.end_byte <= end_byte
+                    && !matches!(
+                        o.kind,
+                        OccKind::NamedArg | OccKind::ImportRef | OccKind::DeclName
+                    )
+            })
             .collect();
-        if mentioned.len() != 1 {
-            continue;
+        if after.len() != arg_count {
+            return None;
         }
-        let tp = mentioned[0];
-        if mapping.iter().any(|(k, _)| k == tp) {
-            continue;
+        for (i, arg_occ) in after.iter().enumerate() {
+            let Some(pt) = param_types.get(i).filter(|t| !t.is_empty()) else {
+                continue;
+            };
+            let mentioned: Vec<&String> = unbound
+                .iter()
+                .filter(|tp| type_mentions_param(pt, tp))
+                .collect();
+            if mentioned.len() != 1 {
+                continue;
+            }
+            let tp = mentioned[0];
+            if mapping.iter().any(|(k, _)| k == tp) {
+                continue;
+            }
+            let Some(arg_ty) = occurrence_expr_type(idx, file_id, arg_occ, mode, depth + 1) else {
+                continue;
+            };
+            if arg_ty.base == *tp && arg_ty.args.is_empty() {
+                continue;
+            }
+            mapping.push((tp.clone(), arg_ty.format()));
         }
-        let Some(arg_ty) = occurrence_expr_type(idx, file_id, arg_occ, mode, depth + 1) else {
-            continue;
-        };
-        if arg_ty.base == *tp && arg_ty.args.is_empty() {
-            continue;
-        }
-        mapping.push((tp.clone(), arg_ty.format()));
     }
     if mapping.is_empty() {
         None
     } else {
         Some(current.substitute(&mapping))
+    }
+}
+
+/// Resolve one recorded argument hint to a type expression. Positional literals and
+/// constructor calls arrive as [`ArgTypeHint::Type`]; navigation chains go through the
+/// normal chain inference.
+fn arg_hint_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    hint: &ArgTypeHint,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    depth: u8,
+) -> Option<TypeExpr> {
+    match hint {
+        ArgTypeHint::Type(name) => Some(TypeExpr::parse(name)),
+        ArgTypeHint::Chain { segments, at_byte } => infer_chain_type_with_mode(
+            idx, file_id, segments, *at_byte, enclosing, mode, depth,
+        ),
+        _ => None,
     }
 }
 
@@ -12101,6 +12205,34 @@ fun render() {
                 assert_eq!(idx.decl(did).fqn, "core.model.FollowableTopic.topic")
             }
             other => panic!("expected FollowableTopic.topic, got {other:?}"),
+        }
+    }
+
+    /// #353: a generic call result is refined from each argument's outermost expression, even
+    /// when a constructor argument contributes several nested occurrences.
+    #[test]
+    fn generic_call_result_refined_from_constructor_arguments() {
+        let src = r#"package p
+
+class Topic(val id: String)
+class FollowableTopic(val topic: Topic)
+
+fun <T> wrap(item: T): List<T> = listOf(item)
+
+fun probe() {
+    val topics = wrap(FollowableTopic(Topic("a")))
+    val t = topics.first().topic
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "topic", OccKind::MemberAccess) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.FollowableTopic.topic")
+            }
+            other => panic!("expected p.FollowableTopic.topic, got {other:?}"),
         }
     }
 }
