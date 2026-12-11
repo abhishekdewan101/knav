@@ -456,8 +456,25 @@ impl<'a> JavaCtx<'a> {
         }
     }
 
+    /// Java's default access level (no modifier) is package-private. Members declared directly
+    /// in an interface or annotation type are the exception: they are implicitly `public`.
+    fn default_visibility(&self, node: Node) -> Visibility {
+        let mut cur = node.parent();
+        while let Some(p) = cur {
+            match p.kind() {
+                "interface_declaration" | "annotation_type_declaration" => {
+                    return Visibility::Public;
+                }
+                "class_declaration" | "enum_declaration" | "record_declaration" => break,
+                _ => {}
+            }
+            cur = p.parent();
+        }
+        Visibility::Internal
+    }
+
     fn extract_mods(&self, node: Node) -> (Visibility, DeclModifiers, bool) {
-        let mut vis = Visibility::Public;
+        let mut vis = self.default_visibility(node);
         let mut mods = DeclModifiers::default();
         let mut is_final = false;
         let mut c = node.walk();
@@ -478,6 +495,7 @@ impl<'a> JavaCtx<'a> {
                         }
                     } else {
                         match self.text(m).trim() {
+                            "public" => vis = Visibility::Public,
                             "private" => vis = Visibility::Private,
                             "protected" => vis = Visibility::Protected,
                             "abstract" => mods.is_abstract = true,
@@ -2385,4 +2403,38 @@ fn count_java_args(args_node: Node) -> u16 {
         }
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decl<'a>(s: &'a ParsedFileSummary, name: &str) -> &'a DeclSummary {
+        s.decls
+            .iter()
+            .find(|d| d.name == name)
+            .unwrap_or_else(|| panic!("missing declaration {name}"))
+    }
+
+    /// #342: Java's default access level is package-private, not public.
+    #[test]
+    fn java_default_access_is_package_private() {
+        let s = parse_java("package a;\nclass Helper { void secret() {} int field; }\n");
+        assert_eq!(decl(&s, "Helper").visibility, Visibility::Internal);
+        assert_eq!(decl(&s, "secret").visibility, Visibility::Internal);
+        assert_eq!(decl(&s, "field").visibility, Visibility::Internal);
+    }
+
+    /// #342: explicit `public` and implicitly-public interface / annotation members stay public.
+    #[test]
+    fn java_public_and_implicit_interface_members_are_public() {
+        let s = parse_java(
+            "package a;\npublic class P { public void ok() {} }\ninterface I { void m(); int X = 1; }\n@interface A { int value() default 0; }\n",
+        );
+        assert_eq!(decl(&s, "P").visibility, Visibility::Public);
+        assert_eq!(decl(&s, "ok").visibility, Visibility::Public);
+        assert_eq!(decl(&s, "m").visibility, Visibility::Public);
+        assert_eq!(decl(&s, "X").visibility, Visibility::Public);
+        assert_eq!(decl(&s, "value").visibility, Visibility::Public);
+    }
 }

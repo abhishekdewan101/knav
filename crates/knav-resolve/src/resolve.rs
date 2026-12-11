@@ -9391,7 +9391,26 @@ pub fn is_decl_visible_from(
     let d = idx.decl(target);
     match d.visibility {
         Visibility::Public => true,
-        Visibility::Internal => idx.file(target.file).module_id == idx.file(from_file).module_id,
+        Visibility::Internal => {
+            let target_file = idx.file(target.file);
+            let from = idx.file(from_file);
+            if target_file.summary.language == knav_syntax::SourceLanguage::Java {
+                // Java has no `internal`: this models package-private access, which is scoped to
+                // the package (a Gradle module usually contains many packages). Package identity
+                // is only trustworthy inside one Gradle module: multi-source-root/KMP layouts
+                // routinely put the same logical package in several source roots, so across
+                // modules we keep the historical module-scoped behaviour (catchup ratchet).
+                if target_file.module_id == from.module_id {
+                    target_file.summary.package.is_empty()
+                        || from.summary.package.is_empty()
+                        || target_file.summary.package == from.summary.package
+                } else {
+                    true
+                }
+            } else {
+                target_file.module_id == from.module_id
+            }
+        }
         Visibility::Private => {
             if target.file != from_file {
                 return false;
@@ -11844,6 +11863,132 @@ fun use(l: Leaf) {
             other => panic!(
                 "e.getErrorCode() must resolve through SQLException in a multi-catch: {other:?}"
             ),
+        }
+    }
+
+    /// #342: a Java package-private type is still visible from the same package.
+    #[test]
+    fn java_package_private_type_visible_from_same_package() {
+        let files = [
+            (
+                "app/src/main/java/a/Helper.java",
+                "package a;\nclass Helper { void secret() {} }\n",
+            ),
+            (
+                "app/src/main/java/a/Use.java",
+                "package a;\nclass Use { void f() { new Helper(); } }\n",
+            ),
+        ];
+        let (tmp, idx) = build_single_file(&files);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/a/Use.java"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "Helper", OccKind::Call) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "Helper"),
+            other => panic!("same-package package-private type lost: {other:?}"),
+        }
+    }
+
+    /// #342: a Java package-private type must not resolve from an unrelated package.
+    #[test]
+    fn java_package_private_type_hidden_from_other_package() {
+        let files = [
+            (
+                "app/src/main/java/a/Helper.java",
+                "package a;\nclass Helper { void secret() {} }\n",
+            ),
+            (
+                "app/src/main/java/b/Use.java",
+                "package b;\nclass Use { void f() { new a.Helper(); } }\n",
+            ),
+        ];
+        let (tmp, idx) = build_single_file(&files);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/b/Use.java"))
+            .unwrap();
+        if let Some(ResolvedTarget::WorkspaceDecl(did)) =
+            resolve_first_occ_strict(&idx, fid, "Helper", OccKind::MemberCall)
+        {
+            assert_ne!(
+                idx.decl(did).name,
+                "Helper",
+                "package-private type leaked across packages"
+            );
+        }
+    }
+
+    /// #342: a Java package-private member is visible from the same package.
+    #[test]
+    fn java_package_private_member_visible_from_same_package() {
+        let files = [
+            (
+                "app/src/main/java/a/Helper.java",
+                "package a;\nclass Helper { void secret() {} }\n",
+            ),
+            (
+                "app/src/main/java/a/Use.java",
+                "package a;\nclass Use { void f(Helper h) { h.secret(); } }\n",
+            ),
+        ];
+        let (tmp, idx) = build_single_file(&files);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/a/Use.java"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "secret", OccKind::MemberCall) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "secret"),
+            other => panic!("same-package package-private member lost: {other:?}"),
+        }
+    }
+
+    /// #342: a Java package-private member must not resolve from an unrelated package.
+    #[test]
+    fn java_package_private_member_hidden_from_other_package() {
+        let files = [
+            (
+                "app/src/main/java/a/Helper.java",
+                "package a;\npublic class Helper { void secret() {} }\n",
+            ),
+            (
+                "app/src/main/java/b/Use.java",
+                "package b;\nclass Use { void f(a.Helper h) { h.secret(); } }\n",
+            ),
+        ];
+        let (tmp, idx) = build_single_file(&files);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/b/Use.java"))
+            .unwrap();
+        if let Some(ResolvedTarget::WorkspaceDecl(did)) =
+            resolve_first_occ_strict(&idx, fid, "secret", OccKind::MemberCall)
+        {
+            assert_ne!(
+                idx.decl(did).name,
+                "secret",
+                "package-private member leaked across packages"
+            );
+        }
+    }
+
+    /// #342 guard: Kotlin `internal` is module-scoped, so a cross-package caller in the same
+    /// module must keep seeing it (the Java package-private handling must not change this).
+    #[test]
+    fn kotlin_internal_stays_module_visible_across_packages() {
+        let files = [
+            (
+                "app/src/main/kotlin/p1/Internal.kt",
+                "package p1\ninternal fun greet(): Int = 1\n",
+            ),
+            (
+                "app/src/main/kotlin/p2/Use.kt",
+                "package p2\nimport p1.greet\nfun use() = greet()\n",
+            ),
+        ];
+        let (tmp, idx) = build_single_file(&files);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p2/Use.kt"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "greet", OccKind::Call) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "greet"),
+            other => panic!("Kotlin internal lost across packages: {other:?}"),
         }
     }
 }
