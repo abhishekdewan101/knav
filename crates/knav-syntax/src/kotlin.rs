@@ -93,7 +93,7 @@ struct KtCtx<'a> {
     locals: Vec<LocalBinding>,
     smart_casts: Vec<SmartCast>,
     jvm_name_annotations: Vec<(TextSpan, String, Option<u32>)>,
-    labels: Vec<(String, TextSpan)>,
+    labels: Vec<LabelSummary>,
     call_arg_type_hints: Vec<(TextSpan, Vec<ArgTypeHint>)>,
     where_bound_spans: Vec<TextSpan>,
     /// While walking the conditions of a `when` entry: the simple subject expression name, so
@@ -117,6 +117,39 @@ impl<'a> KtCtx<'a> {
             end_line: e.row as u32,
             end_col: e.column as u32,
         }
+    }
+
+    /// Scope of a declaring label: the construct it names. A statement/loop label owns the
+    /// following statement, while a lambda label (`run Foo@ { ... }`) owns its `annotated_lambda`
+    /// (or the labeled `prefix_expression`). Jump labels (`return@foo`) are uses, not bindings,
+    /// so their scope is just the label token itself.
+    fn label_scope_span(&self, node: Node, label_span: TextSpan, is_declaration: bool) -> TextSpan {
+        if !is_declaration {
+            return label_span;
+        }
+        if let Some(parent) = node.parent() {
+            if matches!(parent.kind(), "annotated_lambda" | "prefix_expression") {
+                return self.span(parent);
+            }
+        }
+        // Statement label: extend from the label token through the labeled statement, skipping
+        // any further leading labels/annotations (`a@ b@ for (...) { ... }`).
+        let mut sibling = node.next_named_sibling();
+        while let Some(s) = sibling {
+            if !matches!(s.kind(), "label" | "annotation") {
+                let end = self.span(s);
+                return TextSpan {
+                    start_byte: label_span.start_byte,
+                    start_line: label_span.start_line,
+                    start_col: label_span.start_col,
+                    end_byte: end.end_byte,
+                    end_line: end.end_line,
+                    end_col: end.end_col,
+                };
+            }
+            sibling = s.next_named_sibling();
+        }
+        label_span
     }
 
     fn make_fqn(&self, parent_idx: Option<u32>, name: &str) -> String {
@@ -337,9 +370,18 @@ impl<'a> KtCtx<'a> {
                 // `foo@` (lambda / loop / `return@foo`): record the bare label name so rename
                 // can see labels that are not otherwise indexed as occurrences.
                 let raw = self.text(node);
-                let name = raw.trim().trim_end_matches('@').trim();
+                let trimmed = raw.trim();
+                let is_declaration = trimmed.ends_with('@');
+                let name = trimmed.trim_end_matches('@').trim();
                 if !name.is_empty() {
-                    self.labels.push((name.to_string(), self.span(node)));
+                    let span = self.span(node);
+                    let scope_span = self.label_scope_span(node, span, is_declaration);
+                    self.labels.push(LabelSummary {
+                        name: name.to_string(),
+                        span,
+                        scope_span,
+                        is_declaration,
+                    });
                 }
             }
             "line_comment" | "multiline_comment" => {}

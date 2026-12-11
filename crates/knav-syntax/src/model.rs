@@ -1147,6 +1147,20 @@ pub struct SmartCast {
     pub scope_span: TextSpan,
 }
 
+/// A Kotlin label (`foo@`) recorded while parsing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LabelSummary {
+    pub name: String,
+    /// Span of the label token itself.
+    pub span: TextSpan,
+    /// Span of the construct the label names: the labeled lambda / loop / expression for a
+    /// declaration label, or just `span` for a `return@foo` / `break@foo` / `continue@foo` use.
+    /// Shadowing checks must test containment in this span, not mere byte order (#226).
+    pub scope_span: TextSpan,
+    /// False for jump labels (`return@foo`), which are uses of an existing label, not bindings.
+    pub is_declaration: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedFileSummary {
     pub language: SourceLanguage,
@@ -1166,7 +1180,7 @@ pub struct ParsedFileSummary {
     /// Lambda / loop / `return@` labels (`foo@`) with their name and span, recorded while
     /// parsing so rename safety can detect a label that would be captured or retargeted.
     #[serde(default)]
-    pub labels: Vec<(String, TextSpan)>,
+    pub labels: Vec<LabelSummary>,
     /// Argument-expression type hints for calls, keyed by the callee occurrence span and
     /// sorted by `(start_byte, end_byte)` for O(log n) lookup during overload selection.
     #[serde(default)]
