@@ -961,6 +961,13 @@ impl WorkspaceIndex {
                     let info =
                         knav_android::parse_layout_binding(&layout_entry.file).unwrap_or_default();
                     let slot = bindings.entry(binding).or_default();
+                    slot.variants += 1;
+                    // A variant that opts out contributes neither ids nor a root type, but
+                    // the binding survives as long as one qualifier variant is active (#311).
+                    if info.ignored {
+                        slot.ignored_variants += 1;
+                        continue;
+                    }
                     if slot.root_type.is_none() && !info.root_type.is_empty() {
                         slot.root_type = Some(info.root_type);
                     }
@@ -969,6 +976,9 @@ impl WorkspaceIndex {
                     }
                 }
                 for (binding, draft) in bindings {
+                    if draft.variants > 0 && draft.ignored_variants == draft.variants {
+                        continue;
+                    }
                     let binding_fqn = format!("{ns}.databinding.{binding}");
                     let root_type = draft
                         .root_type
@@ -2713,6 +2723,10 @@ fn camel_case(name: &str) -> String {
 struct LayoutBindingDraft {
     root_type: Option<String>,
     fields: BTreeMap<String, String>,
+    /// Number of qualifier variants seen for this binding name.
+    variants: usize,
+    /// How many of those opted out with `tools:viewBindingIgnore="true"`.
+    ignored_variants: usize,
 }
 
 fn binding_field_type(namespace: &str, view_type: &str) -> String {
@@ -3833,6 +3847,81 @@ mod tests {
         assert!(accessors.iter().any(|(_, m)| {
             m.receiver_type.as_deref() == Some("com.example.shared.resources.Res.string")
         }));
+    }
+
+    /// #311: `tools:viewBindingIgnore="true"` on a layout root suppresses synthesis, and a
+    /// qualifier variant only disappears when every variant of that binding opts out.
+    #[test]
+    fn view_binding_synthesis_respects_tools_view_binding_ignore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let app = root.join("app");
+        fs::create_dir_all(app.join("src/main/kotlin")).unwrap();
+        for dir in ["layout", "layout-land"] {
+            fs::create_dir_all(app.join("src/main/res").join(dir)).unwrap();
+        }
+        fs::write(
+            app.join("build.gradle.kts"),
+            r#"android {
+    namespace = "com.ex.app"
+    buildFeatures { viewBinding = true }
+}"#,
+        )
+        .unwrap();
+        let ignored = |id: &str| {
+            format!(
+                r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:viewBindingIgnore="true">
+  <TextView android:id="@+id/{id}" />
+</FrameLayout>"#
+            )
+        };
+        let active = |id: &str| {
+            format!(
+                r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <TextView android:id="@+id/{id}" />
+</FrameLayout>"#
+            )
+        };
+        let layout = app.join("src/main/res/layout");
+        let land = app.join("src/main/res/layout-land");
+        // Every variant opts out -> no binding at all.
+        fs::write(layout.join("all_ignored.xml"), ignored("gone")).unwrap();
+        fs::write(land.join("all_ignored.xml"), ignored("gone_land")).unwrap();
+        // One active variant keeps the binding (and merges the other variant's ids).
+        fs::write(layout.join("mostly_ignored.xml"), ignored("portrait_only")).unwrap();
+        fs::write(land.join("mostly_ignored.xml"), active("landscape_only")).unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        assert!(
+            index
+                .binary
+                .lookup_fqn("com.ex.app.databinding.AllIgnoredBinding")
+                .is_none(),
+            "AGP generates no binding when every variant opts out"
+        );
+        let binding = index
+            .binary
+            .lookup_fqn("com.ex.app.databinding.MostlyIgnoredBinding")
+            .expect("one active variant keeps the binding");
+        let names: Vec<&str> = binding.members.iter().map(|m| &*m.name).collect();
+        assert!(names.contains(&"landscapeOnly"), "{names:?}");
+        assert!(
+            !names.contains(&"portraitOnly"),
+            "an ignored variant must not contribute ids: {names:?}"
+        );
     }
 
     /// #153: synthesized ViewBinding classes expose typed id fields plus static

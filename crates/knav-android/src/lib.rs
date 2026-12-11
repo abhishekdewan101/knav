@@ -478,6 +478,8 @@ pub struct LayoutBindingInfo {
     pub root_type: String,
     /// Fields in document order, deduplicated by id (first declaration wins).
     pub fields: Vec<LayoutBindingField>,
+    /// Root view opted out with `tools:viewBindingIgnore="true"`: AGP generates no binding.
+    pub ignored: bool,
 }
 
 /// Parse a layout XML file into the root view type and `android:id` fields. Qualifier variants
@@ -506,6 +508,13 @@ pub fn parse_layout_binding_text(text: &str) -> Option<LayoutBindingInfo> {
         layout_view_type(root_node)
     };
 
+    // AGP skips a layout whose root view opts out of view binding (#311). Check both the
+    // document element and the real binding root so `<layout>` wrappers work either way.
+    let ignored = [root, root_node].iter().any(|node| {
+        node.attribute((TOOLS_NS, "viewBindingIgnore"))
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    });
+
     let mut fields: Vec<LayoutBindingField> = Vec::new();
     for node in root.descendants().filter(|n| n.is_element()) {
         // Ids inside `<data>` are data-binding variables, not view fields.
@@ -531,7 +540,11 @@ pub fn parse_layout_binding_text(text: &str) -> Option<LayoutBindingInfo> {
             view_type: layout_view_type(node),
         });
     }
-    Some(LayoutBindingInfo { root_type, fields })
+    Some(LayoutBindingInfo {
+        root_type,
+        fields,
+        ignored,
+    })
 }
 
 fn layout_view_type(node: roxmltree::Node<'_, '_>) -> String {
@@ -1607,6 +1620,25 @@ mod tests {
             1
         );
         assert_eq!(idx.lookup(None, ResourceKind::Anim, "fade", &[0]).len(), 1);
+    }
+
+    #[test]
+    fn layout_binding_honours_tools_view_binding_ignore() {
+        // Regression for #311: AGP skips a layout whose root opts out of view binding.
+        let ignored = r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:viewBindingIgnore="true">
+    <TextView android:id="@+id/title"/>
+</FrameLayout>"#;
+        let info = parse_layout_binding_text(ignored).expect("valid layout");
+        assert!(info.ignored);
+
+        let normal = r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:viewBindingIgnore="false">
+    <TextView android:id="@+id/title"/>
+</FrameLayout>"#;
+        assert!(!parse_layout_binding_text(normal).unwrap().ignored);
     }
 
     #[test]
