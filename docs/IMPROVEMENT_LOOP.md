@@ -196,3 +196,12 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   a NARROW redo of #174 (cbe473d) that rejects the out-of-scope extension binding while
   keeping NIA calls at 88.10 (the first attempt had cost 46 calls and was reverted).
   NIA 87.46; all 12 corpus repos + synth pass gate + ratchet.
+
+- 2026-12-10 (iteration 14 DONE, improvements-v17): merged #57/#62 (function-type sugar
+  members route through FunctionN; minimal @Serializable companion serializer()
+  synthesis), #206 (testFixtures deps are not main-source deps), #144/#145/#146
+  (project-scoped cached JAR seeding: only JARs whose packages the workspace imports;
+  NIA +252 classes, gate green vs the eager +30k attempt). Baselines re-recorded: all
+  repos up or flat (detekt 69.97 -> 74.82, metro 79.34 -> 84.99, sqldelight 69.74 -> 72.86).
+  Metro had one cold-index noise spike (2915 ms vs a consistent 1930-1980 ms) - the
+  absolute gate passed on re-run; noted as measurement noise, not a threshold change.
