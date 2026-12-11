@@ -11411,3 +11411,134 @@ fn java_public_type_rename_emits_rename_file_document_change() {
         "text edits must follow the file operation: {ops:?}"
     );
 }
+
+/// #285: a layout edit must refresh the synthesized ViewBinding class in the same session.
+/// Before the fix only `android_res` moved on; `binary` stayed frozen until a restart.
+#[test]
+fn layout_edit_refreshes_synthesized_view_binding() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let layouts = root.join("app/src/main/res/layout");
+    std::fs::create_dir_all(&layouts).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android {
+    namespace = "com.ex.app"
+    buildFeatures { viewBinding = true }
+}"#,
+    )
+    .unwrap();
+    let layout = layouts.join("activity_main.xml");
+    std::fs::write(
+        &layout,
+        r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"><TextView android:id="@+id/title" /></LinearLayout>"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let names = |engine: &LspEngine| -> Vec<String> {
+        engine
+            .index
+            .binary
+            .lookup_fqn("com.ex.app.databinding.ActivityMainBinding")
+            .map(|c| c.members.iter().map(|m| m.name.to_string()).collect())
+            .unwrap_or_default()
+    };
+    assert!(names(&engine).contains(&"title".to_string()));
+    assert!(!names(&engine).contains(&"submit".to_string()));
+
+    let edited = r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"><Button android:id="@+id/submit" /></LinearLayout>"#;
+    std::fs::write(&layout, edited).unwrap();
+    engine.handle_did_save(DidSaveTextDocumentParams {
+        text_document: TextDocumentIdentifier {
+            uri: path_to_uri(&layout).unwrap(),
+        },
+        text: Some(edited.to_string()),
+    });
+    let after_save = names(&engine);
+    assert!(after_save.contains(&"submit".to_string()), "{after_save:?}");
+    assert!(!after_save.contains(&"title".to_string()), "{after_save:?}");
+
+    // A watched CHANGED event (build regenerated the layout) takes the same path.
+    let watched = r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"><TextView android:id="@+id/footer" /></LinearLayout>"#;
+    std::fs::write(&layout, watched).unwrap();
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: path_to_uri(&layout).unwrap(),
+            typ: FileChangeType::CHANGED,
+        }],
+    });
+    let after_watch = names(&engine);
+    assert!(
+        after_watch.contains(&"footer".to_string()),
+        "{after_watch:?}"
+    );
+    assert!(
+        !after_watch.contains(&"submit".to_string()),
+        "{after_watch:?}"
+    );
+}
+
+/// #285: `composeResources/**` XML is not an Android `res/` file, but it feeds the synthesized
+/// Compose `Res` surface, so watched edits there must refresh it instead of being dropped.
+#[test]
+fn compose_resource_edit_refreshes_synthesized_res() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":shared")"#).unwrap();
+    let module = root.join("shared");
+    let values = module.join("src/commonMain/composeResources/values");
+    std::fs::create_dir_all(&values).unwrap();
+    std::fs::write(
+        module.join("build.gradle.kts"),
+        r#"compose.resources { packageOfResClass = "com.example.shared.resources" }"#,
+    )
+    .unwrap();
+    let strings = values.join("strings.xml");
+    std::fs::write(
+        &strings,
+        r#"<resources><string name="app_name">App</string></resources>"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let has = |engine: &LspEngine, name: &str| -> bool {
+        engine
+            .index
+            .binary
+            .lookup_fqn("com.example.shared.resources.Res.string")
+            .is_some_and(|c| c.members.iter().any(|m| &*m.name == name))
+    };
+    assert!(has(&engine, "app_name"));
+
+    std::fs::write(
+        &strings,
+        r#"<resources><string name="app_name">App</string><string name="other_name">Other</string></resources>"#,
+    )
+    .unwrap();
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: path_to_uri(&strings).unwrap(),
+            typ: FileChangeType::CHANGED,
+        }],
+    });
+    assert!(has(&engine, "other_name"));
+}

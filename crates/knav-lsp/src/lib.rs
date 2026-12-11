@@ -427,7 +427,17 @@ impl LspEngine {
         text_override: Option<&str>,
     ) -> bool {
         let canon = knav_index::canonicalize_best_effort(path);
-        for m in &self.index.project.modules {
+        // Locate the owning resource root first: `refresh_android_synthesis` needs `&mut index`,
+        // which cannot overlap a borrow of `project.modules`.
+        let mut android_target: Option<(u32, Option<String>)> = None;
+        let mut is_compose_resource = false;
+        'outer: for m in &self.index.project.modules {
+            for cdir in &m.compose_resources_dirs {
+                if canon.starts_with(&knav_index::canonicalize_best_effort(cdir)) {
+                    is_compose_resource = true;
+                    break 'outer;
+                }
+            }
             for ss in &m.source_sets {
                 for rdir in &ss.resource_dirs {
                     let rcanon = knav_index::canonicalize_best_effort(rdir);
@@ -441,22 +451,34 @@ impl LspEngine {
                             .map(knav_index::canonicalize_best_effort)
                             == Some(canon.clone());
                     if canon.starts_with(&rcanon) || is_manifest {
-                        if is_deleted {
-                            self.index.android_res.remove_file(&canon);
-                        } else {
-                            self.index.android_res.update_file_with_text(
-                                m.id.0,
-                                m.namespace.as_deref(),
-                                &canon,
-                                text_override,
-                            );
-                        }
-                        return true;
+                        android_target = Some((m.id.0, m.namespace.clone()));
+                        break 'outer;
                     }
                 }
             }
         }
-        false
+        if is_compose_resource {
+            // `Res` is synthesized from `composeResources/**`; any edit there must refresh it.
+            self.index.refresh_android_synthesis();
+            return true;
+        }
+        let Some((module_id, namespace)) = android_target else {
+            return false;
+        };
+        if is_deleted {
+            self.index.android_res.remove_file(&canon);
+        } else {
+            self.index.android_res.update_file_with_text(
+                module_id,
+                namespace.as_deref(),
+                &canon,
+                text_override,
+            );
+        }
+        // `android_res` moved on: re-synthesize BuildConfig/ViewBinding/Compose `Res` so the
+        // session matches a restart (#285).
+        self.index.refresh_android_synthesis();
+        true
     }
 
     fn resolve_file_id(&mut self, uri: &Uri) -> Option<FileId> {

@@ -16,6 +16,11 @@ use std::collections::{BTreeMap, BinaryHeap};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
+/// `jar_id` marker for binary classes synthesized by this crate (`BuildConfig`, ViewBinding
+/// `*Binding`, Compose `Res`). Kept distinct from `knav_binary::BUILTIN_JAR_ID` (Kotlin stdlib
+/// builtins) so an incremental refresh can drop exactly the synthesized surface (#285).
+const SYNTHESIZED_JAR_ID: u32 = u32::MAX - 1;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct FileId(pub u32);
 
@@ -655,7 +660,7 @@ impl WorkspaceIndex {
             Vec::new()
         };
 
-        let ((parsed_files, mut android_res), mut binary) = rayon::join(
+        let ((parsed_files, mut android_res), binary) = rayon::join(
             || {
                 rayon::join(
                     || parse_all_files(&raw_files, cached_map),
@@ -760,6 +765,109 @@ impl WorkspaceIndex {
         }
         android_res.rebuild_maps();
 
+        let mut index = Self {
+            project,
+            android_res,
+            binary,
+            cache_dir,
+            files,
+            path_to_file: FxHashMap::default(),
+            fqn_to_decls: FxHashMap::default(),
+            name_to_decls: FxHashMap::default(),
+            pkg_to_decls: FxHashMap::default(),
+            extension_by_name: FxHashMap::default(),
+            members_by_parent: FxHashMap::default(),
+            subtypes_by_super: FxHashMap::default(),
+            ident_to_files: FxHashMap::default(),
+            alias_to_files: FxHashMap::default(),
+            facade_to_files: FxHashMap::default(),
+            text_overlays: FxHashMap::default(),
+            path_text_overlays: FxHashMap::default(),
+            symbol_index: SymbolSearchIndex::default(),
+            completion_index: CompletionIndex::default(),
+            last_stats: IndexStats {
+                module_count: 0,
+                file_count: 0,
+                decl_count: 0,
+                occurrence_count: 0,
+                binary_class_count: 0,
+                android_resource_count: 0,
+                cache_hits,
+                parsed_fresh,
+            },
+        };
+        if index.synthesize_android_binaries() {
+            index.binary.rebuild_maps();
+        }
+        index.rebuild_tables();
+        index.last_stats.cache_hits = cache_hits;
+        index.last_stats.parsed_fresh = parsed_fresh;
+        Ok(index)
+    }
+
+    /// Classify `path` exactly like startup discovery (`collect_workspace_files`).
+    ///
+    /// Only `.kt`/`.java` files below a declared source or generated source directory
+    /// are workspace sources; returns `(module, source set, is_generated)` for them.
+    /// Gradle scripts (`.kts`) and arbitrary files under `build/` are not sources.
+    pub fn classify_source_path(&self, path: &Path) -> Option<(ModuleId, SourceSetKind, bool)> {
+        self.classify_canonical_source_path(&canonicalize_best_effort(path))
+    }
+
+    fn classify_canonical_source_path(
+        &self,
+        canon: &Path,
+    ) -> Option<(ModuleId, SourceSetKind, bool)> {
+        if !matches!(
+            canon.extension().and_then(|e| e.to_str()),
+            Some("kt" | "java")
+        ) {
+            return None;
+        }
+        // Deepest containing root wins when roots nest (a generated dir inside a source dir).
+        let mut best: Option<(usize, ModuleId, SourceSetKind, bool)> = None;
+        for (mod_id, ss_kind, dir, is_generated) in self.project.all_source_dirs() {
+            let dir_canon = canonicalize_best_effort(&dir);
+            if !canon.starts_with(&dir_canon) {
+                continue;
+            }
+            let depth = dir_canon.as_os_str().len();
+            if best.map_or(true, |(best_depth, ..)| depth > best_depth) {
+                best = Some((depth, mod_id, ss_kind, is_generated));
+            }
+        }
+        best.map(|(_, module_id, source_set, is_generated)| (module_id, source_set, is_generated))
+    }
+
+    pub fn is_external_path(&self, path: &Path) -> bool {
+        let canon = canonicalize_best_effort(path);
+        let cache_canon = canonicalize_best_effort(&self.cache_dir);
+        if canon.starts_with(&cache_canon) {
+            return true;
+        }
+        if let Some(ref sdk_src) = self.project.android_sources_dir {
+            let sdk_canon = canonicalize_best_effort(sdk_src);
+            if canon.starts_with(&sdk_canon) {
+                return true;
+            }
+        }
+        let root_canon = canonicalize_best_effort(&self.project.root);
+        if !canon.starts_with(&root_canon) {
+            return true;
+        }
+        false
+    }
+
+    /// Synthesize the Android/Compose binary surface (`BuildConfig`, ViewBinding
+    /// `*Binding`, Compose `Res`) from the static project model and resource indexes.
+    ///
+    /// Returns whether any class was added, so the caller can decide to rebuild maps.
+    fn synthesize_android_binaries(&mut self) -> bool {
+        let files = &self.files;
+        let android_res = &self.android_res;
+        let project = &self.project;
+        let binary = &mut self.binary;
+
         // Synthesize `BuildConfig` and ViewBinding `*Binding` classes from static build-script info
         // when `build/generated/` does not exist yet.
         let mut synthesized = false;
@@ -780,7 +888,7 @@ impl WorkspaceIndex {
                 if !real_res && !binary.classes.iter().any(|c| c.fqn == res_fqn) {
                     let entries = knav_android::scan_compose_resources(&m.compose_resources_dirs);
                     if !entries.is_empty() {
-                        synthesize_compose_res(&mut binary, pkg, &entries);
+                        synthesize_compose_res(&mut *binary, pkg, &entries);
                         synthesized = true;
                     }
                 }
@@ -823,7 +931,7 @@ impl WorkspaceIndex {
                     type_params: Vec::new(),
                     typealiases: Vec::new(),
                     value_class_underlying: None,
-                    jar_id: knav_binary::BUILTIN_JAR_ID,
+                    jar_id: SYNTHESIZED_JAR_ID,
                 });
                 synthesized = true;
             }
@@ -967,104 +1075,13 @@ impl WorkspaceIndex {
                         type_params: Vec::new(),
                         typealiases: Vec::new(),
                         value_class_underlying: None,
-                        jar_id: knav_binary::BUILTIN_JAR_ID,
+                        jar_id: SYNTHESIZED_JAR_ID,
                     });
                     synthesized = true;
                 }
             }
         }
-        if synthesized {
-            binary.rebuild_maps();
-        }
-
-        let mut index = Self {
-            project,
-            android_res,
-            binary,
-            cache_dir,
-            files,
-            path_to_file: FxHashMap::default(),
-            fqn_to_decls: FxHashMap::default(),
-            name_to_decls: FxHashMap::default(),
-            pkg_to_decls: FxHashMap::default(),
-            extension_by_name: FxHashMap::default(),
-            members_by_parent: FxHashMap::default(),
-            subtypes_by_super: FxHashMap::default(),
-            ident_to_files: FxHashMap::default(),
-            alias_to_files: FxHashMap::default(),
-            facade_to_files: FxHashMap::default(),
-            text_overlays: FxHashMap::default(),
-            path_text_overlays: FxHashMap::default(),
-            symbol_index: SymbolSearchIndex::default(),
-            completion_index: CompletionIndex::default(),
-            last_stats: IndexStats {
-                module_count: 0,
-                file_count: 0,
-                decl_count: 0,
-                occurrence_count: 0,
-                binary_class_count: 0,
-                android_resource_count: 0,
-                cache_hits,
-                parsed_fresh,
-            },
-        };
-        index.rebuild_tables();
-        index.last_stats.cache_hits = cache_hits;
-        index.last_stats.parsed_fresh = parsed_fresh;
-        Ok(index)
-    }
-
-    /// Classify `path` exactly like startup discovery (`collect_workspace_files`).
-    ///
-    /// Only `.kt`/`.java` files below a declared source or generated source directory
-    /// are workspace sources; returns `(module, source set, is_generated)` for them.
-    /// Gradle scripts (`.kts`) and arbitrary files under `build/` are not sources.
-    pub fn classify_source_path(&self, path: &Path) -> Option<(ModuleId, SourceSetKind, bool)> {
-        self.classify_canonical_source_path(&canonicalize_best_effort(path))
-    }
-
-    fn classify_canonical_source_path(
-        &self,
-        canon: &Path,
-    ) -> Option<(ModuleId, SourceSetKind, bool)> {
-        if !matches!(
-            canon.extension().and_then(|e| e.to_str()),
-            Some("kt" | "java")
-        ) {
-            return None;
-        }
-        // Deepest containing root wins when roots nest (a generated dir inside a source dir).
-        let mut best: Option<(usize, ModuleId, SourceSetKind, bool)> = None;
-        for (mod_id, ss_kind, dir, is_generated) in self.project.all_source_dirs() {
-            let dir_canon = canonicalize_best_effort(&dir);
-            if !canon.starts_with(&dir_canon) {
-                continue;
-            }
-            let depth = dir_canon.as_os_str().len();
-            if best.map_or(true, |(best_depth, ..)| depth > best_depth) {
-                best = Some((depth, mod_id, ss_kind, is_generated));
-            }
-        }
-        best.map(|(_, module_id, source_set, is_generated)| (module_id, source_set, is_generated))
-    }
-
-    pub fn is_external_path(&self, path: &Path) -> bool {
-        let canon = canonicalize_best_effort(path);
-        let cache_canon = canonicalize_best_effort(&self.cache_dir);
-        if canon.starts_with(&cache_canon) {
-            return true;
-        }
-        if let Some(ref sdk_src) = self.project.android_sources_dir {
-            let sdk_canon = canonicalize_best_effort(sdk_src);
-            if canon.starts_with(&sdk_canon) {
-                return true;
-            }
-        }
-        let root_canon = canonicalize_best_effort(&self.project.root);
-        if !canon.starts_with(&root_canon) {
-            return true;
-        }
-        false
+        synthesized
     }
 
     pub fn rebuild_tables(&mut self) {
@@ -1260,6 +1277,25 @@ impl WorkspaceIndex {
             cache_hits: self.last_stats.cache_hits,
             parsed_fresh: self.last_stats.parsed_fresh,
         };
+    }
+
+    /// Rebuild the synthesized binary surface (`BuildConfig`, ViewBinding `*Binding`, Compose
+    /// `Res`) from the current Android/Compose resource indexes.
+    ///
+    /// Startup synthesis runs once; without this an incremental XML edit leaves the binary index
+    /// frozen at its startup state while `android_res` moves on, so a long-lived session diverges
+    /// from a restart (#285). Idempotent: dropping the previous synthesized classes and re-running
+    /// the exact startup synthesis yields the same index as a fresh build.
+    pub fn refresh_android_synthesis(&mut self) {
+        let before = self.binary.classes.len();
+        self.binary
+            .classes
+            .retain(|c| c.jar_id != SYNTHESIZED_JAR_ID);
+        let removed = before - self.binary.classes.len();
+        let added = self.synthesize_android_binaries();
+        if removed > 0 || added {
+            self.binary.rebuild_maps();
+        }
     }
 
     /// Incrementally update a single open/edited file in the index without re-indexing the workspace.
@@ -2731,7 +2767,7 @@ fn synthesize_compose_res(
         type_params: Vec::new(),
         typealiases: Vec::new(),
         value_class_underlying: None,
-        jar_id: knav_binary::BUILTIN_JAR_ID,
+        jar_id: SYNTHESIZED_JAR_ID,
     });
 
     let mut accessors = Vec::new();
@@ -2781,7 +2817,7 @@ fn synthesize_compose_res(
             type_params: Vec::new(),
             typealiases: Vec::new(),
             value_class_underlying: None,
-            jar_id: knav_binary::BUILTIN_JAR_ID,
+            jar_id: SYNTHESIZED_JAR_ID,
         });
     }
 
@@ -2797,7 +2833,7 @@ fn synthesize_compose_res(
         type_params: Vec::new(),
         typealiases: Vec::new(),
         value_class_underlying: None,
-        jar_id: knav_binary::BUILTIN_JAR_ID,
+        jar_id: SYNTHESIZED_JAR_ID,
     });
 }
 
@@ -3150,7 +3186,11 @@ mod tests {
         fs::create_dir_all(&src).unwrap();
         fs::create_dir_all(&gen_dir).unwrap();
         let generated = gen_dir.join("G.kt");
-        fs::write(&generated, "package com.example.gen\nclass GeneratedThing\n").unwrap();
+        fs::write(
+            &generated,
+            "package com.example.gen\nclass GeneratedThing\n",
+        )
+        .unwrap();
 
         let mut model = single_module_model(&root, &src);
         model.modules[0].source_sets[0].generated_dirs = vec![gen_dir.clone()];
@@ -3880,6 +3920,189 @@ mod tests {
         let bind = member("bind");
         assert!(bind.is_static());
         assert_eq!(&*bind.return_type, "com.ex.app.databinding.MainViewBinding");
+    }
+
+    /// #285: an incremental layout update must refresh the synthesized ViewBinding surface
+    /// instead of freezing it at startup. The final index must match a fresh build.
+    #[test]
+    fn view_binding_synthesis_refreshes_after_incremental_layout_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let app = root.join("app");
+        let layouts = app.join("src/main/res/layout");
+        fs::create_dir_all(app.join("src/main/kotlin")).unwrap();
+        fs::create_dir_all(&layouts).unwrap();
+        fs::write(
+            app.join("build.gradle.kts"),
+            r#"android {
+    namespace = "com.ex.app"
+    buildFeatures { viewBinding = true }
+}"#,
+        )
+        .unwrap();
+        let main = layouts.join("activity_main.xml");
+        fs::write(
+            &main,
+            r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root_container">
+  <TextView android:id="@+id/title" />
+</LinearLayout>"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut index = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        let module_id = index.project.modules[0].id.0;
+        let names = |index: &WorkspaceIndex, fqn: &str| -> Vec<String> {
+            index
+                .binary
+                .lookup_fqn(fqn)
+                .map(|c| c.members.iter().map(|m| m.name.to_string()).collect())
+                .unwrap_or_default()
+        };
+
+        let binding = "com.ex.app.databinding.ActivityMainBinding";
+        assert!(names(&index, binding).contains(&"title".to_string()));
+        assert!(!names(&index, binding).contains(&"submit".to_string()));
+
+        // Edit the layout: one id disappears, another appears.
+        fs::write(
+            &main,
+            r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root_container">
+  <Button android:id="@+id/submit" />
+</LinearLayout>"#,
+        )
+        .unwrap();
+        index
+            .android_res
+            .update_file(module_id, Some("com.ex.app"), &main);
+        index.refresh_android_synthesis();
+        let after_edit = names(&index, binding);
+        assert!(after_edit.contains(&"submit".to_string()), "{after_edit:?}");
+        assert!(!after_edit.contains(&"title".to_string()), "{after_edit:?}");
+
+        // A brand-new layout gets its binding without a restart.
+        let detail = layouts.join("fragment_detail.xml");
+        fs::write(
+            &detail,
+            r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"><TextView android:id="@+id/heading" /></FrameLayout>"#,
+        )
+        .unwrap();
+        index
+            .android_res
+            .update_file(module_id, Some("com.ex.app"), &detail);
+        index.refresh_android_synthesis();
+        assert!(
+            index
+                .binary
+                .lookup_fqn("com.ex.app.databinding.FragmentDetailBinding")
+                .is_some()
+        );
+
+        // Deleting it removes the synthesized class again.
+        fs::remove_file(&detail).unwrap();
+        index.android_res.remove_file(&detail);
+        index.refresh_android_synthesis();
+        assert!(
+            index
+                .binary
+                .lookup_fqn("com.ex.app.databinding.FragmentDetailBinding")
+                .is_none()
+        );
+
+        // The incremental index must equal a fresh startup over the same files.
+        let fresh = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        let synthesized_fqns = |index: &WorkspaceIndex| -> Vec<String> {
+            index
+                .binary
+                .classes
+                .iter()
+                .filter(|c| c.jar_id == SYNTHESIZED_JAR_ID)
+                .map(|c| c.fqn.clone())
+                .collect()
+        };
+        assert_eq!(synthesized_fqns(&index), synthesized_fqns(&fresh));
+    }
+
+    /// #285: Compose Multiplatform `Res` is synthesized from `composeResources/**` and must
+    /// track incremental resource edits just like a restart would.
+    #[test]
+    fn compose_res_synthesis_refreshes_after_incremental_resource_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::write(root.join("settings.gradle.kts"), r#"include(":shared")"#).unwrap();
+        let module = root.join("shared");
+        let compose = module.join("src/commonMain/composeResources");
+        fs::create_dir_all(compose.join("values")).unwrap();
+        fs::write(
+            module.join("build.gradle.kts"),
+            r#"compose.resources { packageOfResClass = "com.example.shared.resources" }"#,
+        )
+        .unwrap();
+        let strings = compose.join("values/strings.xml");
+        fs::write(
+            &strings,
+            r#"<resources><string name="app_name">App</string></resources>"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut index = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        let has = |index: &WorkspaceIndex, kind: &str, name: &str| -> bool {
+            index
+                .binary
+                .lookup_fqn(&format!("com.example.shared.resources.Res.{kind}"))
+                .is_some_and(|c| c.members.iter().any(|m| &*m.name == name))
+        };
+
+        assert!(has(&index, "string", "app_name"));
+        assert!(!has(&index, "string", "other_name"));
+
+        fs::write(
+            &strings,
+            r#"<resources>
+  <string name="app_name">App</string>
+  <string name="other_name">Other</string>
+</resources>"#,
+        )
+        .unwrap();
+        index.refresh_android_synthesis();
+        assert!(has(&index, "string", "other_name"));
+        assert!(
+            index
+                .binary
+                .lookup_facade_member("com.example.shared.resources", "other_name")
+                .iter()
+                .any(|(_, m)| m.receiver_type.as_deref()
+                    == Some("com.example.shared.resources.Res.string"))
+        );
+
+        fs::write(&strings, r#"<resources></resources>"#).unwrap();
+        index.refresh_android_synthesis();
+        assert!(!has(&index, "string", "app_name"));
+        assert!(!has(&index, "string", "other_name"));
+
+        let fresh = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        let synthesized_fqns = |index: &WorkspaceIndex| -> Vec<String> {
+            index
+                .binary
+                .classes
+                .iter()
+                .filter(|c| c.jar_id == SYNTHESIZED_JAR_ID)
+                .map(|c| c.fqn.clone())
+                .collect()
+        };
+        assert_eq!(synthesized_fqns(&index), synthesized_fqns(&fresh));
     }
 
     /// #212: symbols and qualifier chains owned by a file must be released when the file is
