@@ -6,6 +6,7 @@ use anyhow::Result;
 use knav_index::{BuildOptions, DeclId, FileId, WorkspaceIndex};
 use knav_resolve::{
     android_resource_at_xml, android_xml_rename_span, call_hierarchy_incoming,
+    completion::complete_android_xml_at,
     call_hierarchy_outgoing, can_rename_at, code_actions_at_with_overlays,
     collect_semantic_tokens, complete_at, find_android_xml_references, find_implementations,
     find_references, format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source,
@@ -571,15 +572,54 @@ impl LspEngine {
     }
 
     pub fn handle_hover(&mut self, params: HoverParams) -> Option<Hover> {
-        let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
-        let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
-        let info = hover_at(&self.index, fid, line, col)?;
+        let uri = &params.text_document_position_params.text_document.uri;
+        let position = params.text_document_position_params.position;
+        if let Some(fid) = self.resolve_file_id(uri) {
+            let (line, col) = self.lsp_pos_to_utf8(fid, position);
+            let info = hover_at(&self.index, fid, line, col)?;
+            return Some(Hover {
+                contents: HoverContents::Markup(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value: info.markdown,
+                }),
+                range: info.span.map(|s| self.span_to_lsp_range(fid, s)),
+            });
+        }
+        // Android XML (manifest, layouts, values) is not a workspace source file: resolve
+        // the cursor against the Android resource index, like definition/references do.
+        let path = uri_to_path(uri)?;
+        let text = self.index.path_text(&path)?;
+        let byte = byte_offset_for_position(&text, position)?;
+        let ResolvedTarget::AndroidResource {
+            namespace,
+            kind,
+            name,
+            entries,
+            ..
+        } = resolve_android_xml_at(&self.index, &path, byte)?
+        else {
+            return None;
+        };
+        let mut value = format!("**Android resource** `{}/{}`", kind.as_r_class_name(), name);
+        if let Some(ns) = namespace {
+            value.push_str(&format!("\n\nNamespace: `{ns}`"));
+        }
+        if let Some(entry) = entries.first() {
+            if let Some(preview) = &entry.value_preview {
+                value.push_str(&format!("\n\nValue: `{preview}`"));
+            }
+            value.push_str(&format!(
+                "\n\nDefined in `{}`:{} ",
+                entry.file.display(),
+                entry.line + 1
+            ));
+        }
         Some(Hover {
             contents: HoverContents::Markup(MarkupContent {
                 kind: MarkupKind::Markdown,
-                value: info.markdown,
+                value,
             }),
-            range: info.span.map(|s| self.span_to_lsp_range(fid, s)),
+            range: None,
         })
     }
 
@@ -835,78 +875,24 @@ impl LspEngine {
         &mut self,
         params: CompletionParams,
     ) -> Option<CompletionResponse> {
-        let fid = self.resolve_file_id(&params.text_document_position.text_document.uri)?;
+        let uri = &params.text_document_position.text_document.uri;
         let pos = params.text_document_position.position;
-        let (line, utf8_col) = self.lsp_pos_to_utf8(fid, pos);
-        let text = self.index.file_text(fid).map(|t| t.into_owned())?;
-
-        let result = complete_at(&self.index, fid, &text, line, utf8_col);
-        let items: Vec<CompletionItem> = result
-            .items
-            .into_iter()
-            .map(|c| {
-                let kind = match c.kind {
-                    CompletionKind::Class => CompletionItemKind::CLASS,
-                    CompletionKind::Interface => CompletionItemKind::INTERFACE,
-                    CompletionKind::Enum => CompletionItemKind::ENUM,
-                    CompletionKind::EnumMember => CompletionItemKind::ENUM_MEMBER,
-                    CompletionKind::Function => CompletionItemKind::FUNCTION,
-                    CompletionKind::Method => CompletionItemKind::METHOD,
-                    CompletionKind::Property => CompletionItemKind::PROPERTY,
-                    CompletionKind::Field => CompletionItemKind::FIELD,
-                    CompletionKind::Variable => CompletionItemKind::VARIABLE,
-                    CompletionKind::Parameter => CompletionItemKind::PROPERTY,
-                    CompletionKind::Module => CompletionItemKind::MODULE,
-                    CompletionKind::Keyword => CompletionItemKind::KEYWORD,
-                    CompletionKind::Constant => CompletionItemKind::CONSTANT,
-                    CompletionKind::TypeParameter => CompletionItemKind::TYPE_PARAMETER,
-                };
-                let sort_text = Some(c.sort_key());
-                let filter_text = Some(c.label.clone());
-                let insert_text_format = if c.is_snippet {
-                    Some(InsertTextFormat::SNIPPET)
-                } else {
-                    Some(InsertTextFormat::PLAIN_TEXT)
-                };
-                let documentation = c.documentation.map(|doc| {
-                    Documentation::MarkupContent(MarkupContent {
-                        kind: MarkupKind::Markdown,
-                        value: doc,
-                    })
-                });
-                let tags = if c.is_deprecated {
-                    Some(vec![CompletionItemTag::DEPRECATED])
-                } else {
-                    None
-                };
-                let additional_text_edits = c.auto_import.map(|ai| {
-                    vec![TextEdit {
-                        range: Range::new(
-                            Position::new(ai.insert_line, 0),
-                            Position::new(ai.insert_line, 0),
-                        ),
-                        new_text: ai.insert_text,
-                    }]
-                });
-                CompletionItem {
-                    label: c.label,
-                    kind: Some(kind),
-                    detail: c.detail,
-                    documentation,
-                    tags,
-                    sort_text,
-                    filter_text,
-                    insert_text: c.insert_text,
-                    insert_text_format,
-                    additional_text_edits,
-                    ..Default::default()
-                }
-            })
-            .collect();
+        let result = if let Some(fid) = self.resolve_file_id(uri) {
+            let (line, utf8_col) = self.lsp_pos_to_utf8(fid, pos);
+            let text = self.index.file_text(fid).map(|t| t.into_owned())?;
+            complete_at(&self.index, fid, &text, line, utf8_col)
+        } else {
+            // Android XML (manifest, layouts, values) is not a workspace source file:
+            // complete resource references and attribute names from the Android index.
+            let path = uri_to_path(uri)?;
+            let text = self.index.path_text(&path)?;
+            let byte = byte_offset_for_position(&text, pos)?;
+            complete_android_xml_at(&self.index, &path, &text, byte)
+        };
 
         Some(CompletionResponse::List(CompletionList {
             is_incomplete: result.is_incomplete,
-            items,
+            items: completion_items(result),
         }))
     }
 
@@ -1674,6 +1660,73 @@ fn span_to_raw_range(span: TextSpan) -> Range {
         Position::new(span.start_line, span.start_col),
         Position::new(span.end_line, span.end_col),
     )
+}
+
+/// Map engine completion candidates to LSP items. Shared by Kotlin/Java sources and
+/// Android XML so both surfaces emit identical kind/sort/documentation fields.
+fn completion_items(result: knav_resolve::CompletionResult) -> Vec<CompletionItem> {
+    result
+        .items
+        .into_iter()
+        .map(|c| {
+            let kind = match c.kind {
+                CompletionKind::Class => CompletionItemKind::CLASS,
+                CompletionKind::Interface => CompletionItemKind::INTERFACE,
+                CompletionKind::Enum => CompletionItemKind::ENUM,
+                CompletionKind::EnumMember => CompletionItemKind::ENUM_MEMBER,
+                CompletionKind::Function => CompletionItemKind::FUNCTION,
+                CompletionKind::Method => CompletionItemKind::METHOD,
+                CompletionKind::Property => CompletionItemKind::PROPERTY,
+                CompletionKind::Field => CompletionItemKind::FIELD,
+                CompletionKind::Variable => CompletionItemKind::VARIABLE,
+                CompletionKind::Parameter => CompletionItemKind::PROPERTY,
+                CompletionKind::Module => CompletionItemKind::MODULE,
+                CompletionKind::Keyword => CompletionItemKind::KEYWORD,
+                CompletionKind::Constant => CompletionItemKind::CONSTANT,
+                CompletionKind::TypeParameter => CompletionItemKind::TYPE_PARAMETER,
+            };
+            let sort_text = Some(c.sort_key());
+            let filter_text = Some(c.label.clone());
+            let insert_text_format = if c.is_snippet {
+                Some(InsertTextFormat::SNIPPET)
+            } else {
+                Some(InsertTextFormat::PLAIN_TEXT)
+            };
+            let documentation = c.documentation.map(|doc| {
+                Documentation::MarkupContent(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value: doc,
+                })
+            });
+            let tags = if c.is_deprecated {
+                Some(vec![CompletionItemTag::DEPRECATED])
+            } else {
+                None
+            };
+            let additional_text_edits = c.auto_import.map(|ai| {
+                vec![TextEdit {
+                    range: Range::new(
+                        Position::new(ai.insert_line, 0),
+                        Position::new(ai.insert_line, 0),
+                    ),
+                    new_text: ai.insert_text,
+                }]
+            });
+            CompletionItem {
+                label: c.label,
+                kind: Some(kind),
+                detail: c.detail,
+                documentation,
+                tags,
+                sort_text,
+                filter_text,
+                insert_text: c.insert_text,
+                insert_text_format,
+                additional_text_edits,
+                ..Default::default()
+            }
+        })
+        .collect()
 }
 
 /// UTF-16 LSP position -> UTF-8 byte offset in `text` (Android XML rename entry point).

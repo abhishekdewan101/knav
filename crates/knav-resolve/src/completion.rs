@@ -2401,12 +2401,35 @@ fn try_complete_android_resource(
         .into_iter()
         .map(|m| m.0)
         .collect();
+    push_android_resource_candidates(
+        idx,
+        res_kind,
+        prefix,
+        explicit_ns.as_deref(),
+        &preferred_mods,
+        out,
+    );
+    true
+}
+
+/// Push the `AndroidResourceIndex` entries of one kind matching `prefix`. Shared by the
+/// Kotlin/Java `R.<kind>.<cursor>` path and the Android XML reference path so both rank and
+/// filter resources identically.
+fn push_android_resource_candidates(
+    idx: &WorkspaceIndex,
+    res_kind: ResourceKind,
+    prefix: &str,
+    explicit_ns: Option<&str>,
+    preferred_mods: &FxHashSet<u32>,
+    out: &mut CandidateCollector,
+) {
+    let prefix_lower = prefix.to_lowercase();
     for entry in &idx.android_res.entries {
         if entry.kind != res_kind || !matches_prefix(&entry.name, &prefix_lower) {
             continue;
         }
-        if let Some(ref ns) = explicit_ns {
-            if entry.namespace.as_deref() != Some(ns.as_str()) {
+        if let Some(ns) = explicit_ns {
+            if entry.namespace.as_deref() != Some(ns) {
                 continue;
             }
         }
@@ -2434,7 +2457,260 @@ fn try_complete_android_resource(
             auto_import: None,
         });
     }
+}
+
+/// Complete inside an Android XML file (`res/**/*.xml`, `AndroidManifest.xml`). XML is not
+/// part of the Kotlin/Java file index, so this scans the partial token before the cursor and
+/// reuses `AndroidResourceIndex` directly:
+///
+/// - `@<kind>/<prefix>` (`@string/app`, `@+id/hea`, `@drawable/ic`)
+/// - `?attr/<prefix>` and the `?<prefix>` shorthand
+/// - namespaced attribute names (`android:lay`, `app:badge`) from `Attr` entries
+///
+/// Framework references (`@android:...`, `?android:...`) are deliberately left alone: they
+/// resolve against the Android SDK, not the workspace `R`.
+pub fn complete_android_xml_at(
+    idx: &WorkspaceIndex,
+    path: &std::path::Path,
+    text: &str,
+    byte: usize,
+) -> CompletionResult {
+    let empty = CompletionResult {
+        is_incomplete: false,
+        items: Vec::new(),
+    };
+    if byte > text.len() || !text.is_char_boundary(byte) {
+        return empty;
+    }
+    let bytes = text.as_bytes();
+    let mut start = byte;
+    while start > 0 {
+        let b = bytes[start - 1];
+        if b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'_' | b'.' | b':' | b'/' | b'-' | b'*' | b'+' | b'@' | b'?'
+            )
+        {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    let token = &text[start..byte];
+    if token.is_empty() {
+        return empty;
+    }
+
+    let canon = knav_index::canonicalize_best_effort(path);
+    let preferred_mods: FxHashSet<u32> = idx
+        .project
+        .module_for_path(&canon)
+        .map(|m| {
+            idx.project
+                .module_search_order(m)
+                .into_iter()
+                .map(|m| m.0)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut collector = CandidateCollector::new(MAX_COMPLETION_ITEMS, String::new(), None);
+
+    let mut handled = false;
+    if let Some(sigil) = token.chars().next().filter(|c| matches!(c, '@' | '?')) {
+        handled = complete_xml_reference_token(
+            idx,
+            sigil,
+            &token[1..],
+            &preferred_mods,
+            &mut collector,
+        );
+    }
+    if !handled && !in_xml_attribute_value(text, start) {
+        complete_xml_attribute_name(idx, token, &preferred_mods, &mut collector);
+    }
+    collector.finish()
+}
+
+/// True when `pos` sits inside a quoted XML attribute value of the current tag.
+fn in_xml_attribute_value(text: &str, pos: usize) -> bool {
+    let tag_start = text[..pos].rfind('<').map(|i| i + 1).unwrap_or(0);
+    let tag = &text[tag_start..pos];
+    if tag.contains('>') {
+        return false;
+    }
+    let mut quote: Option<u8> = None;
+    for b in tag.bytes() {
+        match quote {
+            Some(q) => {
+                if b == q {
+                    quote = None;
+                }
+            }
+            None => {
+                if b == b'"' || b == b'\'' {
+                    quote = Some(b);
+                }
+            }
+        }
+    }
+    quote.is_some()
+}
+
+fn push_android_kind_candidate(kind: ResourceKind, out: &mut CandidateCollector) {
+    let kind_name = kind.as_r_class_name();
+    out.push(CompletionCandidate {
+        label: kind_name.to_string(),
+        kind: CompletionKind::Class,
+        detail: Some(format!("Android R.{kind_name}")),
+        documentation: None,
+        sort_priority: 0,
+        insert_text: Some(format!("{kind_name}/")),
+        is_snippet: false,
+        is_deprecated: false,
+        auto_import: None,
+    });
+}
+
+/// Returns true when the token was a resource reference (handled), so the caller does not
+/// fall back to attribute-name completion.
+fn complete_xml_reference_token(
+    idx: &WorkspaceIndex,
+    sigil: char,
+    body: &str,
+    preferred_mods: &FxHashSet<u32>,
+    out: &mut CandidateCollector,
+) -> bool {
+    let rest = body.strip_prefix('+').unwrap_or(body);
+    let (package, rest) = match rest.split_once(':') {
+        Some((pkg, rest)) => (Some(pkg), rest),
+        None => (None, rest),
+    };
+    // Framework resources (`@android:string/ok`) live in the SDK, not the workspace index.
+    if matches!(package, Some("android") | Some("*android")) {
+        return true;
+    }
+    let (kind_prefix, name_prefix) = match rest.split_once('/') {
+        Some((kind, name)) => (kind, Some(name)),
+        None => (rest, None),
+    };
+
+    if sigil == '@' {
+        match name_prefix {
+            Some(name_prefix) => match ResourceKind::from_r_class_name(kind_prefix) {
+                Some(kind) => push_android_resource_candidates(
+                    idx,
+                    kind,
+                    name_prefix,
+                    package,
+                    preferred_mods,
+                    out,
+                ),
+                // `@str/` with a mistyped kind: offer the kind names instead.
+                None => {
+                    let lower = kind_prefix.to_lowercase();
+                    for kind in ResourceKind::ALL {
+                        if matches_prefix(kind.as_r_class_name(), &lower) {
+                            push_android_kind_candidate(*kind, out);
+                        }
+                    }
+                }
+            },
+            None => {
+                let lower = kind_prefix.to_lowercase();
+                for kind in ResourceKind::ALL {
+                    if matches_prefix(kind.as_r_class_name(), &lower) {
+                        push_android_kind_candidate(*kind, out);
+                    }
+                }
+            }
+        }
+    } else {
+        // `?attr/foo`, `?foo` and `?android:attr/foo` are theme attribute references.
+        match name_prefix {
+            Some(name_prefix) => {
+                let kind = ResourceKind::from_r_class_name(kind_prefix)
+                    .unwrap_or(ResourceKind::Attr);
+                push_android_resource_candidates(
+                    idx,
+                    kind,
+                    name_prefix,
+                    package,
+                    preferred_mods,
+                    out,
+                );
+            }
+            None => {
+                let lower = kind_prefix.to_lowercase();
+                if "attr".starts_with(&lower) {
+                    push_android_kind_candidate(ResourceKind::Attr, out);
+                }
+                push_android_resource_candidates(
+                    idx,
+                    ResourceKind::Attr,
+                    kind_prefix,
+                    package,
+                    preferred_mods,
+                    out,
+                );
+            }
+        }
+    }
     true
+}
+
+fn complete_xml_attribute_name(
+    idx: &WorkspaceIndex,
+    token: &str,
+    preferred_mods: &FxHashSet<u32>,
+    out: &mut CandidateCollector,
+) {
+    let Some((ns_prefix, attr_prefix)) = token.split_once(':') else {
+        return;
+    };
+    if ns_prefix.is_empty() || attr_prefix.contains('/') {
+        return;
+    }
+    let is_android_ns = ns_prefix == "android";
+    let attr_prefix_lower = attr_prefix.to_lowercase();
+    for entry in &idx.android_res.entries {
+        if entry.kind != ResourceKind::Attr {
+            continue;
+        }
+        let name = if is_android_ns {
+            let Some(rest) = entry.name.strip_prefix("android_") else {
+                continue;
+            };
+            rest
+        } else {
+            if entry.name.starts_with("android_") {
+                continue;
+            }
+            entry.name.as_str()
+        };
+        if !matches_prefix(name, &attr_prefix_lower) {
+            continue;
+        }
+        let prio = if preferred_mods.contains(&entry.module_id) {
+            0
+        } else {
+            2
+        };
+        out.push(CompletionCandidate {
+            label: name.to_string(),
+            kind: CompletionKind::Property,
+            detail: Some(format!("{ns_prefix}:{name}")),
+            documentation: entry
+                .namespace
+                .as_ref()
+                .map(|ns| format!("Android attribute (`{ns}`)")),
+            sort_priority: prio,
+            insert_text: None,
+            is_snippet: false,
+            is_deprecated: false,
+            auto_import: None,
+        });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

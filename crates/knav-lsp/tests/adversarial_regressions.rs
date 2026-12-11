@@ -11085,6 +11085,126 @@ fn android_xml_resource_definition_and_references() {
     );
 }
 
+/// #310: Android XML resource files are not workspace source files, but completion and
+/// hover must still be served from the same `AndroidResourceIndex` that powers definition,
+/// references and rename.
+#[test]
+fn android_xml_resource_completion_and_hover() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let res = root.join("app/src/main/res");
+    std::fs::create_dir_all(&res).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex" }"#,
+    )
+    .unwrap();
+    for dir in ["values", "layout", "drawable"] {
+        std::fs::create_dir_all(res.join(dir)).unwrap();
+    }
+    std::fs::write(
+        res.join("values/strings.xml"),
+        "<resources>\n    <string name=\"app_name\">App</string>\n    <string name=\"app_title\">Title</string>\n</resources>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        res.join("values/colors.xml"),
+        "<resources>\n    <color name=\"brand\">#ff0000</color>\n</resources>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        res.join("values/attrs.xml"),
+        "<resources>\n    <attr name=\"brandTint\" format=\"color\"/>\n    <attr name=\"android_layout_width\" format=\"dimension\"/>\n</resources>\n",
+    )
+    .unwrap();
+    std::fs::write(res.join("drawable/icon.xml"), "<shape/>\n").unwrap();
+    let layout_text = concat!(
+        "<TextView xmlns:android=\"http://schemas.android.com/apk/res/android\"\n",
+        "    android:text=\"@string/app\"\n",
+        "    android:textColor=\"?attr/bra\"\n",
+        "    android:background=\"@color/bra\"\n",
+        "    android:drawableLeft=\"@drawable/ic\"\n",
+        "    android:lay\n",
+        "    android:hint=\"@string/app_name\" />\n",
+    );
+    let layout = res.join("layout/main.xml");
+    std::fs::write(&layout, layout_text).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&std::fs::canonicalize(&layout).unwrap()).unwrap();
+
+    let labels_at = |engine: &mut LspEngine, line: u32, token: &str| -> Vec<String> {
+        let line_text = layout_text.lines().nth(line as usize).unwrap();
+        let col = (line_text.find(token).unwrap() + token.len()) as u32;
+        let response = engine
+            .handle_completion(CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(line, col),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .unwrap_or_else(|| panic!("completion after {token:?} on line {line}"));
+        match response {
+            CompletionResponse::List(list) => list.items.into_iter().map(|i| i.label).collect(),
+            CompletionResponse::Array(items) => items.into_iter().map(|i| i.label).collect(),
+        }
+    };
+
+    let strings = labels_at(&mut engine, 1, "@string/app");
+    assert!(strings.iter().any(|l| l == "app_name"), "{strings:?}");
+    assert!(strings.iter().any(|l| l == "app_title"), "{strings:?}");
+    assert!(!strings.iter().any(|l| l == "brand"), "kind leak: {strings:?}");
+
+    let attrs = labels_at(&mut engine, 2, "?attr/bra");
+    assert!(attrs.iter().any(|l| l == "brandTint"), "{attrs:?}");
+
+    let colors = labels_at(&mut engine, 3, "@color/bra");
+    assert!(colors.iter().any(|l| l == "brand"), "{colors:?}");
+
+    let drawables = labels_at(&mut engine, 4, "@drawable/ic");
+    assert!(drawables.iter().any(|l| l == "icon"), "{drawables:?}");
+
+    let framework_attrs = labels_at(&mut engine, 5, "android:lay");
+    assert!(
+        framework_attrs.iter().any(|l| l == "layout_width"),
+        "{framework_attrs:?}"
+    );
+
+    let line_text = layout_text.lines().nth(6).unwrap();
+    let hover_col = (line_text.find("app_name").unwrap() + 2) as u32;
+    let hover = engine
+        .handle_hover(HoverParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position: Position::new(6, hover_col),
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .expect("hover on @string/app_name in Android XML");
+    let HoverContents::Markup(markup) = hover.contents else {
+        panic!("expected markdown hover, got {:?}", hover.contents);
+    };
+    for needle in ["app_name", "string", "com.ex", "App"] {
+        assert!(
+            markup.value.contains(needle),
+            "hover missing {needle:?}: {}",
+            markup.value
+        );
+    }
+}
+
 /// #249: safe delete is advertised as a `refactor` code action, offered with a complete
 /// declaration edit when unreferenced, and withheld when a reference would dangle.
 #[test]
