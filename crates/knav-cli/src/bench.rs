@@ -1591,6 +1591,16 @@ fn run_invariants(
                     }
                     let mut integrity_bad = 0usize;
                     for e in &edits {
+                        // A file operation (#274) carries no text span - validate it as a file
+                        // rename instead of checking the (empty) text range.
+                        if let Some((from, to)) = &e.file_rename {
+                            if engine.index.file_id_for_path(from).is_none()
+                                || engine.index.file_id_for_path(to).is_some()
+                            {
+                                integrity_bad += 1;
+                            }
+                            continue;
+                        }
                         let Some(fid) = engine.index.file_id_for_path(&e.path) else {
                             integrity_bad += 1;
                             continue;
