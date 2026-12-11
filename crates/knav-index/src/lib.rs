@@ -341,6 +341,9 @@ pub struct WorkspaceIndex {
     /// Latest buffer text for open/edited documents. Resolvers must read source through
     /// [`WorkspaceIndex::file_text`] so an unsaved edit is never mistaken for on-disk text.
     pub text_overlays: FxHashMap<FileId, String>,
+    /// Latest buffer text for open non-source documents (Android XML resources, manifest).
+    /// Keyed by canonical path because these files are not part of the Kotlin/Java file index.
+    pub path_text_overlays: FxHashMap<PathBuf, String>,
     symbol_index: SymbolSearchIndex,
     /// Sorted/auxiliary indexes used by completion to avoid linear scans over the maps above.
     pub completion_index: CompletionIndex,
@@ -984,6 +987,7 @@ impl WorkspaceIndex {
             alias_to_files: FxHashMap::default(),
             facade_to_files: FxHashMap::default(),
             text_overlays: FxHashMap::default(),
+            path_text_overlays: FxHashMap::default(),
             symbol_index: SymbolSearchIndex::default(),
             completion_index: CompletionIndex::default(),
             last_stats: IndexStats {
@@ -1595,6 +1599,39 @@ impl WorkspaceIndex {
     /// Drop the overlay so subsequent reads see on-disk text again.
     pub fn clear_text_overlay(&mut self, id: FileId) {
         self.text_overlays.remove(&id);
+    }
+
+    /// Store the current buffer text for an open non-source document (Android XML).
+    pub fn set_path_text_overlay(&mut self, path: &Path, text: String) {
+        self.path_text_overlays
+            .insert(canonicalize_best_effort(path), text);
+    }
+
+    /// Drop a non-source document overlay so subsequent reads see on-disk text again.
+    pub fn clear_path_text_overlay(&mut self, path: &Path) {
+        self.path_text_overlays
+            .remove(&canonicalize_best_effort(path));
+    }
+
+    pub fn has_path_text_overlay(&self, path: &Path) -> bool {
+        self.path_text_overlays
+            .contains_key(&canonicalize_best_effort(path))
+    }
+
+    pub fn path_text_overlay(&self, path: &Path) -> Option<&str> {
+        self.path_text_overlays
+            .get(&canonicalize_best_effort(path))
+            .map(String::as_str)
+    }
+
+    /// Source text for a non-source path (Android XML): the unsaved buffer overlay when
+    /// present, otherwise the file on disk. Never returns stale disk text for an overlay.
+    pub fn path_text(&self, path: &Path) -> Option<Cow<'_, str>> {
+        let canon = canonicalize_best_effort(path);
+        if let Some(text) = self.path_text_overlays.get(&canon) {
+            return Some(Cow::Borrowed(text.as_str()));
+        }
+        std::fs::read_to_string(&canon).ok().map(Cow::Owned)
     }
 
     /// Source text for `id`: the unsaved buffer overlay when present, otherwise the file on disk.

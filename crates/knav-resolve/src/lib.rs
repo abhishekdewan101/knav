@@ -6267,6 +6267,112 @@ dependencies { implementation(project(":lib")) }
         );
     }
 
+    /// Renaming a style that is an implicit (`Theme.Nia`) or explicit (`parent="Theme"`)
+    /// parent must never leave a dangling parent reference behind.
+    #[test]
+    fn android_style_rename_refuses_dangling_parent_references() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { namespace = "com.ex.app" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values/styles.xml"),
+            r#"<resources>
+    <style name="Theme"/>
+    <style name="Theme.Nia"/>
+    <style name="Explicit" parent="Theme"/>
+    <style name="AtStyle" parent="@style/Theme"/>
+</resources>"#,
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let err = plan_android_resource_rename(
+            &idx,
+            knav_android::ResourceKind::Style,
+            "Theme",
+            Some("com.ex.app"),
+            "brand",
+        )
+        .expect_err("renaming a parent style must be refused, not leave a dangling parent");
+        assert!(
+            err.contains("parent"),
+            "unexpected style-parent rename error: {err}"
+        );
+    }
+
+    /// Dotted XML references (`@style/Theme.Nia`) map to `R.style.Theme_Nia` and must resolve,
+    /// list references and rename atomically like their underscore spelling.
+    #[test]
+    fn android_dotted_style_reference_resolves_and_renames() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/layout")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { namespace = "com.ex.app" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values/styles.xml"),
+            r#"<resources><style name="Theme.Nia"/></resources>"#,
+        )
+        .unwrap();
+        let layout = root.join("app/src/main/res/layout/main.xml");
+        let layout_text = r#"<TextView xmlns:android="http://schemas.android.com/apk/res/android" style="@style/Theme.Nia" />"#;
+        std::fs::write(&layout, layout_text).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let byte = layout_text.find("Theme.Nia").unwrap();
+        match resolve_android_xml_at(&idx, &layout, byte) {
+            Some(ResolvedTarget::AndroidResource { name, entries, .. }) => {
+                assert_eq!(name, "Theme_Nia");
+                assert!(!entries.is_empty());
+            }
+            other => panic!("expected dotted style to resolve, got {other:?}"),
+        }
+
+        let edits = plan_android_resource_rename(
+            &idx,
+            knav_android::ResourceKind::Style,
+            "Theme.Nia",
+            Some("com.ex.app"),
+            "brand_nia",
+        )
+        .expect("dotted style rename");
+        assert!(
+            edits.iter().any(|e| e.path.ends_with("styles.xml")),
+            "missing declaration edit: {edits:?}"
+        );
+        assert!(
+            edits.iter().any(|e| e.path.ends_with("main.xml")),
+            "missing dotted reference edit: {edits:?}"
+        );
+    }
+
     /// #160: `import pkg.R.<kind>` and the `<kind>` qualifier resolve to the R kind object.
     #[test]
     fn android_r_kind_import_and_qualifier_resolve() {
