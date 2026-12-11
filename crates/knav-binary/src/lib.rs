@@ -501,7 +501,7 @@ struct CachedJarDataRef<'a> {
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 25;
+const CACHE_FORMAT_VERSION: u32 = 26;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -1970,6 +1970,8 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
             })
             .unwrap_or_default();
 
+        members.extend(hidden_ctor_members(kt_meta.as_ref(), &fqn));
+
         out.push(BinaryClass {
             fqn,
             simple_name,
@@ -2040,6 +2042,64 @@ fn select_ktor_params(
         out = jvm_ctors;
     }
     out
+}
+
+/// Resolution-only sentinel member name carrying the parameters of a non-public
+/// `@Metadata` constructor (#283).
+///
+/// `BinaryClass::ctor_params` deliberately contains only *callable* constructors so
+/// completion / signature help / hover / stubs never offer an inaccessible signature. Resolution
+/// still has to bind named arguments at call sites that legally reach an `internal`/`protected`
+/// constructor (friend paths, same module, `super(...)`), so every non-public constructor is also
+/// recorded as a member named `<init>` with an extension receiver. Display paths either match a
+/// real source name (never `<init>`) or skip receiver-typed members, so it stays invisible.
+pub const HIDDEN_CTOR_MEMBER: &str = "<init>";
+
+fn hidden_ctor_members(
+    km: Option<&kotlin_meta::DecodedKotlinClassMeta>,
+    owner_fqn: &str,
+) -> Vec<BinaryMember> {
+    let Some(km) = km else {
+        return Vec::new();
+    };
+    km.constructors
+        .iter()
+        // A zero-parameter constructor has no named arguments to resolve, and an empty
+        // hidden member could surface as an annotation attribute in member listings.
+        .filter(|c| !c.is_public() && !c.params.is_empty())
+        .map(|c| {
+            let mut vararg_mask = 0u64;
+            let defaults: Vec<bool> = c
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    if p.is_vararg && i < 64 {
+                        vararg_mask |= 1u64 << i;
+                    }
+                    p.has_default
+                })
+                .collect();
+            BinaryMember::new(
+                HIDDEN_CTOR_MEMBER,
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                Some(owner_fqn.to_string()),
+                c.params
+                    .iter()
+                    .map(|p| p.ty.clone().unwrap_or_else(|| "Any".to_string()))
+                    .collect(),
+                c.params.iter().map(|p| p.name.clone()).collect(),
+                &defaults,
+                "Unit",
+            )
+            .with_vararg_mask(vararg_mask)
+        })
+        .collect()
 }
 
 fn intern_member_strings(classes: &mut [BinaryClass]) {
@@ -2568,6 +2628,10 @@ fn generate_kotlin_stub(
     let mut cur_line = sb.lines().count() as u32;
 
     for (mi, m) in cls.members.iter().enumerate() {
+        // Resolution-only non-public constructor parameters are never part of a stub (#283).
+        if &*m.name == HIDDEN_CTOR_MEMBER {
+            continue;
+        }
         // Preserve overload identity (#256): prefer the exact selected member index, falling
         // back to the first same-named member only for name-only targets.
         let selected = match member_index {
@@ -5327,6 +5391,49 @@ mod source_and_stub_tests {
             meta.properties[1].is_var,
             "var with public set must stay mutable"
         );
+    }
+
+    #[test]
+    fn non_public_constructors_stay_resolvable_as_hidden_members() {
+        // #283: `ctor_params` is display-facing (public only), but named-argument resolution
+        // must still bind call sites that legally reach an internal/protected constructor.
+        let param = |name: &str, ty: &str| kotlin_meta::DecodedKotlinParam {
+            name: name.to_string(),
+            ty: Some(ty.to_string()),
+            has_default: false,
+            is_vararg: false,
+        };
+        let meta = kotlin_meta::DecodedKotlinClassMeta {
+            constructors: vec![
+                kotlin_meta::DecodedKotlinConstructor {
+                    flags: 6,
+                    params: vec![param("visible", "String")],
+                },
+                kotlin_meta::DecodedKotlinConstructor {
+                    flags: 0,
+                    params: vec![param("secret", "Int"), param("other", "String")],
+                },
+            ],
+            ..Default::default()
+        };
+
+        let selected = select_ktor_params(Some(&meta), Vec::new());
+        assert_eq!(selected.len(), 1, "only the public ctor is offered");
+        assert_eq!(selected[0][0].name, "visible");
+
+        let hidden = hidden_ctor_members(Some(&meta), "com.example.Foo");
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(&*hidden[0].name, HIDDEN_CTOR_MEMBER);
+        assert_eq!(
+            hidden[0]
+                .param_names()
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>(),
+            vec!["secret".to_string(), "other".to_string()]
+        );
+        assert_eq!(hidden[0].receiver_type.as_deref(), Some("com.example.Foo"));
+        assert!(hidden[0].is_method());
     }
 
     #[test]

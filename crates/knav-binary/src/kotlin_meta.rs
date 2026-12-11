@@ -830,7 +830,7 @@ fn parse_constructor_proto(
     outer_tps: &FxHashMap<u32, String>,
 ) -> Option<DecodedKotlinConstructor> {
     let mut pos = 0;
-    let mut flags = 0u64;
+    let mut flags: Option<u64> = None;
     let mut params = Vec::new();
     while pos < bytes.len() {
         let Some((field, wire)) = read_tag(bytes, &mut pos) else {
@@ -838,7 +838,7 @@ fn parse_constructor_proto(
         };
         match (field, wire) {
             (1, 0) => {
-                flags = read_varint(bytes, &mut pos)?;
+                flags = Some(read_varint(bytes, &mut pos)?);
             }
             (2, 2) => {
                 if let Some(pb) = read_len_delim(bytes, &mut pos) {
@@ -857,7 +857,11 @@ fn parse_constructor_proto(
             }
         }
     }
-    Some(DecodedKotlinConstructor { flags, params })
+    // `metadata.proto`: `optional int32 flags = 1 [default = 6]` (PUBLIC primary).
+    Some(DecodedKotlinConstructor {
+        flags: flags.unwrap_or(6),
+        params,
+    })
 }
 
 /// Parse `ProtoBuf.ValueParameter` (Kotlin `metadata.proto`):

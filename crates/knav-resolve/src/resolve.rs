@@ -727,11 +727,7 @@ fn resolve_binary_named_arg_target(
             if let Some(m) = pick_binary_member_with_param(cls, mname, param_name, occ.arg_count) {
                 return Some(binary_member_target(cls, m));
             }
-        } else if cls
-            .ctor_params
-            .iter()
-            .any(|ps| ps.iter().any(|p| p.name == param_name))
-        {
+        } else if ctor_declares_param(cls, param_name) {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: cls.fqn.clone(),
                 member_name: None,
@@ -770,6 +766,38 @@ fn resolve_binary_named_arg_target(
         }
     }
     None
+}
+
+/// Whether a constructor declares `param_name`, including non-public constructors recorded as
+/// resolution-only [`knav_binary::HIDDEN_CTOR_MEMBER`] members (#283).
+fn ctor_declares_param(cls: &knav_binary::BinaryClass, param_name: &str) -> bool {
+    cls.ctor_params
+        .iter()
+        .any(|ps| ps.iter().any(|p| p.name == param_name))
+        || cls
+            .members
+            .iter()
+            .any(|m| &*m.name == knav_binary::HIDDEN_CTOR_MEMBER
+                && m.param_names().iter().any(|n| &**n == param_name))
+}
+
+/// Parameter types of the constructor that best matches `arg_count`, preferring the callable
+/// `ctor_params` and falling back to the resolution-only non-public constructor members.
+fn ctor_param_types(cls: &knav_binary::BinaryClass, arg_count: usize) -> Option<Vec<String>> {
+    if let Some(ps) = cls
+        .ctor_params
+        .iter()
+        .filter(|ps| ps.len() >= arg_count)
+        .min_by_key(|ps| ps.len())
+    {
+        return Some(ps.iter().map(|p| p.ty.clone()).collect());
+    }
+    let m = cls
+        .members
+        .iter()
+        .filter(|m| &*m.name == knav_binary::HIDDEN_CTOR_MEMBER && m.param_types().len() >= arg_count)
+        .min_by_key(|m| m.param_types().len())?;
+    Some(m.param_types().iter().map(|t| t.to_string()).collect())
 }
 
 fn pick_binary_member_with_param<'a>(
@@ -814,11 +842,7 @@ fn lenient_binary_named_arg_fallback(
         {
             return Some(binary_member_target(cls, m));
         }
-        if cls
-            .ctor_params
-            .iter()
-            .any(|ps| ps.iter().any(|p| p.name == param_name))
-        {
+        if ctor_declares_param(cls, param_name) {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: cls.fqn.clone(),
                 member_name: None,
@@ -3844,14 +3868,7 @@ fn refine_generic_call_result(
                         .min_by_key(|m| binary_arity_penalty(m, Some(arg_count as u16)))?;
                     m.param_types().iter().map(|t| t.to_string()).collect()
                 }
-                None => {
-                    let ps = cls
-                        .ctor_params
-                        .iter()
-                        .filter(|ps| ps.len() >= arg_count)
-                        .min_by_key(|ps| ps.len())?;
-                    ps.iter().map(|p| p.ty.clone()).collect()
-                }
+                None => ctor_param_types(cls, arg_count)?,
             }
         }
         _ => return None,
@@ -10037,6 +10054,44 @@ mod tests {
             .nth(nth)?
             .clone();
         resolve_occurrence(idx, fid, &occ)
+    }
+
+    /// #283: a non-public `@Metadata` constructor is not offered for display, but its named
+    /// parameters must still resolve at call sites that legally reach it (friend paths,
+    /// same-module `internal`, `super(...)`).
+    #[test]
+    fn named_arg_resolves_to_hidden_non_public_constructor() {
+        let src = r#"package p
+import com.example.Foo
+fun probe() { Foo(secret = 1) }
+"#;
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let hidden = mk_binary_member(
+            knav_binary::HIDDEN_CTOR_MEMBER,
+            true,
+            Some("com.example.Foo"),
+            &[("secret", "Int")],
+            &[],
+            "Unit",
+        );
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "com.example.Foo",
+                BinaryClassKind::Class,
+                vec![hidden],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ(&idx, fid, "secret", OccKind::NamedArg) {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
+                assert_eq!(fqn, "com.example.Foo");
+                assert_eq!(member_name, None);
+            }
+            other => panic!("expected the hidden constructor, got {other:?}"),
+        }
     }
 
     /// #267: a trailing lambda binds the LAST parameter (or the last function-typed one), not
