@@ -417,3 +417,9 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
 - 2026-12-11 (iteration 44 DONE, improvements-v46): merged the bounded #338 redo (Java bean
   setter write attribution; synth refs p95 0.426/0.474/0.534 vs limit 0.620, ratchet green).
   Java-interop sweep round 2 filed #340-#342. Gate + 12/12 corpus green.
+
+- 2026-12-11 (iteration 45 DONE, improvements-v47): merged #340 (Java supertype generic args)
+  and #341 (multi-catch alternative types); WORKSPACE_CACHE_VERSION 38 -> 39. #342 (Java
+  package-private visibility) was merged then REVERTED (0a02701): catchup members 82.82 < 83.17
+  (tol 0.25), bisected to 5854362; issue stays open for a narrower redo. An incremental round-2
+  sweep filed #343/#344. Gate + 12/12 corpus green.
