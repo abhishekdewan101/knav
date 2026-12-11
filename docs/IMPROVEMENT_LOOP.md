@@ -277,3 +277,9 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   ratchet caught: #252 (synth refs p95 0.39 -> 8.42 ms) and #251 (arrow completion p95
   2.92 -> 11.14 ms), both left open with evidence. #253/#254/#255/#257 ride on #251 and are
   open again. NIA 87.52; corpus + synth pass after re-record.
+
+- 2026-12-10 (iteration 23 DONE, improvements-v26): bounded redos of the three reverted
+  fixes. #251/#253/#254/#255/#257 (function-type receivers + overload scoring, memoized/
+  bounded hot path), #252 (label family driven by posting lists), #243 (compiler roots
+  with a narrow filter after diagnosing why metro dropped). All 13 roots pass gate +
+  ratchet with the perf ratchet enabled; NIA 87.52 unchanged (no baseline gain to lock).
