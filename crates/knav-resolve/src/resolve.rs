@@ -12235,4 +12235,32 @@ fun probe() {
             other => panic!("expected p.FollowableTopic.topic, got {other:?}"),
         }
     }
+
+    /// #354: a Java wildcard type argument must be normalized so the element type is
+    /// lookup-able and a chained member call on it resolves.
+    #[test]
+    fn java_wildcard_element_type_resolves_members() {
+        let files = [
+            (
+                "app/src/main/java/p/Box.java",
+                "package p;\npublic class Box<E> { public E get() { return null; } }\n",
+            ),
+            (
+                "app/src/main/java/p/Foo.java",
+                "package p;\npublic class Foo { public void bar() {} }\n",
+            ),
+            (
+                "app/src/main/java/p/Use.java",
+                "package p;\nclass Use { void f(Box<? extends Foo> b) { b.get().bar(); } }\n",
+            ),
+        ];
+        let (tmp, idx) = build_single_file(&files);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Use.java"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "bar", OccKind::MemberCall) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "p.Foo.bar"),
+            other => panic!("expected p.Foo.bar through a wildcard element, got {other:?}"),
+        }
+    }
 }

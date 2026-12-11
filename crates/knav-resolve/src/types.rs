@@ -18,10 +18,13 @@ pub struct TypeExpr {
 
 impl TypeExpr {
     pub fn parse(raw: &str) -> Self {
+        // Java wildcards are not type names: `? extends X` reads as `X`, `? super X` and a bare
+        // `?` as `Any?` (#354). Normalize them before any base/argument splitting.
+        let normalized = normalize_java_wildcards(raw);
         // Star projections have no usable type argument: erase each standalone `*` to the
         // declared upper bound `Any?` instead of leaking the literal `*` into hover/inference
         // (#113). This also normalizes nested occurrences like `Map<String, List<*>>`.
-        let erased = erase_star_projections(raw);
+        let erased = erase_star_projections(&normalized);
         let mut s = erased.trim();
         let mut nullable = false;
         let mut is_array = false;
@@ -349,6 +352,70 @@ impl TypeExpr {
         out.extend(self.function_context_receiver_types().into_iter().rev());
         out
     }
+}
+
+/// Normalize Java wildcard type arguments: `? extends X` -> `X` (a read only ever yields an
+/// `X`), `? super X` and a bare `?` -> `Any?`. A `?` that follows a type name is Kotlin
+/// nullability and is left alone. Nested occurrences inside argument lists are handled.
+fn normalize_java_wildcards(raw: &str) -> String {
+    if !raw.contains('?') {
+        return raw.to_string();
+    }
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] != '?' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        // A `?` starts a wildcard only where a type can begin; after a name/`>`/`]` it is
+        // Kotlin nullability (`String?`, `List<Int>?`).
+        let prev = chars[..i].iter().rev().find(|c| !c.is_whitespace()).copied();
+        if !matches!(prev, None | Some('<') | Some(',') | Some('(')) {
+            out.push('?');
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < chars.len() && chars[j].is_whitespace() {
+            j += 1;
+        }
+        let kw_start = j;
+        while j < chars.len() && chars[j].is_alphabetic() {
+            j += 1;
+        }
+        let kw: String = chars[kw_start..j].iter().collect();
+        if kw == "extends" || kw == "super" {
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            let bound_start = j;
+            let mut depth = 0i32;
+            while j < chars.len() {
+                match chars[j] {
+                    '<' => depth += 1,
+                    '>' if depth == 0 => break,
+                    '>' => depth -= 1,
+                    ',' | ')' if depth == 0 => break,
+                    _ => {}
+                }
+                j += 1;
+            }
+            let bound: String = chars[bound_start..j].iter().collect();
+            if kw == "extends" {
+                out.push_str(bound.trim());
+            } else {
+                out.push_str("Any?");
+            }
+            i = j;
+            continue;
+        }
+        out.push_str("Any?");
+        i += 1;
+    }
+    out
 }
 
 fn erase_star_projections(raw: &str) -> String {
@@ -928,6 +995,29 @@ fun probe() {
                 other => panic!("expected run overload at occurrence {nth}, got {other:?}"),
             }
         }
+    }
+
+    /// #354: Java wildcard arguments are normalized to a lookup-able type: `? extends X` is
+    /// `X` for reads, `? super X` and a bare `?` are `Any?`.
+    #[test]
+    fn java_wildcards_are_normalized() {
+        assert_eq!(TypeExpr::parse("? extends Foo").base, "Foo");
+        assert_eq!(
+            TypeExpr::parse("List<? extends Foo>").args,
+            vec!["Foo".to_string()]
+        );
+        assert_eq!(
+            TypeExpr::parse("Map<String, ? super Foo>").args,
+            vec!["String".to_string(), "Any?".to_string()]
+        );
+        assert_eq!(TypeExpr::parse("List<?>").args, vec!["Any?".to_string()]);
+        assert_eq!(
+            TypeExpr::parse("Box<out List<? extends Foo>>").args,
+            vec!["out List<Foo>".to_string()]
+        );
+        // Kotlin nullability is not a wildcard.
+        assert!(TypeExpr::parse("String?").nullable);
+        assert_eq!(TypeExpr::parse("List<String?>?").args, vec!["String?".to_string()]);
     }
 
     /// #266: an intersection type must keep its full text for formatting while exposing the
