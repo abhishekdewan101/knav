@@ -4,27 +4,27 @@
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/detekt",
     "modules": 41,
-    "files": 1074,
-    "decls": 13416,
+    "files": 1129,
+    "decls": 13514,
     "binary_classes": 30936,
     "android_resources": 0,
-    "cold_index_ms": 1628.92,
-    "warm_index_ms": 200.72,
-    "rss_mb": 288.59,
+    "cold_index_ms": 1655.53,
+    "warm_index_ms": 186.71,
+    "rss_mb": 278.28,
     "resolution": {
       "total_occurrences": 112663,
-      "resolved_total": 89217,
-      "resolution_pct": 79.19,
-      "workspace_hits": 43931,
+      "resolved_total": 89350,
+      "resolution_pct": 79.31,
+      "workspace_hits": 44000,
       "local_hits": 19178,
-      "binary_hits": 26108,
+      "binary_hits": 26172,
       "android_res_hits": 0,
       "type_refs_total": 17817,
       "type_refs_resolved": 10542,
       "calls_total": 16072,
-      "calls_resolved": 12795,
+      "calls_resolved": 12796,
       "member_refs_total": 33300,
-      "member_refs_resolved": 24286,
+      "member_refs_resolved": 24414,
       "top_unresolved": [
         [
           "Test",
@@ -104,24 +104,24 @@
         ],
         [
           "output",
-          106
+          110
         ]
       ],
       "buckets": {
         "types": {
-          "total": 17646,
-          "resolved": 10371,
-          "pct": 58.77
+          "total": 17634,
+          "resolved": 10365,
+          "pct": 58.78
         },
         "calls": {
           "total": 16010,
-          "resolved": 12733,
-          "pct": 79.53
+          "resolved": 12734,
+          "pct": 79.54
         },
         "members": {
           "total": 33295,
-          "resolved": 24281,
-          "pct": 72.93
+          "resolved": 24409,
+          "pct": 73.31
         },
         "named_args": {
           "total": 2185,
@@ -130,8 +130,8 @@
         },
         "refs": {
           "total": 14670,
-          "resolved": 13767,
-          "pct": 93.84
+          "resolved": 13771,
+          "pct": 93.87
         },
         "imports": {
           "total": 9679,
@@ -141,8 +141,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 74.93,
-        "bottleneck": 58.77,
+        "knav_score": 75.03,
+        "bottleneck": 58.78,
         "bottleneck_bucket": "types",
         "contributing_buckets": [
           "types",
@@ -243,6 +243,124 @@
         ]
       }
     },
+    "artifact_resolution": {
+      "declared": 54,
+      "resolved": 12,
+      "unresolved": [
+        "com.gradle.develocity:com.gradle.develocity.gradle.plugin:4.6.1",
+        "com.vanniktech:gradle-maven-publish-plugin:0.37.0",
+        "org.semver4j:semver4j:6.1.0",
+        "org.kohsuke:github-api:1.330",
+        "com.fasterxml.jackson:jackson-bom:2.23.0",
+        "org.jetbrains.dokka:dokka-gradle-plugin:2.3.1",
+        "com.gradleup.tapmoc:com.gradleup.tapmoc.gradle.plugin:0.5.0",
+        "dev.detekt:detekt-gradle-plugin",
+        "org.jetbrains.kotlin:kotlin-compiler:2.4.10",
+        "org.assertj:assertj-core:3.27.7",
+        "com.github.ajalt.clikt:clikt-core:5.1.0",
+        "org.snakeyaml:snakeyaml-engine:3.2",
+        "io.github.classgraph:classgraph:5.0.3",
+        "org.slf4j:slf4j-simple:2.0.20",
+        "org.gradle.experimental:gradle-public-api:8.14.3",
+        "io.github.detekt.sarif4k:sarif4k:0.8.0",
+        "com.android.built-in-kotlin:com.android.built-in-kotlin.gradle.plugin:9.5.3",
+        "org.gradle.experimental:gradle-public-api-internal",
+        "org.jacoco:org.jacoco.agent:0.8.16",
+        "dev.detekt:detekt-rules-ktlint-wrapper:2.0.0-alpha.7",
+        "org.junit.jupiter:junit-jupiter",
+        "org.junit.jupiter:junit-jupiter-api",
+        "org.junit.jupiter:junit-jupiter-params",
+        "org.jetbrains.kotlin:analysis-api-for-ide:2.4.10",
+        "org.jetbrains.kotlin:analysis-api-k2-for-ide:2.4.10",
+        "org.jetbrains.kotlin:analysis-api-impl-base-for-ide:2.4.10",
+        "org.jetbrains.kotlin:analysis-api-platform-interface-for-ide:2.4.10",
+        "org.jetbrains.kotlin:low-level-api-fir-for-ide:2.4.10",
+        "org.jetbrains.kotlin:symbol-light-classes-for-ide:2.4.10",
+        "com.github.ben-manes.caffeine:caffeine:2.9.3",
+        "org.jetbrains.intellij.deps.kotlinx:kotlinx-coroutines-core:1.11.0-intellij-1",
+        "org.jetbrains.kotlin:analysis-api-standalone-for-ide:2.4.10",
+        "org.jetbrains.kotlinx:kotlinx-html-jvm:0.12.0",
+        "org.slf4j:slf4j-nop:2.0.20",
+        "com.pinterest.ktlint:ktlint-ruleset-standard:1.8.0",
+        "dev.detekt:detekt-api:2.0.0-alpha.7",
+        "dev.detekt:detekt-test:2.0.0-alpha.7",
+        "dev.detekt:detekt-test-assertj:2.0.0-alpha.7",
+        "org.assertj:assertj-core:3.27.4",
+        "org.opentest4j:opentest4j:1.3.0",
+        "org.junit.jupiter:junit-jupiter-api:5.1.0",
+        "org.junit.jupiter:junit-jupiter:6.1.3"
+      ],
+      "roots": [
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1",
+          "declared": 54,
+          "resolved": 12,
+          "unresolved": [
+            "com.gradle.develocity:com.gradle.develocity.gradle.plugin:4.6.1",
+            "com.vanniktech:gradle-maven-publish-plugin:0.37.0",
+            "org.semver4j:semver4j:6.1.0",
+            "org.kohsuke:github-api:1.330",
+            "com.fasterxml.jackson:jackson-bom:2.23.0",
+            "org.jetbrains.dokka:dokka-gradle-plugin:2.3.1",
+            "com.gradleup.tapmoc:com.gradleup.tapmoc.gradle.plugin:0.5.0",
+            "dev.detekt:detekt-gradle-plugin",
+            "org.jetbrains.kotlin:kotlin-compiler:2.4.10",
+            "org.assertj:assertj-core:3.27.7",
+            "com.github.ajalt.clikt:clikt-core:5.1.0",
+            "org.snakeyaml:snakeyaml-engine:3.2",
+            "io.github.classgraph:classgraph:5.0.3",
+            "org.slf4j:slf4j-simple:2.0.20",
+            "org.gradle.experimental:gradle-public-api:8.14.3",
+            "io.github.detekt.sarif4k:sarif4k:0.8.0",
+            "com.android.built-in-kotlin:com.android.built-in-kotlin.gradle.plugin:9.5.3",
+            "org.gradle.experimental:gradle-public-api-internal",
+            "org.jacoco:org.jacoco.agent:0.8.16",
+            "dev.detekt:detekt-rules-ktlint-wrapper:2.0.0-alpha.7",
+            "org.junit.jupiter:junit-jupiter",
+            "org.junit.jupiter:junit-jupiter-api",
+            "org.junit.jupiter:junit-jupiter-params",
+            "org.jetbrains.kotlin:analysis-api-for-ide:2.4.10",
+            "org.jetbrains.kotlin:analysis-api-k2-for-ide:2.4.10",
+            "org.jetbrains.kotlin:analysis-api-impl-base-for-ide:2.4.10",
+            "org.jetbrains.kotlin:analysis-api-platform-interface-for-ide:2.4.10",
+            "org.jetbrains.kotlin:low-level-api-fir-for-ide:2.4.10",
+            "org.jetbrains.kotlin:symbol-light-classes-for-ide:2.4.10",
+            "com.github.ben-manes.caffeine:caffeine:2.9.3",
+            "org.jetbrains.intellij.deps.kotlinx:kotlinx-coroutines-core:1.11.0-intellij-1",
+            "org.jetbrains.kotlin:analysis-api-standalone-for-ide:2.4.10",
+            "org.jetbrains.kotlinx:kotlinx-html-jvm:0.12.0",
+            "org.slf4j:slf4j-nop:2.0.20",
+            "com.pinterest.ktlint:ktlint-ruleset-standard:1.8.0",
+            "dev.detekt:detekt-api:2.0.0-alpha.7",
+            "dev.detekt:detekt-test:2.0.0-alpha.7",
+            "dev.detekt:detekt-test-assertj:2.0.0-alpha.7",
+            "org.assertj:assertj-core:3.27.4",
+            "org.opentest4j:opentest4j:1.3.0",
+            "org.junit.jupiter:junit-jupiter-api:5.1.0",
+            "org.junit.jupiter:junit-jupiter:6.1.3"
+          ]
+        }
+      ],
+      "scanned_roots": [
+        {
+          "name": "android_sdk",
+          "path": "/Users/adewan/Library/Android/sdk"
+        },
+        {
+          "name": "jdk",
+          "path": "/opt/homebrew/Cellar/openjdk@17/17.0.21.1/libexec/openjdk.jdk/Contents/Home"
+        },
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1"
+        },
+        {
+          "name": "gradle_home",
+          "path": "/Users/adewan/.gradle"
+        }
+      ]
+    },
     "completion": {
       "queries": 400,
       "top1_hits": 316,
@@ -254,10 +372,10 @@
       "mrr": 0.796,
       "latency": {
         "count": 400,
-        "p50_ms": 0.405,
-        "p95_ms": 0.944,
-        "p99_ms": 1.365,
-        "max_ms": 3.137
+        "p50_ms": 0.416,
+        "p95_ms": 0.96,
+        "p99_ms": 1.408,
+        "max_ms": 3.324
       },
       "sample_misses": [
         "MemberAccess:second (prefix=sec)",
@@ -293,45 +411,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.014,
-      "p95_ms": 1.546,
-      "p99_ms": 2.068,
-      "max_ms": 2.188
+      "p50_ms": 0.015,
+      "p95_ms": 1.564,
+      "p99_ms": 2.103,
+      "max_ms": 2.219
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.079,
-      "p95_ms": 1.06,
-      "p99_ms": 3.39,
-      "max_ms": 12.794
+      "p50_ms": 0.078,
+      "p95_ms": 1.108,
+      "p99_ms": 2.695,
+      "max_ms": 13.33
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.014,
-      "p95_ms": 0.135,
-      "p99_ms": 0.386,
-      "max_ms": 0.703
+      "p50_ms": 0.015,
+      "p95_ms": 0.137,
+      "p99_ms": 0.38,
+      "max_ms": 0.754
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.4,
-      "p95_ms": 0.66,
-      "p99_ms": 0.727,
-      "max_ms": 0.73
+      "p50_ms": 0.402,
+      "p95_ms": 0.644,
+      "p99_ms": 0.726,
+      "max_ms": 0.785
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.011,
-      "p95_ms": 0.031,
-      "p99_ms": 0.05,
-      "max_ms": 0.087
+      "p50_ms": 0.014,
+      "p95_ms": 0.045,
+      "p99_ms": 0.067,
+      "max_ms": 0.098
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.546,
-      "p95_ms": 1.921,
-      "p99_ms": 8.895,
-      "max_ms": 13.747
+      "p50_ms": 0.313,
+      "p95_ms": 1.266,
+      "p99_ms": 4.198,
+      "max_ms": 4.532
     },
     "invariants": {
       "invariants": [
@@ -347,11 +465,7 @@
           "passed": 60,
           "total": 60,
           "failures": [],
-          "notes": [
-            "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt: hit cap reached (500) while checking `lint`",
-            "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt: hit cap reached (500) while checking `subject`",
-            "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/UndocumentedPublicClassSpec.kt: hit cap reached (500) while checking `lint`"
-          ]
+          "notes": []
         },
         {
           "id": "I3_rename_contract",
@@ -380,7 +494,7 @@
     "seed": 0,
     "sample_fingerprint": "04d27a3f7867afa3",
     "completion_fingerprint": "27db4fa0a71d5b49",
-    "correctness_fingerprint": "39d2af924f37197e",
+    "correctness_fingerprint": "176c1944212e0b39",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }
