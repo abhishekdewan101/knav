@@ -6453,6 +6453,35 @@ fn lookup_static_or_nested_member_in_workspace_type(
     None
 }
 
+/// Companion objects of a binary class, whatever they are named. Kotlin lets the companion
+/// be called anything (`Json.Default` in kotlinx.serialization), so the JVM nested-class name
+/// is not necessarily `Companion`. A companion is exposed as a static field on the outer
+/// class whose name matches the nested object and whose type is that object; ordinary nested
+/// objects only carry their own `INSTANCE` field.
+fn binary_companion_fqns(idx: &WorkspaceIndex, fqn: &str) -> Vec<String> {
+    let Some(outer) = idx.binary.lookup_fqn(fqn) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for nested in idx.binary.lookup_nested_classes(fqn) {
+        if nested.kind != knav_binary::BinaryClassKind::Object {
+            continue;
+        }
+        let simple = nested.simple_name.as_str();
+        let exposed = outer.members.iter().any(|m| {
+            !m.is_method()
+                && m.is_static()
+                && &*m.name == simple
+                && m.return_type.split('<').next() == Some(nested.fqn.as_str())
+        });
+        if exposed {
+            out.push(nested.fqn.clone());
+        }
+    }
+    out.sort();
+    out
+}
+
 fn lookup_member_in_binary_type(
     idx: &WorkspaceIndex,
     start_fqn: &str,
@@ -6618,6 +6647,9 @@ fn lookup_member_in_binary_type(
             if idx.binary.lookup_fqn(&comp_fqn).is_some() {
                 queue.push_back((comp_fqn, depth + 1));
             }
+            for comp_fqn in binary_companion_fqns(idx, &fqn) {
+                queue.push_back((comp_fqn, depth + 1));
+            }
         }
         if let Some(ref s) = cls.super_fqn {
             queue.push_back((s.clone(), depth + 1));
@@ -6660,6 +6692,17 @@ pub(crate) fn ext_receiver_matches(
         None
     };
     let er_simple = function_simple.as_deref().unwrap_or_else(|| er.simple_base());
+    // #279: a simple name is not an identity - `A.Row` and `B.Row` are unrelated types. Only
+    // suppress the simple-name match when both receivers have authoritative workspace
+    // identities and those identities are genuinely unrelated. `recv_names` carries the whole
+    // supertype hierarchy of the actual receiver, so applicable subtype / generic / nullable
+    // receivers still find their extension there, and typealiases are expanded beforehand.
+    if function_simple.is_none()
+        && recv_names.iter().any(|n| n == er_simple)
+        && extension_receiver_unrelated(idx, ext_file, &er, recv_names)
+    {
+        return None;
+    }
     // Exact match on primary receiver type (rank 0) or supertype (rank 1)
     for (i, rn) in recv_names.iter().enumerate() {
         if er_simple == rn {
@@ -6707,6 +6750,61 @@ pub(crate) fn ext_receiver_matches(
         return Some(2);
     }
     None
+}
+
+/// Whether a known extension receiver and a known actual receiver are genuinely unrelated.
+/// Returns false (keep the binding) whenever either identity is unknown, so the check can only
+/// ever remove a provable cross-binding, never an applicable subtype/generic/nullable one.
+/// `recv_names` holds the actual receiver's whole supertype hierarchy, so subtypes, generic
+/// instantiations and nullability variants are already represented there; typealiases are
+/// expanded before this check (`expand_typealias` here, and in `collect_receiver_simple_names`).
+fn extension_receiver_unrelated(
+    idx: &WorkspaceIndex,
+    ext_file: Option<FileId>,
+    er: &TypeExpr,
+    recv_names: &[String],
+) -> bool {
+    let resolved = ext_file.and_then(|efid| match resolve_type_target_with_mode(
+        idx,
+        efid,
+        &er.base,
+        None,
+        ResolveMode::Strict,
+    ) {
+        Some(ResolvedTarget::WorkspaceDecl(did)) => Some(idx.decl(did).fqn.clone()),
+        Some(ResolvedTarget::BinarySymbol { fqn, .. }) => Some(fqn),
+        _ => None,
+    });
+    let ext_fqn = resolved.or_else(|| er.base.contains('.').then(|| er.base.clone()));
+    let Some(ext_fqn) = ext_fqn else {
+        return false;
+    };
+    if is_wildcard_receiver(&ext_fqn) {
+        return false;
+    }
+    let recv_fqns: Vec<&str> = recv_names
+        .iter()
+        .map(String::as_str)
+        .filter(|n| n.contains('.'))
+        .collect();
+    if recv_fqns.is_empty() {
+        return false;
+    }
+    // Only workspace identities are authoritative. A binary FQN is a projection of source
+    // (Kotlin/JVM mappings, `actual typealias`, synthetic facades), so a binary mismatch is
+    // not proof of unrelatedness and must never suppress an applicable binding.
+    if !idx.fqn_to_decls.contains_key(&ext_fqn)
+        || !recv_fqns.iter().any(|n| idx.fqn_to_decls.contains_key(*n))
+    {
+        return false;
+    }
+    !recv_fqns.iter().any(|rn| *rn == ext_fqn)
+}
+
+/// Whether a receiver type is a generic wildcard (`Any` or a bare type parameter `T`).
+fn is_wildcard_receiver(s: &str) -> bool {
+    let simple = s.rsplit('.').next().unwrap_or(s);
+    simple == "Any" || (simple.len() == 1 && simple.chars().all(|c| c.is_ascii_uppercase()))
 }
 
 pub(crate) fn collect_receiver_simple_names(
@@ -6796,6 +6894,10 @@ pub(crate) fn collect_receiver_simple_names(
             steps += 1;
             let d = idx.decl(did);
             push_unique(&d.name);
+            // A typealias' own FQN is not its identity; the expanded target is queued below.
+            if d.kind != DeclKind::TypeAlias {
+                push_unique(&d.fqn);
+            }
             if d.kind == DeclKind::TypeAlias {
                 if let Some(ref rhs) = d.return_type {
                     let rhs_base = TypeExpr::parse(rhs).base;
@@ -6823,7 +6925,12 @@ pub(crate) fn collect_receiver_simple_names(
                 ) {
                     Some(ResolvedTarget::WorkspaceDecl(sd)) => ws_queue.push(sd),
                     Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push(fqn),
-                    _ => push_unique(sup_base.rsplit('.').next().unwrap_or(&sup_base)),
+                    _ => {
+                        push_unique(sup_base.rsplit('.').next().unwrap_or(&sup_base));
+                        if sup_base.contains('.') {
+                            push_unique(&sup_base);
+                        }
+                    }
                 }
             }
         } else if let Some(fqn) = bin_queue.pop() {
@@ -6833,12 +6940,15 @@ pub(crate) fn collect_receiver_simple_names(
             steps += 1;
             if let Some(cls) = idx.binary.lookup_fqn(&fqn) {
                 push_unique(&cls.simple_name);
+                push_unique(&cls.fqn);
                 if let Some(ref sup) = cls.super_fqn {
                     push_unique(sup.rsplit('.').next().unwrap_or(sup));
+                    push_unique(sup);
                     bin_queue.push(sup.clone());
                 }
                 for iface in &cls.interfaces {
                     push_unique(iface.rsplit('.').next().unwrap_or(iface));
+                    push_unique(iface);
                     bin_queue.push(iface.clone());
                 }
             }
@@ -9914,6 +10024,116 @@ fun use(b: B) {
                 assert_eq!(member_name.as_deref(), Some("f"));
             }
             other => panic!("expected A.f(String), got {other:?}"),
+        }
+    }
+
+    /// #277: `Json.parseToJsonElement` reaches the companion object of `Json` even when the
+    /// companion is named `Default` (kotlinx.serialization) rather than `Companion`.
+    #[test]
+    fn binary_member_lookup_follows_a_named_companion() {
+        let src = r#"package p
+import com.lib.Json
+
+fun use() {
+    Json.parseToJsonElement("{}")
+}
+"#;
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let outer = mk_binary_class(
+            "com.lib.Json",
+            BinaryClassKind::Class,
+            vec![BinaryMember::new(
+                "Default",
+                false,
+                true,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "com.lib.Json.Default",
+            )],
+        );
+        let mut companion = mk_binary_class(
+            "com.lib.Json.Default",
+            BinaryClassKind::Object,
+            vec![mk_binary_member(
+                "parseToJsonElement",
+                true,
+                None,
+                &[("s", "String")],
+                &[],
+                "JsonElement",
+            )],
+        );
+        // A nested class keeps the package of its outermost class, not its outer FQN.
+        companion.package = "com.lib".to_string();
+        add_binary_classes(&mut idx, vec![outer, companion]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ(&idx, fid, "parseToJsonElement", OccKind::MemberCall) {
+            Some(ResolvedTarget::BinarySymbol {
+                fqn, member_name, ..
+            }) => {
+                assert_eq!(fqn, "com.lib.Json.Default");
+                assert_eq!(member_name.as_deref(), Some("parseToJsonElement"));
+            }
+            other => panic!("named companion member lost: {other:?}"),
+        }
+    }
+
+    /// #279: an extension declared on `A.Row` must not bind a call on the unrelated `B.Row`
+    /// just because both simple names are `Row`.
+    #[test]
+    fn extension_receiver_does_not_cross_bind_unrelated_same_named_types() {
+        let src = r#"package p
+
+class A { class Row }
+class B { class Row }
+
+fun A.Row.highlight(): Int = 1
+
+fun probe(r: B.Row) {
+    r.highlight()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        assert!(
+            resolve_first_occ(&idx, fid, "highlight", OccKind::MemberCall).is_none(),
+            "A.Row.highlight must not bind on B.Row"
+        );
+    }
+
+    /// #279 positive guard: the same extension still binds on its own receiver type.
+    #[test]
+    fn extension_receiver_still_binds_its_own_same_named_type() {
+        let src = r#"package p
+
+class A { class Row }
+class B { class Row }
+
+fun A.Row.highlight(): Int = 1
+
+fun probe(r: A.Row) {
+    r.highlight()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ(&idx, fid, "highlight", OccKind::MemberCall) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "highlight");
+            }
+            other => panic!("A.Row.highlight lost on A.Row: {other:?}"),
         }
     }
 
