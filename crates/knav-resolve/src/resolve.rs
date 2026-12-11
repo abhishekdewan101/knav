@@ -9356,6 +9356,147 @@ fn is_function_type_param(t: &str) -> bool {
     t.contains("->") || simple_type_name(t).starts_with("Function")
 }
 
+/// Whether the call these hints belong to has a syntactically trailing lambda. `None` when the
+/// last hint is not an unnamed lambda or the call site cannot be located in the source, so the
+/// caller keeps the historical "last hint" heuristic.
+fn trailing_lambda_hint(
+    idx: &WorkspaceIndex,
+    from_file: FileId,
+    hints: &[ArgTypeHint],
+) -> Option<bool> {
+    let last = hints.last()?;
+    if last.name().is_some() || !matches!(last.value(), ArgTypeHint::Lambda { .. }) {
+        return None;
+    }
+    let file = idx.file(from_file);
+    let span = file
+        .summary
+        .call_arg_type_hints
+        .iter()
+        .find(|(_, hs)| std::ptr::eq(hs.as_slice(), hints))
+        .map(|(s, _)| *s)?;
+    trailing_lambda_after(&idx.file_text(from_file)?, span.end_byte as usize)
+}
+
+/// Is there a trailing lambda after the call suffix that starts at `from`? The call's
+/// parenthesized arguments are skipped (including nested lambdas, strings and comments); a
+/// lambda that sits *inside* those parentheses (`f({ ... })`) is positional, not trailing.
+fn trailing_lambda_after(src: &str, from: usize) -> Option<bool> {
+    let b = src.as_bytes();
+    let mut i = from.min(b.len());
+    while i < b.len() {
+        match b[i] {
+            b'(' => {
+                let close = matching_paren(b, i)?;
+                return Some(starts_lambda(b, close + 1));
+            }
+            b'{' => return Some(true),
+            b'<' => match find_matching_angle(src, i) {
+                Some(gt) => i = gt + 1,
+                None => i += 1,
+            },
+            _ => i = skip_trivia(b, i),
+        }
+    }
+    None
+}
+
+/// Skip whitespace, line comments and block comments.
+fn skip_trivia(b: &[u8], mut i: usize) -> usize {
+    loop {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if b.get(i) == Some(&b'/') && b.get(i + 1) == Some(&b'/') {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+        } else if b.get(i) == Some(&b'/') && b.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(b.len());
+        } else {
+            return i;
+        }
+    }
+}
+
+/// Index just past a string literal starting at `i` (raw `"""` strings included).
+fn skip_string(b: &[u8], mut i: usize) -> usize {
+    if b.get(i + 1) == Some(&b'"') && b.get(i + 2) == Some(&b'"') {
+        i += 3;
+        while i + 2 < b.len() && !(b[i] == b'"' && b[i + 1] == b'"' && b[i + 2] == b'"') {
+            i += 1;
+        }
+        return (i + 3).min(b.len());
+    }
+    i += 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'"' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    b.len()
+}
+
+/// Index just past a char literal starting at `i`.
+fn skip_char(b: &[u8], mut i: usize) -> usize {
+    i += 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'\'' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    b.len()
+}
+
+/// Index of the `)` matching the `(` at `open`.
+fn matching_paren(b: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < b.len() {
+        match b[i] {
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            b'"' => i = skip_string(b, i),
+            b'\'' => i = skip_char(b, i),
+            _ => i = skip_trivia(b, i).max(i + 1),
+        }
+    }
+    None
+}
+
+/// Does a lambda literal (possibly annotated or labelled) start at `i`?
+fn starts_lambda(b: &[u8], i: usize) -> bool {
+    let i = skip_trivia(b, i);
+    match b.get(i) {
+        Some(b'{') | Some(b'@') => return true,
+        Some(c) if c.is_ascii_alphabetic() || *c == b'_' => {}
+        _ => return false,
+    }
+    let mut j = i;
+    while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+        j += 1;
+    }
+    let at = skip_trivia(b, j);
+    b.get(at) == Some(&b'@') && b.get(skip_trivia(b, at + 1)) == Some(&b'{')
+}
+
 /// Parameter a trailing lambda (`f(a) { }`) binds to. Kotlin's trailing lambda is the LAST
 /// argument, so it belongs to the last unclaimed function-typed parameter - never to the next
 /// positional slot, which may be a defaulted parameter declared before the lambda (#267).
@@ -9420,6 +9561,7 @@ fn arg_type_penalty_with_mapping(
         .iter()
         .map(|p| p.type_ref.as_deref().unwrap_or(""))
         .collect();
+    let trailing_lambda = trailing_lambda_hint(idx, from_file, hints);
     let mut next = 0usize;
     for (hi, hint) in hints.iter().enumerate() {
         if hint.name().is_some() {
@@ -9428,7 +9570,8 @@ fn arg_type_penalty_with_mapping(
         while next < d.params.len() && claimed[next] {
             next += 1;
         }
-        let pinned = trailing_lambda_target(&ptypes, &claimed, hint, hi + 1 == hints.len());
+        let is_trailing = hi + 1 == hints.len() && trailing_lambda.unwrap_or(true);
+        let pinned = trailing_lambda_target(&ptypes, &claimed, hint, is_trailing);
         let Some(pi) = pinned.or_else(|| (next < d.params.len()).then_some(next)) else {
             score += u32::from(!d.params.last().is_some_and(|p| p.is_vararg));
             continue;
@@ -10324,6 +10467,33 @@ fun use(b: Box) {
                 "get(x: T) must outrank get(x: Int) for a String argument"
             ),
             other => panic!("expected the generic binary member, got {other:?}"),
+        }
+    }
+
+    /// #281: a parenthesized lambda is positional; it must not be pinned to the last
+    /// function-typed parameter like a trailing lambda.
+    #[test]
+    fn parenthesized_lambda_binds_first_positional_function_param() {
+        let src = r#"package p
+
+fun pick(cb: (String) -> Unit, extra: (Int, Int) -> Unit) {}
+fun pick(cb: (Int, Int) -> Unit, extra: (String) -> Unit) {}
+
+fun probe() {
+    pick({ s: String -> })
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ(&idx, fid, "pick", OccKind::Call) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                idx.decl(did).params.first().and_then(|p| p.type_ref.as_deref()),
+                Some("(String) -> Unit"),
+                "a parenthesized lambda must bind cb positionally"
+            ),
+            other => panic!("expected pick(cb: (String) -> Unit, ...), got {other:?}"),
         }
     }
 }
