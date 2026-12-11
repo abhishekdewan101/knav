@@ -16,6 +16,23 @@ thread_local! {
     static TRAILING_LAMBDA_FILE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+// Test-only count of source-file reads performed while resolving supertype bindings on this
+// thread. Thread-local so parallel unit tests never observe each other's reads (#345).
+#[cfg(test)]
+thread_local! {
+    static SUPERTYPE_SOURCE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_supertype_source_reads() {
+    SUPERTYPE_SOURCE_READS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+fn supertype_source_reads() -> usize {
+    SUPERTYPE_SOURCE_READS.with(|c| c.get())
+}
+
 /// Controls whether speculative/heuristic fallbacks are permitted.
 /// - `Lenient`: used for interactive go-to-definition & hover (prefers a best-effort answer when receiver type is opaque).
 /// - `Strict`: used for `findReferences`, `callHierarchy`, and `planRename` (NEVER guesses across unrelated types!).
@@ -3363,6 +3380,10 @@ fn infer_chain_type_ex_args(
         return None;
     }
 
+    // One text cache per chain-resolution request: every supertype hop and member segment
+    // below reuses it instead of re-reading the same source file (#345).
+    let mut supertype_text_cache = SupertypeTextCache::default();
+
     let file = idx.file(file_id);
 
     // Multi-supertype `super.prop.bar()` support: check ALL supertypes (and parent EnumClass) for `chain[1]`!
@@ -3407,7 +3428,7 @@ fn infer_chain_type_ex_args(
                         break;
                     } else if let Some(ref rt) = d.return_type {
                         resolved_step = Some((
-                            substitute_type_params(
+                            substitute_type_params_cached(
                                 idx,
                                 file_id,
                                 enclosing,
@@ -3416,6 +3437,7 @@ fn infer_chain_type_ex_args(
                                 sup_ty,
                                 did,
                                 rt,
+                                &mut supertype_text_cache,
                             ),
                             false,
                         ));
@@ -3554,7 +3576,7 @@ fn infer_chain_type_ex_args(
                     current_type = TypeExpr::parse(&d.fqn);
                     is_type_ref = !seg_is_call;
                 } else if let Some(ref rt) = d.return_type {
-                    let subbed = substitute_type_params(
+                    let subbed = substitute_type_params_cached(
                         idx,
                         file_id,
                         enclosing,
@@ -3563,6 +3585,7 @@ fn infer_chain_type_ex_args(
                         &current_type,
                         did,
                         rt,
+                        &mut supertype_text_cache,
                     );
                     current_type = qualify_return_type(idx, did, subbed, mode);
                     is_type_ref = false;
@@ -3663,6 +3686,7 @@ fn infer_chain_type_ex_args(
                                 mode,
                                 &current_type,
                                 &bcls.fqn,
+                                &mut supertype_text_cache,
                             );
                             let subbed = substitute_binary_return_type_ex(
                                 &current_type,
@@ -4318,6 +4342,7 @@ fn infer_root_segment_type(
     mode: ResolveMode,
     depth: u8,
 ) -> Option<(TypeExpr, bool)> {
+    let mut supertype_text_cache = SupertypeTextCache::default();
     if depth > 16 {
         return None;
     }
@@ -4509,6 +4534,7 @@ fn infer_root_segment_type(
                             mode,
                             &recv_ty,
                             &bcls.fqn,
+                            &mut supertype_text_cache,
                         );
                         return Some((
                             substitute_binary_return_type_ex(
@@ -5702,19 +5728,39 @@ fn recover_supertype_args(flat: &[String], expected: usize) -> Vec<String> {
     flat[..expected].to_vec()
 }
 
+/// Per-request source text cache for supertype walks (#345). Each file is read from the index
+/// (live overlay first) at most once, however many supertype hops revisit it.
+type SupertypeTextCache = rustc_hash::FxHashMap<FileId, Option<String>>;
+
+fn supertype_source_text<'a>(
+    idx: &WorkspaceIndex,
+    cache: &'a mut SupertypeTextCache,
+    file: FileId,
+) -> Option<&'a str> {
+    cache
+        .entry(file)
+        .or_insert_with(|| {
+            #[cfg(test)]
+            SUPERTYPE_SOURCE_READS.with(|c| c.set(c.get() + 1));
+            idx.file_text(file).map(|t| t.into_owned())
+        })
+        .as_deref()
+}
+
 /// Direct supertypes of `decl` (workspace or binary) together with their recovered top-level
 /// type arguments, in declaration order.
 fn resolved_supertype_bindings(
     idx: &WorkspaceIndex,
     decl: DeclId,
     mode: ResolveMode,
+    text_cache: &mut SupertypeTextCache,
 ) -> Vec<(ResolvedTarget, Vec<String>)> {
     let d = idx.decl(decl);
     if d.supertypes.is_empty() {
         return Vec::new();
     }
     let file = idx.file(decl.file);
-    let source = idx.file_text(decl.file);
+    let source = supertype_source_text(idx, text_cache, decl.file);
     let is_java = file
         .path
         .extension()
@@ -5838,8 +5884,9 @@ fn direct_supertype_bindings(
     idx: &WorkspaceIndex,
     decl: DeclId,
     mode: ResolveMode,
+    text_cache: &mut SupertypeTextCache,
 ) -> Vec<(DeclId, Vec<String>)> {
-    resolved_supertype_bindings(idx, decl, mode)
+    resolved_supertype_bindings(idx, decl, mode, text_cache)
         .into_iter()
         .filter_map(|(target, args)| match target {
             ResolvedTarget::WorkspaceDecl(sup) => Some((sup, args)),
@@ -5912,6 +5959,7 @@ fn binary_supertype_param_mapping(
     mode: ResolveMode,
     recv: &TypeExpr,
     target_fqn: &str,
+    text_cache: &mut SupertypeTextCache,
 ) -> Option<Vec<(String, String)>> {
     let (start, root_mapping) = receiver_root_type_mapping(idx, file_id, enclosing, mode, recv)?;
     let mut visited: rustc_hash::FxHashSet<DeclId> = rustc_hash::FxHashSet::default();
@@ -5920,7 +5968,7 @@ fn binary_supertype_param_mapping(
         if !visited.insert(curr) {
             continue;
         }
-        for (target, sup_args) in resolved_supertype_bindings(idx, curr, mode) {
+        for (target, sup_args) in resolved_supertype_bindings(idx, curr, mode, text_cache) {
             match target {
                 ResolvedTarget::BinarySymbol { fqn, .. } => {
                     if fqn != target_fqn {
@@ -5962,6 +6010,7 @@ fn receiver_type_param_mapping(
     mode: ResolveMode,
     recv: &TypeExpr,
     target: DeclId,
+    text_cache: &mut SupertypeTextCache,
 ) -> Option<Vec<(String, String)>> {
     let (start, root_mapping) = receiver_root_type_mapping(idx, file_id, enclosing, mode, recv)?;
 
@@ -5974,7 +6023,7 @@ fn receiver_type_param_mapping(
         if !visited.insert(curr) {
             continue;
         }
-        for (sup, sup_args) in direct_supertype_bindings(idx, curr, mode) {
+        for (sup, sup_args) in direct_supertype_bindings(idx, curr, mode, text_cache) {
             let mut next = mapping.clone();
             for (tp, arg) in idx.decl(sup).type_params.iter().zip(sup_args.iter()) {
                 let concrete = TypeExpr::parse(arg).substitute(&mapping).format();
@@ -6023,6 +6072,23 @@ fn substitute_type_params(
     member_did: DeclId,
     raw_ret: &str,
 ) -> TypeExpr {
+    let mut text_cache = SupertypeTextCache::default();
+    substitute_type_params_cached(
+        idx, file_id, enclosing, at_byte, mode, recv, member_did, raw_ret, &mut text_cache,
+    )
+}
+
+fn substitute_type_params_cached(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    at_byte: Option<u32>,
+    mode: ResolveMode,
+    recv: &TypeExpr,
+    member_did: DeclId,
+    raw_ret: &str,
+    text_cache: &mut SupertypeTextCache,
+) -> TypeExpr {
     let parsed = TypeExpr::parse(raw_ret);
     let member = idx.decl(member_did);
     // A member call on a bare type parameter resolves through its upper bound (#356); use the
@@ -6045,8 +6111,9 @@ fn substitute_type_params(
             idx: parent_idx,
         };
         let owner = idx.decl(owner_did);
-        if let Some(m) = receiver_type_param_mapping(idx, file_id, enclosing, mode, recv, owner_did)
-        {
+        if let Some(m) = receiver_type_param_mapping(
+            idx, file_id, enclosing, mode, recv, owner_did, text_cache,
+        ) {
             mapping = m;
         } else {
             // #334: a member extension's owner can be an implicit dispatch receiver
@@ -6057,7 +6124,9 @@ fn substitute_type_params(
             )
             .into_iter()
             .find_map(|ty| {
-                receiver_type_param_mapping(idx, file_id, enclosing, mode, &ty, owner_did)
+                receiver_type_param_mapping(
+                    idx, file_id, enclosing, mode, &ty, owner_did, text_cache,
+                )
             });
             if let Some(m) = implicit {
                 mapping = m;
@@ -6080,8 +6149,10 @@ fn substitute_type_params(
             Some(ResolvedTarget::WorkspaceDecl(target_did))
                 if idx.decl(target_did).kind.is_type() =>
             {
-                receiver_type_param_mapping(idx, file_id, enclosing, mode, recv, target_did).map(
-                    |m| {
+                receiver_type_param_mapping(
+                    idx, file_id, enclosing, mode, recv, target_did, text_cache,
+                )
+                .map(|m| {
                         let td = idx.decl(target_did);
                         let args = td
                             .type_params
@@ -6679,6 +6750,7 @@ fn lookup_member_in_workspace_type_ex(
     );
     let mut visited = FxHashSet::default();
     let mut queue = std::collections::VecDeque::from([(type_decl, 0usize)]);
+    let mut supertype_text_cache = SupertypeTextCache::default();
 
     // Java bean getter equivalent (`foo` -> `getFoo` / `isFoo`) and its inverse
     // (`getFoo` / `setFoo` / `isFoo` -> `foo`) for Java call sites of Kotlin properties (#102).
@@ -6789,8 +6861,16 @@ fn lookup_member_in_workspace_type_ex(
                         })
                     }) =>
             {
-                receiver_type_param_mapping(idx, from_file, from_enclosing, mode, r, curr)
-                    .unwrap_or_default()
+                receiver_type_param_mapping(
+                    idx,
+                    from_file,
+                    from_enclosing,
+                    mode,
+                    r,
+                    curr,
+                    &mut supertype_text_cache,
+                )
+                .unwrap_or_default()
             }
             _ => Vec::new(),
         };
@@ -11908,7 +11988,8 @@ fun use(i: Impl) {
             .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
             .unwrap();
         let box_did = idx.fqn_to_decls["p.Box"][0];
-        let mapping = |recv: &str| {
+        let mut text_cache = SupertypeTextCache::default();
+        let mut mapping = |recv: &str| {
             receiver_type_param_mapping(
                 &idx,
                 fid,
@@ -11916,6 +11997,7 @@ fun use(i: Impl) {
                 ResolveMode::Lenient,
                 &TypeExpr::parse(recv),
                 box_did,
+                &mut text_cache,
             )
         };
         assert_eq!(
@@ -12665,5 +12747,53 @@ fun probe() {
             Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "p.Element.size"),
             other => panic!("expected p.Element.size from the named overload, got {other:?}"),
         }
+    }
+
+    /// #345: resolving a member inherited through a deep generic hierarchy must read each
+    /// source file at most once per request, not once per supertype hop.
+    #[test]
+    fn supertype_source_read_once_per_request() {
+        let src = r#"package p
+
+open class Box<T>(val item: T) {
+    fun get(): T = item
+}
+
+open class Mid<T>(item: T) : Box<T>(item)
+
+open class Leaf<T>(item: T) : Mid<T>(item)
+
+class Impl : Leaf<String>("s")
+
+fun use(i: Impl) {
+    val s = i.get()
+    s.length
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let s = idx
+            .file(fid)
+            .summary
+            .locals
+            .iter()
+            .find(|lb| lb.name == "s")
+            .expect("local `s` binding")
+            .clone();
+        reset_supertype_source_reads();
+        let s_ty =
+            infer_local_binding_type(&idx, fid, &s, None, 0).expect("inferred type of `s`");
+        assert_eq!(
+            s_ty.simple_base(),
+            "String",
+            "the inherited generic return type must substitute to the concrete argument"
+        );
+        let reads = supertype_source_reads();
+        assert_eq!(
+            reads, 1,
+            "one request over one file must read it once, got {reads}"
+        );
     }
 }
