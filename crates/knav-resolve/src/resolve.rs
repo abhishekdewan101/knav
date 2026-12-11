@@ -4544,7 +4544,13 @@ fn infer_decl_type_with_mode(
                 return Some(TypeExpr::parse(&idx.decl(anon).fqn));
             }
         }
-        return Some(TypeExpr::parse(rt));
+        return Some(qualify_type_expr(
+            idx,
+            did.file,
+            d.parent_idx,
+            mode,
+            &TypeExpr::parse(rt),
+        ));
     }
     if let Some(ref hint) = d.init_hint {
         // For expression-bodied functions (`fun Target.getH() = this.helper`), evaluate inside the
@@ -5284,6 +5290,77 @@ fn extract_destructured_component_type(
         }
     }
     None
+}
+
+/// Rewrite every simple type name in `ty` to its fully-qualified form when it resolves in
+/// `file_id`'s scope, so a type inferred from a declaration keeps its identity when it is
+/// consumed from another file that does not import it (#352). Type parameters, function types
+/// and already-qualified names are left untouched.
+fn qualify_type_expr(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    ty: &TypeExpr,
+) -> TypeExpr {
+    let qualify_name = |name: &str| -> String {
+        let trimmed = name.trim();
+        if trimmed.is_empty()
+            || trimmed.contains('.')
+            || trimmed.contains("->")
+            || trimmed.starts_with('(')
+            || trimmed.starts_with('@')
+        {
+            return name.to_string();
+        }
+        match resolve_type_target_with_mode(idx, file_id, trimmed, enclosing, mode) {
+            Some(ResolvedTarget::WorkspaceDecl(d)) if idx.decl(d).kind.is_type() => {
+                idx.decl(d).fqn.clone()
+            }
+            Some(ResolvedTarget::BinarySymbol {
+                fqn,
+                member_name: None,
+                ..
+            }) => fqn,
+            _ => name.to_string(),
+        }
+    };
+    let qualify_arg = |arg: &str| -> String {
+        let trimmed = arg.trim();
+        let (prefix, inner) = if let Some(rest) = trimmed.strip_prefix("out ") {
+            ("out ", rest.trim())
+        } else if let Some(rest) = trimmed.strip_prefix("in ") {
+            ("in ", rest.trim())
+        } else {
+            ("", trimmed)
+        };
+        let qualified = qualify_type_expr(
+            idx,
+            file_id,
+            enclosing,
+            mode,
+            &TypeExpr::parse(inner),
+        )
+        .format();
+        format!("{prefix}{qualified}")
+    };
+    TypeExpr {
+        base: qualify_name(&ty.base),
+        args: ty.args.iter().map(|a| qualify_arg(a)).collect(),
+        nullable: ty.nullable,
+        is_array: ty.is_array,
+        outer_args: ty
+            .outer_args
+            .iter()
+            .map(|(pos, head, args)| {
+                (
+                    *pos,
+                    qualify_name(head),
+                    args.iter().map(|a| qualify_arg(a)).collect(),
+                )
+            })
+            .collect(),
+    }
 }
 
 fn qualify_return_type(
@@ -11989,6 +12066,41 @@ fun use(l: Leaf) {
         match resolve_first_occ_strict(&idx, fid, "greet", OccKind::Call) {
             Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "greet"),
             other => panic!("Kotlin internal lost across packages: {other:?}"),
+        }
+    }
+
+    /// #352: an element type inferred from a declaration in another file must keep its resolved
+    /// identity, so member lookup does not depend on the use-site file importing the type.
+    #[test]
+    fn inferred_element_type_resolves_members_without_use_site_import() {
+        let model = r#"package core.model
+
+class Topic(val name: String)
+class FollowableTopic(val topic: Topic, val isFollowed: Boolean)
+val followableTopicTestData: List<FollowableTopic> = emptyList()
+"#;
+        let screen = r#"package feature
+
+import core.model.followableTopicTestData
+
+fun render() {
+    for (followableTopic in followableTopicTestData) {
+        val topicName = followableTopic.topic.name
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/core/model/Model.kt", model),
+            ("app/src/main/kotlin/feature/Screen.kt", screen),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/feature/Screen.kt"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "topic", OccKind::MemberAccess) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "core.model.FollowableTopic.topic")
+            }
+            other => panic!("expected FollowableTopic.topic, got {other:?}"),
         }
     }
 }
