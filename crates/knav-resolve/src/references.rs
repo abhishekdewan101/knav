@@ -1413,6 +1413,35 @@ pub fn find_references_for_decl(
         }
     }
 
+    // Implicit lambda labels (`return@myForEach`) are not occurrences: bind them to the
+    // callable that owns the implicit label, unless an explicit label of the same name is in
+    // scope (then the jump belongs to that label, not to the function). #276
+    if idx.decl(target_decl).kind.is_callable() {
+        let mut files: FxHashSet<FileId> = out.iter().filter_map(|r| r.file_id).collect();
+        files.insert(target_decl.file);
+        for fid in files {
+            let f = idx.file(fid);
+            for label in &f.summary.labels {
+                if label.is_declaration || label.name != target_name {
+                    continue;
+                }
+                if f.summary.labels.iter().any(|d| {
+                    d.is_declaration
+                        && d.name == target_name
+                        && d.scope_span.contains_byte(label.span.start_byte)
+                }) {
+                    continue;
+                }
+                out.push(ReferenceLocation {
+                    file_id: Some(fid),
+                    path: f.path.clone(),
+                    span: label.span,
+                    is_declaration: false,
+                });
+            }
+        }
+    }
+
     out.sort_by(|a, b| {
         a.path
             .cmp(&b.path)
@@ -3840,7 +3869,9 @@ pub fn plan_rename(
     // (e.g. `val a` -> `b` when `b` already exists in the same scope, or a property renamed to a
     // local that shadows it at a use site). Prefer rejecting over producing silently rebinding code.
     check_new_name_capture(idx, &target, &target_orig_name, new_name, &refs)?;
-    check_label_capture(idx, &target_orig_name, new_name, &refs)?;
+    let implicit_label_owner = matches!(&target,
+        ResolvedTarget::WorkspaceDecl(did) if idx.decl(*did).kind.is_callable());
+    check_label_capture(idx, &target_orig_name, new_name, &refs, implicit_label_owner)?;
 
     // Renaming a type parameter must not capture an existing type in scope at the cursor OR at
     // any reference site (e.g. `T` -> `State` while `State` is imported, or an inner `<State>`).
@@ -3992,6 +4023,10 @@ pub fn plan_rename(
                     "Cannot safely rename `{target_orig_name}`: a Java call site uses @JvmName accessor `{n}`"
                 ));
             }
+            // Implicit lambda jump (`return@foo`): rewrite only the label name. #276
+            None if f.summary.labels.iter().any(|l| {
+                !l.is_declaration && l.span == r.span && l.name == target_orig_name
+            }) => new_name.to_string(),
             _ => continue,
         };
         raw_edits.push(RenameEdit {
@@ -4094,6 +4129,7 @@ fn check_label_capture(
     orig_name: &str,
     new_name: &str,
     refs: &[ReferenceLocation],
+    implicit_label_owner: bool,
 ) -> Result<(), String> {
     if new_name == orig_name {
         return Ok(());
@@ -4102,14 +4138,22 @@ fn check_label_capture(
     let mut referencing_files: FxHashSet<FileId> = FxHashSet::default();
     for r in refs {
         let Some(fid) = r.file_id else { continue };
-        if let Some(occ) = idx
-            .file(fid)
+        let f = idx.file(fid);
+        let named_target = f
             .summary
             .occurrences
             .iter()
             .find(|o| o.span == r.span)
-            && occ.name.strip_prefix("this@") == Some(target_label)
-        {
+            .is_some_and(|occ| {
+                (implicit_label_owner && occ.name == target_label)
+                    || occ.name.strip_prefix("this@") == Some(target_label)
+            });
+        let jump_target = implicit_label_owner
+            && f.summary
+                .labels
+                .iter()
+                .any(|l| !l.is_declaration && l.span == r.span && l.name == target_label);
+        if named_target || jump_target {
             referencing_files.insert(fid);
         }
     }
@@ -5285,6 +5329,44 @@ fun use(cb: Callback) {
         assert!(
             kedits.iter().all(|e| e.file_rename.is_none()),
             "Kotlin must never emit a file rename: {kedits:?}"
+        );
+    }
+
+    /// #276: `return@myForEach` is an implicit-label reference to `myForEach` and must be
+    /// listed by references and rewritten by rename.
+    #[test]
+    fn implicit_label_return_is_a_reference_and_renamed() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            "package p\nfun myForEach(block: () -> Unit) { block() }\nfun use() { myForEach { return@myForEach } }\n",
+        )]);
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/A.kt");
+        let (line, col) = occ_pos(&idx, fid, "myForEach", Some(OccKind::DeclName), 0);
+        let refs = find_references(&idx, fid, line, col, true);
+        assert!(
+            refs.iter().any(|r| !r.is_declaration && r.span.start_line == 2),
+            "return@myForEach jump missing from references: {refs:?}"
+        );
+        let edits = plan_rename(&idx, fid, line, col, "each").expect("rename function");
+        assert!(
+            edits.iter().any(|e| e.span.start_line == 2 && e.new_text == "each"),
+            "return@myForEach jump not renamed: {edits:?}"
+        );
+    }
+
+    /// #276: renaming `foo` to `bar` must be refused when a `bar` label already exists in a
+    /// referencing file, otherwise `return@bar` would be silently retargeted.
+    #[test]
+    fn implicit_label_capture_is_rejected() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            "package p\nfun foo(block: () -> Unit) { block() }\nfun bar(block: () -> Unit) { block() }\nfun use() { foo { } ; bar { return@bar } }\n",
+        )]);
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/A.kt");
+        let (line, col) = occ_pos(&idx, fid, "foo", Some(OccKind::DeclName), 0);
+        assert!(
+            plan_rename(&idx, fid, line, col, "bar").is_err(),
+            "rename that captures an existing `bar` label must be refused"
         );
     }
 }
