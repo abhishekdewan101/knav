@@ -334,3 +334,8 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   declares type params, vararg/default markers kept, inlay hints after a non-final vararg, hints
   through invoke/function-typed values) and #293 (typealias supertype generic substitution).
   Gate + 12/12 corpus green (NIA warm 154 ms).
+
+- 2026-12-11 (iteration 32 DONE, improvements-v35): merged #292 (Java call sites bind to
+  @JvmName-pinned Kotlin functions; unsafe rename refused) and #291 (Java annotation element
+  names indexed as named arguments; WORKSPACE_CACHE_VERSION 32 -> 33). A semantic-tokens/
+  code-actions sweep filed #294-#297. Gate + 12/12 corpus green.
