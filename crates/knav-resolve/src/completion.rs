@@ -334,6 +334,12 @@ impl CandidateCollector {
         }
     }
 
+    /// True once the raw candidate cap is reached; callers that would have to format a
+    /// candidate first should check this before doing the work.
+    fn is_full(&self) -> bool {
+        self.items.len() >= self.max_items * 3
+    }
+
     fn push(&mut self, item: CompletionCandidate) {
         let dedup_key = format!(
             "{}|{:?}|{}",
@@ -358,7 +364,7 @@ impl CandidateCollector {
                 return;
             }
         }
-        if self.items.len() >= self.max_items * 3 {
+        if self.is_full() {
             self.is_incomplete = true;
             return;
         }
@@ -3200,6 +3206,12 @@ fn push_binary_members(
             continue;
         }
         if matches_prefix(&m.name, prefix_lower) {
+            // Stop before formatting the signature/docs/snippet of candidates the cap would
+            // drop anyway (#300).
+            if out.is_full() {
+                out.is_incomplete = true;
+                break;
+            }
             out.push(make_binary_member_candidate(
                 cls,
                 m,
@@ -6402,6 +6414,62 @@ mod ranking_tests {
         by_key.sort_by_cached_key(|i| i.sort_key());
         let key_labels: Vec<String> = by_key.iter().map(|i| i.label.clone()).collect();
         assert_eq!(labels, key_labels);
+    }
+
+    #[test]
+    fn collector_is_full_at_the_raw_cap() {
+        let mut c = CandidateCollector::new(1, String::new(), None);
+        for i in 0..3 {
+            c.push(cand(&format!("x{i}"), 0, false, false));
+        }
+        assert!(c.is_full());
+        c.push(cand("extra", 0, false, false));
+        assert_eq!(c.items.len(), 3);
+        assert!(c.is_incomplete);
+    }
+
+    #[test]
+    fn binary_member_formatting_stops_at_the_cap() {
+        let members: Vec<knav_binary::BinaryMember> = (0..10)
+            .map(|i| {
+                knav_binary::BinaryMember::new(
+                    format!("m{i}"),
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    &[],
+                    "Unit",
+                )
+            })
+            .collect();
+        let cls = BinaryClass {
+            fqn: "pkg.Big".to_string(),
+            simple_name: "Big".to_string(),
+            package: "pkg".to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members,
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            value_class_underlying: None,
+            jar_id: 0,
+        };
+        let mut out = CandidateCollector::new(1, String::new(), None);
+        for i in 0..3 {
+            out.push(cand(&format!("x{i}"), 0, false, false));
+        }
+        assert!(out.is_full());
+        push_binary_members(&cls, "pkg.Big", "", false, false, true, false, 1, &mut out);
+        assert_eq!(out.items.len(), 3);
+        assert!(out.is_incomplete);
     }
 
     #[test]
