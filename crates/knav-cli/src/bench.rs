@@ -229,6 +229,53 @@ pub struct CompletionStats {
     pub latency: LatencySummary,
     #[serde(default)]
     pub sample_misses: Vec<String>,
+    /// Exact 1-based rank histogram for the top5: `rank_histogram[i]` counts queries whose
+    /// expected label was found at rank `i + 1`.
+    #[serde(default)]
+    pub rank_histogram: [usize; 5],
+    /// Bounded sample of top1 misses that were still in the top5, e.g.
+    /// `MemberCall:x (prefix=x, rank=3)`, so the top1-vs-top5 gap is attributable.
+    #[serde(default)]
+    pub sample_rank_misses: Vec<String>,
+}
+
+/// Rank attribution for completion queries.
+///
+/// `top5_hits - top1_hits` used to be a bare counter: a rank-2..5 hit left no trace, so
+/// every baseline had `top5_hits == any_hits` with no evidence for the gap. This keeps an
+/// exact 1-based rank histogram plus a bounded sample of the misses that were still
+/// inside the top5, which makes a ranking change attributable to specific labels.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompletionRankStats {
+    /// `rank_histogram[i]` = queries whose expected label was found at 1-based rank `i + 1`.
+    pub rank_histogram: [usize; 5],
+    /// Bounded `Kind:expected (prefix=p, rank=N)` samples for ranks 2..=5.
+    pub sample_rank_misses: Vec<String>,
+}
+
+impl CompletionRankStats {
+    /// Maximum number of rank-miss samples kept; the histogram is always exact.
+    pub const MAX_SAMPLES: usize = 15;
+
+    /// Record one query outcome. `pos` is the 0-based index of the expected label in the
+    /// completion list, or `None` for a total miss (not a ranking error).
+    pub fn record(&mut self, kind: OccKind, expected: &str, prefix: &str, pos: Option<usize>) {
+        let Some(pos) = pos.filter(|p| *p < self.rank_histogram.len()) else {
+            return;
+        };
+        self.rank_histogram[pos] += 1;
+        if pos > 0 && self.sample_rank_misses.len() < Self::MAX_SAMPLES {
+            self.sample_rank_misses.push(format!(
+                "{kind:?}:{expected} (prefix={prefix}, rank={})",
+                pos + 1
+            ));
+        }
+    }
+
+    /// Queries found at ranks 2..=5: the size of the top1-vs-top5 gap.
+    pub fn rank_misses(&self) -> usize {
+        self.rank_histogram[1..].iter().sum()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1095,6 +1142,7 @@ pub fn run_benchmark(
     let mut comp_total = 0usize;
     let mut comp_recip_rank = 0.0f64;
     let mut sample_misses = Vec::new();
+    let mut ranks = CompletionRankStats::default();
     let mut content_cache: FxHashMap<FileId, Option<String>> = FxHashMap::default();
     for p in &completion_points {
         let f = &engine.index.files[p.file];
@@ -1130,6 +1178,7 @@ pub fn run_benchmark(
             if pos == 0 {
                 comp_top1 += 1;
             }
+            ranks.record(occ.kind, &expected, &occ.name[..prefix_len as usize], Some(pos));
         } else if sample_misses.len() < 15 {
             sample_misses.push(format!(
                 "{:?}:{} (prefix={})",
@@ -1155,6 +1204,8 @@ pub fn run_benchmark(
         mrr: round3(mrr),
         latency: summarize_latencies(&mut comp_times),
         sample_misses,
+        rank_histogram: ranks.rank_histogram,
+        sample_rank_misses: ranks.sample_rank_misses,
     };
 
     // ---- correctness invariants ----
@@ -2208,6 +2259,22 @@ fn format_gap_table(
         report.completion.top5_pct,
         report.completion.mrr
     ));
+    let rh = &report.completion.rank_histogram;
+    out.push_str(&format!(
+        "  completion   rank histogram 1-5 {}/{}/{}/{}/{}  (top1 misses in top5: {})\n",
+        rh[0],
+        rh[1],
+        rh[2],
+        rh[3],
+        rh[4],
+        rh[1..].iter().sum::<usize>()
+    ));
+    if !report.completion.sample_rank_misses.is_empty() {
+        out.push_str(&format!(
+            "               rank misses: {}\n",
+            report.completion.sample_rank_misses.join(", ")
+        ));
+    }
     let inv: Vec<String> = report
         .invariants
         .invariants
@@ -2618,6 +2685,44 @@ mod tests {
     }
 
     #[test]
+    fn completion_rank_attribution_records_ranks_and_bounded_samples() {
+        let mut ranks = CompletionRankStats::default();
+        // Rank 1 (top1 hit): histogram only, never a sample.
+        ranks.record(OccKind::Call, "foo", "fo", Some(0));
+        // Ranks 2..=5: histogram plus a bounded sample carrying the 1-based rank.
+        ranks.record(OccKind::MemberCall, "x", "x", Some(2));
+        ranks.record(OccKind::NamedArg, "greeting =", "gre", Some(1));
+        ranks.record(OccKind::TypeRef, "Widget", "Wi", Some(4));
+        // A total miss and a hit outside the top5 are not ranking errors.
+        ranks.record(OccKind::Call, "missing", "mi", None);
+        ranks.record(OccKind::Call, "far", "fa", Some(7));
+
+        assert_eq!(ranks.rank_histogram, [1, 1, 1, 0, 1]);
+        assert_eq!(ranks.rank_misses(), 3);
+        assert_eq!(
+            ranks.sample_rank_misses,
+            vec![
+                "MemberCall:x (prefix=x, rank=3)".to_string(),
+                "NamedArg:greeting = (prefix=gre, rank=2)".to_string(),
+                "TypeRef:Widget (prefix=Wi, rank=5)".to_string(),
+            ]
+        );
+
+        // The sample list is bounded; the histogram stays exact.
+        for i in 0..CompletionRankStats::MAX_SAMPLES {
+            ranks.record(OccKind::Call, &format!("sym{i}"), "sy", Some(1));
+        }
+        assert_eq!(
+            ranks.sample_rank_misses.len(),
+            CompletionRankStats::MAX_SAMPLES
+        );
+        assert_eq!(
+            ranks.rank_histogram[1],
+            1 + CompletionRankStats::MAX_SAMPLES
+        );
+    }
+
+    #[test]
     fn sample_fingerprint_is_order_independent_and_sensitive() {
         let a = vec![
             SampleId { path: "a.kt".into(), line: 1, col: 2, kind: "Call".into(), name: "x".into() },
@@ -2692,6 +2797,8 @@ mod tests {
                 mrr: 0.5,
                 latency: LatencySummary::default(),
                 sample_misses: vec![],
+                rank_histogram: [0; 5],
+                sample_rank_misses: vec![],
             },
             definition: LatencySummary::default(),
             references: LatencySummary::default(),
