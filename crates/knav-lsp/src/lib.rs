@@ -49,6 +49,7 @@ struct NonFileDocument {
 pub struct LspEngine {
     pub index: WorkspaceIndex,
     non_file_documents: HashMap<Uri, NonFileDocument>,
+    client_capabilities: ClientCapabilities,
 }
 
 impl LspEngine {
@@ -57,6 +58,7 @@ impl LspEngine {
         Ok(Self {
             index,
             non_file_documents: HashMap::new(),
+            client_capabilities: ClientCapabilities::default(),
         })
     }
 
@@ -64,7 +66,14 @@ impl LspEngine {
         Self {
             index,
             non_file_documents: HashMap::new(),
+            client_capabilities: ClientCapabilities::default(),
         }
+    }
+
+    /// Record the capabilities from the `initialize` request so handlers can shape their
+    /// responses for the client (hierarchical document symbols, etc.).
+    pub fn set_client_capabilities(&mut self, capabilities: ClientCapabilities) {
+        self.client_capabilities = capabilities;
     }
 
     /// Build the `client/registerCapability` request for watched-file notifications.
@@ -700,6 +709,7 @@ impl LspEngine {
         })
     }
 
+    #[allow(deprecated)]
     pub fn handle_document_symbol(
         &mut self,
         params: DocumentSymbolParams,
@@ -707,7 +717,23 @@ impl LspEngine {
         let fid = self.resolve_file_id(&params.text_document.uri)?;
         let f = self.index.get_file(fid)?;
         let syms = build_doc_symbols_linear(self, fid, &f.summary.decls);
-        Some(DocumentSymbolResponse::Nested(syms))
+        // LSP 3.17 only permits `DocumentSymbol[]` when the client advertises
+        // `hierarchicalDocumentSymbolSupport`; otherwise respond with flat
+        // `SymbolInformation[]`, which every client can deserialize (#321).
+        let hierarchical = self
+            .client_capabilities
+            .text_document
+            .as_ref()
+            .and_then(|t| t.document_symbol.as_ref())
+            .and_then(|d| d.hierarchical_document_symbol_support)
+            .unwrap_or(false);
+        if hierarchical {
+            Some(DocumentSymbolResponse::Nested(syms))
+        } else {
+            let mut flat = Vec::new();
+            flatten_document_symbols(syms, &params.text_document.uri, None, &mut flat);
+            Some(DocumentSymbolResponse::Flat(flat))
+        }
     }
 
     #[allow(deprecated)]
@@ -1468,6 +1494,8 @@ pub fn run_stdio_server(opts: BuildOptions) -> Result<()> {
     let root = extract_root_path(&init_params)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
+    let mut engine = LspEngine::open_workspace(&root, opts)?;
+    engine.set_client_capabilities(init_params.capabilities.clone());
     eprintln!("[knav] indexing workspace {}...", root.display());
     let t0 = std::time::Instant::now();
     let mut engine = LspEngine::open_workspace(&root, opts)?;
@@ -1913,6 +1941,34 @@ fn build_doc_symbols_linear(
     }
 
     build_node(engine, file_id, decls, &children_map, &mut line_cache, None)
+}
+
+/// Flatten the nested `DocumentSymbol` tree into LSP 3.17 `SymbolInformation[]` for clients
+/// that do not advertise hierarchical document symbol support (#321).
+#[allow(deprecated)]
+fn flatten_document_symbols(
+    syms: Vec<DocumentSymbol>,
+    uri: &Uri,
+    container: Option<&str>,
+    out: &mut Vec<SymbolInformation>,
+) {
+    for sym in syms {
+        let name = sym.name;
+        out.push(SymbolInformation {
+            name: name.clone(),
+            kind: sym.kind,
+            tags: sym.tags,
+            deprecated: sym.deprecated,
+            location: Location {
+                uri: uri.clone(),
+                range: sym.range,
+            },
+            container_name: container.map(str::to_string),
+        });
+        if let Some(children) = sym.children {
+            flatten_document_symbols(children, uri, Some(&name), out);
+        }
+    }
 }
 
 fn decl_kind_to_lsp(kind: DeclKind) -> SymbolKind {

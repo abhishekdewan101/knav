@@ -357,3 +357,54 @@ fn e2e_non_file_uri_buffer_gets_did_change_completion_and_hover() {
     });
     assert!(hover.is_some(), "hover on FeedRepo in a scratch buffer");
 }
+
+/// #321: documentSymbol must answer with flat `SymbolInformation[]` unless the client
+/// advertised `hierarchicalDocumentSymbolSupport`.
+#[test]
+fn e2e_document_symbol_shape_follows_client_hierarchy_capability() {
+    let (tmp, mut engine) = setup_e2e_workspace();
+    let repo_path =
+        std::fs::canonicalize(tmp.path().join("core/model/src/main/kotlin/com/app/model/FeedRepo.kt"))
+            .unwrap();
+    let uri = path_to_uri(&repo_path).unwrap();
+    let params = || DocumentSymbolParams {
+        text_document: TextDocumentIdentifier { uri: uri.clone() },
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    };
+
+    // No initialize capabilities recorded: the client did not advertise hierarchy support.
+    let flat = engine.handle_document_symbol(params()).unwrap();
+    let DocumentSymbolResponse::Flat(flat) = flat else {
+        panic!("expected flat SymbolInformation without hierarchical support: {flat:?}");
+    };
+    assert!(
+        flat.iter().any(|s| s.name == "fetchFeed"
+            && s.container_name.as_deref() == Some("FeedRepo")),
+        "flat symbols must keep the container name: {flat:?}"
+    );
+    assert!(flat.iter().all(|s| s.location.uri == uri), "{flat:?}");
+
+    // Advertise hierarchical support: the same document now returns the nested tree.
+    engine.set_client_capabilities(ClientCapabilities {
+        text_document: Some(TextDocumentClientCapabilities {
+            document_symbol: Some(DocumentSymbolClientCapabilities {
+                hierarchical_document_symbol_support: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let nested = engine.handle_document_symbol(params()).unwrap();
+    let DocumentSymbolResponse::Nested(nested) = nested else {
+        panic!("expected nested DocumentSymbol with hierarchical support: {nested:?}");
+    };
+    let repo = nested.iter().find(|s| s.name == "FeedRepo").expect("FeedRepo");
+    assert!(
+        repo.children
+            .as_ref()
+            .is_some_and(|c| c.iter().any(|s| s.name == "fetchFeed")),
+        "hierarchical response must nest fetchFeed under FeedRepo: {repo:?}"
+    );
+}
