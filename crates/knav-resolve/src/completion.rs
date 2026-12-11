@@ -59,15 +59,16 @@ pub struct CompletionCandidate {
 
 impl CompletionCandidate {
     /// Canonical, lexicographically sortable encoding of the exact comparator key used by
-    /// `CandidateCollector::finish` (priority, auto-import tier, label length, lowercase label,
-    /// original label). The LSP emits this as `sortText`, so a client that sorts by `sortText`
-    /// cannot reorder what knav already ranked.
+    /// `CandidateCollector::finish` (priority, auto-import tier, deprecated flag, label length,
+    /// lowercase label, original label). The LSP emits this as `sortText`, so a client that sorts
+    /// by `sortText` cannot reorder what knav already ranked.
     pub fn sort_key(&self) -> String {
         let lower = self.label.to_lowercase();
         format!(
-            "{:03}{}{:05}{:05}{}{}",
+            "{:03}{}{}{:05}{:05}{}{}",
             self.sort_priority,
             u8::from(self.auto_import.is_some()),
+            u8::from(self.is_deprecated),
             self.label.len(),
             lower.len(),
             lower,
@@ -390,6 +391,8 @@ impl CandidateCollector {
                 .cmp(&b.sort_priority)
                 // A candidate already in scope is closer than one that needs an import.
                 .then_with(|| a.auto_import.is_some().cmp(&b.auto_import.is_some()))
+                // Deprecated variants lose to their replacement when they match equally.
+                .then_with(|| a.is_deprecated.cmp(&b.is_deprecated))
                 // Shorter names are the closer prefix match (`String` over `Strictfp`).
                 .then_with(|| a.label.len().cmp(&b.label.len()))
                 .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
@@ -6003,6 +6006,21 @@ mod ranking_tests {
         let items = c.finish().items;
         let labels: Vec<String> = items.iter().map(|i| i.label.clone()).collect();
         assert_eq!(labels, ["size", "single", "sizing", "sizzle"]);
+
+        let mut by_key = items;
+        by_key.sort_by_cached_key(|i| i.sort_key());
+        let key_labels: Vec<String> = by_key.iter().map(|i| i.label.clone()).collect();
+        assert_eq!(labels, key_labels);
+    }
+
+    #[test]
+    fn deprecated_candidates_are_demoted() {
+        let mut c = CandidateCollector::new(100, "m".to_string(), None);
+        c.push(cand("min", 0, false, true));
+        c.push(cand("minOrNull", 0, false, false));
+        let items = c.finish().items;
+        let labels: Vec<String> = items.iter().map(|i| i.label.clone()).collect();
+        assert_eq!(labels, ["minOrNull", "min"]);
 
         let mut by_key = items;
         by_key.sort_by_cached_key(|i| i.sort_key());
