@@ -339,3 +339,9 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   @JvmName-pinned Kotlin functions; unsafe rename refused) and #291 (Java annotation element
   names indexed as named arguments; WORKSPACE_CACHE_VERSION 32 -> 33). A semantic-tokens/
   code-actions sweep filed #294-#297. Gate + 12/12 corpus green.
+
+- 2026-12-11 (iteration 33 DONE, improvements-v36): merged #294/#295 (KDoc/Javadoc imports
+  kept by organize-imports; implement-missing-members in Java), #296 (@Deprecated decoded from
+  @Metadata annotations; CACHE_FORMAT_VERSION 26 -> 27) and #297 (null-check smart casts
+  `if (x != null)`, early return, `?.let`/`?.also`; WORKSPACE_CACHE_VERSION 33 -> 34).
+  Gate + 12/12 corpus green.
