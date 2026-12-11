@@ -778,12 +778,16 @@ pub fn inlay_hints_with_source(
         if param_meta.is_empty() {
             continue;
         }
+        let arg_to_param = map_args_to_params(&param_meta, args.len());
 
         for (arg_idx, (arg_start_byte, arg_text, is_named)) in args.into_iter().enumerate() {
             if is_named {
                 continue;
             }
-            let Some((pname, is_vararg)) = param_meta.get(arg_idx) else {
+            let Some(&param_idx) = arg_to_param.get(arg_idx) else {
+                break;
+            };
+            let Some((pname, _)) = param_meta.get(param_idx) else {
                 break;
             };
             // Skip noisy hints: 1-char generic params or args whose identifier already matches `pname`
@@ -805,9 +809,6 @@ pub fn inlay_hints_with_source(
                         is_param_hint: true,
                     });
                 }
-            }
-            if *is_vararg {
-                break;
             }
         }
     }
@@ -896,6 +897,35 @@ fn param_list_penalty(params: &[knav_syntax::ParamSummary], arg_count: usize) ->
         return arg_count - params.len() + 2;
     }
     params.len().abs_diff(arg_count)
+}
+
+/// Map each positional argument index to the parameter it binds.
+///
+/// A `vararg` parameter absorbs every argument that is not needed by the parameters around it:
+/// the leading parameters take the first arguments and the trailing ones take the last, so
+/// `greet("a", "b")` with `greet(vararg names: String, punctuation: String = "!")` binds `"a"`
+/// to `names` and `"b"` to `punctuation` (#289). A trailing parameter only receives an argument
+/// once the leading parameters and at least one vararg slot are covered.
+fn map_args_to_params(param_meta: &[(String, bool)], arg_count: usize) -> Vec<usize> {
+    let Some(vararg) = param_meta.iter().position(|(_, is_vararg)| *is_vararg) else {
+        return (0..arg_count).collect();
+    };
+    let trailing = param_meta.len() - vararg - 1;
+    let trailing_filled = trailing.min(arg_count.saturating_sub(vararg + 1));
+    let vararg_count = arg_count
+        .saturating_sub(vararg)
+        .saturating_sub(trailing_filled);
+    (0..arg_count)
+        .map(|i| {
+            if i < vararg {
+                i
+            } else if i < vararg + vararg_count {
+                vararg
+            } else {
+                vararg + 1 + (i - vararg - vararg_count)
+            }
+        })
+        .collect()
 }
 
 /// Heuristic angle-bracket open detection for call arguments. Requires a type-like preceding

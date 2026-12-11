@@ -7783,6 +7783,36 @@ public class User {
         );
     }
 
+    /// #289: arguments after a non-final `vararg` must still get parameter hints.
+    #[test]
+    fn inlay_hints_map_parameters_after_vararg() {
+        let src = r#"package p
+
+fun greet(vararg names: String, punctuation: String = "!") {}
+
+fun main() { greet("a", "b") }
+"#;
+        let (tmp, idx) =
+            build_single_file(&[("app/src/main/kotlin/p/Vararg.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Vararg.kt"))
+            .unwrap();
+        let hints = inlay_hints_with_source(&idx, fid, src, 0, 10);
+        let params: Vec<&str> = hints
+            .iter()
+            .filter(|h| h.is_param_hint)
+            .map(|h| h.label.as_str())
+            .collect();
+        assert!(
+            params.contains(&"names ="),
+            "expected names hint on the first vararg argument: {params:?}"
+        );
+        assert!(
+            params.contains(&"punctuation ="),
+            "expected punctuation hint on the argument after the vararg: {params:?}"
+        );
+    }
+
     /// #288: hover must keep `vararg` and default-value markers on parameters so the shown
     /// signature does not imply the wrong arity/requiredness.
     #[test]
