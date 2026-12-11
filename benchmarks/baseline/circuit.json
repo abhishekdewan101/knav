@@ -8,23 +8,23 @@
     "decls": 6515,
     "binary_classes": 49482,
     "android_resources": 101,
-    "cold_index_ms": 2524.77,
-    "warm_index_ms": 412.48,
-    "rss_mb": 352.8,
+    "cold_index_ms": 2502.0,
+    "warm_index_ms": 422.92,
+    "rss_mb": 331.08,
     "resolution": {
       "total_occurrences": 68005,
-      "resolved_total": 59169,
-      "resolution_pct": 87.01,
-      "workspace_hits": 27138,
+      "resolved_total": 59576,
+      "resolution_pct": 87.61,
+      "workspace_hits": 27170,
       "local_hits": 11231,
-      "binary_hits": 20724,
+      "binary_hits": 21099,
       "android_res_hits": 76,
       "type_refs_total": 11818,
-      "type_refs_resolved": 10965,
+      "type_refs_resolved": 11331,
       "calls_total": 10592,
-      "calls_resolved": 8185,
+      "calls_resolved": 8182,
       "member_refs_total": 14106,
-      "member_refs_resolved": 10519,
+      "member_refs_resolved": 10563,
       "top_unresolved": [
         [
           "onNodeWithTag",
@@ -37,10 +37,6 @@
         [
           "assertTextEquals",
           530
-        ],
-        [
-          "Test",
-          402
         ],
         [
           "isEqualTo",
@@ -96,7 +92,7 @@
         ],
         [
           "screen",
-          53
+          54
         ],
         [
           "CodeBlock",
@@ -105,23 +101,27 @@
         [
           "Icons",
           46
+        ],
+        [
+          "assertTextContains",
+          46
         ]
       ],
       "buckets": {
         "types": {
           "total": 11185,
-          "resolved": 10332,
-          "pct": 92.37
+          "resolved": 10698,
+          "pct": 95.65
         },
         "calls": {
           "total": 10403,
-          "resolved": 7996,
-          "pct": 76.86
+          "resolved": 7993,
+          "pct": 76.83
         },
         "members": {
           "total": 14104,
-          "resolved": 10517,
-          "pct": 74.57
+          "resolved": 10561,
+          "pct": 74.88
         },
         "named_args": {
           "total": 4403,
@@ -141,8 +141,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 84.17,
-        "bottleneck": 74.57,
+        "knav_score": 85.06,
+        "bottleneck": 74.88,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -154,19 +154,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 338,
-      "top5_hits": 347,
-      "any_hits": 347,
-      "top1_pct": 84.5,
-      "top5_pct": 86.75,
-      "any_pct": 86.75,
-      "mrr": 0.856,
+      "top1_hits": 339,
+      "top5_hits": 348,
+      "any_hits": 348,
+      "top1_pct": 84.75,
+      "top5_pct": 87.0,
+      "any_pct": 87.0,
+      "mrr": 0.859,
       "latency": {
         "count": 400,
-        "p50_ms": 0.284,
-        "p95_ms": 0.676,
-        "p99_ms": 0.875,
-        "max_ms": 1.698
+        "p50_ms": 0.293,
+        "p95_ms": 0.697,
+        "p99_ms": 0.977,
+        "max_ms": 1.889
       },
       "sample_misses": [
         "MemberCall:asString (prefix=asS)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.038,
-      "p95_ms": 1.964,
-      "p99_ms": 2.453,
-      "max_ms": 2.838
+      "p50_ms": 0.048,
+      "p95_ms": 2.017,
+      "p99_ms": 2.557,
+      "max_ms": 2.85
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.17,
-      "p95_ms": 1.793,
-      "p99_ms": 3.419,
-      "max_ms": 4.663
+      "p50_ms": 0.198,
+      "p95_ms": 1.94,
+      "p99_ms": 4.948,
+      "max_ms": 5.94
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.014,
-      "p95_ms": 0.239,
-      "p99_ms": 0.671,
-      "max_ms": 1.591
+      "p50_ms": 0.019,
+      "p95_ms": 0.253,
+      "p99_ms": 0.694,
+      "max_ms": 1.694
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.297,
-      "p95_ms": 0.506,
-      "p99_ms": 0.539,
-      "max_ms": 0.575
+      "p50_ms": 0.319,
+      "p95_ms": 0.542,
+      "p99_ms": 0.553,
+      "max_ms": 0.597
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.014,
-      "p95_ms": 0.063,
-      "p99_ms": 0.072,
-      "max_ms": 0.076
+      "p50_ms": 0.015,
+      "p95_ms": 0.07,
+      "p99_ms": 0.079,
+      "max_ms": 0.085
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.91,
-      "p95_ms": 3.712,
-      "p99_ms": 5.643,
-      "max_ms": 6.41
+      "p50_ms": 0.949,
+      "p95_ms": 3.725,
+      "p99_ms": 5.731,
+      "max_ms": 6.546
     },
     "invariants": {
       "invariants": [
@@ -262,8 +262,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 37,
-          "total": 37,
+          "passed": 36,
+          "total": 36,
           "failures": [],
           "notes": []
         },

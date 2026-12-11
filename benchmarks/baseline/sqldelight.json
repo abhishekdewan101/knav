@@ -8,23 +8,23 @@
     "decls": 5489,
     "binary_classes": 29350,
     "android_resources": 23,
-    "cold_index_ms": 1575.98,
-    "warm_index_ms": 237.26,
-    "rss_mb": 234.11,
+    "cold_index_ms": 1579.17,
+    "warm_index_ms": 240.95,
+    "rss_mb": 224.53,
     "resolution": {
       "total_occurrences": 64585,
-      "resolved_total": 49612,
-      "resolution_pct": 76.82,
-      "workspace_hits": 20442,
+      "resolved_total": 49830,
+      "resolution_pct": 77.15,
+      "workspace_hits": 20479,
       "local_hits": 12594,
-      "binary_hits": 16523,
+      "binary_hits": 16704,
       "android_res_hits": 53,
       "type_refs_total": 10098,
-      "type_refs_resolved": 7864,
+      "type_refs_resolved": 8025,
       "calls_total": 6148,
       "calls_resolved": 4580,
       "member_refs_total": 20075,
-      "member_refs_resolved": 13917,
+      "member_refs_resolved": 13973,
       "top_unresolved": [
         [
           "assertThat",
@@ -47,10 +47,6 @@
           234
         ],
         [
-          "Test",
-          170
-        ],
-        [
           "CodeBlock",
           148
         ],
@@ -60,7 +56,7 @@
         ],
         [
           "name",
-          131
+          130
         ],
         [
           "containsExactly",
@@ -88,7 +84,7 @@
         ],
         [
           "toString",
-          108
+          107
         ],
         [
           "SqlCompositeElementImpl",
@@ -105,13 +101,17 @@
         [
           "ClassName",
           93
+        ],
+        [
+          "SqlAnnotationHolder",
+          90
         ]
       ],
       "buckets": {
         "types": {
           "total": 9642,
-          "resolved": 7408,
-          "pct": 76.83
+          "resolved": 7569,
+          "pct": 78.5
         },
         "calls": {
           "total": 6030,
@@ -120,13 +120,13 @@
         },
         "members": {
           "total": 20075,
-          "resolved": 13917,
-          "pct": 69.33
+          "resolved": 13973,
+          "pct": 69.6
         },
         "named_args": {
           "total": 1269,
-          "resolved": 905,
-          "pct": 71.32
+          "resolved": 906,
+          "pct": 71.39
         },
         "refs": {
           "total": 9230,
@@ -141,8 +141,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 72.87,
-        "bottleneck": 69.33,
+        "knav_score": 73.37,
+        "bottleneck": 69.6,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -163,10 +163,10 @@
       "mrr": 0.75,
       "latency": {
         "count": 400,
-        "p50_ms": 0.218,
-        "p95_ms": 0.548,
-        "p99_ms": 1.148,
-        "max_ms": 3.558
+        "p50_ms": 0.225,
+        "p95_ms": 0.559,
+        "p99_ms": 1.226,
+        "max_ms": 3.646
       },
       "sample_misses": [
         "MemberAccess:hostIsLinux (prefix=hos)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.014,
-      "p95_ms": 1.175,
-      "p99_ms": 2.62,
-      "max_ms": 12.516
+      "p50_ms": 0.018,
+      "p95_ms": 1.212,
+      "p99_ms": 2.667,
+      "max_ms": 12.52
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.163,
-      "p95_ms": 1.646,
-      "p99_ms": 4.476,
-      "max_ms": 6.967
+      "p50_ms": 0.174,
+      "p95_ms": 1.975,
+      "p99_ms": 4.47,
+      "max_ms": 7.985
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.012,
-      "p95_ms": 0.278,
-      "p99_ms": 0.866,
-      "max_ms": 1.012
+      "p50_ms": 0.017,
+      "p95_ms": 0.303,
+      "p99_ms": 0.882,
+      "max_ms": 1.025
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.159,
-      "p95_ms": 0.293,
-      "p99_ms": 0.402,
-      "max_ms": 0.546
+      "p50_ms": 0.161,
+      "p95_ms": 0.294,
+      "p99_ms": 0.397,
+      "max_ms": 0.559
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.008,
-      "p95_ms": 0.034,
-      "p99_ms": 0.052,
-      "max_ms": 0.062
+      "p50_ms": 0.009,
+      "p95_ms": 0.041,
+      "p99_ms": 0.059,
+      "max_ms": 0.068
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.344,
-      "p95_ms": 0.941,
-      "p99_ms": 1.952,
-      "max_ms": 4.786
+      "p50_ms": 0.348,
+      "p95_ms": 0.957,
+      "p99_ms": 2.002,
+      "max_ms": 4.988
     },
     "invariants": {
       "invariants": [
@@ -253,8 +253,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 64,
-          "total": 64,
+          "passed": 63,
+          "total": 63,
           "failures": [],
           "notes": []
         },

@@ -8,23 +8,23 @@
     "decls": 13333,
     "binary_classes": 30722,
     "android_resources": 7,
-    "cold_index_ms": 1701.39,
-    "warm_index_ms": 265.6,
-    "rss_mb": 277.88,
+    "cold_index_ms": 1753.57,
+    "warm_index_ms": 275.79,
+    "rss_mb": 273.13,
     "resolution": {
       "total_occurrences": 165625,
-      "resolved_total": 143891,
-      "resolution_pct": 86.88,
-      "workspace_hits": 80600,
-      "local_hits": 27392,
-      "binary_hits": 35899,
+      "resolved_total": 144244,
+      "resolution_pct": 87.09,
+      "workspace_hits": 80603,
+      "local_hits": 27393,
+      "binary_hits": 36248,
       "android_res_hits": 0,
       "type_refs_total": 21231,
-      "type_refs_resolved": 17681,
+      "type_refs_resolved": 18013,
       "calls_total": 21821,
-      "calls_resolved": 14954,
+      "calls_resolved": 14955,
       "member_refs_total": 55606,
-      "member_refs_resolved": 46485,
+      "member_refs_resolved": 46505,
       "top_unresolved": [
         [
           "assertThat",
@@ -36,7 +36,7 @@
         ],
         [
           "Test",
-          3109
+          2778
         ],
         [
           "build",
@@ -68,7 +68,7 @@
         ],
         [
           "message",
-          152
+          147
         ],
         [
           "isNotNull",
@@ -110,18 +110,18 @@
       "buckets": {
         "types": {
           "total": 21028,
-          "resolved": 17478,
-          "pct": 83.12
+          "resolved": 17810,
+          "pct": 84.7
         },
         "calls": {
-          "total": 21785,
+          "total": 21784,
           "resolved": 14918,
           "pct": 68.48
         },
         "members": {
           "total": 55599,
-          "resolved": 46478,
-          "pct": 83.6
+          "resolved": 46498,
+          "pct": 83.63
         },
         "named_args": {
           "total": 4568,
@@ -141,7 +141,7 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 83.57,
+        "knav_score": 83.97,
         "bottleneck": 68.48,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
@@ -163,10 +163,10 @@
       "mrr": 0.868,
       "latency": {
         "count": 400,
-        "p50_ms": 0.332,
-        "p95_ms": 0.734,
-        "p99_ms": 0.991,
-        "max_ms": 1.206
+        "p50_ms": 0.352,
+        "p95_ms": 0.796,
+        "p99_ms": 1.277,
+        "max_ms": 1.394
       },
       "sample_misses": [
         "MemberAccess:tls_version (prefix=tls)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.052,
-      "p95_ms": 0.441,
-      "p99_ms": 2.199,
-      "max_ms": 18.877
+      "p50_ms": 0.064,
+      "p95_ms": 0.66,
+      "p99_ms": 2.169,
+      "max_ms": 11.403
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.213,
-      "p95_ms": 2.831,
-      "p99_ms": 4.65,
-      "max_ms": 6.092
+      "p50_ms": 0.249,
+      "p95_ms": 3.991,
+      "p99_ms": 6.508,
+      "max_ms": 8.492
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.025,
-      "p95_ms": 0.227,
-      "p99_ms": 0.356,
-      "max_ms": 0.779
+      "p50_ms": 0.034,
+      "p95_ms": 0.312,
+      "p99_ms": 0.618,
+      "max_ms": 0.795
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.544,
-      "p95_ms": 0.855,
-      "p99_ms": 1.014,
-      "max_ms": 1.361
+      "p50_ms": 0.563,
+      "p95_ms": 0.9,
+      "p99_ms": 1.091,
+      "max_ms": 1.26
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.021,
-      "p95_ms": 0.111,
-      "p99_ms": 0.151,
-      "max_ms": 0.164
+      "p50_ms": 0.022,
+      "p95_ms": 0.115,
+      "p99_ms": 0.154,
+      "max_ms": 0.168
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.632,
-      "p95_ms": 3.134,
-      "p99_ms": 9.805,
-      "max_ms": 10.268
+      "p50_ms": 0.64,
+      "p95_ms": 3.157,
+      "p99_ms": 9.977,
+      "max_ms": 10.413
     },
     "invariants": {
       "invariants": [
@@ -258,8 +258,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 37,
-          "total": 37,
+          "passed": 35,
+          "total": 35,
           "failures": [],
           "notes": []
         },
@@ -276,7 +276,7 @@
     "seed": 0,
     "sample_fingerprint": "db4cef5d77cf2f44",
     "completion_fingerprint": "e22ebd18275ffc48",
-    "correctness_fingerprint": "bf83201db68b4de1",
+    "correctness_fingerprint": "dfb7a09fa7560e17",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }
