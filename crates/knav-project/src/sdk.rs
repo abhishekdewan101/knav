@@ -1574,13 +1574,28 @@ fn is_auxiliary_jar(fname: &str) -> bool {
 /// Lightweight ZIP central-directory check (zero decompression) ensuring an `.aar`
 /// contains `classes.jar` (or `libs/*.jar`) and a `.jar` contains at least one `.class` entry.
 fn archive_has_bytecode(path: &Path) -> bool {
+    let is_aar = path.extension().and_then(|e| e.to_str()) == Some("aar");
+    let has_entry = |name: &[u8]| -> bool {
+        if is_aar {
+            name == b"classes.jar" || (name.starts_with(b"libs/") && name.ends_with(b".jar"))
+        } else {
+            name.ends_with(b".class") && !name.ends_with(b"module-info.class")
+        }
+    };
+    // Scanning the ZIP central directory directly avoids materializing every entry (name,
+    // metadata, extra fields) just to test a suffix; this runs for every cached artifact
+    // candidate during startup. Fall back to the full parser for exotic archives (ZIP64,
+    // prepended data, ...) where the raw layout cannot be trusted.
+    if let Some(found) = zip_central_directory_has(path, has_entry) {
+        return found;
+    }
     let Ok(file) = std::fs::File::open(path) else {
         return false;
     };
     let Ok(archive) = zip::ZipArchive::new(file) else {
         return false;
     };
-    if path.extension().and_then(|e| e.to_str()) == Some("aar") {
+    if is_aar {
         archive
             .file_names()
             .any(|n| n == "classes.jar" || (n.starts_with("libs/") && n.ends_with(".jar")))
@@ -1589,6 +1604,92 @@ fn archive_has_bytecode(path: &Path) -> bool {
             .file_names()
             .any(|n| n.ends_with(".class") && !n.ends_with("module-info.class"))
     }
+}
+
+/// Walk the ZIP central directory without allocating per-entry metadata, returning
+/// `Some(predicate(name))` or `None` when the archive uses a layout we do not handle
+/// (ZIP64, truncated/embedded archives).
+fn zip_central_directory_has(path: &Path, mut predicate: impl FnMut(&[u8]) -> bool) -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    const EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+    const CENTRAL_SIG: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
+    const EOCD_MIN: usize = 22;
+    const MAX_COMMENT: usize = 0xffff;
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len() as usize;
+    if file_len < EOCD_MIN {
+        return None;
+    }
+    let tail_len = file_len.min(EOCD_MIN + MAX_COMMENT);
+    let mut tail = vec![0u8; tail_len];
+    file.seek(SeekFrom::Start((file_len - tail_len) as u64)).ok()?;
+    file.read_exact(&mut tail).ok()?;
+
+    // The EOCD sits at the end, but an archive comment may itself contain the signature.
+    let mut eocd_pos = None;
+    let mut search_end = tail.len();
+    while let Some(found) = tail[..search_end]
+        .windows(4)
+        .rposition(|w| w == EOCD_SIG)
+    {
+        let comment_len = if found + EOCD_MIN <= tail.len() {
+            u16::from_le_bytes([tail[found + 20], tail[found + 21]]) as usize
+        } else {
+            search_end = found;
+            continue;
+        };
+        if found + EOCD_MIN + comment_len == tail.len() {
+            eocd_pos = Some(found);
+            break;
+        }
+        search_end = found;
+    }
+    let eocd = eocd_pos?;
+    let read_u16 = |off: usize| u16::from_le_bytes([tail[eocd + off], tail[eocd + off + 1]]) as usize;
+    let read_u32 = |off: usize| {
+        u32::from_le_bytes([
+            tail[eocd + off],
+            tail[eocd + off + 1],
+            tail[eocd + off + 2],
+            tail[eocd + off + 3],
+        ]) as usize
+    };
+    let entries = read_u16(10);
+    let cd_size = read_u32(12);
+    let cd_offset = read_u32(16);
+    // ZIP64 sentinels (and multi-disk archives) need the full parser.
+    if entries == 0xffff || cd_size == 0xffff_ffff || cd_offset == 0xffff_ffff {
+        return None;
+    }
+    if cd_offset.checked_add(cd_size)? > file_len {
+        return None;
+    }
+    let mut cd = vec![0u8; cd_size];
+    file.seek(SeekFrom::Start(cd_offset as u64)).ok()?;
+    file.read_exact(&mut cd).ok()?;
+
+    let mut pos = 0usize;
+    for _ in 0..entries {
+        let header = cd.get(pos..pos + 46)?;
+        if header[..4] != CENTRAL_SIG {
+            return None;
+        }
+        let name_len = u16::from_le_bytes([header[28], header[29]]) as usize;
+        let extra_len = u16::from_le_bytes([header[30], header[31]]) as usize;
+        let comment_len = u16::from_le_bytes([header[32], header[33]]) as usize;
+        let name_start = pos + 46;
+        let name = cd.get(name_start..name_start + name_len)?;
+        if predicate(name) {
+            return Some(true);
+        }
+        pos = name_start
+            .checked_add(name_len)?
+            .checked_add(extra_len)?
+            .checked_add(comment_len)?;
+    }
+    Some(false)
 }
 
 fn find_artifact_files(
@@ -1682,6 +1783,35 @@ mod tests {
             zip.write_all(data).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    #[test]
+    fn central_directory_bytecode_check_matches_zip_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        let jar = root.join("plain.jar");
+        write_zip(
+            &jar,
+            &[
+                ("module-info.class", b"x"),
+                ("META-INF/MANIFEST.MF", b"x"),
+                ("com/example/Main.class", b"x"),
+            ],
+        );
+        assert!(archive_has_bytecode(&jar));
+
+        let empty_jar = root.join("empty.jar");
+        write_zip(&empty_jar, &[("module-info.class", b"x"), ("README.txt", b"x")]);
+        assert!(!archive_has_bytecode(&empty_jar));
+
+        let aar = root.join("library.aar");
+        write_zip(&aar, &[("AndroidManifest.xml", b"x"), ("classes.jar", b"x")]);
+        assert!(archive_has_bytecode(&aar));
+
+        let empty_aar = root.join("empty.aar");
+        write_zip(&empty_aar, &[("AndroidManifest.xml", b"x")]);
+        assert!(!archive_has_bytecode(&empty_aar));
     }
 
     #[test]
