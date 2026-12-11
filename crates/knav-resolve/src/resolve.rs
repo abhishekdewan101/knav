@@ -7453,11 +7453,29 @@ fn resolve_extension_by_name(
     matching.sort_by_key(|&(d, match_rank, in_dispatch)| {
         let df = idx.file(d.file);
         let decl = idx.decl(d);
-        let imported =
-            file.summary.imports.iter().any(|imp| {
-                imp.path == decl.fqn || (imp.is_wildcard && imp.path == df.summary.package)
-            });
-        let same_pkg = df.summary.package == file.summary.package;
+        let explicit_import = file
+            .summary
+            .imports
+            .iter()
+            .any(|imp| !imp.is_wildcard && imp.path == decl.fqn);
+        let star_import = file
+            .summary
+            .imports
+            .iter()
+            .any(|imp| imp.is_wildcard && imp.path == df.summary.package);
+        let same_pkg = df.summary.package == file.summary.package && decl.parent_idx.is_none();
+        // Kotlin's scope chain for extensions: explicit import < same package < star import
+        // < default import (#339). A single `imported` bit used to rank a star import above a
+        // same-package declaration, inverting the two.
+        let scope_rank = if explicit_import {
+            0u8
+        } else if same_pkg {
+            1
+        } else if star_import {
+            2
+        } else {
+            3
+        };
         let vis_rank = idx.project.module_rank(file.module_id, df.module_id);
         let arity_penalty = arg_count_penalty(decl, arg_count);
         let named_missing = named_missing_required(decl, arg_hints);
@@ -7478,8 +7496,7 @@ fn resolve_extension_by_name(
             !in_dispatch,
             match_rank,
             callable_rank,
-            !imported,
-            !same_pkg,
+            scope_rank,
             arity_penalty,
             named_missing,
             defaults_penalty,
@@ -11521,5 +11538,68 @@ fun use(l: Leaf) {
             Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "alias"),
             other => panic!("renamed: expected the aliased extension `alias`, got {other:?}"),
         }
+    }
+
+    /// Resolve the `tag` member call in `Use.kt` and return the package of the declaration it
+    /// bound to, so extension-precedence tests can assert which scope won.
+    fn resolved_extension_package(
+        idx: &WorkspaceIndex,
+        fid: FileId,
+    ) -> String {
+        match resolve_first_occ_strict(idx, fid, "tag", OccKind::MemberCall) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                idx.file(did.file).summary.package.clone()
+            }
+            other => panic!("tag: expected a workspace extension declaration, got {other:?}"),
+        }
+    }
+
+    /// #339: a same-package extension beats a star-imported one (Kotlin scope order is
+    /// explicit import < same package < star import).
+    #[test]
+    fn same_package_extension_outranks_star_import() {
+        let files = [
+            (
+                "app/src/main/kotlin/p/Tag.kt",
+                "package p\nfun String.tag(): Int = 1\n",
+            ),
+            (
+                "app/src/main/kotlin/q/Tag.kt",
+                "package q\nfun String.tag(): Int = 2\n",
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                "package p\nimport q.*\nfun use(s: String) = s.tag()\n",
+            ),
+        ];
+        let (tmp, idx) = build_single_file(&files);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        assert_eq!(resolved_extension_package(&idx, fid), "p");
+    }
+
+    /// #339: an explicit import still outranks a same-package extension.
+    #[test]
+    fn explicit_import_extension_outranks_same_package() {
+        let files = [
+            (
+                "app/src/main/kotlin/p/Tag.kt",
+                "package p\nfun String.tag(): Int = 1\n",
+            ),
+            (
+                "app/src/main/kotlin/q/Tag.kt",
+                "package q\nfun String.tag(): Int = 2\n",
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                "package p\nimport q.tag\nfun use(s: String) = s.tag()\n",
+            ),
+        ];
+        let (tmp, idx) = build_single_file(&files);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        assert_eq!(resolved_extension_package(&idx, fid), "q");
     }
 }
