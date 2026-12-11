@@ -1806,7 +1806,6 @@ const PERF_LATENCY_FLOOR_MS: f64 = 1.0;
 const PERF_RSS_FACTOR: f64 = 1.5;
 const PERF_P50_FACTOR: f64 = 2.0;
 const PERF_P95_FACTOR: f64 = 1.5;
-const PERF_MAX_FACTOR: f64 = 2.0;
 
 fn perf_cmp(
     failures: &mut Vec<String>,
@@ -1914,14 +1913,8 @@ pub fn compare_perf(current: &BenchmarkReport, baseline: &BenchmarkReport) -> Ve
             PERF_P95_FACTOR,
             PERF_LATENCY_FLOOR_MS,
         );
-        perf_cmp(
-            &mut failures,
-            &format!("{name} max"),
-            cur.max_ms,
-            base.max_ms,
-            PERF_MAX_FACTOR,
-            PERF_LATENCY_FLOOR_MS,
-        );
+        // `max` is a single worst-case query and is dominated by cold file reads: it is
+        // reported but not ratcheted (p50/p95 carry the regression signal).
     }
     failures
 }
@@ -2775,7 +2768,7 @@ mod tests {
     }
 
     #[test]
-    fn perf_ratchet_compares_p95_and_max_not_only_p50() {
+    fn perf_ratchet_compares_p95_not_only_p50() {
         let mut base = report_with(70.0, 50.0, 9);
         base.definition = latency(1.0, 10.0, 20.0);
         let baseline = BaselineFile {
@@ -2788,17 +2781,12 @@ mod tests {
             ..Default::default()
         };
 
-        // p50 unchanged, tail blows up: p95 and max must fail.
+        // p50 unchanged, tail blows up: p95 must fail (max is reported, not ratcheted).
         let mut cur = report_with(70.0, 50.0, 9);
         cur.definition = latency(1.0, 100.0, 200.0);
         let outcome = check_ratchet(&cur, &baseline, &opts, None).unwrap();
         assert!(
             outcome.failures.iter().any(|f| f.contains("definition p95")),
-            "{:?}",
-            outcome.failures
-        );
-        assert!(
-            outcome.failures.iter().any(|f| f.contains("definition max")),
             "{:?}",
             outcome.failures
         );
@@ -2815,7 +2803,7 @@ mod tests {
         let outcome = check_ratchet(&cur, &baseline, &RatchetOptions::default(), None).unwrap();
         assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
 
-        // Within the noise factors (p95 x1.5, max x2.0) it passes.
+        // Within the noise factor (p95 x1.5) it passes.
         let mut noisy = report_with(70.0, 50.0, 9);
         noisy.definition = latency(1.0, 14.0, 38.0);
         let outcome = check_ratchet(&noisy, &baseline, &opts, None).unwrap();
