@@ -374,9 +374,15 @@ pub fn format_decl_signature(d: &DeclSummary) -> String {
 fn format_params(params: &[ParamSummary]) -> String {
     params
         .iter()
-        .map(|p| match &p.type_ref {
-            Some(t) => format!("{}: {t}", p.name),
-            None => p.name.clone(),
+        .map(|p| {
+            // #288: keep the markers that change a parameter's arity/requiredness, otherwise
+            // hover implies `vararg` is one argument and hides that a value may be omitted.
+            let vararg = if p.is_vararg { "vararg " } else { "" };
+            let default = if p.has_default { " = ..." } else { "" };
+            match &p.type_ref {
+                Some(t) => format!("{vararg}{}: {t}{default}", p.name),
+                None => format!("{vararg}{}{default}", p.name),
+            }
         })
         .collect::<Vec<_>>()
         .join(", ")

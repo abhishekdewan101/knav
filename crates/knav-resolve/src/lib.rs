@@ -7783,6 +7783,40 @@ public class User {
         );
     }
 
+    /// #288: hover must keep `vararg` and default-value markers on parameters so the shown
+    /// signature does not imply the wrong arity/requiredness.
+    #[test]
+    fn hover_signature_shows_vararg_and_default_markers() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Vararg.kt",
+            r#"package p
+
+fun greet(vararg names: String, punctuation: String = "!") {}
+
+fun main() { greet("a", "b") }
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Vararg.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "greet",
+            Some(knav_syntax::OccKind::Call),
+            None,
+            0,
+        );
+        let hover = hover_at(&idx, fid, line, col).expect("hover on greet call");
+        assert!(
+            hover
+                .markdown
+                .contains("fun greet(vararg names: String, punctuation: String = ...)"),
+            "hover must keep vararg/default markers: {}",
+            hover.markdown
+        );
+    }
+
     /// #287: a generic extension property must declare its type parameter in hover.
     #[test]
     fn hover_generic_property_keeps_type_parameter_list() {
