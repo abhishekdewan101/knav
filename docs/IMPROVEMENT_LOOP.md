@@ -353,3 +353,8 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   #308/#309/#311 (bare style parents, styleable attrs without format, viewBindingIgnore;
   ANDROID_RES_CACHE_VERSION 4 -> 5). Okhttp baseline re-recorded (0f721ba) after the sample set grew
   632 -> 645 files. Gate + 12/12 corpus green. Deferred: #298, #310.
+
+- 2026-12-11 (iteration 35 DONE, improvements-v38): merged #298 (trailing-lambda flag computed once
+  per overload pick, with a test-only read counter) and #310 (Android XML resource completion and
+  hover via the existing android_res index). Members sweep round 3 filed #312-#314. Gate +
+  12/12 corpus green.
