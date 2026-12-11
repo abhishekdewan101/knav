@@ -6,25 +6,25 @@
     "modules": 36,
     "files": 310,
     "decls": 2310,
-    "binary_classes": 26723,
+    "binary_classes": 26975,
     "android_resources": 115,
-    "cold_index_ms": 1580.06,
-    "warm_index_ms": 211.21,
-    "rss_mb": 201.97,
+    "cold_index_ms": 1586.52,
+    "warm_index_ms": 223.74,
+    "rss_mb": 206.97,
     "resolution": {
       "total_occurrences": 27417,
-      "resolved_total": 24028,
-      "resolution_pct": 87.64,
-      "workspace_hits": 9315,
+      "resolved_total": 24038,
+      "resolution_pct": 87.68,
+      "workspace_hits": 9316,
       "local_hits": 2867,
-      "binary_hits": 11412,
+      "binary_hits": 11421,
       "android_res_hits": 434,
       "type_refs_total": 3650,
-      "type_refs_resolved": 3270,
+      "type_refs_resolved": 3275,
       "calls_total": 3262,
       "calls_resolved": 2884,
       "member_refs_total": 6039,
-      "member_refs_resolved": 4842,
+      "member_refs_resolved": 4843,
       "top_unresolved": [
         [
           "onNodeWithText",
@@ -110,8 +110,8 @@
       "buckets": {
         "types": {
           "total": 3611,
-          "resolved": 3231,
-          "pct": 89.48
+          "resolved": 3236,
+          "pct": 89.62
         },
         "calls": {
           "total": 3176,
@@ -120,8 +120,8 @@
         },
         "members": {
           "total": 6039,
-          "resolved": 4842,
-          "pct": 80.18
+          "resolved": 4843,
+          "pct": 80.2
         },
         "named_args": {
           "total": 3803,
@@ -130,19 +130,19 @@
         },
         "refs": {
           "total": 4151,
-          "resolved": 3702,
-          "pct": 89.18
+          "resolved": 3704,
+          "pct": 89.23
         },
         "imports": {
           "total": 3770,
-          "resolved": 3086,
-          "pct": 81.86
+          "resolved": 3088,
+          "pct": 81.91
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 87.46,
-        "bottleneck": 80.18,
+        "knav_score": 87.5,
+        "bottleneck": 80.2,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -163,10 +163,10 @@
       "mrr": 0.854,
       "latency": {
         "count": 400,
-        "p50_ms": 0.208,
+        "p50_ms": 0.209,
         "p95_ms": 0.619,
-        "p99_ms": 1.486,
-        "max_ms": 2.676
+        "p99_ms": 1.483,
+        "max_ms": 2.701
       },
       "sample_misses": [
         "MemberCall:apply (prefix=ap)",
@@ -189,44 +189,44 @@
     "definition": {
       "count": 250,
       "p50_ms": 0.074,
-      "p95_ms": 1.821,
-      "p99_ms": 2.469,
-      "max_ms": 2.885
+      "p95_ms": 1.845,
+      "p99_ms": 2.445,
+      "max_ms": 2.559
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.145,
-      "p95_ms": 0.835,
-      "p99_ms": 1.578,
-      "max_ms": 4.754
+      "p50_ms": 0.141,
+      "p95_ms": 0.907,
+      "p99_ms": 1.748,
+      "max_ms": 5.032
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.012,
-      "p95_ms": 0.209,
-      "p99_ms": 0.836,
-      "max_ms": 1.517
+      "p50_ms": 0.011,
+      "p95_ms": 0.206,
+      "p99_ms": 0.841,
+      "max_ms": 1.988
     },
     "workspace_symbol": {
       "count": 100,
       "p50_ms": 0.211,
-      "p95_ms": 0.317,
-      "p99_ms": 0.381,
-      "max_ms": 0.396
+      "p95_ms": 0.33,
+      "p99_ms": 0.366,
+      "max_ms": 0.387
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.005,
       "p95_ms": 0.031,
       "p99_ms": 0.042,
-      "max_ms": 0.047
+      "max_ms": 0.051
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.332,
-      "p95_ms": 1.537,
-      "p99_ms": 2.809,
-      "max_ms": 3.046
+      "p50_ms": 0.348,
+      "p95_ms": 1.52,
+      "p99_ms": 2.637,
+      "max_ms": 3.201
     },
     "invariants": {
       "invariants": [
@@ -253,8 +253,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 41,
-          "total": 41,
+          "passed": 39,
+          "total": 39,
           "failures": [],
           "notes": []
         },

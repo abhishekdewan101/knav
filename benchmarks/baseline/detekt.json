@@ -6,25 +6,25 @@
     "modules": 41,
     "files": 1074,
     "decls": 13416,
-    "binary_classes": 30610,
+    "binary_classes": 31714,
     "android_resources": 0,
-    "cold_index_ms": 1666.06,
-    "warm_index_ms": 220.9,
-    "rss_mb": 259.72,
+    "cold_index_ms": 1649.94,
+    "warm_index_ms": 260.26,
+    "rss_mb": 278.34,
     "resolution": {
       "total_occurrences": 112663,
-      "resolved_total": 82712,
-      "resolution_pct": 73.42,
-      "workspace_hits": 44047,
+      "resolved_total": 88770,
+      "resolution_pct": 78.79,
+      "workspace_hits": 43876,
       "local_hits": 19183,
-      "binary_hits": 19482,
+      "binary_hits": 25711,
       "android_res_hits": 0,
       "type_refs_total": 17817,
-      "type_refs_resolved": 8010,
+      "type_refs_resolved": 10547,
       "calls_total": 16072,
-      "calls_resolved": 12579,
+      "calls_resolved": 12809,
       "member_refs_total": 33300,
-      "member_refs_resolved": 22929,
+      "member_refs_resolved": 24109,
       "top_unresolved": [
         [
           "Test",
@@ -63,86 +63,86 @@
           279
         ],
         [
-          "KtExpression",
-          276
-        ],
-        [
           "symbol",
           258
         ],
         [
-          "KtNamedFunction",
-          251
-        ],
-        [
-          "KtCallExpression",
-          236
-        ],
-        [
-          "KtFile",
-          226
+          "text",
+          219
         ],
         [
           "KtTokens",
           208
         ],
         [
-          "PsiElement",
-          193
-        ],
-        [
-          "name",
-          188
-        ],
-        [
           "ParameterizedTest",
           185
         ],
         [
-          "KtClass",
-          179
+          "name",
+          181
         ],
         [
           "DisplayName",
           178
+        ],
+        [
+          "Arguments",
+          159
+        ],
+        [
+          "TestFactory",
+          130
+        ],
+        [
+          "KaSession",
+          121
+        ],
+        [
+          "isFalse",
+          118
+        ],
+        [
+          "isTrue",
+          111
         ]
       ],
       "buckets": {
         "types": {
           "total": 17646,
-          "resolved": 7839,
-          "pct": 44.42
+          "resolved": 10376,
+          "pct": 58.8
         },
         "calls": {
           "total": 16005,
-          "resolved": 12512,
-          "pct": 78.18
+          "resolved": 12742,
+          "pct": 79.61
         },
         "members": {
           "total": 33295,
-          "resolved": 22924,
-          "pct": 68.85
+          "resolved": 24104,
+          "pct": 72.4
         },
         "named_args": {
           "total": 2185,
-          "resolved": 1932,
-          "pct": 88.42
+          "resolved": 1933,
+          "pct": 88.47
         },
         "refs": {
           "total": 14670,
-          "resolved": 13050,
-          "pct": 88.96
+          "resolved": 13599,
+          "pct": 92.7
         },
         "imports": {
           "total": 9679,
-          "resolved": 5272,
-          "pct": 54.47
+          "resolved": 6833,
+          "pct": 70.6
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 69.97,
-        "bottleneck": 44.42,
+        "knav_score": 74.82,
+        "bottleneck": 58.8,
         "bottleneck_bucket": "types",
         "contributing_buckets": [
           "types",
@@ -154,19 +154,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 307,
-      "top5_hits": 310,
-      "any_hits": 310,
-      "top1_pct": 76.75,
-      "top5_pct": 77.5,
-      "any_pct": 77.5,
-      "mrr": 0.771,
+      "top1_hits": 314,
+      "top5_hits": 318,
+      "any_hits": 318,
+      "top1_pct": 78.5,
+      "top5_pct": 79.5,
+      "any_pct": 79.5,
+      "mrr": 0.79,
       "latency": {
         "count": 400,
-        "p50_ms": 0.402,
-        "p95_ms": 0.914,
-        "p99_ms": 1.349,
-        "max_ms": 3.35
+        "p50_ms": 0.371,
+        "p95_ms": 0.79,
+        "p99_ms": 1.052,
+        "max_ms": 2.27
       },
       "sample_misses": [
         "MemberAccess:second (prefix=sec)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.012,
-      "p95_ms": 1.52,
-      "p99_ms": 2.089,
-      "max_ms": 2.157
+      "p50_ms": 0.016,
+      "p95_ms": 1.55,
+      "p99_ms": 2.104,
+      "max_ms": 2.217
     },
     "references": {
       "count": 200,
       "p50_ms": 0.065,
-      "p95_ms": 1.076,
-      "p99_ms": 2.494,
-      "max_ms": 13.017
+      "p95_ms": 0.877,
+      "p99_ms": 1.833,
+      "max_ms": 13.039
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.013,
-      "p95_ms": 0.192,
-      "p99_ms": 0.42,
-      "max_ms": 0.746
+      "p95_ms": 0.118,
+      "p99_ms": 0.358,
+      "max_ms": 0.519
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.389,
-      "p95_ms": 0.643,
-      "p99_ms": 0.693,
-      "max_ms": 0.722
+      "p50_ms": 0.398,
+      "p95_ms": 0.656,
+      "p99_ms": 0.69,
+      "max_ms": 0.75
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.011,
-      "p95_ms": 0.026,
-      "p99_ms": 0.047,
-      "max_ms": 0.062
+      "p95_ms": 0.029,
+      "p99_ms": 0.048,
+      "max_ms": 0.072
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.542,
-      "p95_ms": 1.853,
-      "p99_ms": 8.847,
-      "max_ms": 13.368
+      "p50_ms": 0.568,
+      "p95_ms": 2.0,
+      "p99_ms": 8.829,
+      "max_ms": 13.683
     },
     "invariants": {
       "invariants": [
@@ -258,8 +258,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 86,
-          "total": 86,
+          "passed": 68,
+          "total": 68,
           "failures": [],
           "notes": []
         },
@@ -276,7 +276,7 @@
     "seed": 0,
     "sample_fingerprint": "04d27a3f7867afa3",
     "completion_fingerprint": "27db4fa0a71d5b49",
-    "correctness_fingerprint": "04e7baf59d03cd1e",
+    "correctness_fingerprint": "605b7ed09682969f",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

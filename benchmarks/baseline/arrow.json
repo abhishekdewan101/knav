@@ -6,25 +6,25 @@
     "modules": 37,
     "files": 777,
     "decls": 8231,
-    "binary_classes": 25540,
+    "binary_classes": 26530,
     "android_resources": 0,
-    "cold_index_ms": 1590.14,
-    "warm_index_ms": 183.53,
-    "rss_mb": 269.64,
+    "cold_index_ms": 1707.29,
+    "warm_index_ms": 212.06,
+    "rss_mb": 264.88,
     "resolution": {
       "total_occurrences": 159106,
-      "resolved_total": 139825,
-      "resolution_pct": 87.88,
-      "workspace_hits": 31913,
+      "resolved_total": 140291,
+      "resolution_pct": 88.17,
+      "workspace_hits": 31867,
       "local_hits": 79670,
-      "binary_hits": 28242,
+      "binary_hits": 28754,
       "android_res_hits": 0,
       "type_refs_total": 60721,
-      "type_refs_resolved": 57195,
+      "type_refs_resolved": 57371,
       "calls_total": 16260,
-      "calls_resolved": 14182,
+      "calls_resolved": 14222,
       "member_refs_total": 25306,
-      "member_refs_resolved": 18190,
+      "member_refs_resolved": 18308,
       "top_unresolved": [
         [
           "Arb",
@@ -95,33 +95,33 @@
           75
         ],
         [
-          "Name",
-          70
-        ],
-        [
           "arbitrary",
           69
         ],
         [
           "string",
           68
+        ],
+        [
+          "shouldNotBeNull",
+          67
         ]
       ],
       "buckets": {
         "types": {
           "total": 20899,
-          "resolved": 17373,
-          "pct": 83.13
+          "resolved": 17549,
+          "pct": 83.97
         },
         "calls": {
           "total": 15042,
-          "resolved": 12964,
-          "pct": 86.19
+          "resolved": 13004,
+          "pct": 86.45
         },
         "members": {
           "total": 25306,
-          "resolved": 18190,
-          "pct": 71.88
+          "resolved": 18308,
+          "pct": 72.35
         },
         "named_args": {
           "total": 1183,
@@ -130,19 +130,19 @@
         },
         "refs": {
           "total": 11890,
-          "resolved": 7538,
-          "pct": 63.4
+          "resolved": 7601,
+          "pct": 63.93
         },
         "imports": {
           "total": 5116,
-          "resolved": 3091,
-          "pct": 60.42
+          "resolved": 3160,
+          "pct": 61.77
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 81.41,
-        "bottleneck": 71.88,
+        "knav_score": 81.81,
+        "bottleneck": 72.35,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -163,10 +163,10 @@
       "mrr": 0.709,
       "latency": {
         "count": 400,
-        "p50_ms": 0.314,
-        "p95_ms": 3.021,
-        "p99_ms": 6.109,
-        "max_ms": 6.466
+        "p50_ms": 0.311,
+        "p95_ms": 2.891,
+        "p99_ms": 6.205,
+        "max_ms": 6.451
       },
       "sample_misses": [
         "SimpleRef:new (prefix=n)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.047,
-      "p95_ms": 2.233,
-      "p99_ms": 2.397,
-      "max_ms": 3.035
+      "p50_ms": 0.046,
+      "p95_ms": 2.28,
+      "p99_ms": 2.371,
+      "max_ms": 3.049
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.197,
-      "p95_ms": 4.075,
-      "p99_ms": 12.847,
-      "max_ms": 15.382
+      "p50_ms": 0.194,
+      "p95_ms": 4.674,
+      "p99_ms": 12.423,
+      "max_ms": 14.425
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.03,
-      "p95_ms": 0.194,
-      "p99_ms": 0.469,
-      "max_ms": 3.083
+      "p95_ms": 0.192,
+      "p99_ms": 0.466,
+      "max_ms": 3.054
     },
     "workspace_symbol": {
       "count": 100,
       "p50_ms": 0.237,
-      "p95_ms": 0.391,
-      "p99_ms": 0.439,
-      "max_ms": 0.467
+      "p95_ms": 0.401,
+      "p99_ms": 0.428,
+      "max_ms": 0.439
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.018,
-      "p95_ms": 0.358,
-      "p99_ms": 0.363,
-      "max_ms": 0.405
+      "p95_ms": 0.349,
+      "p99_ms": 0.351,
+      "max_ms": 0.38
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.844,
-      "p95_ms": 7.609,
-      "p99_ms": 10.442,
-      "max_ms": 11.85
+      "p50_ms": 0.842,
+      "p95_ms": 7.738,
+      "p99_ms": 10.338,
+      "max_ms": 11.74
     },
     "invariants": {
       "invariants": [
@@ -270,8 +270,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 34,
-          "total": 34,
+          "passed": 32,
+          "total": 32,
           "failures": [],
           "notes": []
         },
