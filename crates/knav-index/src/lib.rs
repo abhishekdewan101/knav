@@ -108,7 +108,7 @@ struct WorkspaceFileCacheRef<'a> {
 //      (#149 follow-up).
 // v28: `ArgTypeHint::Chain` carries navigation/call argument chains for index-aware
 //      argument-type hints (#232).
-const WORKSPACE_CACHE_VERSION: u32 = 28;
+const WORKSPACE_CACHE_VERSION: u32 = 29;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.

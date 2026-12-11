@@ -547,6 +547,7 @@ fun demo() {
             Some(InitExprHint::Chain {
                 segments: vec!["UserRepo()".to_string()],
                 last_is_call: true,
+                type_args: Vec::new(),
             })
         );
 
@@ -726,6 +727,7 @@ val repo by lazy { UserRepo() }
             Some(InitExprHint::Chain {
                 segments: vec!["UserRepo()".to_string()],
                 last_is_call: true,
+                type_args: Vec::new(),
             })
         );
     }
@@ -940,6 +942,7 @@ class Demo {
             Some(InitExprHint::Chain {
                 segments,
                 last_is_call,
+                ..
             }) => {
                 assert!(
                     segments.iter().any(|s| s.trim_end_matches("()") == "User"),
@@ -1024,6 +1027,7 @@ class Demo {
             Some(InitExprHint::Chain {
                 segments,
                 last_is_call,
+                ..
             }) => {
                 assert_eq!(segments, &vec!["open".to_string()]);
                 assert!(*last_is_call, "open() must be a call");

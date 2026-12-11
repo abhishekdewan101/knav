@@ -2318,6 +2318,185 @@ fun probe(d: D) {
         }
     }
 
+    /// #239: an applicable overload that fills a parameter from its default must beat an
+    /// inapplicable no-default overload. Kotlin only prefers "no defaults" among applicable
+    /// candidates.
+    #[test]
+    fn applicable_default_overload_beats_inapplicable_exact_overload() {
+        let src = r#"package p
+
+class C {
+    fun f(x: String) {}
+    fun f(x: Int, y: Int = 0) {}
+}
+
+fun g(c: C) {
+    c.f(1)
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "f", 2) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(
+                    idx.decl(did)
+                        .params
+                        .first()
+                        .and_then(|p| p.type_ref.as_deref()),
+                    Some("Int"),
+                    "c.f(1) must bind f(x: Int, y: Int = 0), got {}",
+                    idx.decl(did).fqn
+                );
+            }
+            other => panic!("expected workspace f overload, got {other:?}"),
+        }
+    }
+
+    /// #241: argument hints must survive enclosing-class member lookup and `super.member`.
+    #[test]
+    fn argument_hints_reach_enclosing_class_and_super_member_lookup() {
+        let src = r#"package p
+
+open class B {
+    fun f(x: Int) {}
+    fun f(x: String) {}
+}
+
+class C : B() {
+    fun f(x: Int) {}
+    fun f(x: String) {}
+    fun g() {
+        f("s")
+        super.f("s")
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (nth, owner) in [(4usize, "p.C.f"), (5, "p.B.f")] {
+            match resolve_nth(&idx, fid, "f", nth) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, owner, "occurrence {nth}");
+                    assert_eq!(
+                        idx.decl(did)
+                            .params
+                            .first()
+                            .and_then(|p| p.type_ref.as_deref()),
+                        Some("String"),
+                        "occurrence {nth} must bind the String overload"
+                    );
+                }
+                other => panic!("expected {owner} for occurrence {nth}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #240: Java call sites must produce argument-type hints so same-arity overloads bind by
+    /// argument types instead of declaration order.
+    #[test]
+    fn java_call_sites_produce_argument_type_hints() {
+        let src = r#"package p;
+
+class Sink {
+    void put(String key, String value) {}
+    void put(String key, int value) {}
+    void call() { put("k", 1); }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/java/p/Sink.java", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Sink.java"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "put", 2) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                idx.decl(did)
+                    .params
+                    .get(1)
+                    .and_then(|p| p.type_ref.as_deref()),
+                Some("int"),
+                "put(\"k\", 1) must bind put(String, int), got {}",
+                idx.decl(did).fqn
+            ),
+            other => panic!("expected workspace put overload, got {other:?}"),
+        }
+    }
+
+    /// #237: explicit call-site type arguments (`viewModel<Vm>()`, `makeList<Item>()`) bind
+    /// the callee's type parameters so member access on the result resolves.
+    #[test]
+    fn explicit_call_site_type_arguments_bind_result_type() {
+        let src = r#"package p
+
+class Vm { fun load() {} }
+class Item { fun title(): String = "" }
+
+fun <T> viewModel(): T = TODO()
+fun <T> makeList(): List<T> = TODO()
+
+fun use() {
+    val vm = viewModel<Vm>()
+    vm.load()
+    val xs = makeList<Item>()
+    xs.first().title()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (needle, expected) in [("load()", "p.Vm.load"), ("title()", "p.Item.title")] {
+            let (line, col) = line_col_of(src, needle, 0);
+            resolve_ws_strict(&idx, fid, line, col, expected);
+        }
+        for (needle, ty) in [("vm.load", "Vm"), ("xs.first", "List<Item>")] {
+            let (line, col) = line_col_of(src, needle, 0);
+            let h = hover_at(&idx, fid, line, col).unwrap_or_else(|| panic!("no hover at {needle}"));
+            assert!(
+                h.markdown.contains(ty),
+                "{needle} hover must mention {ty}: {}",
+                h.markdown
+            );
+        }
+    }
+
+    /// #235: a lambda parameter type comes from the callee's declared function type with the
+    /// callee's type parameters substituted from the receiver and argument hints, not from a
+    /// hardcoded stdlib name list.
+    #[test]
+    fn generic_lambda_param_types_are_substituted() {
+        let src = r#"package p
+
+class Item { fun title(): String = "" }
+
+class Box<T> {
+    fun <R> fold(initial: R, op: (acc: R, item: T) -> Unit) {}
+}
+
+fun use(b: Box<Item>) {
+    b.fold(Item()) { acc, item ->
+        acc.title()
+        item.title()
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for nth in [0usize, 1] {
+            match resolve_nth(&idx, fid, "title", nth) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, "p.Item.title", "title occurrence {nth}")
+                }
+                other => panic!("expected p.Item.title for occurrence {nth}, got {other:?}"),
+            }
+        }
+    }
+
     /// #232: argument-type hints must cover navigation expressions (`h.name`) and call results
     /// (`nameOf()`), not just literals, locals and constructors.
     #[test]

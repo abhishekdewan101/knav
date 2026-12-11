@@ -59,6 +59,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
         locals: Vec::new(),
         anon_counter: 0,
         switch_subject_hint: None,
+        call_arg_type_hints: Vec::new(),
     };
     ctx.walk_node(tree.root_node(), None);
 
@@ -73,7 +74,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
         has_non_ascii,
         jvm_name_annotations: Vec::new(),
         labels: Vec::new(),
-        call_arg_type_hints: Vec::new(),
+        call_arg_type_hints: ctx.call_arg_type_hints,
         where_bound_spans: Vec::new(),
     }
 }
@@ -90,6 +91,8 @@ struct JavaCtx<'a> {
     /// While walking a `switch_label`: the simple switch subject name, so unqualified enum
     /// constants (`case RED:`) can be bound to the subject's enum type.
     switch_subject_hint: Option<String>,
+    /// Argument-expression type hints for Java calls, keyed by the callee span (#240).
+    call_arg_type_hints: Vec<(TextSpan, Vec<ArgTypeHint>)>,
 }
 
 impl<'a> JavaCtx<'a> {
@@ -975,9 +978,9 @@ impl<'a> JavaCtx<'a> {
             return;
         };
         let qualifier_chain: Vec<String> = segs.into_iter().map(|(n, _)| n).collect();
-        let arg_count = node
-            .child_by_field_name("arguments")
-            .map(count_java_args);
+        let args = node.child_by_field_name("arguments");
+        let arg_count = args.map(count_java_args);
+        self.record_call_arg_hints(span, self.infer_java_call_arg_hints(args));
         self.occurrences.push(IdentOccurrence {
             name: name.into(),
             span,
@@ -1486,6 +1489,7 @@ impl<'a> JavaCtx<'a> {
                         .map(|segments| InitExprHint::Chain {
                             segments,
                             last_is_call,
+                            type_args: Vec::new(),
                         });
                 if let Some(nn) = ch.child_by_field_name("name") {
                     let name = self.text(nn).to_string();
@@ -1542,6 +1546,7 @@ impl<'a> JavaCtx<'a> {
                                 .map(|segments| InitExprHint::Chain {
                                     segments,
                                     last_is_call: val_node.map_or(false, |v| self.expr_is_call(v)),
+                                    type_args: Vec::new(),
                                 });
                         let visible_from = res.end_byte() as u32;
                         if let Some(nn) = name_node {
@@ -1874,9 +1879,11 @@ impl<'a> JavaCtx<'a> {
             self.walk_node(o, enclosing);
         }
         if let Some(nn) = name_node {
+            let span = self.span(nn);
+            self.record_call_arg_hints(span, self.infer_java_call_arg_hints(args));
             self.occurrences.push(IdentOccurrence {
                 name: (self.text(nn).to_string()).into(),
-                span: self.span(nn),
+                span,
                 kind: if chain.is_empty() {
                     OccKind::Call
                 } else {
@@ -1891,6 +1898,138 @@ impl<'a> JavaCtx<'a> {
         if let Some(a) = args {
             self.walk_node(a, enclosing);
         }
+    }
+
+    /// Record best-effort argument types for a call, keyed by the callee span (#240). Java call
+    /// sites previously produced no hints at all, so same-arity overloads fell back to
+    /// declaration order.
+    fn record_call_arg_hints(&mut self, span: TextSpan, hints: Vec<ArgTypeHint>) {
+        if !hints.is_empty() {
+            self.call_arg_type_hints.push((span, hints));
+        }
+    }
+
+    fn infer_java_call_arg_hints(&self, args: Option<Node>) -> Vec<ArgTypeHint> {
+        let Some(args) = args else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut c = args.walk();
+        for ch in args.children(&mut c) {
+            if ch.is_named() && !matches!(ch.kind(), "line_comment" | "block_comment") {
+                out.push(self.infer_java_arg_hint(ch));
+            }
+        }
+        out
+    }
+
+    fn infer_java_arg_hint(&self, node: Node) -> ArgTypeHint {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return ArgTypeHint::Unknown;
+        };
+        match node.kind() {
+            "string_literal" => ArgTypeHint::Type("String".to_string()),
+            "decimal_integer_literal" | "hex_integer_literal" | "octal_integer_literal"
+            | "binary_integer_literal" => ArgTypeHint::Type("Int".to_string()),
+            "decimal_floating_point_literal" => {
+                let t = self.text(node);
+                if t.ends_with('f') || t.ends_with('F') {
+                    ArgTypeHint::Type("Float".to_string())
+                } else {
+                    ArgTypeHint::Type("Double".to_string())
+                }
+            }
+            "true" | "false" => ArgTypeHint::Type("Boolean".to_string()),
+            "character_literal" => ArgTypeHint::Type("Char".to_string()),
+            "null_literal" => ArgTypeHint::Null,
+            "identifier" => self.java_local_type_hint(node),
+            "parenthesized_expression" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.is_named() {
+                        let hint = self.infer_java_arg_hint(ch);
+                        if hint != ArgTypeHint::Unknown {
+                            return hint;
+                        }
+                    }
+                }
+                ArgTypeHint::Unknown
+            }
+            "cast_expression" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "type_identifier" || ch.kind() == "scoped_type_identifier" {
+                        return ArgTypeHint::Type(self.text(ch).to_string());
+                    }
+                }
+                ArgTypeHint::Unknown
+            }
+            "object_creation_expression" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if matches!(
+                        ch.kind(),
+                        "type_identifier" | "generic_type" | "scoped_type_identifier"
+                    ) {
+                        let mut segs = Vec::new();
+                        self.collect_java_type_segments(ch, &mut segs);
+                        if let Some((name, _)) = segs.pop() {
+                            return ArgTypeHint::Type(name);
+                        }
+                    }
+                }
+                ArgTypeHint::Unknown
+            }
+            "method_invocation" => {
+                let obj = node.child_by_field_name("object");
+                let name = node.child_by_field_name("name");
+                let mut segments = obj
+                    .and_then(|o| self.extract_java_chain(o))
+                    .unwrap_or_default();
+                if let Some(n) = name {
+                    segments.push(self.text(n).to_string());
+                }
+                if segments.is_empty() {
+                    ArgTypeHint::Unknown
+                } else {
+                    ArgTypeHint::Chain {
+                        segments,
+                        at_byte: node.end_byte() as u32,
+                    }
+                }
+            }
+            "field_access" => {
+                let chain = self.extract_java_chain(node).unwrap_or_default();
+                if chain.is_empty() {
+                    ArgTypeHint::Unknown
+                } else {
+                    ArgTypeHint::Chain {
+                        segments: chain,
+                        at_byte: node.end_byte() as u32,
+                    }
+                }
+            }
+            _ => ArgTypeHint::Unknown,
+        }
+    }
+
+    fn java_local_type_hint(&self, node: Node) -> ArgTypeHint {
+        let name = self.text(node);
+        let start = node.start_byte() as u32;
+        let end = node.end_byte() as u32;
+        for lb in self.locals.iter().rev() {
+            if lb.name != name || lb.visible_from_byte > start {
+                continue;
+            }
+            if lb.scope_span.start_byte > start || end > lb.scope_span.end_byte {
+                continue;
+            }
+            if let Some(t) = &lb.declared_type {
+                return ArgTypeHint::Type(strip_java_type_args(t).to_string());
+            }
+            return ArgTypeHint::Unknown;
+        }
+        ArgTypeHint::Unknown
     }
 
     fn handle_field_access(&mut self, node: Node, enclosing: Option<u32>) {
@@ -2122,6 +2261,11 @@ fn collect_scoped_java_type_parts(node: Node, bytes: &[u8], out: &mut Vec<String
         }
         _ => {}
     }
+}
+
+/// Strip Java generic type arguments (`List<Item>` -> `List`) for hint comparison.
+fn strip_java_type_args(t: &str) -> &str {
+    t.split('<').next().unwrap_or(t).trim()
 }
 
 fn count_java_args(args_node: Node) -> u16 {
