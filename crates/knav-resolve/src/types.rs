@@ -111,7 +111,10 @@ impl TypeExpr {
     }
 
     pub fn simple_base(&self) -> &str {
-        self.base.rsplit('.').next().unwrap_or(&self.base)
+        // Kotlin intersection types (`T & Any`) keep their full text in `base` so `format`
+        // round-trips, but a lookup can only use the first component (#266).
+        let base = first_intersection_component(&self.base);
+        base.rsplit('.').next().unwrap_or(base)
     }
 
     /// Format this `TypeExpr` back into canonical Kotlin syntax, preserving nested generic arguments.
@@ -837,4 +840,133 @@ pub fn infer_stdlib_step(recv: &TypeExpr, member: &str) -> Option<TypeExpr> {
         }),
         _ => None,
     }
+}
+
+#[cfg(test)]
+mod intersection_type_tests {
+    use super::*;
+
+    fn build_index(src: &str) -> (tempfile::TempDir, knav_index::WorkspaceIndex) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/p")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        std::fs::write(root.join("app/src/main/kotlin/p/A.kt"), src).unwrap();
+        let idx = knav_index::WorkspaceIndex::build(
+            root,
+            knav_index::BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        (tmp, idx)
+    }
+
+    fn line_col_of(source: &str, needle: &str) -> (u32, u32) {
+        line_col_nth_of(source, needle, 0)
+    }
+
+    fn line_col_nth_of(source: &str, needle: &str, nth: usize) -> (u32, u32) {
+        let byte = source.match_indices(needle).nth(nth).unwrap().0;
+        let before = &source[..byte];
+        (
+            before.matches('\n').count() as u32,
+            before.rsplit('\n').next().map_or(0, |l| l.len()) as u32,
+        )
+    }
+
+    /// #266: `x: T & Any` with `where T : A & B` must resolve `x.a()` through the intersection
+    /// upper bounds emitted as TypeRefs.
+    #[test]
+    fn intersection_upper_bounds_resolve_members() {
+        let src = r#"package p
+interface A { fun a() }
+interface B
+fun <T> f(x: T & Any) where T : A & B { x.a() }
+"#;
+        let (tmp, idx) = build_index(src);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(src, "x.a()");
+        match crate::resolve_at(&idx, fid, line, col + 2) {
+            Some(crate::ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.A.a")
+            }
+            other => panic!("expected p.A.a through intersection bounds, got {other:?}"),
+        }
+    }
+
+    /// #268: a lambda inside parentheses or a named argument must select the function-typed
+    /// overload exactly like a trailing lambda.
+    #[test]
+    fn parenthesized_and_named_lambda_arguments_select_function_type_overload() {
+        let src = r#"package p
+fun run(callback: String) {}
+fun run(callback: () -> Unit) {}
+fun probe() {
+    run({ })
+    run(callback = { })
+}
+"#;
+        let (tmp, idx) = build_index(src);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        // Occurrence 0/1 are the declarations, 2/3 the call sites.
+        for nth in [2usize, 3] {
+            let (line, col) = line_col_nth_of(src, "run", nth);
+            match crate::resolve_at(&idx, fid, line, col) {
+                Some(crate::ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                    idx.decl(did).params.first().and_then(|p| p.type_ref.as_deref()),
+                    Some("() -> Unit"),
+                    "run occurrence {nth} must bind the function-typed overload"
+                ),
+                other => panic!("expected run overload at occurrence {nth}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #266: an intersection type must keep its full text for formatting while exposing the
+    /// first component as the lookup base, so type resolution can succeed.
+    #[test]
+    fn intersection_type_expr_uses_first_component_as_lookup_base() {
+        let t = TypeExpr::parse("T & Any");
+        assert_eq!(t.simple_base(), "T");
+        assert_eq!(t.format(), "T & Any");
+        assert!(!t.nullable);
+
+        let a = TypeExpr::parse("p.A & p.B");
+        assert_eq!(a.simple_base(), "A");
+
+        // `&` inside generic arguments or a function type is not a top-level intersection.
+        let generics = TypeExpr::parse("Map<A & B, C>");
+        assert_eq!(generics.simple_base(), "Map");
+        assert_eq!(generics.args, vec!["A & B".to_string(), "C".to_string()]);
+        let function = TypeExpr::parse("(A & B) -> C");
+        assert!(function.base.contains("->"));
+        assert_eq!(function.simple_base(), "(A & B) -> C");
+    }
+}
+
+/// First component of a top-level Kotlin intersection type (`A & B`), ignoring `&` inside
+/// generic arguments (`Map<A & B, C>`) or a function type (`(A & B) -> C`).
+fn first_intersection_component(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut angle = 0i32;
+    let mut paren = 0i32;
+    for (i, b) in bytes.iter().enumerate() {
+        match b {
+            b'<' => angle += 1,
+            b'>' if angle > 0 && (i == 0 || bytes[i - 1] != b'-') => angle -= 1,
+            b'(' => paren += 1,
+            b')' => paren -= 1,
+            b'&' if angle == 0 && paren == 0 => return s[..i].trim_end(),
+            _ => {}
+        }
+    }
+    s.trim()
 }

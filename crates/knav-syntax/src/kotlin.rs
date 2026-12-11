@@ -860,7 +860,7 @@ impl<'a> KtCtx<'a> {
         for ch in node.children(&mut c) {
             match ch.kind() {
                 "type_identifier" if name_node.is_none() => name_node = Some(ch),
-                "user_type" | "nullable_type" | "function_type" => {
+                "user_type" | "nullable_type" | "function_type" | "not_nullable_type" => {
                     rhs_type = Some(self.text(ch).to_string());
                 }
                 _ => {}
@@ -908,7 +908,7 @@ impl<'a> KtCtx<'a> {
                 "type_parameters" | "type_constraints" => {
                     self.walk_type_params_bounds(ch, Some(decl_idx));
                 }
-                "user_type" | "nullable_type" | "function_type" => {
+                "user_type" | "nullable_type" | "function_type" | "not_nullable_type" => {
                     self.walk_node(ch, Some(decl_idx));
                 }
                 _ => {}
@@ -1027,7 +1027,7 @@ impl<'a> KtCtx<'a> {
                     seen_params = true;
                     self.extract_fn_params(child, &mut params);
                 }
-                "user_type" | "nullable_type" | "function_type"
+                "user_type" | "nullable_type" | "function_type" | "not_nullable_type"
                     if seen_params && return_type.is_none() =>
                 {
                     return_type = Some(clean_type_text(self.text(child)));
@@ -1130,7 +1130,8 @@ impl<'a> KtCtx<'a> {
                 "type_parameters" | "type_constraints" => {
                     self.walk_type_params_bounds(child, Some(decl_idx));
                 }
-                "receiver_type" | "user_type" | "nullable_type" | "function_type" => {
+                "receiver_type" | "user_type" | "nullable_type" | "function_type"
+                | "not_nullable_type" => {
                     self.walk_node(child, Some(decl_idx));
                 }
                 "function_value_parameters" => {
@@ -1734,7 +1735,10 @@ impl<'a> KtCtx<'a> {
                 }
                 let mut tc = sub.walk();
                 for t in sub.children(&mut tc) {
-                    if matches!(t.kind(), "user_type" | "nullable_type") {
+                    if matches!(
+                        t.kind(),
+                        "user_type" | "nullable_type" | "not_nullable_type"
+                    ) {
                         return Some((clean_type_text(self.text(t)), self.span(body)));
                     }
                 }
@@ -1924,7 +1928,7 @@ impl<'a> KtCtx<'a> {
                 "simple_identifier" if var_name.is_none() => {
                     var_name = Some(self.text(ch).to_string());
                 }
-                "user_type" | "nullable_type" if cast_type.is_none() => {
+                "user_type" | "nullable_type" | "not_nullable_type" if cast_type.is_none() => {
                     cast_type = Some(clean_type_text(self.text(ch)));
                 }
                 "type_test" => {
@@ -1933,7 +1937,10 @@ impl<'a> KtCtx<'a> {
                     }
                     let mut tc = ch.walk();
                     for t in ch.children(&mut tc) {
-                        if matches!(t.kind(), "user_type" | "nullable_type") && cast_type.is_none()
+                        if matches!(
+                            t.kind(),
+                            "user_type" | "nullable_type" | "not_nullable_type"
+                        ) && cast_type.is_none()
                         {
                             cast_type = Some(clean_type_text(self.text(t)));
                         }
@@ -1959,7 +1966,7 @@ impl<'a> KtCtx<'a> {
         for ch in node.children(&mut c) {
             match ch.kind() {
                 "simple_identifier" if var_node.is_none() => var_node = Some(ch),
-                "user_type" | "nullable_type" if var_type.is_none() => {
+                "user_type" | "nullable_type" | "not_nullable_type" if var_type.is_none() => {
                     var_type = Some(clean_type_text(self.text(ch)));
                 }
                 _ => {}
@@ -2010,7 +2017,9 @@ impl<'a> KtCtx<'a> {
                 for sub in ch.children(&mut pc) {
                     match sub.kind() {
                         "simple_identifier" if param_node.is_none() => param_node = Some(sub),
-                        "user_type" | "nullable_type" | "function_type" if param_type.is_none() => {
+                        "user_type" | "nullable_type" | "function_type" | "not_nullable_type"
+                            if param_type.is_none() =>
+                        {
                             param_type = Some(clean_type_text(self.text(sub)));
                         }
                         _ => {}
@@ -2679,7 +2688,8 @@ impl<'a> KtCtx<'a> {
                     for sub in ch.children(&mut pc) {
                         match sub.kind() {
                             "simple_identifier" if pname_node.is_none() => pname_node = Some(sub),
-                            "user_type" | "nullable_type" | "function_type" | "type_reference" => {
+                            "user_type" | "nullable_type" | "function_type" | "type_reference"
+                            | "not_nullable_type" => {
                                 if ptype.is_none() {
                                     ptype = Some(clean_type_text(self.text(sub)));
                                 }
@@ -2720,7 +2730,8 @@ impl<'a> KtCtx<'a> {
                         }
                     }
                 }
-                "user_type" | "nullable_type" | "function_type" | "type_reference" => {
+                "user_type" | "nullable_type" | "function_type" | "type_reference"
+                | "not_nullable_type" => {
                     // Legacy `context(MyScope)` bare receiver type
                     self.walk_node(ch, enclosing);
                 }
@@ -2765,7 +2776,7 @@ impl<'a> KtCtx<'a> {
                                     callee_hint: None,
                                 });
                             }
-                            "user_type" | "nullable_type" | "function_type" => {
+                            "user_type" | "nullable_type" | "function_type" | "not_nullable_type" => {
                                 self.walk_node(sub, enclosing);
                             }
                             _ => {}
@@ -2913,7 +2924,9 @@ impl<'a> KtCtx<'a> {
                             }
                         }
                         "simple_identifier" if pname_node.is_none() => pname_node = Some(sub),
-                        "user_type" | "nullable_type" | "function_type" if ptype.is_none() => {
+                        "user_type" | "nullable_type" | "function_type" | "not_nullable_type"
+                            if ptype.is_none() =>
+                        {
                             ptype = Some(clean_type_text(self.text(sub)));
                         }
                         "=" => has_default = true,
@@ -2951,7 +2964,7 @@ impl<'a> KtCtx<'a> {
                         "modifiers" => {
                             self.walk_modifiers_annotations(sub, enclosing, self.span(ch))
                         }
-                        "user_type" | "nullable_type" | "function_type" => {
+                        "user_type" | "nullable_type" | "function_type" | "not_nullable_type" => {
                             self.walk_node(sub, enclosing);
                         }
                         "=" => seen_eq = true,
@@ -3037,7 +3050,9 @@ impl<'a> KtCtx<'a> {
             match sub.kind() {
                 "parameter" => self.collect_param_fields(sub, pname_node, ptype, has_default),
                 "simple_identifier" if pname_node.is_none() => *pname_node = Some(sub),
-                "user_type" | "nullable_type" | "function_type" if ptype.is_none() => {
+                "user_type" | "nullable_type" | "function_type" | "not_nullable_type"
+                    if ptype.is_none() =>
+                {
                     *ptype = Some(clean_type_text(self.text(sub)));
                 }
                 "=" => *has_default = true,
@@ -3082,7 +3097,9 @@ impl<'a> KtCtx<'a> {
         for ch in node.children(&mut c) {
             match ch.kind() {
                 "simple_identifier" if name_node.is_none() => name_node = Some(ch),
-                "user_type" | "nullable_type" | "function_type" if ty.is_none() => {
+                "user_type" | "nullable_type" | "function_type" | "not_nullable_type"
+                    if ty.is_none() =>
+                {
                     ty = Some(clean_type_text(self.text(ch)));
                 }
                 _ => {}
@@ -3098,7 +3115,9 @@ impl<'a> KtCtx<'a> {
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             match ch.kind() {
-                "user_type" | "nullable_type" | "function_type" => self.walk_node(ch, enclosing),
+                "user_type" | "nullable_type" | "function_type" | "not_nullable_type" => {
+                    self.walk_node(ch, enclosing)
+                }
                 "variable_declaration" => self.walk_var_decl_types(ch, enclosing),
                 _ => {}
             }
@@ -3229,7 +3248,8 @@ impl<'a> KtCtx<'a> {
                 for ch in node.children(&mut c) {
                     if matches!(
                         ch.kind(),
-                        "user_type" | "nullable_type" | "type_reference" | "dynamic_type"
+                        "user_type" | "nullable_type" | "not_nullable_type" | "type_reference"
+                            | "dynamic_type"
                     ) {
                         cast = Some(ch);
                         break;
@@ -3701,6 +3721,9 @@ impl<'a> KtCtx<'a> {
             "boolean_literal" => ArgTypeHint::Type("Boolean".to_string()),
             "character_literal" => ArgTypeHint::Type("Char".to_string()),
             "null" => ArgTypeHint::Null,
+            "lambda_literal" | "annotated_lambda" => ArgTypeHint::Lambda {
+                arity: self.lambda_arity(node),
+            },
             "simple_identifier" => self.local_type_hint(node),
             "parenthesized_expression" | "unary_expression" => {
                 let mut c = node.walk();
@@ -4005,4 +4028,76 @@ fn is_kotlin_keyword(s: &str) -> bool {
             | "as"
             | "in"
     )
+}
+
+#[cfg(test)]
+mod intersection_and_lambda_hint_tests {
+    use super::*;
+
+    /// #266: definitely-non-nullable intersection types (`A & B`) are `not_nullable_type`
+    /// nodes; every bound must still be emitted as a `TypeRef` and the whole intersection kept
+    /// as the declared type.
+    #[test]
+    fn not_nullable_intersection_types_emit_type_refs_and_declared_types() {
+        let src = r#"package p
+interface A { fun a() }
+interface B
+fun <T> f(x: T & Any) where T : A & B { x.a() }
+fun <T> g(x: T & Any) { x.hashCode() }
+"#;
+        let p = parse_kotlin(src);
+        for name in ["A", "B"] {
+            let refs = p
+                .occurrences
+                .iter()
+                .filter(|o| o.name == name && o.kind == OccKind::TypeRef)
+                .count();
+            assert!(refs >= 1, "expected a TypeRef for intersection bound {name}, got none");
+        }
+        for param in ["x"] {
+            let locals: Vec<_> = p.locals.iter().filter(|l| l.name == param).collect();
+            assert_eq!(locals.len(), 2, "both `{param}` parameters must be locals");
+            for l in locals {
+                assert_eq!(
+                    l.declared_type.as_deref(),
+                    Some("T & Any"),
+                    "intersection parameter type must be captured"
+                );
+            }
+        }
+    }
+
+    /// #268: lambdas inside parentheses (`f({ })`) and named arguments (`f(cb = { })`) must
+    /// produce the same `Lambda` hint (and arity) as the trailing form.
+    #[test]
+    fn lambda_argument_hints_cover_parenthesized_and_named_lambdas() {
+        let src = r#"package p
+fun run(callback: String) {}
+fun run(callback: () -> Unit) {}
+fun pick(cb: () -> Unit) {}
+fun pick(cb: (Int) -> Unit) {}
+fun probe() {
+    run({ })
+    run(callback = { })
+    pick({ x -> })
+}
+"#;
+        let p = parse_kotlin(src);
+        let hints: Vec<&ArgTypeHint> = p
+            .call_arg_type_hints
+            .iter()
+            .flat_map(|(_, hs)| hs.iter())
+            .collect();
+        let zero_arity = hints
+            .iter()
+            .filter(|h| matches!(h.value(), ArgTypeHint::Lambda { arity: None }))
+            .count();
+        assert_eq!(zero_arity, 2, "both `run` lambda forms must yield a Lambda hint: {hints:?}");
+        assert!(
+            hints
+                .iter()
+                .any(|h| matches!(h.value(), ArgTypeHint::Lambda { arity: Some(1) })),
+            "`pick({{ x -> }})` must carry the explicit lambda arity: {hints:?}"
+        );
+    }
 }

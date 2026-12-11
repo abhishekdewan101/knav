@@ -111,7 +111,7 @@ struct WorkspaceFileCacheRef<'a> {
 // v30: KDoc keeps paragraph/code-block structure and supports `///` line KDoc (#247).
 // v31: `ArgTypeHint::Lambda` records lambda literals (and their explicit arity) so a
 //      function-typed overload outranks a value overload (#254).
-const WORKSPACE_CACHE_VERSION: u32 = 31;
+const WORKSPACE_CACHE_VERSION: u32 = 32;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.
