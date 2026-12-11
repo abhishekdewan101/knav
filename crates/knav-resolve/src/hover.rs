@@ -561,7 +561,13 @@ fn render_prose(lines: &[&str]) -> String {
     let mut in_fence = false;
     let flush = |paragraph: &mut Vec<String>, out: &mut Vec<String>| {
         if !paragraph.is_empty() {
-            let text = paragraph.join(" ");
+            // Markdown blocks (lists, tables, quotes, headings) depend on line breaks: joining
+            // them with a space collapses them into a run-on paragraph (#364).
+            let text = if paragraph.iter().any(|l| is_markdown_block_line(l)) {
+                paragraph.join("\n")
+            } else {
+                paragraph.join(" ")
+            };
             out.push(convert_kdoc_links(&text));
             paragraph.clear();
         }
@@ -590,6 +596,20 @@ fn render_prose(lines: &[&str]) -> String {
         out.pop();
     }
     out.join("\n")
+}
+
+/// Whether a KDoc line starts (or belongs to) a Markdown block whose line breaks are
+/// significant: bullet/numbered lists, block quotes, headings and table rows.
+fn is_markdown_block_line(line: &str) -> bool {
+    let t = line.trim_start();
+    if t.contains('|') || t.starts_with('>') || t.starts_with('#') {
+        return true;
+    }
+    if t == "-" || t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") {
+        return true;
+    }
+    let digits = t.bytes().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0 && (t[digits..].starts_with(". ") || t[digits..].starts_with(") "))
 }
 
 /// Convert KDoc `[Symbol]` references into inline code, leaving Markdown links and code spans
@@ -1550,6 +1570,25 @@ fun make() {
             labels,
             vec!["count ="],
             "Int argument only binds the secondary constructor: {labels:?}"
+        );
+    }
+
+    /// #364: KDoc bullet lists and Markdown tables keep their line structure.
+    #[test]
+    fn kdoc_preserves_lists_and_tables() {
+        let doc = "Widget helper.\nFeatures:\n- fast\n- small\n\n| a | b |\n| - | - |\n| 1 | 2 |";
+        let rendered = format_kdoc_markdown(doc);
+        assert!(
+            rendered.contains("- fast\n- small"),
+            "list collapsed: {rendered:?}"
+        );
+        assert!(
+            rendered.contains("| a | b |\n| - | - |\n| 1 | 2 |"),
+            "table collapsed: {rendered:?}"
+        );
+        assert!(
+            rendered.contains("Widget helper.\nFeatures:"),
+            "block preamble must keep its line break: {rendered:?}"
         );
     }
 
