@@ -903,36 +903,44 @@ pub fn detect_scoped_imports<'a>(
         }
     }
 
-    // Walking the source trees is I/O bound, so fan directories out too.
-    let mut files: Vec<PathBuf> = deduped
+    // Walk and read each source tree in the same parallel task: the two phases are both
+    // I/O-latency bound, and a global walk-then-read barrier only serialises them. The
+    // kept roots are disjoint, so the per-directory results merge to the same set as the
+    // old global sort+dedup.
+    let scanned: Vec<ScopedImportRoots> = deduped
         .par_iter()
-        .flat_map_iter(|dir| {
-            WalkDir::new(dir)
+        .map(|dir| {
+            let mut found = ScopedImportRoots::default();
+            for entry in WalkDir::new(dir)
                 .follow_links(false)
                 .into_iter()
                 .filter_map(|e| e.ok())
                 .filter(|entry| entry.file_type().is_file())
-                .map(|entry| entry.into_path())
-                .filter(|path| {
-                    matches!(
-                        path.extension().and_then(|e| e.to_str()).unwrap_or(""),
-                        "kt" | "java" | "kts"
-                    )
-                })
-                .filter(|path| {
-                    std::fs::metadata(path)
-                        .map(|m| m.len() <= MAX_SCANNED_FILE_BYTES)
-                        .unwrap_or(false)
-                })
+            {
+                let path = entry.path();
+                if !matches!(
+                    path.extension().and_then(|e| e.to_str()).unwrap_or(""),
+                    "kt" | "java" | "kts"
+                ) {
+                    continue;
+                }
+                if !std::fs::metadata(path)
+                    .map(|m| m.len() <= MAX_SCANNED_FILE_BYTES)
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let scan = scan_scoped_imports_in_file(path);
+                found.intellij.extend(scan.intellij);
+                found.intellij_types.extend(scan.intellij_types);
+                found.kotlin_compiler.extend(scan.kotlin_compiler);
+                found
+                    .kotlin_compiler_types
+                    .extend(scan.kotlin_compiler_types);
+                found.hamcrest |= scan.hamcrest;
+            }
+            found
         })
-        .collect();
-    files.sort_unstable();
-    files.dedup();
-
-    // File reads dominate the scan, so fan them out across the rayon pool.
-    let scanned: Vec<ScopedImportRoots> = files
-        .par_iter()
-        .map(|path| scan_scoped_imports_in_file(path))
         .collect();
     let mut roots = ScopedImportRoots::default();
     for found in scanned {

@@ -467,25 +467,49 @@ impl CompletionIndex {
         self.annotations.clear();
         self.types.clear();
 
-        for (name, decls) in name_to_decls {
-            let lower = name.to_lowercase();
-            self.names
-                .entry(lower.as_str().into())
-                .or_default()
-                .extend_from_slice(decls);
-            // Bulk rebuild: append then sort/dedup once. Sorted insertion per entry is
-            // O(n^2) on common bigrams/chars (e.g. 'e') across a large workspace.
-            for bg in Self::unique_bigrams(&lower) {
-                self.name_bigrams
-                    .entry(bg)
-                    .or_default()
-                    .extend_from_slice(decls);
+        // Names, bigrams and chars are independent posting lists: build partial maps in
+        // parallel chunks, merge, then sort/dedup the merged postings in parallel. The final
+        // contents are identical to a sequential append-then-sort because the merge order
+        // does not survive sorting.
+        let entries: Vec<(&String, &Vec<DeclId>)> = name_to_decls.iter().collect();
+        let threads = rayon::current_num_threads().max(1);
+        let chunk = entries.len().div_ceil(threads).max(64);
+        type NamePartials = (
+            FxHashMap<Box<str>, Vec<DeclId>>,
+            FxHashMap<[u8; 2], Vec<DeclId>>,
+            FxHashMap<u8, Vec<DeclId>>,
+        );
+        let partials: Vec<NamePartials> = entries
+            .par_chunks(chunk)
+            .map(|chunk| {
+                let mut names: FxHashMap<Box<str>, Vec<DeclId>> = FxHashMap::default();
+                let mut bigrams: FxHashMap<[u8; 2], Vec<DeclId>> = FxHashMap::default();
+                let mut chars: FxHashMap<u8, Vec<DeclId>> = FxHashMap::default();
+                for (name, decls) in chunk {
+                    let lower = name.to_lowercase();
+                    names
+                        .entry(lower.as_str().into())
+                        .or_default()
+                        .extend_from_slice(decls);
+                    for bg in Self::unique_bigrams(&lower) {
+                        bigrams.entry(bg).or_default().extend_from_slice(decls);
+                    }
+                    for ch in Self::unique_chars(&lower) {
+                        chars.entry(ch).or_default().extend_from_slice(decls);
+                    }
+                }
+                (names, bigrams, chars)
+            })
+            .collect();
+        for (names, bigrams, chars) in partials {
+            for (name, decls) in names {
+                self.names.entry(name).or_default().extend(decls);
             }
-            for ch in Self::unique_chars(&lower) {
-                self.name_chars
-                    .entry(ch)
-                    .or_default()
-                    .extend_from_slice(decls);
+            for (bg, decls) in bigrams {
+                self.name_bigrams.entry(bg).or_default().extend(decls);
+            }
+            for (ch, decls) in chars {
+                self.name_chars.entry(ch).or_default().extend(decls);
             }
         }
         for ((pkg, name), decls) in pkg_to_decls {
@@ -502,27 +526,30 @@ impl CompletionIndex {
                 .or_default()
                 .extend_from_slice(decls);
         }
-        for posting in self.name_bigrams.values_mut() {
+        // Sort every posting list in parallel: the biggest bigram/char postings hold most
+        // of a large workspace's declarations.
+        fn sort_posting(posting: &mut Vec<DeclId>) {
             posting.sort_unstable();
             posting.dedup();
         }
-        for posting in self.name_chars.values_mut() {
-            posting.sort_unstable();
-            posting.dedup();
-        }
+        self.name_bigrams
+            .values_mut()
+            .par_bridge()
+            .for_each(sort_posting);
+        self.name_chars
+            .values_mut()
+            .par_bridge()
+            .for_each(sort_posting);
         // `remove_name` binary-searches the plain-name postings too, so they must obey the
-        // same sorted+deduplicated invariant after a bulk rebuild (extend_from_slice above
-        // appends in hash-map iteration order, which is not sorted by DeclId).
-        for posting in self.names.values_mut() {
-            posting.sort_unstable();
-            posting.dedup();
-        }
-        for (fqn, decls) in fqn_to_decls {
-            self.fqns
-                .entry(fqn.as_str().into())
-                .or_default()
-                .extend_from_slice(decls);
-        }
+        // same sorted+deduplicated invariant after a bulk rebuild (the partial maps append
+        // in hash-map iteration order, which is not sorted by DeclId).
+        self.names.values_mut().par_bridge().for_each(sort_posting);
+        let mut fqn_entries: Vec<(Box<str>, Vec<DeclId>)> = fqn_to_decls
+            .par_iter()
+            .map(|(fqn, decls)| (fqn.as_str().into(), decls.clone()))
+            .collect();
+        fqn_entries.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        self.fqns = fqn_entries.into_iter().collect();
     }
 
     /// Incrementally add one declaration after a file edit.
@@ -631,16 +658,22 @@ impl WorkspaceIndex {
             let _ = std::fs::create_dir_all(&cache_dir);
         }
 
-        let raw_files = collect_workspace_files(&project);
-
-        let cached_map: FxHashMap<PathBuf, CachedFileEntry> = if opts.use_disk_cache {
-            load_file_cache(&cache_dir)
-                .into_iter()
-                .map(|e| (e.path.clone(), e))
-                .collect()
-        } else {
-            FxHashMap::default()
-        };
+        // The source-tree walk and the (large) file-cache read are independent: overlap
+        // their filesystem latency instead of paying both in sequence.
+        let (raw_files, cached_map): (Vec<RawSourceFile>, FxHashMap<PathBuf, CachedFileEntry>) =
+            rayon::join(
+                || collect_workspace_files(&project),
+                || {
+                    if opts.use_disk_cache {
+                        load_file_cache(&cache_dir)
+                            .into_iter()
+                            .map(|e| (e.path.clone(), e))
+                            .collect()
+                    } else {
+                        FxHashMap::default()
+                    }
+                },
+            );
 
         let res_inputs: Vec<(u32, Option<String>, Vec<PathBuf>)> = project
             .modules
@@ -3514,6 +3547,57 @@ mod tests {
                 "dangling {did:?}"
             );
         }
+    }
+
+    /// Regression: the bulk completion rebuild merges per-thread partial postings. The
+    /// merged bigram/char postings must still equal the union of every name's declarations
+    /// (sorted and deduplicated), exactly as the previous sequential append-then-sort did.
+    #[test]
+    fn completion_bigram_and_char_postings_match_name_postings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("A.kt"),
+            "package com.example\nclass Alpha\nclass Alaska\nfun beta() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            src.join("B.kt"),
+            "package com.example\nclass Alabama\nfun alphabet() {}\ninterface Zeta\n",
+        )
+        .unwrap();
+
+        let model = single_module_model(&root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let index = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        let ci = &index.completion_index;
+
+        let mut bigrams: FxHashMap<[u8; 2], Vec<DeclId>> = FxHashMap::default();
+        let mut chars: FxHashMap<u8, Vec<DeclId>> = FxHashMap::default();
+        for (name, decls) in &ci.names {
+            for bg in CompletionIndex::unique_bigrams(name) {
+                bigrams.entry(bg).or_default().extend_from_slice(decls);
+            }
+            for ch in CompletionIndex::unique_chars(name) {
+                chars.entry(ch).or_default().extend_from_slice(decls);
+            }
+        }
+        for posting in bigrams.values_mut() {
+            posting.sort_unstable();
+            posting.dedup();
+        }
+        for posting in chars.values_mut() {
+            posting.sort_unstable();
+            posting.dedup();
+        }
+        assert_eq!(ci.name_bigrams, bigrams);
+        assert_eq!(ci.name_chars, chars);
     }
 
     /// Regression for #73: a same-byte-length rewrite inside the same mtime tick must not

@@ -122,7 +122,15 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         .flat_map(|ss| ss.source_dirs.iter())
         .map(PathBuf::as_path)
         .collect();
-    let scoped_imports = crate::sdk::detect_scoped_imports(source_dirs);
+    let root_module = modules
+        .iter()
+        .find(|m| m.gradle_path == ":")
+        .map(|m| m.id);
+    // Two independent filesystem sweeps: overlap their I/O latency.
+    let (scoped_imports, build_scripts) = rayon::join(
+        || crate::sdk::detect_scoped_imports(source_dirs),
+        || discover_build_scripts(root, &modules, root_module),
+    );
     let mut global_libraries =
         crate::sdk::resolve_cached_libraries_scoped(root, &all_coords, &scoped_imports);
     // Gradle's own API JARs for `build-logic` / `java-gradle-plugin` / `kotlin-dsl` modules.
@@ -164,12 +172,6 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     {
         global_libraries.insert(0, entry);
     }
-
-    let root_module = modules
-        .iter()
-        .find(|m| m.gradle_path == ":")
-        .map(|m| m.id);
-    let build_scripts = discover_build_scripts(root, &modules, root_module);
 
     Ok(WorkspaceModel {
         root: root.to_path_buf(),
