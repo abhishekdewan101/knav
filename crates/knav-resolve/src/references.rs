@@ -1324,20 +1324,43 @@ fn classify_reference_occurrence(
     }
     if let Some(ResolvedTarget::WorkspaceDecl(resolved_id)) =
         resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict)
-        && equivalent_decls.contains(&resolved_id)
     {
-        return Some(ReferenceLocation {
-            file_id: Some(fid),
-            path: f.path.clone(),
-            span: occ.span,
-            is_declaration: false,
-        });
+        if equivalent_decls.contains(&resolved_id) {
+            // #338: a Kotlin write to a Java bean property resolves to the getter, but only the
+            // setter can own a pure assignment (`b.v = 3`). Compound assignments and `++`/`--`
+            // read *and* write, so they stay in both families.
+            if is_java_getter_name(target_name)
+                && occurrence_write_kind(idx, fid, occ) == WriteKind::Write
+            {
+                return None;
+            }
+            return Some(ReferenceLocation {
+                file_id: Some(fid),
+                path: f.path.clone(),
+                span: occ.span,
+                is_declaration: false,
+            });
+        }
+        // #338: attribute the write to the setter that is the getter's counterpart.
+        let resolved_name = &idx.decl(resolved_id).name;
+        if occurrence_write_kind(idx, fid, occ) != WriteKind::None
+            && is_java_getter_name(resolved_name)
+            && is_getter_counterpart_of_setter(resolved_name, target_name)
+        {
+            return Some(ReferenceLocation {
+                file_id: Some(fid),
+                path: f.path.clone(),
+                span: occ.span,
+                is_declaration: false,
+            });
+        }
     }
     // #337: a static import can name the member through a JVM owner that differs from the
     // declaration's FQN (`@JvmStatic` companion member, inherited Java static). Both the import
     // segment and the unqualified uses it introduces belong to the declaration.
     if equivalent_decls.iter().any(|&eq| {
-        import_segment_names_member(idx, occ, eq) || static_import_brings_member(idx, fid, occ, eq)
+        import_segment_names_member(idx, occ, eq)
+            || static_import_brings_member(idx, fid, occ, eq)
     }) {
         return Some(ReferenceLocation {
             file_id: Some(fid),
@@ -1347,6 +1370,65 @@ fn classify_reference_occurrence(
         });
     }
     None
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteKind {
+    None,
+    /// Pure assignment target (`b.v = 3`, `b.v++` postfix write is read+write).
+    Write,
+    /// `b.v += 3`, `b.v++`, `++b.v`: the getter and the setter are both used.
+    ReadWrite,
+}
+
+/// Classify how this occurrence is written through, based on the source text immediately after
+/// it. Only assignment-target occurrences of a member/property can be writes; named arguments
+/// (`f(v = 3)`) and declarations are excluded by kind.
+fn occurrence_write_kind(idx: &WorkspaceIndex, fid: FileId, occ: &IdentOccurrence) -> WriteKind {
+    if !matches!(
+        occ.kind,
+        OccKind::MemberAccess | OccKind::SimpleRef | OccKind::Call | OccKind::MemberCall
+    ) {
+        return WriteKind::None;
+    }
+    let Some(text) = idx.file_text(fid) else {
+        return WriteKind::None;
+    };
+    let start = occ.span.start_byte as usize;
+    let end = occ.span.end_byte as usize;
+    if start > end || end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end)
+    {
+        return WriteKind::None;
+    }
+    let before = text[..start].trim_end();
+    if before.ends_with("++") || before.ends_with("--") {
+        return WriteKind::ReadWrite;
+    }
+    let rest = text[end..].trim_start();
+    if rest.starts_with("==") || rest.starts_with("=>") {
+        return WriteKind::None;
+    }
+    if rest.starts_with('=') {
+        return WriteKind::Write;
+    }
+    for op in ["+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++", "--"] {
+        if rest.starts_with(op) {
+            return WriteKind::ReadWrite;
+        }
+    }
+    WriteKind::None
+}
+
+fn is_java_getter_name(name: &str) -> bool {
+    (name.starts_with("get") && name.len() > 3) || (name.starts_with("is") && name.len() > 2)
+}
+
+/// Does `getter` read the same Java bean property that `setter` writes? (`getV`/`setV`,
+/// `isActive`/`setActive`).
+fn is_getter_counterpart_of_setter(getter: &str, setter: &str) -> bool {
+    java_accessor_property_names(getter)
+        .iter()
+        .any(|prop| to_java_setter(prop) == setter)
 }
 
 /// Is `member` declared on `owner`, on a supertype of `owner`, or on a companion object of
@@ -3418,6 +3500,10 @@ fn java_accessor_property_conflict(
     // Instead of materializing every reference of every accessor, scan only occurrences that are
     // actually named like the synthetic property, using the same candidate scoping and occurrence
     // classification as `findReferences`, and stop at the first verified hit.
+    // Renaming the setter only can be safe: pure writes are rewritten to the new synthetic
+    // property by `plan_rename`, and reads keep using the untouched getter. Compound assignments
+    // (`b.v += 1`) still need both accessors, so they remain a conflict.
+    let target_is_setter = d.name.starts_with("set");
     let mut seen: FxHashSet<DeclId> = FxHashSet::default();
     for member in family {
         if !seen.insert(member) {
@@ -3438,6 +3524,11 @@ fn java_accessor_property_conflict(
             let local_alias = local_alias_for(idx, fid, &md.fqn);
             for occ in &f.summary.occurrences {
                 if !props.iter().any(|p| p == &occ.name) {
+                    continue;
+                }
+                if target_is_setter
+                    && occurrence_write_kind(idx, fid, occ) != WriteKind::ReadWrite
+                {
                     continue;
                 }
                 if classify_reference_occurrence(
@@ -4280,12 +4371,11 @@ pub fn plan_rename(
         if f.is_external {
             continue;
         }
-        let occ_name = f
-            .summary
-            .occurrences
-            .iter()
-            .find(|o| o.span == r.span)
-            .map(|o| o.name.clone());
+        let occ = f.summary.occurrences.iter().find(|o| o.span == r.span);
+        let occ_name = occ.map(|o| o.name.clone());
+        let write_kind = occ
+            .map(|o| occurrence_write_kind(idx, fid, o))
+            .unwrap_or(WriteKind::None);
         let mut edit_span = r.span;
         let new_text = match occ_name.as_deref() {
             // `this@Label`: rename ONLY the label suffix so the `this@` prefix is preserved (#165).
@@ -4327,6 +4417,21 @@ pub fn plan_rename(
                 }
             }
             Some(n) if n == target_orig_name => new_name.to_string(),
+            // #338: a Kotlin write to a Java bean property is named after the property, not the
+            // setter. Renaming the setter must rename the synthetic property at the write site.
+            Some(n)
+                if write_kind != WriteKind::None
+                    && matches!(&target, ResolvedTarget::WorkspaceDecl(did)
+                        if idx.decl(*did).kind.is_callable()
+                            && java_accessor_property_names(&target_orig_name).iter().any(|p| p == n)) =>
+            {
+                match java_accessor_property_names(new_name).into_iter().next() {
+                    Some(prop) => prop,
+                    None => return Err(format!(
+                        "Cannot rename `{target_orig_name}` to `{new_name}`: it is not a Java accessor name"
+                    )),
+                }
+            }
             Some(n) if target_is_property && n == to_java_getter(&target_orig_name) => {
                 to_java_getter(new_name)
             }
@@ -5972,4 +6077,52 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
         idx.file(fid).path.clone()
     }
 
+    /// #338: a Kotlin write to a Java bean property belongs to the setter, never the getter;
+    /// rename must rewrite the Kotlin write site along with the Java setter declaration.
+    #[test]
+    fn java_bean_write_belongs_to_setter() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/java/com/ex/Bean.java",
+                "package com.ex;\npublic class Bean {\n    private int v;\n    public int getV() { return v; }\n    public void setV(int v) { this.v = v; }\n}\n",
+            ),
+            (
+                "app/src/main/kotlin/com/ex/SetterUse.kt",
+                "package com.ex\nfun setIt(b: Bean) { b.v = 3 }\nfun readIt(b: Bean): Int = b.v\n",
+            ),
+        ]);
+        let bfid = file_id(&idx, &tmp, "app/src/main/java/com/ex/Bean.java");
+        let kfid = file_id(&idx, &tmp, "app/src/main/kotlin/com/ex/SetterUse.kt");
+        let (sl, sc) = occ_pos(&idx, bfid, "setV", Some(OccKind::DeclName), 0);
+        let (gl, gc) = occ_pos(&idx, bfid, "getV", Some(OccKind::DeclName), 0);
+
+        let setter_refs = find_references(&idx, bfid, sl, sc, true);
+        assert!(
+            setter_refs
+                .iter()
+                .any(|r| r.file_id == Some(kfid) && r.span.start_line == 1),
+            "Kotlin write missing from setter references: {setter_refs:?}"
+        );
+        let getter_refs = find_references(&idx, bfid, gl, gc, true);
+        assert!(
+            !getter_refs
+                .iter()
+                .any(|r| r.file_id == Some(kfid) && r.span.start_line == 1),
+            "getter must not own the Kotlin write: {getter_refs:?}"
+        );
+        assert!(
+            getter_refs
+                .iter()
+                .any(|r| r.file_id == Some(kfid) && r.span.start_line == 2),
+            "getter must still own the Kotlin read: {getter_refs:?}"
+        );
+
+        let edits = plan_rename(&idx, bfid, sl, sc, "setCount").expect("rename setter");
+        assert!(
+            edits
+                .iter()
+                .any(|e| e.path == sifid_path(&idx, kfid) && e.span.start_line == 1 && e.new_text == "count"),
+            "rename did not rewrite the Kotlin write site: {edits:?}"
+        );
+    }
 }
