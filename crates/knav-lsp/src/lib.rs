@@ -1550,6 +1550,12 @@ fn main_loop(connection: &Connection, engine: &mut LspEngine) -> Result<()> {
                 connection.sender.send(Message::Response(resp))?;
             }
             Message::Notification(not) => {
+                if not.method == "exit" {
+                    // `handle_shutdown` consumes the `exit` that follows a `shutdown`, so an
+                    // `exit` reaching this loop was sent without one: LSP 3.17 requires exit
+                    // code 1 in that case (#370).
+                    anyhow::bail!("received `exit` without a preceding `shutdown` request");
+                }
                 dispatch_notification(engine, not);
             }
             Message::Response(_) => {}
@@ -2082,5 +2088,53 @@ mod tests {
     #[test]
     fn typealias_maps_to_a_type_symbol_kind() {
         assert_eq!(decl_kind_to_lsp(DeclKind::TypeAlias), SymbolKind::CLASS);
+    }
+
+    /// #370: `exit` without a preceding `shutdown` must fail (the CLI then exits with code 1).
+    #[test]
+    fn exit_without_shutdown_is_an_error() {
+        let tmp = test_workspace();
+        let mut engine =
+            open_engine(tmp.path(), test_opts(), ClientCapabilities::default()).unwrap();
+        let (server, client) = Connection::memory();
+        let handle = std::thread::spawn(move || main_loop(&server, &mut engine));
+        client
+            .sender
+            .send(Message::Notification(Notification::new(
+                "exit".to_string(),
+                (),
+            )))
+            .unwrap();
+        drop(client);
+        assert!(
+            handle.join().unwrap().is_err(),
+            "exit without shutdown must not report success"
+        );
+    }
+
+    /// #370: the normal `shutdown` + `exit` handshake still terminates successfully.
+    #[test]
+    fn shutdown_then_exit_succeeds() {
+        let tmp = test_workspace();
+        let mut engine =
+            open_engine(tmp.path(), test_opts(), ClientCapabilities::default()).unwrap();
+        let (server, client) = Connection::memory();
+        let handle = std::thread::spawn(move || main_loop(&server, &mut engine));
+        client
+            .sender
+            .send(Message::Request(Request::new(
+                RequestId::from(1),
+                "shutdown".to_string(),
+                (),
+            )))
+            .unwrap();
+        client
+            .sender
+            .send(Message::Notification(Notification::new(
+                "exit".to_string(),
+                (),
+            )))
+            .unwrap();
+        assert!(handle.join().unwrap().is_ok());
     }
 }
