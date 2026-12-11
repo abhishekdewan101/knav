@@ -745,6 +745,21 @@ impl LspEngine {
             }
         }
 
+        // LSP 3.17 applies `documentChanges` in array order: after `RenameFile(from, to)` the
+        // `from` document no longer exists, so text edits for it must address the NEW URI (#319).
+        if !file_renames.is_empty() {
+            let renamed: HashMap<Uri, Uri> = file_renames
+                .iter()
+                .map(|r| (r.old_uri.clone(), r.new_uri.clone()))
+                .collect();
+            let mut remapped: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
+            for (uri, edits) in changes.drain() {
+                let target = renamed.get(&uri).cloned().unwrap_or(uri);
+                remapped.entry(target).or_default().extend(edits);
+            }
+            changes = remapped;
+        }
+
         if file_renames.is_empty() {
             return Ok(WorkspaceEdit {
                 changes: Some(changes),

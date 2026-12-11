@@ -11518,17 +11518,34 @@ fn java_public_type_rename_emits_rename_file_document_change() {
             work_done_progress_params: Default::default(),
         })
         .unwrap();
-    let Some(DocumentChanges::Operations(ops)) = edit.document_changes else {
+    let Some(DocumentChanges::Operations(operations)) = edit.document_changes else {
         panic!("expected documentChanges operations: {edit:?}");
     };
-    let Some(DocumentChangeOperation::Op(ResourceOp::Rename(rename))) = ops.first() else {
-        panic!("RenameFile must be the first operation: {ops:?}");
+    let Some(DocumentChangeOperation::Op(ResourceOp::Rename(rename))) = operations.first() else {
+        panic!("RenameFile must be the first operation: {operations:?}");
     };
     assert!(rename.old_uri.as_str().ends_with("Foo.java"), "{rename:?}");
     assert!(rename.new_uri.as_str().ends_with("Bar.java"), "{rename:?}");
     assert!(
-        ops.iter().skip(1).all(|op| matches!(op, DocumentChangeOperation::Edit(_))),
-        "text edits must follow the file operation: {ops:?}"
+        operations.iter().skip(1).all(|op| matches!(op, DocumentChangeOperation::Edit(_))),
+        "text edits must follow the file operation: {operations:?}"
+    );
+    // LSP 3.17 applies `documentChanges` in order, so after `RenameFile(Foo.java -> Bar.java)`
+    // no text edit may still address the removed `Foo.java` document (#319).
+    let edit_uris: Vec<&str> = operations
+        .iter()
+        .filter_map(|op| match op {
+            DocumentChangeOperation::Edit(e) => Some(e.text_document.uri.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !edit_uris.iter().any(|u| u.ends_with("Foo.java")),
+        "edits must not target the renamed-away URI: {edit_uris:?}"
+    );
+    assert!(
+        edit_uris.iter().any(|u| u.ends_with("Bar.java")),
+        "the renamed file's edits must target the new URI: {edit_uris:?}"
     );
 }
 
