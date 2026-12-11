@@ -4857,6 +4857,68 @@ pub fn infer_local_binding_type(
     infer_local_binding_type_with_mode(idx, file_id, lb, enclosing, ResolveMode::Lenient, depth)
 }
 
+/// All caught exception types of a Java multi-catch parameter, e.g.
+/// `catch (IOException | SQLException e)` -> `IOException | SQLException`.
+/// The syntax extractor stores only the first alternative, so recover the rest from the
+/// clause source between `catch (` and the variable name (#341).
+fn java_multi_catch_union_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    lb: &LocalBinding,
+) -> Option<String> {
+    if !lb.is_param {
+        return None;
+    }
+    let file = idx.get_file(file_id)?;
+    if !file
+        .path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("java"))
+    {
+        return None;
+    }
+    let src = idx.file_text(file_id)?;
+    let scope = src.get(
+        lb.scope_span.start_byte as usize..lb.decl_span.start_byte as usize,
+    )?;
+    if !scope.trim_start().starts_with("catch") {
+        return None;
+    }
+    let open = scope.find('(')?;
+    let types = &scope[open + 1..];
+    if !types.contains('|') {
+        return None;
+    }
+    let alts: Vec<&str> = types
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    (alts.len() > 1).then(|| alts.join(" | "))
+}
+
+/// Split a recovered union type (`A | B`) into its alternatives. Only the multi-catch
+/// recovery above produces `|`, so ordinary types are never affected.
+fn union_type_alternatives(ty: &TypeExpr) -> Option<Vec<TypeExpr>> {
+    if !ty.args.is_empty() || !ty.base.contains('|') {
+        return None;
+    }
+    let alts: Vec<TypeExpr> = ty
+        .base
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| TypeExpr {
+            base: s.to_string(),
+            args: Vec::new(),
+            nullable: ty.nullable,
+            is_array: ty.is_array,
+            outer_args: Vec::new(),
+        })
+        .collect();
+    (alts.len() > 1).then_some(alts)
+}
+
 fn infer_local_binding_type_with_mode(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -4869,6 +4931,10 @@ fn infer_local_binding_type_with_mode(
         return None;
     }
     if let Some(ref dt) = lb.declared_type {
+        // Java multi-catch binds one variable to several exception types. The extractor keeps
+        // only the first, so recover the full union from the catch clause source (#341).
+        let union = java_multi_catch_union_type(idx, file_id, lb);
+        let dt = union.as_deref().unwrap_or(dt);
         if anonymous_object_marker_byte(dt).is_some() {
             if let Some(anon) = anonymous_object_marker_decl(idx, file_id, dt) {
                 return Some(TypeExpr::parse(&idx.decl(anon).fqn));
@@ -6001,6 +6067,28 @@ fn resolve_member_on_type_ex_h(
     static_only: bool,
     at_byte: Option<u32>,
 ) -> Option<ResolvedTarget> {
+    // A Java multi-catch variable has a union type: try every alternative, in order (#341).
+    if let Some(alts) = union_type_alternatives(recv_type) {
+        for alt in alts {
+            if let Some(target) = resolve_member_on_type_ex_h(
+                idx,
+                file_id,
+                &alt,
+                member_name,
+                arg_count,
+                arg_hints,
+                enclosing,
+                mode,
+                allow_getter_fallback,
+                include_companion,
+                static_only,
+                at_byte,
+            ) {
+                return Some(target);
+            }
+        }
+        return None;
+    }
     let expanded = expand_typealias(idx, file_id, recv_type, enclosing, mode, 0);
     // #57: `(A) -> R` and `Receiver.(A) -> R` resolve members through `FunctionN`, exactly like
     // an explicit `Function1<A, R>` receiver. Extensions still see the sugar form below.
@@ -11855,6 +11943,38 @@ fun use(l: Leaf) {
         match resolve_first_occ_strict(&idx, fid, "intValue", OccKind::MemberCall) {
             Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "intValue"),
             other => panic!("b.value().intValue() must resolve through Box<Integer>: {other:?}"),
+        }
+    }
+
+    /// #341: a Java multi-catch variable carries every alternative type, so a member
+    /// declared on a non-first alternative still resolves (`IOException | SQLException`).
+    #[test]
+    fn java_multi_catch_variable_sees_every_alternative_type() {
+        let files = [
+            (
+                "app/src/main/java/p/IOException.java",
+                "package p;\npublic class IOException {}\n",
+            ),
+            (
+                "app/src/main/java/p/SQLException.java",
+                "package p;\npublic class SQLException { public int getErrorCode() { return 0; } }\n",
+            ),
+            (
+                "app/src/main/java/p/Use.java",
+                "package p;\nclass Use { void f() { try { } catch (IOException | SQLException e) { e.getErrorCode(); } } }\n",
+            ),
+        ];
+        let (tmp, idx) = build_single_file(&files);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Use.java"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "getErrorCode", OccKind::MemberCall) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "getErrorCode")
+            }
+            other => panic!(
+                "e.getErrorCode() must resolve through SQLException in a multi-catch: {other:?}"
+            ),
         }
     }
 }
