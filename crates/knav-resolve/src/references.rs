@@ -60,6 +60,7 @@ pub fn find_references(
         },
     };
 
+    let mut ctx = RenameCtx::default();
     match target {
         ResolvedTarget::FileFacade { file } => {
             find_references_for_file_facade(idx, file, file_id, line, col)
@@ -73,6 +74,7 @@ pub fn find_references(
             name,
             span: decl_span,
         } => find_references_for_local(
+            &mut ctx,
             idx,
             file,
             binding_idx,
@@ -91,7 +93,7 @@ pub fn find_references(
         } => find_references_for_android_resource(idx, kind, &name, is_kind, include_declaration),
 
         ResolvedTarget::WorkspaceDecl(target_decl) => {
-            find_references_for_decl(idx, target_decl, include_declaration)
+            find_references_for_decl_cached(&mut ctx, idx, target_decl, include_declaration)
         }
 
         ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
@@ -191,6 +193,7 @@ pub fn find_references(
                 .find(|(_, l)| l.decl_span == span)
             {
                 find_references_for_local(
+                    &mut ctx,
                     idx,
                     decl.file,
                     bi,
@@ -967,6 +970,7 @@ fn find_references_for_type_param(
 }
 
 fn find_references_for_local(
+    ctx: &mut RenameCtx,
     idx: &WorkspaceIndex,
     file: FileId,
     binding_idx: usize,
@@ -1015,7 +1019,7 @@ fn find_references_for_local(
                 idx: didx as u32,
             };
             let param_idx = owner_decl.params.iter().position(|p| p.span == decl_span);
-            let family = collect_override_family(idx, owner_did);
+            let family = collect_override_family_cached(ctx, idx, owner_did);
             let mut fam_param_spans: FxHashSet<(DeclId, TextSpan)> = FxHashSet::default();
             fam_param_spans.insert((owner_did, decl_span));
 
@@ -1130,12 +1134,16 @@ struct ReferenceSearch {
     candidate_files: Vec<FileId>,
 }
 
-fn reference_search(idx: &WorkspaceIndex, target_decl: DeclId) -> ReferenceSearch {
+fn reference_search(
+    ctx: &mut RenameCtx,
+    idx: &WorkspaceIndex,
+    target_decl: DeclId,
+) -> ReferenceSearch {
     let decl = idx.decl(target_decl);
     let target_name = &decl.name;
 
     // Collect equivalent declarations across override chains (interface method <-> overrides)
-    let equivalent_decls = collect_override_family(idx, target_decl);
+    let equivalent_decls = collect_override_family_cached(ctx, idx, target_decl);
 
     // Gather candidate files via O(1) inverted index (+ any import aliases and Java
     // accessor/synthetic names for Kotlin properties: `getValue`, `setValue`, `isActive`, ...).
@@ -1362,8 +1370,18 @@ pub fn find_references_for_decl(
     target_decl: DeclId,
     include_declaration: bool,
 ) -> Vec<ReferenceLocation> {
+    let mut ctx = RenameCtx::default();
+    find_references_for_decl_cached(&mut ctx, idx, target_decl, include_declaration)
+}
+
+fn find_references_for_decl_cached(
+    ctx: &mut RenameCtx,
+    idx: &WorkspaceIndex,
+    target_decl: DeclId,
+    include_declaration: bool,
+) -> Vec<ReferenceLocation> {
     let target_name = idx.decl(target_decl).name.clone();
-    let scope = reference_search(idx, target_decl);
+    let scope = reference_search(ctx, idx, target_decl);
 
     let mut out: Vec<ReferenceLocation> = scope
         .candidate_files
@@ -2020,7 +2038,53 @@ fn jvm_accessor_for_property(
     None
 }
 
-fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<DeclId> {
+/// Per-request memo for rename/reference queries. An override family is a bidirectional BFS
+/// over the type hierarchy and is consulted many times for the same declaration during one
+/// rename/reference request (#299), so compute it once and reuse it.
+#[derive(Default)]
+struct RenameCtx {
+    families: FxHashMap<DeclId, FxHashSet<DeclId>>,
+    /// Supertype source text cache shared by every family walk in this request so each file is
+    /// read at most once (open-document overlays are always preferred, #139).
+    text_cache: FxHashMap<FileId, Option<String>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Number of real override-family BFS walks performed on this thread (memo misses).
+    static FAMILY_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_family_walks() {
+    FAMILY_WALKS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+fn family_walks() -> usize {
+    FAMILY_WALKS.with(|c| c.get())
+}
+
+fn collect_override_family_cached(
+    ctx: &mut RenameCtx,
+    idx: &WorkspaceIndex,
+    target: DeclId,
+) -> FxHashSet<DeclId> {
+    if let Some(family) = ctx.families.get(&target) {
+        return family.clone();
+    }
+    #[cfg(test)]
+    FAMILY_WALKS.with(|c| c.set(c.get() + 1));
+    let family = compute_override_family(ctx, idx, target);
+    ctx.families.insert(target, family.clone());
+    family
+}
+
+fn compute_override_family(
+    ctx: &mut RenameCtx,
+    idx: &WorkspaceIndex,
+    target: DeclId,
+) -> FxHashSet<DeclId> {
     let mut family = FxHashSet::default();
     family.insert(target);
 
@@ -2203,9 +2267,6 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
         }
     }
 
-    // One text cache for the whole family walk so each file is read at most once per request
-    // and open-document overlays are always preferred over stale disk text (#139).
-    let mut sup_text_cache: FxHashMap<FileId, Option<String>> = FxHashMap::default();
     while let Some(origin) = type_queue.pop() {
         let origin_member = member_on_type.get(&origin).copied().unwrap_or(target);
         let origin_md = idx.decl(origin_member);
@@ -2219,7 +2280,7 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
         // without `override`, which can never override a supertype member!).
         if !origin_is_kt_non_override {
             let mut up_q: Vec<(DeclId, Vec<(String, String)>)> =
-                direct_supertypes_with_subst(idx, origin, &mut sup_text_cache);
+                direct_supertypes_with_subst(idx, origin, &mut ctx.text_cache);
             let mut up_seen = FxHashSet::default();
             up_seen.insert(origin);
             while let Some((sup, subst)) = up_q.pop() {
@@ -2238,7 +2299,7 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
                 if matched_here && expanded_types.insert(sup) {
                     type_queue.push(sup);
                 }
-                for (next_sup, next_subst) in direct_supertypes_with_subst(idx, sup, &mut sup_text_cache) {
+                for (next_sup, next_subst) in direct_supertypes_with_subst(idx, sup, &mut ctx.text_cache) {
                     let composed = compose_type_subst(&next_subst, &subst);
                     up_q.push((next_sup, composed));
                 }
@@ -2250,7 +2311,7 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
             if sub == parent_id {
                 continue;
             }
-            let subst = compute_supertype_subst(idx, sub, origin, &mut sup_text_cache);
+            let subst = compute_supertype_subst(idx, sub, origin, &mut ctx.text_cache);
             let mut matched_here = false;
             for &m in idx.members_of(sub) {
                 let require_kt_override = !origin_kmp_peers.contains(&sub);
@@ -2515,9 +2576,13 @@ pub fn call_hierarchy_outgoing(
 /// rename cannot update (`data class` properties are also `componentN()`, Kotlin `object`s are
 /// `INSTANCE` from Java, `@get:JvmName` accessors). If such a site resolves to this declaration,
 /// renaming only the Kotlin name would silently break Java callers, so rename must be refused.
-fn java_synthetic_call_site_left_behind(idx: &WorkspaceIndex, did: DeclId) -> Option<String> {
+fn java_synthetic_call_site_left_behind(
+    ctx: &mut RenameCtx,
+    idx: &WorkspaceIndex,
+    did: DeclId,
+) -> Option<String> {
     let d = idx.decl(did);
-    let family = collect_override_family(idx, did);
+    let family = collect_override_family_cached(ctx, idx, did);
     let mut names: Vec<String> = Vec::new();
     let jvm_names = property_jvm_names(idx, did);
     match d.kind {
@@ -2574,6 +2639,17 @@ fn java_synthetic_call_site_left_behind(idx: &WorkspaceIndex, did: DeclId) -> Op
 /// Shared admissibility check used by BOTH `textDocument/prepareRename` and `plan_rename`
 /// so prepareRename and rename never disagree.
 pub fn can_rename_at(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    line: u32,
+    col: u32,
+) -> Result<(ResolvedTarget, TextSpan, String), String> {
+    let mut ctx = RenameCtx::default();
+    can_rename_at_cached(&mut ctx, idx, file_id, line, col)
+}
+
+fn can_rename_at_cached(
+    ctx: &mut RenameCtx,
     idx: &WorkspaceIndex,
     file_id: FileId,
     line: u32,
@@ -2690,7 +2766,7 @@ pub fn can_rename_at(
                         .iter()
                         .any(|p| p.span == d.name_span)
                     {
-                        check_param_overload_collision(idx, owner_did, &d.name)?;
+                        check_param_overload_collision(ctx, idx, owner_did, &d.name)?;
                     }
                 }
             }
@@ -2727,7 +2803,7 @@ pub fn can_rename_at(
                                 ));
                             }
                         }
-                        let refs = find_references_for_decl(idx, *did, false);
+                        let refs = find_references_for_decl_cached(ctx, idx, *did, false);
                         let decl_pkg = &idx.file(did.file).summary.package;
                         for r in &refs {
                             let Some(rfid) = r.file_id else { continue };
@@ -2773,7 +2849,7 @@ pub fn can_rename_at(
             // rename can never be complete. Reject instead of silently breaking call sites.
             // Check the whole override family: Kotlin overrides need not repeat `operator`.
             if d.kind == DeclKind::Function && is_operator_convention_name(&d.name) {
-                let operator_family = collect_override_family(idx, *did);
+                let operator_family = collect_override_family_cached(ctx, idx, *did);
                 if operator_family
                     .iter()
                     .any(|m| idx.decl(*m).modifiers.is_operator)
@@ -2784,19 +2860,19 @@ pub fn can_rename_at(
                     ));
                 }
             }
-            if d.kind == DeclKind::Function && has_same_arity_sibling_overload(idx, *did) {
+            if d.kind == DeclKind::Function && has_same_arity_sibling_overload(ctx, idx, *did) {
                 return Err(format!(
                     "Cannot safely rename `{}` because another overload with overlapping arity exists",
                     d.name
                 ));
             }
             let potential_overloads = if d.kind == DeclKind::Function {
-                collect_potential_overloads(idx, *did)
+                collect_potential_overloads(ctx, idx, *did)
             } else {
                 Vec::new()
             };
             let family_for_overload = if d.kind == DeclKind::Function {
-                collect_override_family(idx, *did)
+                collect_override_family_cached(ctx, idx, *did)
             } else {
                 FxHashSet::default()
             };
@@ -2849,7 +2925,7 @@ pub fn can_rename_at(
                 }
                 // Check if any caller relies on a shared explicit `import pkg.fn` (aliased or unaliased)
                 // or `import pkg.Obj.fn`!
-                let refs = find_references_for_decl(idx, *did, false);
+                let refs = find_references_for_decl_cached(ctx, idx, *did, false);
                 let decl_pkg = &idx.file(did.file).summary.package;
                 for r in &refs {
                     let Some(rfid) = r.file_id else { continue };
@@ -2872,7 +2948,7 @@ pub fn can_rename_at(
                     }
                 }
             }
-            if let Some(left) = java_synthetic_call_site_left_behind(idx, *did) {
+            if let Some(left) = java_synthetic_call_site_left_behind(ctx, idx, *did) {
                 return Err(format!(
                     "Cannot safely rename `{}`: Java call site uses @JvmName-pinned name `{left}` which rename cannot update",
                     d.name
@@ -2916,7 +2992,7 @@ pub fn can_rename_at(
                         file: *file,
                         idx: didx as u32,
                     };
-                    check_param_overload_collision(idx, owner_did, name)?;
+                    check_param_overload_collision(ctx, idx, owner_did, name)?;
                 }
             }
             name.clone()
@@ -2971,7 +3047,7 @@ pub fn can_rename_at(
             if idx.file(decl.file).is_external {
                 return Err("Cannot rename external library parameter".to_string());
             }
-            check_param_overload_collision(idx, *decl, param_name)?;
+            check_param_overload_collision(ctx, idx, *decl, param_name)?;
             param_name.clone()
         }
         ResolvedTarget::TypeParam { decl, name, span } => {
@@ -3047,7 +3123,7 @@ pub fn can_rename_at(
     // (`helper.badge`) pointing at the old name, and renaming it to a non-accessor would remove
     // the property entirely. Refuse instead of silently breaking Kotlin callers.
     if let ResolvedTarget::WorkspaceDecl(did) = &target
-        && let Some(prop) = java_accessor_property_conflict(idx, *did)
+        && let Some(prop) = java_accessor_property_conflict(ctx, idx, *did)
     {
         return Err(format!(
             "Cannot rename `{target_orig_name}`: it is a Java accessor used as Kotlin synthetic property `{prop}`"
@@ -3165,7 +3241,11 @@ fn xml_class_name_matches(value: &str, namespace: Option<&str>, simple: &str, fq
 /// The Kotlin synthetic-property name (`badge` for `getBadge`) through which a Java accessor is
 /// also used, if any. Rename must refuse in that case: a JVM accessor rename cannot rename the
 /// Kotlin property consistently.
-fn java_accessor_property_conflict(idx: &WorkspaceIndex, did: DeclId) -> Option<String> {
+fn java_accessor_property_conflict(
+    ctx: &mut RenameCtx,
+    idx: &WorkspaceIndex,
+    did: DeclId,
+) -> Option<String> {
     let d = idx.decl(did);
     if !d.kind.is_callable() {
         return None;
@@ -3218,7 +3298,7 @@ fn java_accessor_property_conflict(idx: &WorkspaceIndex, did: DeclId) -> Option<
             continue;
         }
         let md = idx.decl(member);
-        let scope = reference_search(idx, member);
+        let scope = reference_search(ctx, idx, member);
         for &fid in &scope.candidate_files {
             // Only files that contain an occurrence with a synthetic-property name can hold a hit.
             if !props.iter().any(|p| {
@@ -3917,7 +3997,9 @@ pub fn plan_rename(
         ));
     }
 
-    let (target, _occ_span, target_orig_name) = can_rename_at(idx, file_id, line, col)?;
+    let mut ctx = RenameCtx::default();
+    let (target, _occ_span, target_orig_name) =
+        can_rename_at_cached(&mut ctx, idx, file_id, line, col)?;
 
     if let ResolvedTarget::AndroidResource {
         namespace,
@@ -3936,13 +4018,15 @@ pub fn plan_rename(
     }
 
     let refs = match &target {
-        ResolvedTarget::WorkspaceDecl(did) => find_references_for_decl(idx, *did, true),
+        ResolvedTarget::WorkspaceDecl(did) => {
+            find_references_for_decl_cached(&mut ctx, idx, *did, true)
+        }
         ResolvedTarget::LocalVar {
             file,
             binding_idx,
             name,
             span,
-        } => find_references_for_local(idx, *file, *binding_idx, name, *span, true),
+        } => find_references_for_local(&mut ctx, idx, *file, *binding_idx, name, *span, true),
         ResolvedTarget::NamedParam {
             decl,
             param_name,
@@ -3956,7 +4040,7 @@ pub fn plan_rename(
                 .enumerate()
                 .find(|(_, l)| l.decl_span == *span)
             {
-                find_references_for_local(idx, decl.file, bi, param_name, *span, true)
+                find_references_for_local(&mut ctx, idx, decl.file, bi, param_name, *span, true)
             } else if is_function_type_param_label_span(idx, *decl, param_name, *span) {
                 if idx.decl(*decl).kind == DeclKind::TypeAlias {
                     find_references_for_typealias_label(idx, *decl, param_name, *span, true)
@@ -3980,7 +4064,7 @@ pub fn plan_rename(
     // Renaming must never capture an existing symbol at the declaration or at any reference site
     // (e.g. `val a` -> `b` when `b` already exists in the same scope, or a property renamed to a
     // local that shadows it at a use site). Prefer rejecting over producing silently rebinding code.
-    check_new_name_capture(idx, &target, &target_orig_name, new_name, &refs)?;
+    check_new_name_capture(&mut ctx, idx, &target, &target_orig_name, new_name, &refs)?;
     let implicit_label_owner = matches!(&target,
         ResolvedTarget::WorkspaceDecl(did) if idx.decl(*did).kind.is_callable());
     check_label_capture(idx, &target_orig_name, new_name, &refs, implicit_label_owner)?;
@@ -4026,7 +4110,7 @@ pub fn plan_rename(
     let has_sibling_overload = match &target {
         ResolvedTarget::WorkspaceDecl(did) => {
             let d = idx.decl(*did);
-            let family = collect_override_family(idx, *did);
+            let family = collect_override_family_cached(&mut ctx, idx, *did);
             idx.fqn_to_decls
                 .get(&d.fqn)
                 .map_or(false, |v| v.iter().any(|sib| !family.contains(sib)))
@@ -4293,6 +4377,7 @@ fn check_label_capture(
 /// Reject a rename when the requested new name is already bound to a different symbol at the
 /// declaration or at any reference site (or would conflict with an existing import).
 fn check_new_name_capture(
+    ctx: &mut RenameCtx,
     idx: &WorkspaceIndex,
     target: &ResolvedTarget,
     orig_name: &str,
@@ -4304,7 +4389,7 @@ fn check_new_name_capture(
     }
 
     let family: FxHashSet<DeclId> = match target {
-        ResolvedTarget::WorkspaceDecl(did) => collect_override_family(idx, *did),
+        ResolvedTarget::WorkspaceDecl(did) => collect_override_family_cached(ctx, idx, *did),
         _ => FxHashSet::default(),
     };
 
@@ -4571,12 +4656,16 @@ fn receivers_may_collide(
 
 /// Collect all candidate sibling/inherited/companion/extension overloads of `did` (across its
 /// override family) that could share a call site with `did`.
-fn collect_potential_overloads(idx: &WorkspaceIndex, did: DeclId) -> Vec<(DeclId, DeclId)> {
+fn collect_potential_overloads(
+    ctx: &mut RenameCtx,
+    idx: &WorkspaceIndex,
+    did: DeclId,
+) -> Vec<(DeclId, DeclId)> {
     let d = idx.decl(did);
     if d.kind != DeclKind::Function {
         return Vec::new();
     }
-    let family = collect_override_family(idx, did);
+    let family = collect_override_family_cached(ctx, idx, did);
     let mut pairs: Vec<(DeclId, DeclId)> = Vec::new();
     let mut seen_pairs: FxHashSet<(DeclId, DeclId)> = FxHashSet::default();
 
@@ -4909,6 +4998,7 @@ fn file_brings_decl_in_unqualified_scope(idx: &WorkspaceIndex, fid: FileId, did:
 }
 
 fn check_param_overload_collision(
+    ctx: &mut RenameCtx,
     idx: &WorkspaceIndex,
     owner_did: DeclId,
     param_name: &str,
@@ -4919,7 +5009,7 @@ fn check_param_overload_collision(
     }
     let mut conflicting_siblings = Vec::new();
     if od.kind == DeclKind::Function {
-        for (member_id, sib) in collect_potential_overloads(idx, owner_did) {
+        for (member_id, sib) in collect_potential_overloads(ctx, idx, owner_did) {
             let md = idx.decl(member_id);
             let sd = idx.decl(sib);
             if arity_ranges_overlap(arity_range(&md.params), arity_range(&sd.params))
@@ -4949,7 +5039,7 @@ fn check_param_overload_collision(
     if conflicting_siblings.is_empty() {
         return Ok(());
     }
-    let mut watch_set = collect_override_family(idx, owner_did);
+    let mut watch_set = collect_override_family_cached(ctx, idx, owner_did);
     watch_set.extend(conflicting_siblings);
     if let Some(cfiles) = idx.ident_to_files.get(param_name) {
         for &cfid in cfiles {
@@ -4987,8 +5077,8 @@ fn check_param_overload_collision(
 /// Checks whether ANY member in `did`'s override family collides with another distinct overload
 /// (same owner, companion, supertype/subtype hierarchy, cross-package extension, or member-vs-extension)
 /// whose erased receiver and accepted `[min_required, max_params]` arity range overlap `did`'s.
-fn has_same_arity_sibling_overload(idx: &WorkspaceIndex, did: DeclId) -> bool {
-    for (member_id, sib) in collect_potential_overloads(idx, did) {
+fn has_same_arity_sibling_overload(ctx: &mut RenameCtx, idx: &WorkspaceIndex, did: DeclId) -> bool {
+    for (member_id, sib) in collect_potential_overloads(ctx, idx, did) {
         let md = idx.decl(member_id);
         let sd = idx.decl(sib);
         if arity_ranges_overlap(arity_range(&md.params), arity_range(&sd.params)) {
@@ -5604,5 +5694,76 @@ fun use(cb: Callback) {
                 "{label} annotation use missing from references: {refs:?}"
             );
         }
+    }
+    /// #299: one rename request must compute each override family once. Before the per-request
+    /// memo, `can_rename_at`, `has_same_arity_sibling_overload`, `collect_potential_overloads`,
+    /// `find_references_for_decl`, the sibling check and `check_new_name_capture` each started a
+    /// fresh bidirectional BFS (5 walks here). The result set must stay exactly the same.
+    #[test]
+    fn rename_computes_override_family_once() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+interface Base {
+    fun run(x: Int)
+}
+
+open class ImplA : Base {
+    override fun run(x: Int) {}
+}
+
+class ImplB : ImplA()
+
+fun use(b: Base, a: ImplA, bb: ImplB) {
+    b.run(1)
+    a.run(2)
+    bb.run(3)
+}
+"#,
+        )]);
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/A.kt");
+        let (line, col) = occ_pos(&idx, fid, "run", Some(OccKind::DeclName), 0);
+
+        // The family itself is unchanged: the interface member plus the one real override.
+        let mut ctx = RenameCtx::default();
+        let family = collect_override_family_cached(
+            &mut ctx,
+            &idx,
+            DeclId {
+                file: fid,
+                idx: idx
+                    .file(fid)
+                    .summary
+                    .decls
+                    .iter()
+                    .position(|d| d.name == "run")
+                    .unwrap() as u32,
+            },
+        );
+        let mut family_lines: Vec<u32> = family
+            .iter()
+            .map(|d| idx.decl(*d).name_span.start_line)
+            .collect();
+        family_lines.sort_unstable();
+        assert_eq!(family_lines, vec![3, 7], "override family changed");
+
+        let refs = find_references(&idx, fid, line, col, true);
+        let mut ref_lines: Vec<u32> = refs.iter().map(|r| r.span.start_line).collect();
+        ref_lines.sort_unstable();
+        ref_lines.dedup();
+        assert_eq!(ref_lines, vec![3, 7, 13, 14, 15], "reference set changed");
+
+        reset_family_walks();
+        let edits = plan_rename(&idx, fid, line, col, "execute").expect("rename interface member");
+        let walks = family_walks();
+        let mut edit_lines: Vec<u32> = edits.iter().map(|e| e.span.start_line).collect();
+        edit_lines.sort_unstable();
+        assert_eq!(edit_lines, vec![3, 7, 13, 14, 15], "rename edits changed");
+        assert!(edits.iter().all(|e| e.new_text == "execute"));
+        assert!(
+            walks <= 2,
+            "override family recomputed {walks} times in one rename (expected <= 2)"
+        );
     }
 }
