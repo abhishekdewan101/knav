@@ -428,3 +428,10 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   package-private enforced only same-package within a module; catchup members 83.27, ratchet
   green) and #344 (ViewBinding/Compose Res synthesis reads unsaved XML overlays). WORKSPACE_CACHE
   version 39 -> 40. Gate + 12/12 corpus green.
+
+- 2026-12-11 (iteration 48 DONE, improvements-v49): merged #351-#356 (cross-file inferred type
+  identity, generic result refinement, Java wildcards, variance projections, upper-bound type
+  args, named lambda args), #346/#348/#349/#350 (completion mask once per request, Java override
+  stub syntax, elvis not a type annotation, label completion) and #347 (incremental didChange
+  fast path with an equality invariant). NIA baseline re-recorded 87.52 -> 87.71 and detekt
+  re-recorded (sample sets shifted, every bucket up). Gate + 12/12 corpus green.
