@@ -3307,7 +3307,16 @@ fn infer_chain_type_ex_args(
                         break;
                     } else if let Some(ref rt) = d.return_type {
                         resolved_step = Some((
-                            substitute_type_params(idx, file_id, enclosing, mode, sup_ty, did, rt),
+                            substitute_type_params(
+                                idx,
+                                file_id,
+                                enclosing,
+                                Some(at_byte),
+                                mode,
+                                sup_ty,
+                                did,
+                                rt,
+                            ),
                             false,
                         ));
                         break;
@@ -3445,8 +3454,16 @@ fn infer_chain_type_ex_args(
                     current_type = TypeExpr::parse(&d.fqn);
                     is_type_ref = !seg_is_call;
                 } else if let Some(ref rt) = d.return_type {
-                    let subbed =
-                        substitute_type_params(idx, file_id, enclosing, mode, &current_type, did, rt);
+                    let subbed = substitute_type_params(
+                        idx,
+                        file_id,
+                        enclosing,
+                        Some(at_byte),
+                        mode,
+                        &current_type,
+                        did,
+                        rt,
+                    );
                     current_type = qualify_return_type(idx, did, subbed, mode);
                     is_type_ref = false;
                 } else if let Some(InitExprHint::Chain { segments, .. }) = &d.init_hint {
@@ -5156,6 +5173,7 @@ fn extract_destructured_component_type(
                     idx,
                     file_id,
                     enclosing,
+                    None,
                     mode,
                     &expanded,
                     comp_did,
@@ -5570,6 +5588,7 @@ fn substitute_type_params(
     idx: &WorkspaceIndex,
     file_id: FileId,
     enclosing: Option<u32>,
+    at_byte: Option<u32>,
     mode: ResolveMode,
     recv: &TypeExpr,
     member_did: DeclId,
@@ -5579,18 +5598,31 @@ fn substitute_type_params(
     let member = idx.decl(member_did);
     let mut mapping: Vec<(String, String)> = Vec::new();
     if let Some(parent_idx) = member.parent_idx {
-        let owner = idx.decl(DeclId {
+        let owner_did = DeclId {
             file: member_did.file,
             idx: parent_idx,
-        });
-        if let Some(m) = receiver_type_param_mapping(idx, file_id, enclosing, mode, recv, DeclId {
-            file: member_did.file,
-            idx: parent_idx,
-        }) {
+        };
+        let owner = idx.decl(owner_did);
+        if let Some(m) = receiver_type_param_mapping(idx, file_id, enclosing, mode, recv, owner_did)
+        {
             mapping = m;
         } else {
-            for (tp, arg) in owner.type_params.iter().zip(recv.args.iter()) {
-                set_type_param_mapping(&mut mapping, tp, arg.clone());
+            // #334: a member extension's owner can be an implicit dispatch receiver
+            // (`with(h: Host<Payload>) { t.wrap() }`), whose type arguments bind the owner's
+            // type parameters even though the extension receiver is unrelated to them.
+            let implicit = enclosing_implicit_receiver_types(
+                idx, file_id, enclosing, at_byte, mode,
+            )
+            .into_iter()
+            .find_map(|ty| {
+                receiver_type_param_mapping(idx, file_id, enclosing, mode, &ty, owner_did)
+            });
+            if let Some(m) = implicit {
+                mapping = m;
+            } else {
+                for (tp, arg) in owner.type_params.iter().zip(recv.args.iter()) {
+                    set_type_param_mapping(&mut mapping, tp, arg.clone());
+                }
             }
         }
     }
@@ -8230,7 +8262,8 @@ fn lambda_param_type_for_target(
             let recv = recv
                 .cloned()
                 .unwrap_or_else(|| TypeExpr::parse(&d.fqn));
-            let mut te = substitute_type_params(idx, file_id, enclosing, mode, &recv, *did, &pty);
+            let mut te =
+                substitute_type_params(idx, file_id, enclosing, None, mode, &recv, *did, &pty);
             let param_types: Vec<String> = d
                 .params
                 .iter()
@@ -11354,6 +11387,46 @@ fun useNested(b: Box<List<Payload>>) { b.flat().marker() }
                 }
                 other => panic!(
                     "marker at byte {} must resolve through the generic extension return type, got {other:?}",
+                    occ.span.start_byte
+                ),
+            }
+        }
+    }
+
+    /// #334: a member extension of a generic dispatch receiver must bind the owner's type
+    /// parameter from the implicit receiver (`with(h: Host<Payload>)`), not leave it raw.
+    #[test]
+    fn member_extension_of_generic_dispatch_receiver_binds_owner_type_param() {
+        let src = r#"package probe
+class Target
+class Payload { fun marker(): Int = 1 }
+
+class Host<T> { fun Target.wrap(): T = null as T }
+fun use(h: Host<Payload>, t: Target) { with(h) { t.wrap().marker() } }
+
+class HostOk { fun Target.wrapOk(): Payload = Payload() }
+fun useOk(h: HostOk, t: Target) { with(h) { t.wrapOk().marker() } }
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/probe/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/probe/A.kt"))
+            .unwrap();
+        let markers: Vec<_> = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "marker" && o.kind == OccKind::MemberCall)
+            .cloned()
+            .collect();
+        assert_eq!(markers.len(), 2, "two `.marker()` call sites");
+        for occ in markers {
+            match resolve_occurrence_with_mode(&idx, fid, &occ, ResolveMode::Strict) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).name, "marker");
+                }
+                other => panic!(
+                    "marker at byte {} must resolve through the dispatch receiver's type argument, got {other:?}",
                     occ.span.start_byte
                 ),
             }
