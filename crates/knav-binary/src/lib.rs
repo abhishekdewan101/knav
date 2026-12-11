@@ -519,7 +519,7 @@ struct CachedJarDataRef<'a> {
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 27;
+const CACHE_FORMAT_VERSION: u32 = 28;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -1436,7 +1436,12 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
             continue;
         };
         let name = entry.name().to_string();
-        if !name.ends_with(".class")
+        // Multi-release JARs carry JDK-version-specific copies under `META-INF/versions/<N>/`.
+        // Their class files declare the same internal name as the base class, so indexing them
+        // would let ZIP order (META-INF comes first) evict the base class (#315). Android's D8
+        // and a JDK 8 runtime ignore these entries too: always prefer the base class.
+        if name.starts_with("META-INF/versions/")
+            || !name.ends_with(".class")
             || name.ends_with("module-info.class")
             || name.contains("$$")
             || is_anonymous_class_name(&name)
@@ -4089,6 +4094,68 @@ mod tests {
             .find(|c| c.fqn == "com.example.Child")
             .expect("Child class must be indexed");
         assert_eq!(child.super_fqn.as_deref(), Some("java.util.Map.Entry"));
+    }
+
+    #[test]
+    fn multi_release_versioned_class_never_evicts_base_class() {
+        use std::io::{Cursor, Write};
+
+        // Minimal public JVM class with a chosen internal name and superclass.
+        fn class_bytes(internal_name: &str, super_name: &str) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+            bytes.extend_from_slice(&0u16.to_be_bytes()); // minor
+            bytes.extend_from_slice(&52u16.to_be_bytes()); // major
+            bytes.extend_from_slice(&5u16.to_be_bytes()); // constant pool count
+            for (class_idx, utf8) in [(1u16, internal_name), (3, super_name)] {
+                bytes.push(1); // Utf8
+                bytes.extend_from_slice(&(utf8.len() as u16).to_be_bytes());
+                bytes.extend_from_slice(utf8.as_bytes());
+                bytes.push(7); // Class
+                bytes.extend_from_slice(&class_idx.to_be_bytes());
+            }
+            bytes.extend_from_slice(&0x0021u16.to_be_bytes()); // public | super
+            bytes.extend_from_slice(&2u16.to_be_bytes()); // this_class
+            bytes.extend_from_slice(&4u16.to_be_bytes()); // super_class
+            bytes.extend_from_slice(&[0; 8]); // interfaces, fields, methods, attributes
+            bytes
+        }
+
+        // `META-INF/versions/**` entries come first in ZIP order and declare the same FQN,
+        // so without the multi-release filter they would evict the base class (#315).
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            let opts = zip::write::SimpleFileOptions::default();
+            for (path, super_name) in [
+                (
+                    "META-INF/versions/9/com/example/Versioned.class",
+                    "java/lang/String",
+                ),
+                (
+                    "META-INF/versions/21/com/example/Versioned.class",
+                    "java/lang/Integer",
+                ),
+                ("com/example/Versioned.class", "java/util/List"),
+            ] {
+                zip.start_file(path, opts).unwrap();
+                zip.write_all(&class_bytes("com/example/Versioned", super_name))
+                    .unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let classes = read_classes_from_zip(&mut archive);
+        let versioned: Vec<&BinaryClass> = classes
+            .iter()
+            .filter(|c| c.fqn == "com.example.Versioned")
+            .collect();
+        assert_eq!(
+            versioned.len(),
+            1,
+            "only the base class may be indexed, got {versioned:?}"
+        );
+        assert_eq!(versioned[0].super_fqn.as_deref(), Some("java.util.List"));
     }
 
     #[test]
