@@ -1322,15 +1322,16 @@ fn type_param_upper_bounds(
         .filter(|o| o.enclosing_decl == Some(decl.idx))
         .collect();
 
+    let source = idx.file_text(decl.file);
     let mut bounds: Vec<TypeExpr> = Vec::new();
-    let mut add = |occ: &IdentOccurrence| {
-        if d.type_params.iter().any(|t| t == occ.name.as_ref()) {
-            return;
-        }
-        let te = occurrence_type_expr(occ);
+    let is_type_param = |name: &str| d.type_params.iter().any(|t| t == name);
+    fn push_bound(bounds: &mut Vec<TypeExpr>, te: TypeExpr) {
         if !bounds.contains(&te) {
             bounds.push(te);
         }
+    }
+    let add_occ = |bounds: &mut Vec<TypeExpr>, occ: &IdentOccurrence| {
+        push_bound(bounds, occurrence_type_expr(occ));
     };
 
     // Inline bounds `<T : Bound, U : Other>`: between this parameter's name and the next
@@ -1359,12 +1360,28 @@ fn type_param_upper_bounds(
     } else {
         d.name_span.start_byte
     };
-    for o in &occs {
-        if o.kind == OccKind::TypeRef
-            && o.span.start_byte > span.end_byte
-            && o.span.start_byte < inline_end
-        {
-            add(o);
+    let inline_refs: Vec<&IdentOccurrence> = occs
+        .iter()
+        .copied()
+        .filter(|o| {
+            o.kind == OccKind::TypeRef
+                && o.span.start_byte > span.end_byte
+                && o.span.start_byte < inline_end
+                && !is_type_param(o.name.as_ref())
+        })
+        .collect();
+    match source.as_deref() {
+        // Recover the whole written bound (`Box<Int>`), not one entry per flattened TypeRef.
+        Some(src) if !inline_refs.is_empty() => {
+            let start = inline_refs[0].span.start_byte as usize;
+            for comp in bound_type_components(src, start, inline_end as usize) {
+                push_bound(&mut bounds, TypeExpr::parse(&comp));
+            }
+        }
+        _ => {
+            for o in &inline_refs {
+                add_occ(&mut bounds, o);
+            }
         }
     }
 
@@ -1403,6 +1420,7 @@ fn type_param_upper_bounds(
         end
     };
     let mut marker: Option<&str> = None;
+    let mut bound_done = false;
     for o in &occs {
         if o.kind != OccKind::TypeRef
             || o.span.start_byte < where_start
@@ -1410,13 +1428,76 @@ fn type_param_upper_bounds(
         {
             continue;
         }
-        if d.type_params.iter().any(|t| t == o.name.as_ref()) {
+        // A constraint starts at a type parameter that is immediately followed by `:`;
+        // a type parameter inside a bound (`Comparable<T>`) is not a new constraint.
+        let starts_constraint = is_type_param(o.name.as_ref())
+            && source.as_deref().is_some_and(|src| {
+                src.get(o.span.end_byte as usize..)
+                    .is_some_and(|rest| rest.trim_start().starts_with(':'))
+            });
+        if starts_constraint {
             marker = Some(o.name.as_ref());
-        } else if marker.is_some() {
-            add(o);
+            bound_done = false;
+            continue;
+        }
+        if marker.is_none() {
+            continue;
+        }
+        match source.as_deref() {
+            Some(src) if !bound_done => {
+                for comp in
+                    bound_type_components(src, o.span.start_byte as usize, where_end as usize)
+                {
+                    push_bound(&mut bounds, TypeExpr::parse(&comp));
+                }
+                bound_done = true;
+            }
+            Some(_) => {}
+            None => add_occ(&mut bounds, o),
         }
     }
     bounds
+}
+
+/// Bound type components starting at `start`: split on top-level `&` (intersection bounds) and
+/// stop at the first top-level `,`, `=`, `{`, `}`, or the `>` closing the type-parameter list.
+/// `<...>` and `(...)` are balanced and the `>` of a `->` is ignored.
+fn bound_type_components(src: &str, start: usize, limit: usize) -> Vec<String> {
+    if start >= src.len() || !src.is_char_boundary(start) {
+        return Vec::new();
+    }
+    let limit = limit.min(src.len());
+    let bytes = src.as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut paren = 0i32;
+    let mut comp_start = start;
+    let mut i = start;
+    while i < limit {
+        match bytes[i] {
+            b'<' => depth += 1,
+            b'>' if i > 0 && bytes[i - 1] == b'-' => {}
+            b'>' if depth > 0 => depth -= 1,
+            b'>' => break,
+            b'(' => paren += 1,
+            b')' => paren -= 1,
+            b',' | b'=' | b'{' | b'}' if depth == 0 && paren == 0 => break,
+            b'&' if depth == 0 && paren == 0 => {
+                let t = src[comp_start..i].trim();
+                if !t.is_empty() {
+                    out.push(t.to_string());
+                }
+                comp_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let t = src[comp_start..i].trim();
+    if !t.is_empty() {
+        out.push(t.to_string());
+    }
+    out
 }
 
 fn resolve_fqn_target(
@@ -5944,6 +6025,19 @@ fn substitute_type_params(
 ) -> TypeExpr {
     let parsed = TypeExpr::parse(raw_ret);
     let member = idx.decl(member_did);
+    // A member call on a bare type parameter resolves through its upper bound (#356); use the
+    // same bound as the receiver when substituting the member's return type so the bound's
+    // type arguments bind (`<T : Box<Num>>` makes `get(): E` become `Num`).
+    let bound_recv = if recv.args.is_empty() && is_simple_type_param(&recv.base) {
+        find_enclosing_type_param(idx, file_id, enclosing, &recv.base).and_then(|(decl, _)| {
+            type_param_upper_bounds(idx, file_id, decl, &recv.base)
+                .into_iter()
+                .find(|b| b.base != recv.base && !b.args.is_empty())
+        })
+    } else {
+        None
+    };
+    let recv = bound_recv.as_ref().unwrap_or(recv);
     let mut mapping: Vec<(String, String)> = Vec::new();
     if let Some(parent_idx) = member.parent_idx {
         let owner_did = DeclId {
@@ -12335,6 +12429,29 @@ fun probe(b: Box<Element, String>) {
         match resolve_first_occ_strict(&idx, fid, "size", OccKind::MemberAccess) {
             Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "p.Element.size"),
             other => panic!("expected p.Element.size through a projected binary receiver, got {other:?}"),
+        }
+    }
+
+    /// #356: an upper bound keeps its type arguments (`T : Box<Num>` is one bound `Box<Num>`),
+    /// so a member call on the bound substitutes its type parameter and the chain continues.
+    #[test]
+    fn type_param_upper_bound_keeps_type_arguments() {
+        let src = r#"package p
+
+class Num(val n: Int) { fun inc(): Num = this }
+class Box<E>(val e: E) { fun get(): E = e }
+
+fun <T : Box<Num>> f(x: T) {
+    val y = x.get().inc()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "inc", OccKind::MemberCall) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "p.Num.inc"),
+            other => panic!("expected p.Num.inc through the upper bound, got {other:?}"),
         }
     }
 }
