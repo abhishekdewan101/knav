@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::ops::Deref;
+use std::ptr;
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 // ---------------------------------------------------------------------------
@@ -14,24 +16,70 @@ use std::sync::{OnceLock, RwLock};
 ///
 /// Occurrence-heavy summaries store a 4-byte id instead of an owned `String`, so a name that
 /// appears thousands of times has exactly one heap allocation for the whole process. Reads are
-/// lock-free: strings live in append-only chunks published through `OnceLock`, so `as_str` (and
-/// therefore hashing, comparison and formatting) never takes a global lock. An earlier design
-/// used a single `RwLock<Vec<_>>`, which showed up as a 10x references p95 regression under the
-/// parallel resolver.
+/// lock-free: the id selects a slot in a chunked slot table and the slot publishes the string
+/// through an atomic pointer (#212).
+///
+/// # Handle lifetime
+///
+/// Slots are reference counted per indexed file: `knav-index` calls
+/// [`retain_summary_symbols`] when a file enters the index and [`release_summary_symbols`]
+/// when it is re-parsed or removed. A slot is recycled once the count reaches zero, so
+/// handles owned by live files stay stable, while [`Symbol::as_str`] on a stale handle (one
+/// whose owning file is gone) may observe another string. Ad-hoc interns that never enter an
+/// index are kept for the lifetime of the process.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Symbol(NonZeroU32);
 
 const SYMBOL_CHUNK_BITS: usize = 12;
 const SYMBOL_CHUNK_SIZE: usize = 1 << SYMBOL_CHUNK_BITS;
-const SYMBOL_MAX_CHUNKS: usize = 256;
+const SYMBOL_CHUNK_MASK: usize = SYMBOL_CHUNK_SIZE - 1;
+/// 1024 chunks * 4096 slots = 4,194,304 concurrently interned names. Slots are recycled, so
+/// this bounds the number of live names, not the number of names a session ever sees.
+const SYMBOL_MAX_CHUNKS: usize = 1024;
+const SYMBOL_CAPACITY: usize = SYMBOL_CHUNK_SIZE * SYMBOL_MAX_CHUNKS;
 
-/// `chunk[id >> BITS][id & (SIZE - 1)]` is the interned string for `id`. Chunks are allocated
-/// lazily and entries are written once before the id escapes the interner.
-static SYMBOL_CHUNKS: [OnceLock<Box<[OnceLock<&'static str>]>>; SYMBOL_MAX_CHUNKS] =
+/// One publish-once-then-recyclable pointer. Readers only ever perform one atomic load, so
+/// `as_str`/`as_slice` stay lock-free.
+struct InternSlot<T> {
+    ptr: AtomicPtr<T>,
+}
+
+impl<T> InternSlot<T> {
+    const fn new() -> Self {
+        Self {
+            ptr: AtomicPtr::new(ptr::null_mut()),
+        }
+    }
+}
+
+static SYMBOL_SLOTS: [OnceLock<Box<[InternSlot<String>]>>; SYMBOL_MAX_CHUNKS] =
     [const { OnceLock::new() }; SYMBOL_MAX_CHUNKS];
 
+fn alloc_symbol_slot(id: usize) -> &'static InternSlot<String> {
+    debug_assert!(id < SYMBOL_CAPACITY);
+    let chunk = SYMBOL_SLOTS[id >> SYMBOL_CHUNK_BITS].get_or_init(|| {
+        (0..SYMBOL_CHUNK_SIZE)
+            .map(|_| InternSlot::new())
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    });
+    &chunk[id & SYMBOL_CHUNK_MASK]
+}
+
+fn symbol_slot(id: usize) -> Option<&'static InternSlot<String>> {
+    let chunk = SYMBOL_SLOTS.get(id >> SYMBOL_CHUNK_BITS)?.get()?;
+    Some(&chunk[id & SYMBOL_CHUNK_MASK])
+}
+
 struct StringInterner {
-    map: HashMap<&'static str, Symbol>,
+    map: HashMap<&'static str, u32>,
+    /// Reference count per slot id. `0` means "not owned by a file": ad-hoc interns stay in
+    /// the map but are never reclaimed automatically.
+    refs: Vec<u32>,
+    free: Vec<u32>,
+    /// Ids whose count reached zero while a summary was being parsed/deserialized but not
+    /// yet retained; drained once no such summary can still hold a handle.
+    pending: Vec<u32>,
 }
 
 static STRING_INTERNER: OnceLock<RwLock<StringInterner>> = OnceLock::new();
@@ -40,43 +88,116 @@ fn string_interner() -> &'static RwLock<StringInterner> {
     STRING_INTERNER.get_or_init(|| {
         RwLock::new(StringInterner {
             map: HashMap::new(),
+            refs: Vec::new(),
+            free: Vec::new(),
+            pending: Vec::new(),
         })
     })
 }
 
+/// Counts summaries that are parsed (or deserialized) but not yet retained. Slots are not
+/// reclaimed while this is non-zero, so an in-flight summary can always register safely.
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// RAII guard for the window between interning a summary's strings and retaining them in
+/// the index. `knav-index` holds one around every parse/deserialize + retain pair.
+pub struct InternGuard(());
+
+impl InternGuard {
+    pub fn begin() -> Self {
+        IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
+        Self(())
+    }
+}
+
+impl Drop for InternGuard {
+    fn drop(&mut self) {
+        if IN_FLIGHT.fetch_sub(1, Ordering::AcqRel) == 1 {
+            drain_pending_symbols();
+            drain_pending_chains();
+        }
+    }
+}
+
+fn reclaim_symbol_locked(it: &mut StringInterner, id: u32) {
+    let Some(slot) = symbol_slot(id as usize) else {
+        return;
+    };
+    let raw = slot.ptr.swap(ptr::null_mut(), Ordering::AcqRel);
+    if raw.is_null() {
+        return;
+    }
+    // SAFETY: the slot exclusively owned this allocation and `id` has no references left.
+    let boxed = unsafe { Box::from_raw(raw) };
+    let key: &str = boxed.as_str();
+    it.map.remove(key);
+    drop(boxed);
+    it.free.push(id);
+}
+
+fn drain_pending_symbols() {
+    let mut guard = string_interner().write().unwrap_or_else(|e| e.into_inner());
+    let pending = std::mem::take(&mut guard.pending);
+    for id in pending {
+        if guard.refs.get(id as usize).copied() == Some(0) {
+            reclaim_symbol_locked(&mut guard, id);
+        }
+    }
+}
+
 impl Symbol {
+    fn from_id(id: u32) -> Self {
+        Self(NonZeroU32::new(id + 1).unwrap())
+    }
+
+    /// Sentinel returned when the live-name capacity is exhausted: it has no backing string
+    /// (`as_str` yields `""`), so interning can never index past the slot table.
+    fn overflow() -> Self {
+        Self(NonZeroU32::new(u32::MAX).unwrap())
+    }
+
     pub fn intern(s: &str) -> Self {
         {
             let guard = string_interner().read().unwrap_or_else(|e| e.into_inner());
-            if let Some(&sym) = guard.map.get(s) {
-                return sym;
+            if let Some(&id) = guard.map.get(s) {
+                return Self::from_id(id);
             }
         }
         let mut guard = string_interner().write().unwrap_or_else(|e| e.into_inner());
-        if let Some(&sym) = guard.map.get(s) {
-            return sym;
+        if let Some(&id) = guard.map.get(s) {
+            return Self::from_id(id);
         }
-        let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
-        let id = guard.map.len();
-        let chunk = SYMBOL_CHUNKS[id >> SYMBOL_CHUNK_BITS].get_or_init(|| {
-            (0..SYMBOL_CHUNK_SIZE)
-                .map(|_| OnceLock::new())
-                .collect::<Vec<_>>()
-                .into_boxed_slice()
-        });
-        let _ = chunk[id & (SYMBOL_CHUNK_SIZE - 1)].set(leaked);
-        let sym = Symbol(NonZeroU32::new(id as u32 + 1).unwrap());
-        guard.map.insert(leaked, sym);
-        sym
+        let id = if let Some(id) = guard.free.pop() {
+            id
+        } else {
+            if guard.refs.len() >= SYMBOL_CAPACITY {
+                return Self::overflow();
+            }
+            guard.refs.push(0);
+            (guard.refs.len() - 1) as u32
+        };
+        let raw = Box::into_raw(Box::new(s.to_owned()));
+        let slot = alloc_symbol_slot(id as usize);
+        debug_assert!(slot.ptr.load(Ordering::Relaxed).is_null());
+        slot.ptr.store(raw, Ordering::Release);
+        // SAFETY: the allocation lives until the slot is reclaimed.
+        let key: &'static str = unsafe { (*raw).as_str() };
+        guard.map.insert(key, id);
+        guard.refs[id as usize] = 0;
+        Self::from_id(id)
     }
 
     pub fn as_str(self) -> &'static str {
         let id = (self.0.get() - 1) as usize;
-        SYMBOL_CHUNKS[id >> SYMBOL_CHUNK_BITS]
-            .get()
-            .and_then(|chunk| chunk[id & (SYMBOL_CHUNK_SIZE - 1)].get())
-            .copied()
-            .unwrap_or("")
+        let Some(slot) = symbol_slot(id) else {
+            return "";
+        };
+        let raw = slot.ptr.load(Ordering::Acquire);
+        if raw.is_null() {
+            return "";
+        }
+        // SAFETY: the slot keeps the allocation alive until every file reference is gone.
+        unsafe { (*raw).as_str() }
     }
 }
 
@@ -197,6 +318,45 @@ impl<'de> Deserialize<'de> for Symbol {
     }
 }
 
+/// Number of identifier strings currently held by the process-global interner.
+#[doc(hidden)]
+pub fn interned_symbol_count() -> usize {
+    string_interner()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .map
+        .len()
+}
+
+/// Number of identifier strings starting with `prefix` that are still owned by at least
+/// one index file. Unlike [`interned_symbol_count_with_prefix`] this ignores entries whose
+/// reclamation is deferred behind an in-flight parse, so it is deterministic.
+#[doc(hidden)]
+pub fn file_owned_symbol_count_with_prefix(prefix: &str) -> usize {
+    let guard = string_interner().read().unwrap_or_else(|e| e.into_inner());
+    guard
+        .map
+        .iter()
+        .filter(|(k, id)| {
+            k.starts_with(prefix) && guard.refs.get(**id as usize).copied().unwrap_or(0) > 0
+        })
+        .count()
+}
+
+/// Number of identifier strings starting with `prefix` currently held by the interner.
+/// Tests use a unique prefix so they measure only their own entries even when the suite
+/// runs in parallel.
+#[doc(hidden)]
+pub fn interned_symbol_count_with_prefix(prefix: &str) -> usize {
+    string_interner()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .map
+        .keys()
+        .filter(|k| k.starts_with(prefix))
+        .count()
+}
+
 // ---------------------------------------------------------------------------
 // Interned qualifier chains
 // ---------------------------------------------------------------------------
@@ -207,9 +367,30 @@ impl<'de> Deserialize<'de> for Symbol {
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct QualifierChain(Option<NonZeroU32>);
 
+static CHAIN_SLOTS: [OnceLock<Box<[InternSlot<Vec<String>>]>>; SYMBOL_MAX_CHUNKS] =
+    [const { OnceLock::new() }; SYMBOL_MAX_CHUNKS];
+
+fn alloc_chain_slot(id: usize) -> &'static InternSlot<Vec<String>> {
+    debug_assert!(id < SYMBOL_CAPACITY);
+    let chunk = CHAIN_SLOTS[id >> SYMBOL_CHUNK_BITS].get_or_init(|| {
+        (0..SYMBOL_CHUNK_SIZE)
+            .map(|_| InternSlot::new())
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    });
+    &chunk[id & SYMBOL_CHUNK_MASK]
+}
+
+fn chain_slot(id: usize) -> Option<&'static InternSlot<Vec<String>>> {
+    let chunk = CHAIN_SLOTS.get(id >> SYMBOL_CHUNK_BITS)?.get()?;
+    Some(&chunk[id & SYMBOL_CHUNK_MASK])
+}
+
 struct ChainInterner {
     map: HashMap<&'static [String], u32>,
-    chains: Vec<&'static [String]>,
+    refs: Vec<u32>,
+    free: Vec<u32>,
+    pending: Vec<u32>,
 }
 
 static CHAIN_INTERNER: OnceLock<RwLock<ChainInterner>> = OnceLock::new();
@@ -218,9 +399,37 @@ fn chain_interner() -> &'static RwLock<ChainInterner> {
     CHAIN_INTERNER.get_or_init(|| {
         RwLock::new(ChainInterner {
             map: HashMap::new(),
-            chains: Vec::new(),
+            refs: Vec::new(),
+            free: Vec::new(),
+            pending: Vec::new(),
         })
     })
+}
+
+fn reclaim_chain_locked(it: &mut ChainInterner, id: u32) {
+    let Some(slot) = chain_slot(id as usize) else {
+        return;
+    };
+    let raw = slot.ptr.swap(ptr::null_mut(), Ordering::AcqRel);
+    if raw.is_null() {
+        return;
+    }
+    // SAFETY: the slot exclusively owned this allocation and `id` has no references left.
+    let boxed = unsafe { Box::from_raw(raw) };
+    let key: &[String] = boxed.as_slice();
+    it.map.remove(key);
+    drop(boxed);
+    it.free.push(id);
+}
+
+fn drain_pending_chains() {
+    let mut guard = chain_interner().write().unwrap_or_else(|e| e.into_inner());
+    let pending = std::mem::take(&mut guard.pending);
+    for id in pending {
+        if guard.refs.get(id as usize).copied() == Some(0) {
+            reclaim_chain_locked(&mut guard, id);
+        }
+    }
 }
 
 fn intern_chain(chain: Vec<String>) -> QualifierChain {
@@ -230,27 +439,51 @@ fn intern_chain(chain: Vec<String>) -> QualifierChain {
     {
         let guard = chain_interner().read().unwrap_or_else(|e| e.into_inner());
         if let Some(&id) = guard.map.get(chain.as_slice()) {
-            return QualifierChain(NonZeroU32::new(id));
+            return QualifierChain(NonZeroU32::new(id + 1));
         }
     }
     let mut guard = chain_interner().write().unwrap_or_else(|e| e.into_inner());
     if let Some(&id) = guard.map.get(chain.as_slice()) {
-        return QualifierChain(NonZeroU32::new(id));
+        return QualifierChain(NonZeroU32::new(id + 1));
     }
-    let leaked: &'static [String] = Box::leak(chain.into_boxed_slice());
-    let id = guard.chains.len() as u32 + 1;
-    guard.chains.push(leaked);
-    guard.map.insert(leaked, id);
-    QualifierChain(NonZeroU32::new(id))
+    let id = if let Some(id) = guard.free.pop() {
+        id
+    } else {
+        if guard.refs.len() >= SYMBOL_CAPACITY {
+            return QualifierChain(None);
+        }
+        guard.refs.push(0);
+        (guard.refs.len() - 1) as u32
+    };
+    let raw = Box::into_raw(Box::new(chain));
+    let slot = alloc_chain_slot(id as usize);
+    debug_assert!(slot.ptr.load(Ordering::Relaxed).is_null());
+    slot.ptr.store(raw, Ordering::Release);
+    // SAFETY: the allocation lives until the slot is reclaimed.
+    let key: &'static [String] = unsafe { (*raw).as_slice() };
+    guard.map.insert(key, id);
+    guard.refs[id as usize] = 0;
+    QualifierChain(NonZeroU32::new(id + 1))
 }
 
 impl QualifierChain {
+    fn id(self) -> Option<u32> {
+        self.0.map(|id| id.get() - 1)
+    }
+
     pub fn as_slice(&self) -> &'static [String] {
         match self.0 {
             None => &[],
             Some(id) => {
-                let guard = chain_interner().read().unwrap_or_else(|e| e.into_inner());
-                guard.chains[(id.get() - 1) as usize]
+                let Some(slot) = chain_slot((id.get() - 1) as usize) else {
+                    return &[];
+                };
+                let raw = slot.ptr.load(Ordering::Acquire);
+                if raw.is_null() {
+                    return &[];
+                }
+                // SAFETY: the slot keeps the allocation alive until every file reference is gone.
+                unsafe { (*raw).as_slice() }
             }
         }
     }
@@ -310,6 +543,154 @@ impl<'de> Deserialize<'de> for QualifierChain {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let v = Vec::<String>::deserialize(deserializer)?;
         Ok(v.into())
+    }
+}
+
+/// Number of qualifier chains currently held by the process-global interner.
+#[doc(hidden)]
+pub fn interned_chain_count() -> usize {
+    chain_interner()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .map
+        .len()
+}
+
+/// Number of qualifier chains whose first segment starts with `prefix` and that are still
+/// owned by at least one index file (see [`file_owned_symbol_count_with_prefix`]).
+#[doc(hidden)]
+pub fn file_owned_chain_count_with_prefix(prefix: &str) -> usize {
+    let guard = chain_interner().read().unwrap_or_else(|e| e.into_inner());
+    guard
+        .map
+        .iter()
+        .filter(|(c, id)| {
+            c.first().is_some_and(|s| s.starts_with(prefix))
+                && guard.refs.get(**id as usize).copied().unwrap_or(0) > 0
+        })
+        .count()
+}
+
+/// Number of interned qualifier chains whose first segment starts with `prefix`.
+#[doc(hidden)]
+pub fn interned_chain_count_with_prefix(prefix: &str) -> usize {
+    chain_interner()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .map
+        .keys()
+        .filter(|c| c.first().is_some_and(|s| s.starts_with(prefix)))
+        .count()
+}
+
+// ---------------------------------------------------------------------------
+// Per-file interner ownership
+// ---------------------------------------------------------------------------
+
+fn visit_init_hint_symbols(hint: &InitExprHint, f: &mut impl FnMut(Symbol)) {
+    match hint {
+        InitExprHint::LambdaParam { arg_name, .. } => {
+            if let Some(name) = arg_name {
+                f(*name);
+            }
+        }
+        InitExprHint::Delegated { inner } | InitExprHint::DestructuredComponent { inner, .. } => {
+            visit_init_hint_symbols(inner, f);
+        }
+        _ => {}
+    }
+}
+
+fn visit_summary(
+    summary: &ParsedFileSummary,
+    on_symbol: &mut impl FnMut(Symbol),
+    on_chain: &mut impl FnMut(QualifierChain),
+) {
+    for occ in &summary.occurrences {
+        on_symbol(occ.name);
+        on_chain(occ.qualifier_chain);
+        if let Some(callee) = occ.callee_hint {
+            on_symbol(callee);
+        }
+    }
+    for decl in &summary.decls {
+        if let Some(hint) = &decl.init_hint {
+            visit_init_hint_symbols(hint, on_symbol);
+        }
+    }
+    for local in &summary.locals {
+        if let Some(hint) = &local.init_hint {
+            visit_init_hint_symbols(hint, on_symbol);
+        }
+    }
+}
+
+/// Register one file's ownership of the symbols and qualifier chains in `summary`.
+/// Called exactly once per summary when it enters a `WorkspaceIndex`.
+pub fn retain_summary_symbols(summary: &ParsedFileSummary) {
+    let mut symbols = string_interner().write().unwrap_or_else(|e| e.into_inner());
+    let mut chains = chain_interner().write().unwrap_or_else(|e| e.into_inner());
+    visit_summary(
+        summary,
+        &mut |sym| {
+            let id = (sym.0.get() - 1) as usize;
+            if let Some(r) = symbols.refs.get_mut(id) {
+                *r = r.saturating_add(1);
+            }
+        },
+        &mut |chain| {
+            if let Some(id) = chain.id() {
+                if let Some(r) = chains.refs.get_mut(id as usize) {
+                    *r = r.saturating_add(1);
+                }
+            }
+        },
+    );
+}
+
+/// Drop one file's ownership of the symbols and qualifier chains in `summary`, recycling
+/// slots whose count reaches zero. Called exactly once when the summary leaves the index.
+pub fn release_summary_symbols(summary: &ParsedFileSummary) {
+    let mut symbols = string_interner().write().unwrap_or_else(|e| e.into_inner());
+    let mut chains = chain_interner().write().unwrap_or_else(|e| e.into_inner());
+    let mut dead_symbols: Vec<u32> = Vec::new();
+    let mut dead_chains: Vec<u32> = Vec::new();
+    visit_summary(
+        summary,
+        &mut |sym| {
+            let id = (sym.0.get() - 1) as usize;
+            if let Some(r) = symbols.refs.get_mut(id) {
+                *r = r.saturating_sub(1);
+                if *r == 0 {
+                    dead_symbols.push(id as u32);
+                }
+            }
+        },
+        &mut |chain| {
+            if let Some(id) = chain.id() {
+                if let Some(r) = chains.refs.get_mut(id as usize) {
+                    *r = r.saturating_sub(1);
+                    if *r == 0 {
+                        dead_chains.push(id);
+                    }
+                }
+            }
+        },
+    );
+    let defer = IN_FLIGHT.load(Ordering::Acquire) > 0;
+    for id in dead_symbols {
+        if defer {
+            symbols.pending.push(id);
+        } else {
+            reclaim_symbol_locked(&mut symbols, id);
+        }
+    }
+    for id in dead_chains {
+        if defer {
+            chains.pending.push(id);
+        } else {
+            reclaim_chain_locked(&mut chains, id);
+        }
     }
 }
 
@@ -636,5 +1017,23 @@ impl ParsedFileSummary {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #212: an id outside the slot table (the old fixed 1,048,576 cap) must read as `""`
+    /// instead of panicking on `SYMBOL_CHUNKS[id >> SYMBOL_CHUNK_BITS]`.
+    #[test]
+    fn out_of_range_ids_are_safe() {
+        let raw = SYMBOL_CAPACITY as u32 + 1;
+        let sym = Symbol(NonZeroU32::new(raw).unwrap());
+        assert_eq!(sym.as_str(), "");
+        assert_eq!(Symbol::overflow().as_str(), "");
+
+        let chain = QualifierChain(NonZeroU32::new(raw));
+        assert_eq!(chain.as_slice(), &[] as &[String]);
     }
 }
