@@ -2607,6 +2607,18 @@ fn resolve_unqualified_expr_inner(
             deferred_ext.get_or_insert(ResolvedTarget::WorkspaceDecl(best));
         }
     }
+    // Same-package binary facade members (top-level functions/properties from a library in
+    // the caller's own package) are in unqualified scope without an import, exactly like
+    // same-package workspace declarations (#282).
+    if let Some((bcls, bmem)) = pick_facade_member_best(
+        idx,
+        &file.summary.package,
+        &occ.name,
+        occ.arg_count,
+        arg_hints,
+    ) {
+        return Some(binary_member_target(bcls, bmem));
+    }
 
     // 5. Wildcard imports (`import com.example.core.*`)
     for imp in &file.summary.imports {
@@ -4318,6 +4330,13 @@ fn infer_root_segment_type(
                 return Some((ty, idx.decl(best).kind.is_type()));
             }
         }
+    }
+    if let Some((_, bmem)) = idx
+        .binary
+        .lookup_facade_member(&file.summary.package, seg)
+        .first()
+    {
+        return Some((TypeExpr::parse(&bmem.return_type), false));
     }
     for imp in &file.summary.imports {
         if !imp.is_wildcard {
@@ -8415,6 +8434,20 @@ fn resolve_binary_extension(
         }
     }
 
+    // Same-package binary facade extensions are in scope without an import (#282): ranked
+    // after explicit/wildcard imports, before the implicit stdlib default imports.
+    let hits = idx.binary.lookup_facade_member(&file.summary.package, name);
+    if let Some((bcls, bmem)) = pick_binary_ext(
+        idx,
+        &hits,
+        recv_names.as_deref(),
+        allow_companion_ext,
+        arg_count,
+        arg_hints,
+    ) {
+        return Some(binary_member_target(bcls, bmem));
+    }
+
     // Kotlin implicitly imports stdlib packages (`kotlin`, `kotlin.collections`, `kotlin.text`,
     // `kotlin.io`, `kotlin.ranges`, `kotlin.sequences`, ...) — check them in BOTH Strict and Lenient modes!
     if file.summary.language == knav_syntax::SourceLanguage::Kotlin {
@@ -10494,6 +10527,93 @@ fun probe() {
                 "a parenthesized lambda must bind cb positionally"
             ),
             other => panic!("expected pick(cb: (String) -> Unit, ...), got {other:?}"),
+        }
+    }
+
+    /// #282: a binary facade extension from the caller's own package is in scope without an
+    /// import, so Strict resolution (references/rename) must find it.
+    #[test]
+    fn same_package_binary_facade_extension_resolves_in_strict_mode() {
+        let src = r#"package com.ex
+
+fun use(w: Widget) {
+    w.ext()
+}
+"#;
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/com/ex/A.kt", src)]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class("com.ex.Widget", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class(
+                    "com.ex.HelpersKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "ext",
+                        true,
+                        Some("Widget"),
+                        &[],
+                        &[],
+                        "Int",
+                    )],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/com/ex/A.kt"))
+            .unwrap();
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "ext" && o.kind == OccKind::MemberCall)
+            .unwrap()
+            .clone();
+        match resolve_occurrence_with_mode(&idx, fid, &occ, ResolveMode::Strict) {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name, .. }) => {
+                assert_eq!(fqn, "com.ex.HelpersKt");
+                assert_eq!(member_name.as_deref(), Some("ext"));
+            }
+            other => panic!("same-package binary extension lost in Strict mode: {other:?}"),
+        }
+    }
+
+    /// #282: same-package binary facade top-level functions are in unqualified scope.
+    #[test]
+    fn same_package_binary_facade_function_resolves_in_strict_mode() {
+        let src = r#"package com.ex
+
+fun use() {
+    helper()
+}
+"#;
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/com/ex/A.kt", src)]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "com.ex.HelpersKt",
+                BinaryClassKind::FileFacade,
+                vec![mk_binary_member("helper", true, None, &[], &[], "Int")],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/com/ex/A.kt"))
+            .unwrap();
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "helper" && o.kind == OccKind::Call)
+            .unwrap()
+            .clone();
+        match resolve_occurrence_with_mode(&idx, fid, &occ, ResolveMode::Strict) {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name, .. }) => {
+                assert_eq!(fqn, "com.ex.HelpersKt");
+                assert_eq!(member_name.as_deref(), Some("helper"));
+            }
+            other => panic!("same-package binary function lost in Strict mode: {other:?}"),
         }
     }
 }
