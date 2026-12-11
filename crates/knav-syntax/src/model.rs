@@ -5,8 +5,8 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::ops::Deref;
 use std::ptr;
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 // ---------------------------------------------------------------------------
 // Interned identifier names
@@ -23,12 +23,35 @@ use std::sync::{OnceLock, RwLock};
 ///
 /// Slots are reference counted per indexed file: `knav-index` calls
 /// [`retain_summary_symbols`] when a file enters the index and [`release_summary_symbols`]
-/// when it is re-parsed or removed. A slot is recycled once the count reaches zero, so
-/// handles owned by live files stay stable, while [`Symbol::as_str`] on a stale handle (one
-/// whose owning file is gone) may observe another string. Ad-hoc interns that never enter an
-/// index are kept for the lifetime of the process.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// when it is re-parsed or removed. A slot index is recycled once the count reaches zero, but
+/// every handle also carries the slot generation it was created in. A stale handle therefore
+/// never observes the string of a later occupant: it resolves its own retired allocation,
+/// which is kept alive for the lifetime of the process. Ad-hoc interns that never enter an
+/// index are kept for the lifetime of the process as well.
+#[derive(Clone, Copy)]
 pub struct Symbol(NonZeroU32);
+
+/// A slot id is `SLOT_INDEX_BITS` wide; the remaining bits of a 4-byte handle carry the
+/// generation. Generation `0` is never used and the all-ones generation is the overflow
+/// sentinel, so a slot is retired permanently after `SLOT_MAX_GENERATION` reuses.
+const SLOT_INDEX_BITS: u32 = 22;
+const SLOT_INDEX_MASK: u32 = (1 << SLOT_INDEX_BITS) - 1;
+const SLOT_MAX_GENERATION: u32 = (1 << (32 - SLOT_INDEX_BITS)) - 2;
+const SLOT_RETIRED_GENERATION: u32 = (1 << (32 - SLOT_INDEX_BITS)) - 1;
+
+fn pack_slot(id: u32, generation: u32) -> NonZeroU32 {
+    debug_assert!(id <= SLOT_INDEX_MASK);
+    debug_assert!(generation >= 1 && generation <= SLOT_MAX_GENERATION);
+    NonZeroU32::new((generation << SLOT_INDEX_BITS) | id).unwrap()
+}
+
+fn unpack_slot(raw: u32) -> (u32, u32) {
+    (raw & SLOT_INDEX_MASK, raw >> SLOT_INDEX_BITS)
+}
+
+fn retired_key(id: u32, generation: u32) -> u64 {
+    ((id as u64) << 32) | generation as u64
+}
 
 const SYMBOL_CHUNK_BITS: usize = 12;
 const SYMBOL_CHUNK_SIZE: usize = 1 << SYMBOL_CHUNK_BITS;
@@ -38,19 +61,29 @@ const SYMBOL_CHUNK_MASK: usize = SYMBOL_CHUNK_SIZE - 1;
 const SYMBOL_MAX_CHUNKS: usize = 1024;
 const SYMBOL_CAPACITY: usize = SYMBOL_CHUNK_SIZE * SYMBOL_MAX_CHUNKS;
 
-/// One publish-once-then-recyclable pointer. Readers only ever perform one atomic load, so
-/// `as_str`/`as_slice` stay lock-free.
+/// One publish-once-then-recyclable pointer plus the generation of its current occupant.
+/// Readers only ever perform atomic loads, so `as_str`/`as_slice` stay lock-free on the
+/// current-generation fast path.
 struct InternSlot<T> {
     ptr: AtomicPtr<T>,
+    generation: AtomicU32,
 }
 
 impl<T> InternSlot<T> {
     const fn new() -> Self {
         Self {
             ptr: AtomicPtr::new(ptr::null_mut()),
+            generation: AtomicU32::new(1),
         }
     }
 }
+
+/// Retired allocations indexed by `(slot id, generation)`. Handles are `Copy` and untracked,
+/// so an allocation can never be proven unreachable; retiring it keeps every stale handle
+/// valid while the map entry and slot index are reclaimed. Entries are intentionally never
+/// removed.
+static RETIRED_SYMBOLS: OnceLock<Mutex<HashMap<u64, usize>>> = OnceLock::new();
+static RETIRED_CHAINS: OnceLock<Mutex<HashMap<u64, usize>>> = OnceLock::new();
 
 static SYMBOL_SLOTS: [OnceLock<Box<[InternSlot<String>]>>; SYMBOL_MAX_CHUNKS] =
     [const { OnceLock::new() }; SYMBOL_MAX_CHUNKS];
@@ -123,16 +156,43 @@ fn reclaim_symbol_locked(it: &mut StringInterner, id: u32) {
     let Some(slot) = symbol_slot(id as usize) else {
         return;
     };
-    let raw = slot.ptr.swap(ptr::null_mut(), Ordering::AcqRel);
+    let generation = slot.generation.load(Ordering::Acquire);
+    let raw = slot.ptr.load(Ordering::Acquire);
     if raw.is_null() {
         return;
     }
-    // SAFETY: the slot exclusively owned this allocation and `id` has no references left.
-    let boxed = unsafe { Box::from_raw(raw) };
-    let key: &str = boxed.as_str();
+    // Retire the allocation *before* clearing the slot: a concurrent reader that sees the
+    // null pointer must still be able to resolve this generation. Retired allocations are
+    // never freed, so stale `Copy` handles can never observe a later occupant.
+    let key: &'static str = unsafe { (*raw).as_str() };
+    retired_symbols()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(retired_key(id, generation), raw as usize);
+    slot.ptr.store(ptr::null_mut(), Ordering::Release);
     it.map.remove(key);
-    drop(boxed);
-    it.free.push(id);
+    if generation < SLOT_MAX_GENERATION {
+        slot.generation.store(generation + 1, Ordering::Release);
+        it.free.push(id);
+    } else {
+        // The handle generation field is exhausted: keep the slot retired forever rather
+        // than letting a stale handle alias a much later occupant.
+        slot.generation
+            .store(SLOT_RETIRED_GENERATION, Ordering::Release);
+    }
+}
+
+fn retired_symbols() -> &'static Mutex<HashMap<u64, usize>> {
+    RETIRED_SYMBOLS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn retired_symbol(id: u32, generation: u32) -> Option<&'static str> {
+    let ptr = *retired_symbols()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&retired_key(id, generation))?;
+    // SAFETY: retired allocations are never freed.
+    Some(unsafe { &*(ptr as *const String) }.as_str())
 }
 
 fn drain_pending_symbols() {
@@ -146,8 +206,18 @@ fn drain_pending_symbols() {
 }
 
 impl Symbol {
-    fn from_id(id: u32) -> Self {
-        Self(NonZeroU32::new(id + 1).unwrap())
+    fn from_slot(id: u32, generation: u32) -> Self {
+        Self(pack_slot(id, generation))
+    }
+
+    fn current(id: u32) -> Self {
+        let generation = symbol_slot(id as usize)
+            .map(|slot| slot.generation.load(Ordering::Acquire))
+            .unwrap_or(1);
+        if generation > SLOT_MAX_GENERATION {
+            return Self::overflow();
+        }
+        Self::from_slot(id, generation)
     }
 
     /// Sentinel returned when the live-name capacity is exhausted: it has no backing string
@@ -156,49 +226,80 @@ impl Symbol {
         Self(NonZeroU32::new(u32::MAX).unwrap())
     }
 
+    fn is_overflow(self) -> bool {
+        self.0.get() == u32::MAX
+    }
+
+    fn slot_id(self) -> Option<u32> {
+        if self.is_overflow() {
+            return None;
+        }
+        Some(unpack_slot(self.0.get()).0)
+    }
+
     pub fn intern(s: &str) -> Self {
         {
             let guard = string_interner().read().unwrap_or_else(|e| e.into_inner());
             if let Some(&id) = guard.map.get(s) {
-                return Self::from_id(id);
+                return Self::current(id);
             }
         }
         let mut guard = string_interner().write().unwrap_or_else(|e| e.into_inner());
-        if let Some(&id) = guard.map.get(s) {
-            return Self::from_id(id);
-        }
-        let id = if let Some(id) = guard.free.pop() {
-            id
-        } else {
-            if guard.refs.len() >= SYMBOL_CAPACITY {
-                return Self::overflow();
-            }
-            guard.refs.push(0);
-            (guard.refs.len() - 1) as u32
-        };
-        let raw = Box::into_raw(Box::new(s.to_owned()));
-        let slot = alloc_symbol_slot(id as usize);
-        debug_assert!(slot.ptr.load(Ordering::Relaxed).is_null());
-        slot.ptr.store(raw, Ordering::Release);
-        // SAFETY: the allocation lives until the slot is reclaimed.
-        let key: &'static str = unsafe { (*raw).as_str() };
-        guard.map.insert(key, id);
-        guard.refs[id as usize] = 0;
-        Self::from_id(id)
+        intern_symbol_locked(&mut guard, s)
     }
 
     pub fn as_str(self) -> &'static str {
-        let id = (self.0.get() - 1) as usize;
-        let Some(slot) = symbol_slot(id) else {
-            return "";
-        };
-        let raw = slot.ptr.load(Ordering::Acquire);
-        if raw.is_null() {
+        if self.is_overflow() {
             return "";
         }
-        // SAFETY: the slot keeps the allocation alive until every file reference is gone.
-        unsafe { (*raw).as_str() }
+        let (id, generation) = unpack_slot(self.0.get());
+        let Some(slot) = symbol_slot(id as usize) else {
+            return "";
+        };
+        // Seqlock-style read: the generation may change while the pointer is being replaced.
+        loop {
+            let before = slot.generation.load(Ordering::Acquire);
+            let raw = slot.ptr.load(Ordering::Acquire);
+            let after = slot.generation.load(Ordering::Acquire);
+            if before != after {
+                continue;
+            }
+            if before == generation {
+                if !raw.is_null() {
+                    // SAFETY: published allocations are never freed.
+                    return unsafe { (*raw).as_str() };
+                }
+            }
+            break;
+        }
+        retired_symbol(id, generation).unwrap_or("")
     }
+}
+
+fn intern_symbol_locked(it: &mut StringInterner, s: &str) -> Symbol {
+    if let Some(&id) = it.map.get(s) {
+        return Symbol::current(id);
+    }
+    let id = if let Some(id) = it.free.pop() {
+        id
+    } else {
+        if it.refs.len() >= SYMBOL_CAPACITY {
+            return Symbol::overflow();
+        }
+        it.refs.push(0);
+        (it.refs.len() - 1) as u32
+    };
+    let raw = Box::into_raw(Box::new(s.to_owned()));
+    let slot = alloc_symbol_slot(id as usize);
+    debug_assert!(slot.ptr.load(Ordering::Relaxed).is_null());
+    let generation = slot.generation.load(Ordering::Acquire);
+    debug_assert!(generation <= SLOT_MAX_GENERATION);
+    slot.ptr.store(raw, Ordering::Release);
+    // SAFETY: the allocation lives for the rest of the process.
+    let key: &'static str = unsafe { (*raw).as_str() };
+    it.map.insert(key, id);
+    it.refs[id as usize] = 0;
+    Symbol::from_slot(id, generation)
 }
 
 impl Default for Symbol {
@@ -244,6 +345,19 @@ impl fmt::Debug for Symbol {
         fmt::Debug::fmt(self.as_str(), f)
     }
 }
+
+impl PartialEq for Symbol {
+    fn eq(&self, other: &Self) -> bool {
+        if self.0 == other.0 {
+            return true;
+        }
+        // Different generations can still denote the same string (a stale handle versus a
+        // freshly interned one), and `Hash` is defined over the string, so compare the text.
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for Symbol {}
 
 impl PartialEq<str> for Symbol {
     fn eq(&self, other: &str) -> bool {
@@ -410,16 +524,39 @@ fn reclaim_chain_locked(it: &mut ChainInterner, id: u32) {
     let Some(slot) = chain_slot(id as usize) else {
         return;
     };
-    let raw = slot.ptr.swap(ptr::null_mut(), Ordering::AcqRel);
+    let generation = slot.generation.load(Ordering::Acquire);
+    let raw = slot.ptr.load(Ordering::Acquire);
     if raw.is_null() {
         return;
     }
-    // SAFETY: the slot exclusively owned this allocation and `id` has no references left.
-    let boxed = unsafe { Box::from_raw(raw) };
-    let key: &[String] = boxed.as_slice();
+    // See `reclaim_symbol_locked`: retire before clearing so stale handles stay resolvable.
+    let key: &'static [String] = unsafe { (*raw).as_slice() };
+    retired_chains()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(retired_key(id, generation), raw as usize);
+    slot.ptr.store(ptr::null_mut(), Ordering::Release);
     it.map.remove(key);
-    drop(boxed);
-    it.free.push(id);
+    if generation < SLOT_MAX_GENERATION {
+        slot.generation.store(generation + 1, Ordering::Release);
+        it.free.push(id);
+    } else {
+        slot.generation
+            .store(SLOT_RETIRED_GENERATION, Ordering::Release);
+    }
+}
+
+fn retired_chains() -> &'static Mutex<HashMap<u64, usize>> {
+    RETIRED_CHAINS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn retired_chain(id: u32, generation: u32) -> Option<&'static [String]> {
+    let ptr = *retired_chains()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&retired_key(id, generation))?;
+    // SAFETY: retired allocations are never freed.
+    Some(unsafe { &*(ptr as *const Vec<String>) }.as_slice())
 }
 
 fn drain_pending_chains() {
@@ -432,6 +569,22 @@ fn drain_pending_chains() {
     }
 }
 
+impl QualifierChain {
+    fn from_slot(id: u32, generation: u32) -> Self {
+        Self(Some(pack_slot(id, generation)))
+    }
+
+    fn current(id: u32) -> Self {
+        let generation = chain_slot(id as usize)
+            .map(|slot| slot.generation.load(Ordering::Acquire))
+            .unwrap_or(1);
+        if generation > SLOT_MAX_GENERATION {
+            return Self(None);
+        }
+        Self::from_slot(id, generation)
+    }
+}
+
 fn intern_chain(chain: Vec<String>) -> QualifierChain {
     if chain.is_empty() {
         return QualifierChain(None);
@@ -439,12 +592,12 @@ fn intern_chain(chain: Vec<String>) -> QualifierChain {
     {
         let guard = chain_interner().read().unwrap_or_else(|e| e.into_inner());
         if let Some(&id) = guard.map.get(chain.as_slice()) {
-            return QualifierChain(NonZeroU32::new(id + 1));
+            return QualifierChain::current(id);
         }
     }
     let mut guard = chain_interner().write().unwrap_or_else(|e| e.into_inner());
     if let Some(&id) = guard.map.get(chain.as_slice()) {
-        return QualifierChain(NonZeroU32::new(id + 1));
+        return QualifierChain::current(id);
     }
     let id = if let Some(id) = guard.free.pop() {
         id
@@ -458,34 +611,45 @@ fn intern_chain(chain: Vec<String>) -> QualifierChain {
     let raw = Box::into_raw(Box::new(chain));
     let slot = alloc_chain_slot(id as usize);
     debug_assert!(slot.ptr.load(Ordering::Relaxed).is_null());
+    let generation = slot.generation.load(Ordering::Acquire);
+    debug_assert!(generation <= SLOT_MAX_GENERATION);
     slot.ptr.store(raw, Ordering::Release);
-    // SAFETY: the allocation lives until the slot is reclaimed.
+    // SAFETY: the allocation lives for the rest of the process.
     let key: &'static [String] = unsafe { (*raw).as_slice() };
     guard.map.insert(key, id);
     guard.refs[id as usize] = 0;
-    QualifierChain(NonZeroU32::new(id + 1))
+    QualifierChain::from_slot(id, generation)
 }
 
 impl QualifierChain {
     fn id(self) -> Option<u32> {
-        self.0.map(|id| id.get() - 1)
+        self.0.map(|raw| unpack_slot(raw.get()).0)
     }
 
     pub fn as_slice(&self) -> &'static [String] {
-        match self.0 {
-            None => &[],
-            Some(id) => {
-                let Some(slot) = chain_slot((id.get() - 1) as usize) else {
-                    return &[];
-                };
-                let raw = slot.ptr.load(Ordering::Acquire);
-                if raw.is_null() {
-                    return &[];
-                }
-                // SAFETY: the slot keeps the allocation alive until every file reference is gone.
-                unsafe { (*raw).as_slice() }
+        let Some(raw_handle) = self.0 else {
+            return &[];
+        };
+        let (id, generation) = unpack_slot(raw_handle.get());
+        let Some(slot) = chain_slot(id as usize) else {
+            return &[];
+        };
+        loop {
+            let before = slot.generation.load(Ordering::Acquire);
+            let raw = slot.ptr.load(Ordering::Acquire);
+            let after = slot.generation.load(Ordering::Acquire);
+            if before != after {
+                continue;
             }
+            if before == generation {
+                if !raw.is_null() {
+                    // SAFETY: published allocations are never freed.
+                    return unsafe { (*raw).as_slice() };
+                }
+            }
+            break;
         }
+        retired_chain(id, generation).unwrap_or(&[])
     }
 
     /// Append a segment, re-interning the resulting chain (used by inference helpers).
@@ -633,9 +797,10 @@ pub fn retain_summary_symbols(summary: &ParsedFileSummary) {
     visit_summary(
         summary,
         &mut |sym| {
-            let id = (sym.0.get() - 1) as usize;
-            if let Some(r) = symbols.refs.get_mut(id) {
-                *r = r.saturating_add(1);
+            if let Some(id) = sym.slot_id() {
+                if let Some(r) = symbols.refs.get_mut(id as usize) {
+                    *r = r.saturating_add(1);
+                }
             }
         },
         &mut |chain| {
@@ -658,11 +823,12 @@ pub fn release_summary_symbols(summary: &ParsedFileSummary) {
     visit_summary(
         summary,
         &mut |sym| {
-            let id = (sym.0.get() - 1) as usize;
-            if let Some(r) = symbols.refs.get_mut(id) {
-                *r = r.saturating_sub(1);
-                if *r == 0 {
-                    dead_symbols.push(id as u32);
+            if let Some(id) = sym.slot_id() {
+                if let Some(r) = symbols.refs.get_mut(id as usize) {
+                    *r = r.saturating_sub(1);
+                    if *r == 0 {
+                        dead_symbols.push(id);
+                    }
                 }
             }
         },
@@ -1024,11 +1190,11 @@ impl ParsedFileSummary {
 mod tests {
     use super::*;
 
-    /// #212: an id outside the slot table (the old fixed 1,048,576 cap) must read as `""`
-    /// instead of panicking on `SYMBOL_CHUNKS[id >> SYMBOL_CHUNK_BITS]`.
+    /// A handle whose slot/generation has no live or retired allocation must read as `""`
+    /// instead of panicking or dereferencing a null pointer.
     #[test]
-    fn out_of_range_ids_are_safe() {
-        let raw = SYMBOL_CAPACITY as u32 + 1;
+    fn unbacked_handles_are_safe() {
+        let raw = (SLOT_RETIRED_GENERATION << SLOT_INDEX_BITS) | 7;
         let sym = Symbol(NonZeroU32::new(raw).unwrap());
         assert_eq!(sym.as_str(), "");
         assert_eq!(Symbol::overflow().as_str(), "");
