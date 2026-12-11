@@ -29,6 +29,44 @@ pub struct SourceSet {
     pub source_dirs: Vec<PathBuf>,
     pub generated_dirs: Vec<PathBuf>,
     pub resource_dirs: Vec<PathBuf>,
+    /// Direct `dependsOn` parents in Kotlin's source-set hierarchy (`androidMain` ->
+    /// `jvmCommonMain` -> `commonMain`). Empty for non-KMP sets. `serde(default)` keeps
+    /// older `.knav/project.json` models readable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+}
+
+/// Minimum number of `dependsOn` hops from `from` to `to` inside one module's KMP
+/// source-set hierarchy. `Some(0)` for the same set, `None` when `to` is not an ancestor
+/// of `from` (unrelated platform siblings, or a descendant direction).
+pub fn source_set_distance(source_sets: &[SourceSet], from: &str, to: &str) -> Option<usize> {
+    if from == to {
+        return Some(0);
+    }
+    let by_name: FxHashMap<&str, &SourceSet> =
+        source_sets.iter().map(|s| (s.name.as_str(), s)).collect();
+    let mut seen: FxHashSet<&str> = FxHashSet::default();
+    let mut frontier: Vec<(&str, usize)> = vec![(from, 0)];
+    seen.insert(from);
+    while !frontier.is_empty() {
+        let mut next: Vec<(&str, usize)> = Vec::new();
+        for (name, dist) in frontier {
+            let Some(set) = by_name.get(name) else {
+                continue;
+            };
+            for parent in &set.depends_on {
+                let parent = parent.as_str();
+                if parent == to {
+                    return Some(dist + 1);
+                }
+                if seen.insert(parent) {
+                    next.push((parent, dist + 1));
+                }
+            }
+        }
+        frontier = next;
+    }
+    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -200,6 +238,12 @@ pub fn normalize_build_config_type(ty: Option<&str>) -> String {
 }
 
 impl ModuleInfo {
+    /// Minimum `dependsOn` hops between two KMP source sets in this module (see
+    /// [`source_set_distance`]).
+    pub fn source_set_distance(&self, from: &str, to: &str) -> Option<usize> {
+        source_set_distance(&self.source_sets, from, to)
+    }
+
     /// Members of the synthesized `BuildConfig` class: AGP built-ins first, then custom fields.
     /// A custom field that shadows a built-in keeps the built-in's type and is not duplicated.
     pub fn build_config_members(&self) -> Vec<(String, String)> {

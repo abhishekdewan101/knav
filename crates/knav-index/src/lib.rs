@@ -3266,6 +3266,7 @@ mod tests {
                 source_dirs: vec![src.to_path_buf()],
                 generated_dirs: Vec::new(),
                 resource_dirs: Vec::new(),
+                depends_on: Vec::new(),
             }],
             deps: Vec::new(),
             libraries: Vec::new(),

@@ -60,6 +60,8 @@ struct JsonSourceSet {
     #[serde(default)]
     resource_directories: Vec<String>,
     #[serde(default)]
+    depends_on: Vec<String>,
+    #[serde(default)]
     module_dependencies: Vec<JsonModuleDep>,
     #[serde(default)]
     libraries: Vec<JsonLibrary>,
@@ -189,6 +191,7 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
                     .filter(|p| p.is_dir())
                     .collect(),
                 resource_dirs: res_dirs,
+                depends_on: jss.depends_on,
             });
         }
 

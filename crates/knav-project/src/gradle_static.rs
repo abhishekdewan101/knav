@@ -1702,6 +1702,7 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
             source_dirs: Vec::new(),
             generated_dirs: Vec::new(),
             resource_dirs: Vec::new(),
+            depends_on: Vec::new(),
         })
     }
 
@@ -1921,6 +1922,31 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
                     add_source_dir(&mut by_name, kind, &name, dir);
                 }
             }
+            // Preserve Kotlin's hierarchical source-set structure (#357). Explicit
+            // `dependsOn(...)` links are authoritative; `applyDefaultHierarchyTemplate()`
+            // adds the standard KMP hierarchy for known source-set names.
+            for (child, parent) in declared_source_set_depends_on(&text) {
+                if let Some(set) = by_name.get_mut(&child) {
+                    set.depends_on.push(parent);
+                }
+            }
+            if text.contains("applyDefaultHierarchyTemplate") {
+                let existing: FxHashSet<String> = by_name.keys().cloned().collect();
+                for name in existing.iter() {
+                    let mut parent = default_kmp_parent(name);
+                    while let Some(p) = parent {
+                        if existing.contains(p) {
+                            by_name
+                                .get_mut(name)
+                                .expect("existing set")
+                                .depends_on
+                                .push(p.to_string());
+                            break;
+                        }
+                        parent = default_kmp_parent(p);
+                    }
+                }
+            }
         }
     }
 
@@ -1964,6 +1990,7 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
     }
 
     let mut out: Vec<SourceSet> = by_name.into_values().collect();
+    let known: FxHashSet<String> = out.iter().map(|s| s.name.clone()).collect();
     for ss in &mut out {
         ss.source_dirs.sort();
         ss.source_dirs.dedup();
@@ -1971,6 +1998,9 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
         ss.generated_dirs.dedup();
         ss.resource_dirs.sort();
         ss.resource_dirs.dedup();
+        ss.depends_on.retain(|p| p != &ss.name && known.contains(p));
+        ss.depends_on.sort();
+        ss.depends_on.dedup();
     }
     out.sort_by(|a, b| {
         source_set_kind_rank(a.kind)
@@ -2232,6 +2262,191 @@ fn string_literals(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Explicit `dependsOn(...)` links between KMP source sets, as `(child, parent)` pairs.
+/// Handles `jvmMain { dependsOn(jvmCommonMain) }`, `jvmMain.dependsOn("commonMain")`,
+/// `val jvmCommonMain by creating { dependsOn(commonMain) }` and comma-separated parents.
+fn declared_source_set_depends_on(text: &str) -> Vec<(String, String)> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r#"dependsOn\s*\("#).unwrap());
+    let blocks = named_brace_blocks(text);
+    let structural = |name: &str| {
+        matches!(
+            name,
+            "sourceSets" | "kotlin" | "java" | "dependencies" | "compilations" | "android"
+        )
+    };
+    let mut out = Vec::new();
+    for m in re.find_iter(text) {
+        let pos = m.start();
+        let args_start = m.end();
+        let Some(args_end) = matching_paren(text, args_start) else {
+            continue;
+        };
+        let receiver = receiver_chain_before(text, pos);
+        let child = source_set_name_from_receiver(receiver)
+            .or_else(|| last_identifier_before_dot(receiver))
+            .or_else(|| val_by_source_set_before(text, pos))
+            .or_else(|| {
+                let mut containing: Vec<&(String, usize, usize)> = blocks
+                    .iter()
+                    .filter(|(_, open, close)| *open < pos && pos < *close)
+                    .collect();
+                containing.sort_by_key(|(_, open, close)| close - open);
+                containing
+                    .iter()
+                    .map(|(n, _, _)| n.as_str())
+                    .find(|n| !structural(n) && !n.is_empty())
+                    .map(str::to_string)
+            });
+        let Some(child) = child else {
+            continue;
+        };
+        for parent in depends_on_args(&text[args_start..args_end]) {
+            out.push((child.clone(), parent));
+        }
+    }
+    out
+}
+
+/// Trailing identifier of a `foo.bar.` receiver chain (`jvmMain.` in
+/// `jvmMain.dependsOn(...)`).
+fn last_identifier_before_dot(receiver: &str) -> Option<String> {
+    let trimmed = receiver.trim_end().strip_suffix('.')?.trim_end();
+    let ident = trimmed
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .next()
+        .unwrap_or("");
+    (!ident.is_empty()).then(|| ident.to_string())
+}
+
+/// Source set declared as `val <name> by getting/creating/registering { ... }` enclosing
+/// `pos` (the `named_brace_blocks` name is the accessor, not the source set).
+fn val_by_source_set_before(text: &str, pos: usize) -> Option<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"val\s+([A-Za-z_][A-Za-z0-9_]*)\s+by\s+(?:getting|creating|registering)")
+            .unwrap()
+    });
+    let mut enclosing = None;
+    for cap in re.captures_iter(&text[..pos]) {
+        let after = cap.get(0).map(|m| m.end()).unwrap_or(pos);
+        let Some(open) = text[after..pos].find('{').map(|i| after + i) else {
+            continue;
+        };
+        if brace_contains(text, open, pos) {
+            enclosing = Some(cap[1].to_string());
+        }
+    }
+    enclosing
+}
+
+/// True when `pos` lies inside the `{...}` block opened at `open`.
+fn brace_contains(text: &str, open: usize, pos: usize) -> bool {
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < pos {
+        let c = text[i..].chars().next().unwrap_or(' ');
+        if c == '"' || c == '\'' {
+            i = skip_string_literal(text, i);
+            continue;
+        }
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += c.len_utf8();
+    }
+    depth > 0
+}
+
+/// Source-set names passed to `dependsOn(...)`: string literals, bare identifiers and
+/// `someMain.get()` accessors. Unrelated expressions are ignored.
+fn depends_on_args(args: &str) -> Vec<String> {
+    let mut out = string_literals(args);
+    for part in split_top_level_commas(args) {
+        let mut expr = part.trim();
+        if expr.is_empty() || expr.contains('"') || expr.contains('\'') {
+            continue;
+        }
+        for suffix in [".get()", ".get", "!!"] {
+            if let Some(stripped) = expr.strip_suffix(suffix) {
+                expr = stripped.trim_end();
+            }
+        }
+        if expr.contains('(') || expr.contains(')') {
+            continue;
+        }
+        let ident = expr
+            .split('.')
+            .next_back()
+            .unwrap_or("")
+            .trim();
+        if looks_like_source_set_name(ident) {
+            out.push(ident.to_string());
+        }
+    }
+    out
+}
+
+fn split_top_level_commas(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                i = skip_string_literal(text, i);
+                continue;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                out.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(&text[start..]);
+    out
+}
+
+fn looks_like_source_set_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !name.is_empty()
+        && (lower.starts_with("common")
+            || lower.ends_with("main")
+            || lower.ends_with("test")
+            || lower.ends_with("testfixtures"))
+}
+
+/// Parent of a source set in Kotlin's default KMP hierarchy template. Only consulted when
+/// the build script calls `applyDefaultHierarchyTemplate()`.
+fn default_kmp_parent(name: &str) -> Option<&'static str> {
+    match name {
+        "androidMain" => Some("jvmMain"),
+        "jvmMain" | "jsMain" | "wasmJsMain" | "wasmWasiMain" => Some("commonMain"),
+        "nativeMain" => Some("commonMain"),
+        "appleMain" => Some("nativeMain"),
+        "iosMain" | "macosMain" | "tvosMain" | "watchosMain" => Some("appleMain"),
+        "linuxMain" | "mingwMain" | "androidNativeMain" => Some("nativeMain"),
+        "iosArm64Main" | "iosArm32Main" | "iosX64Main" | "iosSimulatorArm64Main" => {
+            Some("iosMain")
+        }
+        "macosArm64Main" | "macosX64Main" => Some("macosMain"),
+        "tvosArm64Main" | "tvosX64Main" | "tvosSimulatorArm64Main" => Some("tvosMain"),
+        "watchosArm32Main" | "watchosArm64Main" | "watchosX64Main"
+        | "watchosSimulatorArm64Main" | "watchosDeviceArm64Main" => Some("watchosMain"),
+        "linuxX64Main" | "linuxArm64Main" => Some("linuxMain"),
+        "mingwX64Main" => Some("mingwMain"),
+        _ => None,
+    }
 }
 
 fn classify_source_set(name: &str) -> SourceSetKind {
@@ -3488,6 +3703,7 @@ fn regex_manifest_pkg() -> &'static Regex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source_set_distance;
     use tempfile::tempdir;
 
     /// Run `parse_module` with minimal lookup tables and return the module plus its external
@@ -4203,6 +4419,96 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
             fixtures.contains(&module.join("jvm/testFixtures")),
             "jvm/testFixtures: {fixtures:?}"
         );
+    }
+
+    /// #357: intermediate KMP source sets must keep their `dependsOn` parents instead of
+    /// being flattened to Main/Test, so an `actual` in `jvmCommonMain` stays reachable (and
+    /// nearer) from `androidMain` than the `commonMain` `expect`.
+    #[test]
+    fn kmp_intermediate_source_sets_preserve_depends_on_hierarchy() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        for p in [
+            "src/commonMain/kotlin/Expect.kt",
+            "src/jvmCommonMain/kotlin/Actual.kt",
+            "src/jvmMain/kotlin/Jvm.kt",
+            "src/androidMain/kotlin/Use.kt",
+            "src/nonAndroidMain/kotlin/NonAndroid.kt",
+        ] {
+            let f = module.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(
+                f,
+                "expect class WeakReference<T : Any>(referred: T)\nactual typealias WeakReference<T> = java.lang.ref.WeakReference<T>\n",
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            kotlin {
+                sourceSets {
+                    val commonMain by getting
+                    val jvmCommonMain by creating { dependsOn(commonMain) }
+                    val nonAndroidMain by creating { dependsOn(commonMain) }
+                    val jvmMain by getting { dependsOn(jvmCommonMain) }
+                    val androidMain by getting { dependsOn(jvmCommonMain) }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+
+        let mut is_android = false;
+        let sets = discover_source_sets(module, &mut is_android);
+        let set = |name: &str| {
+            sets.iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("missing source set {name} in {:?}", sets.iter().map(|s| &s.name).collect::<Vec<_>>()))
+        };
+        assert_eq!(set("jvmCommonMain").depends_on, vec!["commonMain"]);
+        assert!(set("jvmMain").depends_on.contains(&"jvmCommonMain".to_string()));
+        assert!(set("androidMain").depends_on.contains(&"jvmCommonMain".to_string()));
+        assert_eq!(set("nonAndroidMain").depends_on, vec!["commonMain"]);
+
+        // Ancestor distance is what ranking needs: the intermediate actual is nearer to
+        // androidMain than the commonMain expect, and platform siblings stay unrelated.
+        assert_eq!(source_set_distance(&sets, "androidMain", "jvmCommonMain"), Some(1));
+        assert_eq!(source_set_distance(&sets, "androidMain", "commonMain"), Some(2));
+        assert_eq!(source_set_distance(&sets, "androidMain", "nonAndroidMain"), None);
+        assert_eq!(source_set_distance(&sets, "commonMain", "androidMain"), None);
+    }
+
+    /// `applyDefaultHierarchyTemplate()` encodes Kotlin's standard KMP hierarchy; the model
+    /// must keep those parent links instead of collapsing every set to `commonMain`.
+    #[test]
+    fn kmp_default_hierarchy_template_is_recorded() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        for p in [
+            "src/commonMain/kotlin/Common.kt",
+            "src/jvmMain/kotlin/Jvm.kt",
+            "src/androidMain/kotlin/Android.kt",
+            "src/appleMain/kotlin/Apple.kt",
+            "src/iosMain/kotlin/Ios.kt",
+            "src/iosArm64Main/kotlin/IosArm64.kt",
+        ] {
+            let f = module.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "class X").unwrap();
+        }
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            "kotlin { applyDefaultHierarchyTemplate() }",
+        )
+        .unwrap();
+
+        let mut is_android = false;
+        let sets = discover_source_sets(module, &mut is_android);
+        assert_eq!(source_set_distance(&sets, "androidMain", "jvmMain"), Some(1));
+        assert_eq!(source_set_distance(&sets, "androidMain", "commonMain"), Some(2));
+        assert_eq!(source_set_distance(&sets, "iosArm64Main", "commonMain"), Some(3));
+        assert_eq!(source_set_distance(&sets, "iosMain", "appleMain"), Some(1));
     }
 
     /// #301: Android product flavors / build types must stay distinct source sets instead of

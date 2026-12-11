@@ -195,6 +195,7 @@ pub fn discover_bazel(root: &Path) -> Result<WorkspaceModel> {
                 source_dirs: t.source_dirs.clone(),
                 generated_dirs: Vec::new(),
                 resource_dirs: t.resource_dirs.clone(),
+                depends_on: Vec::new(),
             });
         }
 
