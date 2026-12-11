@@ -1083,7 +1083,8 @@ fn resolve_cached_libraries_in(
             let mut resolved: Option<(String, PathBuf, Option<PathBuf>, PathBuf)> = None;
             if artifact_dir.is_dir() {
                 for (ver, vdir) in sorted_version_dirs(&artifact_dir, version_opt.as_deref()) {
-                    if let Some((bin_path, src_path)) = find_artifact_files(&vdir, &artifact_dir)
+                    if let Some((bin_path, src_path)) =
+                        find_artifact_files(&vdir, &artifact_dir, &ver)
                     {
                         resolved = Some((ver, bin_path, src_path, vdir));
                         break;
@@ -1842,6 +1843,7 @@ fn find_maven_artifact_files(
 fn find_artifact_files(
     version_dir: &Path,
     artifact_dir: &Path,
+    version: &str,
 ) -> Option<(PathBuf, Option<PathBuf>)> {
     let mut bin_jar: Option<PathBuf> = None;
     let mut bin_aar: Option<PathBuf> = None;
@@ -1889,9 +1891,14 @@ fn find_artifact_files(
     // otherwise use the regular `.jar`.
     let bin = bin_aar.or(bin_jar);
 
-    // If this version doesn't have `-sources.jar`, check sibling cached versions in descending SemVer order!
+    // If this version doesn't have `-sources.jar`, check sibling cached versions by distance
+    // to the selected binary version: exact first, then the nearest older version. A newer
+    // sources JAR must never be paired with an older binary (#317).
     if bin.is_some() && sources.is_none() {
-        'outer: for (_, vpath) in sorted_version_dirs(artifact_dir, None) {
+        'outer: for (sibling, vpath) in sorted_version_dirs(artifact_dir, Some(version)) {
+            if compare_versions(&sibling, version) == std::cmp::Ordering::Greater {
+                continue;
+            }
             if let Ok(hashes) = std::fs::read_dir(&vpath) {
                 for he in hashes.flatten() {
                     if let Ok(files) = std::fs::read_dir(he.path()) {
@@ -2412,6 +2419,63 @@ mod tests {
         let libs = resolve_cached_libraries_with_roots(&coords, &gradle, Some(&maven));
         assert_eq!(libs.len(), 1, "{libs:?}");
         assert!(libs[0].jar_path.starts_with(&gradle), "{libs:?}");
+    }
+
+    #[test]
+    fn sources_jar_matches_binary_version_and_is_never_newer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_zip(
+            &root.join("org.example/foo/1.0/h1/foo-1.0.jar"),
+            &[("org/example/Foo.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        // A newer cached version has only sources: it must not be paired with 1.0.
+        write_zip(
+            &root.join("org.example/foo/2.0/h2/foo-2.0-sources.jar"),
+            &[("org/example/Foo.kt", b"class Foo")],
+        );
+        let coords = vec![(
+            "org.example".to_string(),
+            "foo".to_string(),
+            Some("1.0".to_string()),
+        )];
+        let libs = resolve_cached_libraries_with_root(&coords, root);
+        assert_eq!(libs.len(), 1, "{libs:?}");
+        assert!(libs[0].jar_path.ends_with("foo-1.0.jar"));
+        assert_eq!(libs[0].sources_jar, None, "newer sources attached to 1.0");
+
+        // Exact version sources win when present.
+        write_zip(
+            &root.join("org.example/foo/1.0/h1/foo-1.0-sources.jar"),
+            &[("org/example/Foo.kt", b"class Foo")],
+        );
+        let libs = resolve_cached_libraries_with_root(&coords, root);
+        assert!(libs[0]
+            .sources_jar
+            .as_ref()
+            .is_some_and(|s| s.ends_with("foo-1.0-sources.jar")));
+
+        // Without exact sources, the nearest older version is used (never a newer one).
+        write_zip(
+            &root.join("org.example/foo/3.0/h4/foo-3.0.jar"),
+            &[("org/example/Foo.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        write_zip(
+            &root.join("org.example/foo/1.5/h3/foo-1.5-sources.jar"),
+            &[("org/example/Foo.kt", b"class Foo")],
+        );
+        let coords_2 = vec![(
+            "org.example".to_string(),
+            "foo".to_string(),
+            Some("3.0".to_string()),
+        )];
+        let libs = resolve_cached_libraries_with_root(&coords_2, root);
+        assert!(libs[0].jar_path.ends_with("foo-3.0.jar"));
+        assert!(libs[0]
+            .sources_jar
+            .as_ref()
+            .is_some_and(|s| s.ends_with("foo-2.0-sources.jar")),
+            "nearest older sources expected: {libs:?}");
     }
 
     #[test]
