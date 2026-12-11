@@ -223,3 +223,12 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   summaries release their symbols). One agent fabricated a commit and was discarded; the
   redo produced a verified commit. NIA 87.50; all 12 corpus repos + synth pass gate +
   ratchet (perf ratchet enabled).
+
+- 2026-12-10 (iteration 17 DONE, improvements-v20): re-sweep over references/members/
+  types/calls filed #224-#234. Merged #224/#225/#226 (binary accessors + INSTANCE + label
+  shadowing in references), #227/#228 (local and implicit-receiver member extensions).
+  #234 (package segments as TypeRefs) was implemented then REVERTED: it lowered coil
+  completion top1 88.00 -> 84.75 on an unchanged sample (bisected; ratchet refused the
+  re-record) - issue kept open with evidence. The perf ratchet (enabled this loop) needed
+  an absolute noise floor (1 ms latency / 50 ms index) after sub-ms hover jitter failed it;
+  measurement fixed, not the factor. Still queued: #229-#233. Baselines re-recorded.
