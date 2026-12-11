@@ -8730,7 +8730,13 @@ fn lambda_call_arg_hints<'a>(
 }
 
 /// Bind a callee's own type parameters from positional/named argument hints.
+#[allow(clippy::too_many_arguments)]
 fn bind_type_params_from_hints(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    depth: u8,
     type_params: &[String],
     param_types: &[String],
     param_names: &[String],
@@ -8750,15 +8756,118 @@ fn bind_type_params_from_hints(
         let Some(pt) = param_types.get(pi) else {
             continue;
         };
-        let ArgTypeHint::Type(h) = hint.value() else {
+        // Navigation/chain arguments (`items = state.topics`) are resolved like any other
+        // expression before binding, not just literal type hints (#351).
+        let hint_ty = match hint.value() {
+            ArgTypeHint::Type(h) => Some(TypeExpr::parse(h)),
+            ArgTypeHint::Chain { segments, at_byte } => infer_chain_type_with_mode(
+                idx, file_id, segments, *at_byte, enclosing, mode, depth,
+            ),
+            _ => None,
+        };
+        let Some(hint_ty) = hint_ty else {
             continue;
         };
-        for tp in type_params {
-            if type_mentions_param(pt, tp) && !mapping.iter().any(|(k, _)| k == tp) {
-                mapping.push((tp.clone(), h.clone()));
-            }
-        }
+        bind_type_params_from_pattern(&TypeExpr::parse(pt), &hint_ty, type_params, mapping);
     }
+}
+
+/// Structurally match a declared parameter pattern (`List<T>`, `Map<K, V>`, `T`) against an
+/// argument type, binding each mentioned type parameter to the corresponding argument.
+fn bind_type_params_from_pattern(
+    pattern: &TypeExpr,
+    actual: &TypeExpr,
+    type_params: &[String],
+    mapping: &mut Vec<(String, String)>,
+) {
+    let base = strip_variance(&pattern.base);
+    if base != pattern.base {
+        bind_type_params_from_pattern(&TypeExpr::parse(base), actual, type_params, mapping);
+        return;
+    }
+    if pattern.args.is_empty() {
+        if type_params.iter().any(|t| t == &pattern.base)
+            && !(actual.base == pattern.base && actual.args.is_empty())
+            && !mapping.iter().any(|(k, _)| k == &pattern.base)
+        {
+            mapping.push((pattern.base.clone(), actual.format()));
+        }
+        return;
+    }
+    if pattern.simple_base() != actual.simple_base() {
+        return;
+    }
+    for (pa, aa) in pattern.args.iter().zip(actual.args.iter()) {
+        bind_type_params_from_pattern(
+            &TypeExpr::parse(pa),
+            &TypeExpr::parse(aa),
+            type_params,
+            mapping,
+        );
+    }
+}
+
+/// How well a binary overload's parameter patterns match the call's argument hints: a
+/// positive score for each structural match, negative for a concrete mismatch. Used to pick
+/// between same-name overloads when the lambda's parameter type depends on them (#351).
+fn binary_overload_match_score(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    m: &knav_binary::BinaryMember,
+    hints: &[ArgTypeHint],
+) -> i32 {
+    let param_types: Vec<String> = m.param_types().iter().map(|t| t.to_string()).collect();
+    let param_names: Vec<String> = m.param_names().iter().map(|n| n.to_string()).collect();
+    let mut score = 0i32;
+    let mut next = 0usize;
+    for hint in hints {
+        let pi = if let Some(name) = hint.name() {
+            param_names.iter().position(|n| n == name)
+        } else {
+            let p = next;
+            next += 1;
+            Some(p)
+        };
+        let Some(pi) = pi else { continue };
+        let Some(pt) = param_types.get(pi) else { continue };
+        let hint_ty = match hint.value() {
+            ArgTypeHint::Type(h) => Some(TypeExpr::parse(h)),
+            ArgTypeHint::Chain { segments, at_byte } => infer_chain_type_with_mode(
+                idx, file_id, segments, *at_byte, enclosing, mode, 0,
+            ),
+            _ => None,
+        };
+        let Some(hint_ty) = hint_ty else { continue };
+        score += pattern_match_score(&TypeExpr::parse(pt), &hint_ty);
+    }
+    score
+}
+
+fn pattern_match_score(pattern: &TypeExpr, actual: &TypeExpr) -> i32 {
+    let base = strip_variance(&pattern.base);
+    if base != pattern.base {
+        return pattern_match_score(&TypeExpr::parse(base), actual);
+    }
+    if pattern.args.is_empty() {
+        // A type parameter matches anything; a concrete name must agree with the argument.
+        if is_simple_type_param(&pattern.base)
+            || pattern.simple_base() == actual.simple_base()
+        {
+            return 1;
+        }
+        return -1;
+    }
+    if pattern.simple_base() != actual.simple_base() {
+        return -1;
+    }
+    pattern
+        .args
+        .iter()
+        .zip(actual.args.iter())
+        .map(|(p, a)| pattern_match_score(&TypeExpr::parse(p), &TypeExpr::parse(a)))
+        .sum()
 }
 
 /// The type of a lambda's `param_index`-th value parameter for a resolved callee, substituting
@@ -8794,6 +8903,11 @@ fn lambda_param_type_for_target(
                 d.params.iter().map(|p| p.name.clone()).collect();
             let mut mapping = Vec::new();
             bind_type_params_from_hints(
+                idx,
+                file_id,
+                enclosing,
+                mode,
+                0,
                 &d.type_params,
                 &param_types,
                 &param_names,
@@ -8813,7 +8927,24 @@ fn lambda_param_type_for_target(
                 .members
                 .iter()
                 .filter(|m| &*m.name == mn && m.is_method())
-                .min_by_key(|m| (binary_arity_penalty(m, None), m.param_types().len()))?;
+                // A named argument identifies its parameter, so prefer the overload that
+                // actually has it (and a parameter at the positional index): `items(items = ..., key = {})`
+                // must not bind `key` to the `items(count: Int, ...)` overload (#351).
+                .min_by_key(|m| {
+                    (
+                        // Prefer the overload whose parameter patterns actually match the
+                        // argument expressions (`items = List<Element>` rules out `items(count: Int)`).
+                        -binary_overload_match_score(
+                            idx, file_id, enclosing, mode, m, hints,
+                        ),
+                        arg_name.map_or(0u8, |n| {
+                            u8::from(!m.param_names().iter().any(|p| &**p == n))
+                        }),
+                        arg_index.map_or(0u8, |i| u8::from(i >= m.param_types().len())),
+                        binary_arity_penalty(m, None),
+                        m.param_types().len(),
+                    )
+                })?;
             let pty = select_binary_lambda_param_type(m, arg_index, arg_name)?;
             let mut mapping: Vec<(String, String)> = Vec::new();
             if let Some(recv) = recv {
@@ -8838,6 +8969,11 @@ fn lambda_param_type_for_target(
             let param_names: Vec<String> =
                 m.param_names().iter().map(|t| t.to_string()).collect();
             bind_type_params_from_hints(
+                idx,
+                file_id,
+                enclosing,
+                mode,
+                0,
                 &type_params,
                 &param_types,
                 &param_names,
@@ -12452,6 +12588,82 @@ fun <T : Box<Num>> f(x: T) {
         match resolve_first_occ_strict(&idx, fid, "inc", OccKind::MemberCall) {
             Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "p.Num.inc"),
             other => panic!("expected p.Num.inc through the upper bound, got {other:?}"),
+        }
+    }
+
+    /// #351: a named lambda argument binds its generic parameter from a navigation/chain
+    /// argument hint (`items = makeItems()`), structurally against the declared parameter
+    /// pattern (`List<T>`), so the lambda's `it` is the element type.
+    #[test]
+    fn named_lambda_arg_binds_generic_from_chain_hint() {
+        let src = r#"package p
+
+class Element(val size: Int)
+
+fun makeItems(): List<Element> = emptyList()
+
+fun <T> consume(items: List<T>, key: (T) -> Unit) {}
+
+fun probe() {
+    consume(items = makeItems(), key = { it.size })
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "size", OccKind::MemberAccess) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "p.Element.size"),
+            other => panic!("expected p.Element.size through the lambda parameter, got {other:?}"),
+        }
+    }
+
+    /// #351 (binary): the overload for a named lambda argument is chosen by parameter name,
+    /// so `key` binds to the `items` overload whose `T` is the list element, not `Int`.
+    #[test]
+    fn named_lambda_arg_selects_binary_overload_by_parameter_name() {
+        let src = r#"package p
+
+class Element(val size: Int)
+
+fun makeItems(): List<Element> = emptyList()
+
+fun probe() {
+    items(items = makeItems(), key = { it.size })
+}
+"#;
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let int_overload = mk_binary_member(
+            "items",
+            true,
+            None,
+            &[("count", "Int"), ("key", "(Int) -> Any?")],
+            &[false, false],
+            "Unit",
+        );
+        let mut generic = mk_binary_member(
+            "items",
+            true,
+            None,
+            &[("items", "List<T>"), ("key", "(T) -> Any?")],
+            &[false, false],
+            "Unit",
+        );
+        generic.type_params = Some(vec!["T".into()].into());
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "p.Widgets",
+                BinaryClassKind::FileFacade,
+                vec![int_overload, generic],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "size", OccKind::MemberAccess) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "p.Element.size"),
+            other => panic!("expected p.Element.size from the named overload, got {other:?}"),
         }
     }
 }
