@@ -4810,6 +4810,13 @@ fn infer_init_hint_type(
             } else {
                 None
             };
+            // A member-call lambda whose receiver type cannot be inferred has no usable callee
+            // binding: resolving the synthetic callee anyway re-enters inference through
+            // `enclosing_implicit_receiver_types` and can blow up exponentially. Keep the old
+            // prune-before-resolve behaviour (#235 perf follow-up).
+            if callee_chain.len() >= 2 && recv_ty.is_none() {
+                return None;
+            }
             if let Some(recv_ty) = recv_ty.as_ref() {
                 match callee {
                     "let" | "also" | "takeIf" | "takeUnless" => return Some(recv_ty.clone()),

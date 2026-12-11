@@ -2497,6 +2497,41 @@ fun use(b: Box<Item>) {
         }
     }
 
+    /// #235 perf follow-up: resolving inside nested lambdas whose member-call receiver cannot be
+    /// inferred must not re-enter inference while resolving the synthetic callee. That path used
+    /// to fan out exponentially (minutes for a single occurrence on NowInAndroid).
+    #[test]
+    fn unresolved_member_lambda_receiver_does_not_explode() {
+        let src = r#"package p
+class Dsl
+class Prefs
+fun Prefs.updateData(block: (Mystery) -> Unit) {}
+private fun Dsl.updateShouldHideOnboardingIfNecessary() {}
+fun setShouldHideOnboarding(p: Prefs) {
+    p.updateData {
+        it.copy {
+            updateShouldHideOnboardingIfNecessary()
+        }
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let start = std::time::Instant::now();
+        for name in ["copy", "updateShouldHideOnboardingIfNecessary"] {
+            for nth in 0..4 {
+                let _ = resolve_nth(&idx, fid, name, nth);
+            }
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "nested lambda resolution took {:?}; the member-lambda prune is missing",
+            start.elapsed()
+        );
+    }
+
     /// #232: argument-type hints must cover navigation expressions (`h.name`) and call results
     /// (`nameOf()`), not just literals, locals and constructors.
     #[test]
