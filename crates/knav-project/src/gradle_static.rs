@@ -965,12 +965,13 @@ fn parse_module(
                 }
             }
 
-            // Direct string Maven coordinates: implementation("group:name:ver")
+            // Direct string Maven coordinates: implementation("group:name:ver"), or
+            // version-less "group:name" for BOM-managed / workspace-published artifacts.
             for cap in regex_dep_maven().captures_iter(&text) {
                 coords.push((
                     cap[1].to_string(),
                     cap[2].to_string(),
-                    Some(cap[3].to_string()),
+                    cap.get(3).map(|m| m.as_str().to_string()),
                 ));
             }
         }
@@ -2995,7 +2996,10 @@ fn regex_dep_libs() -> &'static Regex {
 fn regex_dep_maven() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r#"["']([A-Za-z0-9_.\-]+):([A-Za-z0-9_.\-]+):([A-Za-z0-9_.\-+]+)["']"#).unwrap()
+        Regex::new(
+            r#"["']([A-Za-z0-9_.\-]+):([A-Za-z0-9_.\-]+)(?::([A-Za-z0-9_.\-+]+))?["']"#,
+        )
+        .unwrap()
     })
 }
 
@@ -3890,6 +3894,49 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         assert!(
             main.contains(&module.join("extraTest/kotlin")),
             "main: {main:?}"
+        );
+    }
+
+    /// #302: BOM-managed / workspace-published dependencies are written without a version
+    /// and must still be captured so the cache resolver can pick the newest cached version.
+    #[test]
+    fn versionless_maven_coordinates_are_captured() {
+        let text = r#"
+            dependencies {
+                implementation("dev.zacsweers.metro:metrox-viewmodel-compose")
+                api("io.coil-kt.coil3:coil-compose")
+                jacocoAggregation("dev.detekt:detekt-gradle-plugin")
+                implementation("androidx.core:core-ktx:1.12.0")
+                implementation("com.ex:with-classifier:1.0:debug")
+            }
+        "#;
+        let coords: Vec<(String, String, Option<String>)> = regex_dep_maven()
+            .captures_iter(text)
+            .map(|c| {
+                (
+                    c[1].to_string(),
+                    c[2].to_string(),
+                    c.get(3).map(|m| m.as_str().to_string()),
+                )
+            })
+            .collect();
+        for (g, a) in [
+            ("dev.zacsweers.metro", "metrox-viewmodel-compose"),
+            ("io.coil-kt.coil3", "coil-compose"),
+            ("dev.detekt", "detekt-gradle-plugin"),
+        ] {
+            assert!(
+                coords.contains(&(g.to_string(), a.to_string(), None)),
+                "missing versionless {g}:{a} in {coords:?}"
+            );
+        }
+        assert!(
+            coords.contains(&(
+                "androidx.core".to_string(),
+                "core-ktx".to_string(),
+                Some("1.12.0".to_string())
+            )),
+            "versioned coordinate must keep its version: {coords:?}"
         );
     }
 
