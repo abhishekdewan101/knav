@@ -548,25 +548,9 @@ fn resolve_cached_libraries_with_root(
 }
 
 /// Package roots of compiler-plugin APIs in `kotlin-compiler-embeddable` that make the JAR part
-/// of a project's semantic model (`ClassId`, `IrClass`, `KtFile`, `FirSession`, `KtTokens`,
-/// `ClassDescriptor`, `KotlinType`, ...).
-///
-/// Keep this to compiler-internal packages: build-tooling roots such as `gradle` and the
-/// separately-artifacted `analysis` API are deliberately absent so ordinary Gradle scripts never
-/// materialize the compiler subset.
-const KOTLIN_COMPILER_IMPORT_ROOTS: &[&str] = &[
-    "ir",
-    "name",
-    "psi",
-    "resolve",
-    "config",
-    "cli",
-    "backend",
-    "fir",
-    "lexer",
-    "descriptors",
-    "types",
-];
+/// of a project's semantic model (`ClassId`, `IrClass`, `KtFile`, ...).
+const KOTLIN_COMPILER_IMPORT_ROOTS: &[&str] =
+    &["ir", "name", "psi", "resolve", "config", "cli", "backend"];
 
 /// Imported package roots that pull otherwise-excluded build-tooling JARs into the project.
 ///
@@ -869,7 +853,7 @@ fn find_scoped_artifact(
 
 /// Bump whenever [`scoped_subset_includes`], the prefix selection or the class budget changes:
 /// materialized subsets are cached by a hash of the source JAR metadata and the prefixes.
-const SCOPED_SUBSET_FILTER_VERSION: u32 = 4;
+const SCOPED_SUBSET_FILTER_VERSION: u32 = 3;
 
 /// Upper bound on materialized classes per scoped JAR.
 ///
@@ -2350,95 +2334,6 @@ mod tests {
         assert!(
             z.file_names()
                 .any(|n| n == "com/intellij/psi/PsiMethod.class")
-        );
-    }
-
-    /// Compiler frontend, lexer, descriptor and type imports must seed the cached
-    /// `kotlin-compiler-embeddable` subset just like the original `psi`/`ir` roots (#243).
-    #[test]
-    fn scoped_imports_seed_compiler_frontend_lexer_descriptors_and_types() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        write_zip(
-            &root.join(
-                "org.jetbrains.kotlin/kotlin-compiler-embeddable/2.4.21/h1/kotlin-compiler-embeddable-2.4.21.jar",
-            ),
-            &[
-                ("org/jetbrains/kotlin/fir/FirSession.class", b"\xCA\xFE\xBA\xBE"),
-                ("org/jetbrains/kotlin/lexer/KtTokens.class", b"\xCA\xFE\xBA\xBE"),
-                (
-                    "org/jetbrains/kotlin/descriptors/ClassDescriptor.class",
-                    b"\xCA\xFE\xBA\xBE",
-                ),
-                ("org/jetbrains/kotlin/types/KotlinType.class", b"\xCA\xFE\xBA\xBE"),
-                ("org/jetbrains/kotlin/ir/IrClass.class", b"\xCA\xFE\xBA\xBE"),
-                (
-                    "org/jetbrains/kotlin/analysis/api/AnalysisApi.class",
-                    b"\xCA\xFE\xBA\xBE",
-                ),
-            ],
-        );
-
-        let src = root.join("app/src/main/kotlin");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(
-            src.join("Plugin.kt"),
-            "import org.jetbrains.kotlin.fir.FirSession\n\
-             import org.jetbrains.kotlin.lexer.KtTokens\n\
-             import org.jetbrains.kotlin.descriptors.ClassDescriptor\n\
-             import org.jetbrains.kotlin.types.KotlinType\n\
-             import org.jetbrains.kotlin.analysis.api.AnalysisApi\n\n\
-             class Plugin\n",
-        )
-        .unwrap();
-
-        let scopes = detect_scoped_imports([src.as_path()]);
-        for pkg in ["fir", "lexer", "descriptors", "types"] {
-            let expected = format!("org/jetbrains/kotlin/{pkg}");
-            assert!(
-                scopes.kotlin_compiler.contains(&expected),
-                "missing {expected}: {scopes:?}"
-            );
-        }
-        // `analysis` is a separate artifact (`kotlin-analysis-api`), not part of the compiler JAR.
-        assert!(
-            !scopes
-                .kotlin_compiler
-                .contains(&"org/jetbrains/kotlin/analysis".to_string()),
-            "{scopes:?}"
-        );
-
-        let libs = resolve_cached_libraries_scoped_with_root(root, &[], root, &scopes);
-        let compiler = libs
-            .iter()
-            .find(|l| {
-                l.coordinates.as_deref().is_some_and(|c| {
-                    c.starts_with("org.jetbrains.kotlin:kotlin-compiler-embeddable")
-                })
-            })
-            .unwrap_or_else(|| panic!("kotlin-compiler-embeddable subset seeded: {libs:?}"));
-        let names: Vec<String> =
-            zip::ZipArchive::new(std::fs::File::open(&compiler.jar_path).unwrap())
-                .unwrap()
-                .file_names()
-                .map(str::to_string)
-                .collect();
-        for class in [
-            "org/jetbrains/kotlin/fir/FirSession.class",
-            "org/jetbrains/kotlin/lexer/KtTokens.class",
-            "org/jetbrains/kotlin/descriptors/ClassDescriptor.class",
-            "org/jetbrains/kotlin/types/KotlinType.class",
-        ] {
-            assert!(
-                names.iter().any(|n| n == class),
-                "missing {class}: {names:?}"
-            );
-        }
-        assert!(
-            !names
-                .iter()
-                .any(|n| n == "org/jetbrains/kotlin/analysis/api/AnalysisApi.class"),
-            "{names:?}"
         );
     }
 }
