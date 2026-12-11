@@ -257,12 +257,11 @@ fn collect_implement_members_action(
     out: &mut Vec<CodeActionSuggestion>,
 ) {
     let file = idx.file(file_id);
-    if file.summary.language != SourceLanguage::Kotlin {
-        return;
-    }
+    let is_java = file.summary.language == SourceLanguage::Java;
     let cursor_byte = line_col_to_byte(source_text, line, utf8_col);
 
-    // Find a concrete class or object declaration whose header line (or body) encloses the cursor
+    // Find a concrete class or object declaration whose header line (or body) encloses the cursor.
+    // Java abstract classes are offered too (IntelliJ does the same for `Implement methods`).
     let target_did = file
         .summary
         .decls
@@ -272,7 +271,7 @@ fn collect_implement_members_action(
             matches!(
                 d.kind,
                 DeclKind::Class | DeclKind::Object | DeclKind::EnumClass
-            ) && !d.modifiers.is_abstract
+            ) && (!d.modifiers.is_abstract || is_java)
                 && !d.supertypes.is_empty()
                 && d.full_span.start_byte <= cursor_byte
                 && cursor_byte <= d.full_span.end_byte
@@ -484,6 +483,54 @@ fn collect_implement_members_action(
             if !seen_stubs.insert(stub_key) {
                 continue;
             }
+            if is_java {
+                if is_fn {
+                    let type_params: Vec<String> = md
+                        .type_params
+                        .iter()
+                        .map(|tp| tp.split(':').next().unwrap_or(tp).trim().to_string())
+                        .filter(|tp| !tp.is_empty())
+                        .collect();
+                    let params: Vec<(String, String, bool)> = md
+                        .params
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| {
+                            let raw_ty = p.type_ref.as_deref().unwrap_or("Any");
+                            (
+                                java_param_name(&p.name, i),
+                                java_render_type(&substitute_type(raw_ty, &subst)),
+                                p.is_vararg,
+                            )
+                        })
+                        .collect();
+                    let ret = java_render_type(
+                        &md.return_type
+                            .as_deref()
+                            .map(|r| substitute_type(r, &subst))
+                            .unwrap_or_else(|| "void".to_string()),
+                    );
+                    stubs.push(render_java_method_stub(
+                        md.modifiers.is_composable,
+                        &type_params,
+                        &ret,
+                        &md.name,
+                        &params,
+                    ));
+                } else {
+                    let ty = java_render_type(&substitute_type(
+                        md.return_type.as_deref().unwrap_or("Any"),
+                        &subst,
+                    ));
+                    stubs.extend(render_java_property_stubs(
+                        md.modifiers.is_composable,
+                        &ty,
+                        &md.name,
+                        md.modifiers.is_mutable,
+                    ));
+                }
+                continue;
+            }
             let comp = if md.modifiers.is_composable {
                 "    @Composable\n"
             } else {
@@ -591,6 +638,54 @@ fn collect_implement_members_action(
             if is_member_implemented(&implemented, &key, &cls.type_params)
                 || !seen_stubs.insert(key)
             {
+                continue;
+            }
+            if is_java {
+                if m.is_method() {
+                    let pnames = m.param_names();
+                    let params: Vec<(String, String, bool)> = m
+                        .param_types()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, ty)| {
+                            let pname = pnames
+                                .get(i)
+                                .map(|s| java_param_name(s, i))
+                                .unwrap_or_else(|| format!("p{i}"));
+                            (
+                                pname,
+                                java_render_type(&format_binary_type_display(ty)),
+                                m.param_is_vararg(i),
+                            )
+                        })
+                        .collect();
+                    let type_params: Vec<String> = m
+                        .type_params
+                        .as_ref()
+                        .map(|tps| {
+                            tps.iter()
+                                .map(|tp| tp.split(':').next().unwrap_or(tp).trim().to_string())
+                                .filter(|tp| !tp.is_empty())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let ret = java_render_type(&format_binary_type_display(&m.return_type));
+                    stubs.push(render_java_method_stub(
+                        m.is_composable(),
+                        &type_params,
+                        &ret,
+                        &m.name,
+                        &params,
+                    ));
+                } else {
+                    let ty = java_render_type(&format_binary_type_display(&m.return_type));
+                    stubs.extend(render_java_property_stubs(
+                        m.is_composable(),
+                        &ty,
+                        &m.name,
+                        m.is_mutable(),
+                    ));
+                }
                 continue;
             }
             let comp = if m.is_composable() {
@@ -747,6 +842,229 @@ fn decl_member_key(md: &knav_syntax::DeclSummary) -> MemberKey {
         )]
     };
     (md.name.clone(), is_fn, tys)
+}
+
+/// Render a Kotlin/Java type for a Java stub. Kotlin scalars become their Java primitive (or
+/// boxed type inside generic arguments), `Unit` becomes `void`, and `Any` becomes `Object`.
+fn java_render_type(raw: &str) -> String {
+    java_render_type_expr(&TypeExpr::parse(raw), false)
+}
+
+fn java_render_type_expr(t: &TypeExpr, boxed: bool) -> String {
+    let base = t.base.trim();
+    // Function types have no direct Java spelling without a functional interface: keep them.
+    if base.contains("->") {
+        return base.to_string();
+    }
+    // Kotlin `Array<T>` -> Java `T[]` (primitive elements stay primitive).
+    if base == "Array" && t.args.len() == 1 {
+        let elem = java_render_type_expr(&TypeExpr::parse(&t.args[0]), false);
+        return format!("{elem}[]");
+    }
+    let mut out = if t.args.is_empty() {
+        java_type_base(base, boxed)
+    } else {
+        let args = t
+            .args
+            .iter()
+            .map(|a| java_render_type_expr(&TypeExpr::parse(a), true))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{}<{args}>", java_type_base(base, true))
+    };
+    if t.is_array {
+        out.push_str("[]");
+    }
+    out
+}
+
+fn java_type_base(base: &str, boxed: bool) -> String {
+    let b = base.trim().trim_end_matches('?');
+    let simple = b.rsplit('.').next().unwrap_or(b);
+    match simple {
+        "Unit" | "Void" | "void" => {
+            if boxed { "Void" } else { "void" }.to_string()
+        }
+        "Any" => "Object".to_string(),
+        "Nothing" => {
+            if boxed { "Void" } else { "void" }.to_string()
+        }
+        "Int" => {
+            if boxed { "Integer" } else { "int" }.to_string()
+        }
+        "Long" => {
+            if boxed { "Long" } else { "long" }.to_string()
+        }
+        "Short" => {
+            if boxed { "Short" } else { "short" }.to_string()
+        }
+        "Byte" => {
+            if boxed { "Byte" } else { "byte" }.to_string()
+        }
+        "Float" => {
+            if boxed { "Float" } else { "float" }.to_string()
+        }
+        "Double" => {
+            if boxed { "Double" } else { "double" }.to_string()
+        }
+        "Boolean" => {
+            if boxed { "Boolean" } else { "boolean" }.to_string()
+        }
+        "Char" => {
+            if boxed { "Character" } else { "char" }.to_string()
+        }
+        "List" | "MutableList" => "java.util.List".to_string(),
+        "Set" | "MutableSet" => "java.util.Set".to_string(),
+        "Map" | "MutableMap" => "java.util.Map".to_string(),
+        "Collection" => "java.util.Collection".to_string(),
+        "Iterable" => "java.lang.Iterable".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn java_param_name(name: &str, i: usize) -> String {
+    let valid = !name.is_empty()
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+    if valid && !is_java_keyword(name) {
+        name.to_string()
+    } else {
+        format!("p{i}")
+    }
+}
+
+fn is_java_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "abstract"
+            | "assert"
+            | "boolean"
+            | "break"
+            | "byte"
+            | "case"
+            | "catch"
+            | "char"
+            | "class"
+            | "const"
+            | "continue"
+            | "default"
+            | "do"
+            | "double"
+            | "else"
+            | "enum"
+            | "extends"
+            | "final"
+            | "finally"
+            | "float"
+            | "for"
+            | "goto"
+            | "if"
+            | "implements"
+            | "import"
+            | "instanceof"
+            | "int"
+            | "interface"
+            | "long"
+            | "native"
+            | "new"
+            | "package"
+            | "private"
+            | "protected"
+            | "public"
+            | "return"
+            | "short"
+            | "static"
+            | "strictfp"
+            | "super"
+            | "switch"
+            | "synchronized"
+            | "this"
+            | "throw"
+            | "throws"
+            | "transient"
+            | "try"
+            | "void"
+            | "volatile"
+            | "while"
+            | "true"
+            | "false"
+            | "null"
+            | "var"
+            | "record"
+            | "sealed"
+            | "permits"
+            | "yield"
+            | "_"
+    )
+}
+
+fn render_java_method_stub(
+    composable: bool,
+    type_params: &[String],
+    return_type: &str,
+    name: &str,
+    params: &[(String, String, bool)],
+) -> String {
+    let comp = if composable { "    @Composable\n" } else { "" };
+    let tparams = if type_params.is_empty() {
+        String::new()
+    } else {
+        format!("<{}> ", type_params.join(", "))
+    };
+    let params_str = params
+        .iter()
+        .map(|(pname, ty, vararg)| {
+            let ty = if ty == "void" { "Object" } else { ty.as_str() };
+            let va = if *vararg { "..." } else { "" };
+            format!("{ty}{va} {pname}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ret = if return_type == "Void" {
+        "void"
+    } else {
+        return_type
+    };
+    format!(
+        "{comp}    @Override\n    public {tparams}{ret} {name}({params_str}) {{\n        throw new UnsupportedOperationException(\"Not yet implemented\");\n    }}"
+    )
+}
+
+fn render_java_property_stubs(
+    composable: bool,
+    ty: &str,
+    name: &str,
+    mutable: bool,
+) -> Vec<String> {
+    let comp = if composable { "    @Composable\n" } else { "" };
+    let ty = if ty == "void" { "Object" } else { ty };
+    let (getter, setter_base) = java_accessor_names(name, ty);
+    let mut out = vec![format!(
+        "{comp}    @Override\n    public {ty} {getter}() {{\n        throw new UnsupportedOperationException(\"Not yet implemented\");\n    }}"
+    )];
+    if mutable {
+        out.push(format!(
+            "{comp}    @Override\n    public void set{setter_base}({ty} value) {{\n        throw new UnsupportedOperationException(\"Not yet implemented\");\n    }}"
+        ));
+    }
+    out
+}
+
+fn java_accessor_names(name: &str, ty: &str) -> (String, String) {
+    let boolean = ty == "boolean" || ty == "Boolean";
+    if boolean && name.len() > 2 && name.starts_with("is") {
+        let rest = &name[2..];
+        if rest.chars().next().is_some_and(|c| c.is_uppercase()) {
+            return (name.to_string(), rest.to_string());
+        }
+    }
+    let cap = capitalize_ident(name);
+    (format!("get{cap}"), cap)
 }
 
 fn capitalize_ident(name: &str) -> String {

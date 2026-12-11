@@ -9805,6 +9805,65 @@ class Impl : Base<String>() {
         }
     }
 
+    /// #295: Java classes get `Implement missing members` too, rendered as Java stubs.
+    #[test]
+    fn code_actions_implement_missing_members_java() {
+        let iface = "package p;\n\ninterface Listener { void onEvent(String s); }\n";
+        let src = "package p;\n\nclass Impl implements Listener {\n}\n";
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/java/p/Listener.java", iface),
+            ("app/src/main/java/p/Impl.java", src),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Impl.java"))
+            .unwrap();
+        let (line, col) = line_col_of(src, "Impl", 0);
+        let actions = crate::code_actions_at(&idx, fid, src, line, col);
+        let implement = actions
+            .iter()
+            .find(|a| a.title.starts_with("Implement missing members"))
+            .unwrap_or_else(|| panic!("expected Implement missing members: {actions:?}"));
+        assert_eq!(implement.title, "Implement missing members (1)");
+        let applied = apply_code_action_edits(src, &implement.edits);
+        assert!(applied.contains("@Override"), "{applied}");
+        assert!(
+            applied.contains("public void onEvent(String s)"),
+            "{applied}"
+        );
+        assert!(
+            applied.contains("throw new UnsupportedOperationException"),
+            "{applied}"
+        );
+        assert!(!applied.contains("override fun"), "{applied}");
+    }
+
+    /// #295: binary Java supertypes (e.g. `Runnable`) render Java stubs in a Java file.
+    #[test]
+    fn code_actions_implement_missing_members_java_binary() {
+        let src = "package p;\n\nclass Impl implements Runnable {\n}\n";
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/java/p/Impl.java", src)]);
+        let run = mk_binary_member("run", true, None, &[], &[], "Unit");
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "java.lang.Runnable",
+                BinaryClassKind::Interface,
+                vec![run],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Impl.java"))
+            .unwrap();
+        let (line, col) = line_col_of(src, "Impl", 0);
+        let actions = crate::code_actions_at(&idx, fid, src, line, col);
+        let implement = actions
+            .iter()
+            .find(|a| a.title.starts_with("Implement missing members"))
+            .unwrap_or_else(|| panic!("expected Implement missing members: {actions:?}"));
+        let applied = apply_code_action_edits(src, &implement.edits);
+        assert!(applied.contains("public void run()"), "{applied}");
+    }
+
     /// #249: safe delete removes a declaration (and its whole line block) when nothing references it.
     #[test]
     fn code_actions_safe_delete_unreferenced_declaration() {
