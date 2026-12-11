@@ -58,7 +58,9 @@ pub fn find_references(
     };
 
     match target {
-        ResolvedTarget::FileFacade { .. } => Vec::new(),
+        ResolvedTarget::FileFacade { file } => {
+            find_references_for_file_facade(idx, file, file_id, line, col)
+        }
         ResolvedTarget::TypeParam { decl, name, span } => {
             find_references_for_type_param(idx, decl.file, &name, span, include_declaration)
         }
@@ -103,9 +105,7 @@ pub fn find_references(
                     candidate_set.extend(files.iter().copied());
                 }
             }
-            if member_name.is_none()
-                && let Some(files) = idx.alias_to_files.get(primary_name.as_str())
-            {
+            if let Some(files) = idx.alias_to_files.get(primary_name.as_str()) {
                 candidate_set.extend(files.iter().copied());
             }
             let mut candidate_files: Vec<FileId> = candidate_set.into_iter().collect();
@@ -139,15 +139,15 @@ pub fn find_references(
                 .par_iter()
                 .flat_map(|&fid| {
                     let f = idx.file(fid);
-                    let local_alias = if is_type_target {
-                        local_alias_for(idx, fid, &fqn)
+                    let local_aliases: Vec<String> = if is_type_target {
+                        local_alias_for(idx, fid, &fqn).into_iter().collect()
                     } else {
-                        None
+                        local_member_aliases_for(idx, fid, &primary_name)
                     };
                     let mut local = Vec::new();
                     for occ in &f.summary.occurrences {
                         if !search_names.iter().any(|n| n == &occ.name)
-                            && local_alias.as_deref() != Some(occ.name.as_str())
+                            && !local_aliases.iter().any(|a| a == &occ.name)
                         {
                             continue;
                         }
@@ -196,18 +196,126 @@ pub fn find_references(
                     include_declaration,
                 )
             } else if is_function_type_param_label_span(idx, decl, &param_name, span) {
-                find_references_for_function_type_param(
-                    idx,
-                    decl.file,
-                    &param_name,
-                    span,
-                    include_declaration,
-                )
+                if idx.decl(decl).kind == DeclKind::TypeAlias {
+                    find_references_for_typealias_label(
+                        idx,
+                        decl,
+                        &param_name,
+                        span,
+                        include_declaration,
+                    )
+                } else {
+                    find_references_for_function_type_param(
+                        idx,
+                        decl.file,
+                        &param_name,
+                        span,
+                        include_declaration,
+                    )
+                }
             } else {
-                Vec::new()
+                // #261: the label is declared inside a typealias, so the resolver records the
+                // call-site owner with a fallback span. Map the named argument back to every
+                // typealias that can claim it and union their families.
+                let owners = idx
+                    .file(file_id)
+                    .summary
+                    .occurrence_at(line, col)
+                    .map(|(_, occ)| typealias_label_owners_for_named_arg(idx, file_id, occ))
+                    .unwrap_or_default();
+                let mut refs = Vec::new();
+                for (alias, label_span) in owners {
+                    refs.extend(find_references_for_typealias_label(
+                        idx,
+                        alias,
+                        &param_name,
+                        label_span,
+                        include_declaration,
+                    ));
+                }
+                refs.sort_by(|a, b| {
+                    a.path
+                        .cmp(&b.path)
+                        .then(a.span.start_byte.cmp(&b.span.start_byte))
+                });
+                refs.dedup_by(|a, b| a.file_id == b.file_id && a.span == b.span);
+                refs
             }
         }
     }
+}
+
+/// #259: references for a Kotlin file facade class (`FooKt`, `@file:JvmName("Utils")`).
+/// The facade is a synthetic Java-visible class, not a renameable declaration, but Java (and
+/// aliased imports) still reference it, so return every occurrence that Strict-resolves to the
+/// same `FileFacade` identity, plus the cursor occurrence itself.
+fn find_references_for_file_facade(
+    idx: &WorkspaceIndex,
+    facade_file: FileId,
+    cursor_file: FileId,
+    line: u32,
+    col: u32,
+) -> Vec<ReferenceLocation> {
+    let Some(fqn) = knav_index::file_facade_fqn(idx.file(facade_file)) else {
+        return Vec::new();
+    };
+    let simple = fqn.rsplit('.').next().unwrap_or(fqn.as_str()).to_string();
+    let mut candidate_set: FxHashSet<FileId> = FxHashSet::default();
+    if let Some(files) = idx.ident_to_files.get(simple.as_str()) {
+        candidate_set.extend(files.iter().copied());
+    }
+    if let Some(files) = idx.alias_to_files.get(simple.as_str()) {
+        candidate_set.extend(files.iter().copied());
+    }
+    // The cursor file always participates: the cursor occurrence must be returned even when
+    // the inverted index has no posting for the facade's spelling.
+    candidate_set.insert(cursor_file);
+    let candidate_files: Vec<FileId> = candidate_set.into_iter().collect();
+    let expected = TargetIdentity::FileFacade(facade_file);
+    let mut out: Vec<ReferenceLocation> = candidate_files
+        .par_iter()
+        .flat_map(|&fid| {
+            let f = idx.file(fid);
+            let local_alias = local_alias_for(idx, fid, &fqn);
+            let mut local = Vec::new();
+            for occ in &f.summary.occurrences {
+                if occ.name != simple && local_alias.as_deref() != Some(occ.name.as_str()) {
+                    continue;
+                }
+                if resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict)
+                    .and_then(|t| t.identity())
+                    == Some(expected.clone())
+                {
+                    local.push(ReferenceLocation {
+                        file_id: Some(fid),
+                        path: f.path.clone(),
+                        span: occ.span,
+                        is_declaration: false,
+                    });
+                }
+            }
+            local
+        })
+        .collect();
+    // Never drop the cursor occurrence, even if the occurrence under the cursor is not a
+    // `SimpleRef`/`ImportRef` the inverted index recorded.
+    if let Some((_, cursor_occ)) = idx.file(cursor_file).summary.occurrence_at(line, col)
+        && !out.iter().any(|r| r.span == cursor_occ.span)
+    {
+        out.push(ReferenceLocation {
+            file_id: Some(cursor_file),
+            path: idx.file(cursor_file).path.clone(),
+            span: cursor_occ.span,
+            is_declaration: false,
+        });
+    }
+    out.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then(a.span.start_byte.cmp(&b.span.start_byte))
+    });
+    out.dedup_by(|a, b| a.file_id == b.file_id && a.span == b.span);
+    out
 }
 
 /// #252: identify the cursor occurrence as a function-type parameter label. The in-memory
@@ -229,11 +337,6 @@ fn function_type_param_label_target_at(
         file: file_id,
         idx: occ.enclosing_decl?,
     };
-    // A typealias label is not yet a complete rename family: named-argument sites resolve
-    // through the expanded type to a different owner, so rename would be partial.
-    if idx.decl(owner).kind == DeclKind::TypeAlias {
-        return None;
-    }
     if !owner_mentions_function_type_label(idx, owner, &occ.name) {
         return None;
     }
@@ -345,6 +448,215 @@ fn is_function_type_param_label_span(
         return false;
     }
     is_function_type_param_position(region, abs)
+}
+
+/// Locate the `name:` label of the `ordinal`-th function-type parameter inside a typealias RHS.
+fn typealias_function_label_span(
+    idx: &WorkspaceIndex,
+    alias: DeclId,
+    name: &str,
+    ordinal: usize,
+) -> Option<TextSpan> {
+    let d = idx.decl(alias);
+    let text = idx.file_text(alias.file)?;
+    let start = d.full_span.start_byte as usize;
+    let end = (d.full_span.end_byte as usize).min(text.len());
+    let region = text.get(start..end)?;
+    let mut hits = Vec::new();
+    let mut from = 0usize;
+    while let Some(rel) = region[from..].find(name) {
+        let abs = from + rel;
+        let before = region[..abs].chars().next_back();
+        let after = region[abs + name.len()..].trim_start();
+        if after.starts_with(':')
+            && !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+            && is_function_type_param_position(region, abs)
+        {
+            hits.push(abs);
+        }
+        from = abs + name.len();
+    }
+    let rel = *hits.get(ordinal).or_else(|| hits.first())?;
+    let byte = start + rel;
+    let prefix = &text[..byte];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+    let line_start = prefix.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let col = (byte - line_start) as u32;
+    Some(TextSpan {
+        start_byte: byte as u32,
+        end_byte: (byte + name.len()) as u32,
+        start_line: line,
+        start_col: col,
+        end_line: line,
+        end_col: col + name.len() as u32,
+    })
+}
+
+/// Every typealias reachable from `ty` whose RHS declares function-type parameter `name`.
+/// Used to map a named argument back to the alias that actually owns its label.
+fn collect_typealias_label_owners(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    ty: &TypeExpr,
+    enclosing: Option<u32>,
+    name: &str,
+    out: &mut Vec<(DeclId, TextSpan)>,
+    depth: u8,
+) {
+    if depth > 4 {
+        return;
+    }
+    let Some(ResolvedTarget::WorkspaceDecl(did)) =
+        resolve_type_target_with_mode(idx, file_id, &ty.base, enclosing, ResolveMode::Strict)
+    else {
+        return;
+    };
+    if idx.decl(did).kind != DeclKind::TypeAlias {
+        return;
+    }
+    let d = idx.decl(did);
+    let Some(rhs) = d.return_type.as_deref() else {
+        return;
+    };
+    let mapping: Vec<(String, String)> = d
+        .type_params
+        .iter()
+        .zip(ty.args.iter())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let expanded = TypeExpr::parse(rhs).substitute(&mapping);
+    if let Some(arity) = expanded.function_arity()
+        && let Some(ordinal) =
+            (0..arity).find(|&i| expanded.function_param_name(i).as_deref() == Some(name))
+        && let Some(span) = typealias_function_label_span(idx, did, name, ordinal)
+        && !out.iter().any(|(a, s)| *a == did && *s == span)
+    {
+        out.push((did, span));
+    }
+    collect_typealias_label_owners(
+        idx,
+        did.file,
+        &expanded,
+        d.parent_idx,
+        name,
+        out,
+        depth + 1,
+    );
+}
+
+/// The declared type of the callee of a named argument (`cb(input = ...)` -> type of `cb`).
+fn named_arg_callee_type(
+    idx: &WorkspaceIndex,
+    fid: FileId,
+    occ: &IdentOccurrence,
+) -> Option<TypeExpr> {
+    let callee = occ.callee_hint.as_deref()?;
+    let f = idx.file(fid);
+    let callee_occ = f
+        .summary
+        .occurrences
+        .iter()
+        .filter(|o| {
+            o.name == callee
+                && o.span.end_byte <= occ.span.start_byte
+                && o.enclosing_decl == occ.enclosing_decl
+        })
+        .max_by_key(|o| o.span.start_byte)?;
+    match resolve_occurrence_with_mode(idx, fid, callee_occ, ResolveMode::Strict)? {
+        ResolvedTarget::LocalVar {
+            file,
+            binding_idx,
+            ..
+        } => idx.file(file).summary.locals[binding_idx]
+            .declared_type
+            .as_deref()
+            .map(TypeExpr::parse),
+        ResolvedTarget::WorkspaceDecl(did) => idx.decl(did).return_type.as_deref().map(TypeExpr::parse),
+        _ => None,
+    }
+}
+
+/// Map a named argument to the typealias labels that can claim it (#261).
+fn typealias_label_owners_for_named_arg(
+    idx: &WorkspaceIndex,
+    fid: FileId,
+    occ: &IdentOccurrence,
+) -> Vec<(DeclId, TextSpan)> {
+    let Some(ty) = named_arg_callee_type(idx, fid, occ) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    collect_typealias_label_owners(
+        idx,
+        fid,
+        &ty,
+        occ.enclosing_decl,
+        &occ.name,
+        &mut out,
+        0,
+    );
+    out
+}
+
+/// Reference family for a function-type parameter label declared inside a typealias (#261):
+/// the label declaration plus every named argument whose callee type expands through the alias.
+fn find_references_for_typealias_label(
+    idx: &WorkspaceIndex,
+    alias: DeclId,
+    name: &str,
+    decl_span: TextSpan,
+    include_declaration: bool,
+) -> Vec<ReferenceLocation> {
+    let f = idx.file(alias.file);
+    let mut out = Vec::new();
+    if include_declaration {
+        out.push(ReferenceLocation {
+            file_id: Some(alias.file),
+            path: f.path.clone(),
+            span: decl_span,
+            is_declaration: true,
+        });
+    }
+    if let Some(files) = idx.ident_to_files.get(name) {
+        let cand_files: Vec<FileId> = files.iter().copied().collect();
+        let mut named: Vec<ReferenceLocation> = cand_files
+            .par_iter()
+            .flat_map(|&fid| {
+                let cf = idx.file(fid);
+                let mut local = Vec::new();
+                for occ in &cf.summary.occurrences {
+                    if occ.kind != OccKind::NamedArg || occ.name != name {
+                        continue;
+                    }
+                    let resolves_to_label = matches!(
+                        resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict),
+                        Some(ResolvedTarget::NamedParam { param_name, .. }) if param_name == name
+                    );
+                    if resolves_to_label
+                        && typealias_label_owners_for_named_arg(idx, fid, occ)
+                            .iter()
+                            .any(|(a, s)| *a == alias && *s == decl_span)
+                    {
+                        local.push(ReferenceLocation {
+                            file_id: Some(fid),
+                            path: cf.path.clone(),
+                            span: occ.span,
+                            is_declaration: false,
+                        });
+                    }
+                }
+                local
+            })
+            .collect();
+        out.append(&mut named);
+    }
+    out.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then(a.span.start_byte.cmp(&b.span.start_byte))
+    });
+    out.dedup_by(|a, b| a.file_id == b.file_id && a.span == b.span);
+    out
 }
 
 /// Reference family for a function-type parameter label: the label declaration plus every
@@ -1015,6 +1327,25 @@ fn local_alias_for(idx: &WorkspaceIndex, fid: FileId, fqn: &str) -> Option<Strin
         .iter()
         .find(|imp| imp.path == fqn && imp.alias.is_some())
         .and_then(|imp| imp.alias.clone())
+}
+
+/// Import aliases under which the binary member `member_name` is visible in this file
+/// (`import kotlin.io.println as say` -> `say`). Strict identity verification below keeps
+/// unrelated same-named aliases out (#260).
+fn local_member_aliases_for(
+    idx: &WorkspaceIndex,
+    fid: FileId,
+    member_name: &str,
+) -> Vec<String> {
+    idx.file(fid)
+        .summary
+        .imports
+        .iter()
+        .filter(|imp| {
+            imp.alias.is_some() && imp.path.rsplit('.').next() == Some(member_name)
+        })
+        .filter_map(|imp| imp.alias.clone())
+        .collect()
 }
 
 pub fn find_references_for_decl(
@@ -2235,6 +2566,40 @@ pub fn can_rename_at(
                 None => ResolvedTarget::WorkspaceDecl(did),
             }
         }
+        // #261: a named argument whose label lives in a typealias resolves to the call-site
+        // owner with a fallback span. Normalize to the alias label so prepareRename and rename
+        // agree, and refuse when several aliases can claim it.
+        ResolvedTarget::NamedParam {
+            decl,
+            param_name,
+            span,
+        } if !idx
+            .file(decl.file)
+            .summary
+            .locals
+            .iter()
+            .any(|l| l.decl_span == span)
+            && !is_function_type_param_label_span(idx, decl, &param_name, span) =>
+        {
+            let owners = typealias_label_owners_for_named_arg(idx, file_id, occ);
+            match owners.as_slice() {
+                [(alias, label_span)] => ResolvedTarget::NamedParam {
+                    decl: *alias,
+                    param_name,
+                    span: *label_span,
+                },
+                [] => ResolvedTarget::NamedParam {
+                    decl,
+                    param_name,
+                    span,
+                },
+                _ => {
+                    return Err(format!(
+                        "Cannot rename `{param_name}`: several typealiases can claim this label"
+                    ));
+                }
+            }
+        }
         other => other,
     };
 
@@ -3446,7 +3811,11 @@ pub fn plan_rename(
             {
                 find_references_for_local(idx, decl.file, bi, param_name, *span, true)
             } else if is_function_type_param_label_span(idx, *decl, param_name, *span) {
-                find_references_for_function_type_param(idx, decl.file, param_name, *span, true)
+                if idx.decl(*decl).kind == DeclKind::TypeAlias {
+                    find_references_for_typealias_label(idx, *decl, param_name, *span, true)
+                } else {
+                    find_references_for_function_type_param(idx, decl.file, param_name, *span, true)
+                }
             } else {
                 Vec::new()
             }
@@ -4550,4 +4919,251 @@ fn is_hard_keyword(s: &str) -> bool {
             | "void"
             | "volatile"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
+    use knav_index::{BuildOptions, WorkspaceIndex};
+    use knav_syntax::OccKind;
+    use tempfile::tempdir;
+
+    fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        for (rel, content) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        (tmp, idx)
+    }
+
+    fn mk_binary_class(
+        fqn: &str,
+        kind: BinaryClassKind,
+        members: Vec<BinaryMember>,
+    ) -> BinaryClass {
+        let (package, simple) = fqn.rsplit_once('.').unwrap_or(("", fqn));
+        BinaryClass {
+            fqn: fqn.to_string(),
+            simple_name: simple.to_string(),
+            package: package.to_string(),
+            kind,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members,
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: knav_binary::BUILTIN_JAR_ID,
+        }
+    }
+
+    fn mk_binary_member(
+        name: &str,
+        is_method: bool,
+        params: &[(&str, &str)],
+        defaults: &[bool],
+        ret: &str,
+    ) -> BinaryMember {
+        BinaryMember::new(
+            name,
+            is_method,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            params.iter().map(|(_, t)| t.to_string()).collect(),
+            params.iter().map(|(n, _)| n.to_string()).collect(),
+            defaults,
+            ret,
+        )
+    }
+
+    fn add_binary_classes(idx: &mut WorkspaceIndex, classes: Vec<BinaryClass>) {
+        idx.binary.classes.extend(classes);
+        idx.binary.rebuild_maps();
+    }
+
+    fn occ_pos(
+        idx: &WorkspaceIndex,
+        fid: FileId,
+        name: &str,
+        kind: Option<OccKind>,
+        nth: usize,
+    ) -> (u32, u32) {
+        idx.file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == name && kind.is_none_or(|k| o.kind == k))
+            .nth(nth)
+            .map(|o| (o.span.start_line, o.span.start_col))
+            .unwrap_or_else(|| panic!("missing occurrence {name} kind={kind:?}"))
+    }
+
+    fn file_id(idx: &WorkspaceIndex, tmp: &tempfile::TempDir, rel: &str) -> FileId {
+        idx.file_id_for_path(&tmp.path().join(rel)).unwrap()
+    }
+
+    /// #259: references on a Kotlin file facade class (`FooKt` / `@file:JvmName`) must at least
+    /// return the cursor occurrence, even though the facade is not renameable.
+    #[test]
+    fn file_facade_references_include_cursor_occurrence() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/KotlinSide.kt",
+                "package p\n\nfun topLevelKtFun(): Int = 1\n",
+            ),
+            (
+                "app/src/main/java/p/JavaSide.java",
+                "package p;\n\nclass JavaSide {\n    int x = KotlinSideKt.topLevelKtFun();\n}\n",
+            ),
+        ]);
+        let jfid = file_id(&idx, &tmp, "app/src/main/java/p/JavaSide.java");
+        let (line, col) = occ_pos(&idx, jfid, "KotlinSideKt", None, 0);
+        let refs = find_references(&idx, jfid, line, col, true);
+        assert!(
+            refs.iter()
+                .any(|r| r.file_id == Some(jfid) && r.span.start_line == line),
+            "cursor occurrence missing from facade references: {refs:?}"
+        );
+        assert!(
+            can_rename_at(&idx, jfid, line, col).is_err(),
+            "file facade must stay non-renameable"
+        );
+    }
+
+    /// #259: a `@file:JvmName` facade is referenced from Java under its custom name.
+    #[test]
+    fn jvm_name_file_facade_references_include_cursor_occurrence() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Utils.kt",
+                "@file:JvmName(\"Utils\")\npackage p\n\nfun utilFun(): Int = 1\n",
+            ),
+            (
+                "app/src/main/java/p/JavaUser.java",
+                "package p;\n\nclass JavaUser {\n    int x = Utils.utilFun();\n}\n",
+            ),
+        ]);
+        let jfid = file_id(&idx, &tmp, "app/src/main/java/p/JavaUser.java");
+        let (line, col) = occ_pos(&idx, jfid, "Utils", None, 0);
+        let refs = find_references(&idx, jfid, line, col, true);
+        assert!(
+            refs.iter()
+                .any(|r| r.file_id == Some(jfid) && r.span.start_line == line),
+            "cursor occurrence missing from @file:JvmName references: {refs:?}"
+        );
+        assert!(
+            can_rename_at(&idx, jfid, line, col).is_err(),
+            "@file:JvmName facade must stay non-renameable"
+        );
+    }
+
+    /// #260: a binary member imported under an alias must include the alias import token and
+    /// every call site that uses the alias.
+    #[test]
+    fn binary_member_references_include_import_alias() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+import kotlin.io.println as say
+
+fun f() {
+    say("hi")
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "kotlin.io.ConsoleKt",
+                BinaryClassKind::FileFacade,
+                vec![mk_binary_member(
+                    "println",
+                    true,
+                    &[("message", "Any?")],
+                    &[false],
+                    "Unit",
+                )],
+            )],
+        );
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/A.kt");
+        let (line, col) = occ_pos(&idx, fid, "println", Some(OccKind::ImportRef), 0);
+        let refs = find_references(&idx, fid, line, col, true);
+        assert!(
+            refs.iter().any(|r| r.span.start_line == 2 && r.span.start_col == 28),
+            "alias import token missing from references: {refs:?}"
+        );
+        assert!(
+            refs.iter().any(|r| r.span.start_line == 5),
+            "aliased call site missing from references: {refs:?}"
+        );
+    }
+
+    /// #261: a function-type parameter label declared inside a typealias must form a reference
+    /// family with the named-argument call sites that expand to it.
+    #[test]
+    fn typealias_function_type_label_has_reference_family() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+typealias Callback = (input: String) -> Unit
+
+fun use(cb: Callback) {
+    cb(input = "hello")
+}
+"#,
+        )]);
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/A.kt");
+        let (ll, lc) = occ_pos(&idx, fid, "input", Some(OccKind::SimpleRef), 0);
+        let (al, ac) = occ_pos(&idx, fid, "input", Some(OccKind::NamedArg), 0);
+        let from_label = find_references(&idx, fid, ll, lc, true);
+        let from_arg = find_references(&idx, fid, al, ac, true);
+        for (origin, refs) in [("label", &from_label), ("named arg", &from_arg)] {
+            assert!(
+                refs.iter().any(|r| r.is_declaration && r.span.start_line == ll),
+                "{origin}: typealias label declaration missing: {refs:?}"
+            );
+            assert!(
+                refs.iter().any(|r| !r.is_declaration && r.span.start_line == al),
+                "{origin}: named argument missing: {refs:?}"
+            );
+        }
+        for (origin, line, col) in [("label", ll, lc), ("named arg", al, ac)] {
+            assert!(
+                can_rename_at(&idx, fid, line, col).is_ok(),
+                "{origin}: prepareRename must accept the typealias label"
+            );
+            let edits = plan_rename(&idx, fid, line, col, "renamed")
+                .unwrap_or_else(|e| panic!("{origin}: rename typealias label: {e}"));
+            assert!(
+                edits.iter().any(|e| e.span.start_line == ll),
+                "{origin}: rename missed the label declaration: {edits:?}"
+            );
+            assert!(
+                edits.iter().any(|e| e.span.start_line == al),
+                "{origin}: rename missed the named argument: {edits:?}"
+            );
+        }
+    }
 }
