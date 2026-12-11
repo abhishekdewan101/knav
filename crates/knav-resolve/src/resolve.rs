@@ -2510,6 +2510,16 @@ fn resolve_unqualified_expr_inner(
         }
     }
 
+    // #174: an unqualified call may only bind an extension whose receiver is an implicit
+    // receiver in scope. The receiver sets are computed lazily: most unqualified names have no
+    // extension candidate at all. They are only used to *demote* an extension below callable
+    // candidates, never to drop it: implicit-receiver inference is necessarily incomplete
+    // (binary DSL scopes, annotated lambda types), so an out-of-scope extension stays as a
+    // last-resort fallback instead of losing the call.
+    let mut implicit_receivers: Option<Vec<Vec<String>>> = None;
+    // Last-resort extension binding when nothing callable was found in the unqualified steps.
+    let mut deferred_ext: Option<ResolvedTarget> = None;
+
     // 3. Explicit import (including aliased imports `import a.b.Foo as Bar`)
     for imp in &file.summary.imports {
         if imp.is_wildcard {
@@ -2526,6 +2536,29 @@ fn resolve_unqualified_expr_inner(
                 arg_hints,
                 false,
             ) {
+                if unqualified_target_in_scope(
+                    idx,
+                    file_id,
+                    occ,
+                    mode,
+                    &t,
+                    &mut implicit_receivers,
+                ) {
+                    return Some(t);
+                }
+                // The imported extension's receiver is not in scope: a callable declaration
+                // sharing the same FQN may still be imported.
+                if let Some(best) = pick_in_scope_fqn_decl(
+                    idx,
+                    file_id,
+                    occ,
+                    mode,
+                    &imp.path,
+                    arg_hints,
+                    &mut implicit_receivers,
+                ) {
+                    return Some(ResolvedTarget::WorkspaceDecl(best));
+                }
                 return Some(t);
             }
         }
@@ -2568,9 +2601,20 @@ fn resolve_unqualified_expr_inner(
             .copied()
             .filter(|&d| is_decl_visible_from(idx, file_id, occ.enclosing_decl, d))
             .collect();
+        let (visible, all_deferred) = prefer_callable_decls(
+            idx,
+            file_id,
+            occ,
+            mode,
+            visible,
+            &mut implicit_receivers,
+        );
         if let Some(best) = pick_best_decl(idx, file.id, &visible, occ.arg_count, arg_hints)
         {
-            return Some(ResolvedTarget::WorkspaceDecl(best));
+            if !all_deferred {
+                return Some(ResolvedTarget::WorkspaceDecl(best));
+            }
+            deferred_ext.get_or_insert(ResolvedTarget::WorkspaceDecl(best));
         }
     }
 
@@ -2588,10 +2632,21 @@ fn resolve_unqualified_expr_inner(
                 .copied()
                 .filter(|&d| is_decl_visible_from(idx, file_id, occ.enclosing_decl, d))
                 .collect();
+            let (visible, all_deferred) = prefer_callable_decls(
+                idx,
+                file_id,
+                occ,
+                mode,
+                visible,
+                &mut implicit_receivers,
+            );
             if let Some(best) =
                 pick_best_decl(idx, file.id, &visible, occ.arg_count, arg_hints)
             {
-                return Some(ResolvedTarget::WorkspaceDecl(best));
+                if !all_deferred {
+                    return Some(ResolvedTarget::WorkspaceDecl(best));
+                }
+                deferred_ext.get_or_insert(ResolvedTarget::WorkspaceDecl(best));
             }
         }
         let fqn = format!("{}.{}", imp.path, occ.name);
@@ -2604,15 +2659,73 @@ fn resolve_unqualified_expr_inner(
             arg_hints,
             false,
         ) {
-            return Some(t);
+            if unqualified_target_in_scope(
+                idx,
+                file_id,
+                occ,
+                mode,
+                &t,
+                &mut implicit_receivers,
+            ) {
+                return Some(t);
+            }
+            if let Some(best) = pick_in_scope_fqn_decl(
+                idx,
+                file_id,
+                occ,
+                mode,
+                &fqn,
+                arg_hints,
+                &mut implicit_receivers,
+            ) {
+                return Some(ResolvedTarget::WorkspaceDecl(best));
+            }
+            deferred_ext.get_or_insert(t);
         }
         if let Some((bcls, bmem)) =
             pick_facade_member_best(idx, &imp.path, &occ.name, occ.arg_count, arg_hints)
         {
-            return Some(ResolvedTarget::BinarySymbol {
-                fqn: bcls.fqn.clone(),
-                member_name: Some(bmem.name.to_string()),
-            });
+            let target = |bcls: &knav_binary::BinaryClass,
+                          bmem: &knav_binary::BinaryMember| {
+                ResolvedTarget::BinarySymbol {
+                    fqn: bcls.fqn.clone(),
+                    member_name: Some(bmem.name.to_string()),
+                }
+            };
+            if unqualified_extension_visible_from(
+                idx,
+                file_id,
+                occ.enclosing_decl,
+                occ.span.start_byte,
+                mode,
+                file_id,
+                bmem.receiver_type.as_deref(),
+                &mut implicit_receivers,
+            ) {
+                return Some(target(bcls, bmem));
+            }
+            if let Some((b2, m2)) = pick_facade_member_best_filtered(
+                idx,
+                &imp.path,
+                &occ.name,
+                occ.arg_count,
+                arg_hints,
+                |m| {
+                    unqualified_extension_visible_from(
+                        idx,
+                        file_id,
+                        occ.enclosing_decl,
+                        occ.span.start_byte,
+                        mode,
+                        file_id,
+                        m.receiver_type.as_deref(),
+                        &mut implicit_receivers,
+                    )
+                },
+            ) {
+                return Some(target(b2, m2));
+            }
+            deferred_ext.get_or_insert(target(bcls, bmem));
         }
     }
 
@@ -2652,6 +2765,12 @@ fn resolve_unqualified_expr_inner(
                 member_name: Some(bmem.name.to_string()),
             });
         }
+    }
+
+    // Nothing callable was found in scope: keep the extension candidate as a last resort
+    // rather than losing the call (#174).
+    if let Some(d) = deferred_ext {
+        return Some(d);
     }
 
     // 7 & 8: Lenient-only fallbacks (never used in Strict mode for rename/references!)
@@ -5497,10 +5616,22 @@ fn pick_facade_member_best<'a>(
     arg_count: Option<u16>,
     arg_hints: &[ArgTypeHint],
 ) -> Option<(&'a knav_binary::BinaryClass, &'a knav_binary::BinaryMember)> {
+    pick_facade_member_best_filtered(idx, pkg, name, arg_count, arg_hints, |_| true)
+}
+
+fn pick_facade_member_best_filtered<'a>(
+    idx: &'a WorkspaceIndex,
+    pkg: &str,
+    name: &str,
+    arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
+    mut keep: impl FnMut(&knav_binary::BinaryMember) -> bool,
+) -> Option<(&'a knav_binary::BinaryClass, &'a knav_binary::BinaryMember)> {
     let ac = arg_count.map(usize::from);
     idx.binary
         .lookup_facade_member(pkg, name)
         .into_iter()
+        .filter(|(_, m)| keep(m))
         .min_by_key(|(_, m)| {
             let Some(ac) = ac else {
                 return (0u8, 0u8, 0usize, 0u32);
@@ -6628,6 +6759,199 @@ pub(crate) fn enclosing_implicit_receiver_types(
     collect_context_receiver_types(idx, file_id, from_enclosing, at_byte, mode, &mut out);
 
     out
+}
+
+/// Simple-name sets of every implicit receiver in scope at `at_byte`, innermost first:
+/// lambda / extension / context receivers plus enclosing class instance (dispatch) receivers.
+fn implicit_receiver_name_sets(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    from_enclosing: Option<u32>,
+    at_byte: Option<u32>,
+    mode: ResolveMode,
+) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    let mut push = |names: Vec<String>| {
+        if !names.is_empty() && !out.iter().any(|n| n == &names) {
+            out.push(names);
+        }
+    };
+    for rt in enclosing_implicit_receiver_types(idx, file_id, from_enclosing, at_byte, mode) {
+        push(collect_receiver_simple_names(
+            idx,
+            file_id,
+            from_enclosing,
+            &rt,
+        ));
+    }
+    for enc in enclosing_instance_type_chain(idx, file_id, from_enclosing) {
+        let rt = TypeExpr::parse(&idx.decl(enc).fqn);
+        push(collect_receiver_simple_names(
+            idx,
+            file_id,
+            from_enclosing,
+            &rt,
+        ));
+    }
+    out
+}
+
+/// An unqualified call can only invoke an extension when the extension's receiver is one of the
+/// implicit receivers in scope (`fun Foo.bar()` inside `Foo`, `x.apply { bar() }`,
+/// `fun RowScope.Demo()`), or when the receiver is generic (`fun <T> T.bar()`).
+fn unqualified_extension_receiver_in_scope(
+    idx: &WorkspaceIndex,
+    ext_file: FileId,
+    ext_recv: &str,
+    receiver_names: &[Vec<String>],
+) -> bool {
+    receiver_names.iter().any(|names| {
+        ext_receiver_matches(idx, Some(ext_file), ext_recv, names, false).is_some()
+    })
+}
+
+/// Receiver type of a binary member (`String` for `kotlin.String.trim`), if it is an extension.
+fn binary_member_receiver_type(
+    idx: &WorkspaceIndex,
+    fqn: &str,
+    member_name: &str,
+) -> Option<String> {
+    let bcls = idx.binary.lookup_fqn(fqn)?;
+    bcls.members
+        .iter()
+        .find(|m| &*m.name == member_name)
+        .and_then(|m| m.receiver_type.as_ref().map(|r| r.to_string()))
+}
+
+/// Whether a candidate declaration is callable unqualified at this occurrence. `ext_recv` of
+/// `None` means a receiverless declaration, which is always callable.
+#[allow(clippy::too_many_arguments)]
+fn unqualified_extension_visible_from(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    at_byte: u32,
+    mode: ResolveMode,
+    ext_file: FileId,
+    ext_recv: Option<&str>,
+    receiver_names: &mut Option<Vec<Vec<String>>>,
+) -> bool {
+    let Some(ext_recv) = ext_recv else {
+        return true;
+    };
+    let names = receiver_names.get_or_insert_with(|| {
+        implicit_receiver_name_sets(idx, file_id, enclosing, Some(at_byte), mode)
+    });
+    unqualified_extension_receiver_in_scope(idx, ext_file, ext_recv, names)
+}
+
+/// #174: reorder unqualified-call candidates so callable ones (receiverless declarations and
+/// extensions whose receiver is in scope) come first. Extensions with no visible receiver are
+/// kept only when nothing callable exists: implicit-receiver inference cannot see every scope
+/// (binary DSL lambdas, annotated lambda types, Gradle script receivers), so dropping them
+/// outright loses real calls. This is a preference, not a filter.
+fn prefer_callable_decls(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+    mode: ResolveMode,
+    candidates: Vec<DeclId>,
+    implicit_receivers: &mut Option<Vec<Vec<String>>>,
+) -> (Vec<DeclId>, bool) {
+    let mut callable: Vec<DeclId> = Vec::with_capacity(candidates.len());
+    let mut deferred: Vec<DeclId> = Vec::new();
+    for d in candidates {
+        if unqualified_extension_visible_from(
+            idx,
+            file_id,
+            occ.enclosing_decl,
+            occ.span.start_byte,
+            mode,
+            d.file,
+            idx.decl(d).receiver_type.as_deref(),
+            implicit_receivers,
+        ) {
+            callable.push(d);
+        } else {
+            deferred.push(d);
+        }
+    }
+    if callable.is_empty() {
+        (deferred, true)
+    } else {
+        (callable, false)
+    }
+}
+
+/// Whether the single target chosen for an import is callable unqualified at this occurrence.
+fn unqualified_target_in_scope(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+    mode: ResolveMode,
+    target: &ResolvedTarget,
+    implicit_receivers: &mut Option<Vec<Vec<String>>>,
+) -> bool {
+    match target {
+        ResolvedTarget::WorkspaceDecl(d) => unqualified_extension_visible_from(
+            idx,
+            file_id,
+            occ.enclosing_decl,
+            occ.span.start_byte,
+            mode,
+            d.file,
+            idx.decl(*d).receiver_type.as_deref(),
+            implicit_receivers,
+        ),
+        ResolvedTarget::BinarySymbol {
+            fqn,
+            member_name: Some(mn),
+        } => unqualified_extension_visible_from(
+            idx,
+            file_id,
+            occ.enclosing_decl,
+            occ.span.start_byte,
+            mode,
+            file_id,
+            binary_member_receiver_type(idx, fqn, mn).as_deref(),
+            implicit_receivers,
+        ),
+        _ => true,
+    }
+}
+
+/// Best callable declaration among the ones sharing `fqn` (e.g. `String.tag` and `tag` in the
+/// same file facade), if any. Used when the single import target is an out-of-scope extension.
+#[allow(clippy::too_many_arguments)]
+fn pick_in_scope_fqn_decl(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+    mode: ResolveMode,
+    fqn: &str,
+    arg_hints: &[ArgTypeHint],
+    implicit_receivers: &mut Option<Vec<Vec<String>>>,
+) -> Option<DeclId> {
+    let file = idx.file(file_id);
+    let decls = idx.fqn_to_decls.get(fqn)?;
+    let visible: Vec<DeclId> = decls
+        .iter()
+        .copied()
+        .filter(|&d| is_decl_visible_from(idx, file_id, occ.enclosing_decl, d))
+        .filter(|&d| {
+            unqualified_extension_visible_from(
+                idx,
+                file_id,
+                occ.enclosing_decl,
+                occ.span.start_byte,
+                mode,
+                d.file,
+                idx.decl(d).receiver_type.as_deref(),
+                implicit_receivers,
+            )
+        })
+        .collect();
+    pick_best_decl(idx, file.id, &visible, occ.arg_count, arg_hints)
 }
 
 /// Pick the callee parameter a lambda argument is bound to: a named argument by label, a
