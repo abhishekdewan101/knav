@@ -9214,6 +9214,33 @@ fn mapped_param_type(d: &DeclSummary, ptype: &str, class_mapping: &[(String, Str
     TypeExpr::parse(ptype).substitute(&mapping).format()
 }
 
+/// Is this declared parameter type a Kotlin/JVM function type (`() -> Unit`,
+/// `RowScope.() -> Unit`, `Function1<Int, Unit>`)?
+fn is_function_type_param(t: &str) -> bool {
+    let t = t.trim();
+    t.contains("->") || simple_type_name(t).starts_with("Function")
+}
+
+/// Parameter a trailing lambda (`f(a) { }`) binds to. Kotlin's trailing lambda is the LAST
+/// argument, so it belongs to the last unclaimed function-typed parameter - never to the next
+/// positional slot, which may be a defaulted parameter declared before the lambda (#267).
+fn trailing_lambda_target(
+    param_types: &[&str],
+    claimed: &[bool],
+    hint: &ArgTypeHint,
+    is_trailing: bool,
+) -> Option<usize> {
+    if !is_trailing || hint.name().is_some() {
+        return None;
+    }
+    if !matches!(hint.value(), ArgTypeHint::Lambda { .. }) {
+        return None;
+    }
+    (0..param_types.len())
+        .rev()
+        .find(|&i| !claimed[i] && is_function_type_param(param_types[i]))
+}
+
 fn arg_type_penalty_with_mapping(
     idx: &WorkspaceIndex,
     from_file: FileId,
@@ -9251,23 +9278,34 @@ fn arg_type_penalty_with_mapping(
             None => score += 2,
         }
     }
-    // Positional arguments fill the remaining slots in declaration order.
+    // Positional arguments fill the remaining slots in declaration order, except a trailing
+    // lambda, which binds the last function-typed parameter (#267).
+    let ptypes: Vec<&str> = d
+        .params
+        .iter()
+        .map(|p| p.type_ref.as_deref().unwrap_or(""))
+        .collect();
     let mut next = 0usize;
-    for hint in hints {
+    for (hi, hint) in hints.iter().enumerate() {
         if hint.name().is_some() {
             continue;
         }
         while next < d.params.len() && claimed[next] {
             next += 1;
         }
-        let Some(p) = d.params.get(next) else {
+        let pinned = trailing_lambda_target(&ptypes, &claimed, hint, hi + 1 == hints.len());
+        let Some(pi) = pinned.or_else(|| (next < d.params.len()).then_some(next)) else {
             score += u32::from(!d.params.last().is_some_and(|p| p.is_vararg));
             continue;
         };
+        let p = &d.params[pi];
         if p.is_vararg {
             score += 1;
         } else {
-            next += 1;
+            claimed[pi] = true;
+            if pi == next {
+                next += 1;
+            }
             let ptype = mapped_param_type(d, p.type_ref.as_deref().unwrap_or(""), &class_mapping);
             score += hint_param_penalty(Some(&ctx), hint, &ptype, &d.type_params);
         }
@@ -9312,23 +9350,28 @@ pub(crate) fn binary_arg_type_penalty(
             None => score += 2,
         }
     }
+    let ptypes: Vec<&str> = params.iter().map(|p| p.as_ref()).collect();
     let mut next = 0usize;
-    for hint in hints {
+    for (hi, hint) in hints.iter().enumerate() {
         if hint.name().is_some() {
             continue;
         }
         while next < params.len() && claimed[next] {
             next += 1;
         }
-        let Some(p) = params.get(next) else {
+        let pinned = trailing_lambda_target(&ptypes, &claimed, hint, hi + 1 == hints.len());
+        let Some(pi) = pinned.or_else(|| (next < params.len()).then_some(next)) else {
             score += u32::from(m.vararg_index().is_none());
             continue;
         };
-        if m.param_is_vararg(next) {
+        if m.param_is_vararg(pi) {
             score += 1;
         } else {
-            next += 1;
-            score += hint_param_penalty(Some(&ctx), hint, p, &[]);
+            claimed[pi] = true;
+            if pi == next {
+                next += 1;
+            }
+            score += hint_param_penalty(Some(&ctx), hint, &ptypes[pi], &[]);
         }
     }
     score
@@ -9345,17 +9388,25 @@ fn claimed_params(d: &DeclSummary, hints: &[ArgTypeHint]) -> Vec<bool> {
             claimed[pi] = true;
         }
     }
+    let ptypes: Vec<&str> = d
+        .params
+        .iter()
+        .map(|p| p.type_ref.as_deref().unwrap_or(""))
+        .collect();
     let mut next = 0usize;
-    for hint in hints {
+    for (hi, hint) in hints.iter().enumerate() {
         if hint.name().is_some() {
             continue;
         }
         while next < d.params.len() && claimed[next] {
             next += 1;
         }
-        let Some(p) = d.params.get(next) else { continue };
-        claimed[next] = true;
-        if !p.is_vararg {
+        let pinned = trailing_lambda_target(&ptypes, &claimed, hint, hi + 1 == hints.len());
+        let Some(pi) = pinned.or_else(|| (next < d.params.len()).then_some(next)) else {
+            continue;
+        };
+        claimed[pi] = true;
+        if !d.params[pi].is_vararg && pi == next {
             next += 1;
         }
     }
@@ -9558,6 +9609,248 @@ pub(crate) fn to_java_is_getter(prop: &str) -> String {
         match chars.next() {
             Some(c) => format!("is{}{}", c.to_uppercase(), chars.as_str()),
             None => String::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use knav_binary::{BinaryClass, BinaryClassKind, BinaryTypeAlias, BinaryMember, BUILTIN_JAR_ID};
+    use knav_index::BuildOptions;
+    use tempfile::tempdir;
+
+    fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        for (rel, content) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        (tmp, idx)
+    }
+
+    fn mk_binary_class(
+        fqn: &str,
+        kind: BinaryClassKind,
+        members: Vec<BinaryMember>,
+    ) -> BinaryClass {
+        let (package, simple) = fqn.rsplit_once('.').unwrap_or(("", fqn));
+        BinaryClass {
+            fqn: fqn.to_string(),
+            simple_name: simple.to_string(),
+            package: package.to_string(),
+            kind,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members,
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id: BUILTIN_JAR_ID,
+        }
+    }
+
+    fn add_binary_classes(idx: &mut WorkspaceIndex, classes: Vec<BinaryClass>) {
+        idx.binary.classes.extend(classes);
+        idx.binary.rebuild_maps();
+    }
+
+    fn resolve_nth(
+        idx: &WorkspaceIndex,
+        fid: FileId,
+        name: &str,
+        nth: usize,
+    ) -> Option<ResolvedTarget> {
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == name)
+            .nth(nth)?
+            .clone();
+        resolve_occurrence(idx, fid, &occ)
+    }
+
+    /// #267: a trailing lambda binds the LAST parameter (or the last function-typed one), not
+    /// the next positional slot - a defaulted parameter before it must not make the
+    /// inapplicable overload win.
+    #[test]
+    fn trailing_lambda_binds_function_type_param_after_defaulted_param() {
+        let src = r#"package p
+
+fun render(text: String) {}
+fun render(prefix: Int = 0, content: () -> Unit) {}
+
+fun probe() {
+    render { }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "render", 2) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                idx.decl(did).params.last().and_then(|p| p.type_ref.as_deref()),
+                Some("() -> Unit"),
+                "render {{ }} must bind render(prefix: Int = 0, content: () -> Unit)"
+            ),
+            other => panic!("expected the lambda overload, got {other:?}"),
+        }
+    }
+
+    /// #267: named arguments claim their slots first; the trailing lambda must still bind the
+    /// last function-typed parameter rather than the next defaulted one.
+    #[test]
+    fn trailing_lambda_after_named_arg_binds_function_type_param() {
+        let src = r#"package p
+
+fun render(prefix: Int = 0, suffix: Int = 0, content: () -> Unit) {}
+fun render(prefix: Int = 0, suffix: Int = 0, text: String) {}
+
+fun probe() {
+    render(prefix = 1) { }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "render", 2) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                idx.decl(did).params.last().and_then(|p| p.type_ref.as_deref()),
+                Some("() -> Unit"),
+                "render(prefix = 1) {{ }} must bind the lambda overload"
+            ),
+            other => panic!("expected the lambda overload, got {other:?}"),
+        }
+    }
+
+    /// #265: `kotlin.collections.ArrayList` is a JVM `typealias`, not a class: the
+    /// default-import loop must expand it in type positions in both modes.
+    #[test]
+    fn default_imported_stdlib_typealias_resolves_in_type_positions() {
+        let src = r#"package p
+class C {
+    val xs: ArrayList<String> = ArrayList()
+    val m: HashMap<String, Int> = HashMap()
+}
+"#;
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let mut facade = mk_binary_class(
+            "kotlin.collections.CollectionsKt",
+            BinaryClassKind::FileFacade,
+            Vec::new(),
+        );
+        facade.typealiases = vec![
+            BinaryTypeAlias {
+                name: "ArrayList".to_string(),
+                target: "java.util.ArrayList".to_string(),
+                type_params: vec!["E".to_string()],
+            },
+            BinaryTypeAlias {
+                name: "HashMap".to_string(),
+                target: "java.util.HashMap".to_string(),
+                type_params: vec!["K".to_string(), "V".to_string()],
+            },
+        ];
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class("java.util.ArrayList", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class("java.util.HashMap", BinaryClassKind::Class, Vec::new()),
+                facade,
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            for (name, expected) in [
+                ("ArrayList", "java.util.ArrayList"),
+                ("HashMap", "java.util.HashMap"),
+            ] {
+                let occ = idx
+                    .file(fid)
+                    .summary
+                    .occurrences
+                    .iter()
+                    .find(|o| o.name == name && o.kind == OccKind::TypeRef)
+                    .unwrap()
+                    .clone();
+                match resolve_occurrence_with_mode(&idx, fid, &occ, mode) {
+                    Some(ResolvedTarget::BinarySymbol { fqn, .. }) => assert_eq!(
+                        fqn, expected,
+                        "{name} type position, mode {mode:?}"
+                    ),
+                    other => panic!("{name}: expected {expected}, got {other:?} (mode {mode:?})"),
+                }
+            }
+        }
+    }
+
+    /// #265: even when the JDK target class is not indexed, the default-imported alias still
+    /// resolves (to its stub, whose supertype is the JVM target) instead of nothing.
+    #[test]
+    fn default_imported_stdlib_typealias_resolves_without_target_class() {
+        let src = r#"package p
+class C {
+    val xs: ArrayList<String> = ArrayList()
+}
+"#;
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let mut facade = mk_binary_class(
+            "kotlin.collections.CollectionsKt",
+            BinaryClassKind::FileFacade,
+            Vec::new(),
+        );
+        facade.typealiases = vec![BinaryTypeAlias {
+            name: "ArrayList".to_string(),
+            target: "java.util.ArrayList".to_string(),
+            type_params: vec!["E".to_string()],
+        }];
+        add_binary_classes(&mut idx, vec![facade]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            let occ = idx
+                .file(fid)
+                .summary
+                .occurrences
+                .iter()
+                .find(|o| o.name == "ArrayList" && o.kind == OccKind::TypeRef)
+                .unwrap()
+                .clone();
+            match resolve_occurrence_with_mode(&idx, fid, &occ, mode) {
+                Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
+                    let super_fqn = idx
+                        .binary
+                        .lookup_fqn(&fqn)
+                        .and_then(|c| c.super_fqn.as_deref());
+                    assert_eq!(
+                        super_fqn,
+                        Some("java.util.ArrayList"),
+                        "{fqn} must stand for java.util.ArrayList (mode {mode:?})"
+                    );
+                }
+                other => panic!("expected the ArrayList alias stub, got {other:?}"),
+            }
         }
     }
 }
