@@ -7389,7 +7389,7 @@ fn normalize_receiver_type(
 /// Innermost-first receiver types introduced by enclosing lambdas (`x.apply { }`,
 /// `with(x) { }`, `build { }`, Compose builders) and by lambdas whose receiver is declared in
 /// the function type of the parameter/property they are bound to.
-fn enclosing_lambda_receiver_types(
+pub(crate) fn enclosing_lambda_receiver_types(
     idx: &WorkspaceIndex,
     file_id: FileId,
     from_enclosing: Option<u32>,

@@ -2,8 +2,9 @@ use crate::hover::format_decl_signature;
 use crate::imports::{default_import_packages, is_default_import_package};
 use crate::resolve::{
     ResolveMode, ResolvedTarget, collect_receiver_simple_names, enclosing_binary_dispatch_scopes,
-    enclosing_extension_receiver, enclosing_instance_type_chain, enclosing_type_chain,
-    enclosing_type_decl, expand_typealias, ext_receiver_matches, find_smart_cast,
+    enclosing_extension_receiver, enclosing_instance_type_chain,
+    enclosing_lambda_receiver_types, enclosing_type_chain, enclosing_type_decl, expand_typealias,
+    ext_receiver_matches, find_smart_cast,
     infer_chain_type_ex, infer_local_binding_type, is_decl_visible_from, is_subtype_of,
     local_allowed_at, resolve_member_on_type_with_mode, resolve_occurrence_with_mode,
     resolve_qualifier_as_binary_fqn, resolve_qualifier_as_type_decl, resolve_type_target_with_mode,
@@ -3888,7 +3889,31 @@ fn complete_identifier(
         });
     }
 
-    // 2. Enclosing extension receiver & enclosing class/supertype members (rank 1)
+    // 2. Implicit lambda receivers in scope (`with(x) { }`, `x.apply/run { }`, receiver lambdas),
+    // innermost first, so unqualified members resolve exactly like `this.` does.
+    for recv in enclosing_lambda_receiver_types(
+        idx,
+        file_id,
+        enclosing,
+        Some(cursor_byte),
+        ResolveMode::Lenient,
+    ) {
+        collect_members_for_type(
+            idx,
+            file_id,
+            enclosing,
+            cursor_byte,
+            &recv,
+            &prefix_lower,
+            false,
+            false,
+            false,
+            import_anchor,
+            out,
+        );
+    }
+
+    // 2b. Enclosing extension receiver & enclosing class/supertype members (rank 1)
     if let Some(ext_recv) = enclosing_extension_receiver(idx, file_id, enclosing) {
         let ty = TypeExpr::parse(&ext_recv);
         collect_members_for_type(
@@ -6067,5 +6092,87 @@ mod ranking_tests {
             .map(|i| i.label)
             .collect();
         assert_eq!(params, ["alpha =", "zulu =", "mid ="]);
+    }
+}
+
+#[cfg(test)]
+mod scope_regression_tests {
+    use super::*;
+    use knav_index::BuildOptions;
+
+    /// Build a one-file project from `marked` (caret written as `|`) and return the labels
+    /// offered at the caret, in completion order.
+    fn complete_labels(marked: &str) -> Vec<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let caret = marked.find('|').expect("caret marker");
+        let src = marked.replacen('|', "", 1);
+        let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+        std::fs::write(&path, &src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let before = &src[..caret];
+        let line = before.matches('\n').count() as u32;
+        let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let col = (caret - line_start) as u32;
+        complete_at(&idx, fid, &src, line, col)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect()
+    }
+
+    #[test]
+    fn unqualified_completion_in_with_scope_includes_receiver_members() {
+        let labels = complete_labels(
+            "package com.app\n\
+             class View { fun visibility() {} }\n\
+             fun use(view: View) {\n\
+                 with(view) {\n\
+                     vis|\n\
+                 }\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l == "visibility"), "{labels:?}");
+    }
+
+    #[test]
+    fn unqualified_completion_in_receiver_lambda_includes_receiver_members() {
+        let labels = complete_labels(
+            "package com.app\n\
+             class Scope { fun alpha() {} }\n\
+             fun scope(content: Scope.() -> Unit) {}\n\
+             fun use() {\n\
+                 scope {\n\
+                     al|\n\
+                 }\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l == "alpha"), "{labels:?}");
+    }
+
+    #[test]
+    fn unqualified_completion_in_apply_scope_includes_receiver_members() {
+        let labels = complete_labels(
+            "package com.app\n\
+             class Builder { fun buildThing() {} }\n\
+             fun use(b: Builder) {\n\
+                 b.apply {\n\
+                     build|\n\
+                 }\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l == "buildThing"), "{labels:?}");
     }
 }
