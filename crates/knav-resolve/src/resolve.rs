@@ -1,4 +1,4 @@
-use crate::types::{TypeExpr, infer_stdlib_step};
+use crate::types::{TypeExpr, find_matching_angle, infer_stdlib_step, split_top_level_args};
 use knav_android::{ResourceEntry, ResourceKind};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
 use knav_syntax::{
@@ -1610,6 +1610,7 @@ fn resolve_qualified(
                         &occ.name,
                         occ.arg_count,
                         arg_hints,
+                        None,
                         mode,
                         false,
                         false,
@@ -1726,6 +1727,7 @@ fn resolve_qualified(
                     &occ.name,
                     occ.arg_count,
                     arg_hints,
+                    None,
                     mode,
                     !is_instance_kw,
                     static_only,
@@ -5037,9 +5039,27 @@ fn set_type_param_mapping(mapping: &mut Vec<(String, String)>, name: &str, value
     }
 }
 
+/// Top-level type arguments of a supertype written at `from` (`Root<List<T>, U>` ->
+/// `["List<T>", "U"]`). `from` is the byte just after the supertype name; the matching
+/// angle bracket is found with arrow-aware balancing, so `Node<() -> Unit>` stays whole.
+fn supertype_args_from_source(src: &str, from: usize) -> Vec<String> {
+    if from >= src.len() || !src.is_char_boundary(from) {
+        return Vec::new();
+    }
+    let rest = &src[from..];
+    let trimmed = rest.trim_start();
+    if !trimmed.starts_with('<') {
+        return Vec::new();
+    }
+    let open = from + (rest.len() - trimmed.len());
+    match find_matching_angle(src, open) {
+        Some(close) => split_top_level_args(&src[open + 1..close]),
+        None => Vec::new(),
+    }
+}
+
 /// Interpret the flat `TypeRef` occurrence run that follows a `SupertypeRef` as the
-/// supertype's top-level type arguments. `DeclSummary::supertypes` strips arguments, so this
-/// is the only argument information available from the summary alone.
+/// supertype's top-level type arguments. Used only when source text is unavailable.
 fn recover_supertype_args(flat: &[String], expected: usize) -> Vec<String> {
     if expected == 0 || flat.is_empty() {
         return Vec::new();
@@ -5067,6 +5087,7 @@ fn direct_supertype_bindings(
         return Vec::new();
     }
     let file = idx.file(decl.file);
+    let source = idx.file_text(decl.file);
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
     let mut saw_decl_name = false;
     for occ in &file.summary.occurrences {
@@ -5080,10 +5101,22 @@ fn direct_supertype_bindings(
                     full.push('.');
                 }
                 full.push_str(&occ.name);
-                groups.push((full, Vec::new()));
+                // Reconstruct the top-level arguments from source: the flattened `TypeRef`
+                // run loses nesting (`Root<List<T>, U>` -> List, T, U) and function types
+                // (`Node<() -> Unit>` -> Unit). The source slice keeps `<...>`, `(...)` and
+                // `->` intact, and `split_top_level_args` balances them (#257).
+                let args = source
+                    .as_deref()
+                    .map(|src| supertype_args_from_source(src, occ.span.end_byte as usize))
+                    .unwrap_or_default();
+                groups.push((full, args));
                 saw_decl_name = false;
             }
             OccKind::TypeRef => {
+                // With source text the arguments were already recovered at the SupertypeRef.
+                if source.is_some() {
+                    continue;
+                }
                 // Parameter/body type references after the constructor are not supertype args.
                 if saw_decl_name {
                     continue;
@@ -5461,6 +5494,16 @@ fn function_type_as_function_n(ty: &TypeExpr) -> Option<TypeExpr> {
     })
 }
 
+/// Simple name of the JVM function interface a Kotlin function type erases to
+/// (`(A, B) -> R` -> `Function2`, `Receiver.(A) -> R` -> `Function2`). Cheaper than
+/// `function_type_as_function_n`: it never formats the parameter/return types, and it is
+/// only called for receivers that actually contain `->`.
+fn function_type_simple_name(ty: &TypeExpr) -> Option<String> {
+    let arity = ty.function_arity()?;
+    let receiver = usize::from(ty.function_receiver_type().is_some());
+    Some(format!("Function{}", arity + receiver))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_member_on_type_ex_h(
     idx: &WorkspaceIndex,
@@ -5505,6 +5548,7 @@ fn resolve_member_on_type_ex_h(
                 member_name,
                 arg_count,
                 arg_hints,
+                Some(recv_type),
                 mode,
                 include_companion,
                 static_only,
@@ -5745,6 +5789,7 @@ fn lookup_member_in_workspace_type(
         member_name,
         arg_count,
         arg_hints,
+        None,
         mode,
         include_companion,
         false,
@@ -5760,6 +5805,7 @@ fn lookup_member_in_workspace_type_ex(
     member_name: &str,
     arg_count: Option<u16>,
     arg_hints: &[ArgTypeHint],
+    recv: Option<&TypeExpr>,
     mode: ResolveMode,
     include_companion: bool,
     static_only: bool,
@@ -5781,7 +5827,7 @@ fn lookup_member_in_workspace_type_ex(
     let is_getter_name = to_java_is_getter(member_name);
     let accessor_props = java_accessor_property_names(member_name);
 
-    let mut best_exact: Option<(u32, u32, u32, usize, DeclId)> = None;
+    let mut best_exact: Option<(u32, u32, u32, u32, usize, DeclId)> = None;
     let mut best_getter: Option<(usize, DeclId)> = None;
 
     while let Some((curr, depth)) = queue.pop_front() {
@@ -5864,16 +5910,45 @@ fn lookup_member_in_workspace_type_ex(
                 getter_matches.push(m);
             }
         }
-        if let Some(best) = pick_best_decl(idx, from_file, &exact_matches, arg_count, arg_hints) {
+        // Concrete type arguments of the receiver for this BFS node, so a member of a
+        // generic class (`Box<String>.put(x: T)`) is scored with `T = String` instead of
+        // treating `T` as a definite mismatch (#253). Only computed when a candidate
+        // parameter actually mentions one of this node's type parameters: the mapping walk
+        // expands typealiases and the supertype graph, so it must stay off the hot path.
+        let class_mapping: Vec<(String, String)> = match recv {
+            Some(r)
+                if !arg_hints.is_empty()
+                    && !cdecl.type_params.is_empty()
+                    && exact_matches.iter().any(|&m| {
+                        let md = idx.decl(m);
+                        cdecl.type_params.iter().any(|tp| {
+                            md.params.iter().any(|p| {
+                                p.type_ref
+                                    .as_deref()
+                                    .is_some_and(|t| type_mentions_param(t, tp))
+                            })
+                        })
+                    }) =>
+            {
+                receiver_type_param_mapping(idx, from_file, from_enclosing, mode, r, curr)
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        if let Some(best) =
+            pick_best_decl_with_mapping(idx, from_file, &exact_matches, arg_count, arg_hints, &class_mapping)
+        {
             let pen = arg_count_penalty(idx.decl(best), arg_count);
-            let type_pen = arg_type_penalty(idx, from_file, best.file, idx.decl(best), arg_hints);
+            let named_missing = named_missing_required(idx.decl(best), arg_hints);
+            let type_pen =
+                arg_type_penalty_with_mapping(idx, from_file, best.file, idx.decl(best), arg_hints, &class_mapping);
             // Collect exact-arity candidates across the WHOLE supertype BFS instead of
             // returning from the first class: a subclass member with matching arity must not
             // shadow an inherited overload that is the only applicable one (#230). Arity stays
-            // dominant, then argument types, then BFS depth (#173 keeps deeper exact arity over
-            // a nearer arity mismatch).
-            let defaults = arity_default_penalty(idx.decl(best), arg_count);
-            let cand = (pen, type_pen, defaults, depth, best);
+            // dominant, then named-argument applicability, argument types, then BFS depth
+            // (#173 keeps deeper exact arity over a nearer arity mismatch).
+            let defaults = arity_default_penalty_with_hints(idx.decl(best), arg_count, arg_hints);
+            let cand = (pen, named_missing, type_pen, defaults, depth, best);
             if best_exact.as_ref().is_none_or(|b| cand < *b) {
                 best_exact = Some(cand);
             }
@@ -5938,10 +6013,12 @@ fn lookup_member_in_workspace_type_ex(
                 if let Some(best) = pick_best_decl(idx, from_file, &comp_exact, arg_count, arg_hints)
                 {
                     let pen = arg_count_penalty(idx.decl(best), arg_count);
+                    let named_missing = named_missing_required(idx.decl(best), arg_hints);
                     let type_pen =
                         arg_type_penalty(idx, from_file, best.file, idx.decl(best), arg_hints);
-                    let defaults = arity_default_penalty(idx.decl(best), arg_count);
-                    let cand = (pen, type_pen, defaults, depth, best);
+                    let defaults =
+                        arity_default_penalty_with_hints(idx.decl(best), arg_count, arg_hints);
+                    let cand = (pen, named_missing, type_pen, defaults, depth, best);
                     if best_exact.as_ref().is_none_or(|b| cand < *b) {
                         best_exact = Some(cand);
                     }
@@ -5964,6 +6041,7 @@ fn lookup_member_in_workspace_type_ex(
                         member_name,
                         arg_count,
                         arg_hints,
+                        recv,
                         mode,
                         false,
                         false,
@@ -6011,7 +6089,7 @@ fn lookup_member_in_workspace_type_ex(
         }
     }
     best_exact
-        .map(|(_, _, _, _, d)| d)
+        .map(|(_, _, _, _, _, d)| d)
         .or_else(|| best_getter.map(|(_, d)| d))
 }
 
@@ -6412,7 +6490,16 @@ pub(crate) fn ext_receiver_matches(
         Some(efid) => expand_typealias(idx, efid, &er, None, ResolveMode::Strict, 0),
         None => er,
     };
-    let er_simple = er.simple_base();
+    // #251: `((A, B) -> R).curried()` is the JVM `Function2<A, B, R>` receiver. Normalize the
+    // extension's receiver to `FunctionN` so both the sugar and explicit forms compare equal.
+    // Only function types carry `->`, so plain receivers skip the normalization entirely:
+    // this runs once per candidate extension during completion.
+    let function_simple = if er.base.contains("->") {
+        function_type_simple_name(&er)
+    } else {
+        None
+    };
+    let er_simple = function_simple.as_deref().unwrap_or_else(|| er.simple_base());
     // Exact match on primary receiver type (rank 0) or supertype (rank 1)
     for (i, rn) in recv_names.iter().enumerate() {
         if er_simple == rn {
@@ -6468,7 +6555,15 @@ pub(crate) fn collect_receiver_simple_names(
     enclosing: Option<u32>,
     rt: &TypeExpr,
 ) -> Vec<String> {
-    let primary = rt.simple_base().to_string();
+    // #251: a Kotlin function type is the JVM `FunctionN` interface. Using the normalized
+    // simple name lets extensions declared on `((A, B) -> R)` match a `(Int, Int) -> Int`
+    // receiver (and keeps `Function2` vs `Function3` overloads apart). Only function types
+    // carry `->`, so ordinary receivers avoid formatting the normalized form.
+    let primary = if rt.base.contains("->") {
+        function_type_simple_name(rt).unwrap_or_else(|| rt.simple_base().to_string())
+    } else {
+        rt.simple_base().to_string()
+    };
     let mut names = vec![primary.clone()];
     let mut push_unique = |s: &str| {
         if !s.is_empty() && s != "Object" && s != "Any" && !names.iter().any(|n| n == s) {
@@ -6781,7 +6876,8 @@ fn resolve_extension_by_name(
         let same_pkg = df.summary.package == file.summary.package;
         let vis_rank = idx.project.module_rank(file.module_id, df.module_id);
         let arity_penalty = arg_count_penalty(decl, arg_count);
-        let defaults_penalty = arity_default_penalty(decl, arg_count);
+        let named_missing = named_missing_required(decl, arg_hints);
+        let defaults_penalty = arity_default_penalty_with_hints(decl, arg_count, arg_hints);
         // A call `c.isDark()` is never satisfied by a non-callable extension property when a
         // same-named extension function is available.
         let callable_rank = if arg_count.is_some() {
@@ -6801,6 +6897,7 @@ fn resolve_extension_by_name(
             !imported,
             !same_pkg,
             arity_penalty,
+            named_missing,
             defaults_penalty,
             arg_type_penalty(idx, file.id, d.file, decl, arg_hints),
             vis_rank,
@@ -8565,6 +8662,17 @@ fn pick_best_decl(
     arg_count: Option<u16>,
     arg_hints: &[ArgTypeHint],
 ) -> Option<DeclId> {
+    pick_best_decl_with_mapping(idx, from_file, cands, arg_count, arg_hints, &[])
+}
+
+fn pick_best_decl_with_mapping(
+    idx: &WorkspaceIndex,
+    from_file: FileId,
+    cands: &[DeclId],
+    arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
+    class_mapping: &[(String, String)],
+) -> Option<DeclId> {
     if cands.is_empty() {
         return None;
     }
@@ -8580,8 +8688,10 @@ fn pick_best_decl(
         let source_set_rank = source_set_rank(from, f);
         let gen_rank = if f.is_generated { 1 } else { 0 };
         let arity = arg_count_penalty(d, arg_count);
-        let defaults = arity_default_penalty(d, arg_count);
-        let type_penalty = arg_type_penalty(idx, from_file, did.file, d, arg_hints);
+        let named_missing = named_missing_required(d, arg_hints);
+        let defaults = arity_default_penalty_with_hints(d, arg_count, arg_hints);
+        let type_penalty =
+            arg_type_penalty_with_mapping(idx, from_file, did.file, d, arg_hints, class_mapping);
         // Call syntax prefers actual callables over a same-named non-callable property
         // (`foo()` must bind `fun foo()`, never `val foo`).
         let kind_rank = if arg_count.is_some() {
@@ -8600,6 +8710,7 @@ fn pick_best_decl(
         // argument-type compatibility must outrank the default-argument penalty (#239).
         (
             arity,
+            named_missing,
             type_penalty,
             defaults,
             kind_rank,
@@ -8818,6 +8929,7 @@ fn hint_param_penalty(
             }
         }
         ArgTypeHint::Type(h) => hint_type_penalty(ctx, h, param, type_params),
+        ArgTypeHint::Lambda { arity } => lambda_param_penalty(param, *arity, type_params),
         ArgTypeHint::Chain { segments, at_byte } => {
             // Navigation (`h.name`) and call results (`nameOf()`) need the index-aware chain
             // inference; `Unknown` (no context / unresolved) stays neutral (#232).
@@ -8903,12 +9015,76 @@ fn hint_type_penalty(
     2
 }
 
+/// Penalty of a lambda literal against a declared parameter type. A lambda is only
+/// applicable to a function type; among those, an explicit parameter count must match.
+/// Unknown parameter types stay neutral so an unresolved receiver never decides (#254).
+fn lambda_param_penalty(param: &str, lambda_arity: Option<usize>, type_params: &[String]) -> u32 {
+    // Kotlin function types always contain `->`; parsing every ordinary parameter type in
+    // the candidate loop is what made completion expensive. Only parse when it can be one.
+    if param.contains("->") {
+        if let Some(param_arity) = TypeExpr::parse(param).function_arity() {
+            return match lambda_arity {
+                Some(a) if a != param_arity => 2,
+                _ => 0,
+            };
+        }
+    }
+    let ps = simple_type_name(param);
+    if type_params.iter().any(|t| t == ps) || is_simple_type_param(ps) {
+        return 1;
+    }
+    if ps == "Any" {
+        return 1;
+    }
+    // Explicit JVM function interface (`Function0<Unit>`, `Function1<Int, Unit>`).
+    if let Some(n) = ps.strip_prefix("Function").and_then(|n| n.parse::<usize>().ok()) {
+        return match lambda_arity {
+            Some(a) if a != n => 2,
+            _ => 0,
+        };
+    }
+    2
+}
+
 fn arg_type_penalty(
     idx: &WorkspaceIndex,
     from_file: FileId,
     param_file: FileId,
     d: &DeclSummary,
     hints: &[ArgTypeHint],
+) -> u32 {
+    arg_type_penalty_with_mapping(idx, from_file, param_file, d, hints, &[])
+}
+
+/// Substitute the receiver's type arguments into a declared parameter type before scoring.
+/// A member's own type parameters shadow the class mapping and stay neutral.
+fn mapped_param_type(d: &DeclSummary, ptype: &str, class_mapping: &[(String, String)]) -> String {
+    if class_mapping.is_empty() {
+        return ptype.to_string();
+    }
+    // A member's own type parameter shadows a same-named class type parameter.
+    let effective = |k: &str| !d.type_params.iter().any(|tp| tp == k);
+    if !class_mapping
+        .iter()
+        .any(|(k, _)| effective(k) && type_mentions_param(ptype, k))
+    {
+        return ptype.to_string();
+    }
+    let mapping: Vec<(String, String)> = class_mapping
+        .iter()
+        .filter(|(k, _)| effective(k))
+        .cloned()
+        .collect();
+    TypeExpr::parse(ptype).substitute(&mapping).format()
+}
+
+fn arg_type_penalty_with_mapping(
+    idx: &WorkspaceIndex,
+    from_file: FileId,
+    param_file: FileId,
+    d: &DeclSummary,
+    hints: &[ArgTypeHint],
+    class_mapping: &[(String, String)],
 ) -> u32 {
     if hints.is_empty() {
         return 0;
@@ -8931,12 +9107,8 @@ fn arg_type_penalty(
                 if p.is_vararg {
                     score += 1;
                 } else {
-                    score += hint_param_penalty(
-                        Some(&ctx),
-                        hint,
-                        p.type_ref.as_deref().unwrap_or(""),
-                        &d.type_params,
-                    );
+                    let ptype = mapped_param_type(d, p.type_ref.as_deref().unwrap_or(""), &class_mapping);
+                    score += hint_param_penalty(Some(&ctx), hint, &ptype, &d.type_params);
                 }
             }
             // This overload does not accept the named argument at all.
@@ -8960,12 +9132,8 @@ fn arg_type_penalty(
             score += 1;
         } else {
             next += 1;
-            score += hint_param_penalty(
-                Some(&ctx),
-                hint,
-                p.type_ref.as_deref().unwrap_or(""),
-                &d.type_params,
-            );
+            let ptype = mapped_param_type(d, p.type_ref.as_deref().unwrap_or(""), &class_mapping);
+            score += hint_param_penalty(Some(&ctx), hint, &ptype, &d.type_params);
         }
     }
     score
@@ -9030,6 +9198,48 @@ pub(crate) fn binary_arg_type_penalty(
     score
 }
 
+/// Parameters satisfied by the call's argument hints. Named arguments claim their parameter
+/// by name; positional hints fill the remaining slots in declaration order (a vararg keeps
+/// consuming without advancing), exactly like `arg_type_penalty` binds hints.
+fn claimed_params(d: &DeclSummary, hints: &[ArgTypeHint]) -> Vec<bool> {
+    let mut claimed = vec![false; d.params.len()];
+    for hint in hints {
+        let Some(name) = hint.name() else { continue };
+        if let Some(pi) = d.params.iter().position(|p| p.name == name) {
+            claimed[pi] = true;
+        }
+    }
+    let mut next = 0usize;
+    for hint in hints {
+        if hint.name().is_some() {
+            continue;
+        }
+        while next < d.params.len() && claimed[next] {
+            next += 1;
+        }
+        let Some(p) = d.params.get(next) else { continue };
+        claimed[next] = true;
+        if !p.is_vararg {
+            next += 1;
+        }
+    }
+    claimed
+}
+
+/// Required (non-default, non-vararg) parameters that a named-argument call leaves
+/// unclaimed: such an overload is inapplicable even when its argument count fits (#255).
+fn named_missing_required(d: &DeclSummary, hints: &[ArgTypeHint]) -> u32 {
+    if !hints.iter().any(|h| h.name().is_some()) {
+        return 0;
+    }
+    let claimed = claimed_params(d, hints);
+    d.params
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| !claimed[*i] && !p.has_default && !p.is_vararg)
+        .count() as u32
+}
+
 fn arg_count_penalty(d: &DeclSummary, arg_count: Option<u16>) -> u32 {
     let Some(argc) = arg_count else { return 0 };
     if d.params.is_empty() && argc == 0 {
@@ -9063,6 +9273,27 @@ fn arity_default_penalty(d: &DeclSummary, arg_count: Option<u16>) -> u32 {
         return 0;
     }
     (d.params.len() as u16).saturating_sub(argc) as u32
+}
+
+/// Named-aware default penalty: only parameters actually omitted from a named-argument call
+/// count, so an overload that fills a parameter positionally is not penalized for it (#255).
+fn arity_default_penalty_with_hints(
+    d: &DeclSummary,
+    arg_count: Option<u16>,
+    hints: &[ArgTypeHint],
+) -> u32 {
+    if !hints.iter().any(|h| h.name().is_some()) {
+        return arity_default_penalty(d, arg_count);
+    }
+    if d.params.iter().any(|p| p.is_vararg) {
+        return 0;
+    }
+    let claimed = claimed_params(d, hints);
+    d.params
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| !claimed[*i] && p.has_default)
+        .count() as u32
 }
 
 /// Inverse of `to_java_getter`/`to_java_is_getter` for Java call sites of Kotlin properties:
