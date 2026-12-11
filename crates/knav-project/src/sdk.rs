@@ -425,6 +425,32 @@ fn materialize_jdk_subset(root: &Path, jdk_home: &Path) -> Option<PathBuf> {
     Some(dest)
 }
 
+/// Local Maven repository (`.m2`) used for `mavenLocal()` dependencies.
+///
+/// `MAVEN_REPO_LOCAL`/`maven.repo.local` pin the repository itself, `MAVEN_USER_HOME` is the
+/// Maven equivalent of `GRADLE_USER_HOME` (its repository lives under `repository/`), and the
+/// default is `~/.m2/repository`.
+pub fn maven_local_repository_dir() -> Option<PathBuf> {
+    let candidate = std::env::var_os("MAVEN_REPO_LOCAL")
+        .or_else(|| std::env::var_os("maven.repo.local"))
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("MAVEN_USER_HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join("repository"))
+        })
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".m2").join("repository"))
+        })?;
+    if candidate.is_dir() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 pub fn gradle_cache_modules_dir() -> Option<PathBuf> {
     let base = std::env::var("GRADLE_USER_HOME")
         .ok()
@@ -446,12 +472,21 @@ pub fn resolve_cached_libraries(
     let Some(cache_root) = gradle_cache_modules_dir() else {
         return Vec::new();
     };
-    resolve_cached_libraries_with_root(coordinates, &cache_root)
+    let maven_root = maven_local_repository_dir();
+    resolve_cached_libraries_with_roots(coordinates, &cache_root, maven_root.as_deref())
 }
 
 fn resolve_cached_libraries_with_root(
     coordinates: &[(String, String, Option<String>)],
     cache_root: &Path,
+) -> Vec<LibraryEntry> {
+    resolve_cached_libraries_with_roots(coordinates, cache_root, None)
+}
+
+fn resolve_cached_libraries_with_roots(
+    coordinates: &[(String, String, Option<String>)],
+    cache_root: &Path,
+    maven_root: Option<&Path>,
 ) -> Vec<LibraryEntry> {
     let mut seen_jars = FxHashSet::default();
 
@@ -542,7 +577,7 @@ fn resolve_cached_libraries_with_root(
         }
     }
 
-    let mut out = resolve_cached_libraries_in(&merged, cache_root, &mut seen_jars);
+    let mut out = resolve_cached_libraries_in(&merged, cache_root, maven_root, &mut seen_jars);
     out.sort_by(|a, b| a.jar_path.cmp(&b.jar_path));
     out
 }
@@ -729,7 +764,14 @@ pub fn resolve_cached_libraries_scoped(
     let Some(cache_root) = gradle_cache_modules_dir() else {
         return Vec::new();
     };
-    resolve_cached_libraries_scoped_with_root(root, coordinates, &cache_root, scopes)
+    let maven_root = maven_local_repository_dir();
+    resolve_cached_libraries_scoped_with_roots(
+        root,
+        coordinates,
+        &cache_root,
+        maven_root.as_deref(),
+        scopes,
+    )
 }
 
 fn resolve_cached_libraries_scoped_with_root(
@@ -738,7 +780,17 @@ fn resolve_cached_libraries_scoped_with_root(
     cache_root: &Path,
     scopes: &ScopedImportRoots,
 ) -> Vec<LibraryEntry> {
-    let mut out = resolve_cached_libraries_with_root(coordinates, cache_root);
+    resolve_cached_libraries_scoped_with_roots(root, coordinates, cache_root, None, scopes)
+}
+
+fn resolve_cached_libraries_scoped_with_roots(
+    root: &Path,
+    coordinates: &[(String, String, Option<String>)],
+    cache_root: &Path,
+    maven_root: Option<&Path>,
+    scopes: &ScopedImportRoots,
+) -> Vec<LibraryEntry> {
+    let mut out = resolve_cached_libraries_with_roots(coordinates, cache_root, maven_root);
     if scopes.is_empty() {
         return out;
     }
@@ -992,6 +1044,7 @@ fn materialize_scoped_subset(
 fn resolve_cached_libraries_in(
     entries: &FxHashMap<(String, String), (Option<String>, bool)>,
     cache_root: &Path,
+    maven_root: Option<&Path>,
     seen_jars: &mut FxHashSet<PathBuf>,
 ) -> Vec<LibraryEntry> {
     let mut out = Vec::new();
@@ -1027,37 +1080,60 @@ fn resolve_cached_libraries_in(
         };
         'cand_loop: for cand_art in artifact_candidates {
             let artifact_dir = cache_root.join(&group).join(&cand_art);
-            if !artifact_dir.is_dir() {
-                continue;
-            }
-
-            let candidate_versions = sorted_version_dirs(&artifact_dir, version_opt.as_deref());
-            for (ver, vdir) in candidate_versions {
-                if let Some((bin_path, src_path)) = find_artifact_files(&vdir, &artifact_dir) {
-                    if seen_jars.insert(bin_path.clone()) {
-                        out.push(LibraryEntry {
-                            coordinates: Some(format!("{group}:{cand_art}:{ver}")),
-                            jar_path: bin_path,
-                            sources_jar: src_path,
-                        });
+            let mut resolved: Option<(String, PathBuf, Option<PathBuf>, PathBuf)> = None;
+            if artifact_dir.is_dir() {
+                for (ver, vdir) in sorted_version_dirs(&artifact_dir, version_opt.as_deref()) {
+                    if let Some((bin_path, src_path)) = find_artifact_files(&vdir, &artifact_dir)
+                    {
+                        resolved = Some((ver, bin_path, src_path, vdir));
+                        break;
                     }
-                    if can_expand && hop < 2 && !skip_pom_expansion(&group, &artifact) {
-                        for (cga, cver) in pom_transitive_deps(&vdir) {
-                            if skip_pom_expansion(&cga.0, &cga.1) {
-                                continue;
-                            }
-                            let key = (cga.clone(), cver.clone());
-                            if cver.is_some()
-                                && seen.insert(key)
-                                && pom_expansions < MAX_POM_EXPANSIONS
+                }
+            }
+            // `mavenLocal()` artifacts live in the flat Maven layout
+            // (`<group>/<artifact>/<version>/<artifact>-<version>.jar`), so only consult
+            // `~/.m2/repository` when the Gradle cache has no usable artifact (#316).
+            if resolved.is_none() {
+                if let Some(maven_root) = maven_root {
+                    let maven_dir = maven_root.join(&group).join(&cand_art);
+                    if maven_dir.is_dir() {
+                        for (ver, vdir) in
+                            sorted_version_dirs(&maven_dir, version_opt.as_deref())
+                        {
+                            if let Some((bin_path, src_path)) =
+                                find_maven_artifact_files(&vdir, &cand_art, &ver)
                             {
-                                pom_expansions += 1;
-                                queue.push_back((cga, cver, hop + 1, true));
+                                resolved = Some((ver, bin_path, src_path, vdir));
+                                break;
                             }
                         }
                     }
-                    break 'cand_loop;
                 }
+            }
+            if let Some((ver, bin_path, src_path, vdir)) = resolved {
+                if seen_jars.insert(bin_path.clone()) {
+                    out.push(LibraryEntry {
+                        coordinates: Some(format!("{group}:{cand_art}:{ver}")),
+                        jar_path: bin_path,
+                        sources_jar: src_path,
+                    });
+                }
+                if can_expand && hop < 2 && !skip_pom_expansion(&group, &artifact) {
+                    for (cga, cver) in pom_transitive_deps(&vdir) {
+                        if skip_pom_expansion(&cga.0, &cga.1) {
+                            continue;
+                        }
+                        let key = (cga.clone(), cver.clone());
+                        if cver.is_some()
+                            && seen.insert(key)
+                            && pom_expansions < MAX_POM_EXPANSIONS
+                        {
+                            pom_expansions += 1;
+                            queue.push_back((cga, cver, hop + 1, true));
+                        }
+                    }
+                }
+                break 'cand_loop;
             }
         }
     }
@@ -1692,6 +1768,77 @@ fn zip_central_directory_has(path: &Path, mut predicate: impl FnMut(&[u8]) -> bo
     Some(false)
 }
 
+/// Resolve the binary and sources artifacts of one Maven-local version directory.
+///
+/// Unlike the Gradle cache, Maven stores the files directly under
+/// `<group>/<artifact>/<version>/` with no hash subdirectory. The exact primary artifact is
+/// preferred, with the largest bytecode-bearing JAR/AAR as a deterministic fallback for
+/// classifier-only publications.
+fn find_maven_artifact_files(
+    version_dir: &Path,
+    artifact: &str,
+    version: &str,
+) -> Option<(PathBuf, Option<PathBuf>)> {
+    let primary_jar = format!("{artifact}-{version}.jar");
+    let primary_aar = format!("{artifact}-{version}.aar");
+    let primary_sources = format!("{artifact}-{version}-sources.jar");
+    let mut exact_jar: Option<PathBuf> = None;
+    let mut exact_aar: Option<PathBuf> = None;
+    let mut largest_jar: Option<PathBuf> = None;
+    let mut largest_aar: Option<PathBuf> = None;
+    let mut sources: Option<PathBuf> = None;
+
+    for entry in std::fs::read_dir(version_dir).ok()?.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let fname = entry.file_name().to_string_lossy().to_string();
+        if fname.ends_with("-sources.jar") && !fname.contains("-samples-sources.jar") {
+            if fname == primary_sources || sources.is_none() {
+                sources = Some(path);
+            }
+            continue;
+        }
+        if is_auxiliary_jar(&fname) || !archive_has_bytecode(&path) {
+            continue;
+        }
+        let is_aar = fname.ends_with(".aar");
+        let is_jar = fname.ends_with(".jar");
+        if !is_aar && !is_jar {
+            continue;
+        }
+        let exact = if is_aar {
+            fname == primary_aar
+        } else {
+            fname == primary_jar
+        };
+        let slot = match (is_aar, exact) {
+            (true, true) => &mut exact_aar,
+            (true, false) => &mut largest_aar,
+            (false, true) => &mut exact_jar,
+            (false, false) => &mut largest_jar,
+        };
+        let replace = match slot {
+            None => true,
+            Some(prev) => {
+                let new_sz = std::fs::metadata(&path).map_or(0, |m| m.len());
+                let old_sz = std::fs::metadata(prev).map_or(0, |m| m.len());
+                new_sz > old_sz
+            }
+        };
+        if replace {
+            *slot = Some(path);
+        }
+    }
+
+    exact_aar
+        .or(largest_aar)
+        .or(exact_jar)
+        .or(largest_jar)
+        .map(|bin| (bin, sources))
+}
+
 fn find_artifact_files(
     version_dir: &Path,
     artifact_dir: &Path,
@@ -1906,7 +2053,7 @@ mod tests {
             (Some("3.6.1".to_string()), false),
         );
         let mut seen = FxHashSet::default();
-        let libs = resolve_cached_libraries_in(&by_ga, root, &mut seen);
+        let libs = resolve_cached_libraries_in(&by_ga, root, None, &mut seen);
         assert_eq!(
             libs.len(),
             2,
@@ -1961,7 +2108,7 @@ mod tests {
             ("com.ex".to_string(), "parent".to_string()),
             (Some("1.0".to_string()), true),
         );
-        let libs = resolve_cached_libraries_in(&by_ga, root, &mut FxHashSet::default());
+        let libs = resolve_cached_libraries_in(&by_ga, root, None, &mut FxHashSet::default());
         let coords: Vec<_> = libs.iter().filter_map(|l| l.coordinates.clone()).collect();
         assert!(
             coords.iter().any(|c| c == "com.ex:parent:1.0"),
@@ -2227,6 +2374,47 @@ mod tests {
     }
 
     #[test]
+    fn maven_local_repository_supplies_artifacts_missing_from_gradle_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let gradle = root.join("gradle-cache");
+        std::fs::create_dir_all(&gradle).unwrap();
+        let maven = root.join("m2/repository");
+        let version_dir = maven.join("org.example/foo/1.0");
+        write_zip(
+            &version_dir.join("foo-1.0.jar"),
+            &[("org/example/Foo.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        write_zip(
+            &version_dir.join("foo-1.0-sources.jar"),
+            &[("org/example/Foo.kt", b"class Foo")],
+        );
+
+        let coords = vec![(
+            "org.example".to_string(),
+            "foo".to_string(),
+            Some("1.0".to_string()),
+        )];
+        let libs = resolve_cached_libraries_with_roots(&coords, &gradle, Some(&maven));
+        assert_eq!(libs.len(), 1, "{libs:?}");
+        assert_eq!(libs[0].coordinates.as_deref(), Some("org.example:foo:1.0"));
+        assert!(libs[0].jar_path.ends_with("foo-1.0.jar"));
+        assert!(libs[0]
+            .sources_jar
+            .as_ref()
+            .is_some_and(|s| s.ends_with("foo-1.0-sources.jar")));
+
+        // The Gradle cache stays authoritative when it already has the artifact.
+        write_zip(
+            &gradle.join("org.example/foo/1.0/h1/foo-1.0.jar"),
+            &[("org/example/Foo.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        let libs = resolve_cached_libraries_with_roots(&coords, &gradle, Some(&maven));
+        assert_eq!(libs.len(), 1, "{libs:?}");
+        assert!(libs[0].jar_path.starts_with(&gradle), "{libs:?}");
+    }
+
+    #[test]
     fn pom_only_exact_or_newest_version_falls_back_to_sibling_binary_version() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -2243,7 +2431,7 @@ mod tests {
         // Case A: version_opt = None (newest 2.0.0 is pom-only -> falls back to 1.9.0)
         let mut by_ga = FxHashMap::default();
         by_ga.insert(("com.ex".to_string(), "lib".to_string()), (None, false));
-        let libs_none = resolve_cached_libraries_in(&by_ga, root, &mut FxHashSet::default());
+        let libs_none = resolve_cached_libraries_in(&by_ga, root, None, &mut FxHashSet::default());
         assert_eq!(libs_none.len(), 1);
         assert_eq!(
             libs_none[0].coordinates.as_deref(),
@@ -2255,7 +2443,7 @@ mod tests {
             ("com.ex".to_string(), "lib".to_string()),
             (Some("2.0.0".to_string()), false),
         );
-        let libs_exact = resolve_cached_libraries_in(&by_ga, root, &mut FxHashSet::default());
+        let libs_exact = resolve_cached_libraries_in(&by_ga, root, None, &mut FxHashSet::default());
         assert_eq!(libs_exact.len(), 1);
         assert_eq!(
             libs_exact[0].coordinates.as_deref(),
