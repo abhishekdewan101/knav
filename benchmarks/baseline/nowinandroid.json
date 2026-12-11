@@ -8,9 +8,9 @@
     "decls": 2310,
     "binary_classes": 26975,
     "android_resources": 115,
-    "cold_index_ms": 1596.75,
-    "warm_index_ms": 259.63,
-    "rss_mb": 197.08,
+    "cold_index_ms": 1608.56,
+    "warm_index_ms": 225.69,
+    "rss_mb": 202.05,
     "resolution": {
       "total_occurrences": 27417,
       "resolved_total": 24040,
@@ -150,6 +150,97 @@
           "members",
           "named_args"
         ]
+      },
+      "dependency_unavailable": {
+        "by_bucket": {
+          "calls": 273,
+          "imports": 624,
+          "members": 205,
+          "refs": 204,
+          "types": 333
+        },
+        "top_missing_packages": [
+          [
+            "androidx.compose.ui.test",
+            385
+          ],
+          [
+            "androidx.room",
+            149
+          ],
+          [
+            "org.robolectric.annotation",
+            115
+          ],
+          [
+            "androidx.navigation3.runtime",
+            87
+          ],
+          [
+            "androidx.benchmark.macro",
+            74
+          ],
+          [
+            "dagger.hilt.android.testing",
+            58
+          ],
+          [
+            "androidx.compose.ui.test.junit4",
+            56
+          ],
+          [
+            "androidx.work",
+            45
+          ],
+          [
+            "com.google.common.truth.Truth",
+            45
+          ],
+          [
+            "dagger.hilt.components",
+            44
+          ],
+          [
+            "dagger.hilt",
+            40
+          ],
+          [
+            "org.robolectric",
+            36
+          ],
+          [
+            "com.github.takahirom.roborazzi",
+            35
+          ],
+          [
+            "androidx.compose.material3.adaptive",
+            30
+          ],
+          [
+            "dagger.assisted",
+            23
+          ],
+          [
+            "androidx.datastore.core",
+            20
+          ],
+          [
+            "androidx.benchmark.macro.junit4",
+            18
+          ],
+          [
+            "androidx.compose.material.icons",
+            18
+          ],
+          [
+            "dagger.hilt.android.qualifiers",
+            15
+          ],
+          [
+            "androidx.hilt.lifecycle.viewmodel.compose",
+            14
+          ]
+        ]
       }
     },
     "completion": {
@@ -163,10 +254,10 @@
       "mrr": 0.854,
       "latency": {
         "count": 400,
-        "p50_ms": 0.212,
-        "p95_ms": 0.63,
-        "p99_ms": 1.494,
-        "max_ms": 2.675
+        "p50_ms": 0.219,
+        "p95_ms": 0.638,
+        "p99_ms": 1.491,
+        "max_ms": 2.773
       },
       "sample_misses": [
         "MemberCall:apply (prefix=ap)",
@@ -188,45 +279,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.088,
-      "p95_ms": 1.865,
-      "p99_ms": 2.537,
-      "max_ms": 2.718
+      "p50_ms": 0.073,
+      "p95_ms": 1.827,
+      "p99_ms": 2.44,
+      "max_ms": 2.534
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.171,
-      "p95_ms": 0.976,
-      "p99_ms": 1.707,
-      "max_ms": 5.242
+      "p50_ms": 0.16,
+      "p95_ms": 0.962,
+      "p99_ms": 1.739,
+      "max_ms": 5.155
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.013,
-      "p95_ms": 0.222,
-      "p99_ms": 0.839,
-      "max_ms": 2.016
+      "p50_ms": 0.012,
+      "p95_ms": 0.216,
+      "p99_ms": 0.837,
+      "max_ms": 2.02
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.222,
-      "p95_ms": 0.347,
-      "p99_ms": 0.386,
-      "max_ms": 0.421
+      "p50_ms": 0.213,
+      "p95_ms": 0.313,
+      "p99_ms": 0.376,
+      "max_ms": 0.381
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.005,
-      "p95_ms": 0.037,
-      "p99_ms": 0.05,
-      "max_ms": 0.054
+      "p95_ms": 0.034,
+      "p99_ms": 0.051,
+      "max_ms": 0.055
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.335,
-      "p95_ms": 1.548,
-      "p99_ms": 2.761,
-      "max_ms": 3.016
+      "p50_ms": 0.337,
+      "p95_ms": 1.657,
+      "p99_ms": 2.75,
+      "max_ms": 3.05
     },
     "invariants": {
       "invariants": [

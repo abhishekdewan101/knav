@@ -8,16 +8,16 @@
     "decls": 129935,
     "binary_classes": 20898,
     "android_resources": 75615,
-    "cold_index_ms": 3035.67,
-    "warm_index_ms": 1283.71,
-    "rss_mb": 1002.25,
+    "cold_index_ms": 3034.31,
+    "warm_index_ms": 1273.15,
+    "rss_mb": 1047.7,
     "resolution": {
       "total_occurrences": 1384404,
       "resolved_total": 1236990,
       "resolution_pct": 89.35,
-      "workspace_hits": 697458,
+      "workspace_hits": 697455,
       "local_hits": 145345,
-      "binary_hits": 370341,
+      "binary_hits": 370344,
       "android_res_hits": 23846,
       "type_refs_total": 174181,
       "type_refs_resolved": 166100,
@@ -150,6 +150,97 @@
           "members",
           "named_args"
         ]
+      },
+      "dependency_unavailable": {
+        "by_bucket": {
+          "calls": 50793,
+          "imports": 14577,
+          "members": 1568,
+          "refs": 6505,
+          "types": 6761
+        },
+        "top_missing_packages": [
+          [
+            "org.mockito.kotlin",
+            49039
+          ],
+          [
+            "logcat",
+            4755
+          ],
+          [
+            "androidx.room",
+            2569
+          ],
+          [
+            "logcat.LogPriority",
+            1739
+          ],
+          [
+            "androidx.test.ext.junit.runners",
+            1592
+          ],
+          [
+            "org.mockito.Mockito",
+            1419
+          ],
+          [
+            "com.squareup.moshi",
+            1404
+          ],
+          [
+            "androidx.datastore.preferences.core",
+            1093
+          ],
+          [
+            "com.android.tools.lint.detector.api",
+            1005
+          ],
+          [
+            "androidx.work",
+            928
+          ],
+          [
+            "androidx.recyclerview.widget",
+            618
+          ],
+          [
+            "com.nhaarman.mockitokotlin2",
+            600
+          ],
+          [
+            "androidx.test.platform.app",
+            586
+          ],
+          [
+            "org.mockito",
+            585
+          ],
+          [
+            "okhttp3",
+            558
+          ],
+          [
+            "com.squareup.kotlinpoet",
+            523
+          ],
+          [
+            "retrofit2",
+            517
+          ],
+          [
+            "org.mockito.ArgumentMatchers",
+            477
+          ],
+          [
+            "com.google.android.material.snackbar",
+            419
+          ],
+          [
+            "com.android.tools.lint.checks.infrastructure",
+            418
+          ]
+        ]
       }
     },
     "completion": {
@@ -163,10 +254,10 @@
       "mrr": 0.886,
       "latency": {
         "count": 400,
-        "p50_ms": 2.974,
-        "p95_ms": 6.45,
-        "p99_ms": 7.623,
-        "max_ms": 9.899
+        "p50_ms": 2.95,
+        "p95_ms": 6.272,
+        "p99_ms": 7.574,
+        "max_ms": 9.522
       },
       "sample_misses": [
         "MemberCall:bindViewToPosition (prefix=bin)",
@@ -189,44 +280,44 @@
     "definition": {
       "count": 250,
       "p50_ms": 0.102,
-      "p95_ms": 1.605,
-      "p99_ms": 2.302,
-      "max_ms": 2.713
+      "p95_ms": 1.651,
+      "p99_ms": 2.335,
+      "max_ms": 2.702
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.377,
-      "p95_ms": 6.954,
-      "p99_ms": 68.33,
-      "max_ms": 86.935
+      "p50_ms": 0.328,
+      "p95_ms": 7.733,
+      "p99_ms": 70.042,
+      "max_ms": 86.772
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.058,
-      "p95_ms": 0.643,
-      "p99_ms": 2.571,
-      "max_ms": 3.613
+      "p95_ms": 0.664,
+      "p99_ms": 2.639,
+      "max_ms": 3.715
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 1.108,
-      "p95_ms": 2.374,
-      "p99_ms": 2.781,
-      "max_ms": 3.198
+      "p50_ms": 1.056,
+      "p95_ms": 2.328,
+      "p99_ms": 2.52,
+      "max_ms": 2.769
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.014,
-      "p95_ms": 0.081,
-      "p99_ms": 0.154,
-      "max_ms": 0.263
+      "p95_ms": 0.077,
+      "p99_ms": 0.156,
+      "max_ms": 0.258
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 4.247,
-      "p95_ms": 18.698,
-      "p99_ms": 36.121,
-      "max_ms": 40.25
+      "p50_ms": 4.173,
+      "p95_ms": 18.401,
+      "p99_ms": 36.119,
+      "max_ms": 40.067
     },
     "invariants": {
       "invariants": [
