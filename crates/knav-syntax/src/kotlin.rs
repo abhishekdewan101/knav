@@ -3518,22 +3518,6 @@ impl<'a> KtCtx<'a> {
             }
             return None;
         }
-        // `val x = if (c) A() else A()` / `when` / `try`: keep the type when every branch
-        // agrees. The branch hints are already resolved (`A()` -> `Chain ["A()"]`), so this
-        // covers constructors, literals and nested expressions uniformly (#314).
-        if matches!(node.kind(), "if_expression" | "when_expression" | "try_expression") {
-            let branches = self.branch_value_nodes(node)?;
-            let mut agreed: Option<InitExprHint> = None;
-            for branch in branches {
-                let hint = self.extract_init_hint(branch)?;
-                match &agreed {
-                    Some(prev) if *prev != hint => return None,
-                    Some(_) => {}
-                    None => agreed = Some(hint),
-                }
-            }
-            return agreed;
-        }
         if matches!(
             node.kind(),
             "lambda_literal" | "annotated_lambda" | "anonymous_function"
@@ -3560,78 +3544,6 @@ impl<'a> KtCtx<'a> {
                 last_is_call,
                 type_args,
             })
-    }
-
-    /// Value-producing branch expressions of an `if` / `when` / `try` used as an expression.
-    /// Returns `None` when a branch is missing (a non-exhaustive `if`/`when` has no single
-    /// value type) or when a branch body has no tail expression.
-    fn branch_value_nodes<'b>(&self, node: Node<'b>) -> Option<Vec<Node<'b>>> {
-        let mut out = Vec::new();
-        match node.kind() {
-            "if_expression" => {
-                let consequence = node.child_by_field_name("consequence")?;
-                let alternative = node.child_by_field_name("alternative")?;
-                out.push(self.tail_expr_of(consequence)?);
-                out.push(self.tail_expr_of(alternative)?);
-            }
-            "when_expression" => {
-                let mut c = node.walk();
-                for entry in node.children(&mut c) {
-                    if entry.kind() != "when_entry" {
-                        continue;
-                    }
-                    let mut ec = entry.walk();
-                    let body = entry
-                        .children(&mut ec)
-                        .find(|ch| ch.kind() == "control_structure_body")?;
-                    out.push(self.tail_expr_of(body)?);
-                }
-            }
-            "try_expression" => {
-                let mut c = node.walk();
-                for ch in node.children(&mut c) {
-                    match ch.kind() {
-                        "statements" => out.push(self.tail_expr_of(ch)?),
-                        "catch_block" => {
-                            let mut cc = ch.walk();
-                            let body = ch
-                                .children(&mut cc)
-                                .find(|sub| sub.kind() == "statements")?;
-                            out.push(self.tail_expr_of(body)?);
-                        }
-                        // `finally` never contributes the expression's value.
-                        _ => {}
-                    }
-                }
-            }
-            _ => return None,
-        }
-        (!out.is_empty()).then_some(out)
-    }
-
-    /// Last value expression of a branch body (`{ stmt; expr }` -> `expr`).
-    fn tail_expr_of<'b>(&self, node: Node<'b>) -> Option<Node<'b>> {
-        if node.kind() == "statements" {
-            let mut last = None;
-            let mut c = node.walk();
-            for ch in node.children(&mut c) {
-                if is_code_node(ch) {
-                    last = Some(ch);
-                }
-            }
-            return last;
-        }
-        let mut found = None;
-        let mut c = node.walk();
-        for ch in node.children(&mut c) {
-            if ch.kind() == "statements" {
-                return self.tail_expr_of(ch);
-            }
-            if is_code_node(ch) {
-                found = Some(ch);
-            }
-        }
-        found
     }
 
     /// Explicit type arguments of the leftmost call in a chain (`viewModel<Vm>()`,

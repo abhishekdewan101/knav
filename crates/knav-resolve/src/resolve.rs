@@ -10348,50 +10348,6 @@ fun useAo(): Int = ao.extra() + bodyOnly.f()
         }
     }
 
-    /// #314: `if` / `when` / `try` initializers keep their type when every branch agrees.
-    #[test]
-    fn branch_expression_initializers_infer_local_type() {
-        let src = r#"package probe
-
-class Loaded(val payload: String)
-
-fun use(flag: Boolean) {
-    val x = if (flag) Loaded("a") else Loaded("b")
-    x.payload.length
-
-    val y = when (flag) {
-        true -> Loaded("a")
-        false -> Loaded("b")
-    }
-    y.payload.length
-
-    val z = try { Loaded("a") } catch (e: Exception) { Loaded("b") }
-    z.payload.length
-}
-"#;
-        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/probe/A.kt", src)]);
-        let fid = idx
-            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/probe/A.kt"))
-            .unwrap();
-        let uses: Vec<_> = idx
-            .file(fid)
-            .summary
-            .occurrences
-            .iter()
-            .filter(|o| o.name == "payload" && o.kind == OccKind::MemberAccess)
-            .cloned()
-            .collect();
-        assert_eq!(uses.len(), 3, "expected x/y/z payload accesses, got {uses:?}");
-        for occ in uses {
-            match resolve_occurrence_with_mode(&idx, fid, &occ, ResolveMode::Strict) {
-                Some(ResolvedTarget::WorkspaceDecl(did)) => {
-                    assert_eq!(idx.decl(did).name, "payload");
-                }
-                other => panic!("payload at {:?}: expected Loaded.payload, got {other:?}", occ.span),
-            }
-        }
-    }
-
     /// #312: `this@label` inside a lambda resolves to the lambda's receiver when the label is
     /// the callee name (the lambda's implicit label).
     #[test]
