@@ -1,6 +1,7 @@
 use crate::resolve::{
     active_smart_cast, binary_arg_type_penalty, infer_decl_type, infer_local_binding_type,
-    resolve_at, resolve_occurrence_with_mode, ResolveMode, ResolvedTarget,
+    is_decl_visible_from, resolve_at, resolve_member_on_type, resolve_occurrence_with_mode,
+    ResolveMode, ResolvedTarget,
 };
 use knav_binary::BinaryClassKind;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
@@ -727,51 +728,53 @@ pub fn inlay_hints_with_source(
             continue;
         }
 
+        let enclosing = occ.enclosing_decl;
         // Strict resolution prevents Lenient global fallbacks from painting unrelated parameter names
         // onto opaque/unresolved receivers!
         let param_meta: Vec<(String, bool)> =
             match resolve_occurrence_with_mode(idx, file_id, occ, ResolveMode::Strict) {
                 Some(ResolvedTarget::WorkspaceDecl(did)) => {
-                    workspace_call_params(idx, did, args.len())
-                }
-                Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
-                    let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
-                        continue;
-                    };
-                    if let Some(mname) = member_name {
-                        let mut cands: Vec<&knav_binary::BinaryMember> = cls
-                            .members
-                            .iter()
-                            .filter(|m| m.is_method() && &*m.name == mname && !m.param_names().is_empty())
-                            .collect();
-                        if cls.kind == BinaryClassKind::FileFacade {
-                            for (fcls, fmem) in idx.binary.lookup_facade_member(&cls.package, &mname)
-                            {
-                                if fcls.fqn != cls.fqn
-                                    && fmem.is_method()
-                                    && !fmem.param_names().is_empty()
-                                {
-                                    cands.push(fmem);
-                                }
-                            }
-                        }
-                        cands
-                            .into_iter()
-                            .min_by_key(|m| m.param_names().len().abs_diff(args.len()))
-                            .map(|m| {
-                                m.param_names()
-                                    .iter()
-                                    .map(|n| (n.to_string(), false))
-                                    .collect()
-                            })
+                    let params = workspace_call_params(idx, did, args.len());
+                    if params.is_empty()
+                        && matches!(idx.decl(did).kind, DeclKind::Property | DeclKind::Field)
+                    {
+                        // A property of function type / with `operator fun invoke` has no
+                        // parameters of its own (#290).
+                        infer_decl_type(idx, did, 0)
+                            .map(|ty| invoke_call_params(idx, file_id, enclosing, &ty, args.len()))
                             .unwrap_or_default()
                     } else {
-                        cls.ctor_params
-                            .iter()
-                            .min_by_key(|c| c.len().abs_diff(args.len()))
-                            .map(|c| c.iter().map(|p| (p.name.clone(), p.is_vararg)).collect())
-                            .unwrap_or_default()
+                        params
                     }
+                }
+                Some(ResolvedTarget::BinarySymbol {
+                    fqn, member_name, ..
+                }) => binary_call_params(idx, &fqn, member_name.as_deref(), args.len()),
+                Some(ResolvedTarget::LocalVar {
+                    file, binding_idx, ..
+                }) => {
+                    let Some(f) = idx.get_file(file) else {
+                        continue;
+                    };
+                    let Some(lb) = f.summary.locals.get(binding_idx) else {
+                        continue;
+                    };
+                    infer_local_binding_type(idx, file, lb, enclosing, 0)
+                        .map(|ty| invoke_call_params(idx, file_id, enclosing, &ty, args.len()))
+                        .unwrap_or_default()
+                }
+                Some(ResolvedTarget::NamedParam {
+                    decl, param_name, ..
+                }) => {
+                    let d = idx.decl(decl);
+                    let Some(p) = d.params.iter().find(|p| p.name == param_name) else {
+                        continue;
+                    };
+                    let Some(type_ref) = p.type_ref.as_deref() else {
+                        continue;
+                    };
+                    let ty = TypeExpr::parse(type_ref);
+                    invoke_call_params(idx, file_id, enclosing, &ty, args.len())
                 }
                 _ => continue,
             };
@@ -779,6 +782,9 @@ pub fn inlay_hints_with_source(
             continue;
         }
         let arg_to_param = map_args_to_params(&param_meta, args.len());
+        // A `vararg` accepts many arguments but has one name: hint only its first argument so a
+        // call like `join(prefix, "x", "y")` does not repeat `items =` on every element.
+        let mut hinted_vararg: Option<usize> = None;
 
         for (arg_idx, (arg_start_byte, arg_text, is_named)) in args.into_iter().enumerate() {
             if is_named {
@@ -787,9 +793,14 @@ pub fn inlay_hints_with_source(
             let Some(&param_idx) = arg_to_param.get(arg_idx) else {
                 break;
             };
-            let Some((pname, _)) = param_meta.get(param_idx) else {
+            let Some((pname, is_vararg)) = param_meta.get(param_idx) else {
                 break;
             };
+            if *is_vararg {
+                if hinted_vararg.replace(param_idx).is_some() {
+                    continue;
+                }
+            }
             // Skip noisy hints: 1-char generic params or args whose identifier already matches `pname`
             if pname.len() >= 2
                 && arg_text != pname.as_str()
@@ -926,6 +937,103 @@ fn map_args_to_params(param_meta: &[(String, bool)], arg_count: usize) -> Vec<us
             }
         })
         .collect()
+}
+
+/// Parameter metadata for a call to a workspace or binary method/constructor, keeping the
+/// overload whose arity best matches the call.
+fn binary_call_params(
+    idx: &WorkspaceIndex,
+    fqn: &str,
+    member_name: Option<&str>,
+    arg_count: usize,
+) -> Vec<(String, bool)> {
+    let Some(cls) = idx.binary.lookup_fqn(fqn) else {
+        return Vec::new();
+    };
+    if let Some(mname) = member_name {
+        let mut cands: Vec<&knav_binary::BinaryMember> = cls
+            .members
+            .iter()
+            .filter(|m| m.is_method() && &*m.name == mname && !m.param_names().is_empty())
+            .collect();
+        if cls.kind == BinaryClassKind::FileFacade {
+            for (fcls, fmem) in idx.binary.lookup_facade_member(&cls.package, mname) {
+                if fcls.fqn != cls.fqn && fmem.is_method() && !fmem.param_names().is_empty() {
+                    cands.push(fmem);
+                }
+            }
+        }
+        cands
+            .into_iter()
+            .min_by_key(|m| m.param_names().len().abs_diff(arg_count))
+            .map(|m| {
+                m.param_names()
+                    .iter()
+                    .map(|n| (n.to_string(), false))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        // Constructors from Kotlin `@Metadata` (or Java bytecode).
+        cls.ctor_params
+            .iter()
+            .min_by_key(|c| c.len().abs_diff(arg_count))
+            .map(|c| c.iter().map(|p| (p.name.clone(), p.is_vararg)).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// Parameter metadata for invoking a value of `ty`: a workspace/binary `operator fun invoke`
+/// (overloads scored by arity) or a Kotlin function type. Function types carry no parameter
+/// names, so they produce no hints rather than invented `p0` names (#290).
+fn invoke_call_params(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    ty: &TypeExpr,
+    arg_count: usize,
+) -> Vec<(String, bool)> {
+    if ty.function_arity().is_some() {
+        return Vec::new();
+    }
+    let Some(target) = resolve_member_on_type(idx, file_id, ty, "invoke", None, enclosing) else {
+        return Vec::new();
+    };
+    match target {
+        ResolvedTarget::WorkspaceDecl(mid) => {
+            let md = idx.decl(mid);
+            let mut ids = vec![mid];
+            if let Some(pidx) = md.parent_idx {
+                let owner = DeclId {
+                    file: mid.file,
+                    idx: pidx,
+                };
+                for &sib in idx.members_of(owner) {
+                    let sd = idx.decl(sib);
+                    if sd.kind == DeclKind::Function
+                        && sd.name == "invoke"
+                        && is_decl_visible_from(idx, file_id, enclosing, sib)
+                    {
+                        ids.push(sib);
+                    }
+                }
+            }
+            ids.into_iter()
+                .min_by_key(|id| param_list_penalty(&idx.decl(*id).params, arg_count))
+                .map(|id| {
+                    idx.decl(id)
+                        .params
+                        .iter()
+                        .map(|p| (p.name.clone(), p.is_vararg))
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+        ResolvedTarget::BinarySymbol {
+            fqn, member_name, ..
+        } => binary_call_params(idx, &fqn, member_name.as_deref(), arg_count),
+        _ => Vec::new(),
+    }
 }
 
 /// Heuristic angle-bracket open detection for call arguments. Requires a type-like preceding

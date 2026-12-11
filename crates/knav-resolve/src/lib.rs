@@ -7783,6 +7783,49 @@ public class User {
         );
     }
 
+    /// #290: calls through a value (`operator fun invoke` / function-typed property) must get
+    /// parameter hints from the invoked declaration, not silently produce none.
+    #[test]
+    fn inlay_hints_for_invoke_and_function_typed_values() {
+        let src = r#"package p
+
+class Greeter { operator fun invoke(name: String) {} }
+
+class Holder { val greeter = Greeter() }
+
+fun use(g: Greeter) {
+    val local = Greeter()
+    local("bob")
+    g("ann")
+    Holder().greeter("x")
+}
+
+fun main() {
+    val f: (Int) -> String = { it.toString() }
+    f(1)
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Invoke.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Invoke.kt"))
+            .unwrap();
+        let hints = inlay_hints_with_source(&idx, fid, src, 0, 20);
+        let params: Vec<&str> = hints
+            .iter()
+            .filter(|h| h.is_param_hint)
+            .map(|h| h.label.as_str())
+            .collect();
+        assert_eq!(
+            params.iter().filter(|l| **l == "name =").count(),
+            3,
+            "expected a name hint for the local, parameter and property invoke calls: {params:?}"
+        );
+        assert!(
+            !params.iter().any(|l| l.starts_with("p0")),
+            "function types have no parameter names and must not invent any: {params:?}"
+        );
+    }
+
     /// #289: arguments after a non-final `vararg` must still get parameter hints.
     #[test]
     fn inlay_hints_map_parameters_after_vararg() {
