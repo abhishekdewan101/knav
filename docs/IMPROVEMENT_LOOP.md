@@ -358,3 +358,10 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   per overload pick, with a test-only read counter) and #310 (Android XML resource completion and
   hover via the existing android_res index). Members sweep round 3 filed #312-#314. Gate +
   12/12 corpus green.
+
+- 2026-12-11 (iteration 36 DONE, improvements-v39): merged #313 (anonymous object members via
+  the variable's inferred type) and #312 (labeled this@lambda -> enclosing lambda receiver);
+  WORKSPACE_CACHE_VERSION 34 -> 35. #314 (branch-expression initializer types) was merged then
+  REVERTED (055d0e3): it broke the Strict guard `pkg_strict_extension_lookup_guards_when_receiver_inference_fails`
+  (bisected bf646aa passes / cc1a94a fails) - issue stays open for a narrow redo. Detekt baseline
+  re-recorded (all buckets up or flat, occurrence indices shifted). Gate + 12/12 corpus green.
