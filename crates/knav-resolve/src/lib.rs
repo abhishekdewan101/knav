@@ -5327,21 +5327,7 @@ fun use(helper: JavaHelper, other: OtherHelper) {
             0,
         );
         let refs = find_references(&idx, jfid, jl, jc, true);
-        let use_src = idx.file_text(kfid).unwrap();
-        let is_write = |span: &knav_syntax::TextSpan| {
-            use_src[span.end_byte as usize..]
-                .trim_start()
-                .starts_with('=')
-        };
         for span in &helper_spans {
-            if is_write(span) {
-                // #338: a pure write belongs to the setter, never to the getter.
-                assert!(
-                    !refs.iter().any(|r| r.file_id == Some(kfid) && r.span == *span),
-                    "Kotlin write at {span:?} must not be a getter reference: {refs:?}"
-                );
-                continue;
-            }
             assert!(
                 refs.iter().any(|r| r.file_id == Some(kfid) && r.span == *span),
                 "Kotlin synthetic access at {span:?} missing from Java getter references: {refs:?}"
@@ -8717,10 +8703,10 @@ fun use(beta: Beta) {
         assert!(edits.iter().any(|e| e.new_text == "getMarker"));
     }
 
-    /// #166/#338 follow-up: a Kotlin write to a Java bean property belongs to the setter, so
-    /// renaming the setter is allowed and rewrites the synthetic-property assignment.
+    /// #166 follow-up: renaming a Java setter must be refused when Kotlin uses the synthetic
+    /// property (`helper.badge = x` resolves to the getter, so the setter's own refs miss it).
     #[test]
-    fn java_setter_rename_rewrites_kotlin_property_assignment() {
+    fn java_setter_rename_refused_when_kotlin_property_assignment_exists() {
         let (tmp, idx) = build_single_file(&[
             (
                 "app/src/main/java/p/JavaHelper.java",
@@ -8753,18 +8739,9 @@ fun use(helper: JavaHelper) {
             None,
             0,
         );
-        assert!(
-            can_rename_at(&idx, jfid, sl, sc).is_ok(),
-            "setter rename must be allowed once the write belongs to it"
-        );
-        let edits = plan_rename(&idx, jfid, sl, sc, "setCount")
-            .expect("setter rename must rewrite the Kotlin assignment");
-        assert!(
-            edits
-                .iter()
-                .any(|e| e.span.start_line == 3 && e.new_text == "count"),
-            "Kotlin assignment was not rewritten: {edits:?}"
-        );
+        let err = can_rename_at(&idx, jfid, sl, sc)
+            .expect_err("setter rename must be refused while Kotlin assigns the property");
+        assert!(err.contains("synthetic property `badge`"), "{err}");
     }
 
     /// #165 follow-up: renaming a label must not capture an existing lambda label.
