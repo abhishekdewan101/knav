@@ -310,3 +310,9 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   Android types) and a bench fix validating file ops as file ops. #277/#279 were merged then
   REVERTED (61c5730): the receiver-FQN narrowing cost catchup members 83.19 -> 82.84 and failed the
   ratchet; bisect confirmed bce3459, issues stay open for a narrower redo. Gate + 12/12 corpus green.
+
+- 2026-12-11 (iteration 28 DONE, improvements-v31): merged #270/#271/#272 (one canonical
+  completion ranking key for comparator + LSP sortText, deprecated demotion, named-arg
+  declaration order), #277/#279 narrow redo (named companions found structurally; receiver
+  identity rejects only genuinely unrelated FQNs - catchup members back at 83.19, ratchet green)
+  in 64cf3ac. A metadata sweep filed #283/#284. Gate + 12/12 corpus green (coil +0.03, thunderbird +0.02).
