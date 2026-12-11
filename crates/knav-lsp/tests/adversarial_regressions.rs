@@ -10552,6 +10552,126 @@ fn unsaved_prepend(engine: &mut LspEngine, uri: &Uri, src: &str, prefix: &str) -
     edited
 }
 
+fn range_edit(
+    start: (u32, u32),
+    end: (u32, u32),
+    text: &str,
+) -> TextDocumentContentChangeEvent {
+    TextDocumentContentChangeEvent {
+        range: Some(Range::new(
+            Position::new(start.0, start.1),
+            Position::new(end.0, end.1),
+        )),
+        range_length: None,
+        text: text.to_string(),
+    }
+}
+
+fn incremental_change(
+    engine: &mut LspEngine,
+    uri: &Uri,
+    changes: Vec<TextDocumentContentChangeEvent>,
+) {
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: uri.clone(),
+            version: 2,
+        },
+        content_changes: changes,
+    });
+}
+
+fn workspace_symbol_names(engine: &LspEngine, query: &str) -> Vec<String> {
+    match engine.handle_workspace_symbol(WorkspaceSymbolParams {
+        query: query.to_string(),
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    }) {
+        Some(WorkspaceSymbolResponse::Flat(list)) => list.into_iter().map(|s| s.name).collect(),
+        Some(WorkspaceSymbolResponse::Nested(list)) => list.into_iter().map(|s| s.name).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// #244: the server must advertise incremental sync so clients send range edits.
+#[test]
+fn text_document_sync_advertises_incremental() {
+    let caps = LspEngine::server_capabilities_json();
+    assert_eq!(
+        caps.pointer("/textDocumentSync/change")
+            .and_then(|v| v.as_u64()),
+        Some(2),
+        "expected TextDocumentSyncKind::INCREMENTAL (2), got {caps}"
+    );
+}
+
+/// #244: one didChange may carry several range edits; each applies to the text produced by the
+/// previous one (in order), not just the last change.
+#[test]
+fn did_change_applies_multi_edit_batch_in_order() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let src = "package p\nfun alpha() {}\nfun beta() {}\n";
+    let (mut engine, fid, uri) = open_buffer_engine(root, "app/src/main/kotlin/p/A.kt", src);
+    incremental_change(
+        &mut engine,
+        &uri,
+        vec![
+            range_edit((1, 4), (1, 9), "gamma"),
+            range_edit((2, 4), (2, 8), "delta"),
+        ],
+    );
+    assert_eq!(
+        engine.index.file_text(fid).as_deref(),
+        Some("package p\nfun gamma() {}\nfun delta() {}\n")
+    );
+    assert!(workspace_symbol_names(&engine, "gamma").contains(&"gamma".to_string()));
+    assert!(workspace_symbol_names(&engine, "delta").contains(&"delta".to_string()));
+}
+
+/// #244: a range edit may span several lines, replacing them with new text.
+#[test]
+fn did_change_applies_edit_spanning_lines() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let src = "package p\nfun one() {\n    val x = 1\n}\nfun two() {}\n";
+    let (mut engine, fid, uri) = open_buffer_engine(root, "app/src/main/kotlin/p/A.kt", src);
+    incremental_change(
+        &mut engine,
+        &uri,
+        vec![range_edit((1, 0), (4, 0), "fun merged() {}\n")],
+    );
+    assert_eq!(
+        engine.index.file_text(fid).as_deref(),
+        Some("package p\nfun merged() {}\nfun two() {}\n")
+    );
+    assert!(workspace_symbol_names(&engine, "merged").contains(&"merged".to_string()));
+    assert!(workspace_symbol_names(&engine, "one").is_empty());
+}
+
+/// #244: columns on non-ASCII lines are UTF-16 code units, not UTF-8 bytes.
+#[test]
+fn did_change_uses_utf16_columns_on_non_ascii_lines() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let src = "package p\nval s = \"🚀你好\"\nfun target() {}\n";
+    let (mut engine, fid, uri) = open_buffer_engine(root, "app/src/main/kotlin/p/A.kt", src);
+    incremental_change(
+        &mut engine,
+        &uri,
+        vec![
+            // `🚀` is 2 UTF-16 units, each CJK char is 1: the payload is columns 9..13.
+            range_edit((1, 9), (1, 13), "ab"),
+            range_edit((2, 4), (2, 10), "renamed"),
+        ],
+    );
+    assert_eq!(
+        engine.index.file_text(fid).as_deref(),
+        Some("package p\nval s = \"ab\"\nfun renamed() {}\n")
+    );
+    assert!(workspace_symbol_names(&engine, "renamed").contains(&"renamed".to_string()));
+}
+
 /// #138: a literal receiver (`1.pick()`) must keep resolving to the `Int` extension after an
 /// unsaved edit shifts every in-memory span past the on-disk text.
 #[test]
@@ -10926,5 +11046,78 @@ fn android_xml_resource_definition_and_references() {
             .iter()
             .any(|l| l.uri.as_str().ends_with("/AndroidManifest.xml")),
         "manifest usage missing: {from_kotlin:?}"
+    );
+}
+
+/// #249: safe delete is advertised as a `refactor` code action, offered with a complete
+/// declaration edit when unreferenced, and withheld when a reference would dangle.
+#[test]
+fn issue_249_safe_delete_code_action() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/p")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src_path = root.join("app/src/main/kotlin/p/A.kt");
+    let src = "package p\n\nfun unused(): Int = 1\n\nfun used(): Int = 2\n\nfun call(): Int = used()\n";
+    std::fs::write(&src_path, src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let caps = LspEngine::server_capabilities_json();
+    let kinds = caps["codeActionProvider"]["codeActionKinds"]
+        .as_array()
+        .unwrap_or_else(|| panic!("codeActionKinds missing: {caps:?}"));
+    assert!(
+        kinds.iter().any(|k| k == "refactor"),
+        "refactor kind must be advertised: {kinds:?}"
+    );
+
+    let uri = path_to_uri(&src_path).unwrap();
+    let actions = |engine: &mut LspEngine, line: u32, col: u32| -> Vec<CodeAction> {
+        let pos = Position::new(line, col);
+        engine
+            .handle_code_action(CodeActionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                range: Range::new(pos, pos),
+                context: CodeActionContext::default(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|c| match c {
+                CodeActionOrCommand::CodeAction(a) => Some(a),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let del = actions(&mut engine, 2, 4)
+        .into_iter()
+        .find(|a| a.title == "Safe Delete 'unused'")
+        .expect("expected Safe Delete for unreferenced function");
+    assert_eq!(del.kind.as_ref().map(|k| k.as_str()), Some("refactor"));
+    let edits = &del.edit.as_ref().unwrap().changes.as_ref().unwrap()[&uri];
+    assert_eq!(edits.len(), 1, "safe delete must be one atomic edit: {edits:?}");
+    assert_eq!(edits[0].new_text, "");
+    assert_eq!(
+        edits[0].range,
+        Range::new(Position::new(2, 0), Position::new(4, 0)),
+        "whole declaration line plus one blank separator"
+    );
+
+    let referenced = actions(&mut engine, 4, 4);
+    assert!(
+        referenced.iter().all(|a| !a.title.starts_with("Safe Delete")),
+        "referenced declaration must not offer safe delete: {referenced:?}"
     );
 }

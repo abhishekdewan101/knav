@@ -92,7 +92,7 @@ impl LspEngine {
             text_document_sync: Some(TextDocumentSyncCapability::Options(
                 TextDocumentSyncOptions {
                     open_close: Some(true),
-                    change: Some(TextDocumentSyncKind::FULL),
+                    change: Some(TextDocumentSyncKind::INCREMENTAL),
                     save: Some(TextDocumentSyncSaveOptions::SaveOptions(SaveOptions {
                         include_text: Some(true),
                     })),
@@ -129,6 +129,7 @@ impl LspEngine {
             code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
                 code_action_kinds: Some(vec![
                     CodeActionKind::QUICKFIX,
+                    CodeActionKind::REFACTOR,
                     CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
                 ]),
                 work_done_progress_options: Default::default(),
@@ -267,16 +268,34 @@ impl LspEngine {
     }
 
     pub fn handle_did_change(&mut self, params: DidChangeTextDocumentParams) {
-        if let Some(path) = uri_to_path(&params.text_document.uri) {
-            if let Some(change) = params.content_changes.into_iter().last() {
-                if self.try_sync_android_resource(&path, false, Some(&change.text)) {
-                    self.index.set_path_text_overlay(&path, change.text);
-                    return;
-                }
-                if let Some(fid) = self.index.update_file(&path, &change.text) {
-                    self.index.set_text_overlay(fid, change.text);
-                }
-            }
+        let Some(path) = uri_to_path(&params.text_document.uri) else {
+            return;
+        };
+        if params.content_changes.is_empty() {
+            return;
+        }
+        // Incremental sync: apply each change in order to the current buffer text. A change
+        // without a range is a FULL replacement and resets the buffer (FULL remains supported
+        // for clients that still send whole documents).
+        let mut text = if let Some(overlay) = self.index.path_text_overlay(&path) {
+            overlay.to_owned()
+        } else if let Some(fid) = self.index.file_id_for_path(&path) {
+            self.index
+                .file_text(fid)
+                .map(|t| t.into_owned())
+                .unwrap_or_default()
+        } else {
+            std::fs::read_to_string(&path).unwrap_or_default()
+        };
+        for change in &params.content_changes {
+            apply_content_change(&mut text, change);
+        }
+        if self.try_sync_android_resource(&path, false, Some(&text)) {
+            self.index.set_path_text_overlay(&path, text);
+            return;
+        }
+        if let Some(fid) = self.index.update_file(&path, &text) {
+            self.index.set_text_overlay(fid, text);
         }
     }
 
@@ -929,6 +948,7 @@ impl LspEngine {
             .collect();
         let kind_of = |kind: SuggestionKind| match kind {
             SuggestionKind::QuickFix => CodeActionKind::QUICKFIX,
+            SuggestionKind::Refactor => CodeActionKind::REFACTOR,
             SuggestionKind::SourceOrganizeImports => CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
         };
 
@@ -1501,6 +1521,22 @@ fn extract_root_path(params: &InitializeParams) -> Option<PathBuf> {
         return Some(PathBuf::from(rp));
     }
     None
+}
+
+/// Apply one LSP content change to `text`. Range positions are UTF-16 code units; a change
+/// without a range replaces the whole document. Invalid (reversed/out-of-bounds) ranges are
+/// clamped by `position_to_byte_offset`, which always returns char boundaries.
+fn apply_content_change(text: &mut String, change: &TextDocumentContentChangeEvent) {
+    let Some(range) = change.range else {
+        text.clear();
+        text.push_str(&change.text);
+        return;
+    };
+    let start = utf16::position_to_byte_offset(text, range.start.line, range.start.character);
+    let end = utf16::position_to_byte_offset(text, range.end.line, range.end.character);
+    if start <= end {
+        text.replace_range(start..end, &change.text);
+    }
 }
 
 fn span_to_raw_range(span: TextSpan) -> Range {

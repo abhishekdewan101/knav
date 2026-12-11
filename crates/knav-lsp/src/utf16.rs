@@ -34,6 +34,30 @@ pub fn nth_line(content: &str, line: u32) -> Option<&str> {
     content.split('\n').nth(line as usize).map(|l| l.trim_end_matches('\r'))
 }
 
+/// Convert an LSP UTF-16 `(line, character)` position into a UTF-8 byte offset in `text`.
+/// Positions past the end of the document clamp to `text.len()`; columns past the end of a
+/// line clamp to that line's end. Always returns a char boundary.
+pub fn position_to_byte_offset(text: &str, line: u32, utf16_col: u32) -> usize {
+    let mut line_start = 0usize;
+    let mut current = 0u32;
+    while current < line {
+        match text[line_start..].find('\n') {
+            Some(rel) => {
+                line_start += rel + 1;
+                current += 1;
+            }
+            None => return text.len(),
+        }
+    }
+    let line_end = text[line_start..]
+        .find('\n')
+        .map(|rel| line_start + rel)
+        .unwrap_or(text.len());
+    let raw = &text[line_start..line_end];
+    let line_text = raw.strip_suffix('\r').unwrap_or(raw);
+    line_start + utf16_to_utf8_col(line_text, utf16_col) as usize
+}
+
 /// Precomputed line-start table for O(1) line lookup in non-ASCII files during batch LSP responses
 /// (`documentSymbol`, `references`, `workspace/symbol`, `inlayHint`, `rename`).
 pub struct LineIndex {
@@ -84,5 +108,17 @@ mod tests {
         let utf16_col = utf8_to_utf16_col(line, byte_col);
         assert_ne!(byte_col, utf16_col);
         assert_eq!(utf16_to_utf8_col(line, utf16_col), byte_col);
+    }
+
+    #[test]
+    fn position_to_byte_offset_handles_utf16_and_clamping() {
+        let text = "package p\nval s = \"🚀你好\"\nfun target() {}\n";
+        // `🚀` occupies UTF-16 columns 9..11, `你` 11..12, `好` 12..13.
+        let start = position_to_byte_offset(text, 1, 9);
+        let end = position_to_byte_offset(text, 1, 13);
+        assert_eq!(&text[start..end], "🚀你好");
+        assert_eq!(position_to_byte_offset(text, 1, 0), "package p\n".len());
+        assert_eq!(position_to_byte_offset(text, 99, 0), text.len());
+        assert_eq!(position_to_byte_offset(text, 0, 999), "package p".len());
     }
 }

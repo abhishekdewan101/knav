@@ -108,7 +108,8 @@ struct WorkspaceFileCacheRef<'a> {
 //      (#149 follow-up).
 // v28: `ArgTypeHint::Chain` carries navigation/call argument chains for index-aware
 //      argument-type hints (#232).
-const WORKSPACE_CACHE_VERSION: u32 = 29;
+// v30: KDoc keeps paragraph/code-block structure and supports `///` line KDoc (#247).
+const WORKSPACE_CACHE_VERSION: u32 = 30;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.
@@ -1694,7 +1695,13 @@ impl WorkspaceIndex {
         if limit == 0 {
             return Vec::new();
         }
-        let q = query.trim().to_ascii_lowercase();
+        let raw = query.trim();
+        if let Some((owner, member)) = raw.rsplit_once('.') {
+            if !owner.is_empty() && !member.is_empty() {
+                return self.search_symbols_qualified(raw, owner, member, limit);
+            }
+        }
+        let q = raw.to_ascii_lowercase();
         let q_bytes = q.as_bytes();
 
         // Prefix fast path: every prefix match scores at least `800 - name_len` while a
@@ -1802,6 +1809,111 @@ impl WorkspaceIndex {
                 drain_symbol_heap(heap)
             }
         }
+    }
+
+    /// Qualified `workspace/symbol` queries (#248): `Class.member` and fully-qualified
+    /// names pasted from Copy Reference (`a.b.C.member`).
+    ///
+    /// The owner part selects candidate type declarations (exact FQN, simple name, or
+    /// case-insensitive FQN suffix) and only their members are scored, so a member name
+    /// shared by unrelated types cannot leak across owners. Companion members are reachable
+    /// through the enclosing type name. When the owner is not a declaration (a package, for
+    /// example) the query falls back to an FQN-suffix match so package-qualified top-level
+    /// declarations still resolve.
+    fn search_symbols_qualified(
+        &self,
+        query: &str,
+        owner: &str,
+        member: &str,
+        limit: usize,
+    ) -> Vec<(DeclId, i32)> {
+        let query_lower = query.to_ascii_lowercase();
+        let member_lower = member.to_ascii_lowercase();
+        let member_bytes = member_lower.as_bytes();
+        // `(declaration, exact FQN match)` candidates gathered before scoring so the
+        // FQN-suffix fallback can observe whether the owner produced any members.
+        let mut candidates: Vec<(DeclId, bool)> = Vec::new();
+        for owner_did in self.qualified_owner_decls(owner) {
+            for &member_did in self.members_of(owner_did) {
+                candidates.push((member_did, false));
+                if self.decl(member_did).kind == DeclKind::CompanionObject {
+                    for &companion_member in self.members_of(member_did) {
+                        candidates.push((companion_member, false));
+                    }
+                }
+            }
+        }
+
+        if candidates.is_empty() {
+            let boundary = format!(".{query_lower}");
+            for (fqn, dids) in &self.fqn_to_decls {
+                let fqn_lower = fqn.to_ascii_lowercase();
+                let exact = fqn_lower == query_lower;
+                if !exact && !fqn_lower.ends_with(&boundary) {
+                    continue;
+                }
+                for &did in dids {
+                    candidates.push((did, exact));
+                }
+            }
+        }
+
+        let mut best: FxHashMap<DeclId, i32> = FxHashMap::default();
+        for (did, exact_fqn) in candidates {
+            let d = self.decl(did);
+            let Some(score) = fuzzy_score_ascii(&d.name, member_bytes) else {
+                continue;
+            };
+            let score = score + if exact_fqn { 500 } else { 300 };
+            best.entry(did)
+                .and_modify(|s| *s = (*s).max(score))
+                .or_insert(score);
+        }
+
+        let mut heap = SymbolHeap::new();
+        for (did, score) in best {
+            push_bounded_symbol(&mut heap, did, score, limit);
+        }
+        drain_symbol_heap(heap)
+    }
+
+    /// Owner declarations for a qualified query, deduplicated and sorted for determinism.
+    fn qualified_owner_decls(&self, owner: &str) -> Vec<DeclId> {
+        let owner_lower = owner.to_ascii_lowercase();
+        let mut owners: Vec<DeclId> = Vec::new();
+        if let Some(ds) = self.fqn_to_decls.get(owner) {
+            owners.extend_from_slice(ds);
+        }
+        if !owner.contains('.') {
+            let mut names = self
+                .name_to_decls
+                .get(owner)
+                .or_else(|| self.name_to_decls.get(owner_lower.as_str()));
+            if names.is_none() {
+                names = self
+                    .name_to_decls
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(owner))
+                    .map(|(_, ds)| ds);
+            }
+            for &did in names.into_iter().flatten() {
+                if self.decl(did).kind.is_type() {
+                    owners.push(did);
+                }
+            }
+        }
+        if owners.is_empty() && owner.contains('.') {
+            let suffix = format!(".{owner_lower}");
+            for (fqn, ds) in &self.fqn_to_decls {
+                let fqn_lower = fqn.to_ascii_lowercase();
+                if fqn_lower == owner_lower || fqn_lower.ends_with(&suffix) {
+                    owners.extend_from_slice(ds);
+                }
+            }
+        }
+        owners.sort_unstable();
+        owners.dedup();
+        owners
     }
 }
 
@@ -2862,6 +2974,101 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #248: `workspace/symbol` accepts `Class.member` and fully-qualified queries while
+    /// plain name queries keep their existing fuzzy behavior.
+    #[test]
+    fn workspace_symbol_search_accepts_qualified_queries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("A.kt"),
+            "package com.example\n\
+             class WorkspaceIndex {\n\
+                 fun build(): Int = 1\n\
+                 val size: Int = 0\n\
+                 companion object {\n\
+                     fun create(): WorkspaceIndex = WorkspaceIndex()\n\
+                 }\n\
+             }\n\
+             class Other {\n\
+                 fun build() {}\n\
+             }\n\
+             fun topLevel() {}\n",
+        )
+        .unwrap();
+
+        let model = single_module_model(&root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let index = WorkspaceIndex::build_from_model(model, opts).unwrap();
+
+        let fqns = |r: &[(DeclId, i32)], index: &WorkspaceIndex| -> Vec<String> {
+            r.iter().map(|(d, _)| index.decl(*d).fqn.clone()).collect()
+        };
+
+        // `Class.member` scopes the member name to the owning type.
+        assert_eq!(
+            fqns(&index.search_symbols("WorkspaceIndex.build", 10), &index),
+            vec!["com.example.WorkspaceIndex.build"]
+        );
+        assert_eq!(
+            fqns(&index.search_symbols("WorkspaceIndex.size", 10), &index),
+            vec!["com.example.WorkspaceIndex.size"]
+        );
+        // Companion members are reachable through the enclosing type name.
+        assert_eq!(
+            fqns(&index.search_symbols("WorkspaceIndex.create", 10), &index),
+            vec!["com.example.WorkspaceIndex.Companion.create"]
+        );
+
+        // Fully-qualified queries pasted from Copy Reference work too.
+        assert_eq!(
+            fqns(
+                &index.search_symbols("com.example.WorkspaceIndex.build", 10),
+                &index
+            ),
+            vec!["com.example.WorkspaceIndex.build"]
+        );
+        assert_eq!(
+            fqns(
+                &index.search_symbols("com.example.WorkspaceIndex.Companion.create", 10),
+                &index
+            ),
+            vec!["com.example.WorkspaceIndex.Companion.create"]
+        );
+
+        // The owner scopes the member: `Other.build` never returns `WorkspaceIndex.build`.
+        assert_eq!(
+            fqns(&index.search_symbols("Other.build", 10), &index),
+            vec!["com.example.Other.build"]
+        );
+        // Package-qualified top-level declarations resolve through the FQN fallback.
+        assert_eq!(
+            fqns(&index.search_symbols("com.example.topLevel", 10), &index),
+            vec!["com.example.topLevel"]
+        );
+        // Owner matching is ASCII case-insensitive, like the rest of the search.
+        assert_eq!(
+            fqns(&index.search_symbols("workspaceindex.build", 10), &index),
+            vec!["com.example.WorkspaceIndex.build"]
+        );
+
+        // Plain name queries keep matching every declaration with that name.
+        let plain = fqns(&index.search_symbols("build", 10), &index);
+        assert!(plain.contains(&"com.example.WorkspaceIndex.build".to_string()));
+        assert!(plain.contains(&"com.example.Other.build".to_string()));
+        assert!(
+            index
+                .search_symbols("WorkspaceIndex.missing", 10)
+                .is_empty()
+        );
     }
 
     #[test]

@@ -3,9 +3,10 @@ use crate::completion::{
 };
 use crate::imports::is_default_import_package;
 use crate::resolve::{
-    ResolveMode, ResolvedTarget, is_decl_visible_from, resolve_occurrence_with_mode,
-    resolve_type_target_with_mode,
+    ResolveMode, ResolvedTarget, is_decl_visible_from, resolve_at_with_mode,
+    resolve_occurrence_with_mode, resolve_type_target_with_mode,
 };
+use crate::references::{can_rename_at, find_references_for_decl};
 use crate::types::TypeExpr;
 use knav_binary::{BinaryClassKind, format_binary_type_display};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
@@ -26,6 +27,7 @@ pub struct CodeActionEdit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuggestionKind {
     QuickFix,
+    Refactor,
     SourceOrganizeImports,
 }
 
@@ -34,6 +36,7 @@ impl SuggestionKind {
     pub fn as_str(self) -> &'static str {
         match self {
             SuggestionKind::QuickFix => "quickfix",
+            SuggestionKind::Refactor => "refactor",
             SuggestionKind::SourceOrganizeImports => "source.organizeImports",
         }
     }
@@ -58,6 +61,8 @@ impl CodeActionSuggestion {
 /// 2. `Implement missing members (N)` on classes/objects/enums inheriting unimplemented
 ///    interface or abstract-class members (workspace and binary)
 /// 3. `Organize imports` (`source.organizeImports`) and `Remove unused import` quick-fixes
+/// 4. `Safe Delete <name>` (`refactor`) when the declaration and everything nested in it is
+///    unreferenced (see [`plan_safe_delete`])
 pub fn code_actions_at(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -101,6 +106,7 @@ pub fn code_actions_at_with_overlays(
         &mut actions,
     );
     collect_import_hygiene_actions(idx, file_id, source_text, line, &mut actions);
+    collect_safe_delete_action(idx, file_id, source_text, line, utf8_col, &mut actions);
 
     // Deduplicate identical titles
     let mut seen = FxHashSet::default();
@@ -1762,6 +1768,214 @@ fn collect_import_hygiene_actions(
             new_text,
         }],
     });
+}
+
+fn collect_safe_delete_action(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+    line: u32,
+    col: u32,
+    out: &mut Vec<CodeActionSuggestion>,
+) {
+    if let Ok((title, edits)) = plan_safe_delete(idx, file_id, source_text, line, col) {
+        out.push(CodeActionSuggestion {
+            title,
+            kind: SuggestionKind::Refactor,
+            is_preferred: false,
+            edits,
+        });
+    }
+}
+
+/// Plan a `Safe Delete` for the declaration at `(line, utf8_col)`.
+///
+/// The declaration is deleted whole, together with every declaration nested inside it, but
+/// only when nothing outside that span still refers to it (or to one of its members/overrides).
+/// Otherwise this refuses with a reason: a partial delete that leaves dangling references is
+/// never emitted. Rename admissibility ([`can_rename_at`]) is reused because it already rejects
+/// targets whose references cannot be tracked completely (operator conventions, ambiguous
+/// overloads, external libraries, ...).
+fn plan_safe_delete(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+    line: u32,
+    col: u32,
+) -> Result<(String, Vec<CodeActionEdit>), String> {
+    let file = idx
+        .get_file(file_id)
+        .ok_or_else(|| "File not indexed".to_string())?;
+    if file.is_external {
+        return Err("Cannot safe-delete inside an external library file".to_string());
+    }
+    // Only the declaration name is a safe-delete anchor: offering it on every usage would run a
+    // workspace reference search on each code-action request for no added value.
+    match file.summary.occurrence_at(line, col).map(|(_, o)| o.kind) {
+        Some(OccKind::DeclName) => {}
+        _ => return Err("Safe delete is only offered on a declaration name".to_string()),
+    }
+
+    // Resolve first: a constructor shares its class's name, and deleting the whole class from a
+    // constructor call site would be a surprise. Refuse instead of widening the target.
+    let raw_target = resolve_at_with_mode(idx, file_id, line, col, ResolveMode::Strict)
+        .ok_or_else(|| "No deletable symbol at cursor".to_string())?;
+    let target = match raw_target {
+        ResolvedTarget::WorkspaceDecl(did) => did,
+        _ => return Err("Safe delete only supports workspace declarations".to_string()),
+    };
+    if idx.decl(target).kind == DeclKind::Constructor {
+        return Err("Cannot safe-delete a constructor independently of its class".to_string());
+    }
+    if target.file != file_id {
+        return Err("Safe delete is only offered in the declaration's own file".to_string());
+    }
+
+    // Primary-constructor `val`/`var` parameters are only one element of the parameter list:
+    // deleting them alone would leave a malformed signature and stale positional call sites.
+    if let Some(parent_idx) = idx.decl(target).parent_idx {
+        let parent = idx.decl(DeclId {
+            file: target.file,
+            idx: parent_idx,
+        });
+        if parent.params.iter().any(|p| p.span == idx.decl(target).name_span) {
+            return Err(
+                "Cannot safe-delete a primary constructor parameter/property".to_string(),
+            );
+        }
+    }
+
+    // Reuse rename admissibility: external targets, convention/operator call sites that carry no
+    // identifier occurrence, ambiguous overloads and other untrackable references are refused.
+    can_rename_at(idx, file_id, line, col)?;
+
+    let decl = idx.decl(target);
+    if trusted_disk_slice(source_text, decl).is_none() {
+        return Err(
+            "Document changed since it was indexed; save and retry safe delete".to_string(),
+        );
+    }
+    let delete_span = decl.full_span;
+
+    // Deleting a type also deletes every declaration nested in it, so references to those
+    // members (and override-family declarations) must block the delete too.
+    let mut subtree = vec![target];
+    let mut stack = vec![target];
+    while let Some(parent) = stack.pop() {
+        for &member in idx.members_of(parent) {
+            subtree.push(member);
+            stack.push(member);
+        }
+    }
+
+    for &did in &subtree {
+        let d = idx.decl(did);
+        // `include_declaration` also surfaces other declarations of an override family: deleting
+        // one member of a family would leave the rest dangling.
+        for r in find_references_for_decl(idx, did, true) {
+            if r.file_id == Some(file_id)
+                && r.span.start_byte >= delete_span.start_byte
+                && r.span.end_byte <= delete_span.end_byte
+            {
+                // Inside the deleted span (self-recursion, member-to-member uses): goes away too.
+                continue;
+            }
+            if r.is_declaration && r.file_id == Some(did.file) && r.span == d.name_span {
+                continue;
+            }
+            return Err(format!(
+                "Cannot safely delete `{}`: it is still referenced",
+                decl.name
+            ));
+        }
+    }
+
+    let mut start = delete_span.start_byte as usize;
+    let mut end = delete_span.end_byte as usize;
+    if end > source_text.len()
+        || !source_text.is_char_boundary(start)
+        || !source_text.is_char_boundary(end)
+    {
+        return Err("Document changed since it was indexed; save and retry safe delete".to_string());
+    }
+    // An enum entry is comma-separated: deleting a non-final entry must take its separator with
+    // it, otherwise `{ A, B }` would become the invalid `{ , B }`. For the final entry, take the
+    // preceding separator so `{ A, B }` does not become `{ A,  }`.
+    if decl.kind == DeclKind::EnumEntry {
+        let rest = &source_text[end..];
+        let mut consumed = 0usize;
+        let mut saw_comma = false;
+        for (off, ch) in rest.char_indices() {
+            match ch {
+                ',' => {
+                    consumed = off + 1;
+                    saw_comma = true;
+                    break;
+                }
+                c if c.is_whitespace() => continue,
+                _ => break,
+            }
+        }
+        if saw_comma {
+            while consumed < rest.len() && matches!(rest.as_bytes()[consumed], b' ' | b'\t') {
+                consumed += 1;
+            }
+            end += consumed;
+        } else {
+            let before = &source_text[..start];
+            let mut back = before.len();
+            while back > 0 && matches!(before.as_bytes()[back - 1], b' ' | b'\t') {
+                back -= 1;
+            }
+            if back > 0 && before.as_bytes()[back - 1] == b',' {
+                start = back - 1;
+            }
+        }
+    }
+    // A span ending at column 0 belongs to the previous line for whole-line deletion.
+    let end_line = if delete_span.end_col == 0 && delete_span.end_line > delete_span.start_line {
+        delete_span.end_line - 1
+    } else {
+        delete_span.end_line
+    };
+    let line_start = line_start_byte(source_text, delete_span.start_line).min(start);
+    let line_end = line_end_byte(source_text, end_line).max(end);
+    let alone_on_lines = source_text[line_start..start].trim().is_empty()
+        && source_text[end..line_end].trim().is_empty();
+    let (del_start, del_end) = if alone_on_lines {
+        // Collapse one blank separator line so deleting a declaration between two blank lines
+        // does not leave a double blank line behind.
+        let mut block_end = line_end;
+        if block_end < source_text.len() {
+            let next_line = byte_to_line_col(source_text, block_end).0;
+            let next_end = line_end_byte(source_text, next_line);
+            let prev_blank = line_start == 0
+                || source_text[line_start_byte(
+                    source_text,
+                    delete_span.start_line.saturating_sub(1),
+                )..line_start]
+                    .trim()
+                    .is_empty();
+            if prev_blank && source_text[block_end..next_end].trim().is_empty() {
+                block_end = next_end;
+            }
+        }
+        (line_start, block_end)
+    } else {
+        (start, end)
+    };
+    let (sl, sc) = byte_to_line_col(source_text, del_start);
+    let (el, ec) = byte_to_line_col(source_text, del_end);
+    Ok((
+        format!("Safe Delete '{}'", decl.name),
+        vec![CodeActionEdit {
+            start_line: sl,
+            start_col: sc,
+            end_line: el,
+            end_col: ec,
+            new_text: String::new(),
+        }],
+    ))
 }
 
 fn ident_under_cursor(text: &str, cursor_byte: u32) -> Option<String> {

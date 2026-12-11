@@ -392,10 +392,229 @@ fn format_decl_hover(idx: &WorkspaceIndex, did: DeclId) -> String {
     let mut sb = format!("```kotlin\n{sig}\n```\n");
     sb.push_str(&format!("`{}` • module `{mod_path}`", d.fqn));
     if let Some(ref doc) = d.doc {
-        sb.push_str("\n\n---\n\n");
-        sb.push_str(doc);
+        let rendered = format_kdoc_markdown(doc);
+        if !rendered.is_empty() {
+            sb.push_str("\n\n---\n\n");
+            sb.push_str(&rendered);
+        }
     }
     sb
+}
+
+/// Render a cleaned KDoc block as Markdown.
+///
+/// Paragraphs and fenced/indented code blocks are preserved, KDoc `[Link]` references become
+/// inline code, and block tags (`@param`, `@return`, `@throws`, ...) become titled sections.
+pub fn format_kdoc_markdown(doc: &str) -> String {
+    let mut preamble: Vec<&str> = Vec::new();
+    let mut tags: Vec<(String, String, Vec<&str>)> = Vec::new();
+    let mut in_fence = false;
+    for line in doc.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+        }
+        if !in_fence && trimmed.starts_with('@') {
+            let after = &trimmed[1..];
+            let mut parts = after.splitn(2, char::is_whitespace);
+            let tag = parts.next().unwrap_or_default().to_string();
+            let rest = parts.next().unwrap_or_default().trim().to_string();
+            tags.push((tag, rest, Vec::new()));
+        } else if let Some(last) = tags.last_mut() {
+            last.2.push(line);
+        } else {
+            preamble.push(line);
+        }
+    }
+
+    let mut params: Vec<(String, String)> = Vec::new();
+    let mut properties: Vec<(String, String)> = Vec::new();
+    let mut returns = String::new();
+    let mut throws: Vec<(String, String)> = Vec::new();
+    let mut receiver = String::new();
+    let mut see: Vec<String> = Vec::new();
+    let mut misc: Vec<(String, String)> = Vec::new();
+
+    for (tag, rest, continuation) in tags {
+        let body = |first: &str| -> String {
+            let mut lines: Vec<&str> = Vec::new();
+            if !first.is_empty() {
+                lines.push(first);
+            }
+            lines.extend(continuation.iter().copied());
+            render_prose(&lines)
+        };
+        match tag.as_str() {
+            "param" => {
+                let (subject, first) = split_tag_subject(&rest);
+                params.push((subject, body(first)));
+            }
+            "property" => {
+                let (subject, first) = split_tag_subject(&rest);
+                properties.push((subject, body(first)));
+            }
+            "return" => returns = body(&rest),
+            "throws" | "exception" => {
+                let (subject, first) = split_tag_subject(&rest);
+                throws.push((subject, body(first)));
+            }
+            "receiver" => receiver = body(&rest),
+            "see" => {
+                let text = body(&rest);
+                if !text.is_empty() {
+                    see.push(text);
+                }
+            }
+            other => misc.push((other.to_string(), body(&rest))),
+        }
+    }
+
+    let mut out = String::new();
+    let desc = render_prose(&preamble);
+    if !desc.is_empty() {
+        out.push_str(&desc);
+    }
+    if !params.is_empty() {
+        push_section(&mut out, "Parameters", &render_tag_list(&params));
+    }
+    if !properties.is_empty() {
+        push_section(&mut out, "Properties", &render_tag_list(&properties));
+    }
+    if !returns.is_empty() {
+        push_section(&mut out, "Returns", &returns);
+    }
+    if !throws.is_empty() {
+        push_section(&mut out, "Throws", &render_tag_list(&throws));
+    }
+    if !receiver.is_empty() {
+        push_section(&mut out, "Receiver", &receiver);
+    }
+    if !see.is_empty() {
+        push_section(&mut out, "See also", &see.join("\n\n"));
+    }
+    for (tag, text) in misc {
+        push_section(&mut out, &format!("@{tag}"), &text);
+    }
+    out
+}
+
+fn split_tag_subject(rest: &str) -> (String, &str) {
+    let mut parts = rest.splitn(2, char::is_whitespace);
+    let subject = parts.next().unwrap_or_default().to_string();
+    let first = parts.next().unwrap_or_default().trim();
+    (subject, first)
+}
+
+fn push_section(out: &mut String, title: &str, body: &str) {
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str("**");
+    out.push_str(title);
+    out.push_str("**");
+    if !body.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(body);
+    }
+}
+
+fn render_tag_list(entries: &[(String, String)]) -> String {
+    entries
+        .iter()
+        .map(|(name, desc)| {
+            let mut line = if name.is_empty() {
+                String::from("-")
+            } else {
+                format!("- `{name}`")
+            };
+            if !desc.is_empty() {
+                line.push_str(": ");
+                line.push_str(&desc.replace('\n', "\n  "));
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Join KDoc prose lines into Markdown: consecutive text becomes one paragraph, blank lines
+/// separate paragraphs, and fenced/indented code blocks are kept verbatim.
+fn render_prose(lines: &[&str]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut paragraph: Vec<String> = Vec::new();
+    let mut in_fence = false;
+    let flush = |paragraph: &mut Vec<String>, out: &mut Vec<String>| {
+        if !paragraph.is_empty() {
+            let text = paragraph.join(" ");
+            out.push(convert_kdoc_links(&text));
+            paragraph.clear();
+        }
+    };
+    for raw in lines {
+        let line = raw.trim_end();
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            flush(&mut paragraph, &mut out);
+            in_fence = !in_fence;
+            out.push(trimmed.to_string());
+        } else if in_fence || line.starts_with("    ") {
+            flush(&mut paragraph, &mut out);
+            out.push(line.to_string());
+        } else if trimmed.is_empty() {
+            flush(&mut paragraph, &mut out);
+            if out.last().is_some_and(|l| !l.is_empty()) {
+                out.push(String::new());
+            }
+        } else {
+            paragraph.push(trimmed.to_string());
+        }
+    }
+    flush(&mut paragraph, &mut out);
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    out.join("\n")
+}
+
+/// Convert KDoc `[Symbol]` references into inline code, leaving Markdown links and code spans
+/// untouched.
+fn convert_kdoc_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_code = false;
+    while let Some(c) = chars.next() {
+        if c == '`' {
+            in_code = !in_code;
+            out.push(c);
+            continue;
+        }
+        if c == '[' && !in_code {
+            let mut inner = String::new();
+            let mut closed = false;
+            for n in chars.by_ref() {
+                if n == ']' {
+                    closed = true;
+                    break;
+                }
+                inner.push(n);
+            }
+            let is_link = closed && chars.peek() == Some(&'(');
+            if closed && !inner.is_empty() && !is_link {
+                out.push('`');
+                out.push_str(inner.trim());
+                out.push('`');
+            } else {
+                out.push('[');
+                out.push_str(&inner);
+                if closed {
+                    out.push(']');
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Compute inferred type inlay hints for local `val`/`var` declarations without explicit type annotations.
