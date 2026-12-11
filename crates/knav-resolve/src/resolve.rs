@@ -2849,6 +2849,32 @@ fn resolve_unqualified_expr_inner(
     None
 }
 
+/// Parse the `(anon:<object keyword byte>)` marker emitted by the syntax extractor and bind it
+/// to the exact `AnonymousObject` declaration (#313).
+fn anonymous_object_marker_byte(text: &str) -> Option<u32> {
+    text.strip_prefix("(anon:")
+        .and_then(|s| s.strip_suffix(')'))
+        .and_then(|s| s.parse::<u32>().ok())
+}
+
+fn anonymous_object_marker_decl(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    text: &str,
+) -> Option<DeclId> {
+    let byte = anonymous_object_marker_byte(text)?;
+    let file = idx.file(file_id);
+    let pos = file
+        .summary
+        .decls
+        .iter()
+        .position(|d| d.name == "AnonymousObject" && d.name_span.start_byte == byte)?;
+    Some(DeclId {
+        file: file_id,
+        idx: pos as u32,
+    })
+}
+
 pub fn resolve_type_target(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -2885,6 +2911,14 @@ pub fn resolve_type_target_with_mode(
     enclosing: Option<u32>,
     mode: ResolveMode,
 ) -> Option<ResolvedTarget> {
+    // Anonymous object literal marker emitted by the syntax extractor (#313): bind it to the
+    // exact `AnonymousObject` declaration at that `object` keyword offset, so the variable's
+    // type is the object body (and its supertypes), not just the first supertype.
+    if anonymous_object_marker_byte(type_name).is_some() {
+        if let Some(did) = anonymous_object_marker_decl(idx, file_id, type_name) {
+            return Some(ResolvedTarget::WorkspaceDecl(did));
+        }
+    }
     let clean = TypeExpr::parse(type_name);
     let simple = clean.simple_base();
     let file = idx.file(file_id);
@@ -4476,6 +4510,11 @@ fn infer_decl_type_with_mode(
     }
     let d = idx.decl(did);
     if let Some(ref rt) = d.return_type {
+        if anonymous_object_marker_byte(rt).is_some() {
+            if let Some(anon) = anonymous_object_marker_decl(idx, did.file, rt) {
+                return Some(TypeExpr::parse(&idx.decl(anon).fqn));
+            }
+        }
         return Some(TypeExpr::parse(rt));
     }
     if let Some(ref hint) = d.init_hint {
@@ -4801,6 +4840,11 @@ fn infer_local_binding_type_with_mode(
         return None;
     }
     if let Some(ref dt) = lb.declared_type {
+        if anonymous_object_marker_byte(dt).is_some() {
+            if let Some(anon) = anonymous_object_marker_decl(idx, file_id, dt) {
+                return Some(TypeExpr::parse(&idx.decl(anon).fqn));
+            }
+        }
         return Some(TypeExpr::parse(dt));
     }
     infer_init_hint_type(
@@ -10181,6 +10225,24 @@ mod tests {
         resolve_occurrence(idx, fid, &occ)
     }
 
+    /// Same as [`resolve_first_occ`], but in Strict mode: no global same-name fallback, so the
+    /// test only passes when the receiver's type was actually inferred.
+    fn resolve_first_occ_strict(
+        idx: &WorkspaceIndex,
+        fid: FileId,
+        name: &str,
+        kind: OccKind,
+    ) -> Option<ResolvedTarget> {
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == name && o.kind == kind)?
+            .clone();
+        resolve_occurrence_with_mode(idx, fid, &occ, ResolveMode::Strict)
+    }
+
     fn resolve_nth(
         idx: &WorkspaceIndex,
         fid: FileId,
@@ -10198,6 +10260,46 @@ mod tests {
         resolve_occurrence(idx, fid, &occ)
     }
 
+    /// #313: a `val` initialized with an `object : Super { ... }` literal has the anonymous
+    /// object type, so body-only members resolve through the variable. A body-only object gets
+    /// a real receiver too.
+    #[test]
+    fn anonymous_object_members_resolve_through_variable() {
+        let src = r#"package probe
+
+interface Animal { fun name(): String }
+
+val ao = object : Animal {
+    override fun name(): String = "a"
+    fun extra(): Int = 1
+}
+
+val bodyOnly = object { fun f(): Int = 2 }
+
+fun useAo(): Int = ao.extra() + bodyOnly.f()
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/probe/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/probe/A.kt"))
+            .unwrap();
+        for (name, kind) in [("extra", OccKind::MemberCall), ("f", OccKind::MemberCall)] {
+            match resolve_first_occ_strict(&idx, fid, name, kind) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).name, name);
+                    assert_eq!(
+                        idx.decl(DeclId {
+                            file: did.file,
+                            idx: idx.decl(did).parent_idx.unwrap(),
+                        })
+                        .name,
+                        "AnonymousObject",
+                        "{name} must resolve to the anonymous object body, not the supertype"
+                    );
+                }
+                other => panic!("{name}: expected the anonymous object member, got {other:?}"),
+            }
+        }
+    }
     /// #283: a non-public `@Metadata` constructor is not offered for display, but its named
     /// parameters must still resolve at call sites that legally reach it (friend paths,
     /// same-module `internal`, `super(...)`).

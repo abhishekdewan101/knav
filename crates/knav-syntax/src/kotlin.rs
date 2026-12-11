@@ -1443,6 +1443,9 @@ impl<'a> KtCtx<'a> {
         // Top-level or class/object member property
         let (prop_tps, prop_tp_spans) = self.extract_type_params(node);
         let prop_full_span = self.span(node);
+        let is_object_literal_init = init_node
+            .map(|n| n.kind() == "object_literal")
+            .unwrap_or(false);
         let mut primary_decl = enclosing;
         for (vnode, vtype) in var_decls {
             let vname = self.text(vnode).to_string();
@@ -1464,7 +1467,9 @@ impl<'a> KtCtx<'a> {
                 type_param_spans: prop_tp_spans.clone(),
                 params: Vec::new(),
                 return_type: ret_ty.clone(),
-                init_hint: if ret_ty.is_none() {
+                // An object literal carries its anonymous-object type in `return_type` but keeps
+                // the declared supertype hint too, so hover/tests still see the supertype (#313).
+                init_hint: if ret_ty.is_none() || is_object_literal_init {
                     init_hint.clone()
                 } else {
                     None
@@ -3979,6 +3984,11 @@ impl<'a> KtCtx<'a> {
             }
             "boolean_literal" => Some("Boolean".to_string()),
             "character_literal" => Some("Char".to_string()),
+            // An anonymous object literal has its own nominal type (the object body plus its
+            // declared supertypes), not just its first supertype. Encode the `object` keyword
+            // offset so the resolver can bind the marker to the exact `AnonymousObject` decl
+            // (#313).
+            "object_literal" => Some(format!("(anon:{})", node.start_byte())),
             "function_body" => {
                 // Expression body `= expr`
                 let mut c = node.walk();

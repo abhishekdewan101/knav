@@ -118,7 +118,9 @@ struct WorkspaceFileCacheRef<'a> {
 //      function-typed overload outranks a value overload (#254).
 // v34: `ParsedFileSummary::smart_casts` also records null-check narrowing (`if (x != null)`,
 //      `if (x == null) return`, `x?.let { it }`) with the non-null marker (#297).
-const WORKSPACE_CACHE_VERSION: u32 = 34;
+// v35: anonymous object literals keep their own type and `if`/`when`/`try` initializers infer
+//      the agreed branch type (#312, #313, #314).
+const WORKSPACE_CACHE_VERSION: u32 = 35;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.
