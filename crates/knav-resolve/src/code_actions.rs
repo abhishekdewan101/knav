@@ -106,6 +106,7 @@ pub fn code_actions_at_with_overlays(
         &mut actions,
     );
     collect_import_hygiene_actions(idx, file_id, source_text, line, &mut actions);
+    collect_override_modifier_action(idx, file_id, source_text, line, utf8_col, &mut actions);
     collect_safe_delete_action(idx, file_id, source_text, line, utf8_col, &mut actions);
 
     // Deduplicate identical titles
@@ -1913,7 +1914,9 @@ fn resolved_target_matches_import(
             let fqn = &idx.decl(*did).fqn;
             fqn == path || fqn.starts_with(&format!("{path}."))
         }
-        ResolvedTarget::BinarySymbol { fqn, member_name, .. } => {
+        ResolvedTarget::BinarySymbol {
+            fqn, member_name, ..
+        } => {
             fqn == path
                 || fqn.starts_with(&format!("{path}."))
                 || member_name
@@ -2165,7 +2168,11 @@ fn collect_import_hygiene_actions(
     }
     // A pure grouping/blank-line change is not worth an edit.
     let kept_flat: Vec<&String> = kept.iter().filter(|l| !l.is_empty()).collect();
-    if kept_flat.iter().map(|l| l.as_str()).eq(original.iter().map(|l| l.as_str())) {
+    if kept_flat
+        .iter()
+        .map(|l| l.as_str())
+        .eq(original.iter().map(|l| l.as_str()))
+    {
         return;
     }
 
@@ -2190,6 +2197,277 @@ fn collect_import_hygiene_actions(
             new_text,
         }],
     });
+}
+
+/// `Add 'override' modifier` (#361): a Kotlin member that hides a supertype member without
+/// the `override` modifier is a hard compile error. The quickfix is only offered when a
+/// compatible supertype member is positively found, so it can never introduce an
+/// "'x' overrides nothing" error.
+fn collect_override_modifier_action(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+    line: u32,
+    col: u32,
+    out: &mut Vec<CodeActionSuggestion>,
+) {
+    let file = idx.file(file_id);
+    if file.summary.language != SourceLanguage::Kotlin || file.is_external {
+        return;
+    }
+    match file.summary.occurrence_at(line, col).map(|(_, o)| o.kind) {
+        Some(OccKind::DeclName) => {}
+        _ => return,
+    }
+    let target = match resolve_at_with_mode(idx, file_id, line, col, ResolveMode::Strict) {
+        Some(ResolvedTarget::WorkspaceDecl(did)) => did,
+        _ => return,
+    };
+    if target.file != file_id {
+        return;
+    }
+    let member = idx.decl(target);
+    if member.modifiers.is_override
+        || member.receiver_type.is_some()
+        || !matches!(member.kind, DeclKind::Function | DeclKind::Property)
+    {
+        return;
+    }
+    let Some(parent_idx) = member.parent_idx else {
+        return;
+    };
+    let type_decl = DeclId {
+        file: file_id,
+        idx: parent_idx,
+    };
+    let parent_kind = idx.decl(type_decl).kind;
+    if !parent_kind.is_type() && parent_kind != DeclKind::EnumEntry {
+        return;
+    }
+    if !has_overridable_supertype_member(idx, type_decl, member) {
+        return;
+    }
+    let Some(insert_at) = modifier_insert_offset(source_text, member) else {
+        return;
+    };
+    let (sl, sc) = byte_to_line_col(source_text, insert_at);
+    out.push(CodeActionSuggestion {
+        title: "Add 'override' modifier".to_string(),
+        kind: SuggestionKind::QuickFix,
+        is_preferred: true,
+        edits: vec![CodeActionEdit {
+            start_line: sl,
+            start_col: sc,
+            end_line: sl,
+            end_col: sc,
+            new_text: "override ".to_string(),
+        }],
+    });
+}
+
+/// Walk the workspace supertype graph of `type_decl`, carrying the type-argument substitution
+/// of each inheritance edge so generic supertype members are compared with concrete types.
+fn collect_supertypes_with_subst(
+    idx: &WorkspaceIndex,
+    type_decl: DeclId,
+    subst: &[(String, String)],
+    visited: &mut FxHashSet<DeclId>,
+    out: &mut Vec<(DeclId, Vec<(String, String)>)>,
+) {
+    let d = idx.decl(type_decl);
+    for sup in &d.supertypes {
+        let expr = TypeExpr::parse(sup);
+        let expr = if subst.is_empty() {
+            expr
+        } else {
+            expr.substitute(subst)
+        };
+        let Some(ResolvedTarget::WorkspaceDecl(sid)) = resolve_type_target_with_mode(
+            idx,
+            type_decl.file,
+            &expr.base,
+            d.parent_idx,
+            ResolveMode::Strict,
+        ) else {
+            continue;
+        };
+        if idx.file(sid.file).is_external || !visited.insert(sid) {
+            continue;
+        }
+        let sd = idx.decl(sid);
+        let inner: Vec<(String, String)> = sd
+            .type_params
+            .iter()
+            .cloned()
+            .zip(expr.args.iter().cloned())
+            .collect();
+        out.push((sid, inner.clone()));
+        collect_supertypes_with_subst(idx, sid, &inner, visited, out);
+    }
+}
+
+fn has_overridable_supertype_member(
+    idx: &WorkspaceIndex,
+    type_decl: DeclId,
+    member: &knav_syntax::DeclSummary,
+) -> bool {
+    let mut visited: FxHashSet<DeclId> = FxHashSet::default();
+    let mut supers = Vec::new();
+    collect_supertypes_with_subst(idx, type_decl, &[], &mut visited, &mut supers);
+    supers.iter().any(|(sid, subst)| {
+        idx.members_of(*sid)
+            .iter()
+            .any(|&mid| override_candidate_compatible(idx.decl(mid), member, subst))
+    })
+}
+
+/// Strict signature compatibility: an offered `override` must actually override. Unlike the
+/// stub-rendering helper, `Any`/`Unit`/`Object` are NOT treated as interchangeable here.
+fn override_candidate_compatible(
+    cand: &knav_syntax::DeclSummary,
+    member: &knav_syntax::DeclSummary,
+    subst: &[(String, String)],
+) -> bool {
+    if cand.name != member.name
+        || cand.visibility == Visibility::Private
+        || cand.modifiers.is_static
+        || cand.receiver_type.is_some()
+    {
+        return false;
+    }
+    let same_type = |a: &str, b: &str| -> bool {
+        let a = substitute_type(a, subst);
+        TypeExpr::parse(&a).format() == TypeExpr::parse(b).format()
+    };
+    match (cand.kind, member.kind) {
+        (DeclKind::Function, DeclKind::Function) => {
+            cand.params.len() == member.params.len()
+                && cand.params.iter().zip(member.params.iter()).all(|(a, b)| {
+                    a.is_vararg == b.is_vararg
+                        && match (&a.type_ref, &b.type_ref) {
+                            (Some(at), Some(bt)) => same_type(at, bt),
+                            // Unknown parameter type: never risk a bogus override.
+                            _ => false,
+                        }
+                })
+        }
+        (DeclKind::Property, DeclKind::Property) => {
+            if cand.modifiers.is_mutable && !member.modifiers.is_mutable {
+                return false;
+            }
+            match (&cand.return_type, &member.return_type) {
+                (Some(at), Some(bt)) => same_type(at, bt),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Byte offset where an `override ` modifier can be inserted: directly before the `fun`/`val`/
+/// `var` keyword, after any annotations and existing modifiers.
+fn modifier_insert_offset(text: &str, decl: &knav_syntax::DeclSummary) -> Option<usize> {
+    let start = (decl.full_span.start_byte as usize).min(text.len());
+    let end = (decl.name_span.start_byte as usize).min(text.len());
+    if start > end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        return None;
+    }
+    let header = &text[start..end];
+    let bytes = header.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b if b.is_ascii_whitespace() => i += 1,
+            b'@' => {
+                i += 1;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'.' | b':'))
+                {
+                    i += 1;
+                }
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < bytes.len() && bytes[i] == b'(' {
+                    i = skip_balanced_parens(bytes, i);
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            b'"' | b'\'' => i = skip_string_literal(bytes, i),
+            b if b.is_ascii_alphabetic() || b == b'_' => {
+                let word_start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                if matches!(&header[word_start..i], "fun" | "val" | "var") {
+                    return Some(start + word_start);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn skip_string_literal(bytes: &[u8], mut i: usize) -> usize {
+    let quote = bytes[i];
+    i += 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == quote {
+            return i + 1;
+        }
+        i += 1;
+    }
+    i
+}
+
+fn skip_balanced_parens(bytes: &[u8], mut i: usize) -> usize {
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                i += 1;
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return i;
+                }
+            }
+            b'"' | b'\'' => i = skip_string_literal(bytes, i),
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            _ => i += 1,
+        }
+    }
+    i
 }
 
 fn collect_safe_delete_action(
@@ -2581,7 +2859,9 @@ mod tests {
         let target = resolve_occurrence_with_mode(&idx, fid, occ, ResolveMode::Strict)
             .unwrap_or_else(|| panic!("foo must resolve to the binary extension"));
         match &target {
-            ResolvedTarget::BinarySymbol { fqn, member_name, .. } => {
+            ResolvedTarget::BinarySymbol {
+                fqn, member_name, ..
+            } => {
                 assert_eq!(fqn, "p.ext.Helper");
                 assert_eq!(member_name.as_deref(), Some("foo"));
             }
@@ -2596,5 +2876,86 @@ mod tests {
             !applied.contains("p.unused.X"),
             "truly unused import must still be removed: {applied}"
         );
+    }
+
+    fn pos_of(src: &str, needle: &str, nth: usize) -> (u32, u32) {
+        let mut seen = 0;
+        for (line, text) in src.lines().enumerate() {
+            let mut from = 0;
+            while let Some(off) = text[from..].find(needle) {
+                if seen == nth {
+                    return (line as u32, (from + off) as u32);
+                }
+                seen += 1;
+                from += off + needle.len();
+            }
+        }
+        panic!("{needle} #{nth} not found");
+    }
+
+    /// #361: a Kotlin member that hides a supertype member without `override` gets a quickfix
+    /// that inserts the modifier (functions and properties).
+    #[test]
+    fn code_action_adds_missing_override_modifier() {
+        let src = "package p\n\ninterface I {\n    fun f()\n    val x: Int\n}\n\nclass C : I {\n    fun f() {}\n    val x: Int = 1\n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+
+        let (line, col) = pos_of(src, "fun f()", 1);
+        let actions = code_actions_at(&idx, fid, src, line, col + 4);
+        let add = actions
+            .iter()
+            .find(|a| a.title == "Add 'override' modifier")
+            .unwrap_or_else(|| panic!("expected override quickfix for f(): {actions:?}"));
+        assert!(add.is_quickfix());
+        let applied = apply_edits(src, &add.edits);
+        assert!(applied.contains("override fun f() {}"), "{applied}");
+
+        let (line, col) = pos_of(src, "val x: Int = 1", 0);
+        let actions = code_actions_at(&idx, fid, src, line, col + 4);
+        let add = actions
+            .iter()
+            .find(|a| a.title == "Add 'override' modifier")
+            .unwrap_or_else(|| panic!("expected override quickfix for x: {actions:?}"));
+        let applied = apply_edits(src, &add.edits);
+        assert!(applied.contains("override val x: Int = 1"), "{applied}");
+    }
+
+    /// #361 (safety): a same-named member with an incompatible signature is not an override,
+    /// so no quickfix may be offered (it would not compile).
+    #[test]
+    fn code_action_no_override_for_incompatible_signature() {
+        let src = "package p\n\ninterface I {\n    fun f(a: Int)\n}\n\nclass C : I {\n    fun f(a: String) {}\n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = pos_of(src, "fun f(a: String)", 0);
+        let actions = code_actions_at(&idx, fid, src, line, col + 4);
+        assert!(
+            !actions.iter().any(|a| a.title.contains("override")),
+            "must not offer override for a non-overriding signature: {actions:?}"
+        );
+    }
+
+    /// #361: the modifier goes right before `fun`, after annotations and existing modifiers.
+    #[test]
+    fn code_action_override_inserted_after_annotations_and_modifiers() {
+        let src = "package p\n\ninterface I {\n    fun f()\n}\n\nclass C : I {\n    @Suppress(\"unused\")\n    private fun f() {}\n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = pos_of(src, "fun f() {}", 0);
+        let actions = code_actions_at(&idx, fid, src, line, col + 4);
+        let add = actions
+            .iter()
+            .find(|a| a.title == "Add 'override' modifier")
+            .unwrap_or_else(|| panic!("expected override quickfix: {actions:?}"));
+        let applied = apply_edits(src, &add.edits);
+        assert!(applied.contains("private override fun f() {}"), "{applied}");
+        assert!(applied.contains("@Suppress(\"unused\")"), "{applied}");
     }
 }
