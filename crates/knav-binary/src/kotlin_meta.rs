@@ -12,10 +12,31 @@ pub struct DecodedKotlinClassMeta {
     pub is_data: bool,
     pub is_sealed: bool,
     pub type_params: Vec<String>,
-    pub constructors: Vec<Vec<DecodedKotlinParam>>,
+    pub constructors: Vec<DecodedKotlinConstructor>,
     pub functions: Vec<DecodedKotlinFunction>,
     pub properties: Vec<DecodedKotlinProperty>,
     pub typealiases: Vec<DecodedKotlinTypeAlias>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DecodedKotlinConstructor {
+    /// `ProtoBuf.Constructor.flags`: visibility in bits 1..=3, `IS_SECONDARY` in bit 4.
+    pub flags: u64,
+    pub params: Vec<DecodedKotlinParam>,
+}
+
+impl DecodedKotlinConstructor {
+    pub fn is_public(&self) -> bool {
+        ((self.flags >> 1) & 0x7) == 3
+    }
+
+    pub fn is_protected(&self) -> bool {
+        ((self.flags >> 1) & 0x7) == 2
+    }
+
+    pub fn is_secondary(&self) -> bool {
+        ((self.flags >> 4) & 1) == 1
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -508,9 +529,12 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
             }
             (8, 2) => {
                 if let Some(cbytes) = read_len_delim(bytes, &mut pos) {
-                    let cparams = parse_constructor_proto(cbytes, strings, &type_table, &class_tps);
-                    if !cparams.is_empty() {
-                        meta.constructors.push(cparams);
+                    if let Some(ctor) =
+                        parse_constructor_proto(cbytes, strings, &type_table, &class_tps)
+                    {
+                        if !ctor.params.is_empty() {
+                            meta.constructors.push(ctor);
+                        }
                     }
                 } else {
                     break;
@@ -724,20 +748,25 @@ fn parse_function_proto(
 }
 
 /// Parse `ProtoBuf.Constructor` (Kotlin `metadata.proto`):
+/// - field 1: flags (`VISIBILITY` = bits 1..=3, `IS_SECONDARY` = bit 4)
 /// - field 2: repeated `ProtoBuf.ValueParameter`
 fn parse_constructor_proto(
     bytes: &[u8],
     strings: &[String],
     type_table: &RawTypeTable<'_>,
     outer_tps: &FxHashMap<u32, String>,
-) -> Vec<DecodedKotlinParam> {
+) -> Option<DecodedKotlinConstructor> {
     let mut pos = 0;
+    let mut flags = 0u64;
     let mut params = Vec::new();
     while pos < bytes.len() {
         let Some((field, wire)) = read_tag(bytes, &mut pos) else {
             break;
         };
         match (field, wire) {
+            (1, 0) => {
+                flags = read_varint(bytes, &mut pos)?;
+            }
             (2, 2) => {
                 if let Some(pb) = read_len_delim(bytes, &mut pos) {
                     if let Some(vp) = parse_value_parameter_proto(pb, strings, type_table, outer_tps)
@@ -755,7 +784,7 @@ fn parse_constructor_proto(
             }
         }
     }
-    params
+    Some(DecodedKotlinConstructor { flags, params })
 }
 
 /// Parse `ProtoBuf.ValueParameter` (Kotlin `metadata.proto`):
@@ -1436,7 +1465,49 @@ mod tests {
         assert_eq!(meta.functions.len(), 1);
         assert_eq!(meta.functions[0].return_type.as_deref(), Some("B"));
         assert_eq!(meta.constructors.len(), 1);
-        assert_eq!(meta.constructors[0][0].ty.as_deref(), Some("A"));
+        assert_eq!(meta.constructors[0].params[0].ty.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn decodes_constructor_visibility_and_secondary_flags() {
+        // #283: ProtoBuf.Constructor.flags = 1 carries VISIBILITY (bits 1..=3) and
+        // IS_SECONDARY (bit 4). Ground truth from kotlin-stdlib 2.2.10: Regex's primary ctor
+        // is INTERNAL (flags = 1) while its public overloads are SECONDARY (flags = 22);
+        // Pair's primary ctor is PUBLIC (flags = 6).
+        let strings = vec!["p".to_string()];
+        let mut vp = Vec::new();
+        push_tag(&mut vp, 2, 0);
+        push_varint(&mut vp, 0); // name = "p"
+
+        let mut internal_primary = Vec::new();
+        push_tag(&mut internal_primary, 1, 0);
+        push_varint(&mut internal_primary, 1);
+        push_len_delim(&mut internal_primary, 2, &vp);
+
+        let mut public_secondary = Vec::new();
+        push_tag(&mut public_secondary, 1, 0);
+        push_varint(&mut public_secondary, 22);
+        push_len_delim(&mut public_secondary, 2, &vp);
+
+        let mut public_primary = Vec::new();
+        push_tag(&mut public_primary, 1, 0);
+        push_varint(&mut public_primary, 6);
+        push_len_delim(&mut public_primary, 2, &vp);
+
+        let mut class_proto = Vec::new();
+        push_len_delim(&mut class_proto, 8, &internal_primary);
+        push_len_delim(&mut class_proto, 8, &public_secondary);
+        push_len_delim(&mut class_proto, 8, &public_primary);
+
+        let mut meta = DecodedKotlinClassMeta::default();
+        parse_class_proto(&class_proto, &strings, &mut meta);
+        assert_eq!(meta.constructors.len(), 3);
+        assert!(!meta.constructors[0].is_public());
+        assert!(!meta.constructors[0].is_secondary());
+        assert!(meta.constructors[1].is_public());
+        assert!(meta.constructors[1].is_secondary());
+        assert!(meta.constructors[2].is_public());
+        assert!(!meta.constructors[2].is_secondary());
     }
 
     #[test]
@@ -1657,3 +1728,4 @@ mod tests {
         assert!(!meta.is_suspend, "bit 13 alone is IS_SUSPEND");
     }
 }
+

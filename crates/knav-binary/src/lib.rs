@@ -498,7 +498,7 @@ struct CachedJarDataRef<'a> {
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 24;
+const CACHE_FORMAT_VERSION: u32 = 25;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -1930,28 +1930,7 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
             }
         }
 
-        let mut ctor_params: Vec<Vec<BinaryParam>> = kt_meta
-            .as_ref()
-            .map(|km| {
-                km.constructors
-                    .iter()
-                    .map(|cparams| {
-                        cparams
-                            .iter()
-                            .map(|p| BinaryParam {
-                                name: p.name.clone(),
-                                ty: p.ty.clone().unwrap_or_else(|| "Any".to_string()),
-                                has_default: p.has_default,
-                                is_vararg: p.is_vararg,
-                            })
-                            .collect()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if ctor_params.is_empty() && !jvm_ctors.is_empty() {
-            ctor_params = jvm_ctors;
-        }
+        let ctor_params = select_ktor_params(kt_meta.as_ref(), jvm_ctors);
 
         let type_params = kt_meta
             .as_ref()
@@ -2000,6 +1979,46 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
 /// A typical Android/Compose classpath has ~700k parameters but only tens of thousands
 /// of distinct type spellings, so sharing one `Arc<str>` per distinct spelling removes
 /// millions of duplicate heap allocations without changing any lookup semantics.
+/// Build the callable constructor signatures from `@Metadata` (#283).
+///
+/// Only `PUBLIC` constructors are exposed; the primary constructor (no `IS_SECONDARY`)
+/// comes first. When metadata has no public constructor (e.g. `FileTreeWalk`, whose
+/// constructors are marked private/internal) the public JVM `<init>` fallback is kept.
+fn select_ktor_params(
+    km: Option<&kotlin_meta::DecodedKotlinClassMeta>,
+    jvm_ctors: Vec<Vec<BinaryParam>>,
+) -> Vec<Vec<BinaryParam>> {
+    let mut ctors: Vec<(bool, Vec<BinaryParam>)> = km
+        .map(|km| {
+            km.constructors
+                .iter()
+                .filter(|c| c.is_public())
+                .map(|c| {
+                    (
+                        c.is_secondary(),
+                        c.params
+                            .iter()
+                            .map(|p| BinaryParam {
+                                name: p.name.clone(),
+                                ty: p.ty.clone().unwrap_or_else(|| "Any".to_string()),
+                                has_default: p.has_default,
+                                is_vararg: p.is_vararg,
+                            })
+                            .collect(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Stable: keeps the metadata order within primary and secondary groups.
+    ctors.sort_by_key(|(secondary, _)| *secondary);
+    let mut out: Vec<Vec<BinaryParam>> = ctors.into_iter().map(|(_, p)| p).collect();
+    if out.is_empty() {
+        out = jvm_ctors;
+    }
+    out
+}
+
 fn intern_member_strings(classes: &mut [BinaryClass]) {
     let mut pool: FxHashMap<Arc<str>, Arc<str>> = FxHashMap::default();
     fn intern(pool: &mut FxHashMap<Arc<str>, Arc<str>>, s: &mut Arc<str>) {
@@ -5130,5 +5149,62 @@ mod source_and_stub_tests {
             meta.properties[1].is_var,
             "var with public set must stay mutable"
         );
+    }
+
+    #[test]
+    fn constructor_params_exclude_non_public_and_prefer_primary() {
+        // #283: only PUBLIC `@Metadata` constructors may be offered, primary first, and the
+        // JVM `<init>` fallback must survive a class whose only metadata ctor is non-public.
+        let strings = ["kotlin/String", "pattern", "option", "kotlin/text/RegexOption"];
+
+        let mut vp_pattern = Vec::new();
+        push_tag(&mut vp_pattern, 2, 0);
+        push_varint(&mut vp_pattern, 1); // pattern
+        push_len_delim(&mut vp_pattern, 3, &type_with_class_name(0));
+        let mut vp_option = Vec::new();
+        push_tag(&mut vp_option, 2, 0);
+        push_varint(&mut vp_option, 2); // option
+        push_len_delim(&mut vp_option, 3, &type_with_class_name(3));
+
+        let mut internal_primary = Vec::new();
+        push_tag(&mut internal_primary, 1, 0);
+        push_varint(&mut internal_primary, 1); // INTERNAL
+        push_len_delim(&mut internal_primary, 2, &vp_pattern);
+
+        let mut public_primary = Vec::new();
+        push_tag(&mut public_primary, 1, 0);
+        push_varint(&mut public_primary, 6); // PUBLIC
+        push_len_delim(&mut public_primary, 2, &vp_pattern);
+
+        let mut public_secondary = Vec::new();
+        push_tag(&mut public_secondary, 1, 0);
+        push_varint(&mut public_secondary, 22); // PUBLIC + SECONDARY
+        push_len_delim(&mut public_secondary, 2, &vp_pattern);
+        push_len_delim(&mut public_secondary, 2, &vp_option);
+
+        let mut class_proto = Vec::new();
+        push_len_delim(&mut class_proto, 8, &public_secondary);
+        push_len_delim(&mut class_proto, 8, &internal_primary);
+        push_len_delim(&mut class_proto, 8, &public_primary);
+
+        let meta = kotlin_meta::decode_metadata(&raw_metadata(1, &class_proto, &strings));
+        let selected = select_ktor_params(Some(&meta), Vec::new());
+        assert_eq!(selected.len(), 2, "non-public ctor must be dropped");
+        assert_eq!(selected[0].len(), 1, "primary constructor must come first");
+        assert_eq!(selected[1].len(), 2);
+
+        // Only a non-public metadata ctor: fall back to the public JVM `<init>` signatures.
+        let mut only_internal = Vec::new();
+        push_len_delim(&mut only_internal, 8, &internal_primary);
+        let meta = kotlin_meta::decode_metadata(&raw_metadata(1, &only_internal, &strings));
+        let jvm_fallback = vec![vec![BinaryParam {
+            name: String::new(),
+            ty: "String".to_string(),
+            has_default: false,
+            is_vararg: false,
+        }]];
+        let selected = select_ktor_params(Some(&meta), jvm_fallback);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(&*selected[0][0].ty, "String");
     }
 }
