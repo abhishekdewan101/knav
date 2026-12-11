@@ -1333,7 +1333,133 @@ fn classify_reference_occurrence(
             is_declaration: false,
         });
     }
+    // #337: a static import can name the member through a JVM owner that differs from the
+    // declaration's FQN (`@JvmStatic` companion member, inherited Java static). Both the import
+    // segment and the unqualified uses it introduces belong to the declaration.
+    if equivalent_decls.iter().any(|&eq| {
+        import_segment_names_member(idx, occ, eq) || static_import_brings_member(idx, fid, occ, eq)
+    }) {
+        return Some(ReferenceLocation {
+            file_id: Some(fid),
+            path: f.path.clone(),
+            span: occ.span,
+            is_declaration: false,
+        });
+    }
     None
+}
+
+/// Is `member` declared on `owner`, on a supertype of `owner`, or on a companion object of
+/// `owner`/its supertypes? `owner` is the JVM class named by an import, which need not be the
+/// declaration's own FQN (`@JvmStatic` companion member, inherited static method).
+fn member_reachable_from_type(idx: &WorkspaceIndex, owner: DeclId, member: DeclId) -> bool {
+    let Some(parent_idx) = idx.decl(member).parent_idx else {
+        return false;
+    };
+    let parent = DeclId {
+        file: member.file,
+        idx: parent_idx,
+    };
+    let pd = idx.decl(parent);
+    // Members live directly under a type (or its companion); a local declaration nested in a
+    // function must never be attributed to the enclosing class.
+    if !pd.kind.is_type() {
+        return false;
+    }
+    if is_subtype_of(idx, owner, parent) {
+        return true;
+    }
+    if pd.kind == DeclKind::CompanionObject
+        && let Some(pp) = pd.parent_idx
+    {
+        let owner_type = DeclId {
+            file: parent.file,
+            idx: pp,
+        };
+        if idx.decl(owner_type).kind.is_type() && is_subtype_of(idx, owner, owner_type) {
+            return true;
+        }
+    }
+    false
+}
+
+fn workspace_type_decls(idx: &WorkspaceIndex, fqn: &str) -> Vec<DeclId> {
+    idx.fqn_to_decls
+        .get(fqn)
+        .map(|decls| {
+            decls
+                .iter()
+                .copied()
+                .filter(|&d| idx.decl(d).kind.is_type())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `import static com.ex.Foo.bar` / `import com.ex.Foo.bar`: the import segment `bar` belongs to
+/// `member` when the owner type can reach it (companion `@JvmStatic`, inherited static).
+fn import_segment_names_member(
+    idx: &WorkspaceIndex,
+    occ: &IdentOccurrence,
+    member: DeclId,
+) -> bool {
+    if occ.kind != OccKind::ImportRef || occ.name != idx.decl(member).name {
+        return false;
+    }
+    let segments = occ.qualifier_chain.as_slice();
+    if segments.is_empty() {
+        return false;
+    }
+    let owner_fqn = segments
+        .iter()
+        .map(|s| s.as_str())
+        .collect::<Vec<_>>()
+        .join(".");
+    workspace_type_decls(idx, &owner_fqn)
+        .iter()
+        .any(|&owner| member_reachable_from_type(idx, owner, member))
+}
+
+/// An unqualified occurrence whose name is bound by a static import of `member` through a JVM
+/// owner that differs from the declaration's FQN. Strict resolution alone misses these because
+/// `resolve_fqn_target` only looks up the owner as a binary type.
+fn static_import_brings_member(
+    idx: &WorkspaceIndex,
+    fid: FileId,
+    occ: &IdentOccurrence,
+    member: DeclId,
+) -> bool {
+    if !occ.qualifier_chain.is_empty()
+        || !matches!(
+            occ.kind,
+            OccKind::Call | OccKind::SimpleRef | OccKind::MemberAccess | OccKind::CallableRef
+        )
+    {
+        return false;
+    }
+    let f = idx.file(fid);
+    for imp in &f.summary.imports {
+        if imp.is_wildcard {
+            continue;
+        }
+        let local = imp
+            .alias
+            .as_deref()
+            .or_else(|| imp.path.rsplit('.').next());
+        if local != Some(occ.name.as_str()) {
+            continue;
+        }
+        let Some((owner_fqn, _)) = imp.path.rsplit_once('.') else {
+            continue;
+        };
+        if workspace_type_decls(idx, owner_fqn)
+            .iter()
+            .any(|&owner| member_reachable_from_type(idx, owner, member))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The import alias under which `fqn` is visible in this file, if any.
@@ -5767,4 +5893,83 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
             "override family recomputed {walks} times in one rename (expected <= 2)"
         );
     }
+
+    /// #337: a Java `import static` names a workspace member through a JVM owner that differs
+    /// from the declaration's FQN: a `@JvmStatic` companion member (`Foo.bar` vs `Foo.Companion.bar`)
+    /// and a static inherited from a workspace superclass (`Sub.run` vs `Base.run`). The import
+    /// segment and the unqualified call it introduces must both join the reference family and be
+    /// rewritten by rename.
+    #[test]
+    fn static_import_through_jvm_owner_is_a_reference() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/com/ex/Foo.kt",
+                "package com.ex\nclass Foo {\n    companion object {\n        @JvmStatic\n        fun bar(): Int = 1\n    }\n}\n",
+            ),
+            (
+                "app/src/main/java/com/ex/StaticImport.java",
+                "package com.ex;\nimport static com.ex.Foo.bar;\nclass StaticImport { int x = bar(); }\n",
+            ),
+            (
+                "app/src/main/java/com/ex/Base.java",
+                "package com.ex;\nclass Base { static void run() {} }\n",
+            ),
+            (
+                "app/src/main/java/com/ex/Sub.java",
+                "package com.ex;\nclass Sub extends Base {}\n",
+            ),
+            (
+                "app/src/main/java/com/ex/UseInherited.java",
+                "package com.ex;\nimport static com.ex.Sub.run;\nclass UseInherited { void x() { run(); } }\n",
+            ),
+        ]);
+        let ffid = file_id(&idx, &tmp, "app/src/main/kotlin/com/ex/Foo.kt");
+        let (bl, bc) = occ_pos(&idx, ffid, "bar", Some(OccKind::DeclName), 0);
+        let bar_refs = find_references(&idx, ffid, bl, bc, true);
+        let sifid = file_id(&idx, &tmp, "app/src/main/java/com/ex/StaticImport.java");
+        for line in [1, 2] {
+            assert!(
+                bar_refs
+                    .iter()
+                    .any(|r| r.file_id == Some(sifid) && r.span.start_line == line),
+                "static import of @JvmStatic companion fun missing line {line}: {bar_refs:?}"
+            );
+        }
+        let bar_edits = plan_rename(&idx, ffid, bl, bc, "baz").expect("rename companion member");
+        for line in [1, 2] {
+            assert!(
+                bar_edits
+                    .iter()
+                    .any(|e| e.path == sifid_path(&idx, sifid) && e.span.start_line == line && e.new_text == "baz"),
+                "rename missed static import/call line {line}: {bar_edits:?}"
+            );
+        }
+
+        let bfid = file_id(&idx, &tmp, "app/src/main/java/com/ex/Base.java");
+        let (rl, rc) = occ_pos(&idx, bfid, "run", Some(OccKind::DeclName), 0);
+        let run_refs = find_references(&idx, bfid, rl, rc, true);
+        let ufid = file_id(&idx, &tmp, "app/src/main/java/com/ex/UseInherited.java");
+        for line in [1, 2] {
+            assert!(
+                run_refs
+                    .iter()
+                    .any(|r| r.file_id == Some(ufid) && r.span.start_line == line),
+                "static import of inherited Java static fun missing line {line}: {run_refs:?}"
+            );
+        }
+        let run_edits = plan_rename(&idx, bfid, rl, rc, "execute").expect("rename inherited static");
+        for line in [1, 2] {
+            assert!(
+                run_edits
+                    .iter()
+                    .any(|e| e.path == sifid_path(&idx, ufid) && e.span.start_line == line && e.new_text == "execute"),
+                "rename missed inherited static import/call line {line}: {run_edits:?}"
+            );
+        }
+    }
+
+    fn sifid_path(idx: &WorkspaceIndex, fid: FileId) -> PathBuf {
+        idx.file(fid).path.clone()
+    }
+
 }
