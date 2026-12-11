@@ -11507,6 +11507,17 @@ fn java_public_type_rename_emits_rename_file_document_change() {
         },
     )
     .unwrap();
+    engine.set_client_capabilities(ClientCapabilities {
+        workspace: Some(WorkspaceClientCapabilities {
+            workspace_edit: Some(WorkspaceEditClientCapabilities {
+                document_changes: Some(true),
+                resource_operations: Some(vec![ResourceOperationKind::Rename]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
     let uri = path_to_uri(&std::fs::canonicalize(java.join("Foo.java")).unwrap()).unwrap();
     let edit = engine
         .handle_rename(RenameParams {
@@ -11547,6 +11558,82 @@ fn java_public_type_rename_emits_rename_file_document_change() {
         edit_uris.iter().any(|u| u.ends_with("Bar.java")),
         "the renamed file's edits must target the new URI: {edit_uris:?}"
     );
+}
+
+/// #367: without `documentChanges` / `resourceOperations: ["rename"]` the rename must fall
+/// back to a plain `changes` edit on the ORIGINAL URI instead of an unapplyable `RenameFile`.
+#[test]
+fn java_public_type_rename_without_capabilities_falls_back_to_changes() {
+    for capabilities in [
+        ClientCapabilities::default(),
+        ClientCapabilities {
+            workspace: Some(WorkspaceClientCapabilities {
+                workspace_edit: Some(WorkspaceEditClientCapabilities {
+                    document_changes: Some(true),
+                    resource_operations: Some(vec![ResourceOperationKind::Create]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    ] {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let java = root.join("app/src/main/java/p");
+        std::fs::create_dir_all(&java).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        std::fs::write(java.join("Foo.java"), "package p;\npublic class Foo { }\n").unwrap();
+        std::fs::write(
+            java.join("Use.java"),
+            "package p;\nclass Use { Foo f = new Foo(); }\n",
+        )
+        .unwrap();
+        let mut engine = LspEngine::open_workspace(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        engine.set_client_capabilities(capabilities);
+        let uri = path_to_uri(&std::fs::canonicalize(java.join("Foo.java")).unwrap()).unwrap();
+        let edit = engine
+            .handle_rename(RenameParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri },
+                    position: Position::new(1, 13),
+                },
+                new_name: "Bar".to_string(),
+                work_done_progress_params: Default::default(),
+            })
+            .unwrap();
+        assert!(
+            edit.document_changes.is_none(),
+            "client cannot apply documentChanges/RenameFile: {edit:?}"
+        );
+        let changes = edit.changes.expect("plain changes fallback");
+        assert!(
+            changes.keys().all(|u| !u.as_str().ends_with("Bar.java")),
+            "the file is not renamed, so no edit may target the new URI: {:?}",
+            changes.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            changes.keys().any(|u| u.as_str().ends_with("Foo.java")),
+            "the renamed type's own edits must stay on the original URI: {:?}",
+            changes.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            changes
+                .values()
+                .flatten()
+                .any(|e| e.new_text == "Bar"),
+            "the type rename itself must still be applied: {changes:?}"
+        );
+    }
 }
 
 /// #285: a layout edit must refresh the synthesized ViewBinding class in the same session.

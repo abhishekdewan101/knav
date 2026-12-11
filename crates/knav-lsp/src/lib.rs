@@ -849,27 +849,40 @@ impl LspEngine {
             }
         }
 
-        // LSP 3.17 applies `documentChanges` in array order: after `RenameFile(from, to)` the
-        // `from` document no longer exists, so text edits for it must address the NEW URI (#319).
-        if !file_renames.is_empty() {
-            let renamed: HashMap<Uri, Uri> = file_renames
-                .iter()
-                .map(|r| (r.old_uri.clone(), r.new_uri.clone()))
-                .collect();
-            let mut remapped: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
-            for (uri, edits) in changes.drain() {
-                let target = renamed.get(&uri).cloned().unwrap_or(uri);
-                remapped.entry(target).or_default().extend(edits);
-            }
-            changes = remapped;
-        }
-
-        if file_renames.is_empty() {
+        // LSP 3.17: `documentChanges` requires client support, and a `RenameFile` resource
+        // operation additionally requires `resourceOperations: ["rename"]` (#367).
+        let workspace_edit = self
+            .client_capabilities
+            .workspace
+            .as_ref()
+            .and_then(|w| w.workspace_edit.as_ref());
+        let supports_document_changes = workspace_edit
+            .and_then(|c| c.document_changes)
+            .unwrap_or(false);
+        let supports_file_rename = workspace_edit
+            .and_then(|c| c.resource_operations.as_ref())
+            .is_some_and(|ops| ops.contains(&ResourceOperationKind::Rename));
+        if file_renames.is_empty() || !supports_document_changes || !supports_file_rename {
+            // Plain `changes` only: no file rename can be expressed, so every text edit
+            // must stay on its original URI.
             return Ok(WorkspaceEdit {
                 changes: Some(changes),
                 ..Default::default()
             });
         }
+
+        // LSP 3.17 applies `documentChanges` in array order: after `RenameFile(from, to)` the
+        // `from` document no longer exists, so text edits for it must address the NEW URI (#319).
+        let renamed: HashMap<Uri, Uri> = file_renames
+            .iter()
+            .map(|r| (r.old_uri.clone(), r.new_uri.clone()))
+            .collect();
+        let mut remapped: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
+        for (uri, edits) in changes.drain() {
+            let target = renamed.get(&uri).cloned().unwrap_or(uri);
+            remapped.entry(target).or_default().extend(edits);
+        }
+        changes = remapped;
 
         // Resource operations must precede text edits (LSP 3.17 `documentChanges`): the file
         // is renamed first and the edits then apply to its new URI (#274).
