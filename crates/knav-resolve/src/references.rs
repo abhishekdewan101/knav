@@ -12,7 +12,7 @@ use knav_syntax::{
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceLocation {
@@ -3047,7 +3047,112 @@ pub fn can_rename_at(
         ));
     }
 
+    // #275: AndroidManifest.xml / navigation graphs refer to component classes by name.
+    // Renaming the Kotlin/Java declaration without updating that XML silently breaks the app,
+    // so refuse until XML class-name rename is supported (Android resource rename already
+    // refuses unsupported kinds rather than corrupting them).
+    if let ResolvedTarget::WorkspaceDecl(did) = &target
+        && let Some(path) = android_xml_class_reference(idx, *did)
+    {
+        return Err(format!(
+            "Cannot rename `{target_orig_name}`: it is referenced by Android XML ({}); update that reference first",
+            path.display()
+        ));
+    }
+
     Ok((target, occ.span, occ.name.to_string()))
+}
+
+/// Find an Android XML class-name reference to `did` in an `AndroidManifest.xml` or a
+/// `res/navigation/**` graph. Scanned on demand (rename is rare) so the serialized Android
+/// resource cache layout stays untouched (#275).
+fn android_xml_class_reference(idx: &WorkspaceIndex, did: DeclId) -> Option<PathBuf> {
+    let d = idx.decl(did);
+    if !d.kind.is_type() {
+        return None;
+    }
+    let simple = d.name.as_str();
+    let fqn = d.fqn.as_str();
+    for module in &idx.project.modules {
+        for source_set in &module.source_sets {
+            for res_dir in &source_set.resource_dirs {
+                if let Some(manifest) = res_dir.parent().map(|p| p.join("AndroidManifest.xml")) {
+                    if manifest.is_file()
+                        && xml_has_matching_class_name(
+                            idx,
+                            &manifest,
+                            module.namespace.as_deref(),
+                            simple,
+                            fqn,
+                        )
+                    {
+                        return Some(manifest);
+                    }
+                }
+                let nav_dir = res_dir.join("navigation");
+                let Ok(entries) = std::fs::read_dir(&nav_dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("xml") {
+                        continue;
+                    }
+                    if xml_has_matching_class_name(
+                        idx,
+                        &path,
+                        module.namespace.as_deref(),
+                        simple,
+                        fqn,
+                    ) {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn xml_has_matching_class_name(
+    idx: &WorkspaceIndex,
+    path: &Path,
+    namespace: Option<&str>,
+    simple: &str,
+    fqn: &str,
+) -> bool {
+    let Some(text) = idx.path_text(path) else {
+        return false;
+    };
+    for attr in ["android:name=\"", "tools:context=\""] {
+        let mut rest = text.as_ref();
+        while let Some(pos) = rest.find(attr) {
+            let value_start = pos + attr.len();
+            let value = &rest[value_start..];
+            let Some(end) = value.find('"') else { break };
+            if xml_class_name_matches(&value[..end], namespace, simple, fqn) {
+                return true;
+            }
+            rest = &value[end + 1..];
+        }
+    }
+    false
+}
+
+fn xml_class_name_matches(value: &str, namespace: Option<&str>, simple: &str, fqn: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() {
+        return false;
+    }
+    if let Some(relative) = value.strip_prefix('.') {
+        return match namespace {
+            Some(ns) => format!("{ns}.{relative}") == fqn || relative == simple,
+            None => relative == simple,
+        };
+    }
+    // Manifest inner classes use `$`; compare in the source-level `Outer.Inner` spelling.
+    let normalized = value.replace('$', ".");
+    normalized == fqn || normalized == simple
 }
 
 /// The Kotlin synthetic-property name (`badge` for `getBadge`) through which a Java accessor is
@@ -5367,6 +5472,54 @@ fun use(cb: Callback) {
         assert!(
             plan_rename(&idx, fid, line, col, "bar").is_err(),
             "rename that captures an existing `bar` label must be refused"
+        );
+    }
+
+    /// #275: renaming an Android component referenced from AndroidManifest.xml must be
+    /// refused rather than leaving the manifest pointing at the old class.
+    #[test]
+    fn android_component_rename_is_refused_when_manifest_references_it() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/ex/app")).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"android { namespace = "com.ex.app" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/AndroidManifest.xml"),
+            r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application><activity android:name=".MainActivity"/></application></manifest>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/kotlin/com/ex/app/MainActivity.kt"),
+            "package com.ex.app\nclass MainActivity : AppCompatActivity()\n",
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx
+            .file_id_for_path(&root.join("app/src/main/kotlin/com/ex/app/MainActivity.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(&idx, fid, "MainActivity", Some(OccKind::DeclName), 0);
+        let err = can_rename_at(&idx, fid, line, col).unwrap_err();
+        assert!(
+            err.contains("Android XML") && err.contains("AndroidManifest.xml"),
+            "expected manifest refusal, got: {err}"
+        );
+        assert!(
+            plan_rename(&idx, fid, line, col, "HomeActivity").is_err(),
+            "plan_rename must refuse too"
         );
     }
 }
