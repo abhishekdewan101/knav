@@ -4743,6 +4743,7 @@ fun LayoutDemo() {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -4769,6 +4770,7 @@ fun LayoutDemo() {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -4795,6 +4797,7 @@ fun LayoutDemo() {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
@@ -4922,6 +4925,7 @@ fun test(h: Holder, raw: ByteArray, s: String?) {
         ctor_params: Vec::new(),
         type_params: Vec::new(),
         typealiases: Vec::new(),
+        value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
     });
     let idx_last = engine.index.binary.classes.len() - 1;
@@ -5425,6 +5429,7 @@ fun probe() {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -5467,6 +5472,7 @@ fun probe() {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -5493,6 +5499,7 @@ fun probe() {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
@@ -5642,6 +5649,7 @@ import com.other.Spec
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -5668,6 +5676,7 @@ import com.other.Spec
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
@@ -6003,6 +6012,7 @@ fun demo() {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -6032,6 +6042,7 @@ fun demo() {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -6058,6 +6069,7 @@ fun demo() {
             ]],
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -6084,6 +6096,7 @@ fun demo() {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
@@ -6230,6 +6243,7 @@ fun demo(items: List<String>) {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -6259,6 +6273,7 @@ fun demo(items: List<String>) {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -6285,6 +6300,7 @@ fun demo(items: List<String>) {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
@@ -6636,6 +6652,7 @@ fun demo(title: String) {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -6665,6 +6682,7 @@ fun demo(title: String) {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -6691,6 +6709,7 @@ fun demo(title: String) {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
@@ -6925,6 +6944,7 @@ public class JavaHints {
         ctor_params: Vec::new(),
         type_params: Vec::new(),
         typealiases: Vec::new(),
+        value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
     });
     engine.index.binary.rebuild_maps();
@@ -7178,6 +7198,7 @@ class Validator {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -7191,6 +7212,7 @@ class Validator {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -7204,6 +7226,7 @@ class Validator {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -7217,6 +7240,7 @@ class Validator {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
         },
     ]);
@@ -7347,6 +7371,7 @@ fun demo(a: Int) {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -7373,6 +7398,7 @@ fun demo(a: Int) {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -7399,6 +7425,7 @@ fun demo(a: Int) {
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -7420,6 +7447,7 @@ fun demo(a: Int) {
             ],
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
         },
     ]);
@@ -7603,6 +7631,7 @@ fun useSub() { Sub.make() }
         ctor_params: Vec::new(),
         type_params: Vec::new(),
         typealiases: Vec::new(),
+        value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
     };
 
@@ -7988,6 +8017,7 @@ fun f() {
         ctor_params: Vec::new(),
         type_params: Vec::new(),
         typealiases: Vec::new(),
+        value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
     };
     let mut classes = vec![
@@ -8126,6 +8156,7 @@ fun f() {
         ctor_params: Vec::new(),
         type_params: Vec::new(),
         typealiases: Vec::new(),
+        value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
     };
     let mut companion = mk(
@@ -9267,6 +9298,7 @@ class MyThread : Thread(), Runnable
             ctor_params: Vec::new(),
             type_params: vec!["T".to_string()],
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -9280,6 +9312,7 @@ class MyThread : Thread(), Runnable
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
         BinaryClass {
@@ -9293,6 +9326,7 @@ class MyThread : Thread(), Runnable
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         },
     ]);
@@ -9440,6 +9474,7 @@ fun demo() {
         ],
         type_params: Vec::new(),
         typealiases: Vec::new(),
+        value_class_underlying: None,
         jar_id: BUILTIN_JAR_ID,
     });
     engine.index.binary.rebuild_maps();
@@ -9882,6 +9917,7 @@ fn completion_override_substitutes_generic_supertype_arguments() {
         ctor_params: Vec::new(),
         type_params: vec!["T".to_string()],
         typealiases: Vec::new(),
+        value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
     });
     engine.index.binary.rebuild_maps();
