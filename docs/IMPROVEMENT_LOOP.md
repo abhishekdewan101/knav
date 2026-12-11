@@ -413,3 +413,7 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   merged then REVERTED (b58ebbe): synth references p95 0.413 -> 4.986 ms, 12x, perf ratchet; bisect
   b52218c passes at 0.435. Two DDG refs p95 spikes (17.02, 16.16) were re-measured at 8.86/7.98/11.09
   and passed. Gate + 12/12 corpus green.
+
+- 2026-12-11 (iteration 44 DONE, improvements-v46): merged the bounded #338 redo (Java bean
+  setter write attribution; synth refs p95 0.426/0.474/0.534 vs limit 0.620, ratchet green).
+  Java-interop sweep round 2 filed #340-#342. Gate + 12/12 corpus green.
