@@ -333,7 +333,14 @@ pub fn format_decl_signature(d: &DeclSummary) -> String {
                 .as_deref()
                 .map(|r| format!(": {r}"))
                 .unwrap_or_default();
-            format!("{pfx}{kw} {recv}{}{ret}", d.name)
+            // #287: a generic property must declare its type parameters, exactly like a
+            // function: `val <T> List<T>.secondOrNull: T?`.
+            let tp = if tparams.is_empty() {
+                String::new()
+            } else {
+                format!("{tparams} ")
+            };
+            format!("{pfx}{kw} {tp}{recv}{}{ret}", d.name)
         }
         DeclKind::TypeAlias => {
             let rhs = d

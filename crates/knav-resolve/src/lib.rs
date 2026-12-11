@@ -7783,6 +7783,38 @@ public class User {
         );
     }
 
+    /// #287: a generic extension property must declare its type parameter in hover.
+    #[test]
+    fn hover_generic_property_keeps_type_parameter_list() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Gen.kt",
+            r#"package p
+
+val <T> List<T>.secondOrNull: T?
+    get() = if (size > 1) this[1] else null
+
+fun main() { listOf(1).secondOrNull }
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Gen.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "secondOrNull",
+            Some(knav_syntax::OccKind::MemberAccess),
+            None,
+            0,
+        );
+        let hover = hover_at(&idx, fid, line, col).expect("hover on secondOrNull");
+        assert!(
+            hover.markdown.contains("val <T> List<T>.secondOrNull: T?"),
+            "generic property hover must declare its type parameter: {}",
+            hover.markdown
+        );
+    }
+
     /// #247: hover renders KDoc as Markdown, including block tags and `///` line KDoc.
     #[test]
     fn hover_renders_kdoc_as_markdown() {
