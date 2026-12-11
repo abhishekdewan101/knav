@@ -11680,6 +11680,151 @@ fn compose_resource_edit_refreshes_synthesized_res() {
     assert!(has(&engine, "other_name"));
 }
 
+/// #344: an UNSAVED layout edit (`didOpen` + `didChange`, no save/restart) must refresh the
+/// synthesized ViewBinding from the same buffer that feeds the `R` index.
+#[test]
+fn unsaved_layout_edit_refreshes_synthesized_view_binding_and_r() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let layouts = root.join("app/src/main/res/layout");
+    std::fs::create_dir_all(&layouts).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android {
+    namespace = "com.ex.app"
+    buildFeatures { viewBinding = true }
+}"#,
+    )
+    .unwrap();
+    let layout = layouts.join("activity_main.xml");
+    std::fs::write(
+        &layout,
+        r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"><TextView android:id="@+id/title" /></LinearLayout>"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&layout).unwrap();
+    let binding_names = |engine: &LspEngine| -> Vec<String> {
+        engine
+            .index
+            .binary
+            .lookup_fqn("com.ex.app.databinding.ActivityMainBinding")
+            .map(|c| c.members.iter().map(|m| m.name.to_string()).collect())
+            .unwrap_or_default()
+    };
+    let has_r_id = |engine: &LspEngine, name: &str| -> bool {
+        !engine
+            .index
+            .android_res
+            .lookup(Some("com.ex.app"), ResourceKind::Id, name, &[])
+            .is_empty()
+    };
+    assert!(binding_names(&engine).contains(&"title".to_string()));
+
+    let buffer = r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"><Button android:id="@+id/submit" /></LinearLayout>"#;
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "xml".to_string(),
+            version: 1,
+            text: buffer.to_string(),
+        },
+    });
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: uri.clone(),
+            version: 2,
+        },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: buffer.to_string(),
+        }],
+    });
+
+    let names = binding_names(&engine);
+    assert!(names.contains(&"submit".to_string()), "{names:?}");
+    assert!(!names.contains(&"title".to_string()), "{names:?}");
+    assert!(has_r_id(&engine, "submit"));
+    assert!(!has_r_id(&engine, "title"));
+    // Still unsaved: disk is unchanged, so this proves the overlay drove both indexes.
+    assert!(std::fs::read_to_string(&layout)
+        .unwrap()
+        .contains("@+id/title"));
+}
+
+/// #344: an UNSAVED `composeResources` values edit must refresh the synthesized Compose `Res`.
+#[test]
+fn unsaved_compose_resource_edit_refreshes_synthesized_res() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":shared")"#).unwrap();
+    let module = root.join("shared");
+    let values = module.join("src/commonMain/composeResources/values");
+    std::fs::create_dir_all(&values).unwrap();
+    std::fs::write(
+        module.join("build.gradle.kts"),
+        r#"compose.resources { packageOfResClass = "com.example.shared.resources" }"#,
+    )
+    .unwrap();
+    let strings = values.join("strings.xml");
+    std::fs::write(
+        &strings,
+        r#"<resources><string name="app_name">App</string></resources>"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let has = |engine: &LspEngine, name: &str| -> bool {
+        engine
+            .index
+            .binary
+            .lookup_fqn("com.example.shared.resources.Res.string")
+            .is_some_and(|c| c.members.iter().any(|m| &*m.name == name))
+    };
+    assert!(has(&engine, "app_name"));
+
+    let uri = path_to_uri(&strings).unwrap();
+    let buffer = r#"<resources><string name="other_name">Other</string></resources>"#;
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "xml".to_string(),
+            version: 1,
+            text: buffer.to_string(),
+        },
+    });
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier { uri, version: 2 },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: buffer.to_string(),
+        }],
+    });
+    assert!(has(&engine, "other_name"));
+    assert!(!has(&engine, "app_name"));
+}
+
 /// #135/#136: build scripts are navigable. Go-to-definition from `build.gradle.kts` reaches
 /// the version catalog for `libs.*` and the synthetic Gradle DSL declaration for
 /// dependency configurations, even though the script is excluded from bench scoring.

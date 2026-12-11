@@ -541,8 +541,10 @@ impl LspEngine {
             }
         }
         if is_compose_resource {
-            // `Res` is synthesized from `composeResources/**`; any edit there must refresh it.
-            self.index.refresh_android_synthesis();
+            // `Res` is synthesized from `composeResources/**`; any edit there must refresh it
+            // from the same buffer text the client sent (#344).
+            self.index
+                .refresh_android_synthesis_with_overlay(&canon, text_override);
             return true;
         }
         let Some((module_id, namespace)) = android_target else {
@@ -558,9 +560,10 @@ impl LspEngine {
                 text_override,
             );
         }
-        // `android_res` moved on: re-synthesize BuildConfig/ViewBinding/Compose `Res` so the
-        // session matches a restart (#285).
-        self.index.refresh_android_synthesis();
+        // `android_res` moved on: re-synthesize BuildConfig/ViewBinding/Compose `Res` from the
+        // same text so the session matches a restart (#285, #344).
+        self.index
+            .refresh_android_synthesis_with_overlay(&canon, text_override);
         true
     }
 

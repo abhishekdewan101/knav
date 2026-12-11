@@ -651,6 +651,16 @@ pub struct ComposeResourceEntry {
 /// resource name from the file stem. Results are sorted and deduplicated for deterministic
 /// synthesis.
 pub fn scan_compose_resources(dirs: &[PathBuf]) -> Vec<ComposeResourceEntry> {
+    scan_compose_resources_with(dirs, &|path| std::fs::read_to_string(path).ok())
+}
+
+/// Overlay-aware variant of [`scan_compose_resources`]: `read_text` supplies a file's text
+/// (an open-buffer overlay), so the synthesized `Res` surface is built from exactly the same
+/// text as the rest of the index instead of stale on-disk contents (#344).
+pub fn scan_compose_resources_with(
+    dirs: &[PathBuf],
+    read_text: &dyn Fn(&Path) -> Option<String>,
+) -> Vec<ComposeResourceEntry> {
     let mut out = Vec::new();
     for dir in dirs {
         if !dir.is_dir() {
@@ -678,7 +688,7 @@ pub fn scan_compose_resources(dirs: &[PathBuf]) -> Vec<ComposeResourceEntry> {
             let base_folder = folder.split('-').next().unwrap_or(&folder);
             if base_folder == "values" {
                 if path.extension().and_then(|e| e.to_str()) == Some("xml") {
-                    if let Ok(text) = std::fs::read_to_string(path) {
+                    if let Some(text) = read_text(path) {
                         parse_compose_values_xml(&text, &mut out);
                     }
                 }
@@ -1899,6 +1909,42 @@ mod tests {
             .expect("reference at parent value");
         assert_eq!(at.kind, ResourceKind::Style);
         assert_eq!(at.name, "LightTheme");
+    }
+
+    /// #344: the Compose `Res` scan must read values XML through the caller's overlay so an
+    /// unsaved buffer edit is synthesized exactly like a saved one.
+    #[test]
+    fn compose_scan_uses_overlay_text_for_values_xml() {
+        let tmp = tempdir().unwrap();
+        let compose = tmp.path().join("composeResources");
+        let values = compose.join("values");
+        std::fs::create_dir_all(&values).unwrap();
+        let strings = values.join("strings.xml");
+        std::fs::write(
+            &strings,
+            r#"<resources><string name="disk_name">Disk</string></resources>"#,
+        )
+        .unwrap();
+        let buffer = r#"<resources><string name="buffer_name">Buffer</string></resources>"#;
+        let entries = scan_compose_resources_with(&[compose], &|path| {
+            if path == strings {
+                Some(buffer.to_string())
+            } else {
+                std::fs::read_to_string(path).ok()
+            }
+        });
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.kind == "string" && e.name == "buffer_name"),
+            "{entries:?}"
+        );
+        assert!(
+            !entries
+                .iter()
+                .any(|e| e.kind == "string" && e.name == "disk_name"),
+            "{entries:?}"
+        );
     }
 
     #[test]

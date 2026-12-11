@@ -941,6 +941,7 @@ impl WorkspaceIndex {
         let files = &self.files;
         let android_res = &self.android_res;
         let project = &self.project;
+        let path_text_overlays = &self.path_text_overlays;
         let binary = &mut self.binary;
 
         // Synthesize `BuildConfig` and ViewBinding `*Binding` classes from static build-script info
@@ -961,7 +962,16 @@ impl WorkspaceIndex {
                 });
                 let res_fqn = format!("{pkg}.Res");
                 if !real_res && !binary.classes.iter().any(|c| c.fqn == res_fqn) {
-                    let entries = knav_android::scan_compose_resources(&m.compose_resources_dirs);
+                    let entries = knav_android::scan_compose_resources_with(
+                        &m.compose_resources_dirs,
+                        &|path: &Path| {
+                            let canon = canonicalize_best_effort(path);
+                            path_text_overlays
+                                .get(&canon)
+                                .cloned()
+                                .or_else(|| std::fs::read_to_string(&canon).ok())
+                        },
+                    );
                     if !entries.is_empty() {
                         synthesize_compose_res(&mut *binary, pkg, &entries);
                         synthesized = true;
@@ -1031,8 +1041,18 @@ impl WorkspaceIndex {
                     if generated_stems.contains(&binding) {
                         continue;
                     }
-                    let info =
-                        knav_android::parse_layout_binding(&layout_entry.file).unwrap_or_default();
+                    // Unsaved buffer edits are authoritative: read the layout through the
+                    // path overlay so the binding surface matches the `R` index built from the
+                    // same text (#344).
+                    let info = match path_text_overlays
+                        .get(&canonicalize_best_effort(&layout_entry.file))
+                    {
+                        Some(text) => {
+                            knav_android::parse_layout_binding_text(text).unwrap_or_default()
+                        }
+                        None => knav_android::parse_layout_binding(&layout_entry.file)
+                            .unwrap_or_default(),
+                    };
                     let slot = bindings.entry(binding).or_default();
                     slot.variants += 1;
                     // A variant that opts out contributes neither ids nor a root type, but
@@ -1372,6 +1392,32 @@ impl WorkspaceIndex {
     /// from a restart (#285). Idempotent: dropping the previous synthesized classes and re-running
     /// the exact startup synthesis yields the same index as a fresh build.
     pub fn refresh_android_synthesis(&mut self) {
+        self.refresh_synthesis_inner();
+    }
+
+    /// Refresh synthesis while treating `text` as the buffer text for `path` (and, when
+    /// `text` is `None`, ignoring any open-buffer overlay for it). This is the same overlay the
+    /// Android resource index is updated from, so `R` and the synthesized bindings can never
+    /// disagree after an unsaved edit (#344).
+    pub fn refresh_android_synthesis_with_overlay(&mut self, path: &Path, text: Option<&str>) {
+        let canon = canonicalize_best_effort(path);
+        let previous = self.path_text_overlays.remove(&canon);
+        if let Some(text) = text {
+            self.path_text_overlays
+                .insert(canon.clone(), text.to_string());
+        }
+        self.refresh_synthesis_inner();
+        match previous {
+            Some(prev) => {
+                self.path_text_overlays.insert(canon, prev);
+            }
+            None => {
+                self.path_text_overlays.remove(&canon);
+            }
+        }
+    }
+
+    fn refresh_synthesis_inner(&mut self) {
         let before = self.binary.classes.len();
         self.binary
             .classes
@@ -4511,6 +4557,127 @@ mod tests {
                 .collect()
         };
         assert_eq!(synthesized_fqns(&index), synthesized_fqns(&fresh));
+    }
+
+    /// #344: an unsaved layout buffer feeds BOTH `android_res` and ViewBinding synthesis, so
+    /// the binding surface can never contradict the `R` index built from the same text.
+    #[test]
+    fn view_binding_synthesis_uses_unsaved_layout_overlay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let app = root.join("app");
+        let layouts = app.join("src/main/res/layout");
+        fs::create_dir_all(app.join("src/main/kotlin")).unwrap();
+        fs::create_dir_all(&layouts).unwrap();
+        fs::write(
+            app.join("build.gradle.kts"),
+            r#"android {
+    namespace = "com.ex.app"
+    buildFeatures { viewBinding = true }
+}"#,
+        )
+        .unwrap();
+        let main = layouts.join("activity_main.xml");
+        fs::write(
+            &main,
+            r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"><TextView android:id="@+id/title" /></LinearLayout>"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut index = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        let module_id = index.project.modules[0].id.0;
+        let binding = "com.ex.app.databinding.ActivityMainBinding";
+        let names = |index: &WorkspaceIndex| -> Vec<String> {
+            index
+                .binary
+                .lookup_fqn(binding)
+                .map(|c| c.members.iter().map(|m| m.name.to_string()).collect())
+                .unwrap_or_default()
+        };
+        let has_r_id = |index: &WorkspaceIndex, name: &str| -> bool {
+            !index
+                .android_res
+                .lookup(
+                    Some("com.ex.app"),
+                    knav_android::ResourceKind::Id,
+                    name,
+                    &[],
+                )
+                .is_empty()
+        };
+        assert!(names(&index).contains(&"title".to_string()));
+        assert!(has_r_id(&index, "title"));
+
+        // Unsaved buffer only: no write to disk, no save, no restart.
+        let buffer = r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"><Button android:id="@+id/submit" /></LinearLayout>"#;
+        index
+            .android_res
+            .update_file_with_text(module_id, Some("com.ex.app"), &main, Some(buffer));
+        index.set_path_text_overlay(&main, buffer.to_string());
+        index.refresh_android_synthesis();
+
+        let after = names(&index);
+        assert!(after.contains(&"submit".to_string()), "{after:?}");
+        assert!(!after.contains(&"title".to_string()), "{after:?}");
+        assert!(has_r_id(&index, "submit"));
+        assert!(!has_r_id(&index, "title"));
+
+        // Invariant: the incremental (overlay) state equals a fresh build once the buffer is
+        // what disk holds.
+        fs::write(&main, buffer).unwrap();
+        let fresh = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        assert_eq!(names(&index), names(&fresh));
+    }
+
+    /// #344: an unsaved `composeResources/values/*.xml` buffer must feed the synthesized
+    /// Compose `Res` surface, not the stale on-disk copy.
+    #[test]
+    fn compose_res_synthesis_uses_unsaved_resource_overlay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::write(root.join("settings.gradle.kts"), r#"include(":shared")"#).unwrap();
+        let module = root.join("shared");
+        let compose = module.join("src/commonMain/composeResources");
+        fs::create_dir_all(compose.join("values")).unwrap();
+        fs::write(
+            module.join("build.gradle.kts"),
+            r#"compose.resources { packageOfResClass = "com.example.shared.resources" }"#,
+        )
+        .unwrap();
+        let strings = compose.join("values/strings.xml");
+        fs::write(
+            &strings,
+            r#"<resources><string name="app_name">App</string></resources>"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut index = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        let has = |index: &WorkspaceIndex, name: &str| -> bool {
+            index
+                .binary
+                .lookup_fqn("com.example.shared.resources.Res.string")
+                .is_some_and(|c| c.members.iter().any(|m| &*m.name == name))
+        };
+        assert!(has(&index, "app_name"));
+
+        let buffer = r#"<resources><string name="other_name">Other</string></resources>"#;
+        index.set_path_text_overlay(&strings, buffer.to_string());
+        index.refresh_android_synthesis();
+        assert!(has(&index, "other_name"));
+        assert!(!has(&index, "app_name"));
     }
 
     /// #212: symbols and qualifier chains owned by a file must be released when the file is
