@@ -3324,11 +3324,64 @@ impl<'a> KtCtx<'a> {
             return Some(InitExprHint::KnownType(t));
         }
         let last_is_call = node.kind() == "call_expression";
+        let type_args = self.root_call_type_args(node);
         self.extract_chain_segments(node)
             .map(|segments| InitExprHint::Chain {
                 segments,
                 last_is_call,
+                type_args,
             })
+    }
+
+    /// Explicit type arguments of the leftmost call in a chain (`viewModel<Vm>()`,
+    /// `makeList<Item>().first()`), in declaration order (#237).
+    fn root_call_type_args(&self, node: Node) -> Vec<String> {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return Vec::new();
+        };
+        match node.kind() {
+            "navigation_expression" => {
+                let mut c = node.walk();
+                let lhs = node.children(&mut c).find(|ch| is_code_node(*ch));
+                lhs.map(|l| self.root_call_type_args(l)).unwrap_or_default()
+            }
+            "call_expression" => {
+                let mut c = node.walk();
+                let first = node.children(&mut c).find(|ch| is_code_node(*ch));
+                if let Some(f) = first {
+                    if matches!(f.kind(), "navigation_expression" | "call_expression") {
+                        return self.root_call_type_args(f);
+                    }
+                }
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "call_suffix" {
+                        let mut sc = ch.walk();
+                        for sub in ch.children(&mut sc) {
+                            if sub.kind() == "type_arguments" {
+                                let mut out = Vec::new();
+                                let mut tc = sub.walk();
+                                for ty in sub.children(&mut tc) {
+                                    if is_code_node(ty) && ty.kind() != "<" && ty.kind() != ">" {
+                                        let text = self.text(ty).trim();
+                                        let text = text
+                                            .strip_prefix("out ")
+                                            .or_else(|| text.strip_prefix("in "))
+                                            .unwrap_or(text);
+                                        if !text.is_empty() && text != "," {
+                                            out.push(text.to_string());
+                                        }
+                                    }
+                                }
+                                return out;
+                            }
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn code_children<'b>(&self, node: Node<'b>) -> Vec<Node<'b>> {
@@ -3372,12 +3425,14 @@ impl<'a> KtCtx<'a> {
                     Some(InitExprHint::Chain {
                         mut segments,
                         last_is_call,
+                        ..
                     }) => {
                         // Sentinel segment: the resolver strips nullability at this point.
                         segments.push("?:".to_string());
                         Some(InitExprHint::Chain {
                             segments,
                             last_is_call,
+                            type_args: Vec::new(),
                         })
                     }
                     Some(h) => Some(h),
@@ -3394,6 +3449,7 @@ impl<'a> KtCtx<'a> {
                 Some(InitExprHint::Chain {
                     segments,
                     last_is_call: true,
+                    type_args: Vec::new(),
                 })
             }
             "prefix_expression" => {
@@ -3409,6 +3465,7 @@ impl<'a> KtCtx<'a> {
                         Some(InitExprHint::Chain {
                             segments,
                             last_is_call: true,
+                            type_args: Vec::new(),
                         })
                     }
                     _ => None,
@@ -3423,6 +3480,7 @@ impl<'a> KtCtx<'a> {
                 Some(InitExprHint::Chain {
                     segments,
                     last_is_call: true,
+                    type_args: Vec::new(),
                 })
             }
             _ => None,

@@ -513,6 +513,7 @@ fn resolve_named_arg_target(
                 callee_did,
                 "invoke",
                 occ.arg_count,
+                &[],
                 mode,
                 true,
             ) {
@@ -1632,12 +1633,13 @@ fn resolve_qualified(
             }
             for sup in &enc_d.supertypes {
                 let sup_ty = TypeExpr::parse(sup);
-                if let Some(target) = resolve_member_on_type_with_mode(
+                if let Some(target) = resolve_member_on_type_with_mode_h(
                     idx,
                     file_id,
                     &sup_ty,
                     &occ.name,
                     occ.arg_count,
+                    arg_hints,
                     occ.enclosing_decl,
                     mode,
                     !is_type_occ,
@@ -2247,12 +2249,13 @@ fn resolve_unqualified_expr_inner(
                     // matches every receiver and would otherwise hijack a call that is really the
                     // imported same-name extension (`transformations(transformations)` where a
                     // local `val transformations` shadows the imported `Builder.transformations`).
-                    if let Some(inv) = resolve_member_on_type_with_mode(
+                    if let Some(inv) = resolve_member_on_type_with_mode_h(
                         idx,
                         file_id,
                         &expanded,
                         "invoke",
                         occ.arg_count,
+                        arg_hints,
                         occ.enclosing_decl,
                         ResolveMode::Strict,
                         true,
@@ -2384,6 +2387,7 @@ fn resolve_unqualified_expr_inner(
             enclosing_type,
             &occ.name,
             occ.arg_count,
+            arg_hints,
             mode,
             true,
         ) {
@@ -2409,12 +2413,13 @@ fn resolve_unqualified_expr_inner(
                             0,
                         );
                         if !te.base.contains("->") && !te.simple_base().starts_with("Function") {
-                            if let Some(inv) = resolve_member_on_type_with_mode(
+                            if let Some(inv) = resolve_member_on_type_with_mode_h(
                                 idx,
                                 file_id,
                                 &te,
                                 "invoke",
                                 occ.arg_count,
+                                arg_hints,
                                 occ.enclosing_decl,
                                 mode,
                                 true,
@@ -2903,7 +2908,7 @@ pub fn resolve_type_target_with_mode(
 
     for enc_type in enclosing_type_chain(idx, file_id, enclosing) {
         if let Some(nested) = lookup_member_in_workspace_type(
-            idx, file_id, enclosing, enc_type, simple, None, mode, false,
+            idx, file_id, enclosing, enc_type, simple, None, &[], mode, false,
         ) {
             if idx.decl(nested).kind.is_type() {
                 return Some(ResolvedTarget::WorkspaceDecl(nested));
@@ -2919,6 +2924,18 @@ pub fn resolve_type_target_with_mode(
         if local_name == Some(simple) {
             if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &imp.path, None, &[], true)
             {
+                return Some(t);
+            }
+            // The imported FQN may name a binary `@Metadata` typealias whose registered FQN
+            // uses the JVM package (`@file:JvmPackageName`), e.g. `kotlin.test.Test` is
+            // declared in `kotlin.test.junit.annotations` (#242).
+            if let Some(t) = resolve_binary_typealias_target(
+                idx,
+                file_id,
+                enclosing,
+                &TypeExpr::parse(&imp.path),
+                mode,
+            ) {
                 return Some(t);
             }
         }
@@ -2970,6 +2987,11 @@ pub fn resolve_type_target_with_mode(
         }
         let fqn = format!("{}.{simple}", imp.path);
         if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &fqn, None, &[], true) {
+            return Some(t);
+        }
+        if let Some(t) =
+            resolve_binary_typealias_target(idx, file_id, enclosing, &TypeExpr::parse(&fqn), mode)
+        {
             return Some(t);
         }
     }
@@ -3121,6 +3143,31 @@ pub fn infer_chain_type_with_mode(
     infer_chain_type_ex(idx, file_id, chain, at_byte, enclosing, mode, depth).map(|(t, _)| t)
 }
 
+/// [`infer_chain_type_with_mode`] with explicit root-call type arguments (#237).
+#[allow(clippy::too_many_arguments)]
+fn infer_chain_type_with_mode_args(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    chain: &[String],
+    at_byte: u32,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    depth: u8,
+    root_type_args: &[String],
+) -> Option<TypeExpr> {
+    infer_chain_type_ex_args(
+        idx,
+        file_id,
+        chain,
+        at_byte,
+        enclosing,
+        mode,
+        depth,
+        root_type_args,
+    )
+    .map(|(t, _)| t)
+}
+
 pub(crate) fn infer_chain_type_ex(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -3129,6 +3176,22 @@ pub(crate) fn infer_chain_type_ex(
     enclosing: Option<u32>,
     mode: ResolveMode,
     depth: u8,
+) -> Option<(TypeExpr, bool)> {
+    infer_chain_type_ex_args(idx, file_id, chain, at_byte, enclosing, mode, depth, &[])
+}
+
+/// Like [`infer_chain_type_ex`], additionally binding explicit call-site type arguments of the
+/// root call (`viewModel<Vm>()`) before inferring the rest of the chain (#237).
+#[allow(clippy::too_many_arguments)]
+fn infer_chain_type_ex_args(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    chain: &[String],
+    at_byte: u32,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    depth: u8,
+    root_type_args: &[String],
 ) -> Option<(TypeExpr, bool)> {
     if chain.is_empty() || depth > 16 {
         return None;
@@ -3199,11 +3262,7 @@ pub(crate) fn infer_chain_type_ex(
                                 .or_else(|| bcls.members.iter().find(|m| &*m.name == mname))
                             {
                                 resolved_step = Some((
-                                    substitute_binary_return_type(
-                                        sup_ty,
-                                        &mname,
-                                        &bmem.return_type,
-                                    ),
+                                    substitute_binary_return_type(sup_ty, bcls, bmem),
                                     false,
                                 ));
                                 break;
@@ -3249,6 +3308,7 @@ pub(crate) fn infer_chain_type_ex(
                 mode,
                 depth + 1,
                 &t,
+                root_type_args,
             ) {
                 t = refined;
             }
@@ -3413,8 +3473,8 @@ pub(crate) fn infer_chain_type_ex(
                             let is_t_recv = bmem.receiver_type.as_deref() == Some("T");
                             let subbed = substitute_binary_return_type_ex(
                                 &current_type,
-                                &mname,
-                                &bmem.return_type,
+                                bcls,
+                                bmem,
                                 is_t_recv,
                             );
                             // If a stdlib container step gives a sharper parameterized type than an
@@ -3463,8 +3523,12 @@ pub(crate) fn infer_chain_type_ex(
     ))
 }
 
-fn substitute_binary_return_type(recv: &TypeExpr, member_name: &str, raw_ret: &str) -> TypeExpr {
-    substitute_binary_return_type_ex(recv, member_name, raw_ret, false)
+fn substitute_binary_return_type(
+    recv: &TypeExpr,
+    bcls: &knav_binary::BinaryClass,
+    bmem: &knav_binary::BinaryMember,
+) -> TypeExpr {
+    substitute_binary_return_type_ex(recv, bcls, bmem, false)
 }
 
 /// True when `seg` is invoked as a call (with parentheses) before `at_byte` in `file`.
@@ -3499,13 +3563,62 @@ fn call_result_type(t: &TypeExpr) -> Option<TypeExpr> {
     None
 }
 
+/// Map a binary receiver's type arguments onto the type parameters that the resolved
+/// member actually sees:
+/// - member extensions (`fun <K, V> Map<K, V>.getValue(...)`) use the receiver type
+///   declared in their own metadata (`Map<K, V>`);
+/// - regular/inherited members use the type parameters of the class that declares them
+///   (`Pair<A, B>.first`, `Map.Entry<K, V>.value`, `Function2<P1, P2, R>.invoke`).
+///
+/// A member's own type parameters shadow same-named class parameters, so they are never
+/// bound from the receiver.
+fn binary_receiver_type_mapping(
+    recv: &TypeExpr,
+    bcls: &knav_binary::BinaryClass,
+    bmem: &knav_binary::BinaryMember,
+) -> Vec<(String, String)> {
+    let mut mapping: Vec<(String, String)> = Vec::new();
+    let member_tps = bmem.type_params();
+    let mut insert = |name: &str, value: &str| {
+        if !name.is_empty()
+            && !value.is_empty()
+            && !mapping.iter().any(|(existing, _)| existing == name)
+        {
+            mapping.push((name.to_string(), value.to_string()));
+        }
+    };
+    if let Some(raw_recv) = bmem.receiver_type.as_deref() {
+        let declared_recv = TypeExpr::parse(raw_recv);
+        for (param, arg) in declared_recv.args.iter().zip(recv.args.iter()) {
+            let param = TypeExpr::parse(param);
+            if !param.args.is_empty() {
+                continue;
+            }
+            let is_var = is_simple_type_param(&param.base)
+                || member_tps.iter().any(|t| t.as_ref() == param.base);
+            if is_var {
+                insert(&param.base, arg);
+            }
+        }
+    } else {
+        for (param, arg) in bcls.type_params.iter().zip(recv.args.iter()) {
+            if member_tps.iter().any(|t| t.as_ref() == param.as_str()) {
+                continue;
+            }
+            insert(param, arg);
+        }
+    }
+    mapping
+}
+
 fn substitute_binary_return_type_ex(
     recv: &TypeExpr,
-    member_name: &str,
-    raw_ret: &str,
+    bcls: &knav_binary::BinaryClass,
+    bmem: &knav_binary::BinaryMember,
     is_t_receiver: bool,
 ) -> TypeExpr {
-    let parsed = TypeExpr::parse(raw_ret);
+    let member_name = bmem.name.as_ref();
+    let parsed = TypeExpr::parse(&bmem.return_type);
     let sb = parsed.simple_base();
     if is_t_receiver && sb == "T" {
         let mut out = recv.clone();
@@ -3514,14 +3627,24 @@ fn substitute_binary_return_type_ex(
         }
         return out;
     }
-    if recv.args.len() == 1 {
+    let mapping = binary_receiver_type_mapping(recv, bcls, bmem);
+    if mapping.iter().any(|(param, _)| param == sb) {
+        return parsed.substitute(&mapping);
+    }
+    // Legacy fallback for synthetic binaries without `@Metadata` type parameters: a
+    // single type argument still binds a one-letter return type variable.
+    if mapping.is_empty() && recv.args.len() == 1 {
         let is_single_type_param = sb.len() == 1 && sb.chars().all(|c| c.is_ascii_uppercase());
         if is_single_type_param
             || (member_name == "current"
                 && recv.simple_base().contains("CompositionLocal")
                 && matches!(sb, "Object" | "Any"))
         {
-            return TypeExpr::parse(&recv.args[0]);
+            let mut out = TypeExpr::parse(&recv.args[0]);
+            if parsed.nullable {
+                out.nullable = true;
+            }
+            return out;
         }
     }
     parsed
@@ -3572,6 +3695,7 @@ fn refine_generic_call_result(
     mode: ResolveMode,
     depth: u8,
     current: &TypeExpr,
+    explicit: &[String],
 ) -> Option<TypeExpr> {
     if depth > 16 {
         return None;
@@ -3623,6 +3747,43 @@ fn refine_generic_call_result(
                 && matches!(o.kind, OccKind::Call | OccKind::MemberCall)
         })
         .min_by_key(|o| o.span.start_byte)?;
+    // Explicit call-site type arguments bind the callee's leading type parameters before any
+    // argument-based refinement (#237): `viewModel<Vm>()` -> `Vm`, `listOf<Item>()` -> `List<Item>`.
+    if !explicit.is_empty() {
+        if let Some(target) = resolve_occurrence_with_mode(idx, file_id, callee_occ, mode) {
+            let type_params: Vec<String> = match target {
+                ResolvedTarget::WorkspaceDecl(did) => idx.decl(did).type_params.clone(),
+                ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                    let cls = idx.binary.lookup_fqn(&fqn)?;
+                    match member_name.as_deref() {
+                        Some(mn) => cls
+                            .members
+                            .iter()
+                            .filter(|m| &*m.name == mn)
+                            .min_by_key(|m| binary_arity_penalty(m, callee_occ.arg_count))
+                            .map(|m| m.type_params().iter().map(|t| t.to_string()).collect())
+                            .unwrap_or_default(),
+                        None => cls
+                            .type_params
+                            .iter()
+                            .map(|t| t.to_string())
+                            .collect(),
+                    }
+                }
+                _ => Vec::new(),
+            };
+            let mapping: Vec<(String, String)> = type_params
+                .into_iter()
+                .zip(explicit.iter().cloned())
+                .collect();
+            if !mapping.is_empty() {
+                let refined = current.substitute(&mapping);
+                if refined != *current {
+                    return Some(refined);
+                }
+            }
+        }
+    }
     let arg_count = callee_occ.arg_count? as usize;
     if arg_count == 0 {
         return None;
@@ -3965,10 +4126,7 @@ fn infer_root_segment_type(
                         .find(|m| &*m.name == mname && !m.is_method())
                         .or_else(|| bcls.members.iter().find(|m| &*m.name == mname))
                     {
-                        return Some((
-                            substitute_binary_return_type(&ext_ty, &mname, &bmem.return_type),
-                            false,
-                        ));
+                        return Some((substitute_binary_return_type(&ext_ty, bcls, bmem), false));
                     }
                 }
             }
@@ -3993,10 +4151,7 @@ fn infer_root_segment_type(
             }) => {
                 if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
                     if let Some(bmem) = bcls.members.iter().find(|m| &*m.name == mname) {
-                        return Some((
-                            substitute_binary_return_type(&recv_ty, &mname, &bmem.return_type),
-                            false,
-                        ));
+                        return Some((substitute_binary_return_type(&recv_ty, bcls, bmem), false));
                     }
                 }
             }
@@ -4008,7 +4163,7 @@ fn infer_root_segment_type(
     let inst_chain = enclosing_instance_type_chain(idx, file_id, enclosing);
     for &enc_type in &inst_chain {
         if let Some(mem) = lookup_member_in_workspace_type(
-            idx, file_id, enclosing, enc_type, seg, None, mode, true,
+            idx, file_id, enclosing, enc_type, seg, None, &[], mode, true,
         ) {
             if let Some(ty) = infer_decl_type_with_mode(idx, mem, mode, depth + 1) {
                 return Some((ty, idx.decl(mem).kind.is_type()));
@@ -4028,8 +4183,8 @@ fn infer_root_segment_type(
                         return Some((
                             substitute_binary_return_type(
                                 &TypeExpr::parse(&idx.decl(enc_type).fqn),
-                                &mname,
-                                &bmem.return_type,
+                                bcls,
+                                bmem,
                             ),
                             false,
                         ));
@@ -4404,7 +4559,41 @@ fn binary_typealias_for(
     mode: ResolveMode,
 ) -> Option<knav_binary::BinaryTypeAlias> {
     if ty.base.contains('.') {
-        return idx.binary.lookup_typealias(&ty.base).cloned();
+        if let Some(ta) = idx.binary.lookup_typealias(&ty.base) {
+            return Some(ta.clone());
+        }
+        // `@file:JvmPackageName` moves a Kotlin declaration into a JVM subpackage, so an
+        // imported Kotlin FQN (`kotlin.test.Test`) may not equal the registered alias FQN
+        // (`kotlin.test.junit.annotations.Test`). Prefer aliases in the requested package or
+        // one of its descendants; parent-package aliases are Lenient-only.
+        let (pkg, simple) = ty.base.rsplit_once('.')?;
+        let mut best: Option<(u8, &str)> = None;
+        for fqn in idx.binary.lookup_typealias_simple(simple) {
+            let alias_pkg = fqn.rsplit_once('.').map(|(p, _)| p).unwrap_or("");
+            let rank = if alias_pkg == pkg {
+                1
+            } else if alias_pkg
+                .strip_prefix(pkg)
+                .is_some_and(|rest| rest.starts_with('.'))
+            {
+                2
+            } else if pkg
+                .strip_prefix(alias_pkg)
+                .is_some_and(|rest| rest.starts_with('.'))
+            {
+                3
+            } else {
+                continue;
+            };
+            if rank == 3 && mode == ResolveMode::Strict {
+                continue;
+            }
+            let key = (rank, fqn.as_str());
+            if best.map_or(true, |b| key < b) {
+                best = Some(key);
+            }
+        }
+        return best.and_then(|(_, fqn)| idx.binary.lookup_typealias(fqn).cloned());
     }
     let file = idx.file(file_id);
     let simple = ty.simple_base();
@@ -4434,6 +4623,38 @@ fn binary_typealias_for(
         }
     }
     best.and_then(|(_, fqn)| idx.binary.lookup_typealias(fqn).cloned())
+}
+
+/// Resolve a type-position reference through a binary `@Metadata` typealias, substituting
+/// the alias's own type parameters and then resolving the expansion.
+fn resolve_binary_typealias_target(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    ty: &TypeExpr,
+    mode: ResolveMode,
+) -> Option<ResolvedTarget> {
+    let ta = binary_typealias_for(idx, file_id, ty, mode)?;
+    let mapping: Vec<(String, String)> = ta
+        .type_params
+        .iter()
+        .zip(ty.args.iter())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut target = TypeExpr::parse(&ta.target).substitute(&mapping);
+    if ty.nullable {
+        target.nullable = true;
+    }
+    if let Some(t) = resolve_fqn_target(idx, file_id, enclosing, &target.base, None, &[], true) {
+        return Some(t);
+    }
+    target
+        .base
+        .contains('.')
+        .then(|| ResolvedTarget::BinarySymbol {
+            fqn: target.base,
+            member_name: None,
+        })
 }
 
 pub fn infer_local_binding_type(
@@ -4490,9 +4711,20 @@ fn infer_init_hint_type(
                 infer_init_hint_type(idx, file_id, inner, at_byte, enclosing, mode, depth + 1)?;
             inner_ty.unwrap_element_type().or(Some(inner_ty))
         }
-        InitExprHint::Chain { segments, .. } => {
-            infer_chain_type_with_mode(idx, file_id, segments, at_byte, enclosing, mode, depth + 1)
-        }
+        InitExprHint::Chain {
+            segments,
+            type_args,
+            ..
+        } => infer_chain_type_with_mode_args(
+            idx,
+            file_id,
+            segments,
+            at_byte,
+            enclosing,
+            mode,
+            depth + 1,
+            type_args,
+        ),
         InitExprHint::ForLoopElement {
             iterable_chain,
             destructured_index,
@@ -4565,24 +4797,45 @@ fn infer_init_hint_type(
             arg_name,
         } => {
             let callee = callee_chain.last()?.as_str();
-            if callee_chain.len() >= 2 {
-                let recv_chain = &callee_chain[..callee_chain.len() - 1];
-                let recv_ty = infer_chain_type_with_mode(
+            let recv_ty = if callee_chain.len() >= 2 {
+                infer_chain_type_with_mode(
                     idx,
                     file_id,
-                    recv_chain,
+                    &callee_chain[..callee_chain.len() - 1],
                     at_byte,
                     enclosing,
                     mode,
                     depth + 1,
-                )?;
+                )
+            } else {
+                None
+            };
+            // A member-call lambda whose receiver type cannot be inferred has no usable callee
+            // binding: resolving the synthetic callee anyway re-enters inference through
+            // `enclosing_implicit_receiver_types` and can blow up exponentially. Keep the old
+            // prune-before-resolve behaviour (#235 perf follow-up).
+            if callee_chain.len() >= 2 && recv_ty.is_none() {
+                return None;
+            }
+            if let Some(recv_ty) = recv_ty.as_ref() {
                 match callee {
-                    "let" | "also" | "takeIf" | "takeUnless" => return Some(recv_ty),
+                    "let" | "also" | "takeIf" | "takeUnless" => return Some(recv_ty.clone()),
                     "map" | "mapNotNull" | "flatMap" | "filter" | "filterNot" | "forEach"
                     | "forEachIndexed" | "any" | "all" | "none" | "find" | "first"
                     | "firstOrNull" | "sortedBy" | "sortedByDescending" | "groupBy"
                     | "associateBy" | "collect" | "collectLatest" | "onEach" | "items" => {
                         if matches!(recv_ty.simple_base(), "Map" | "MutableMap") {
+                            // A `Map` lambda receives `Map.Entry<K, V>`, never `K`/`V` by
+                            // positional index (#235).
+                            if callee == "map" {
+                                if let (Some(k), Some(v)) =
+                                    (recv_ty.args.first(), recv_ty.args.get(1))
+                                {
+                                    return Some(TypeExpr::parse(&format!(
+                                        "Map.Entry<{k}, {v}>"
+                                    )));
+                                }
+                            }
                             if let Some(arg) = recv_ty.args.get(*param_index) {
                                 return Some(TypeExpr::parse(arg));
                             }
@@ -4639,30 +4892,32 @@ fn infer_init_hint_type(
                     arg_count: None,
                     callee_hint: None,
                 };
-                let resolved_callee =
-                    match resolve_occurrence_with_mode(idx, file_id, &synth_callee, mode) {
-                        Some(ResolvedTarget::WorkspaceDecl(did)) => Some(did),
-                        _ if mode == ResolveMode::Lenient => resolve_unqualified_workspace_decl(
+                let target = match resolve_occurrence_with_mode(idx, file_id, &synth_callee, mode)
+                {
+                    Some(t) => Some(t),
+                    None if mode == ResolveMode::Lenient => {
+                        resolve_unqualified_workspace_decl(
                             idx, file_id, callee, enclosing, None, false,
-                        ),
-                        _ => None,
-                    };
-                if let Some(did) = resolved_callee {
-                    let d = idx.decl(did);
-                    if let Some(pty) =
-                        select_lambda_param_type(d, *arg_index, arg_name.as_deref())
-                    {
-                        let te = expand_typealias(
-                            idx,
-                            did.file,
-                            &TypeExpr::parse(&pty),
-                            d.parent_idx,
-                            mode,
-                            0,
-                        );
-                        if let Some(pt) = te.function_param_type(*param_index) {
-                            return Some(pt);
-                        }
+                        )
+                        .map(ResolvedTarget::WorkspaceDecl)
+                    }
+                    None => None,
+                };
+                if let Some(target) = target {
+                    let hints = lambda_call_arg_hints(idx.file(file_id), callee, at_byte);
+                    if let Some(pt) = lambda_param_type_for_target(
+                        idx,
+                        file_id,
+                        enclosing,
+                        mode,
+                        &target,
+                        recv_ty.as_ref(),
+                        hints,
+                        *param_index,
+                        *arg_index,
+                        arg_name.as_deref(),
+                    ) {
+                        return Some(pt);
                     }
                 }
             }
@@ -4713,6 +4968,7 @@ fn extract_destructured_component_type(
             type_did,
             &comp_name,
             Some(0),
+            &[],
             mode,
             false,
         ) {
@@ -5060,6 +5316,37 @@ pub fn resolve_member_on_type_with_mode(
         recv_type,
         member_name,
         arg_count,
+        enclosing,
+        mode,
+        allow_getter_fallback,
+        include_companion,
+        false,
+        None,
+    )
+}
+
+/// Hint-aware variant of [`resolve_member_on_type_with_mode`]: the already-computed argument
+/// type hints reach the overload picker instead of being dropped on these wrapper paths (#241).
+#[allow(clippy::too_many_arguments)]
+fn resolve_member_on_type_with_mode_h(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    recv_type: &TypeExpr,
+    member_name: &str,
+    arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    allow_getter_fallback: bool,
+    include_companion: bool,
+) -> Option<ResolvedTarget> {
+    resolve_member_on_type_ex_h(
+        idx,
+        file_id,
+        recv_type,
+        member_name,
+        arg_count,
+        arg_hints,
         enclosing,
         mode,
         allow_getter_fallback,
@@ -5454,6 +5741,7 @@ pub(crate) fn decl_has_serializable_annotation(idx: &WorkspaceIndex, decl: DeclI
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lookup_member_in_workspace_type(
     idx: &WorkspaceIndex,
     from_file: FileId,
@@ -5461,6 +5749,7 @@ fn lookup_member_in_workspace_type(
     type_decl: DeclId,
     member_name: &str,
     arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
     mode: ResolveMode,
     include_companion: bool,
 ) -> Option<DeclId> {
@@ -5471,7 +5760,7 @@ fn lookup_member_in_workspace_type(
         type_decl,
         member_name,
         arg_count,
-        &[],
+        arg_hints,
         mode,
         include_companion,
         false,
@@ -5771,7 +6060,7 @@ fn pick_facade_member_best_filtered<'a>(
         .filter(|(_, m)| keep(m))
         .min_by_key(|(_, m)| {
             let Some(ac) = ac else {
-                return (0u8, 0u8, 0usize, 0u32);
+                return (0u8, 0u8, 0u32, 0usize);
             };
             let accepts = u8::from(!m.accepts_arg_count(ac));
             let vararg_penalty = match m.vararg_index() {
@@ -5782,8 +6071,8 @@ fn pick_facade_member_best_filtered<'a>(
             (
                 accepts,
                 vararg_penalty,
-                m.param_types().len().abs_diff(ac),
                 binary_arg_type_penalty(idx, m, arg_hints),
+                m.param_types().len().abs_diff(ac),
             )
         })
 }
@@ -5988,8 +6277,8 @@ fn lookup_member_in_binary_type(
             .min_by_key(|m| {
                 (
                     m.is_method(),
-                    binary_default_penalty(m, arg_count),
                     binary_arg_type_penalty(idx, m, arg_hints),
+                    binary_default_penalty(m, arg_count),
                 )
             })
         {
@@ -6012,9 +6301,9 @@ fn lookup_member_in_binary_type(
             .min_by_key(|m| {
                 (
                     binary_arity_penalty(m, arg_count),
+                    binary_arg_type_penalty(idx, m, arg_hints),
                     binary_default_penalty(m, arg_count),
                     m.is_method(),
-                    binary_arg_type_penalty(idx, m, arg_hints),
                 )
             });
         if let Some(m) = best_member {
@@ -7192,6 +7481,148 @@ fn pick_in_scope_fqn_decl(
     pick_best_decl(idx, file.id, &visible, occ.arg_count, arg_hints)
 }
 
+/// Argument-type hints of the closest preceding call to `callee` (the lambda's own call).
+fn lambda_call_arg_hints<'a>(
+    file: &'a knav_index::IndexedFile,
+    callee: &str,
+    at_byte: u32,
+) -> &'a [ArgTypeHint] {
+    let occ = file
+        .summary
+        .occurrences
+        .iter()
+        .filter(|o| {
+            o.name == callee
+                && o.span.start_byte < at_byte
+                && matches!(o.kind, OccKind::Call | OccKind::MemberCall)
+        })
+        .max_by_key(|o| o.span.start_byte);
+    occ.map(|o| file.summary.call_arg_hints(o.span))
+        .unwrap_or(&[])
+}
+
+/// Bind a callee's own type parameters from positional/named argument hints.
+fn bind_type_params_from_hints(
+    type_params: &[String],
+    param_types: &[String],
+    param_names: &[String],
+    hints: &[ArgTypeHint],
+    mapping: &mut Vec<(String, String)>,
+) {
+    let mut next = 0usize;
+    for hint in hints {
+        let pi = if let Some(name) = hint.name() {
+            param_names.iter().position(|n| n == name)
+        } else {
+            let p = next;
+            next += 1;
+            Some(p)
+        };
+        let Some(pi) = pi else { continue };
+        let Some(pt) = param_types.get(pi) else {
+            continue;
+        };
+        let ArgTypeHint::Type(h) = hint.value() else {
+            continue;
+        };
+        for tp in type_params {
+            if type_mentions_param(pt, tp) && !mapping.iter().any(|(k, _)| k == tp) {
+                mapping.push((tp.clone(), h.clone()));
+            }
+        }
+    }
+}
+
+/// The type of a lambda's `param_index`-th value parameter for a resolved callee, substituting
+/// the callee's class/function type parameters from the receiver and argument hints (#235).
+#[allow(clippy::too_many_arguments)]
+fn lambda_param_type_for_target(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    target: &ResolvedTarget,
+    recv: Option<&TypeExpr>,
+    hints: &[ArgTypeHint],
+    param_index: usize,
+    arg_index: Option<usize>,
+    arg_name: Option<&str>,
+) -> Option<TypeExpr> {
+    match target {
+        ResolvedTarget::WorkspaceDecl(did) => {
+            let d = idx.decl(*did);
+            let pty = select_lambda_param_type(d, arg_index, arg_name)?;
+            let recv = recv
+                .cloned()
+                .unwrap_or_else(|| TypeExpr::parse(&d.fqn));
+            let mut te = substitute_type_params(idx, file_id, enclosing, mode, &recv, *did, &pty);
+            let param_types: Vec<String> = d
+                .params
+                .iter()
+                .map(|p| p.type_ref.clone().unwrap_or_default())
+                .collect();
+            let param_names: Vec<String> =
+                d.params.iter().map(|p| p.name.clone()).collect();
+            let mut mapping = Vec::new();
+            bind_type_params_from_hints(
+                &d.type_params,
+                &param_types,
+                &param_names,
+                hints,
+                &mut mapping,
+            );
+            if !mapping.is_empty() {
+                te = te.substitute(&mapping);
+            }
+            let expanded = expand_typealias(idx, did.file, &te, d.parent_idx, mode, 0);
+            expanded.function_param_type(param_index)
+        }
+        ResolvedTarget::BinarySymbol { fqn, member_name } => {
+            let cls = idx.binary.lookup_fqn(fqn)?;
+            let mn = member_name.as_deref()?;
+            let m = cls
+                .members
+                .iter()
+                .filter(|m| &*m.name == mn && m.is_method())
+                .min_by_key(|m| (binary_arity_penalty(m, None), m.param_types().len()))?;
+            let pty = select_binary_lambda_param_type(m, arg_index, arg_name)?;
+            let mut mapping: Vec<(String, String)> = Vec::new();
+            if let Some(recv) = recv {
+                if let Some(rt) = m.receiver_type.as_deref() {
+                    let rte = TypeExpr::parse(rt);
+                    for (tp, arg) in rte.args.iter().zip(recv.args.iter()) {
+                        let tp = tp.trim();
+                        if is_simple_type_param(tp) {
+                            mapping.push((tp.to_string(), arg.clone()));
+                        }
+                    }
+                } else {
+                    for (tp, arg) in cls.type_params.iter().zip(recv.args.iter()) {
+                        mapping.push((tp.to_string(), arg.clone()));
+                    }
+                }
+            }
+            let type_params: Vec<String> =
+                m.type_params().iter().map(|t| t.to_string()).collect();
+            let param_types: Vec<String> =
+                m.param_types().iter().map(|t| t.to_string()).collect();
+            let param_names: Vec<String> =
+                m.param_names().iter().map(|t| t.to_string()).collect();
+            bind_type_params_from_hints(
+                &type_params,
+                &param_types,
+                &param_names,
+                hints,
+                &mut mapping,
+            );
+            let te = TypeExpr::parse(&pty).substitute(&mapping);
+            let expanded = expand_typealias(idx, file_id, &te, enclosing, mode, 0);
+            expanded.function_param_type(param_index)
+        }
+        _ => None,
+    }
+}
+
 /// Pick the callee parameter a lambda argument is bound to: a named argument by label, a
 /// positional argument by its index inside the parentheses, and a trailing lambda (no index)
 /// by Kotlin's last-parameter convention.
@@ -8157,10 +8588,12 @@ fn pick_best_decl(
         };
         // Final tie-break on stable source identity so equal candidates never depend on
         // hash-map / insertion order.
+        // Kotlin only prefers "uses no default arguments" among *applicable* candidates, so
+        // argument-type compatibility must outrank the default-argument penalty (#239).
         (
             arity,
-            defaults,
             type_penalty,
+            defaults,
             kind_rank,
             mod_rank,
             source_set_rank,
@@ -8407,13 +8840,29 @@ fn hint_param_penalty(
     }
 }
 
+/// Java primitives are spelled lowercase (`int`, `boolean`); Kotlin/`ArgTypeHint` use the
+/// boxed names. Normalize so an `int` parameter matches an `Int` hint.
+fn normalize_primitive_type_name(t: &str) -> &str {
+    match t {
+        "int" => "Int",
+        "long" => "Long",
+        "short" => "Short",
+        "byte" => "Byte",
+        "float" => "Float",
+        "double" => "Double",
+        "boolean" => "Boolean",
+        "char" => "Char",
+        other => other,
+    }
+}
+
 fn hint_type_penalty(
     ctx: Option<&HintCtx<'_>>,
     h: &str,
     param: &str,
     type_params: &[String],
 ) -> u32 {
-    let ps = simple_type_name(param);
+    let ps = normalize_primitive_type_name(simple_type_name(param));
     // Function types / generics we cannot evaluate: stay neutral.
     if param.contains("->") || (param.starts_with('(') && param.contains(')')) {
         return 1;
@@ -8421,7 +8870,7 @@ fn hint_type_penalty(
     if type_params.iter().any(|t| t == ps) {
         return 1;
     }
-    let hs = simple_type_name(h);
+    let hs = normalize_primitive_type_name(simple_type_name(h));
     if hs == ps {
         return 0;
     }

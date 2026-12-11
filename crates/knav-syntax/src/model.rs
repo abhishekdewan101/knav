@@ -1087,6 +1087,10 @@ pub enum InitExprHint {
     Chain {
         segments: Vec<String>,
         last_is_call: bool,
+        /// Explicit type arguments on the root call (`viewModel<Vm>()`, `listOf<Item>()`),
+        /// bound to the callee's leading type parameters during resolution (#237).
+        #[serde(default)]
+        type_args: Vec<String>,
     },
     /// Receiver of a lambda passed to a call, e.g. `items.map { it -> ... }`
     LambdaParam {

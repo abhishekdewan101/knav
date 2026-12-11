@@ -238,3 +238,23 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   ties, navigation-expression/non-constructor hints, extension ranking by argument-type
   match before module distance). NIA 87.52; all 12 corpus repos + synth pass gate +
   ratchet.
+
+## kotlin-lsp learning track (added 2026-12-10)
+
+Reference: https://github.com/Kotlin/kotlin-lsp (official JetBrains Kotlin LSP; the server
+is IntelliJ-based and mostly closed-source, so we learn from its FEATURE SURFACE and client
+integration, not its internals). Checked out at .bench/kotlin-lsp (gitignored).
+
+Adoptable gaps filed as issues:
+- #244 incremental text sync (knav advertises FULL sync; kotlin-lsp uses incremental)
+- #245 folding ranges (kotlin-lsp ships code folding)
+- #246 semantic-token range requests (knav is full-only)
+- #247 KDoc as Markdown in hover/completion/signature help
+- #248 workspace symbol `Class.member` / qualified-name queries
+- #249 surround-with and safe-delete code actions (and go-to-test navigation)
+
+Explicitly NOT copying (AGENTS.md non-goals): the IntelliJ inspection engine and full
+compiler diagnostics - knav stays zero-JVM and latency-first.
+
+Priority: the score-driving work (#calls/#members buckets, detekt types) still comes first;
+these LSP-parity items go in waves when a wave has a free slot or when a file area is free.

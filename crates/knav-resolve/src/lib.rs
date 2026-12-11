@@ -2318,6 +2318,220 @@ fun probe(d: D) {
         }
     }
 
+    /// #239: an applicable overload that fills a parameter from its default must beat an
+    /// inapplicable no-default overload. Kotlin only prefers "no defaults" among applicable
+    /// candidates.
+    #[test]
+    fn applicable_default_overload_beats_inapplicable_exact_overload() {
+        let src = r#"package p
+
+class C {
+    fun f(x: String) {}
+    fun f(x: Int, y: Int = 0) {}
+}
+
+fun g(c: C) {
+    c.f(1)
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "f", 2) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(
+                    idx.decl(did)
+                        .params
+                        .first()
+                        .and_then(|p| p.type_ref.as_deref()),
+                    Some("Int"),
+                    "c.f(1) must bind f(x: Int, y: Int = 0), got {}",
+                    idx.decl(did).fqn
+                );
+            }
+            other => panic!("expected workspace f overload, got {other:?}"),
+        }
+    }
+
+    /// #241: argument hints must survive enclosing-class member lookup and `super.member`.
+    #[test]
+    fn argument_hints_reach_enclosing_class_and_super_member_lookup() {
+        let src = r#"package p
+
+open class B {
+    fun f(x: Int) {}
+    fun f(x: String) {}
+}
+
+class C : B() {
+    fun f(x: Int) {}
+    fun f(x: String) {}
+    fun g() {
+        f("s")
+        super.f("s")
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (nth, owner) in [(4usize, "p.C.f"), (5, "p.B.f")] {
+            match resolve_nth(&idx, fid, "f", nth) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, owner, "occurrence {nth}");
+                    assert_eq!(
+                        idx.decl(did)
+                            .params
+                            .first()
+                            .and_then(|p| p.type_ref.as_deref()),
+                        Some("String"),
+                        "occurrence {nth} must bind the String overload"
+                    );
+                }
+                other => panic!("expected {owner} for occurrence {nth}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #240: Java call sites must produce argument-type hints so same-arity overloads bind by
+    /// argument types instead of declaration order.
+    #[test]
+    fn java_call_sites_produce_argument_type_hints() {
+        let src = r#"package p;
+
+class Sink {
+    void put(String key, String value) {}
+    void put(String key, int value) {}
+    void call() { put("k", 1); }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/java/p/Sink.java", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Sink.java"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "put", 2) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                idx.decl(did)
+                    .params
+                    .get(1)
+                    .and_then(|p| p.type_ref.as_deref()),
+                Some("int"),
+                "put(\"k\", 1) must bind put(String, int), got {}",
+                idx.decl(did).fqn
+            ),
+            other => panic!("expected workspace put overload, got {other:?}"),
+        }
+    }
+
+    /// #237: explicit call-site type arguments (`viewModel<Vm>()`, `makeList<Item>()`) bind
+    /// the callee's type parameters so member access on the result resolves.
+    #[test]
+    fn explicit_call_site_type_arguments_bind_result_type() {
+        let src = r#"package p
+
+class Vm { fun load() {} }
+class Item { fun title(): String = "" }
+
+fun <T> viewModel(): T = TODO()
+fun <T> makeList(): List<T> = TODO()
+
+fun use() {
+    val vm = viewModel<Vm>()
+    vm.load()
+    val xs = makeList<Item>()
+    xs.first().title()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (needle, expected) in [("load()", "p.Vm.load"), ("title()", "p.Item.title")] {
+            let (line, col) = line_col_of(src, needle, 0);
+            resolve_ws_strict(&idx, fid, line, col, expected);
+        }
+        for (needle, ty) in [("vm.load", "Vm"), ("xs.first", "List<Item>")] {
+            let (line, col) = line_col_of(src, needle, 0);
+            let h = hover_at(&idx, fid, line, col).unwrap_or_else(|| panic!("no hover at {needle}"));
+            assert!(
+                h.markdown.contains(ty),
+                "{needle} hover must mention {ty}: {}",
+                h.markdown
+            );
+        }
+    }
+
+    /// #235: a lambda parameter type comes from the callee's declared function type with the
+    /// callee's type parameters substituted from the receiver and argument hints, not from a
+    /// hardcoded stdlib name list.
+    #[test]
+    fn generic_lambda_param_types_are_substituted() {
+        let src = r#"package p
+
+class Item { fun title(): String = "" }
+
+class Box<T> {
+    fun <R> fold(initial: R, op: (acc: R, item: T) -> Unit) {}
+}
+
+fun use(b: Box<Item>) {
+    b.fold(Item()) { acc, item ->
+        acc.title()
+        item.title()
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for nth in [0usize, 1] {
+            match resolve_nth(&idx, fid, "title", nth) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, "p.Item.title", "title occurrence {nth}")
+                }
+                other => panic!("expected p.Item.title for occurrence {nth}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #235 perf follow-up: resolving inside nested lambdas whose member-call receiver cannot be
+    /// inferred must not re-enter inference while resolving the synthetic callee. That path used
+    /// to fan out exponentially (minutes for a single occurrence on NowInAndroid).
+    #[test]
+    fn unresolved_member_lambda_receiver_does_not_explode() {
+        let src = r#"package p
+class Dsl
+class Prefs
+fun Prefs.updateData(block: (Mystery) -> Unit) {}
+private fun Dsl.updateShouldHideOnboardingIfNecessary() {}
+fun setShouldHideOnboarding(p: Prefs) {
+    p.updateData {
+        it.copy {
+            updateShouldHideOnboardingIfNecessary()
+        }
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let start = std::time::Instant::now();
+        for name in ["copy", "updateShouldHideOnboardingIfNecessary"] {
+            for nth in 0..4 {
+                let _ = resolve_nth(&idx, fid, name, nth);
+            }
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "nested lambda resolution took {:?}; the member-lambda prune is missing",
+            start.elapsed()
+        );
+    }
+
     /// #232: argument-type hints must cover navigation expressions (`h.name`) and call results
     /// (`nameOf()`), not just literals, locals and constructors.
     #[test]
@@ -5012,6 +5226,117 @@ fun use(helper: JavaHelper, other: OtherHelper) {
         );
     }
 
+    /// #238: a Java accessor override (`getTitle`) is part of the reference family of the
+    /// Kotlin property it implements (`val title`). References must include the Java
+    /// declaration and every call site, and rename must rewrite the accessor (or refuse) -
+    /// never emit a Kotlin-only edit set that leaves the Java override dangling.
+    #[test]
+    fn java_accessor_override_joins_kotlin_property_reference_family() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Model.kt",
+                "package p\ninterface Named { val title: String }\n",
+            ),
+            (
+                "app/src/main/java/p/JavaImpl.java",
+                r#"package p;
+public class JavaImpl implements Named {
+    @Override public String getTitle() { return "j"; }
+}
+"#,
+            ),
+            (
+                "app/src/main/java/p/JavaUse.java",
+                r#"package p;
+public class JavaUse { void use(JavaImpl j) { String s = j.getTitle(); } }
+"#,
+            ),
+            (
+                "app/src/main/kotlin/p/Unrelated.kt",
+                "package p\nclass Unrelated { val title: String = \"u\" }\n",
+            ),
+            (
+                "app/src/main/java/p/UnrelatedJava.java",
+                r#"package p;
+public class UnrelatedJava { public String getTitle() { return "u"; } }
+"#,
+            ),
+        ]);
+        let kfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Model.kt"))
+            .unwrap();
+        let jfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/JavaImpl.java"))
+            .unwrap();
+        let ufid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/JavaUse.java"))
+            .unwrap();
+        let unrelated_fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/UnrelatedJava.java"))
+            .unwrap();
+
+        let java_accessor_spans = |fid: knav_index::FileId| -> Vec<knav_syntax::TextSpan> {
+            idx.file(fid)
+                .summary
+                .occurrences
+                .iter()
+                .filter(|o| o.name == "getTitle")
+                .map(|o| o.span)
+                .collect()
+        };
+        let impl_spans = java_accessor_spans(jfid);
+        let use_spans = java_accessor_spans(ufid);
+        assert!(!impl_spans.is_empty() && !use_spans.is_empty());
+
+        let (line, col) = occ_pos(
+            &idx,
+            kfid,
+            "title",
+            Some(knav_syntax::OccKind::DeclName),
+            None,
+            0,
+        );
+        let refs = find_references(&idx, kfid, line, col, true);
+        for (fid, spans) in [(jfid, &impl_spans), (ufid, &use_spans)] {
+            for span in spans {
+                assert!(
+                    refs.iter().any(|r| r.file_id == Some(fid) && r.span == *span),
+                    "Java accessor occurrence {span:?} in {fid:?} missing from Kotlin property references: {refs:?}"
+                );
+            }
+        }
+        for span in java_accessor_spans(unrelated_fid) {
+            assert!(
+                !refs.iter().any(|r| r.file_id == Some(unrelated_fid) && r.span == span),
+                "unrelated getTitle at {span:?} leaked into the property family"
+            );
+        }
+
+        match plan_rename(&idx, kfid, line, col, "heading") {
+            Ok(edits) => {
+                for (fid, spans) in [(jfid, &impl_spans), (ufid, &use_spans)] {
+                    let path = &idx.file(fid).path;
+                    for span in spans {
+                        let edit = edits
+                            .iter()
+                            .find(|e| e.path == *path && e.span == *span)
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "rename left Java accessor occurrence {span:?} in {path:?} dangling: {edits:?}"
+                                )
+                            });
+                        assert_eq!(edit.new_text, "getHeading");
+                    }
+                }
+            }
+            // Refusing is safe (no dangling edit set), but the reason must be explicit.
+            Err(err) => assert!(
+                err.contains("Java accessor") || err.contains("synthetic"),
+                "rename refused for an unrelated reason: {err}"
+            ),
+        }
+    }
+
     fn occ_pos(
         idx: &WorkspaceIndex,
         fid: knav_index::FileId,
@@ -6202,6 +6527,143 @@ fun useAlias(x: RowScopeAlias) {
                     assert_eq!(member_name.as_deref(), Some("weight"));
                 }
                 other => panic!("expected RowScope.weight via binary typealias, got {other:?}"),
+            }
+        }
+    }
+
+    /// #236: binary member return types must substitute EVERY receiver type argument,
+    /// not just the single-argument heuristic (`Pair.first`, `Map.Entry.value`,
+    /// `Map.getValue`, `Function2.invoke`).
+    #[test]
+    fn binary_member_return_types_substitute_all_type_arguments() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+class Item { fun title(): String = "" }
+
+fun usePair(p: com.lib.Pair<Item, Int>) {
+    val a = p.first
+    a.title()
+}
+
+fun useEntry(e: com.lib.Map.Entry<String, Item>) {
+    val b = e.value
+    b.title()
+}
+
+fun useGetValue(m: com.lib.Map<String, Item>) {
+    val c = m.getValue("k")
+    c.title()
+}
+
+fun useInvoke(cb: com.lib.Function2<Int, Int, Item>) {
+    val d = cb.invoke(1, 2)
+    d.title()
+}
+"#,
+        )]);
+        let mut pair = mk_binary_class(
+            "com.lib.Pair",
+            BinaryClassKind::Class,
+            vec![
+                mk_binary_member("first", false, None, &[], &[], "A"),
+                mk_binary_member("second", false, None, &[], &[], "B"),
+            ],
+        );
+        pair.type_params = vec!["A".to_string(), "B".to_string()];
+        let mut entry = mk_binary_class(
+            "com.lib.Map.Entry",
+            BinaryClassKind::Interface,
+            vec![mk_binary_member("value", false, None, &[], &[], "V")],
+        );
+        entry.type_params = vec!["K".to_string(), "V".to_string()];
+        let map = mk_binary_class("com.lib.Map", BinaryClassKind::Interface, vec![]);
+        let maps_kt = mk_binary_class(
+            "com.lib.MapsKt",
+            BinaryClassKind::FileFacade,
+            vec![mk_binary_member(
+                "getValue",
+                true,
+                Some("com.lib.Map<K, V>"),
+                &[("key", "K")],
+                &[],
+                "V",
+            )
+            .with_type_params(&["K".to_string(), "V".to_string()])],
+        );
+        let mut function2 = mk_binary_class(
+            "com.lib.Function2",
+            BinaryClassKind::Interface,
+            vec![mk_binary_member(
+                "invoke",
+                true,
+                None,
+                &[("p1", "P1"), ("p2", "P2")],
+                &[],
+                "R",
+            )],
+        );
+        function2.type_params = vec![
+            "P1".to_string(),
+            "P2".to_string(),
+            "R".to_string(),
+        ];
+        add_binary_classes(&mut idx, vec![pair, entry, map, maps_kt, function2]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        for local in ["a", "b", "c", "d"] {
+            let ty =
+                local_type(&idx, fid, local).unwrap_or_else(|| panic!("{local} inferred no type"));
+            assert_eq!(ty.simple_base(), "Item", "{local}: {}", ty.format());
+        }
+    }
+
+    /// #242: a binary `@Metadata` typealias referenced from a type position
+    /// (`import kotlin.test.Test` + `@Test`) resolves to its target in both modes.
+    #[test]
+    fn binary_typealias_resolves_in_type_positions() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+import kotlin.test.Test
+
+class Example {
+    @Test fun works() {}
+}
+"#,
+        )]);
+        let junit = mk_binary_class("org.junit.Test", BinaryClassKind::Annotation, Vec::new());
+        // `@file:JvmPackageName("kotlin.test.junit.annotations")` puts the JVM facade in a
+        // subpackage even though the Kotlin declaration is `kotlin.test.Test`.
+        let mut facade = mk_binary_class(
+            "kotlin.test.junit.annotations.AnnotationsKt",
+            BinaryClassKind::FileFacade,
+            Vec::new(),
+        );
+        facade.typealiases = vec![BinaryTypeAlias {
+            name: "Test".to_string(),
+            target: "org.junit.Test".to_string(),
+            type_params: Vec::new(),
+        }];
+        add_binary_classes(&mut idx, vec![junit, facade]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_occ(
+                &idx,
+                fid,
+                "Test",
+                Some(knav_syntax::OccKind::AnnotationRef),
+                None,
+                0,
+                mode,
+            ) {
+                Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
+                    assert_eq!(fqn, "org.junit.Test", "mode {mode:?}")
+                }
+                other => panic!("expected kotlin.test.Test -> org.junit.Test, got {other:?}"),
             }
         }
     }

@@ -1382,6 +1382,65 @@ fn params_signature_compatible(
     true
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JvmAccessor {
+    Getter,
+    Setter,
+}
+
+/// JVM accessor implemented by a Java method for a Kotlin property, if any: `getTitle()` is the
+/// getter of `val title`, `isActive()` of `val isActive`, and `setTitle(String)` the setter of
+/// `var title`. Both halves are the same JVM member, so the override family must unify them -
+/// otherwise references and rename silently skip the Java override (#238). Only a non-static
+/// Java method without a receiver can be an accessor, and `@JvmField`/`const val` properties have
+/// no accessors. The setter additionally requires the parameter type to match the property type,
+/// so a same-named method with a different signature never joins the family.
+fn jvm_accessor_for_property(
+    idx: &WorkspaceIndex,
+    prop: DeclId,
+    pd: &knav_syntax::DeclSummary,
+    fun: DeclId,
+    fd: &knav_syntax::DeclSummary,
+) -> Option<JvmAccessor> {
+    if pd.kind != DeclKind::Property || fd.kind != DeclKind::Function {
+        return None;
+    }
+    if idx.file(prop.file).summary.language != knav_syntax::SourceLanguage::Kotlin
+        || idx.file(fun.file).summary.language != knav_syntax::SourceLanguage::Java
+    {
+        return None;
+    }
+    if pd.modifiers.is_const
+        || pd.modifiers.is_jvm_field
+        || fd.modifiers.is_static
+        || fd.receiver_type.is_some()
+    {
+        return None;
+    }
+    let pinned = property_jvm_names(idx, prop).iter().any(|n| n == &fd.name);
+    if fd.params.is_empty() && (pinned || fd.name == to_java_getter(&pd.name)) {
+        return Some(JvmAccessor::Getter);
+    }
+    if fd.params.len() == 1
+        && pd.modifiers.is_mutable
+        && (pinned || fd.name == to_java_setter(&pd.name))
+    {
+        if let (Some(pt), Some(st)) = (pd.return_type.as_deref(), fd.params[0].type_ref.as_deref())
+        {
+            let pe = TypeExpr::parse(pt);
+            let se = TypeExpr::parse(st);
+            let ps = normalize_param_simple_type(pe.simple_base()).to_string();
+            let ss = normalize_param_simple_type(se.simple_base()).to_string();
+            let is_tp = |s: &str| s.len() == 1 && s.chars().all(|c| c.is_ascii_uppercase());
+            if ps != ss && !is_tp(&ps) && !is_tp(&ss) {
+                return None;
+            }
+        }
+        return Some(JvmAccessor::Setter);
+    }
+    None
+}
+
 fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<DeclId> {
     let mut family = FxHashSet::default();
     family.insert(target);
@@ -1478,7 +1537,14 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
      -> bool {
         let md = idx.decl(m);
         let rd = idx.decl(ref_m);
-        if md.name != rd.name || md.kind != rd.kind || md.visibility == Visibility::Private {
+        if md.visibility == Visibility::Private {
+            return false;
+        }
+        // A Java accessor and the Kotlin property it implements are the same JVM member even
+        // though their source names/kinds differ (`title` vs `getTitle()`).
+        let accessor = jvm_accessor_for_property(idx, m, md, ref_m, rd)
+            .or_else(|| jvm_accessor_for_property(idx, ref_m, rd, m, md));
+        if accessor.is_none() && (md.name != rd.name || md.kind != rd.kind) {
             return false;
         }
         if require_kt_override
@@ -1498,6 +1564,12 @@ fn collect_override_family(idx: &WorkspaceIndex, target: DeclId) -> FxHashSet<De
             rd.receiver_type.as_deref(),
         ) {
             return false;
+        }
+        // A setter's single parameter is the property type, already checked against the
+        // property's declared type by `jvm_accessor_for_property`; the property itself has no
+        // parameters, so the regular signature comparison cannot apply.
+        if accessor == Some(JvmAccessor::Setter) {
+            return true;
         }
         if let Some(map) = subst.filter(|s| !s.is_empty()) {
             let substituted_ref_params: Vec<knav_syntax::ParamSummary> = rd
