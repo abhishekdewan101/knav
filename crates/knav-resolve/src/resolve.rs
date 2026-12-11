@@ -3227,14 +3227,15 @@ fn infer_chain_type_ex_args(
                         break;
                     }
                 }
-                Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
+                Some(ResolvedTarget::BinarySymbol {
+                    fqn,
+                    member_name,
+                    member_index,
+                }) => {
                     if let Some(mname) = member_name {
                         if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
-                            if let Some(bmem) = bcls
-                                .members
-                                .iter()
-                                .find(|m| &*m.name == mname && !m.is_method())
-                                .or_else(|| bcls.members.iter().find(|m| &*m.name == mname))
+                            if let Some(bmem) =
+                                binary_member_for_inference(idx, &fqn, &mname, member_index)
                             {
                                 resolved_step = Some((
                                     substitute_binary_return_type(sup_ty, bcls, bmem),
@@ -3386,7 +3387,11 @@ fn infer_chain_type_ex_args(
                     return None;
                 }
             }
-            Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
+            Some(ResolvedTarget::BinarySymbol {
+                fqn,
+                member_name,
+                member_index,
+            }) => {
                 if let Some(mname) = member_name {
                     // Source-enum generated statics: `Enum.entries` is `List<Enum>`,
                     // `Enum.values()` is `Array<Enum>` (synthesized without bytecode).
@@ -3439,18 +3444,24 @@ fn infer_chain_type_ex_args(
                         continue;
                     }
                     if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
-                        if let Some(bmem) = bcls
-                            .members
-                            .iter()
-                            .find(|m| &*m.name == mname && !m.is_method())
-                            .or_else(|| bcls.members.iter().find(|m| &*m.name == mname))
+                        if let Some(bmem) =
+                            binary_member_for_inference(idx, &fqn, &mname, member_index)
                         {
                             let is_t_recv = bmem.receiver_type.as_deref() == Some("T");
+                            let inherited = binary_supertype_param_mapping(
+                                idx,
+                                file_id,
+                                enclosing,
+                                mode,
+                                &current_type,
+                                &bcls.fqn,
+                            );
                             let subbed = substitute_binary_return_type_ex(
                                 &current_type,
                                 bcls,
                                 bmem,
                                 is_t_recv,
+                                inherited.as_deref().unwrap_or(&[]),
                             );
                             // If a stdlib container step gives a sharper parameterized type than an
                             // erased `List`/`Any` binary signature, prefer `infer_stdlib_step`!
@@ -3503,7 +3514,7 @@ fn substitute_binary_return_type(
     bcls: &knav_binary::BinaryClass,
     bmem: &knav_binary::BinaryMember,
 ) -> TypeExpr {
-    substitute_binary_return_type_ex(recv, bcls, bmem, false)
+    substitute_binary_return_type_ex(recv, bcls, bmem, false, &[])
 }
 
 /// True when `seg` is invoked as a call (with parentheses) before `at_byte` in `file`.
@@ -3551,6 +3562,7 @@ fn binary_receiver_type_mapping(
     recv: &TypeExpr,
     bcls: &knav_binary::BinaryClass,
     bmem: &knav_binary::BinaryMember,
+    inherited: &[(String, String)],
 ) -> Vec<(String, String)> {
     let mut mapping: Vec<(String, String)> = Vec::new();
     let member_tps = bmem.type_params();
@@ -3576,6 +3588,15 @@ fn binary_receiver_type_mapping(
             }
         }
     } else {
+        // The supertype path (#263) already resolved the declaring class's type parameters
+        // from concrete arguments (`class MyAdapter : Adapter<MyVH>`), so it wins over the
+        // positional zip of the receiver's own arguments.
+        for (param, value) in inherited {
+            if member_tps.iter().any(|t| t.as_ref() == param.as_str()) {
+                continue;
+            }
+            insert(param, value);
+        }
         for (param, arg) in bcls.type_params.iter().zip(recv.args.iter()) {
             if member_tps.iter().any(|t| t.as_ref() == param.as_str()) {
                 continue;
@@ -3591,6 +3612,7 @@ fn substitute_binary_return_type_ex(
     bcls: &knav_binary::BinaryClass,
     bmem: &knav_binary::BinaryMember,
     is_t_receiver: bool,
+    inherited: &[(String, String)],
 ) -> TypeExpr {
     let member_name = bmem.name.as_ref();
     let parsed = TypeExpr::parse(&bmem.return_type);
@@ -3602,7 +3624,7 @@ fn substitute_binary_return_type_ex(
         }
         return out;
     }
-    let mapping = binary_receiver_type_mapping(recv, bcls, bmem);
+    let mapping = binary_receiver_type_mapping(recv, bcls, bmem, inherited);
     if mapping.iter().any(|(param, _)| param == sb) {
         return parsed.substitute(&mapping);
     }
@@ -3866,11 +3888,15 @@ fn occurrence_expr_type(
                 infer_decl_type_with_mode(idx, did, mode, depth + 1)
             }
         }
-        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
+        ResolvedTarget::BinarySymbol {
+            fqn,
+            member_name,
+            member_index,
+        } => {
             let cls = idx.binary.lookup_fqn(&fqn)?;
             match member_name.as_deref() {
                 Some(mn) => Some(TypeExpr::parse(
-                    &cls.members.iter().find(|m| &*m.name == mn)?.return_type,
+                    &binary_member_for_target(idx, &fqn, Some(mn), member_index)?.return_type,
                 )),
                 None => Some(TypeExpr::parse(&cls.fqn)),
             }
@@ -4093,14 +4119,11 @@ fn infer_root_segment_type(
             Some(ResolvedTarget::BinarySymbol {
                 fqn,
                 member_name: Some(mname),
-
-                ..}) => {
+                member_index,
+            }) => {
                 if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
-                    if let Some(bmem) = bcls
-                        .members
-                        .iter()
-                        .find(|m| &*m.name == mname && !m.is_method())
-                        .or_else(|| bcls.members.iter().find(|m| &*m.name == mname))
+                    if let Some(bmem) =
+                        binary_member_for_inference(idx, &fqn, &mname, member_index)
                     {
                         return Some((substitute_binary_return_type(&ext_ty, bcls, bmem), false));
                     }
@@ -4124,10 +4147,12 @@ fn infer_root_segment_type(
             Some(ResolvedTarget::BinarySymbol {
                 fqn,
                 member_name: Some(mname),
-
-                ..}) => {
+                member_index,
+            }) => {
                 if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
-                    if let Some(bmem) = bcls.members.iter().find(|m| &*m.name == mname) {
+                    if let Some(bmem) =
+                        binary_member_for_target(idx, &fqn, Some(&mname), member_index)
+                    {
                         return Some((substitute_binary_return_type(&recv_ty, bcls, bmem), false));
                     }
                 }
@@ -4153,16 +4178,29 @@ fn infer_root_segment_type(
             if let Some(ResolvedTarget::BinarySymbol {
                 fqn,
                 member_name: Some(mname),
-
-                ..}) = lookup_member_in_binary_type(idx, &bfqn, seg, true, true, false, None, &[])
+                member_index,
+            }) = lookup_member_in_binary_type(idx, &bfqn, seg, true, true, false, None, &[])
             {
                 if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
-                    if let Some(bmem) = bcls.members.iter().find(|m| &*m.name == mname) {
+                    if let Some(bmem) =
+                        binary_member_for_target(idx, &fqn, Some(&mname), member_index)
+                    {
+                        let recv_ty = TypeExpr::parse(&idx.decl(enc_type).fqn);
+                        let inherited = binary_supertype_param_mapping(
+                            idx,
+                            file_id,
+                            enclosing,
+                            mode,
+                            &recv_ty,
+                            &bcls.fqn,
+                        );
                         return Some((
-                            substitute_binary_return_type(
-                                &TypeExpr::parse(&idx.decl(enc_type).fqn),
+                            substitute_binary_return_type_ex(
+                                &recv_ty,
                                 bcls,
                                 bmem,
+                                false,
+                                inherited.as_deref().unwrap_or(&[]),
                             ),
                             false,
                         ));
@@ -4224,17 +4262,11 @@ fn infer_root_segment_type(
             ResolvedTarget::BinarySymbol {
                 fqn,
                 member_name: Some(mname),
-
-                ..} => {
-                if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
-                    if let Some(bmem) = bcls
-                        .members
-                        .iter()
-                        .find(|m| &*m.name == mname && !m.is_method())
-                        .or_else(|| bcls.members.iter().find(|m| &*m.name == mname))
-                    {
-                        return Some((TypeExpr::parse(&bmem.return_type), false));
-                    }
+                member_index,
+            } => {
+                if let Some(bmem) = binary_member_for_inference(idx, &fqn, &mname, member_index)
+                {
+                    return Some((TypeExpr::parse(&bmem.return_type), false));
                 }
             }
             _ => {}
@@ -4257,17 +4289,12 @@ fn infer_root_segment_type(
                 Some(ResolvedTarget::BinarySymbol {
                     fqn,
                     member_name: Some(mname),
-
-                    ..}) => {
-                    if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
-                        if let Some(bmem) = bcls
-                            .members
-                            .iter()
-                            .find(|m| &*m.name == mname && !m.is_method())
-                            .or_else(|| bcls.members.iter().find(|m| &*m.name == mname))
-                        {
-                            return Some((TypeExpr::parse(&bmem.return_type), false));
-                        }
+                    member_index,
+                }) => {
+                    if let Some(bmem) =
+                        binary_member_for_inference(idx, &fqn, &mname, member_index)
+                    {
+                        return Some((TypeExpr::parse(&bmem.return_type), false));
                     }
                 }
                 _ => {}
@@ -5075,13 +5102,13 @@ fn recover_supertype_args(flat: &[String], expected: usize) -> Vec<String> {
     flat[..expected].to_vec()
 }
 
-/// Direct workspace supertypes of `decl` together with their recovered top-level type
-/// arguments, in declaration order.
-fn direct_supertype_bindings(
+/// Direct supertypes of `decl` (workspace or binary) together with their recovered top-level
+/// type arguments, in declaration order.
+fn resolved_supertype_bindings(
     idx: &WorkspaceIndex,
     decl: DeclId,
     mode: ResolveMode,
-) -> Vec<(DeclId, Vec<String>)> {
+) -> Vec<(ResolvedTarget, Vec<String>)> {
     let d = idx.decl(decl);
     if d.supertypes.is_empty() {
         return Vec::new();
@@ -5144,32 +5171,55 @@ fn direct_supertype_bindings(
     }
     let mut out = Vec::new();
     for (base, flat) in groups {
-        let Some(ResolvedTarget::WorkspaceDecl(sup)) =
-            resolve_type_target_with_mode(idx, decl.file, &base, d.parent_idx, mode)
+        let Some(target) = resolve_type_target_with_mode(idx, decl.file, &base, d.parent_idx, mode)
         else {
             continue;
         };
-        if !idx.decl(sup).kind.is_type() {
-            continue;
-        }
-        let args = recover_supertype_args(&flat, idx.decl(sup).type_params.len());
-        out.push((sup, args));
+        let args = match &target {
+            ResolvedTarget::WorkspaceDecl(sup) => {
+                if !idx.decl(*sup).kind.is_type() {
+                    continue;
+                }
+                recover_supertype_args(&flat, idx.decl(*sup).type_params.len())
+            }
+            ResolvedTarget::BinarySymbol { fqn, .. } => {
+                let Some(bcls) = idx.binary.lookup_fqn(fqn) else {
+                    continue;
+                };
+                recover_supertype_args(&flat, bcls.type_params.len())
+            }
+            _ => continue,
+        };
+        out.push((target, args));
     }
     out
 }
 
-/// Map the type parameters of `target` (a member owner) to concrete arguments by walking
-/// `recv`'s own declaration and its supertype graph. This makes inherited generic member
-/// return types (`Leaf -> Mid<Marker> -> Root<Marker>`) and inner-class outer arguments
-/// (`Outer<Marker>.Inner`) substitutable.
-fn receiver_type_param_mapping(
+/// Direct workspace supertypes of `decl` together with their recovered top-level type
+/// arguments, in declaration order.
+fn direct_supertype_bindings(
+    idx: &WorkspaceIndex,
+    decl: DeclId,
+    mode: ResolveMode,
+) -> Vec<(DeclId, Vec<String>)> {
+    resolved_supertype_bindings(idx, decl, mode)
+        .into_iter()
+        .filter_map(|(target, args)| match target {
+            ResolvedTarget::WorkspaceDecl(sup) => Some((sup, args)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Seed mapping for a workspace receiver type: its own type arguments (plus enclosing
+/// outer-class arguments) bound to the declared type parameters.
+fn receiver_root_type_mapping(
     idx: &WorkspaceIndex,
     file_id: FileId,
     enclosing: Option<u32>,
     mode: ResolveMode,
     recv: &TypeExpr,
-    target: DeclId,
-) -> Option<Vec<(String, String)>> {
+) -> Option<(DeclId, Vec<(String, String)>)> {
     let expanded = expand_typealias(idx, file_id, recv, enclosing, mode, 0);
     let Some(ResolvedTarget::WorkspaceDecl(start)) =
         resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, mode)
@@ -5211,6 +5261,72 @@ fn receiver_type_param_mapping(
     for (tp, arg) in idx.decl(start).type_params.iter().zip(expanded.args.iter()) {
         set_type_param_mapping(&mut root_mapping, tp, arg.clone());
     }
+    Some((start, root_mapping))
+}
+
+/// Map the type parameters of a binary class to concrete arguments by walking the workspace
+/// supertype graph from `recv` (the #169 BFS, extended over binary supertypes):
+/// `class MyAdapter : Adapter<MyVH>()` binds `Adapter`'s `VH` to `MyVH`, so inherited member
+/// return types substitute instead of leaking the literal type parameter (#263).
+fn binary_supertype_param_mapping(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    recv: &TypeExpr,
+    target_fqn: &str,
+) -> Option<Vec<(String, String)>> {
+    let (start, root_mapping) = receiver_root_type_mapping(idx, file_id, enclosing, mode, recv)?;
+    let mut visited: rustc_hash::FxHashSet<DeclId> = rustc_hash::FxHashSet::default();
+    let mut queue = std::collections::VecDeque::from([(start, root_mapping)]);
+    while let Some((curr, mapping)) = queue.pop_front() {
+        if !visited.insert(curr) {
+            continue;
+        }
+        for (target, sup_args) in resolved_supertype_bindings(idx, curr, mode) {
+            match target {
+                ResolvedTarget::BinarySymbol { fqn, .. } => {
+                    if fqn != target_fqn {
+                        continue;
+                    }
+                    let Some(bcls) = idx.binary.lookup_fqn(&fqn) else {
+                        continue;
+                    };
+                    let mut next = mapping.clone();
+                    for (tp, arg) in bcls.type_params.iter().zip(sup_args.iter()) {
+                        let concrete = TypeExpr::parse(arg).substitute(&mapping).format();
+                        set_type_param_mapping(&mut next, tp, concrete);
+                    }
+                    return Some(next);
+                }
+                ResolvedTarget::WorkspaceDecl(sup) => {
+                    let mut next = mapping.clone();
+                    for (tp, arg) in idx.decl(sup).type_params.iter().zip(sup_args.iter()) {
+                        let concrete = TypeExpr::parse(arg).substitute(&mapping).format();
+                        set_type_param_mapping(&mut next, tp, concrete);
+                    }
+                    queue.push_back((sup, next));
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// Map the type parameters of `target` (a member owner) to concrete arguments by walking
+/// `recv`'s own declaration and its supertype graph. This makes inherited generic member
+/// return types (`Leaf -> Mid<Marker> -> Root<Marker>`) and inner-class outer arguments
+/// (`Outer<Marker>.Inner`) substitutable.
+fn receiver_type_param_mapping(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    recv: &TypeExpr,
+    target: DeclId,
+) -> Option<Vec<(String, String)>> {
+    let (start, root_mapping) = receiver_root_type_mapping(idx, file_id, enclosing, mode, recv)?;
 
     let mut visited: rustc_hash::FxHashSet<DeclId> = rustc_hash::FxHashSet::default();
     let mut queue = std::collections::VecDeque::from([(start, root_mapping)]);
@@ -6185,6 +6301,28 @@ fn binary_member_for_target<'a>(
     }
     let name = member_name?;
     cls.members.iter().find(|m| m.name.as_ref() == name)
+}
+
+/// Binary member behind an inference site (#262): `member_index` is the overload resolution
+/// actually picked, so it must win over a name-only scan. Name-only targets keep the
+/// historical property-first fallback (a Kotlin `@Metadata` property beats a same-named
+/// JVM accessor method).
+fn binary_member_for_inference<'a>(
+    idx: &'a WorkspaceIndex,
+    fqn: &str,
+    member_name: &str,
+    member_index: Option<u32>,
+) -> Option<&'a knav_binary::BinaryMember> {
+    let cls = idx.binary.lookup_fqn(fqn)?;
+    if let Some(m) = member_index.and_then(|i| cls.members.get(i as usize))
+        && m.name.as_ref() == member_name
+    {
+        return Some(m);
+    }
+    cls.members
+        .iter()
+        .find(|m| m.name.as_ref() == member_name && !m.is_method())
+        .or_else(|| cls.members.iter().find(|m| m.name.as_ref() == member_name))
 }
 
 /// Build a binary member target that keeps the selected overload's identity.
@@ -7467,11 +7605,9 @@ fn binary_member_receiver_type(
     idx: &WorkspaceIndex,
     fqn: &str,
     member_name: &str,
+    member_index: Option<u32>,
 ) -> Option<String> {
-    let bcls = idx.binary.lookup_fqn(fqn)?;
-    bcls.members
-        .iter()
-        .find(|m| &*m.name == member_name)
+    binary_member_for_target(idx, fqn, Some(member_name), member_index)
         .and_then(|m| m.receiver_type.as_ref().map(|r| r.to_string()))
 }
 
@@ -7558,15 +7694,15 @@ fn unqualified_target_in_scope(
         ResolvedTarget::BinarySymbol {
             fqn,
             member_name: Some(mn),
-
-            ..} => unqualified_extension_visible_from(
+            member_index,
+        } => unqualified_extension_visible_from(
             idx,
             file_id,
             occ.enclosing_decl,
             occ.span.start_byte,
             mode,
             file_id,
-            binary_member_receiver_type(idx, fqn, mn).as_deref(),
+            binary_member_receiver_type(idx, fqn, mn, *member_index).as_deref(),
             implicit_receivers,
         ),
         _ => true,

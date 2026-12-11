@@ -6678,6 +6678,95 @@ fun useAlias(x: RowScopeAlias) {
         }
     }
 
+    /// #262: the inferred type of a binary member call must be the return type of the
+    /// overload resolution actually picked (`member_index`), not the first same-named member.
+    /// `pick` is a member extension listed before the regular `pick(): Int`, so the name-only
+    /// re-lookup would wrongly infer `String`.
+    #[test]
+    fn binary_member_return_type_uses_resolved_overload_identity() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+
+fun probe(h: p.Holder) {
+    val v = h.pick()
+    v.inc()
+}
+"#,
+        )]);
+        let holder = mk_binary_class(
+            "p.Holder",
+            BinaryClassKind::Class,
+            vec![
+                // Member extension (`Holder.pick`) listed first: never a regular member of
+                // `Holder`, so lookup skips it and selects the `pick(): Int` below.
+                mk_binary_member("pick", true, Some("p.Holder"), &[], &[], "kotlin.String"),
+                mk_binary_member("pick", true, None, &[], &[], "kotlin.Int"),
+            ],
+        );
+        let int = mk_binary_class(
+            "kotlin.Int",
+            BinaryClassKind::Class,
+            vec![mk_binary_member("inc", true, None, &[], &[], "kotlin.Int")],
+        );
+        add_binary_classes(&mut idx, vec![holder, int]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        let ty = local_type(&idx, fid, "v").expect("v inferred");
+        assert_eq!(ty.simple_base(), "Int", "v must be Int: {}", ty.format());
+    }
+
+    /// #263: a workspace class extending a generic binary supertype
+    /// (`class Strings : Box<String>()`) must bind the supertype's type parameters along the
+    /// supertype path before substituting an inherited member's return type (`Box.get(): T`).
+    #[test]
+    fn workspace_subclass_binds_binary_supertype_type_arguments() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+
+class Strings : com.lib.Box<String>() {
+    fun probeInherited() {
+        val u = get(0)
+        u.length
+    }
+}
+
+fun probe(s: Strings) {
+    val v = s.get(0)
+    v.length
+}
+"#,
+        )]);
+        let mut box_ = mk_binary_class(
+            "com.lib.Box",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "get",
+                true,
+                None,
+                &[("index", "kotlin.Int")],
+                &[],
+                "T",
+            )],
+        );
+        box_.type_params = vec!["T".to_string()];
+        let string = mk_binary_class(
+            "kotlin.String",
+            BinaryClassKind::Class,
+            vec![mk_binary_member("length", false, None, &[], &[], "kotlin.Int")],
+        );
+        add_binary_classes(&mut idx, vec![box_, string]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        let ty = local_type(&idx, fid, "v").expect("v inferred");
+        assert_eq!(ty.simple_base(), "String", "v must be String: {}", ty.format());
+        let uty = local_type(&idx, fid, "u").expect("u inferred");
+        assert_eq!(uty.simple_base(), "String", "u must be String: {}", uty.format());
+    }
+
     /// #236: binary member return types must substitute EVERY receiver type argument,
     /// not just the single-argument heuristic (`Pair.first`, `Map.Entry.value`,
     /// `Map.getValue`, `Function2.invoke`).
