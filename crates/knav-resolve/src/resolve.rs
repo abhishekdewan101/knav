@@ -3134,6 +3134,8 @@ pub(crate) fn infer_chain_type_ex(
         return None;
     }
 
+    let file = idx.file(file_id);
+
     // Multi-supertype `super.prop.bar()` support: check ALL supertypes (and parent EnumClass) for `chain[1]`!
     let (mut current_type, mut is_type_ref, start_idx) = if chain[0] == "super" && chain.len() >= 2
     {
@@ -3218,13 +3220,21 @@ pub(crate) fn infer_chain_type_ex(
         let (t, tr) = resolved_step?;
         (t, tr, 2usize)
     } else {
-        let (root_seg, root_is_call) = match chain[0].strip_suffix("()") {
+        let (root_seg, root_suffix_call) = match chain[0].strip_suffix("()") {
             Some(s) => (s, true),
             None => (chain[0].as_str(), false),
         };
+        // A lowercase call (`mapper(...)`, `f()`) is not marked with a `()` suffix in the
+        // qualifier chain, so recover call-ness from the call occurrence before `at_byte`.
+        let root_is_call = root_suffix_call || segment_is_call_before(file, root_seg, at_byte);
         let (t, tr) =
             infer_root_segment_type(idx, file_id, root_seg, at_byte, enclosing, mode, depth + 1)?;
         let mut t = t;
+        if root_is_call {
+            if let Some(ret) = call_result_type(&t) {
+                t = ret;
+            }
+        }
         // A generic call (`staticCompositionLocalOf { BackgroundTheme() }`, `localOf(Thing())`,
         // `pairOf(Thing(), Other())`) leaves its type parameters unbound when only the return type
         // is known. Bind them from the argument expressions when each argument is a single
@@ -3246,11 +3256,27 @@ pub(crate) fn infer_chain_type_ex(
         (t, tr && !root_is_call, 1usize)
     };
 
+    let mut prev_seg_was_call = if start_idx >= 1 {
+        let prev_raw = &chain[start_idx - 1];
+        let prev_seg = prev_raw.strip_suffix("()").unwrap_or(prev_raw);
+        prev_raw.ends_with("()") || segment_is_call_before(file, prev_seg, at_byte)
+    } else {
+        false
+    };
     for raw_seg in &chain[start_idx..] {
-        let (seg, seg_is_call) = match raw_seg.strip_suffix("()") {
+        // A call on a function-typed value yields the function's return type (#229):
+        // `mapper(...).await()` must look `await` up on `QueryResult`, not on `FunctionN`.
+        if prev_seg_was_call {
+            if let Some(ret) = call_result_type(&current_type) {
+                current_type = ret;
+            }
+        }
+        let (seg, seg_suffix_call) = match raw_seg.strip_suffix("()") {
             Some(s) => (s, true),
             None => (raw_seg.as_str(), false),
         };
+        let seg_is_call = seg_suffix_call || segment_is_call_before(file, seg, at_byte);
+        prev_seg_was_call = seg_is_call;
         // Elvis sentinel emitted by the syntax extractor: `nullable ?: fallback` is non-null.
         if seg == "?:" {
             current_type.nullable = false;
@@ -3439,6 +3465,38 @@ pub(crate) fn infer_chain_type_ex(
 
 fn substitute_binary_return_type(recv: &TypeExpr, member_name: &str, raw_ret: &str) -> TypeExpr {
     substitute_binary_return_type_ex(recv, member_name, raw_ret, false)
+}
+
+/// True when `seg` is invoked as a call (with parentheses) before `at_byte` in `file`.
+/// The qualifier chain only marks constructor-like calls with a `()` suffix, so lowercase
+/// calls (`mapper(...)`, `f()`) need this occurrence-based check.
+fn segment_is_call_before(file: &knav_index::IndexedFile, seg: &str, at_byte: u32) -> bool {
+    // Only the CLOSEST preceding occurrence of `seg` describes this chain segment: an
+    // unrelated earlier `Token()` call must not make `Token.create()` look like a call on
+    // a value (which would drop the type-qualifier/companion handling).
+    file.summary
+        .occurrences
+        .iter()
+        .filter(|o| {
+            o.name == seg && o.span.start_byte < at_byte && o.span.end_byte <= at_byte
+        })
+        .max_by_key(|o| o.span.start_byte)
+        .is_some_and(|o| {
+            matches!(o.kind, OccKind::Call | OccKind::MemberCall) && o.arg_count.is_some()
+        })
+}
+
+/// Return type of a function-typed value (`() -> Box`, `(A) -> B`, `FunctionN<..., R>`).
+fn call_result_type(t: &TypeExpr) -> Option<TypeExpr> {
+    if let Some(ret) = t.function_return_type() {
+        return Some(ret);
+    }
+    let base = t.simple_base();
+    let suffix = base.strip_prefix("Function")?;
+    if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) {
+        return t.args.last().map(|a| TypeExpr::parse(a));
+    }
+    None
 }
 
 fn substitute_binary_return_type_ex(
@@ -5450,7 +5508,7 @@ fn lookup_member_in_workspace_type_ex(
     let is_getter_name = to_java_is_getter(member_name);
     let accessor_props = java_accessor_property_names(member_name);
 
-    let mut best_exact: Option<(u32, usize, DeclId)> = None;
+    let mut best_exact: Option<(u32, u32, u32, usize, DeclId)> = None;
     let mut best_getter: Option<(usize, DeclId)> = None;
 
     while let Some((curr, depth)) = queue.pop_front() {
@@ -5535,11 +5593,16 @@ fn lookup_member_in_workspace_type_ex(
         }
         if let Some(best) = pick_best_decl(idx, from_file, &exact_matches, arg_count, arg_hints) {
             let pen = arg_count_penalty(idx.decl(best), arg_count);
-            if pen == 0 {
-                return Some(best);
-            }
-            if best_exact.map_or(true, |(bp, bd, _)| (pen, depth) < (bp, bd)) {
-                best_exact = Some((pen, depth, best));
+            let type_pen = arg_type_penalty(idx, from_file, best.file, idx.decl(best), arg_hints);
+            // Collect exact-arity candidates across the WHOLE supertype BFS instead of
+            // returning from the first class: a subclass member with matching arity must not
+            // shadow an inherited overload that is the only applicable one (#230). Arity stays
+            // dominant, then argument types, then BFS depth (#173 keeps deeper exact arity over
+            // a nearer arity mismatch).
+            let defaults = arity_default_penalty(idx.decl(best), arg_count);
+            let cand = (pen, type_pen, defaults, depth, best);
+            if best_exact.as_ref().is_none_or(|b| cand < *b) {
+                best_exact = Some(cand);
             }
         }
         if best_getter.is_none() {
@@ -5602,11 +5665,12 @@ fn lookup_member_in_workspace_type_ex(
                 if let Some(best) = pick_best_decl(idx, from_file, &comp_exact, arg_count, arg_hints)
                 {
                     let pen = arg_count_penalty(idx.decl(best), arg_count);
-                    if pen == 0 {
-                        return Some(best);
-                    }
-                    if best_exact.map_or(true, |(bp, bd, _)| (pen, depth) < (bp, bd)) {
-                        best_exact = Some((pen, depth, best));
+                    let type_pen =
+                        arg_type_penalty(idx, from_file, best.file, idx.decl(best), arg_hints);
+                    let defaults = arity_default_penalty(idx.decl(best), arg_count);
+                    let cand = (pen, type_pen, defaults, depth, best);
+                    if best_exact.as_ref().is_none_or(|b| cand < *b) {
+                        best_exact = Some(cand);
                     }
                 }
                 if best_getter.is_none() {
@@ -5674,7 +5738,7 @@ fn lookup_member_in_workspace_type_ex(
         }
     }
     best_exact
-        .map(|(_, _, d)| d)
+        .map(|(_, _, _, _, d)| d)
         .or_else(|| best_getter.map(|(_, d)| d))
 }
 
@@ -5738,6 +5802,19 @@ fn binary_arity_penalty(m: &knav_binary::BinaryMember, arg_count: Option<u16>) -
         return 1;
     }
     0
+}
+
+/// Secondary arity score: how many parameters are filled by defaults (#231). Kotlin prefers
+/// the candidate that needs no default arguments over an otherwise equal overload.
+fn binary_default_penalty(m: &knav_binary::BinaryMember, arg_count: Option<u16>) -> u32 {
+    let Some(ac) = arg_count else {
+        return 0;
+    };
+    let ac = ac as usize;
+    if !m.accepts_arg_count(ac) || m.vararg_index().is_some() {
+        return 0;
+    }
+    m.param_types().len().saturating_sub(ac) as u32
 }
 
 /// Arity penalty of a resolved binary member target (`0` for non-member targets or unknown arity).
@@ -5863,13 +5940,17 @@ fn lookup_member_in_binary_type(
     let getter = to_java_getter(member_name);
     let is_getter = to_java_is_getter(member_name);
     let mut visited = FxHashSet::default();
-    let mut queue = std::collections::VecDeque::from([start_fqn.to_string()]);
+    let mut queue = std::collections::VecDeque::from([(start_fqn.to_string(), 0usize)]);
     // Exact arity always beats a nearer class (#173): keep the best mismatched member as a
     // fallback and keep walking `super_fqn` / interfaces until an exact-arity overload is found.
     let mut fallback_member: Option<(u32, ResolvedTarget)> = None;
     let mut fallback_getter: Option<(u32, ResolvedTarget)> = None;
+    // Exact-arity candidates are ranked jointly across the whole BFS: arity, then argument
+    // types, then depth. A nearer subclass member must not shadow an applicable inherited
+    // overload (#230).
+    let mut best_exact: Option<(u32, u32, usize, bool, String, String)> = None;
 
-    while let Some(fqn) = queue.pop_front() {
+    while let Some((fqn, depth)) = queue.pop_front() {
         if !visited.insert(fqn.clone()) {
             continue;
         }
@@ -5905,13 +5986,24 @@ fn lookup_member_in_binary_type(
                     && binary_arity_penalty(m, arg_count) == 0
             })
             .min_by_key(|m| {
-                (m.is_method(), binary_arg_type_penalty(idx, m, arg_hints))
+                (
+                    m.is_method(),
+                    binary_default_penalty(m, arg_count),
+                    binary_arg_type_penalty(idx, m, arg_hints),
+                )
             })
         {
-            return Some(ResolvedTarget::BinarySymbol {
-                fqn: cls.fqn.clone(),
-                member_name: Some(m.name.to_string()),
-            });
+            let cand = (
+                binary_arg_type_penalty(idx, m, arg_hints),
+                binary_default_penalty(m, arg_count),
+                depth,
+                m.is_method(),
+                cls.fqn.clone(),
+                m.name.to_string(),
+            );
+            if best_exact.as_ref().is_none_or(|b| cand < *b) {
+                best_exact = Some(cand);
+            }
         }
         let best_member = cls
             .members
@@ -5920,6 +6012,7 @@ fn lookup_member_in_binary_type(
             .min_by_key(|m| {
                 (
                     binary_arity_penalty(m, arg_count),
+                    binary_default_penalty(m, arg_count),
                     m.is_method(),
                     binary_arg_type_penalty(idx, m, arg_hints),
                 )
@@ -5946,6 +6039,7 @@ fn lookup_member_in_binary_type(
                 .min_by_key(|m| {
                     (
                         binary_arity_penalty(m, arg_count),
+                        binary_default_penalty(m, arg_count),
                         m.is_method(),
                         binary_arg_type_penalty(idx, m, arg_hints),
                     )
@@ -5957,7 +6051,7 @@ fn lookup_member_in_binary_type(
                 };
                 let penalty = binary_arity_penalty(m, arg_count);
                 // A same-named member on an equal-or-nearer class keeps priority over the getter.
-                if penalty == 0 && fallback_member.is_none() {
+                if penalty == 0 && fallback_member.is_none() && best_exact.is_none() {
                     return Some(target);
                 }
                 if fallback_getter.as_ref().is_none_or(|(p, _)| penalty < *p) {
@@ -5970,18 +6064,22 @@ fn lookup_member_in_binary_type(
         if include_companion && !fqn.ends_with(".Companion") && (!static_only || fqn == start_fqn) {
             let comp_fqn = format!("{fqn}.Companion");
             if idx.binary.lookup_fqn(&comp_fqn).is_some() {
-                queue.push_back(comp_fqn);
+                queue.push_back((comp_fqn, depth + 1));
             }
         }
         if let Some(ref s) = cls.super_fqn {
-            queue.push_back(s.clone());
+            queue.push_back((s.clone(), depth + 1));
         }
         for i in &cls.interfaces {
-            queue.push_back(i.clone());
+            queue.push_back((i.clone(), depth + 1));
         }
     }
-    fallback_member
-        .map(|(_, t)| t)
+    best_exact
+        .map(|(_, _, _, _, fqn, name)| ResolvedTarget::BinarySymbol {
+            fqn,
+            member_name: Some(name),
+        })
+        .or(fallback_member.map(|(_, t)| t))
         .or_else(|| fallback_getter.map(|(_, t)| t))
 }
 
@@ -6368,6 +6466,7 @@ fn resolve_extension_by_name(
         let same_pkg = df.summary.package == file.summary.package;
         let vis_rank = idx.project.module_rank(file.module_id, df.module_id);
         let arity_penalty = arg_count_penalty(decl, arg_count);
+        let defaults_penalty = arity_default_penalty(decl, arg_count);
         // A call `c.isDark()` is never satisfied by a non-callable extension property when a
         // same-named extension function is available.
         let callable_rank = if arg_count.is_some() {
@@ -6386,9 +6485,10 @@ fn resolve_extension_by_name(
             callable_rank,
             !imported,
             !same_pkg,
-            vis_rank,
             arity_penalty,
+            defaults_penalty,
             arg_type_penalty(idx, file.id, d.file, decl, arg_hints),
+            vis_rank,
         )
     });
 
@@ -8041,6 +8141,7 @@ fn pick_best_decl(
         let source_set_rank = source_set_rank(from, f);
         let gen_rank = if f.is_generated { 1 } else { 0 };
         let arity = arg_count_penalty(d, arg_count);
+        let defaults = arity_default_penalty(d, arg_count);
         let type_penalty = arg_type_penalty(idx, from_file, did.file, d, arg_hints);
         // Call syntax prefers actual callables over a same-named non-callable property
         // (`foo()` must bind `fun foo()`, never `val foo`).
@@ -8058,6 +8159,7 @@ fn pick_best_decl(
         // hash-map / insertion order.
         (
             arity,
+            defaults,
             type_penalty,
             kind_rank,
             mod_rank,
@@ -8274,39 +8376,74 @@ fn hint_param_penalty(
                 2
             }
         }
-        ArgTypeHint::Type(h) => {
-            // Function types / generics we cannot evaluate: stay neutral.
-            if param.contains("->") || (param.starts_with('(') && param.contains(')')) {
-                return 1;
+        ArgTypeHint::Type(h) => hint_type_penalty(ctx, h, param, type_params),
+        ArgTypeHint::Chain { segments, at_byte } => {
+            // Navigation (`h.name`) and call results (`nameOf()`) need the index-aware chain
+            // inference; `Unknown` (no context / unresolved) stays neutral (#232).
+            let Some(ctx) = ctx else { return 1 };
+            let Some(hf) = ctx.hint_file else { return 1 };
+            let file = ctx.idx.file(hf);
+            let enclosing = file
+                .summary
+                .decls
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.full_span.contains_byte(*at_byte))
+                .min_by_key(|(_, d)| d.full_span.len())
+                .map(|(i, _)| i as u32);
+            match infer_chain_type_ex(
+                ctx.idx,
+                hf,
+                segments,
+                *at_byte,
+                enclosing,
+                ResolveMode::Lenient,
+                0,
+            ) {
+                Some((t, _)) => hint_type_penalty(Some(ctx), &t.format(), param, type_params),
+                None => 1,
             }
-            if type_params.iter().any(|t| t == ps) {
-                return 1;
-            }
-            let hs = simple_type_name(h);
-            if hs == ps {
-                return 0;
-            }
-            // `Any` accepts everything, but is the least specific parameter: a real
-            // supertype match below must outrank it.
-            if ps == "Any" {
-                return 1;
-            }
-            // Integer literals can be typed as a wider numeric type when expected.
-            if hs == "Int" && matches!(ps, "Long" | "Short" | "Byte" | "Double" | "Float") {
-                return 1;
-            }
-            if hs == "Double" && ps == "Float" {
-                return 1;
-            }
-            if ps == "Number" && is_numeric_type(hs) {
-                return 0;
-            }
-            if hint_is_subtype(ctx, h, param) {
-                return 0;
-            }
-            2
         }
     }
+}
+
+fn hint_type_penalty(
+    ctx: Option<&HintCtx<'_>>,
+    h: &str,
+    param: &str,
+    type_params: &[String],
+) -> u32 {
+    let ps = simple_type_name(param);
+    // Function types / generics we cannot evaluate: stay neutral.
+    if param.contains("->") || (param.starts_with('(') && param.contains(')')) {
+        return 1;
+    }
+    if type_params.iter().any(|t| t == ps) {
+        return 1;
+    }
+    let hs = simple_type_name(h);
+    if hs == ps {
+        return 0;
+    }
+    // `Any` accepts everything, but is the least specific parameter: a real
+    // supertype match below must outrank it.
+    if ps == "Any" {
+        return 1;
+    }
+    // Integer literals can be typed as a wider numeric type when expected.
+    if hs == "Int" && matches!(ps, "Long" | "Short" | "Byte" | "Double" | "Float") {
+        return 1;
+    }
+    if hs == "Double" && ps == "Float" {
+        return 1;
+    }
+    if ps == "Number" && is_numeric_type(hs) {
+        return 0;
+    }
+    if hint_is_subtype(ctx, h, param) {
+        return 0;
+    }
+    2
 }
 
 fn arg_type_penalty(
@@ -8459,6 +8596,16 @@ fn arg_count_penalty(d: &DeclSummary, arg_count: Option<u16>) -> u32 {
     } else {
         (argc as i32 - max_p as i32).unsigned_abs() + 1
     }
+}
+
+/// Secondary arity score: how many parameters are filled by defaults (#231). Kotlin prefers
+/// the candidate that needs no default arguments over an otherwise equal overload.
+fn arity_default_penalty(d: &DeclSummary, arg_count: Option<u16>) -> u32 {
+    let Some(argc) = arg_count else { return 0 };
+    if arg_count_penalty(d, arg_count) != 0 || d.params.iter().any(|p| p.is_vararg) {
+        return 0;
+    }
+    (d.params.len() as u16).saturating_sub(argc) as u32
 }
 
 /// Inverse of `to_java_getter`/`to_java_is_getter` for Java call sites of Kotlin properties:

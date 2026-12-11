@@ -2221,6 +2221,207 @@ fun f() {
         }
     }
 
+    /// #229: calling a function-typed value must yield its return type, so member access on
+    /// the call result (`f().get()`, `g(1).get()`) resolves on the returned type.
+    #[test]
+    fn call_result_of_function_typed_value_uses_return_type() {
+        let src = r#"package p
+
+class Box { fun get(): Int = 1 }
+
+fun use(f: () -> Box) {
+    f().get()
+}
+
+fun useVal() {
+    val g: (Int) -> Box = TODO()
+    g(1).get()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for nth in [1usize, 2] {
+            match resolve_nth(&idx, fid, "get", nth) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, "p.Box.get", "get occurrence {nth}");
+                }
+                other => panic!("expected p.Box.get for occurrence {nth}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #230: an exact-arity subclass member must not shadow an inherited overload that is the
+    /// only applicable one for the argument types (`Sub.greet(String)` vs `Base.greet(Int)`).
+    #[test]
+    fn subclass_member_does_not_shadow_applicable_inherited_overload() {
+        let src = r#"package p
+
+open class Base {
+    fun greet(x: Int) = 1
+}
+
+class Sub : Base() {
+    fun greet(s: String) = 2
+}
+
+fun probe(sub: Sub) {
+    sub.greet(1)
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "greet", 2) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Base.greet")
+            }
+            other => panic!("expected p.Base.greet, got {other:?}"),
+        }
+    }
+
+    /// #231: an overload that needs no default arguments is more specific than one that does,
+    /// so `set("a")` binds `set(k: String)` instead of declaration order.
+    #[test]
+    fn exact_arity_overload_beats_default_argument_overload() {
+        let src = r#"package p
+
+class D {
+    fun set(k: String, v: Int = 0) = 0
+    fun set(k: String) = 1
+}
+
+fun greetTie(name: String, punctuation: String = "!") = 0
+fun greetTie(name: String) = 1
+
+fun probe(d: D) {
+    d.set("a")
+    greetTie("hi")
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for name in ["set", "greetTie"] {
+            match resolve_nth(&idx, fid, name, 2) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                    idx.decl(did).params.len(),
+                    1,
+                    "{name} must bind the no-default overload, got {}",
+                    idx.decl(did).fqn
+                ),
+                other => panic!("expected workspace {name} overload, got {other:?}"),
+            }
+        }
+    }
+
+    /// #232: argument-type hints must cover navigation expressions (`h.name`) and call results
+    /// (`nameOf()`), not just literals, locals and constructors.
+    #[test]
+    fn argument_hints_cover_navigation_and_call_results() {
+        let src = r#"package p
+
+class Holder { val name: String = "" }
+
+fun take(v: Int) = 0
+fun take(v: String) = 1
+
+fun nameOf(): String = ""
+
+fun probe(h: Holder) {
+    take(h.name)
+    take(nameOf())
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for nth in [2usize, 3] {
+            match resolve_nth(&idx, fid, "take", nth) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                    idx.decl(did)
+                        .params
+                        .first()
+                        .and_then(|p| p.type_ref.as_deref()),
+                    Some("String"),
+                    "take occurrence {nth} must bind take(v: String), got {}",
+                    idx.decl(did).fqn
+                ),
+                other => panic!("expected workspace take overload, got {other:?}"),
+            }
+        }
+    }
+
+    /// #233: argument-type applicability must outrank module distance when ranking extensions,
+    /// otherwise a nearer but type-inapplicable extension wins.
+    #[test]
+    fn extension_ranking_prefers_argument_type_over_module_distance() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":app", ":ui-common", ":ui-widgets")"#,
+        )
+        .unwrap();
+        for m in ["app", "ui-common", "ui-widgets"] {
+            std::fs::create_dir_all(root.join(m).join("src/main/kotlin/ui")).unwrap();
+            std::fs::write(root.join(m).join("build.gradle.kts"), "").unwrap();
+        }
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            "dependencies { implementation(project(\":ui-common\")) }",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("ui-common/build.gradle.kts"),
+            "dependencies { api(project(\":ui-widgets\")) }",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("ui-common/src/main/kotlin/ui/Common.kt"),
+            "package ui\n\nopen class Ctx\nfun Ctx.toast(message: String) {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("ui-widgets/src/main/kotlin/ui/Widgets.kt"),
+            "package ui\n\nfun Ctx.toast(resId: Int) {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/kotlin/ui/App.kt"),
+            "package ui\n\nimport ui.*\n\nfun show(ctx: Ctx) {\n    ctx.toast(1)\n}\n",
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx
+            .file_id_for_path(&root.join("app/src/main/kotlin/ui/App.kt"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "toast", 0) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                idx.decl(did)
+                    .params
+                    .first()
+                    .and_then(|p| p.type_ref.as_deref()),
+                Some("Int"),
+                "Int argument must pick toast(resId: Int), got {}",
+                idx.decl(did).fqn
+            ),
+            other => panic!("expected toast extension, got {other:?}"),
+        }
+    }
+
     /// #149: same-arity binary facade overloads (`maxOf(1L, 2L)`) and member overloads
     /// (`String.substring(1)`) must be chosen by argument expression types.
     #[test]

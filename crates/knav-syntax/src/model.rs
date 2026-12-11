@@ -1051,6 +1051,9 @@ pub enum ArgTypeHint {
     Type(String),
     /// The `null` literal: only compatible with nullable parameters.
     Null,
+    /// Receiver chain of a navigation or call argument expression (`h.name`, `nameOf()`),
+    /// resolved against the workspace index by `knav-resolve`. `at_byte` is the expression end.
+    Chain { segments: Vec<String>, at_byte: u32 },
     /// Unrecognized expression (lambda, arbitrary call, receiver chain, ...).
     Unknown,
     /// Named argument `name = expr`: the hint belongs to the parameter called `name`,

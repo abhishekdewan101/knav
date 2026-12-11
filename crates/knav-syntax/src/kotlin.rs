@@ -3622,7 +3622,24 @@ impl<'a> KtCtx<'a> {
                 if last.chars().next().is_some_and(|c| c.is_uppercase()) {
                     ArgTypeHint::Type(strip_type_args(last).to_string())
                 } else {
+                    // Non-constructor call result (`nameOf()`, `h.name()`): let the resolver
+                    // infer the return type from the chain (#232).
+                    ArgTypeHint::Chain {
+                        segments: chain,
+                        at_byte: node.end_byte() as u32,
+                    }
+                }
+            }
+            "navigation_expression" | "directly_assignable_expression" => {
+                let chain = self.extract_chain_segments(node).unwrap_or_default();
+                if chain.is_empty() {
                     ArgTypeHint::Unknown
+                } else {
+                    // Member access (`h.name`): only the index-aware resolver knows the type.
+                    ArgTypeHint::Chain {
+                        segments: chain,
+                        at_byte: node.end_byte() as u32,
+                    }
                 }
             }
             _ => ArgTypeHint::Unknown,
