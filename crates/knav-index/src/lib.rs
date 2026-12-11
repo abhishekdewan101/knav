@@ -109,7 +109,9 @@ struct WorkspaceFileCacheRef<'a> {
 // v28: `ArgTypeHint::Chain` carries navigation/call argument chains for index-aware
 //      argument-type hints (#232).
 // v30: KDoc keeps paragraph/code-block structure and supports `///` line KDoc (#247).
-const WORKSPACE_CACHE_VERSION: u32 = 30;
+// v31: `ArgTypeHint::Lambda` records lambda literals (and their explicit arity) so a
+//      function-typed overload outranks a value overload (#254).
+const WORKSPACE_CACHE_VERSION: u32 = 31;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.

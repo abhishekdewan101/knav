@@ -3615,11 +3615,35 @@ impl<'a> KtCtx<'a> {
                         }
                     }
                 }
-                "lambda_literal" | "annotated_lambda" => out.push(ArgTypeHint::Unknown),
+                "lambda_literal" | "annotated_lambda" => out.push(ArgTypeHint::Lambda {
+                    arity: self.lambda_arity(ch),
+                }),
                 _ => {}
             }
         }
         out
+    }
+
+    /// Explicit parameter count of a lambda literal, or `None` when it has no parameter list
+    /// (the implicit `it` form adapts to either zero or one parameter, so it stays unknown).
+    fn lambda_arity(&self, node: Node) -> Option<usize> {
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "lambda_parameters" {
+                let mut pc = ch.walk();
+                let count = ch
+                    .children(&mut pc)
+                    .filter(|p| {
+                        matches!(p.kind(), "variable_declaration" | "multi_variable_declaration")
+                    })
+                    .count();
+                return Some(count);
+            }
+            if ch.kind() == "lambda_literal" {
+                return self.lambda_arity(ch);
+            }
+        }
+        None
     }
 
     fn infer_value_argument_hint(&self, arg: Node) -> ArgTypeHint {

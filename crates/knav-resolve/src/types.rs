@@ -529,7 +529,7 @@ fn strip_variance(s: &str) -> &str {
         .trim()
 }
 
-fn split_top_level_args(s: &str) -> Vec<String> {
+pub(crate) fn split_top_level_args(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth_angle = 0i32;
     let mut depth_paren = 0i32;
@@ -559,7 +559,7 @@ fn split_top_level_args(s: &str) -> Vec<String> {
     out
 }
 
-fn find_matching_angle(s: &str, open_idx: usize) -> Option<usize> {
+pub(crate) fn find_matching_angle(s: &str, open_idx: usize) -> Option<usize> {
     let mut depth = 0i32;
     let mut prev = '\0';
     for (i, ch) in s[open_idx..].char_indices() {

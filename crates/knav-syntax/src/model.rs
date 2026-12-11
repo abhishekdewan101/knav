@@ -1054,8 +1054,11 @@ pub enum ArgTypeHint {
     /// Receiver chain of a navigation or call argument expression (`h.name`, `nameOf()`),
     /// resolved against the workspace index by `knav-resolve`. `at_byte` is the expression end.
     Chain { segments: Vec<String>, at_byte: u32 },
-    /// Unrecognized expression (lambda, arbitrary call, receiver chain, ...).
+    /// Unrecognized expression (arbitrary call, receiver chain, ...).
     Unknown,
+    /// Lambda literal (`{ ... }` / `x -> ...`): applicable only to function-typed parameters.
+    /// `arity` is the explicit parameter count when the syntax declares one.
+    Lambda { arity: Option<usize> },
     /// Named argument `name = expr`: the hint belongs to the parameter called `name`,
     /// never to the next positional slot.
     Named(String, Box<ArgTypeHint>),
