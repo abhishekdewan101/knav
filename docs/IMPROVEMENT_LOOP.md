@@ -283,3 +283,12 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   bounded hot path), #252 (label family driven by posting lists), #243 (compiler roots
   with a narrow filter after diagnosing why metro dropped). All 13 roots pass gate +
   ratchet with the perf ratchet enabled; NIA 87.52 unchanged (no baseline gain to lock).
+
+- 2026-12-11 (iteration 24 DONE, improvements-v27): fresh 4-area sweep filed #259-#269. Merged
+  #259/#260/#261 (file-facade references incl. cursor occurrence, binary member import aliases,
+  typealias function-type label family), #262/#263 (binary overload identity via member_index in
+  every inference lookup; supertype type-arg substitution for inherited binary generics), #266/#268
+  (not_nullable_type extraction everywhere + TypeExpr intersection lookup base; lambda arg hints for
+  parenthesized/named lambdas) with WORKSPACE_CACHE_VERSION 31 -> 32. NIA 87.52 (flat), synth 100.00;
+  all 12 corpus repos pass gate + ratchet (thunderbird members +0.05, named_args +0.01). No baseline
+  re-record (no genuine gain). Queue left: resolve.rs #264, #265, #267, #269.
