@@ -324,3 +324,8 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   startup-perf package (ZIP central-directory scan, single JAR class parse): NIA warm 253-255 ->
   179.7 ms, cold ~1900 -> 1536 ms. Metro named_args was restored to baseline after the #283
   narrowing. Gate + 12/12 corpus green.
+
+- 2026-12-11 (iteration 30 DONE, improvements-v33): merged #286 (shared generated-file predicate
+  for full and incremental symbol indexing) and #285 (re-synthesize the Android/Compose/ViewBinding
+  binary surface on incremental XML updates) in 8aadf81/ab9df1d. Hover and KMP/Java sweeps filed
+  #287-#293. Gate + 12/12 corpus green (NIA warm now 157 ms after the startup perf work).
