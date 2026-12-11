@@ -435,3 +435,6 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   stub syntax, elvis not a type annotation, label completion) and #347 (incremental didChange
   fast path with an equality invariant). NIA baseline re-recorded 87.52 -> 87.71 and detekt
   re-recorded (sample sets shifted, every bucket up). Gate + 12/12 corpus green.
+
+- 2026-12-11 (iteration 49 DONE, improvements-v50): merged #345 (supertype text read once per
+  request). KMP round-2 sweep filed #357/#358. Gate + 12/12 corpus green.
