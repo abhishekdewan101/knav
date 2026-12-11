@@ -46,6 +46,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
             jvm_name_annotations: Vec::new(),
             labels: Vec::new(),
             call_arg_type_hints: Vec::new(),
+            where_bound_spans: Vec::new(),
         };
     };
 
@@ -73,6 +74,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
         jvm_name_annotations: Vec::new(),
         labels: Vec::new(),
         call_arg_type_hints: Vec::new(),
+        where_bound_spans: Vec::new(),
     }
 }
 

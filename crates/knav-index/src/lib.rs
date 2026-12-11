@@ -109,7 +109,10 @@ struct WorkspaceFileCacheRef<'a> {
 //      same-arity overload selection (#149).
 // v24: literal receivers (`"x".length`, `1.toString()`) contribute a synthetic `(lit:T)`
 //      root segment to qualifier chains (#115).
-const WORKSPACE_CACHE_VERSION: u32 = 26;
+// v27: `ArgTypeHint::Named` records named-argument labels, and
+//      `ParsedFileSummary::where_bound_spans` separates `where` bounds from supertype args
+//      (#149 follow-up).
+const WORKSPACE_CACHE_VERSION: u32 = 27;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.
@@ -1341,6 +1344,7 @@ impl WorkspaceIndex {
             jvm_name_annotations: Vec::new(),
             labels: Vec::new(),
             call_arg_type_hints: Vec::new(),
+            where_bound_spans: Vec::new(),
         };
         self.path_to_file.remove(&canon);
         self.path_to_file.remove(path);
@@ -2016,6 +2020,7 @@ fn append_version_catalog_files(files: &mut Vec<IndexedFile>, project: &Workspac
                 jvm_name_annotations: Vec::new(),
                 labels: Vec::new(),
                 call_arg_type_hints: Vec::new(),
+                where_bound_spans: Vec::new(),
             },
         });
     }

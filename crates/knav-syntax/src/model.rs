@@ -1053,6 +1053,27 @@ pub enum ArgTypeHint {
     Null,
     /// Unrecognized expression (lambda, arbitrary call, receiver chain, ...).
     Unknown,
+    /// Named argument `name = expr`: the hint belongs to the parameter called `name`,
+    /// never to the next positional slot.
+    Named(String, Box<ArgTypeHint>),
+}
+
+impl ArgTypeHint {
+    /// Parameter name for a named argument, if this hint came from one.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            ArgTypeHint::Named(name, _) => Some(name.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The underlying value hint, stripping a named-argument wrapper.
+    pub fn value(&self) -> &ArgTypeHint {
+        match self {
+            ArgTypeHint::Named(_, inner) => inner.value(),
+            other => other,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1150,6 +1171,10 @@ pub struct ParsedFileSummary {
     /// sorted by `(start_byte, end_byte)` for O(log n) lookup during overload selection.
     #[serde(default)]
     pub call_arg_type_hints: Vec<(TextSpan, Vec<ArgTypeHint>)>,
+    /// Spans of `TypeRef` occurrences inside `where`-clause type constraints. Supertype
+    /// argument recovery must not mistake these for arguments of the supertype.
+    #[serde(default)]
+    pub where_bound_spans: Vec<TextSpan>,
 }
 
 impl ParsedFileSummary {

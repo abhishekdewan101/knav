@@ -10,9 +10,10 @@ pub struct TypeExpr {
     pub nullable: bool,
     /// True for JVM/Kotlin array types written with a `[]`/`...` suffix (`String[]`, `int[]`).
     pub is_array: bool,
-    /// Arguments of enclosing qualified segments, outermost first:
-    /// `Outer<A>.Inner<B>` -> `[("Outer", ["A"])]` with `base = "Outer.Inner"`, `args = ["B"]`.
-    pub outer_args: Vec<(String, Vec<String>)>,
+    /// Arguments of enclosing qualified segments, outermost first, keyed by the segment's
+    /// position in `base`: `Outer<A>.Inner<B>` -> `[(0, "Outer", ["A"])]` with
+    /// `base = "Outer.Inner"`, `args = ["B"]`.
+    pub outer_args: Vec<(usize, String, Vec<String>)>,
 }
 
 impl TypeExpr {
@@ -68,7 +69,7 @@ impl TypeExpr {
             let segs = split_top_level_dots(s);
             let mut base_parts = Vec::with_capacity(segs.len());
             let mut last_args = Vec::new();
-            let mut outer_args: Vec<(String, Vec<String>)> = Vec::new();
+            let mut outer_args: Vec<(usize, String, Vec<String>)> = Vec::new();
             for (i, seg) in segs.iter().enumerate() {
                 let is_last = i + 1 == segs.len();
                 if let Some(lt) = seg.find('<') {
@@ -84,7 +85,7 @@ impl TypeExpr {
                         if is_last && tail.is_empty() {
                             last_args = seg_args;
                         } else {
-                            outer_args.push((head.to_string(), seg_args));
+                            outer_args.push((i, head.to_string(), seg_args));
                         }
                         continue;
                     }
@@ -122,9 +123,10 @@ impl TypeExpr {
                 format!("{}<{}>", self.base, self.args.join(", "))
             }
         } else {
-            // Re-attach recorded enclosing arguments to their matching qualified segments.
+            // Re-attach recorded enclosing arguments to the segment they were parsed from.
+            // Matching by name alone reattaches to the wrong repeated segment
+            // (`Outer.Inner<B>.Outer<C>`), so the recorded segment index is authoritative.
             let segs: Vec<&str> = self.base.split('.').collect();
-            let mut oi = 0usize;
             let mut parts: Vec<String> = Vec::with_capacity(segs.len());
             for (i, seg) in segs.iter().enumerate() {
                 let is_last = i + 1 == segs.len();
@@ -136,23 +138,16 @@ impl TypeExpr {
                     }
                     continue;
                 }
-                let mut matched = None;
-                for j in oi..self.outer_args.len() {
-                    if self.outer_args[j].0 == *seg {
-                        matched = Some(j);
-                        break;
-                    }
-                }
-                if let Some(j) = matched {
-                    let args = &self.outer_args[j].1;
-                    if args.is_empty() {
-                        parts.push((*seg).to_string());
-                    } else {
-                        parts.push(format!("{}<{}>", seg, args.join(", ")));
-                    }
-                    oi = j + 1;
-                } else {
+                let args = self
+                    .outer_args
+                    .iter()
+                    .find(|(pos, _, _)| *pos == i)
+                    .map(|(_, _, args)| args.as_slice())
+                    .unwrap_or(&[]);
+                if args.is_empty() {
                     parts.push((*seg).to_string());
+                } else {
+                    parts.push(format!("{}<{}>", seg, args.join(", ")));
                 }
             }
             parts.join(".")
@@ -215,7 +210,9 @@ impl TypeExpr {
             outer_args: self
                 .outer_args
                 .iter()
-                .map(|(head, args)| (head.clone(), substitute_arg_list(args, mapping)))
+                .map(|(pos, head, args)| {
+                    (*pos, head.clone(), substitute_arg_list(args, mapping))
+                })
                 .collect(),
         }
     }

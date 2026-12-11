@@ -2095,6 +2095,16 @@ fun f() {
         }
     }
 
+    /// #149 follow-up: repeated enclosing segment names must reattach their recorded type
+    /// arguments positionally instead of greedily matching a later same-named segment.
+    #[test]
+    fn outer_type_arguments_reattach_to_the_right_repeated_segment() {
+        assert_eq!(
+            TypeExpr::parse("Outer.Inner<B>.Outer<C>.Leaf<D>").format(),
+            "Outer.Inner<B>.Outer<C>.Leaf<D>"
+        );
+    }
+
     /// #113: star projections erase recursively, including nested containers, so hover never
     /// renders the literal `*` as a type.
     #[test]
@@ -2300,6 +2310,105 @@ fun probe() {
             "substring(1) must pick startIndex: Int, got {}",
             sub_hover.markdown
         );
+    }
+
+    /// #149 follow-up: named arguments must bind hints to parameters BY NAME, not by call
+    /// order, otherwise `g(y = "s", x = 1)` picks the overload whose positional types happen
+    /// to line up with the call order.
+    #[test]
+    fn named_argument_hints_bind_to_parameter_names() {
+        let src = r#"package p
+
+fun g(x: Int, y: String): String = y
+fun g(x: String, y: Int): Int = y
+
+fun probe() {
+    val a = g(y = "s", x = 1)
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 6, 12) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                let d = idx.decl(did);
+                assert_eq!(
+                    d.params.first().and_then(|p| p.type_ref.as_deref()),
+                    Some("Int"),
+                    "named args must select g(x: Int, y: String), got {}",
+                    d.fqn
+                );
+            }
+            other => panic!("expected workspace g overload, got {other:?}"),
+        }
+    }
+
+    /// #149 follow-up: a subtype argument is compatible with a supertype parameter, so a
+    /// specific `Base` overload must beat a generic `Any` one instead of being scored as a
+    /// definite mismatch.
+    #[test]
+    fn subtype_argument_is_compatible_with_supertype_parameter() {
+        let src = r#"package p
+
+interface Base
+class Sub : Base
+
+fun pick(x: Any): String = "any"
+fun pick(x: Base): Int = 1
+
+fun probe() {
+    val a = pick(Sub())
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_at(&idx, fid, 9, 12) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                let d = idx.decl(did);
+                assert_eq!(
+                    d.params.first().and_then(|p| p.type_ref.as_deref()),
+                    Some("Base"),
+                    "Sub() must prefer pick(x: Base) over pick(x: Any), got {}",
+                    d.fqn
+                );
+            }
+            other => panic!("expected workspace pick overload, got {other:?}"),
+        }
+    }
+
+    /// #149 follow-up: `class Leaf<T> : Root<List<T>>` must recover `List<T>` (not the bare
+    /// `List` head) as Root's type argument, so inherited generic returns still unwrap.
+    #[test]
+    fn nested_generic_supertype_argument_keeps_inner_type() {
+        let src = r#"package p
+
+interface Root<R> { fun rootGet(): R }
+class Marker { fun markerOnly(): Marker = this }
+class Leaf<T> : Root<List<T>> where T : Any
+fun useLeaf(l: Leaf<Marker>): Marker = l.rootGet().first().markerOnly()
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "markerOnly")
+            .nth(1)
+            .cloned()
+            .expect("markerOnly call");
+        match resolve_occurrence_with_mode(&idx, fid, &occ, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Marker.markerOnly")
+            }
+            other => panic!("nested supertype argument was truncated, got {other:?}"),
+        }
     }
 
     /// #176: Kotlin default imports (`kotlin.sequences`, `kotlin.comparisons`,
