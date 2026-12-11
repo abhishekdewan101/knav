@@ -108,7 +108,7 @@ knav-cli  ──► knav-lsp ──► knav-resolve ──► knav-index ──�
 - **Disk cache versioning (MANDATORY on schema/extractor changes):**
   - Bump **`WORKSPACE_CACHE_VERSION`** (currently **`26`**) in `crates/knav-index/src/lib.rs` whenever ANY serialized struct in `knav-syntax::model` OR the syntax extraction output changes. `load_file_cache` also rejects trailing bytes (`postcard::take_from_bytes`), so a layout mismatch can never silently decode.
   - Source cache validation trusts the cached stat stamp `(size, mtime, ctime, inode)` - ctime cannot be reset by userspace, so a same-size rewrite inside one mtime tick is still detected - and only falls back to the content hash on platforms without ctime/inode. Never re-introduce a full-file hash on every warm start (#142).
-  - Bump **`ANDROID_RES_CACHE_VERSION`** in `crates/knav-index/src/lib.rs` whenever `ResourceEntry` / `ResourceReference` or the `.knav/cache/android_res.bin` manifest layout changes. The cached Android resource index is reused only when the `(path, module, namespace, stat stamp)` manifest of every `res/**` file and adjacent `AndroidManifest.xml` is unchanged.
+  - Bump **`ANDROID_RES_CACHE_VERSION`** (currently **`3`**) in `crates/knav-index/src/lib.rs` whenever `ResourceEntry` / `ResourceReference`, the `.knav/cache/android_res.bin` manifest layout, or the set of indexed resources changes. The cached Android resource index is reused only when the `(path, module, namespace, stat stamp)` manifest of every `res/**` file and adjacent `AndroidManifest.xml` is unchanged.
   - Bump **`CACHE_FORMAT_VERSION`** (currently **`24`**) in `crates/knav-binary/src/lib.rs` whenever ANY serialized struct in `knav-binary` OR bytecode/metadata decoding changes.
 
 ---

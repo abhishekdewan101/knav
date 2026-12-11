@@ -2302,27 +2302,8 @@ fn try_complete_android_resource(
                 && (imp.alias.as_deref() == Some(last) || imp.path.rsplit('.').next() == Some(last))
         });
     if is_r_root {
-        for kind_name in [
-            "string",
-            "drawable",
-            "color",
-            "dimen",
-            "layout",
-            "id",
-            "style",
-            "bool",
-            "integer",
-            "array",
-            "plurals",
-            "raw",
-            "font",
-            "xml",
-            "anim",
-            "mipmap",
-            "menu",
-            "navigation",
-            "attr",
-        ] {
+        for kind in ResourceKind::ALL {
+            let kind_name = kind.as_r_class_name();
             if matches_prefix(kind_name, &prefix_lower) {
                 out.push(CompletionCandidate {
                     label: kind_name.to_string(),

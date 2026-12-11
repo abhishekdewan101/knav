@@ -112,9 +112,11 @@ struct WorkspaceFileCacheRef<'a> {
 const WORKSPACE_CACHE_VERSION: u32 = 26;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
-/// `ResourceReference` or the manifest stamp layout changes.
+/// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.
 /// v2: `ResourceEntry::name_span` records the declaration's `name` attribute range (#148).
-const ANDROID_RES_CACHE_VERSION: u32 = 2;
+/// v3: values `<fraction>` entries are indexed as `ResourceKind::Fraction` (#201), so a
+///     cached index from v2 would silently lack them.
+const ANDROID_RES_CACHE_VERSION: u32 = 3;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
