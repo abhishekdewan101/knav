@@ -7,6 +7,13 @@ use knav_syntax::{
 };
 use rustc_hash::FxHashSet;
 
+// Test-only count of caller-file reads performed by `trailing_lambda_hint` on this thread.
+// Thread-local so parallel unit tests never observe each other's reads (#298).
+#[cfg(test)]
+thread_local! {
+    static TRAILING_LAMBDA_FILE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Controls whether speculative/heuristic fallbacks are permitted.
 /// - `Lenient`: used for interactive go-to-definition & hover (prefers a best-effort answer when receiver type is opaque).
 /// - `Strict`: used for `findReferences`, `callHierarchy`, and `planRename` (NEVER guesses across unrelated types!).
@@ -9102,6 +9109,9 @@ fn pick_best_decl_with_mapping(
     }
     let from = idx.file(from_file);
     let from_mod = from.module_id;
+    // The trailing-lambda flag depends only on the call occurrence, not on the candidate:
+    // compute it once so overload scoring never re-reads the caller file per candidate (#298).
+    let trailing_lambda = trailing_lambda_hint(idx, from_file, arg_hints);
     cands.iter().copied().min_by_key(|&did| {
         let f = idx.file(did.file);
         let d = idx.decl(did);
@@ -9111,8 +9121,15 @@ fn pick_best_decl_with_mapping(
         let arity = arg_count_penalty(d, arg_count);
         let named_missing = named_missing_required(d, arg_hints);
         let defaults = arity_default_penalty_with_hints(d, arg_count, arg_hints);
-        let type_penalty =
-            arg_type_penalty_with_mapping(idx, from_file, did.file, d, arg_hints, class_mapping);
+        let type_penalty = arg_type_penalty_with_mapping_and_trailing(
+            idx,
+            from_file,
+            did.file,
+            d,
+            arg_hints,
+            class_mapping,
+            trailing_lambda,
+        );
         // Call syntax prefers actual callables over a same-named non-callable property
         // (`foo()` must bind `fun foo()`, never `val foo`).
         let kind_rank = if arg_count.is_some() {
@@ -9525,7 +9542,10 @@ fn trailing_lambda_hint(
         .iter()
         .find(|(_, hs)| std::ptr::eq(hs.as_slice(), hints))
         .map(|(s, _)| *s)?;
-    trailing_lambda_after(&idx.file_text(from_file)?, span.end_byte as usize)
+    let text = idx.file_text(from_file)?;
+    #[cfg(test)]
+    TRAILING_LAMBDA_FILE_READS.with(|c| c.set(c.get() + 1));
+    trailing_lambda_after(&text, span.end_byte as usize)
 }
 
 /// Is there a trailing lambda after the call suffix that starts at `from`? The call's
@@ -9675,6 +9695,29 @@ fn arg_type_penalty_with_mapping(
     hints: &[ArgTypeHint],
     class_mapping: &[(String, String)],
 ) -> u32 {
+    let trailing_lambda = trailing_lambda_hint(idx, from_file, hints);
+    arg_type_penalty_with_mapping_and_trailing(
+        idx,
+        from_file,
+        param_file,
+        d,
+        hints,
+        class_mapping,
+        trailing_lambda,
+    )
+}
+
+/// `arg_type_penalty_with_mapping` with the call occurrence's trailing-lambda flag already
+/// resolved, so a candidate loop pays for at most one caller-file read (#298).
+fn arg_type_penalty_with_mapping_and_trailing(
+    idx: &WorkspaceIndex,
+    from_file: FileId,
+    param_file: FileId,
+    d: &DeclSummary,
+    hints: &[ArgTypeHint],
+    class_mapping: &[(String, String)],
+    trailing_lambda: Option<bool>,
+) -> u32 {
     if hints.is_empty() {
         return 0;
     }
@@ -9711,7 +9754,6 @@ fn arg_type_penalty_with_mapping(
         .iter()
         .map(|p| p.type_ref.as_deref().unwrap_or(""))
         .collect();
-    let trailing_lambda = trailing_lambda_hint(idx, from_file, hints);
     let mut next = 0usize;
     for (hi, hint) in hints.iter().enumerate() {
         if hint.name().is_some() {
@@ -10247,6 +10289,66 @@ fun probe() {
             ),
             other => panic!("expected the lambda overload, got {other:?}"),
         }
+    }
+
+    /// #298: overload scoring must read the caller file once per pick, not once per
+    /// candidate, and must still choose the same overload.
+    #[test]
+    fn overload_scoring_reads_caller_file_once_for_trailing_lambda() {
+        let src = r#"package p
+
+fun run(callback: () -> Unit) {}
+fun run(callback: String) {}
+fun run(callback: Int) {}
+fun run(callback: Long) {}
+
+fun probe() {
+    run { }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let file = idx.file(fid);
+        let occ = file
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "run" && o.kind == OccKind::Call)
+            .expect("call occurrence");
+        let hints = file
+            .summary
+            .call_arg_type_hints
+            .iter()
+            .find(|(span, _)| *span == occ.span)
+            .map(|(_, hs)| hs.as_slice())
+            .expect("arg hints for the call");
+        assert!(
+            matches!(
+                hints.last().map(|h| h.value()),
+                Some(ArgTypeHint::Lambda { .. })
+            ),
+            "the call must end in an unnamed lambda hint: {hints:?}"
+        );
+        let cands = idx.name_to_decls.get("run").cloned().expect("overloads");
+        assert!(cands.len() > 1, "need more than one overload candidate");
+
+        TRAILING_LAMBDA_FILE_READS.with(|c| c.set(0));
+        let best = pick_best_decl(&idx, fid, &cands, occ.arg_count, hints)
+            .expect("an overload must be chosen");
+        let reads = TRAILING_LAMBDA_FILE_READS.with(|c| c.get());
+
+        assert_eq!(
+            idx.decl(best).params.last().and_then(|p| p.type_ref.as_deref()),
+            Some("() -> Unit"),
+            "the trailing lambda must still bind the lambda overload"
+        );
+        assert_eq!(
+            reads, 1,
+            "the caller file must be read once per pick, not once per candidate ({} candidates)",
+            cands.len()
+        );
     }
 
     /// #264: an arity-mismatched workspace member must not suppress an exact-arity binary
