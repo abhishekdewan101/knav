@@ -5325,6 +5325,200 @@ fun useAlias(x: RowScopeAlias) {
         }
     }
 
+    /// #203: a generic typealias whose RHS is a function type (or an annotated type argument)
+    /// must substitute its type parameters structurally.
+    #[test]
+    fn generic_typealias_substitutes_inside_function_types_and_annotations() {
+        let mapping = vec![("T".to_string(), "Scope".to_string())];
+        let ctx = TypeExpr::parse("T.() -> Unit").substitute(&mapping);
+        assert_eq!(ctx.format(), "Scope.() -> Unit");
+        assert_eq!(
+            ctx.function_receiver_type().map(|t| t.format()),
+            Some("Scope".to_string())
+        );
+        assert_eq!(
+            TypeExpr::parse("(T) -> Boolean").substitute(&mapping).format(),
+            "(Scope) -> Boolean"
+        );
+        assert_eq!(
+            TypeExpr::parse("Box<@JvmSuppressWildcards T>")
+                .substitute(&mapping)
+                .format(),
+            "Box<Scope>"
+        );
+        // No raw substring replacement: `TreeNode` must not become `ScopeNode`.
+        assert_eq!(
+            TypeExpr::parse("TreeNode<T>").substitute(&mapping).format(),
+            "TreeNode<Scope>"
+        );
+
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Probe.kt",
+            r#"package p
+
+class Scope {
+    fun memberA(): Int = 1
+    fun memberC(): Int = 3
+    fun memberD(): Int = 4
+}
+
+typealias Ctx<T> = T.() -> Unit
+
+fun host(block: Ctx<Scope>) {}
+
+fun useHost() {
+    host {
+        memberA()
+    }
+}
+
+class Box<T>(val value: T)
+
+typealias BoxOf<T> = Box<T>
+
+fun useBox(b: BoxOf<Scope>) {
+    b.value.memberC()
+}
+
+typealias Annotated<T> = Box<@JvmSuppressWildcards T>
+
+fun useAnnotated(a: Annotated<Scope>) {
+    a.value.memberD()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Probe.kt"))
+            .unwrap();
+        for member in ["memberA", "memberC", "memberD"] {
+            match resolve_occ(&idx, fid, member, None, None, 0, ResolveMode::Lenient) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).name, member)
+                }
+                other => panic!("expected p.Scope.{member} via expanded typealias, got {other:?}"),
+            }
+        }
+    }
+
+    /// #204: an extension declared on a typealias receiver must be found from the underlying
+    /// type (and the reverse direction must keep working).
+    #[test]
+    fn extension_on_typealias_receiver_matches_underlying_type() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Alias.kt",
+            r#"package p
+
+typealias Name = String
+
+fun Name.shout(): String = this.uppercase()
+
+fun useName(s: String): String = s.shout()
+
+typealias Nick = String
+
+fun String.quiet(): String = this.lowercase()
+
+fun useQuiet(n: Nick): String = n.quiet()
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Alias.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "shout",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("s"),
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "shout"),
+            other => panic!("expected extension on typealias receiver, got {other:?}"),
+        }
+        // Control: extension declared on the underlying type, value typed as the alias.
+        match resolve_occ(
+            &idx,
+            fid,
+            "quiet",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("n"),
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "quiet"),
+            other => panic!("expected extension on underlying receiver, got {other:?}"),
+        }
+    }
+
+    /// #205: same-FQN typealiases in different KMP source sets must prefer the query file's
+    /// own source set (jvmMain call must see the jvmMain alias).
+    #[test]
+    fn kmp_same_fqn_typealias_prefers_query_source_set() {
+        assert_eq!(
+            resolve::source_set_name(std::path::Path::new("/w/app/src/jvmMain/kotlin/p/X.kt")),
+            Some("jvmMain")
+        );
+        assert_eq!(
+            resolve::source_set_name(std::path::Path::new("/w/app/jvmMain/src/kotlin/p/X.kt")),
+            Some("jvmMain")
+        );
+        assert_eq!(
+            resolve::source_set_name(std::path::Path::new("/w/app/src/main/kotlin/p/X.kt")),
+            Some("main")
+        );
+        assert_eq!(
+            resolve::source_set_name(std::path::Path::new("/w/app/src/kotlin/p/X.kt")),
+            None
+        );
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/jvmMain/kotlin/p/PlatformJvm.kt",
+                r#"package p
+
+typealias Platform = JvmPlatform
+
+class JvmPlatform {
+    fun jvmOnly(): Int = 1
+}
+"#,
+            ),
+            (
+                "app/src/androidMain/kotlin/p/PlatformAndroid.kt",
+                r#"package p
+
+typealias Platform = AndroidPlatform
+
+class AndroidPlatform {
+    fun androidOnly(): Int = 2
+}
+"#,
+            ),
+            (
+                "app/src/jvmMain/kotlin/p/UsePlatform.kt",
+                r#"package p
+
+fun usePlatform(p: Platform): Int = p.jvmOnly()
+"#,
+            ),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/jvmMain/kotlin/p/UsePlatform.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "jvmOnly",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("p"),
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "jvmOnly"),
+            other => panic!("expected jvmMain Platform alias to win, got {other:?}"),
+        }
+    }
+
     /// #124: R references are one global namespace per resource name, not per caller module.
     #[test]
     fn android_resource_references_are_not_partitioned_by_namespace() {

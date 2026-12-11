@@ -1,7 +1,6 @@
 use crate::types::{TypeExpr, infer_stdlib_step};
 use knav_android::{ResourceEntry, ResourceKind};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
-use knav_project::ModuleId;
 use knav_syntax::{
     ArgTypeHint, DeclKind, DeclSummary, IdentOccurrence, InitExprHint, LocalBinding, OccKind,
     SmartCast, TextSpan, Visibility,
@@ -471,7 +470,7 @@ fn resolve_named_arg_target(
                         .collect()
                 })
                 .unwrap_or_default();
-            if let Some(best) = pick_best_decl(idx, file.module_id, &siblings, occ.arg_count, &[]) {
+            if let Some(best) = pick_best_decl(idx, file.id, &siblings, occ.arg_count, &[]) {
                 if let Some(p) = idx.decl(best).params.iter().find(|p| p.name == *param_name) {
                     return Some((best, p.span));
                 }
@@ -501,7 +500,7 @@ fn resolve_named_arg_target(
                         && md.params.iter().any(|p| p.name == *param_name)
                 })
                 .collect();
-            if let Some(best) = pick_best_decl(idx, file.module_id, &ctor_cands, occ.arg_count, &[])
+            if let Some(best) = pick_best_decl(idx, file.id, &ctor_cands, occ.arg_count, &[])
             {
                 if let Some(p) = idx.decl(best).params.iter().find(|p| p.name == *param_name) {
                     return Some((best, p.span));
@@ -542,7 +541,7 @@ fn resolve_named_arg_target(
                     })
                     .collect();
                 if let Some(best) =
-                    pick_best_decl(idx, file.module_id, &elements, occ.arg_count, &[])
+                    pick_best_decl(idx, file.id, &elements, occ.arg_count, &[])
                 {
                     return Some((best, idx.decl(best).name_span));
                 }
@@ -604,7 +603,7 @@ fn resolve_named_arg_target(
                     && idx.decl(d).params.iter().any(|p| p.name == *param_name)
             })
             .collect();
-        let best = pick_best_decl(idx, file.module_id, &with_param, occ.arg_count, &[])?;
+        let best = pick_best_decl(idx, file.id, &with_param, occ.arg_count, &[])?;
         let p = idx
             .decl(best)
             .params
@@ -1384,7 +1383,6 @@ fn resolve_fqn_target(
     arg_hints: &[ArgTypeHint],
     types_only: bool,
 ) -> Option<ResolvedTarget> {
-    let from_mod = idx.file(from_file).module_id;
     if let Some(decls) = idx.fqn_to_decls.get(fqn) {
         let visible: Vec<DeclId> = decls
             .iter()
@@ -1394,7 +1392,7 @@ fn resolve_fqn_target(
                     && is_decl_visible_from(idx, from_file, from_enclosing, d)
             })
             .collect();
-        if let Some(best) = pick_best_decl(idx, from_mod, &visible, arg_count, arg_hints) {
+        if let Some(best) = pick_best_decl(idx, from_file, &visible, arg_count, arg_hints) {
             return Some(ResolvedTarget::WorkspaceDecl(best));
         }
     }
@@ -1526,7 +1524,7 @@ fn lookup_workspace_file_facade_member(
             })
             .filter(|&d| is_decl_visible_from(idx, from_file, from_enclosing, d))
             .collect();
-        if let Some(did) = pick_best_decl(idx, from_mod, &cands, arg_count, &[]) {
+        if let Some(did) = pick_best_decl(idx, from_file, &cands, arg_count, &[]) {
             let rank = idx
                 .project
                 .module_rank(from_mod, idx.file(did.file).module_id);
@@ -1919,7 +1917,7 @@ fn resolve_qualified(
                 })
                 .collect();
             if let Some(best) =
-                pick_best_decl(idx, file.module_id, &member_cands, occ.arg_count, &[])
+                pick_best_decl(idx, file.id, &member_cands, occ.arg_count, &[])
             {
                 return Some(ResolvedTarget::WorkspaceDecl(best));
             }
@@ -2570,7 +2568,7 @@ fn resolve_unqualified_expr_inner(
             .copied()
             .filter(|&d| is_decl_visible_from(idx, file_id, occ.enclosing_decl, d))
             .collect();
-        if let Some(best) = pick_best_decl(idx, file.module_id, &visible, occ.arg_count, arg_hints)
+        if let Some(best) = pick_best_decl(idx, file.id, &visible, occ.arg_count, arg_hints)
         {
             return Some(ResolvedTarget::WorkspaceDecl(best));
         }
@@ -2591,7 +2589,7 @@ fn resolve_unqualified_expr_inner(
                 .filter(|&d| is_decl_visible_from(idx, file_id, occ.enclosing_decl, d))
                 .collect();
             if let Some(best) =
-                pick_best_decl(idx, file.module_id, &visible, occ.arg_count, arg_hints)
+                pick_best_decl(idx, file.id, &visible, occ.arg_count, arg_hints)
             {
                 return Some(ResolvedTarget::WorkspaceDecl(best));
             }
@@ -2814,7 +2812,7 @@ pub fn resolve_type_target_with_mode(
                 idx.decl(d).kind.is_type() && is_decl_visible_from(idx, file_id, enclosing, d)
             })
             .collect();
-        if let Some(best) = pick_best_decl(idx, file.module_id, &types, None, &[]) {
+        if let Some(best) = pick_best_decl(idx, file.id, &types, None, &[]) {
             return Some(ResolvedTarget::WorkspaceDecl(best));
         }
     }
@@ -2965,7 +2963,7 @@ fn resolve_unqualified_workspace_decl(
                 && decl_in_unqualified_scope(idx, file_id, d)
         })
         .collect();
-    pick_best_decl(idx, file.module_id, &filtered, arg_count, &[])
+    pick_best_decl(idx, file.id, &filtered, arg_count, &[])
 }
 
 /// Infer the Kotlin/Java type of a qualified expression chain `["viewModel", "uiState", "value"]`.
@@ -3968,7 +3966,7 @@ fn infer_root_segment_type(
             .copied()
             .filter(|&d| is_decl_visible_from(idx, file_id, enclosing, d))
             .collect();
-        if let Some(best) = pick_best_decl(idx, file.module_id, &visible, None, &[]) {
+        if let Some(best) = pick_best_decl(idx, file.id, &visible, None, &[]) {
             if let Some(ty) = infer_decl_type_with_mode(idx, best, mode, depth + 1) {
                 return Some((ty, idx.decl(best).kind.is_type()));
             }
@@ -3984,7 +3982,7 @@ fn infer_root_segment_type(
                 .copied()
                 .filter(|&d| is_decl_visible_from(idx, file_id, enclosing, d))
                 .collect();
-            if let Some(best) = pick_best_decl(idx, file.module_id, &visible, None, &[]) {
+            if let Some(best) = pick_best_decl(idx, file.id, &visible, None, &[]) {
                 if let Some(ty) = infer_decl_type_with_mode(idx, best, mode, depth + 1) {
                     return Some((ty, idx.decl(best).kind.is_type()));
                 }
@@ -4157,7 +4155,7 @@ fn actual_typealias_for(
                 && is_decl_visible_from(idx, from_file, None, c)
         })
         .collect();
-    pick_best_decl(idx, idx.file(from_file).module_id, &filtered, None, &[])
+    pick_best_decl(idx, from_file, &filtered, None, &[])
 }
 
 pub(crate) fn expand_typealias(
@@ -5257,7 +5255,6 @@ fn lookup_member_in_workspace_type_ex(
     include_companion: bool,
     static_only: bool,
 ) -> Option<DeclId> {
-    let from_mod = idx.file(from_file).module_id;
     // On a type qualifier whose ROOT is an `object`/`companion object` (`Singleton.hello()`,
     // `Host.Companion.hello()`), instance members inherited from supertypes stay accessible.
     // Derive this from the root qualifier, NOT from each BFS node (a plain `class Base0` node
@@ -5358,7 +5355,7 @@ fn lookup_member_in_workspace_type_ex(
                 getter_matches.push(m);
             }
         }
-        if let Some(best) = pick_best_decl(idx, from_mod, &exact_matches, arg_count, arg_hints) {
+        if let Some(best) = pick_best_decl(idx, from_file, &exact_matches, arg_count, arg_hints) {
             let pen = arg_count_penalty(idx.decl(best), arg_count);
             if pen == 0 {
                 return Some(best);
@@ -5378,7 +5375,7 @@ fn lookup_member_in_workspace_type_ex(
             } else {
                 getter_matches.clone()
             };
-            if let Some(best) = pick_best_decl(idx, from_mod, &ranked, arg_count, arg_hints) {
+            if let Some(best) = pick_best_decl(idx, from_file, &ranked, arg_count, arg_hints) {
                 best_getter = Some((depth, best));
             }
         }
@@ -5424,7 +5421,7 @@ fn lookup_member_in_workspace_type_ex(
                         comp_getter.push(cm);
                     }
                 }
-                if let Some(best) = pick_best_decl(idx, from_mod, &comp_exact, arg_count, arg_hints)
+                if let Some(best) = pick_best_decl(idx, from_file, &comp_exact, arg_count, arg_hints)
                 {
                     let pen = arg_count_penalty(idx.decl(best), arg_count);
                     if pen == 0 {
@@ -5436,7 +5433,7 @@ fn lookup_member_in_workspace_type_ex(
                 }
                 if best_getter.is_none() {
                     if let Some(best) =
-                        pick_best_decl(idx, from_mod, &comp_getter, arg_count, arg_hints)
+                        pick_best_decl(idx, from_file, &comp_getter, arg_count, arg_hints)
                     {
                         best_getter = Some((depth, best));
                     }
@@ -5615,7 +5612,6 @@ fn lookup_static_or_nested_member_in_workspace_type(
     member_name: &str,
     arg_count: Option<u16>,
 ) -> Option<DeclId> {
-    let from_mod = idx.file(from_file).module_id;
     let mut matches = Vec::new();
     let mut companions = Vec::new();
     for &m in idx.members_of(outer_type) {
@@ -5631,7 +5627,7 @@ fn lookup_static_or_nested_member_in_workspace_type(
         }
     }
     if !matches.is_empty() {
-        return pick_best_decl(idx, from_mod, &matches, arg_count, &[]);
+        return pick_best_decl(idx, from_file, &matches, arg_count, &[]);
     }
     for comp in companions {
         let mut comp_matches = Vec::new();
@@ -5644,7 +5640,7 @@ fn lookup_static_or_nested_member_in_workspace_type(
             }
         }
         if !comp_matches.is_empty() {
-            return pick_best_decl(idx, from_mod, &comp_matches, arg_count, &[]);
+            return pick_best_decl(idx, from_file, &comp_matches, arg_count, &[]);
         }
     }
     None
@@ -5791,6 +5787,12 @@ pub(crate) fn ext_receiver_matches(
     allow_companion_ext: bool,
 ) -> Option<u8> {
     let er = TypeExpr::parse(ext_recv_raw);
+    // An extension declared on an alias receiver (`fun Name.shout()` with
+    // `typealias Name = String`) must match the underlying type (#204).
+    let er = match ext_file {
+        Some(efid) => expand_typealias(idx, efid, &er, None, ResolveMode::Strict, 0),
+        None => er,
+    };
     let er_simple = er.simple_base();
     // Exact match on primary receiver type (rank 0) or supertype (rank 1)
     for (i, rn) in recv_names.iter().enumerate() {
@@ -7531,7 +7533,7 @@ pub(crate) fn is_subtype_of(idx: &WorkspaceIndex, sub: DeclId, ancestor: DeclId)
 
 fn pick_best_decl(
     idx: &WorkspaceIndex,
-    from_mod: ModuleId,
+    from_file: FileId,
     cands: &[DeclId],
     arg_count: Option<u16>,
     arg_hints: &[ArgTypeHint],
@@ -7542,10 +7544,13 @@ fn pick_best_decl(
     if cands.len() == 1 {
         return Some(cands[0]);
     }
+    let from = idx.file(from_file);
+    let from_mod = from.module_id;
     cands.iter().copied().min_by_key(|&did| {
         let f = idx.file(did.file);
         let d = idx.decl(did);
         let mod_rank = idx.project.module_rank(from_mod, f.module_id);
+        let source_set_rank = source_set_rank(from, f);
         let gen_rank = if f.is_generated { 1 } else { 0 };
         let arity = arg_count_penalty(d, arg_count);
         let type_penalty = arg_type_penalty(d, arg_hints);
@@ -7568,12 +7573,89 @@ fn pick_best_decl(
             type_penalty,
             kind_rank,
             mod_rank,
+            source_set_rank,
             gen_rank,
             f.path.as_path(),
             d.name_span.start_byte,
             d.name_span.end_byte,
         )
     })
+}
+
+/// KMP source-set name inferred from a source path: `<module>/src/<sourceSet>/<lang>`
+/// (`jvmMain`, `commonMain`, `androidTest`, `main`, ...) or the flat KMP layout
+/// `<module>/<sourceSet>/src/<lang>`.
+pub(crate) fn source_set_name(path: &std::path::Path) -> Option<&str> {
+    let comps: Vec<&str> = path
+        .components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect();
+    let looks_like_source_set = |n: &str| {
+        let lower = n.to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "main" | "test" | "androidtest" | "testfixtures"
+        ) || lower.starts_with("common")
+            || lower.ends_with("main")
+            || lower.ends_with("test")
+    };
+    let mut found: Option<&str> = None;
+    for i in 0..comps.len().saturating_sub(1) {
+        if comps[i] != "src" {
+            continue;
+        }
+        let next = comps[i + 1];
+        if looks_like_source_set(next) {
+            found = Some(next);
+        } else if matches!(next, "kotlin" | "java" | "resources")
+            && i > 0
+            && looks_like_source_set(comps[i - 1])
+        {
+            found = Some(comps[i - 1]);
+        }
+    }
+    found
+}
+
+/// Rank a candidate file against the query file's KMP source set: prefer the same set,
+/// then `dependsOn` ancestors (common code / the module's `main`), then other platform sets.
+fn source_set_rank(from: &knav_index::IndexedFile, cand: &knav_index::IndexedFile) -> u8 {
+    let (Some(q), Some(c)) = (source_set_name(&from.path), source_set_name(&cand.path)) else {
+        return 0;
+    };
+    if q == c {
+        return 0;
+    }
+    let is_test = |n: &str| n.to_ascii_lowercase().contains("test");
+    let is_common = |n: &str| n.to_ascii_lowercase().starts_with("common");
+    // Production code never sees test-only declarations.
+    if is_test(c) && !is_test(q) {
+        return 2;
+    }
+    // `commonMain` is the shared ancestor of every platform set.
+    if is_common(c) {
+        return 1;
+    }
+    // From common code every platform set is equally unrelated (do not invent an order).
+    if is_common(q) {
+        return 2;
+    }
+    // Plain Gradle `main` is the base of test/variant sets.
+    if c == "main" {
+        return 1;
+    }
+    let platform = |n: &str| {
+        let lower = n.to_ascii_lowercase();
+        lower
+            .trim_end_matches("test")
+            .trim_end_matches("main")
+            .to_string()
+    };
+    if platform(q) == platform(c) {
+        1
+    } else {
+        2
+    }
 }
 
 /// Simple base type name: strips generics, qualifiers, nullability and JVM markers.
