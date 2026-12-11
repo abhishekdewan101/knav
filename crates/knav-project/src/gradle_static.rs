@@ -1219,6 +1219,30 @@ fn collect_dependency_coords(
         }
     }
 
+    // Kotlin Gradle plugin notation: kotlin("test") -> org.jetbrains.kotlin:kotlin-test.
+    // Plugin ids (kotlin("jvm"), kotlin("multiplatform"), ...) are deliberately ignored.
+    for cap in regex_dep_kotlin().captures_iter(text) {
+        let artifact = &cap[1];
+        let is_kotlin_artifact = matches!(artifact, "test" | "reflect" | "stdlib")
+            || artifact.starts_with("test-");
+        if !is_kotlin_artifact {
+            continue;
+        }
+        let name = format!("kotlin-{artifact}");
+        if catalog
+            .libraries
+            .values()
+            .any(|(g, a, _)| g == "org.jetbrains.kotlin" && a == &name)
+        {
+            continue;
+        }
+        coords.push((
+            "org.jetbrains.kotlin".to_string(),
+            name,
+            catalog.versions.get("kotlin").cloned(),
+        ));
+    }
+
     // Direct string Maven coordinates: implementation("group:name:ver"), or
     // version-less "group:name" for BOM-managed / workspace-published artifacts.
     for cap in regex_dep_maven().captures_iter(text) {
@@ -3172,6 +3196,13 @@ fn regex_dep_maven() -> &'static Regex {
     })
 }
 
+fn regex_dep_kotlin() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r#"\bkotlin\s*\(\s*["']([A-Za-z0-9_.\-]+)["']\s*\)"#).unwrap()
+    })
+}
+
 fn regex_res_value() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
@@ -4904,7 +4935,61 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
         );
     }
 
+    /// #327: Kotlin Gradle plugin notation must map to real Maven coordinates, while plugin ids
+    /// such as `kotlin("jvm")` must stay ignored.
+    #[test]
+    fn kotlin_notation_dependencies_map_to_kotlin_coordinates() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::write(
+            root.join("gradle/libs.versions.toml"),
+            "[versions]\nkotlin = \"2.0.21\"\n",
+        )
+        .unwrap();
+        let module = root.join("app");
+        std::fs::create_dir_all(module.join("src/main/kotlin")).unwrap();
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            plugins { kotlin("jvm") }
+            dependencies {
+                implementation(kotlin("test"))
+                api(kotlin("reflect"))
+                implementation(kotlin("test-junit5"))
+            }
+            "#,
+        )
+        .unwrap();
 
+        let catalog = parse_version_catalogs(root);
+        let (_, coords) = parse_module_deps(
+            root,
+            &module,
+            ":app",
+            &catalog,
+            &FxHashMap::default(),
+            &[],
+        );
+        for artifact in ["kotlin-test", "kotlin-reflect", "kotlin-test-junit5"] {
+            assert!(
+                coords.contains(&(
+                    "org.jetbrains.kotlin".to_string(),
+                    artifact.to_string(),
+                    Some("2.0.21".to_string())
+                )),
+                "missing {artifact} in {coords:?}"
+            );
+        }
+        assert!(
+            !coords
+                .iter()
+                .any(|(_, a, _)| a == "kotlin-jvm" || a == "kotlin-plugin.serialization"),
+            "plugin ids must not become dependencies: {coords:?}"
+        );
+    }
+
+    /// #328: dependencies declared in an `apply from:` script belong to every applying module.
     #[test]
     fn applied_script_dependencies_are_attributed_to_applying_module() {
         let tmp = tempdir().unwrap();
