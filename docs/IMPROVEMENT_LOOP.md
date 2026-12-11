@@ -345,3 +345,11 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   @Metadata annotations; CACHE_FORMAT_VERSION 26 -> 27) and #297 (null-check smart casts
   `if (x != null)`, early return, `?.let`/`?.also`; WORKSPACE_CACHE_VERSION 33 -> 34).
   Gate + 12/12 corpus green.
+
+- 2026-12-11 (iteration 34 DONE, improvements-v37): merged #299 (override family computed once per
+  rename), #300/#304-#307 (completion: cap before formatting, implicit receiver members, expected
+  types in branches/assignments, lowercase generic callee, override stub overloads), #301-#303
+  (Gradle: variant source sets distinct, versionless Maven coordinates, all srcDirs arguments) and
+  #308/#309/#311 (bare style parents, styleable attrs without format, viewBindingIgnore;
+  ANDROID_RES_CACHE_VERSION 4 -> 5). Okhttp baseline re-recorded (0f721ba) after the sample set grew
+  632 -> 645 files. Gate + 12/12 corpus green. Deferred: #298, #310.
