@@ -46,6 +46,10 @@ pub const MEMBER_IS_ENUM_ENTRY: u8 = 1 << 5;
 /// non-abstract method/field on a class). Used by `Implement missing members` to avoid
 /// offering stubs for already-implemented binary members (#80).
 pub const MEMBER_IS_DEFAULT: u8 = 1 << 6;
+/// The member carries `@Deprecated` (Kotlin `@Metadata` annotation, or a JVM deprecation
+/// marker). Consumers use it for the `deprecated` semantic-token modifier and the LSP
+/// `DEPRECATED` completion tag (#296).
+pub const MEMBER_IS_DEPRECATED: u8 = 1 << 7;
 
 pub const BUILTIN_JAR_ID: u32 = u32::MAX;
 
@@ -148,6 +152,14 @@ impl BinaryMember {
         self
     }
 
+    /// Mark this member `@Deprecated` (semantic tokens / completion demotion).
+    pub fn with_deprecated(mut self, deprecated: bool) -> Self {
+        if deprecated {
+            self.flags |= MEMBER_IS_DEPRECATED;
+        }
+        self
+    }
+
     /// Attach the type-parameter names declared by the Kotlin `@Metadata` of this member.
     pub fn with_type_params(mut self, type_params: &[String]) -> Self {
         self.type_params = if type_params.is_empty() {
@@ -205,6 +217,12 @@ impl BinaryMember {
     #[inline]
     pub fn has_default_impl(&self) -> bool {
         (self.flags & MEMBER_IS_DEFAULT) != 0
+    }
+
+    /// True when this binary member is annotated `@Deprecated`.
+    #[inline]
+    pub fn is_deprecated(&self) -> bool {
+        (self.flags & MEMBER_IS_DEPRECATED) != 0
     }
 
     #[inline]
@@ -501,7 +519,7 @@ struct CachedJarDataRef<'a> {
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 26;
+const CACHE_FORMAT_VERSION: u32 = 27;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -1712,7 +1730,8 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                 return_type.clone(),
             )
             .with_vararg_mask(vararg_mask)
-            .with_type_params(kt_info.map_or(&[][..], |k| &k.type_params));
+            .with_type_params(kt_info.map_or(&[][..], |k| &k.type_params))
+            .with_deprecated(kt_info.map_or(false, |k| k.is_deprecated));
             // Record concrete implementations (Java 8+ interface `default` methods and
             // non-abstract class methods) so `Implement missing members` never stubs them (#80).
             if (m.access_flags & classfile::ACC_ABSTRACT) == 0 && !is_static {
@@ -1764,20 +1783,23 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                                 && existing.receiver_type.as_deref() == prop_recv.as_deref()
                         });
                         if !already {
-                            members.push(BinaryMember::new(
-                                prop_name,
-                                false,
-                                true,
-                                false,
-                                is_composable,
-                                kt_prop.map_or(false, |p| p.is_var),
-                                false,
-                                prop_recv,
-                                Vec::new(),
-                                Vec::new(),
-                                &[],
-                                prop_ret,
-                            ));
+                            members.push(
+                                BinaryMember::new(
+                                    prop_name,
+                                    false,
+                                    true,
+                                    false,
+                                    is_composable,
+                                    kt_prop.map_or(false, |p| p.is_var),
+                                    false,
+                                    prop_recv,
+                                    Vec::new(),
+                                    Vec::new(),
+                                    &[],
+                                    prop_ret,
+                                )
+                                .with_deprecated(kt_prop.map_or(false, |p| p.is_deprecated)),
+                            );
                         }
                     }
                 }
@@ -1885,7 +1907,8 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                     &param_defaults,
                     kf.return_type.clone().unwrap_or_else(|| "Any".to_string()),
                 )
-                .with_type_params(&kf.type_params));
+                .with_type_params(&kf.type_params)
+                .with_deprecated(kf.is_deprecated));
             }
         }
 
@@ -1894,20 +1917,27 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
             if (f.access_flags & ACC_PUBLIC) == 0 || f.name.contains('$') {
                 continue;
             }
-            members.push(BinaryMember::new(
-                f.name.clone(),
-                false,
-                (f.access_flags & ACC_STATIC) != 0,
-                false,
-                false,
-                (f.access_flags & ACC_FINAL) == 0,
-                (f.access_flags & ACC_ENUM) != 0,
-                None,
-                Vec::new(),
-                Vec::new(),
-                &[],
-                jvm_descriptor_to_kotlin(&f.descriptor),
-            ));
+            members.push(
+                BinaryMember::new(
+                    f.name.clone(),
+                    false,
+                    (f.access_flags & ACC_STATIC) != 0,
+                    false,
+                    false,
+                    (f.access_flags & ACC_FINAL) == 0,
+                    (f.access_flags & ACC_ENUM) != 0,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    &[],
+                    jvm_descriptor_to_kotlin(&f.descriptor),
+                )
+                .with_deprecated(
+                    kt_prop_map
+                        .get(&f.name)
+                        .map_or(false, |ps| ps.iter().any(|p| p.is_deprecated)),
+                ),
+            );
         }
 
         // Also include public/protected Kotlin metadata properties from FileFacade / Class / Object
@@ -1931,20 +1961,23 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                             && m.is_composable()
                             && (&*m.name == getter || &*m.name == p.name)
                     });
-                    members.push(BinaryMember::new(
-                        p.name.clone(),
-                        false,
-                        kind == BinaryClassKind::FileFacade,
-                        false,
-                        is_composable_prop,
-                        p.is_var,
-                        false,
-                        p.receiver_type.clone(),
-                        Vec::new(),
-                        Vec::new(),
-                        &[],
-                        p.return_type.clone().unwrap_or_else(|| "Any".to_string()),
-                    ));
+                    members.push(
+                        BinaryMember::new(
+                            p.name.clone(),
+                            false,
+                            kind == BinaryClassKind::FileFacade,
+                            false,
+                            is_composable_prop,
+                            p.is_var,
+                            false,
+                            p.receiver_type.clone(),
+                            Vec::new(),
+                            Vec::new(),
+                            &[],
+                            p.return_type.clone().unwrap_or_else(|| "Any".to_string()),
+                        )
+                        .with_deprecated(p.is_deprecated),
+                    );
                 }
             }
         }
@@ -3636,6 +3669,7 @@ mod tests {
             type_params: Vec::new(),
             is_public: true,
             is_protected: false,
+            is_deprecated: false,
         }
     }
 
@@ -3839,6 +3873,33 @@ mod tests {
         assert!(!fixed.accepts_arg_count(2));
         // `listOf(1, 2)` can only be the vararg overload.
         assert!(vararg.accepts_arg_count(2) && !fixed.accepts_arg_count(2));
+    }
+
+    #[test]
+    fn deprecated_member_flag_round_trips() {
+        // #296: consumers read `is_deprecated()` for the semantic-token modifier and the
+        // LSP DEPRECATED completion tag; the bit must not collide with the other flags.
+        let plain = BinaryMember::new(
+            "min",
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            Vec::new(),
+            Vec::new(),
+            &[],
+            "Int",
+        );
+        assert!(!plain.is_deprecated());
+        assert_ne!(MEMBER_IS_DEPRECATED & MEMBER_IS_DEFAULT, MEMBER_IS_DEPRECATED);
+
+        let deprecated = plain.clone().with_deprecated(true);
+        assert!(deprecated.is_deprecated());
+        assert_eq!(deprecated.flags, plain.flags | MEMBER_IS_DEPRECATED);
+        assert!(!plain.clone().with_deprecated(false).is_deprecated());
     }
 
     #[test]

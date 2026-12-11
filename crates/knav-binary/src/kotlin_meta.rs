@@ -16,6 +16,8 @@ pub struct DecodedKotlinClassMeta {
     /// Unboxed underlying type of a value class (`kotlin.time.Duration` -> `kotlin.Long`).
     pub value_class_underlying: Option<String>,
     pub type_params: Vec<String>,
+    /// `Class.annotation` (field 25) contains `kotlin.Deprecated` / `java.lang.Deprecated`.
+    pub is_deprecated: bool,
     pub constructors: Vec<DecodedKotlinConstructor>,
     pub functions: Vec<DecodedKotlinFunction>,
     pub properties: Vec<DecodedKotlinProperty>,
@@ -67,6 +69,8 @@ pub struct DecodedKotlinFunction {
     pub type_params: Vec<String>,
     pub is_public: bool,
     pub is_protected: bool,
+    /// `Function.annotation` (field 12) contains `kotlin.Deprecated` / `java.lang.Deprecated`.
+    pub is_deprecated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +81,9 @@ pub struct DecodedKotlinProperty {
     pub is_var: bool,
     pub is_public: bool,
     pub is_protected: bool,
+    /// `Property.annotation` (field 14) or `getter_annotation` (field 15) contains
+    /// `kotlin.Deprecated` / `java.lang.Deprecated`.
+    pub is_deprecated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -600,6 +607,15 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
                         type_table.resolve(tid, strings, &class_tps, 0);
                 }
             }
+            (25, 2) => {
+                if let Some(ab) = read_len_delim(bytes, &mut pos) {
+                    if let Some(name) = parse_annotation_id(ab, strings) {
+                        meta.is_deprecated |= annotation_is_deprecated(&name);
+                    }
+                } else {
+                    break;
+                }
+            }
             (8, 2) => {
                 if let Some(cbytes) = read_len_delim(bytes, &mut pos) {
                     if let Some(ctor) =
@@ -745,6 +761,7 @@ fn parse_function_proto(
     let mut recv_type: Option<String> = None;
     let mut param_count = 0usize;
     let mut params: Vec<DecodedKotlinParam> = Vec::new();
+    let mut is_deprecated = false;
 
     while pos < bytes.len() {
         let (field, wire) = read_tag(bytes, &mut pos)?;
@@ -752,6 +769,12 @@ fn parse_function_proto(
             (1, 0) if flags == 0 => flags = read_varint(bytes, &mut pos)?,
             (9, 0) => flags = read_varint(bytes, &mut pos)?,
             (2, 0) => name_idx = Some(read_varint(bytes, &mut pos)? as usize),
+            (12, 2) => {
+                let ab = read_len_delim(bytes, &mut pos)?;
+                if let Some(name) = parse_annotation_id(ab, strings) {
+                    is_deprecated |= annotation_is_deprecated(&name);
+                }
+            }
             (3, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
                 ret_type = parse_type_proto(tb, strings, type_table, &tps, 0);
@@ -817,6 +840,7 @@ fn parse_function_proto(
         type_params: tp_names,
         is_public,
         is_protected,
+        is_deprecated,
     })
 }
 
@@ -945,6 +969,7 @@ fn parse_property_proto(
     let mut name_idx: Option<usize> = None;
     let mut ret_type: Option<String> = None;
     let mut recv_type: Option<String> = None;
+    let mut is_deprecated = false;
 
     while pos < bytes.len() {
         let (field, wire) = read_tag(bytes, &mut pos)?;
@@ -953,6 +978,12 @@ fn parse_property_proto(
             (11, 0) => flags = Some(read_varint(bytes, &mut pos)?),
             (8, 0) => setter_flags = Some(read_varint(bytes, &mut pos)?),
             (2, 0) => name_idx = Some(read_varint(bytes, &mut pos)? as usize),
+            (14, 2) | (15, 2) => {
+                let ab = read_len_delim(bytes, &mut pos)?;
+                if let Some(name) = parse_annotation_id(ab, strings) {
+                    is_deprecated |= annotation_is_deprecated(&name);
+                }
+            }
             (3, 2) => {
                 let tb = read_len_delim(bytes, &mut pos)?;
                 ret_type = parse_type_proto(tb, strings, type_table, &tps, 0);
@@ -1002,6 +1033,7 @@ fn parse_property_proto(
         is_var,
         is_public,
         is_protected,
+        is_deprecated,
     })
 }
 
@@ -1248,6 +1280,17 @@ fn parse_type_argument_proto(
         return Some("*".to_string());
     }
     ty
+}
+
+/// Whether an annotation name from the `@Metadata` string table is a deprecation marker.
+///
+/// Kotlin writes `@Deprecated` as `kotlin/Deprecated`; Java declarations use
+/// `java/lang/Deprecated`. Dotted spellings are accepted defensively.
+fn annotation_is_deprecated(name: &str) -> bool {
+    matches!(
+        name.trim_end_matches('?'),
+        "kotlin/Deprecated" | "java/lang/Deprecated" | "kotlin.Deprecated" | "java.lang.Deprecated"
+    )
 }
 
 fn read_varint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
@@ -1846,6 +1889,94 @@ mod tests {
         assert!(meta.is_public);
         assert!(meta.is_inline, "bit 10 must decode as Function.isInline");
         assert!(!meta.is_suspend, "bit 13 alone is IS_SUSPEND");
+    }
+
+    fn annotation(id: u64) -> Vec<u8> {
+        let mut ann = Vec::new();
+        push_tag(&mut ann, 1, 0);
+        push_varint(&mut ann, id);
+        // `Annotation.argument` (field 2): message field, skipped by the id reader.
+        push_len_delim(&mut ann, 2, &[0x08, 0x01]);
+        ann
+    }
+
+    #[test]
+    fn decodes_deprecated_annotation_on_function_property_and_class() {
+        // #296: metadata.proto Function.annotation = 12, Property.annotation = 14,
+        // Class.annotation = 25; the annotation id indexes the string table and holds the
+        // annotation's JVM internal name. Only deprecation markers must set the flag.
+        let cases = [
+            ("kotlin/Deprecated", true),
+            ("java/lang/Deprecated", true),
+            ("kotlin.Deprecated", true),
+            ("java.lang.Deprecated", true),
+            ("kotlin/Suppress", false),
+            ("androidx/compose/runtime/Composable", false),
+            ("kotlin/DeprecatedSinceKotlin", false),
+        ];
+        for (annotation_name, expected) in cases {
+            let strings = vec![annotation_name.to_string(), "f".to_string(), "p".to_string()];
+            let ann = annotation(0);
+
+            let mut f = Vec::new();
+            push_tag(&mut f, 2, 0);
+            push_varint(&mut f, 1); // name = "f"
+            push_len_delim(&mut f, 12, &ann);
+            let decoded_fn = parse_function_proto(
+                &f,
+                &strings,
+                &RawTypeTable::empty(),
+                &FxHashMap::default(),
+            )
+            .expect("decoded function");
+            assert_eq!(
+                decoded_fn.is_deprecated, expected,
+                "function annotation {annotation_name}"
+            );
+
+            let mut p = Vec::new();
+            push_tag(&mut p, 2, 0);
+            push_varint(&mut p, 2); // name = "p"
+            push_len_delim(&mut p, 14, &ann);
+            let decoded_prop = parse_property_proto(
+                &p,
+                &strings,
+                &RawTypeTable::empty(),
+                &FxHashMap::default(),
+            )
+            .expect("decoded property");
+            assert_eq!(
+                decoded_prop.is_deprecated, expected,
+                "property annotation {annotation_name}"
+            );
+
+            let mut c = Vec::new();
+            push_len_delim(&mut c, 25, &ann);
+            let mut class_meta = DecodedKotlinClassMeta::default();
+            parse_class_proto(&c, &strings, &mut class_meta);
+            assert_eq!(
+                class_meta.is_deprecated, expected,
+                "class annotation {annotation_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn decodes_deprecated_getter_annotation_on_property() {
+        // `@get:Deprecated` lives in `Property.getter_annotation` (field 15), not field 14.
+        let strings = vec!["kotlin/Deprecated".to_string(), "p".to_string()];
+        let mut p = Vec::new();
+        push_tag(&mut p, 2, 0);
+        push_varint(&mut p, 1);
+        push_len_delim(&mut p, 15, &annotation(0));
+        let decoded = parse_property_proto(
+            &p,
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+        )
+        .expect("decoded property");
+        assert!(decoded.is_deprecated);
     }
 }
 
