@@ -5273,6 +5273,88 @@ fn supertype_args_from_source(src: &str, from: usize) -> Vec<String> {
     }
 }
 
+/// Reconstruct Java supertype groups (name + top-level type arguments) from the flat
+/// `TypeRef` occurrence run: Java never emits `SupertypeRef`, so without this every Java
+/// supertype loses its arguments and inherited members keep their unsubstituted type
+/// parameters (#340). Only the supertype clause after the type-parameter list is considered,
+/// and only top-level occurrences matching a recorded supertype name start a group.
+fn java_supertype_groups(
+    idx: &WorkspaceIndex,
+    decl: DeclId,
+    src: &str,
+) -> Vec<(String, Vec<String>)> {
+    let d = idx.decl(decl);
+    if d.supertypes.is_empty() {
+        return Vec::new();
+    }
+    let mut start = d.name_span.end_byte as usize;
+    if start > src.len() || !src.is_char_boundary(start) {
+        return Vec::new();
+    }
+    // Skip the type-parameter list: `class Foo<T extends Bound>` bounds are not supertypes.
+    let rest = &src[start..];
+    let trimmed = rest.trim_start();
+    if trimmed.starts_with('<') {
+        let open = start + (rest.len() - trimmed.len());
+        if let Some(close) = find_matching_angle(src, open) {
+            start = close + 1;
+        }
+    }
+    let header_end = src[start..]
+        .find(['{', ';'])
+        .map(|i| start + i)
+        .unwrap_or(src.len());
+    // Record components / enum constants before `extends`/`implements` are not supertypes.
+    let header = &src[start..header_end];
+    let clause = ["extends", "implements"]
+        .iter()
+        .filter_map(|kw| header.find(kw))
+        .min();
+    if let Some(off) = clause {
+        start += off;
+    }
+    let mut groups = Vec::new();
+    let file = idx.file(decl.file);
+    for occ in &file.summary.occurrences {
+        if occ.enclosing_decl != Some(decl.idx)
+            || occ.kind != OccKind::TypeRef
+            || occ.qualifier_segment
+            || (occ.span.start_byte as usize) < start
+            || (occ.span.end_byte as usize) > header_end
+        {
+            continue;
+        }
+        let at = occ.span.start_byte as usize;
+        if at > src.len() || !src.is_char_boundary(at) {
+            continue;
+        }
+        // Nested type arguments (`Integer` in `Box<Integer>`) belong to the head's slice.
+        let mut depth = 0i32;
+        let bytes = src[start..at].as_bytes();
+        for (i, &b) in bytes.iter().enumerate() {
+            match b {
+                b'<' => depth += 1,
+                b'>' if i == 0 || bytes[i - 1] != b'-' => depth -= 1,
+                _ => {}
+            }
+        }
+        if depth != 0 {
+            continue;
+        }
+        let mut full = occ.qualifier_chain.join(".");
+        if !full.is_empty() {
+            full.push('.');
+        }
+        full.push_str(&occ.name);
+        if !d.supertypes.iter().any(|s| s == &full) {
+            continue;
+        }
+        let args = supertype_args_from_source(src, occ.span.end_byte as usize);
+        groups.push((full, args));
+    }
+    groups
+}
+
 /// Interpret the flat `TypeRef` occurrence run that follows a `SupertypeRef` as the
 /// supertype's top-level type arguments. Used only when source text is unavailable.
 fn recover_supertype_args(flat: &[String], expected: usize) -> Vec<String> {
@@ -5303,7 +5385,14 @@ fn resolved_supertype_bindings(
     }
     let file = idx.file(decl.file);
     let source = idx.file_text(decl.file);
-    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    let is_java = file
+        .path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("java"));
+    let mut groups: Vec<(String, Vec<String>)> = match (is_java, source.as_deref()) {
+        (true, Some(src)) => java_supertype_groups(idx, decl, src),
+        _ => Vec::new(),
+    };
     let mut saw_decl_name = false;
     for occ in &file.summary.occurrences {
         if occ.enclosing_decl != Some(decl.idx) {
@@ -5311,6 +5400,9 @@ fn resolved_supertype_bindings(
         }
         match occ.kind {
             OccKind::SupertypeRef => {
+                if is_java {
+                    continue;
+                }
                 let mut full = occ.qualifier_chain.join(".");
                 if !full.is_empty() {
                     full.push('.');
@@ -11730,6 +11822,39 @@ fun use(l: Leaf) {
         match resolve_first_occ_strict(&idx, fid, "greet", OccKind::Call) {
             Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "greet"),
             other => panic!("Kotlin internal lost across packages: {other:?}"),
+        }
+    }
+
+    /// #340: a Java class extending a generic supertype with concrete arguments must
+    /// substitute them into inherited member return types (`IntBox extends Box<Integer>`
+    /// makes `value()` return `Integer`, not the unsubstituted `T`).
+    #[test]
+    fn java_generic_supertype_arguments_substitute_inherited_members() {
+        let files = [
+            (
+                "app/src/main/java/p/Box.java",
+                "package p;\npublic class Box<T> { public T value() { return null; } }\n",
+            ),
+            (
+                "app/src/main/java/p/Integer.java",
+                "package p;\npublic class Integer { public int intValue() { return 0; } }\n",
+            ),
+            (
+                "app/src/main/java/p/IntBox.java",
+                "package p;\npublic class IntBox extends Box<Integer> {}\n",
+            ),
+            (
+                "app/src/main/java/p/Use.java",
+                "package p;\nclass Use { void f(IntBox b) { b.value().intValue(); } }\n",
+            ),
+        ];
+        let (tmp, idx) = build_single_file(&files);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Use.java"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "intValue", OccKind::MemberCall) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "intValue"),
+            other => panic!("b.value().intValue() must resolve through Box<Integer>: {other:?}"),
         }
     }
 }
