@@ -3647,6 +3647,88 @@ fun use() { Date.getInstance() }
         );
     }
 
+    /// #174: an unqualified call must not bind a same-package extension whose receiver is not in
+    /// scope, while a same-package extension with an in-scope implicit receiver still binds.
+    #[test]
+    fn unqualified_call_requires_extension_receiver_in_scope() {
+        // Extensions are declared before the receiverless functions and the call sites so
+        // `pick_best_decl`'s stable tie-break would prefer them without a receiver check.
+        let source = r#"package p
+
+fun String.tag(x: Int): String = "ext"
+fun tag(x: Int): String = "plain"
+
+fun String.tint(x: Int): String = "ext"
+fun Builder.tint(x: Int): String = "builder"
+class Builder
+
+fun build(block: Builder.() -> Unit): Unit = Builder().apply(block)
+
+fun use() = tag(1)
+fun useBuilder() = build { tint(2) }
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", source)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(source, "tag(1)", 0);
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_at_with_mode(&idx, fid, line, col, mode) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert!(
+                    idx.decl(did).receiver_type.is_none(),
+                    "{mode:?} bound tag(1) to the out-of-scope String.tag"
+                ),
+                other => panic!("{mode:?}: expected p.tag, got {other:?}"),
+            }
+        }
+        let (bline, bcol) = line_col_of(source, "tint(2)", 0);
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_at_with_mode(&idx, fid, bline, bcol, mode) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                    idx.decl(did).receiver_type.as_deref(),
+                    Some("Builder"),
+                    "{mode:?} lost the in-scope Builder.tint extension: got {}",
+                    idx.decl(did).fqn
+                ),
+                other => panic!("{mode:?}: expected Builder.tint, got {other:?}"),
+            }
+        }
+        // Strict references of `String.tag` must not claim the receiverless `tag(1)` call site.
+        let (dline, dcol) = line_col_of(source, "tag(x: Int)", 0);
+        let refs = find_references(&idx, fid, dline, dcol, false);
+        let (call_line, call_col) = line_col_of(source, "tag(1)", 0);
+        assert!(
+            !refs
+                .iter()
+                .any(|r| (r.span.start_line, r.span.start_col) == (call_line, call_col)),
+            "String.tag references include the receiverless tag(1) call: {refs:?}"
+        );
+    }
+
+    /// #174: the wildcard-import path has the same receiver requirement as same-package lookup.
+    #[test]
+    fn wildcard_imported_extension_requires_receiver_in_scope() {
+        let lib = "package q\n\nfun String.label(x: Int): String = \"ext\"\nfun label(x: Int): String = \"plain\"\n";
+        let caller = "package p\n\nimport q.*\n\nfun use() = label(1)\n";
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/q/Lib.kt", lib),
+            ("app/src/main/kotlin/p/Use.kt", caller),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(caller, "label(1)", 0);
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_at_with_mode(&idx, fid, line, col, mode) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert!(
+                    idx.decl(did).receiver_type.is_none(),
+                    "{mode:?} bound label(1) to the out-of-scope String.label"
+                ),
+                other => panic!("{mode:?}: expected q.label, got {other:?}"),
+            }
+        }
+    }
+
     /// #24: an unimported cross-package extension `fun <T> T.check(...)` must never shadow an
     /// explicitly imported `check(...)` inside a class (enclosing-type extension lookup must
     /// enforce strict imports).
