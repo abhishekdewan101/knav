@@ -397,3 +397,11 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   for navigation, excluded from every scored bucket and sampler; NIA calls 88.10 unchanged, files
   310 -> 351; WORKSPACE_CACHE_VERSION 36 -> 37). Members sweep round 4 filed #333-#336. Gate +
   12/12 corpus green.
+
+- 2026-12-11 (iteration 42 DONE, improvements-v44): merged #333-#336 (generic extension return
+  binding through supertypes/nested args, member-extension owner type params from implicit
+  dispatch receiver, bare type-param receiver wildcard, aliased extension imports at qualified
+  sites) + the dependency-availability diagnostic (plan 2a: declared/resolved/unresolved per
+  artifact root, reported only; WORKSPACE_CACHE_VERSION 37 -> 38) + a warm-startup optimization
+  (DDG warm 1647 -> 1343-1380 ms over 3 runs, NIA 226 -> 195; the gate was never lowered).
+  Gate + 12/12 corpus green. New queue: #337-#339.
