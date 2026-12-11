@@ -93,14 +93,320 @@ fn find_sdk_root(workspace_root: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Locate a JDK installation without starting a JVM.
+///
+/// `JAVA_HOME`/`JDK_HOME` win when set; otherwise the standard per-user, system-wide,
+/// and package-manager locations are searched (macOS `JavaVirtualMachines`, Linux
+/// `/usr/lib/jvm`, Homebrew `opt/openjdk*`). When several JDKs are installed the newest
+/// one is preferred, deterministically.
 pub fn discover_jdk_home() -> Option<PathBuf> {
-    if let Ok(val) = std::env::var("JAVA_HOME") {
-        let p = PathBuf::from(val);
-        if p.is_dir() {
-            return Some(p);
+    let get = |k: &str| std::env::var(k).ok();
+    let home = get("HOME").map(PathBuf::from);
+    discover_jdk_home_with(&get, home.as_deref())
+}
+
+fn discover_jdk_home_with(
+    get_env: &dyn Fn(&str) -> Option<String>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    // Explicit environment variables always win, in declaration order.
+    for var in ["JAVA_HOME", "JDK_HOME"] {
+        if let Some(val) = get_env(var) {
+            let p = PathBuf::from(val);
+            if is_jdk_home(&p) {
+                return Some(p);
+            }
         }
     }
-    None
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(h) = home {
+        candidates.extend(versioned_homes(
+            &h.join("Library/Java/JavaVirtualMachines"),
+            "Contents/Home",
+        ));
+        for base in ["/opt/homebrew/opt", "/usr/local/opt"] {
+            candidates.extend(brew_jdk_homes(Path::new(base)));
+        }
+    }
+    candidates.extend(versioned_homes(
+        Path::new("/Library/Java/JavaVirtualMachines"),
+        "Contents/Home",
+    ));
+    for base in ["/usr/lib/jvm", "/usr/java", "/opt/java"] {
+        candidates.extend(versioned_homes(Path::new(base), ""));
+    }
+
+    // Deduplicate, keep only real JDK layouts, and prefer the newest release.
+    let mut seen = FxHashSet::default();
+    let mut valid: Vec<PathBuf> = candidates
+        .into_iter()
+        .filter(|p| is_jdk_home(p) && seen.insert(p.clone()))
+        .collect();
+    valid.sort_by(|a, b| {
+        jdk_version(b)
+            .cmp(&jdk_version(a))
+            .then_with(|| a.cmp(b))
+    });
+    valid.into_iter().next()
+}
+
+/// Every `<entry>/<suffix>` under `base`, sorted by entry name for determinism.
+fn versioned_homes(base: &Path, suffix: &str) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    dirs.into_iter()
+        .map(|d| if suffix.is_empty() { d } else { d.join(suffix) })
+        .collect()
+}
+
+/// Homebrew kegs (`openjdk`, `openjdk@17`, `openjdk@21`, ...) expose the bundle under
+/// `libexec/openjdk.jdk/Contents/Home`.
+fn brew_jdk_homes(base: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return Vec::new();
+    };
+    let mut names: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("openjdk"))
+        .map(|e| e.path())
+        .collect();
+    names.sort();
+    names
+        .into_iter()
+        .map(|p| p.join("libexec/openjdk.jdk/Contents/Home"))
+        .collect()
+}
+
+/// A directory is a JDK home when it carries classes we can index (jmods, or a legacy
+/// `rt.jar`) or at least a modern `lib/modules` image plus a launcher.
+fn is_jdk_home(p: &Path) -> bool {
+    p.is_dir()
+        && (p.join("jmods").is_dir()
+            || p.join("lib/rt.jar").is_file()
+            || p.join("jre/lib/rt.jar").is_file()
+            || (p.join("lib/modules").is_file() && p.join("bin/java").is_file()))
+}
+
+/// Numeric JDK version from `release` (`JAVA_VERSION="17.0.21"`), falling back to digits
+/// in the path. Used only to pick deterministically between multiple installed JDKs.
+fn jdk_version(home: &Path) -> (u32, u32, u32) {
+    let mut text = String::new();
+    if let Ok(release) = std::fs::read_to_string(home.join("release")) {
+        for line in release.lines() {
+            if let Some(rest) = line.trim().strip_prefix("JAVA_VERSION=") {
+                text = rest.trim_matches(['\"', '\'']).to_string();
+                break;
+            }
+        }
+    }
+    if text.is_empty() {
+        text = home.to_string_lossy().to_string();
+    }
+    let mut nums = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<u32>().ok());
+    (
+        nums.next().unwrap_or(0),
+        nums.next().unwrap_or(0),
+        nums.next().unwrap_or(0),
+    )
+}
+
+/// JDK modules whose standard `java.*`/`javax.*` API is indexed for JVM workspaces.
+/// `java.desktop` is deliberately excluded: it is ~20 MB of AWT/Swing classes that most
+/// JVM projects never resolve, and the subset must stay cheap to build and index.
+const JDK_CORE_MODULES: &[&str] = &[
+    "java.base",
+    "java.compiler",
+    "java.datatransfer",
+    "java.instrument",
+    "java.logging",
+    "java.management",
+    "java.naming",
+    "java.net.http",
+    "java.prefs",
+    "java.rmi",
+    "java.scripting",
+    "java.security.jgss",
+    "java.security.sasl",
+    "java.sql",
+    "java.transaction.xa",
+    "java.xml",
+];
+
+/// Packages kept from the JDK modules: the platform API surface, never JDK internals
+/// (`sun.*`, `jdk.internal.*`, `com.sun.*` implementation classes).
+const JDK_SUBSET_PREFIXES: &[&str] = &[
+    "java/",
+    "javax/",
+    "org/w3c/dom/",
+    "org/xml/sax/",
+    "org/ietf/jgss/",
+];
+
+/// Bump whenever [`jdk_subset_includes`] or [`JDK_CORE_MODULES`] changes: the materialized
+/// subset JAR is cached under a key that must encode the filter version.
+const JDK_SUBSET_FILTER_VERSION: u32 = 1;
+
+/// Materialized JDK core-API libraries for a workspace.
+///
+/// A JDK ships its classes as `jmods/*.jmod` (JDK 9+) or one giant `rt.jar` (JDK 8); both
+/// are ZIP archives that also contain non-class payloads and, for jmods, every JDK internal.
+/// Indexing them wholesale would add tens of thousands of classes to the binary index, so a
+/// filtered subset JAR (standard `java.*`/`javax.*` API only) is materialized into the
+/// shared user cache, mirroring [`discover_gradle_api_jars`]. Because a JDK subset is
+/// workspace-independent, every workspace reuses the same cached JAR.
+///
+/// Returns an empty vector for JDK images that only ship `lib/modules` (a jimage, not a
+/// ZIP archive): those cannot be read without a JVM or a full jimage parser.
+pub fn jdk_library_entries(root: &Path, jdk_home: &Path) -> Vec<LibraryEntry> {
+    let Some(subset) = materialize_jdk_subset(root, jdk_home) else {
+        return Vec::new();
+    };
+    let (major, minor, patch) = jdk_version(jdk_home);
+    vec![LibraryEntry {
+        coordinates: Some(format!("jdk:core:{major}.{minor}.{patch}")),
+        jar_path: subset,
+        sources_jar: None,
+    }]
+}
+
+fn jdk_class_sources(jdk_home: &Path) -> Vec<PathBuf> {
+    let jmods = jdk_home.join("jmods");
+    if jmods.is_dir() {
+        return JDK_CORE_MODULES
+            .iter()
+            .map(|m| jmods.join(format!("{m}.jmod")))
+            .filter(|p| p.is_file())
+            .collect();
+    }
+    ["lib/rt.jar", "jre/lib/rt.jar"]
+        .iter()
+        .map(|rel| jdk_home.join(rel))
+        .filter(|p| p.is_file())
+        .collect()
+}
+
+fn jdk_subset_includes(name: &str) -> bool {
+    let name = name.strip_prefix("classes/").unwrap_or(name);
+    if !name.ends_with(".class") || name.ends_with("module-info.class") {
+        return false;
+    }
+    JDK_SUBSET_PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// Shared cache directory for JDK subsets: `KNAV_CACHE_DIR`, then `XDG_CACHE_HOME`, then
+/// `$HOME/.cache/knav`, falling back to the workspace's own `.knav/cache`.
+fn jdk_subset_cache_dir(root: &Path) -> PathBuf {
+    if let Some(dir) = std::env::var_os("KNAV_CACHE_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir).join("knav");
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join(".cache").join("knav");
+    }
+    root.join(".knav/cache")
+}
+
+fn materialize_jdk_subset(root: &Path, jdk_home: &Path) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+
+    let sources = jdk_class_sources(jdk_home);
+    let mut present: Vec<(&Path, std::fs::Metadata, u128)> = Vec::new();
+    for src in &sources {
+        let Ok(meta) = std::fs::metadata(src) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        present.push((src.as_path(), meta, mtime));
+    }
+    if present.is_empty() {
+        return None;
+    }
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    "jdk-core".hash(&mut hasher);
+    JDK_SUBSET_FILTER_VERSION.hash(&mut hasher);
+    for (src, meta, mtime) in &present {
+        src.file_name().hash(&mut hasher);
+        meta.len().hash(&mut hasher);
+        mtime.hash(&mut hasher);
+    }
+    let key = hasher.finish();
+
+    // The JDK subset is workspace-independent, so it lives in the user cache and is shared by
+    // every workspace (and every test binary). Fall back to the project cache when no home
+    // directory is available.
+    let mut cache = jdk_subset_cache_dir(root);
+    if std::fs::create_dir_all(&cache).is_err() {
+        cache = root.join(".knav/cache");
+        std::fs::create_dir_all(&cache).ok()?;
+    }
+    let dest = cache.join(format!(
+        "jdk-core-{key:016x}-v{JDK_SUBSET_FILTER_VERSION}-subset.jar"
+    ));
+    if dest.is_file() {
+        return Some(dest);
+    }
+
+    // Unique per call so concurrent builders in the same process never share a temp path.
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = cache.join(format!(
+        "jdk-core-{key:016x}-subset.jar.{}.{seq}.tmp",
+        std::process::id()
+    ));
+    let out = std::fs::File::create(&tmp).ok()?;
+    let mut zout = zip::ZipWriter::new(out);
+    let opts = zip::write::SimpleFileOptions::default();
+    let mut written: FxHashSet<String> = FxHashSet::default();
+    for (src, _, _) in &present {
+        let file = std::fs::File::open(src).ok()?;
+        let mut zin = zip::ZipArchive::new(file).ok()?;
+        for i in 0..zin.len() {
+            let Ok(mut e) = zin.by_index(i) else { continue };
+            if !e.is_file() {
+                continue;
+            }
+            let raw = e.name().to_string();
+            if !jdk_subset_includes(&raw) {
+                continue;
+            }
+            let name = raw
+                .strip_prefix("classes/")
+                .unwrap_or(&raw)
+                .to_string();
+            if !written.insert(name.clone()) {
+                continue;
+            }
+            zout.start_file(name, opts).ok()?;
+            std::io::copy(&mut e, &mut zout).ok()?;
+        }
+    }
+    zout.finish().ok()?;
+    if std::fs::rename(&tmp, &dest).is_err() {
+        // Another process may have won the race: reuse its complete artifact.
+        let _ = std::fs::remove_file(&tmp);
+        if !dest.is_file() {
+            return None;
+        }
+    }
+    Some(dest)
 }
 
 pub fn gradle_cache_modules_dir() -> Option<PathBuf> {
@@ -1322,5 +1628,105 @@ mod tests {
             libs_exact[0].coordinates.as_deref(),
             Some("com.ex:lib:1.9.0")
         );
+    }
+
+    /// #195: without `JAVA_HOME`, standard install locations must still be found, and the
+    /// newest JDK must win deterministically.
+    #[test]
+    fn discovers_jdk_home_from_standard_locations_without_java_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let old = home.join("Library/Java/JavaVirtualMachines/openjdk-17.jdk/Contents/Home");
+        let new = home.join("Library/Java/JavaVirtualMachines/openjdk-21.jdk/Contents/Home");
+        for h in [&old, &new] {
+            std::fs::create_dir_all(h.join("jmods")).unwrap();
+        }
+        std::fs::write(old.join("release"), "JAVA_VERSION=\"17.0.2\"\n").unwrap();
+        // A version no real installation can beat, so the assertion stays machine-independent.
+        std::fs::write(new.join("release"), "JAVA_VERSION=\"999.0.1\"\n").unwrap();
+
+        let none = |_: &str| None;
+        let found = discover_jdk_home_with(&none, Some(home)).unwrap();
+        assert_eq!(found, new, "newest JDK must be preferred");
+
+        // An explicit JAVA_HOME always wins over discovery, even when older.
+        let env = |k: &str| (k == "JAVA_HOME").then(|| old.to_string_lossy().to_string());
+        assert_eq!(discover_jdk_home_with(&env, Some(home)).unwrap(), old);
+
+        // Directories that are not JDK homes are ignored.
+        let bogus = home.join("not-a-jdk");
+        std::fs::create_dir_all(bogus.join("bin")).unwrap();
+        std::fs::write(bogus.join("bin/java"), b"").unwrap();
+        assert!(!is_jdk_home(&bogus));
+    }
+
+    /// #195: jmods are ZIP archives with a 4-byte JMOD header and a `classes/` entry prefix;
+    /// only the standard API surface must be materialized into the cached subset JAR, and the
+    /// result must be stable across calls.
+    #[test]
+    fn materializes_jdk_core_subset_from_jmods() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let jdk = root.join("jdk");
+        let jmod = jdk.join("jmods/java.base.jmod");
+        write_zip(
+            &jmod,
+            &[
+                ("classes/java/lang/Object.class", b"one"),
+                ("classes/java/util/List.class", b"two"),
+                ("classes/javax/crypto/Cipher.class", b"three"),
+                ("classes/sun/misc/Unsafe.class", b"four"),
+                ("classes/jdk/internal/Foo.class", b"five"),
+                ("classes/module-info.class", b"six"),
+                ("conf/security/policy/README.txt", b"seven"),
+            ],
+        );
+        // Real jmods start with a 4-byte JMOD header before the ZIP payload.
+        let mut raw = std::fs::read(&jmod).unwrap();
+        raw.splice(0..0, *b"JM\x01\x00");
+        std::fs::write(&jmod, raw).unwrap();
+
+        let libs = jdk_library_entries(root, &jdk);
+        assert_eq!(libs.len(), 1, "{libs:?}");
+        assert!(
+            libs[0]
+                .coordinates
+                .as_deref()
+                .is_some_and(|c| c.starts_with("jdk:core:")),
+            "{libs:?}"
+        );
+        let mut z = zip::ZipArchive::new(std::fs::File::open(&libs[0].jar_path).unwrap()).unwrap();
+        assert!(z.by_name("java/lang/Object.class").is_ok());
+        assert!(z.by_name("java/util/List.class").is_ok());
+        assert!(z.by_name("javax/crypto/Cipher.class").is_ok());
+        assert!(z.by_name("sun/misc/Unsafe.class").is_err());
+        assert!(z.by_name("jdk/internal/Foo.class").is_err());
+        assert!(z.by_name("module-info.class").is_err());
+        drop(z);
+
+        // Deterministic: a second call reuses exactly the same subset.
+        assert_eq!(jdk_library_entries(root, &jdk)[0].jar_path, libs[0].jar_path);
+    }
+
+    /// JDK 8 layout: a single `rt.jar` is filtered the same way (no `classes/` prefix).
+    #[test]
+    fn materializes_jdk_core_subset_from_legacy_rt_jar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let jdk = root.join("jdk8");
+        write_zip(
+            &jdk.join("jre/lib/rt.jar"),
+            &[
+                ("java/lang/String.class", b"a"),
+                ("javax/swing/JFrame.class", b"b"),
+                ("sun/misc/Unsafe.class", b"c"),
+            ],
+        );
+        let libs = jdk_library_entries(root, &jdk);
+        assert_eq!(libs.len(), 1, "{libs:?}");
+        let mut z = zip::ZipArchive::new(std::fs::File::open(&libs[0].jar_path).unwrap()).unwrap();
+        assert!(z.by_name("java/lang/String.class").is_ok());
+        assert!(z.by_name("javax/swing/JFrame.class").is_ok());
+        assert!(z.by_name("sun/misc/Unsafe.class").is_err());
     }
 }

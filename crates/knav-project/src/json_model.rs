@@ -283,6 +283,17 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
         .jdk
         .and_then(|j| j.home.map(PathBuf::from))
         .or_else(crate::sdk::discover_jdk_home);
+    // jdk_home used to be dead data. Feed the JDK's core API into the binary index so
+    // `java.*`/`javax.*` resolve on JVM-only workspaces. Android workspaces already get the
+    // same API surface from `android.jar`, so the JDK subset is skipped there (it would only
+    // duplicate thousands of classes and inflate startup/RSS).
+    if let Some(ref jh) = jdk_home {
+        if !modules.iter().any(|m| m.is_android) {
+            for entry in crate::sdk::jdk_library_entries(root, jh) {
+                global_libraries.insert(0, entry);
+            }
+        }
+    }
 
     Ok(WorkspaceModel {
         root: root.to_path_buf(),
@@ -312,6 +323,118 @@ mod tests {
         fs::write(p, body).unwrap();
     }
 
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        for &(name, data) in entries {
+            zip.start_file(name, opts).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    /// #195: a `jdk.home` in the exported model must become indexed `java.*` libraries.
+    /// Before the fix `jdk_home` was stored but never read, so a JVM-only project had no
+    /// JDK classpath at all.
+    #[test]
+    fn jdk_home_becomes_indexed_libraries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        let jdk = root.join("fake-jdk");
+        write_zip(
+            &jdk.join("jmods/java.base.jmod"),
+            &[
+                ("classes/java/lang/Object.class", b"\xCA\xFE\xBA\xBE"),
+                ("classes/java/util/List.class", b"\xCA\xFE\xBA\xBE"),
+                ("classes/sun/misc/Unsafe.class", b"\xCA\xFE\xBA\xBE"),
+            ],
+        );
+        write(
+            root,
+            ".knav/project.json",
+            &format!(
+                r#"{{
+                  "version": 1,
+                  "jdk": {{ "home": "{}" }},
+                  "modules": [{{
+                    "path": ":app",
+                    "directory": "app",
+                    "isAndroid": false,
+                    "sourceSets": [{{
+                      "name": "main",
+                      "sourceDirectories": ["app/src/main/kotlin"]
+                    }}]
+                  }}]
+                }}"#,
+                jdk.display()
+            ),
+        );
+
+        let model = load_model_json(root, &root.join(".knav/project.json")).unwrap();
+        assert_eq!(model.jdk_home.as_deref(), Some(jdk.as_path()));
+        let jdk_lib = model
+            .global_libraries
+            .iter()
+            .find(|l| {
+                l.coordinates
+                    .as_deref()
+                    .is_some_and(|c| c.starts_with("jdk:"))
+            })
+            .expect("jdk.home must produce an indexed JDK library");
+        assert!(jdk_lib.jar_path.is_file(), "{:?}", jdk_lib.jar_path);
+        let mut z = zip::ZipArchive::new(fs::File::open(&jdk_lib.jar_path).unwrap()).unwrap();
+        assert!(z.by_name("java/lang/Object.class").is_ok());
+        assert!(z.by_name("java/util/List.class").is_ok());
+        assert!(
+            z.by_name("sun/misc/Unsafe.class").is_err(),
+            "non-API JDK internals must not be indexed"
+        );
+    }
+
+    /// Android workspaces already get the `java.*` surface from `android.jar`; the JDK subset
+    /// must be skipped there so it cannot duplicate thousands of classes in the binary index.
+    #[test]
+    fn android_workspace_does_not_index_the_jdk_subset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        let jdk = root.join("fake-jdk");
+        write_zip(
+            &jdk.join("jmods/java.base.jmod"),
+            &[("classes/java/lang/Object.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        write(
+            root,
+            ".knav/project.json",
+            &format!(
+                r#"{{
+                  "version": 1,
+                  "jdk": {{ "home": "{}" }},
+                  "modules": [{{
+                    "path": ":app",
+                    "directory": "app",
+                    "isAndroid": true,
+                    "sourceSets": [{{ "name": "main", "sourceDirectories": ["app/src/main/kotlin"] }}]
+                  }}]
+                }}"#,
+                jdk.display()
+            ),
+        );
+
+        let model = load_model_json(root, &root.join(".knav/project.json")).unwrap();
+        assert_eq!(model.jdk_home.as_deref(), Some(jdk.as_path()));
+        assert!(
+            !model.global_libraries.iter().any(|l| l
+                .coordinates
+                .as_deref()
+                .is_some_and(|c| c.starts_with("jdk:"))),
+            "Android workspaces must not duplicate android.jar's java.* classes with the JDK"
+        );
+    }
+
     /// Round-trip regression for #8: a Tier-1 export containing main + test + KMP source sets
     /// and `api` project dependencies must load with every source set and `isApi: true` intact.
     #[test]
@@ -330,10 +453,11 @@ mod tests {
         write(
             root,
             ".knav/project.json",
-            r#"{
+            &r#"{
               "version": 1,
-              "jdk": { "home": null },
+              "jdk": { "home": "__JDK__" },
               "modules": [
+
                 {
                   "path": ":app",
                   "directory": "app",
@@ -370,7 +494,8 @@ mod tests {
                   "sourceSets": [{ "name": "commonMain", "sourceDirectories": ["shared/src/commonMain/kotlin"] }]
                 }
               ]
-            }"#,
+            }"#
+            .replace("__JDK__", &root.join("empty-jdk").to_string_lossy()),
         );
 
         let model = load_model_json(root, &root.join(".knav/project.json")).unwrap();
@@ -423,8 +548,9 @@ mod tests {
         write(
             root,
             ".kotlin-analyzer/project.json",
-            r#"{
+            &r#"{
               "version": 1,
+              "jdk": { "home": "__JDK__" },
               "modules": [{
                 "path": ":legacy",
                 "directory": "legacy",
@@ -433,7 +559,8 @@ mod tests {
                   "sourceDirectories": ["legacy/src/main/kotlin"]
                 }]
               }]
-            }"#,
+            }"#
+            .replace("__JDK__", &root.join("empty-jdk").to_string_lossy()),
         );
 
         let model = load_model_json(root, &root.join(".kotlin-analyzer/project.json")).unwrap();
