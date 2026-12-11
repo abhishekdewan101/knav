@@ -37,6 +37,35 @@ pub enum ResourceKind {
 }
 
 impl ResourceKind {
+    /// Every `R` class the indexer can emit, in stable order. Completion and any other
+    /// kind-listing surface must build from this slice so it cannot drift from the enum.
+    pub const ALL: &'static [ResourceKind] = &[
+        Self::String,
+        Self::Drawable,
+        Self::Mipmap,
+        Self::Color,
+        Self::Dimen,
+        Self::Layout,
+        Self::Id,
+        Self::Style,
+        Self::Bool,
+        Self::Integer,
+        Self::Array,
+        Self::Plurals,
+        Self::Attr,
+        Self::Raw,
+        Self::Font,
+        Self::Xml,
+        Self::Anim,
+        Self::Animator,
+        Self::Interpolator,
+        Self::Transition,
+        Self::Fraction,
+        Self::Menu,
+        Self::Navigation,
+        Self::Styleable,
+    ];
+
     pub fn from_r_class_name(name: &str) -> Option<Self> {
         Some(match name {
             "string" => Self::String,
@@ -856,6 +885,7 @@ fn parse_values_xml(
             "attr" => Some(ResourceKind::Attr),
             "declare-styleable" => Some(ResourceKind::Styleable),
             "drawable" => Some(ResourceKind::Drawable),
+            "fraction" => Some(ResourceKind::Fraction),
             "item" => node
                 .attribute("type")
                 .and_then(ResourceKind::from_r_class_name),
@@ -1273,6 +1303,71 @@ mod tests {
 
         let id = idx.lookup(None, ResourceKind::Id, "root_container", &[0]);
         assert_eq!(id.len(), 1);
+    }
+
+    #[test]
+    fn resource_kind_all_covers_every_r_class() {
+        let names: Vec<&str> = ResourceKind::ALL
+            .iter()
+            .map(|k| k.as_r_class_name())
+            .collect();
+        assert_eq!(
+            names.len(),
+            24,
+            "ResourceKind gained/lost a variant: update ResourceKind::ALL"
+        );
+        let unique: FxHashSet<&str> = names.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            names.len(),
+            "duplicate entry in ResourceKind::ALL"
+        );
+        for name in names {
+            assert_eq!(
+                ResourceKind::from_r_class_name(name).map(|k| k.as_r_class_name()),
+                Some(name),
+            );
+        }
+    }
+
+    #[test]
+    fn indexes_fraction_values_and_references() {
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        std::fs::create_dir_all(res.join("values")).unwrap();
+        std::fs::create_dir_all(res.join("layout")).unwrap();
+        std::fs::write(
+            res.join("values/fractions.xml"),
+            r#"<resources>
+    <fraction name="guideline_start">0%</fraction>
+    <fraction name="guideline_end">100%</fraction>
+</resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("layout/activity_main.xml"),
+            r#"<View xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    app:layout_constraintGuide_percent="@fraction/guideline_start"/>"#,
+        )
+        .unwrap();
+
+        let idx =
+            AndroidResourceIndex::build(&[(0, Some("com.example.app".to_string()), vec![res])]);
+
+        let start = idx.lookup(None, ResourceKind::Fraction, "guideline_start", &[0]);
+        assert_eq!(start.len(), 1, "values <fraction> must be indexed");
+        assert_eq!(start[0].value_preview.as_deref(), Some("0%"));
+        let end = idx.lookup(None, ResourceKind::Fraction, "guideline_end", &[0]);
+        assert_eq!(end.len(), 1);
+
+        let refs = idx.references_to(None, ResourceKind::Fraction, "guideline_start", false);
+        assert_eq!(
+            refs.len(),
+            1,
+            "@fraction/... must be recorded as a reference"
+        );
+        assert_eq!(refs[0].name, "guideline_start");
     }
 
     #[test]

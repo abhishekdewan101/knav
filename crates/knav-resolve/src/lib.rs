@@ -7590,6 +7590,29 @@ val ktx = libs.androidx.core.ktx
         );
     }
 
+    /// #202: `R.` completion must offer every `R` class the indexer can emit. The expected set
+    /// is derived from `ResourceKind::ALL` so a hand-maintained list cannot drift again.
+    #[test]
+    fn completion_r_root_lists_every_resource_kind() {
+        let source = "package com.ex.app.ui\nimport com.ex.app.R\nfun f() {\n    R.\n}\n";
+        let (_tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/com/ex/app/ui/Use.kt",
+            source,
+        )]);
+        let labels = complete_after_marker(&idx, "Use.kt", source, "R.");
+        let mut got = labels.clone();
+        got.sort_unstable();
+        let mut expected: Vec<String> = knav_android::ResourceKind::ALL
+            .iter()
+            .map(|k| k.as_r_class_name().to_string())
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(
+            got, expected,
+            "R. completion must list exactly the ResourceKind::ALL set"
+        );
+    }
+
     /// #139: generic supertype arguments must be recovered from the live buffer text. An unsaved
     /// edit shifts every span, so reading disk without an overlay used to fall back to the bare
     /// supertype and silently drop `T -> String` substitution.

@@ -3,8 +3,8 @@ use knav_android::AndroidResourceIndex;
 use knav_binary::BinaryIndex;
 use knav_project::{ModuleId, SourceSetKind, WorkspaceModel};
 use knav_syntax::{
-    DeclKind, DeclModifiers, DeclSummary, ParsedFileSummary, SourceLanguage, Symbol, TextSpan,
-    Visibility, parse_file,
+    DeclKind, DeclModifiers, DeclSummary, InternGuard, ParsedFileSummary, SourceLanguage, Symbol,
+    TextSpan, Visibility, parse_file, release_summary_symbols, retain_summary_symbols,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -112,9 +112,11 @@ struct WorkspaceFileCacheRef<'a> {
 const WORKSPACE_CACHE_VERSION: u32 = 26;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
-/// `ResourceReference` or the manifest stamp layout changes.
+/// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.
 /// v2: `ResourceEntry::name_span` records the declaration's `name` attribute range (#148).
-const ANDROID_RES_CACHE_VERSION: u32 = 2;
+/// v3: values `<fraction>` entries are indexed as `ResourceKind::Fraction` (#201), so a
+///     cached index from v2 would silently lack them.
+const ANDROID_RES_CACHE_VERSION: u32 = 3;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -603,6 +605,9 @@ impl WorkspaceIndex {
     }
 
     pub fn build_from_model(project: WorkspaceModel, opts: BuildOptions) -> Result<Self> {
+        // Summaries intern their identifiers before they are registered below; keep slots
+        // alive until every parsed/deserialized summary has been retained (#212).
+        let intern_guard = InternGuard::begin();
         let cache_dir = project.root.join(".knav/cache");
         if opts.use_disk_cache {
             let _ = std::fs::create_dir_all(&cache_dir);
@@ -710,6 +715,13 @@ impl WorkspaceIndex {
         // declarations point into `gradle/libs.versions.toml` (#137). Appended after the disk
         // cache write so the TOML path never enters the parsed-file cache.
         append_version_catalog_files(&mut files, &project);
+
+        // Every summary now owns its interned names/chains; they are released when the
+        // file is re-parsed or removed, or when the index is dropped.
+        for f in &files {
+            retain_summary_symbols(&f.summary);
+        }
+        drop(intern_guard);
 
         // Index `resValue(...)` declarations as synthetic Android resources (no Gradle build needed).
         for m in &project.modules {
@@ -1242,14 +1254,19 @@ impl WorkspaceIndex {
     /// Incrementally update a single open/edited file in the index without re-indexing the workspace.
     /// External/cached library files are kept isolated (`is_external = true`) and never pollute workspace tables.
     pub fn update_file(&mut self, path: &Path, content: &str) -> Option<FileId> {
+        // Register the new summary's names before releasing the old ones so a name shared
+        // by both contents is never recycled in between.
+        let intern_guard = InternGuard::begin();
         let canon = canonicalize_best_effort(path);
         let new_summary = parse_file(&canon, content)?;
+        retain_summary_symbols(&new_summary);
         let is_external = self.is_external_path(&canon);
 
         let file_id = if let Some(&fid) = self.path_to_file.get(&canon) {
             if !self.files[fid.0 as usize].is_external && !self.files[fid.0 as usize].is_deleted {
                 self.remove_file_from_tables(fid);
             }
+            release_summary_symbols(&self.files[fid.0 as usize].summary);
             self.files[fid.0 as usize].is_deleted = false;
             self.files[fid.0 as usize].is_external = is_external;
             self.files[fid.0 as usize].summary = new_summary;
@@ -1288,6 +1305,7 @@ impl WorkspaceIndex {
         // The caller just told us this is the current content: keep it as the text overlay so
         // resolvers never pair the new summary's spans with stale on-disk text (#138/#139).
         self.text_overlays.insert(file_id, content.to_string());
+        drop(intern_guard);
         Some(file_id)
     }
 
@@ -1304,6 +1322,7 @@ impl WorkspaceIndex {
         if !self.files[fid.0 as usize].is_external && !self.files[fid.0 as usize].is_deleted {
             self.remove_file_from_tables(fid);
         }
+        release_summary_symbols(&self.files[fid.0 as usize].summary);
         self.files[fid.0 as usize].is_deleted = true;
         self.text_overlays.remove(&fid);
         self.files[fid.0 as usize].summary = ParsedFileSummary {
@@ -1742,6 +1761,16 @@ impl WorkspaceIndex {
                 }
                 drain_symbol_heap(heap)
             }
+        }
+    }
+}
+
+impl Drop for WorkspaceIndex {
+    fn drop(&mut self) {
+        // Release this index's ownership of the process-global interner so a long-lived
+        // process can reclaim names after a workspace is closed or rebuilt (#212).
+        for f in &self.files {
+            release_summary_symbols(&f.summary);
         }
     }
 }
@@ -3199,5 +3228,59 @@ mod tests {
         let bind = member("bind");
         assert!(bind.is_static());
         assert_eq!(&*bind.return_type, "com.ex.app.databinding.MainViewBinding");
+    }
+
+    /// #212: symbols and qualifier chains owned by a file must be released when the file is
+    /// re-indexed or removed. The interners are process-global, so a long-lived `knav serve`
+    /// session must not grow without bound as edits introduce fresh identifiers.
+    #[test]
+    fn interner_reclaims_symbols_and_chains_of_replaced_and_removed_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("A.kt");
+        fs::write(&file, "package com.example\nclass Seed\n").unwrap();
+
+        let model = single_module_model(&root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut index = WorkspaceIndex::build_from_model(model, opts).unwrap();
+
+        // A process-unique prefix keeps the assertion immune to symbols interned by other
+        // tests running in parallel in the same process.
+        let prefix = "zq212";
+        let mut peak = 0usize;
+        for round in 0..24 {
+            let content = format!(
+                "package com.example\n\
+                 class {prefix}Type{round}(val {prefix}Prop{round}: Int) {{\n\
+                     fun {prefix}Fun{round}() = {prefix}Root{round}.{prefix}Prop{round}\n\
+                 }}\n"
+            );
+            index.update_file(&file, &content).unwrap();
+            let symbols = knav_syntax::file_owned_symbol_count_with_prefix(prefix);
+            let chains = knav_syntax::file_owned_chain_count_with_prefix(prefix);
+            peak = peak.max(symbols + chains);
+        }
+
+        index.remove_file(&file);
+        assert_eq!(
+            knav_syntax::file_owned_symbol_count_with_prefix(prefix),
+            0,
+            "a removed file's symbols must be released"
+        );
+        assert_eq!(
+            knav_syntax::file_owned_chain_count_with_prefix(prefix),
+            0,
+            "a removed file's qualifier chains must be released"
+        );
+        assert!(
+            peak <= 16,
+            "interner grew to {peak} entries while editing a single file"
+        );
     }
 }
