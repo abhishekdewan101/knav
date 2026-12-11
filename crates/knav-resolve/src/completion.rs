@@ -3534,6 +3534,13 @@ fn complete_annotation(
     }
 }
 
+/// Named-argument candidates keep the callee's parameter declaration order: the index is folded
+/// into `sort_priority` (clamped to the 0..=9 band `finish` preserves) so the comparator cannot
+/// reorder the signature by label length or alphabet.
+fn named_arg_priority(index: usize) -> u8 {
+    index.min(9) as u8
+}
+
 fn complete_named_args(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -3652,7 +3659,7 @@ fn complete_named_args(
                         kind: CompletionKind::Parameter,
                         detail: Some(format!("{pname}: {ty}{def_suffix}")),
                         documentation: Some(format!("Named parameter of `{owner_name}`")),
-                        sort_priority: 0,
+                        sort_priority: named_arg_priority(i),
                         insert_text: Some(format!("{pname} = $0")),
                         is_snippet: true,
                         is_deprecated: false,
@@ -3697,7 +3704,7 @@ fn complete_named_args(
                         kind: CompletionKind::Parameter,
                         detail: Some(format!("{}: {pty}{def_suffix}", p.name)),
                         documentation: Some(format!("Named parameter of `{}.invoke`", d.name)),
-                        sort_priority: 0,
+                        sort_priority: named_arg_priority(i),
                         insert_text: Some(format!("{} = $0", p.name)),
                         is_snippet: true,
                         is_deprecated: false,
@@ -3750,7 +3757,7 @@ fn complete_named_args(
                                 "Named parameter of `{}.{}`",
                                 owner_cls.simple_name, m.name
                             )),
-                            sort_priority: 0,
+                            sort_priority: named_arg_priority(i),
                             insert_text: Some(format!("{pname} = $0")),
                             is_snippet: true,
                             is_deprecated: false,
@@ -3778,7 +3785,7 @@ fn complete_named_args(
                             kind: CompletionKind::Parameter,
                             detail: Some(format!("{}: {ty}{def_suffix}", p.name)),
                             documentation: Some(format!("Parameter of `{}`", cls.simple_name)),
-                            sort_priority: 0,
+                            sort_priority: named_arg_priority(i),
                             insert_text: Some(format!("{} = $0", p.name)),
                             is_snippet: true,
                             is_deprecated: false,
@@ -3788,7 +3795,7 @@ fn complete_named_args(
                 }
                 // Java `@interface` annotation attributes are zero-arg non-static methods!
                 if cls.kind == BinaryClassKind::Annotation {
-                    for m in &cls.members {
+                    for (i, m) in cls.members.iter().enumerate() {
                         if m.is_method()
                             && !m.is_static()
                             && m.param_types().is_empty()
@@ -3808,7 +3815,7 @@ fn complete_named_args(
                                     "Annotation attribute of `@{}`",
                                     cls.simple_name
                                 )),
-                                sort_priority: 0,
+                                sort_priority: named_arg_priority(i),
                                 insert_text: Some(format!("{} = $0", m.name)),
                                 is_snippet: true,
                                 is_deprecated: false,
@@ -6026,5 +6033,39 @@ mod ranking_tests {
         by_key.sort_by_cached_key(|i| i.sort_key());
         let key_labels: Vec<String> = by_key.iter().map(|i| i.label.clone()).collect();
         assert_eq!(labels, key_labels);
+    }
+
+    #[test]
+    fn named_args_keep_parameter_declaration_order() {
+        use knav_index::BuildOptions;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let src = "package com.app\n\nfun configure(alpha: Int, zulu: Int, mid: Int) {}\nfun call() { configure() }\n";
+        let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+        std::fs::write(&path, src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let line = 3u32;
+        let line_text = src.lines().nth(3).unwrap();
+        let col = (line_text.find("configure(").unwrap() + "configure(".len()) as u32;
+        let params: Vec<String> = complete_at(&idx, fid, src, line, col)
+            .items
+            .into_iter()
+            .filter(|i| i.kind == CompletionKind::Parameter && i.label.ends_with(" ="))
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(params, ["alpha =", "zulu =", "mid ="]);
     }
 }
