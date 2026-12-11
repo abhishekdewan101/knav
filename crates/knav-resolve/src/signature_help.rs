@@ -577,7 +577,8 @@ fn build_function_type_signature(ty: &TypeExpr) -> Option<SignatureItem> {
             name: None,
         });
     }
-    let ret = function_return_type(ty)
+    let ret = ty
+        .function_return_type()
         .map(|t| t.format())
         .unwrap_or_else(|| "Unit".to_string());
     let params_str = parameters
@@ -591,27 +592,6 @@ fn build_function_type_signature(ty: &TypeExpr) -> Option<SignatureItem> {
         parameters,
         active_parameter: None,
     })
-}
-
-fn function_return_type(ty: &TypeExpr) -> Option<TypeExpr> {
-    let s = ty.base.trim();
-    let mut angle = 0i32;
-    let mut paren = 0i32;
-    let mut prev = '\0';
-    for (i, ch) in s.char_indices() {
-        match ch {
-            '<' => angle += 1,
-            '>' if prev != '-' => angle -= 1,
-            '(' => paren += 1,
-            ')' => paren -= 1,
-            '-' if angle == 0 && paren == 0 && s[i + 1..].starts_with('>') => {
-                return Some(TypeExpr::parse(s[i + 2..].trim()));
-            }
-            _ => {}
-        }
-        prev = ch;
-    }
-    None
 }
 
 /// Forward-lex `before` (properly skipping `//`, nested `/* */`, `'...'`, `"..."` with arbitrary

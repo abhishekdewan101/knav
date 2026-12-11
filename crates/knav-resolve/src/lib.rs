@@ -4667,6 +4667,174 @@ fun call2(fb: Rec.(Int) -> String) {
         }
     }
 
+    /// #57: member access on function-type sugar (`cb.invoke(1)`, `cb?.invoke()`) must resolve
+    /// through the JVM `FunctionN` interface exactly like an explicit `Function1<Int, Unit>`.
+    #[test]
+    fn function_type_sugar_receiver_resolves_invoke_member() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+fun g(cb: (Int) -> Unit, f1: Function1<Int, Unit>) {
+    cb.invoke(1)
+    f1.invoke(1)
+}
+fun h(cb: (() -> Unit)?) {
+    cb?.invoke()
+}
+fun multi(cb: (String, Int) -> Boolean) {
+    cb.invoke("x", 1)
+}
+fun withReceiver(block: Receiver.(Int) -> String) {
+    block.invoke(Receiver(), 1)
+}
+class Receiver
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "kotlin.Function0",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member("invoke", true, None, &[], &[], "R")],
+                ),
+                mk_binary_class(
+                    "kotlin.Function1",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member(
+                        "invoke",
+                        true,
+                        None,
+                        &[("p1", "P1")],
+                        &[false],
+                        "R",
+                    )],
+                ),
+                mk_binary_class(
+                    "kotlin.Function2",
+                    BinaryClassKind::Interface,
+                    vec![mk_binary_member(
+                        "invoke",
+                        true,
+                        None,
+                        &[("p1", "P1"), ("p2", "P2")],
+                        &[false, false],
+                        "R",
+                    )],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        // `(Int) -> Unit` (nth 0), `Function1<Int, Unit>` control (qualifier f1),
+        // nullable `(() -> Unit)?` (nth 1), `(String, Int) -> Boolean` (nth 2), and
+        // `Receiver.(Int) -> String` (nth 3) all expose `invoke`.
+        let cases: [(Option<&str>, usize, &str); 5] = [
+            (Some("cb"), 0, "(Int) -> Unit"),
+            (Some("f1"), 0, "Function1<Int, Unit> control"),
+            (Some("cb"), 1, "(() -> Unit)?"),
+            (Some("cb"), 2, "(String, Int) -> Boolean"),
+            (Some("block"), 0, "Receiver.(Int) -> String"),
+        ];
+        for (qual, nth, label) in cases {
+            match resolve_occ(
+                &idx,
+                fid,
+                "invoke",
+                Some(knav_syntax::OccKind::MemberCall),
+                qual,
+                nth,
+                ResolveMode::Lenient,
+            ) {
+                Some(ResolvedTarget::BinarySymbol {
+                    member_name: Some(m),
+                    ..
+                }) => assert_eq!(m, "invoke", "{label}"),
+                other => panic!("expected invoke for {label}, got {other:?}"),
+            }
+        }
+    }
+
+    /// #62: kotlinx.serialization's compiler plugin synthesizes `serializer()` and `Companion`
+    /// on `@Serializable` classes (no source declaration exists), while other classes get
+    /// nothing and the synthetic member is never renameable.
+    #[test]
+    fn serializable_class_synthesizes_serializer_member() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class Settings(val host: String)
+
+class Other(val host: String)
+
+fun use() {
+    Settings.serializer()
+    Settings.Companion
+    Other.serializer()
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "serializer",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("Settings"),
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "Settings")
+            }
+            other => panic!("expected Settings.serializer(), got {other:?}"),
+        }
+        match resolve_occ(
+            &idx,
+            fid,
+            "Companion",
+            Some(knav_syntax::OccKind::MemberAccess),
+            Some("Settings"),
+            0,
+            ResolveMode::Lenient,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "Settings")
+            }
+            other => panic!("expected Settings.Companion, got {other:?}"),
+        }
+        assert!(
+            resolve_occ(
+                &idx,
+                fid,
+                "serializer",
+                Some(knav_syntax::OccKind::MemberCall),
+                Some("Other"),
+                0,
+                ResolveMode::Lenient,
+            )
+            .is_none(),
+            "non-@Serializable classes must not synthesize serializer()"
+        );
+        let (line, col) = occ_pos(
+            &idx,
+            fid,
+            "serializer",
+            Some(knav_syntax::OccKind::MemberCall),
+            Some("Settings"),
+            0,
+        );
+        let err = can_rename_at(&idx, fid, line, col)
+            .expect_err("synthesized serializer must not be renameable");
+        assert!(err.contains("synthesized"), "{err}");
+    }
+
     /// #71: `nullable ?: fallback` infers the non-null left type, never an unrelated global.
     #[test]
     fn elvis_initializer_infers_non_null_receiver() {

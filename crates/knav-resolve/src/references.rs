@@ -1917,6 +1917,18 @@ pub fn can_rename_at(
             {
                 return Err("Cannot rename synthesized data class method `copy`".to_string());
             }
+            // #62: `serializer()` / `Companion` on an `@Serializable` class are compiler-plugin
+            // members with no source declaration: renaming them would rename the class instead.
+            if matches!(occ.name.as_str(), "serializer" | "Companion")
+                && d.kind.is_type()
+                && crate::resolve::decl_has_serializable_annotation(idx, *did)
+                && !idx.members_of(*did).iter().any(|&m| idx.decl(m).name == occ.name)
+            {
+                return Err(format!(
+                    "Cannot rename synthesized kotlinx.serialization member `{}`",
+                    occ.name
+                ));
+            }
             // Guard primary-constructor `val`/`var` properties when their owning class shares an FQN
             // with an overlapping-arity factory function that also defines a same-named parameter!
             if d.kind == DeclKind::Property {
