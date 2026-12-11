@@ -6966,6 +6966,12 @@ pub(crate) fn ext_receiver_matches(
         None
     };
     let er_simple = function_simple.as_deref().unwrap_or_else(|| er.simple_base());
+    // #335: a bare type parameter is a generic wildcard receiver whatever its name is
+    // (`Element`, `Item`, `K`), so decide from the extension declaration's own type
+    // parameters instead of guessing from the identifier's shape.
+    let er_is_wildcard = er_simple == "Any"
+        || (er_simple.len() == 1 && er_simple.chars().all(|c| c.is_ascii_uppercase()))
+        || extension_receiver_is_type_param(idx, ext_file, ext_recv_raw, er_simple);
     // #279: a simple name is not an identity - `A.Row` and `B.Row` are unrelated types. Only
     // suppress the simple-name match when both receivers have authoritative workspace
     // identities and those identities are genuinely unrelated. `recv_names` carries the whole
@@ -6973,7 +6979,7 @@ pub(crate) fn ext_receiver_matches(
     // receivers still find their extension there, and typealiases are expanded beforehand.
     if function_simple.is_none()
         && recv_names.iter().any(|n| n == er_simple)
-        && extension_receiver_unrelated(idx, ext_file, &er, recv_names)
+        && extension_receiver_unrelated(idx, ext_file, &er, recv_names, er_is_wildcard)
     {
         return None;
     }
@@ -7017,10 +7023,8 @@ pub(crate) fn ext_receiver_matches(
             }
         }
     }
-    // Generic / wildcard receiver (`T`, `Any`) — lowest priority (rank 2)
-    if er_simple == "Any"
-        || (er_simple.len() == 1 && er_simple.chars().all(|c| c.is_ascii_uppercase()))
-    {
+    // Generic / wildcard receiver (`T`, `Any`, `Element`) — lowest priority (rank 2)
+    if er_is_wildcard {
         return Some(2);
     }
     None
@@ -7037,6 +7041,7 @@ fn extension_receiver_unrelated(
     ext_file: Option<FileId>,
     er: &TypeExpr,
     recv_names: &[String],
+    ext_is_wildcard: bool,
 ) -> bool {
     let resolved = ext_file.and_then(|efid| match resolve_type_target_with_mode(
         idx,
@@ -7053,7 +7058,7 @@ fn extension_receiver_unrelated(
     let Some(ext_fqn) = ext_fqn else {
         return false;
     };
-    if is_wildcard_receiver(&ext_fqn) {
+    if ext_is_wildcard {
         return false;
     }
     let recv_fqns: Vec<&str> = recv_names
@@ -7075,10 +7080,20 @@ fn extension_receiver_unrelated(
     !recv_fqns.iter().any(|rn| *rn == ext_fqn)
 }
 
-/// Whether a receiver type is a generic wildcard (`Any` or a bare type parameter `T`).
-fn is_wildcard_receiver(s: &str) -> bool {
-    let simple = s.rsplit('.').next().unwrap_or(s);
-    simple == "Any" || (simple.len() == 1 && simple.chars().all(|c| c.is_ascii_uppercase()))
+/// Whether `ext_recv_raw` is a bare type parameter declared by the extension itself.
+fn extension_receiver_is_type_param(
+    idx: &WorkspaceIndex,
+    ext_file: Option<FileId>,
+    ext_recv_raw: &str,
+    er_simple: &str,
+) -> bool {
+    let Some(efid) = ext_file else {
+        return false;
+    };
+    idx.file(efid).summary.decls.iter().any(|d| {
+        d.receiver_type.as_deref() == Some(ext_recv_raw)
+            && d.type_params.iter().any(|tp| tp == er_simple)
+    })
 }
 
 pub(crate) fn collect_receiver_simple_names(
@@ -11429,6 +11444,32 @@ fun useOk(h: HostOk, t: Target) { with(h) { t.wrapOk().marker() } }
                     "marker at byte {} must resolve through the dispatch receiver's type argument, got {other:?}",
                     occ.span.start_byte
                 ),
+            }
+        }
+    }
+
+    /// #335: an extension on a bare type parameter is a generic wildcard receiver for any
+    /// identifier name (`Element`, `Item`), not only single uppercase letters (`T`).
+    #[test]
+    fn extension_on_bare_type_param_matches_any_param_name() {
+        let src = r#"package probe
+class Leaf { fun only(): Int = 1 }
+
+fun <Element> Element.wrap(): Element = this
+fun <T> T.wrapOk(): T = this
+fun use(l: Leaf) {
+    l.wrap()
+    l.wrapOk()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/probe/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/probe/A.kt"))
+            .unwrap();
+        for name in ["wrap", "wrapOk"] {
+            match resolve_first_occ_strict(&idx, fid, name, OccKind::MemberCall) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, name),
+                other => panic!("{name}: expected the generic extension, got {other:?}"),
             }
         }
     }
