@@ -4,63 +4,63 @@
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/okhttp",
     "modules": 35,
-    "files": 632,
-    "decls": 13333,
+    "files": 645,
+    "decls": 13595,
     "binary_classes": 30722,
     "android_resources": 7,
-    "cold_index_ms": 1714.0,
-    "warm_index_ms": 268.61,
-    "rss_mb": 289.66,
+    "cold_index_ms": 1703.73,
+    "warm_index_ms": 199.86,
+    "rss_mb": 296.92,
     "resolution": {
-      "total_occurrences": 165625,
-      "resolved_total": 144244,
-      "resolution_pct": 87.09,
-      "workspace_hits": 80598,
-      "local_hits": 27393,
-      "binary_hits": 36253,
+      "total_occurrences": 170415,
+      "resolved_total": 148508,
+      "resolution_pct": 87.14,
+      "workspace_hits": 83705,
+      "local_hits": 27776,
+      "binary_hits": 37027,
       "android_res_hits": 0,
-      "type_refs_total": 21231,
-      "type_refs_resolved": 18013,
-      "calls_total": 21821,
-      "calls_resolved": 14955,
-      "member_refs_total": 55606,
-      "member_refs_resolved": 46505,
+      "type_refs_total": 21572,
+      "type_refs_resolved": 18227,
+      "calls_total": 22604,
+      "calls_resolved": 15568,
+      "member_refs_total": 57461,
+      "member_refs_resolved": 48207,
       "top_unresolved": [
         [
           "assertThat",
-          6560
+          6720
         ],
         [
           "isEqualTo",
-          4624
+          4723
         ],
         [
           "Test",
-          2778
+          2892
         ],
         [
           "build",
-          819
+          830
         ],
         [
           "isNull",
-          451
+          461
         ],
         [
           "isFalse",
           350
         ],
         [
-          "isTrue",
-          334
+          "containsExactly",
+          348
         ],
         [
-          "containsExactly",
-          324
+          "isTrue",
+          338
         ],
         [
           "RegisterExtension",
-          197
+          210
         ],
         [
           "i",
@@ -72,7 +72,7 @@
         ],
         [
           "isNotNull",
-          132
+          137
         ],
         [
           "assertEquals",
@@ -80,69 +80,69 @@
         ],
         [
           "BeforeEach",
-          104
-        ],
-        [
-          "isSameInstanceAs",
-          101
+          110
         ],
         [
           "hasMessage",
-          100
+          107
+        ],
+        [
+          "isSameInstanceAs",
+          103
         ],
         [
           "Tag",
+          99
+        ],
+        [
+          "assumeTrue",
+          93
+        ],
+        [
+          "fail",
           93
         ],
         [
           "addHeader",
-          91
-        ],
-        [
-          "fail",
-          88
-        ],
-        [
-          "AfterEach",
-          80
+          92
         ]
       ],
       "buckets": {
         "types": {
-          "total": 21028,
-          "resolved": 17810,
-          "pct": 84.7
+          "total": 21369,
+          "resolved": 18024,
+          "pct": 84.35
         },
         "calls": {
-          "total": 21784,
-          "resolved": 14918,
-          "pct": 68.48
+          "total": 22567,
+          "resolved": 15531,
+          "pct": 68.82
         },
         "members": {
-          "total": 55599,
-          "resolved": 46498,
-          "pct": 83.63
+          "total": 57454,
+          "resolved": 48200,
+          "pct": 83.89
         },
         "named_args": {
-          "total": 4568,
-          "resolved": 4526,
-          "pct": 99.08
+          "total": 4738,
+          "resolved": 4696,
+          "pct": 99.11
         },
         "refs": {
-          "total": 26442,
-          "resolved": 25945,
-          "pct": 98.12
+          "total": 27400,
+          "resolved": 26900,
+          "pct": 98.18
         },
         "imports": {
-          "total": 8811,
-          "resolved": 7154,
-          "pct": 81.19
+          "total": 9111,
+          "resolved": 7381,
+          "pct": 81.01
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 83.97,
-        "bottleneck": 68.48,
+        "knav_score": 84.04,
+        "bottleneck": 68.82,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
           "types",
@@ -153,40 +153,40 @@
       },
       "dependency_unavailable": {
         "by_bucket": {
-          "calls": 6802,
-          "imports": 1534,
-          "members": 6223,
-          "refs": 155,
-          "types": 3132
+          "calls": 6972,
+          "imports": 1602,
+          "members": 6366,
+          "refs": 157,
+          "types": 3257
         },
         "top_missing_packages": [
           [
             "assertk.assertions",
-            6821
+            6993
           ],
           [
             "assertk",
-            6622
+            6782
           ],
           [
             "org.junit.jupiter.api",
-            3203
+            3338
           ],
           [
             "org.junit.jupiter.api.Assertions",
-            261
+            266
           ],
           [
             "org.junit.jupiter.api.extension",
-            249
+            262
           ],
           [
             "org.junit.jupiter.api.Assumptions",
-            89
+            104
           ],
           [
             "app.cash.burst",
-            47
+            49
           ],
           [
             "com.squareup.moshi",
@@ -194,7 +194,7 @@
           ],
           [
             "org.conscrypt",
-            39
+            41
           ],
           [
             "com.github.ajalt.clikt.parameters.options",
@@ -205,12 +205,12 @@
             29
           ],
           [
-            "org.codehaus.mojo.animal_sniffer",
-            26
+            "okio.fakefilesystem",
+            27
           ],
           [
-            "okio.fakefilesystem",
-            25
+            "org.codehaus.mojo.animal_sniffer",
+            26
           ],
           [
             "org.robolectric.annotation",
@@ -245,87 +245,103 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 345,
-      "top5_hits": 349,
-      "any_hits": 349,
-      "top1_pct": 86.25,
-      "top5_pct": 87.25,
-      "any_pct": 87.25,
-      "mrr": 0.868,
+      "top1_hits": 354,
+      "top5_hits": 359,
+      "any_hits": 359,
+      "top1_pct": 88.5,
+      "top5_pct": 89.75,
+      "any_pct": 89.75,
+      "mrr": 0.891,
       "latency": {
         "count": 400,
-        "p50_ms": 0.361,
-        "p95_ms": 0.809,
-        "p99_ms": 1.283,
-        "max_ms": 1.444
+        "p50_ms": 0.356,
+        "p95_ms": 0.959,
+        "p99_ms": 1.363,
+        "max_ms": 3.408
       },
       "sample_misses": [
-        "MemberAccess:tls_version (prefix=tls)",
-        "MemberCall:isEqualTo (prefix=isE)",
-        "MemberCall:isNotEqualTo (prefix=isN)",
-        "MemberCall:execute (prefix=exe)",
-        "MemberCall:toByte (prefix=toB)",
-        "MemberAccess:inFlightCall (prefix=inF)",
-        "NamedArg:ignoreCase = (prefix=ign)",
-        "MemberCall:until (prefix=un)",
-        "SimpleRef:sink (prefix=si)",
-        "MemberCall:isEqualTo (prefix=isE)",
-        "MemberCall:isEqualTo (prefix=isE)",
-        "MemberCall:isEqualTo (prefix=isE)",
-        "MemberCall:readByte (prefix=rea)",
-        "MemberCall:isEqualTo (prefix=isE)",
-        "MemberCall:build (prefix=bu)"
+        "MemberCall:containsExactly (prefix=con)",
+        "MemberAccess:serverNames (prefix=ser)",
+        "MemberCall:getErrors (prefix=get)",
+        "SimpleRef:this@Cache (prefix=thi)",
+        "MemberCall:toLong (prefix=toL)",
+        "SimpleRef:readyTask (prefix=rea)",
+        "MemberCall:newBuilder (prefix=new)",
+        "MemberCall:addHeader (prefix=add)",
+        "MemberCall:build (prefix=bu)",
+        "MemberCall:enqueue (prefix=enq)",
+        "MemberCall:isTrue (prefix=isT)",
+        "MemberAccess:body (prefix=bo)",
+        "MemberCall:build (prefix=bu)",
+        "MemberCall:build (prefix=bu)",
+        "MemberCall:isEqualTo (prefix=isE)"
+      ],
+      "rank_histogram": [
+        354,
+        4,
+        1,
+        0,
+        0
+      ],
+      "sample_rank_misses": [
+        "SimpleRef:eventRecorder (prefix=eve, rank=2)",
+        "SimpleRef:request (prefix=req, rank=2)",
+        "SimpleRef:key (prefix=k, rank=2)",
+        "Call:Settings (prefix=Set, rank=3)",
+        "SimpleRef:entryPoint (prefix=ent, rank=2)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.062,
-      "p95_ms": 0.645,
-      "p99_ms": 2.15,
-      "max_ms": 11.502
+      "p50_ms": 0.061,
+      "p95_ms": 0.69,
+      "p99_ms": 2.051,
+      "max_ms": 2.328
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.216,
-      "p95_ms": 3.269,
-      "p99_ms": 6.558,
-      "max_ms": 10.484
+      "p50_ms": 0.233,
+      "p95_ms": 2.574,
+      "p99_ms": 11.847,
+      "max_ms": 29.254
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.033,
-      "p95_ms": 0.298,
-      "p99_ms": 0.607,
-      "max_ms": 0.794
+      "p50_ms": 0.04,
+      "p95_ms": 0.27,
+      "p99_ms": 0.518,
+      "max_ms": 0.679
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.557,
-      "p95_ms": 0.888,
-      "p99_ms": 1.137,
-      "max_ms": 1.415
+      "p50_ms": 0.54,
+      "p95_ms": 0.827,
+      "p99_ms": 0.865,
+      "max_ms": 0.94
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.021,
-      "p95_ms": 0.113,
-      "p99_ms": 0.152,
-      "max_ms": 0.175
+      "p50_ms": 0.016,
+      "p95_ms": 0.116,
+      "p99_ms": 0.153,
+      "max_ms": 0.177
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.632,
-      "p95_ms": 3.108,
-      "p99_ms": 9.86,
-      "max_ms": 10.298
+      "p50_ms": 0.648,
+      "p95_ms": 6.924,
+      "p99_ms": 9.907,
+      "max_ms": 10.467
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 60,
+          "passed": 59,
           "total": 60,
-          "failures": [],
+          "failures": [
+            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/FormBody.kt:104:8 `names` def_ok=false in_refs=true"
+          ],
           "notes": []
         },
         {
@@ -334,30 +350,36 @@
           "total": 60,
           "failures": [],
           "notes": [
-            "mockwebserver/src/main/kotlin/mockwebserver3/Dispatcher.kt: hit cap reached (500) while checking `MockResponse`",
-            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/Cache.kt: hit cap reached (500) while checking `headers`",
-            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/http/BridgeInterceptor.kt: hit cap reached (500) while checking `request`",
-            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/http/RetryAndFollowUpInterceptor.kt: hit cap reached (500) while checking `request`"
+            "android-test/../okhttp-dnsoverhttps/src/test/java/okhttp3/dnsoverhttps/DnsOverHttpsTest.kt: hit cap reached (500) while checking `server`",
+            "android-test/../okhttp-logging-interceptor/src/test/java/okhttp3/logging/HttpLoggingInterceptorTest.kt: hit cap reached (500) while checking `url`",
+            "android-test/../okhttp-logging-interceptor/src/test/java/okhttp3/logging/HttpLoggingInterceptorTest.kt: hit cap reached (500) while checking `assertLogEqual`",
+            "android-test/../okhttp-logging-interceptor/src/test/java/okhttp3/logging/HttpLoggingInterceptorTest.kt: hit cap reached (500) while checking `assertLogEqual`",
+            "android-test/src/androidTest/java/okhttp/android/test/OkHttpTest.kt: hit cap reached (500) while checking `url`",
+            "mockwebserver/src/test/java/mockwebserver3/MockResponseSniTest.kt: hit cap reached (500) while checking `server`",
+            "mockwebserver/src/test/java/mockwebserver3/RecordedRequestTest.kt: hit cap reached (500) while checking `url`",
+            "mockwebserver-deprecated/src/test/java/okhttp3/mockwebserver/MockWebServerTest.kt: hit cap reached (500) while checking `MockResponse`",
+            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/connection/Exchange.kt: hit cap reached (500) while checking `host`",
+            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/connection/Exchange.kt: hit cap reached (500) while checking `call`"
           ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 16,
-          "total": 16,
+          "passed": 18,
+          "total": 18,
           "failures": [],
           "notes": []
         },
         {
           "id": "I4_negative_control",
-          "passed": 35,
-          "total": 35,
+          "passed": 42,
+          "total": 42,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 52,
-          "total": 52,
+          "passed": 62,
+          "total": 62,
           "failures": [],
           "notes": []
         }
@@ -365,9 +387,9 @@
       "lenient_strict_divergence": 0
     },
     "seed": 0,
-    "sample_fingerprint": "db4cef5d77cf2f44",
-    "completion_fingerprint": "e22ebd18275ffc48",
-    "correctness_fingerprint": "dfb7a09fa7560e17",
+    "sample_fingerprint": "45a82c31e5fb1d5a",
+    "completion_fingerprint": "bffa6b4dcd29d2be",
+    "correctness_fingerprint": "b94e13e6d229c2d1",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }
