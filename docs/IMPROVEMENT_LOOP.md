@@ -386,3 +386,9 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
 - `.kts` indexing: build scripts are indexed for navigation but excluded from scored buckets and sampling in
   `bench` (a documented measurement scope, not a resolution claim). Acceptance for that item: NIA calls
   >= 88.10 (the current baseline, no tolerance) and all three sample fingerprints measured equal before/after.
+
+- 2026-12-11 (iteration 40 DONE, improvements-v42): plan Wave A. Merged #234 (qualifier segments unscored;
+  WORKSPACE_CACHE_VERSION 35 -> 36), #323 redo (String builtin members without breaking named-arg
+  binding) and Bazel v1 static discovery (bazel_static.rs, 10 hermetic tests). Types bucket rose on
+  every repo (NIA 87.52 -> 87.54, circuit +0.12, metro +0.36, arrow +0.20, ddg +0.29); one DDG refs
+  p95 spike (17.02 > 15) was re-measured at 8.86 and passed. Gate + 12/12 corpus green.
