@@ -1415,19 +1415,15 @@ fn parse_artifacts_from_text(text: &str) -> GeneratedArtifacts {
 }
 
 fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceSet> {
-    let mut by_kind: FxHashMap<SourceSetKind, SourceSet> = FxHashMap::default();
+    let mut by_name: FxHashMap<String, SourceSet> = FxHashMap::default();
 
-    fn ensure_set(
-        by_kind: &mut FxHashMap<SourceSetKind, SourceSet>,
+    fn ensure_set<'a>(
+        by_name: &'a mut FxHashMap<String, SourceSet>,
         kind: SourceSetKind,
-    ) -> &mut SourceSet {
-        by_kind.entry(kind).or_insert_with(|| SourceSet {
-            name: match kind {
-                SourceSetKind::Main => "main".to_string(),
-                SourceSetKind::Test => "test".to_string(),
-                SourceSetKind::AndroidTest => "androidTest".to_string(),
-                SourceSetKind::TestFixtures => "testFixtures".to_string(),
-            },
+        name: &str,
+    ) -> &'a mut SourceSet {
+        by_name.entry(name.to_string()).or_insert_with(|| SourceSet {
+            name: name.to_string(),
             kind,
             source_dirs: Vec::new(),
             generated_dirs: Vec::new(),
@@ -1436,14 +1432,23 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
     }
 
     fn add_source_dir(
-        by_kind: &mut FxHashMap<SourceSetKind, SourceSet>,
+        by_name: &mut FxHashMap<String, SourceSet>,
         kind: SourceSetKind,
+        name: &str,
         dir: PathBuf,
     ) {
-        let ss = ensure_set(by_kind, kind);
+        let ss = ensure_set(by_name, kind, name);
         if !ss.source_dirs.contains(&dir) {
             ss.source_dirs.push(dir);
         }
+    }
+
+    fn add_source_dir_for_kind(
+        by_name: &mut FxHashMap<String, SourceSet>,
+        kind: SourceSetKind,
+        dir: PathBuf,
+    ) {
+        add_source_dir(by_name, kind, canonical_source_set_name(kind), dir);
     }
 
     // Classic Gradle layout: <module>/src/<sourceSet>/<lang> (plus res/ and manifest).
@@ -1470,26 +1475,28 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
             for lang in ["kotlin", "java"] {
                 let d = ss_path.join(lang);
                 if d.is_dir() {
-                    add_source_dir(&mut by_kind, kind, d);
+                    add_source_dir(&mut by_name, kind, &ss_name, d);
                 }
             }
             // Some KMP projects nest another src/ level: src/<sourceSet>/src/<lang>.
             let nested_src = ss_path.join("src");
             if nested_src.is_dir() {
                 if contains_source_file(&nested_src) {
-                    add_source_dir(&mut by_kind, kind, nested_src.clone());
+                    add_source_dir(&mut by_name, kind, &ss_name, nested_src.clone());
                 }
                 for lang in ["kotlin", "java"] {
                     let d = nested_src.join(lang);
                     if d.is_dir() {
-                        add_source_dir(&mut by_kind, kind, d);
+                        add_source_dir(&mut by_name, kind, &ss_name, d);
                     }
                 }
             }
             let res = ss_path.join("res");
             if res.is_dir() {
                 *is_android = true;
-                ensure_set(&mut by_kind, kind).resource_dirs.push(res);
+                ensure_set(&mut by_name, kind, &ss_name)
+                    .resource_dirs
+                    .push(res);
             }
             if ss_path.join("AndroidManifest.xml").is_file() {
                 *is_android = true;
@@ -1498,7 +1505,7 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
     }
     // JVM-style modules put sources directly under <module>/src (no source-set level).
     if !src_has_source_set_child && src_dir.is_dir() && contains_source_file(&src_dir) {
-        add_source_dir(&mut by_kind, SourceSetKind::Main, src_dir.clone());
+        add_source_dir_for_kind(&mut by_name, SourceSetKind::Main, src_dir.clone());
     }
 
     // KMP layouts with source sets directly under the module root:
@@ -1528,20 +1535,20 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
             if src.is_dir() {
                 let has_source = contains_source_file(&src);
                 if has_source {
-                    add_source_dir(&mut by_kind, kind, src.clone());
+                    add_source_dir(&mut by_name, kind, &name, src.clone());
                 }
                 if !has_source {
                     for lang in ["kotlin", "java"] {
                         let d = src.join(lang);
                         if d.is_dir() {
-                            add_source_dir(&mut by_kind, kind, d);
+                            add_source_dir(&mut by_name, kind, &name, d);
                         }
                     }
                 }
                 let res = src.join("res");
                 if res.is_dir() {
                     *is_android = true;
-                    ensure_set(&mut by_kind, kind).resource_dirs.push(res);
+                    ensure_set(&mut by_name, kind, &name).resource_dirs.push(res);
                 }
                 if src.join("AndroidManifest.xml").is_file() {
                     *is_android = true;
@@ -1559,16 +1566,19 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
                                 continue;
                             }
                             let ss_kind = classify_source_set(&ss.file_name().to_string_lossy());
+                            let ss_name = ss.file_name().to_string_lossy().to_string();
                             for lang in ["kotlin", "java"] {
                                 let d = ssp.join(lang);
                                 if d.is_dir() {
-                                    add_source_dir(&mut by_kind, ss_kind, d);
+                                    add_source_dir(&mut by_name, ss_kind, &ss_name, d);
                                 }
                             }
                             let r = ssp.join("res");
                             if r.is_dir() {
                                 *is_android = true;
-                                ensure_set(&mut by_kind, ss_kind).resource_dirs.push(r);
+                                ensure_set(&mut by_name, ss_kind, &ss_name)
+                                    .resource_dirs
+                                    .push(r);
                             }
                             if ssp.join("AndroidManifest.xml").is_file() {
                                 *is_android = true;
@@ -1588,13 +1598,23 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
                 if !test_dir.is_dir() {
                     continue;
                 }
+                let stem = name.strip_suffix("Main").unwrap_or(&name);
+                let test_set_name = format!(
+                    "{stem}{}",
+                    match test_kind {
+                        SourceSetKind::Test => "Test",
+                        SourceSetKind::TestFixtures => "TestFixtures",
+                        SourceSetKind::AndroidTest => "AndroidTest",
+                        SourceSetKind::Main => "Main",
+                    }
+                );
                 if contains_source_file(&test_dir) {
-                    add_source_dir(&mut by_kind, test_kind, test_dir.clone());
+                    add_source_dir(&mut by_name, test_kind, &test_set_name, test_dir.clone());
                 } else {
                     for lang in ["kotlin", "java"] {
                         let d = test_dir.join(lang);
                         if d.is_dir() {
-                            add_source_dir(&mut by_kind, test_kind, d);
+                            add_source_dir(&mut by_name, test_kind, &test_set_name, d);
                         }
                     }
                 }
@@ -1602,7 +1622,7 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
             for lang in ["kotlin", "java"] {
                 let d = base.join(lang);
                 if d.is_dir() {
-                    add_source_dir(&mut by_kind, kind, d);
+                    add_source_dir(&mut by_name, kind, &name, d);
                 }
             }
         }
@@ -1616,7 +1636,7 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
     if let Some(bf) = build_file {
         if let Ok(raw) = std::fs::read_to_string(&bf) {
             let text = strip_comments(&raw);
-            for (kind, declared) in declared_source_dirs(&text) {
+            for (kind, name, declared) in declared_source_dirs(&text) {
                 let p = Path::new(&declared);
                 let dir = if p.is_absolute() {
                     p.to_path_buf()
@@ -1624,7 +1644,7 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
                     module_dir.join(p)
                 };
                 if dir.is_dir() {
-                    add_source_dir(&mut by_kind, kind, dir);
+                    add_source_dir(&mut by_name, kind, &name, dir);
                 }
             }
         }
@@ -1663,11 +1683,13 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
         }
         for d in coalesced {
             let kind = classify_generated_path(&gen_root, &d);
-            ensure_set(&mut by_kind, kind).generated_dirs.push(d);
+            ensure_set(&mut by_name, kind, canonical_source_set_name(kind))
+                .generated_dirs
+                .push(d);
         }
     }
 
-    let mut out: Vec<SourceSet> = by_kind.into_values().collect();
+    let mut out: Vec<SourceSet> = by_name.into_values().collect();
     for ss in &mut out {
         ss.source_dirs.sort();
         ss.source_dirs.dedup();
@@ -1676,11 +1698,10 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
         ss.resource_dirs.sort();
         ss.resource_dirs.dedup();
     }
-    out.sort_by_key(|s| match s.kind {
-        SourceSetKind::Main => 0,
-        SourceSetKind::TestFixtures => 1,
-        SourceSetKind::Test => 2,
-        SourceSetKind::AndroidTest => 3,
+    out.sort_by(|a, b| {
+        source_set_kind_rank(a.kind)
+            .cmp(&source_set_kind_rank(b.kind))
+            .then_with(|| a.name.cmp(&b.name))
     });
     out
 }
@@ -1770,7 +1791,7 @@ fn classify_generated_path(gen_root: &Path, dir: &Path) -> SourceSetKind {
 /// kind. Every string argument is kept, and the source-set name is inferred from the
 /// receiver chain (`sourceSets["androidTest"]`, `sourceSets.getByName("main")`,
 /// `sourceSets.commonMain`) so declarations inside unnamed `if { ... }` blocks survive.
-fn declared_source_dirs(text: &str) -> Vec<(SourceSetKind, String)> {
+fn declared_source_dirs(text: &str) -> Vec<(SourceSetKind, String, String)> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(r#"srcDirs?\s*\("#).unwrap());
     let blocks = named_brace_blocks(text);
@@ -1805,7 +1826,7 @@ fn declared_source_dirs(text: &str) -> Vec<(SourceSetKind, String)> {
         };
         let kind = classify_source_set(&name);
         for dir in string_literals(&text[args_start..args_end]) {
-            out.push((kind, dir));
+            out.push((kind, name.clone(), dir));
         }
     }
     out
@@ -1951,6 +1972,25 @@ fn classify_source_set(name: &str) -> SourceSetKind {
         SourceSetKind::Test
     } else {
         SourceSetKind::Main
+    }
+}
+
+/// Default source-set name for a kind when no explicit Gradle name is available.
+fn canonical_source_set_name(kind: SourceSetKind) -> &'static str {
+    match kind {
+        SourceSetKind::Main => "main",
+        SourceSetKind::Test => "test",
+        SourceSetKind::AndroidTest => "androidTest",
+        SourceSetKind::TestFixtures => "testFixtures",
+    }
+}
+
+fn source_set_kind_rank(kind: SourceSetKind) -> u8 {
+    match kind {
+        SourceSetKind::Main => 0,
+        SourceSetKind::TestFixtures => 1,
+        SourceSetKind::Test => 2,
+        SourceSetKind::AndroidTest => 3,
     }
 }
 
@@ -3796,6 +3836,48 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
             fixtures.contains(&module.join("jvm/testFixtures")),
             "jvm/testFixtures: {fixtures:?}"
         );
+    }
+
+    /// #301: Android product flavors / build types must stay distinct source sets instead of
+    /// collapsing into `Main`, while every directory is still indexed.
+    #[test]
+    fn android_variant_source_sets_stay_distinct() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        for p in [
+            "src/main/kotlin/Main.kt",
+            "src/demo/kotlin/Demo.kt",
+            "src/prod/kotlin/Prod.kt",
+            "src/demoTest/kotlin/DemoTest.kt",
+        ] {
+            let f = module.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "class X").unwrap();
+        }
+        let mut is_android = false;
+        let sets = discover_source_sets(module, &mut is_android);
+        let main_sets: Vec<_> = sets
+            .iter()
+            .filter(|s| s.kind == SourceSetKind::Main)
+            .collect();
+        let names: Vec<&str> = main_sets.iter().map(|s| s.name.as_str()).collect();
+        for expected in ["main", "demo", "prod"] {
+            assert!(names.contains(&expected), "missing {expected} in {names:?}");
+        }
+        let demo = main_sets.iter().find(|s| s.name == "demo").unwrap();
+        assert_eq!(demo.source_dirs, vec![module.join("src/demo/kotlin")]);
+        let prod = main_sets.iter().find(|s| s.name == "prod").unwrap();
+        assert_eq!(prod.source_dirs, vec![module.join("src/prod/kotlin")]);
+        // Union behaviour is preserved: all four directories remain indexed.
+        let all: Vec<_> = sets.iter().flat_map(|s| s.source_dirs.iter()).collect();
+        for p in [
+            "src/main/kotlin",
+            "src/demo/kotlin",
+            "src/prod/kotlin",
+            "src/demoTest/kotlin",
+        ] {
+            assert!(all.contains(&&module.join(p)), "missing {p} in {all:?}");
+        }
     }
 
     #[test]
