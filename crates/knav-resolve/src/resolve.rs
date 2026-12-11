@@ -1,4 +1,6 @@
-use crate::types::{TypeExpr, find_matching_angle, infer_stdlib_step, split_top_level_args};
+use crate::types::{
+    TypeExpr, find_matching_angle, infer_stdlib_step, split_top_level_args, strip_variance,
+};
 use knav_android::{ResourceEntry, ResourceKind};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
 use knav_syntax::{
@@ -3702,7 +3704,7 @@ fn binary_receiver_type_mapping(
     if let Some(raw_recv) = bmem.receiver_type.as_deref() {
         let declared_recv = TypeExpr::parse(raw_recv);
         for (param, arg) in declared_recv.args.iter().zip(recv.args.iter()) {
-            let param = TypeExpr::parse(param);
+            let param = TypeExpr::parse(strip_variance(param));
             if !param.args.is_empty() {
                 continue;
             }
@@ -5911,6 +5913,13 @@ fn unify_extension_receiver(
     type_params: &[String],
     out: &mut Vec<(String, String)>,
 ) {
+    // Variance projections (`Map<out K, V>`, `Box<out T>`) match the underlying argument:
+    // the projection constrains how the type is used, not which type parameter it binds (#355).
+    let projected = strip_variance(&pattern.base);
+    if projected != pattern.base {
+        unify_extension_receiver(&TypeExpr::parse(projected), actual, type_params, out);
+        return;
+    }
     if type_params.iter().any(|tp| tp == &pattern.base) && pattern.args.is_empty() {
         set_type_param_mapping(out, &pattern.base, actual.format());
         return;
@@ -12261,6 +12270,71 @@ fun probe() {
         match resolve_first_occ_strict(&idx, fid, "bar", OccKind::MemberCall) {
             Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "p.Foo.bar"),
             other => panic!("expected p.Foo.bar through a wildcard element, got {other:?}"),
+        }
+    }
+
+    /// #355: a variance projection in an extension receiver (`Box<out T>`) must still bind the
+    /// type parameter, so the return type is the concrete argument and the chain keeps resolving.
+    #[test]
+    fn variance_projected_extension_receiver_binds_type_param() {
+        let src = r#"package p
+
+class Element(val size: Int)
+class Box<out T, U>(val v: T)
+
+fun <T, U> Box<out T, U>.first(): T = v
+
+fun probe(b: Box<Element, String>) {
+    val x = b.first()
+    val n = x.size
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "size", OccKind::MemberAccess) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "p.Element.size"),
+            other => panic!("expected p.Element.size through a projected receiver, got {other:?}"),
+        }
+    }
+
+    /// #355 (binary path): `Box<out T, U>.first(): T` must bind `T` from the projected
+    /// receiver argument, not leave the raw type variable in the result.
+    #[test]
+    fn variance_projected_binary_extension_receiver_binds_type_param() {
+        let src = r#"package p
+
+class Element(val size: Int)
+class Box<out T, U>(val v: T)
+
+fun probe(b: Box<Element, String>) {
+    val x = b.first()
+    val n = x.size
+}
+"#;
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "p.Extensions",
+                BinaryClassKind::FileFacade,
+                vec![mk_binary_member(
+                    "first",
+                    true,
+                    Some("Box<out T, U>"),
+                    &[],
+                    &[],
+                    "T",
+                )],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "size", OccKind::MemberAccess) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "p.Element.size"),
+            other => panic!("expected p.Element.size through a projected binary receiver, got {other:?}"),
         }
     }
 }

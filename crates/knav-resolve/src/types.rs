@@ -591,7 +591,7 @@ fn find_top_level_arrow_index(s: &str) -> Option<usize> {
     None
 }
 
-fn strip_variance(s: &str) -> &str {
+pub(crate) fn strip_variance(s: &str) -> &str {
     let t = s.trim();
     t.strip_prefix("out ")
         .or_else(|| t.strip_prefix("in "))
