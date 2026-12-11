@@ -1420,6 +1420,7 @@ fn resolve_fqn_target(
                     facade_name,
                     member,
                     arg_count,
+                    arg_hints,
                 ) {
                     return Some(ResolvedTarget::WorkspaceDecl(did));
                 }
@@ -1471,6 +1472,7 @@ fn lookup_workspace_file_facade_member(
     facade_name: &str,
     member_name: &str,
     arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
 ) -> Option<DeclId> {
     let from_mod = idx.file(from_file).module_id;
     let mut best: Option<(u32, DeclId)> = None;
@@ -1512,7 +1514,7 @@ fn lookup_workspace_file_facade_member(
             })
             .filter(|&d| is_decl_visible_from(idx, from_file, from_enclosing, d))
             .collect();
-        if let Some(did) = pick_best_decl(idx, from_file, &cands, arg_count, &[]) {
+        if let Some(did) = pick_best_decl(idx, from_file, &cands, arg_count, arg_hints) {
             let rank = idx
                 .project
                 .module_rank(from_mod, idx.file(did.file).module_id);
@@ -1668,6 +1670,7 @@ fn resolve_qualified(
                 qualifier,
                 &occ.name,
                 occ.arg_count,
+                arg_hints,
             ) {
                 return Some(ResolvedTarget::WorkspaceDecl(did));
             }
@@ -10247,6 +10250,44 @@ class C {
                 }
                 other => panic!("expected the ArrayList alias stub, got {other:?}"),
             }
+        }
+    }
+
+    /// #278: a Java call into a workspace Kotlin file facade must keep its argument type
+    /// hints, so same-arity facade overloads bind by argument type, not declaration order.
+    #[test]
+    fn java_file_facade_call_uses_argument_type_hints() {
+        let kotlin = r#"package p
+fun overload(x: Int) = x
+fun overload(x: String) = x.length
+"#;
+        let java = r#"package p;
+public class Bar {
+    int n = FooKt.overload("hello");
+}
+"#;
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/p/Foo.kt", kotlin),
+            ("app/src/main/java/p/Bar.java", java),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Bar.java"))
+            .unwrap();
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "overload")
+            .expect("Java call occurrence")
+            .clone();
+        match resolve_occurrence(&idx, fid, &occ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                idx.decl(did).params.first().and_then(|p| p.type_ref.as_deref()),
+                Some("String"),
+                "FooKt.overload(\"hello\") must bind overload(x: String)"
+            ),
+            other => panic!("expected the String overload, got {other:?}"),
         }
     }
 }
