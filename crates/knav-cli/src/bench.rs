@@ -483,6 +483,11 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
         .par_iter()
         .map(|f| {
             let mut s = FileStats::default();
+            // Gradle build scripts are indexed for navigation but are not part of the scored
+            // measurement (#135, #136): their DSL symbols cannot resolve without a daemon.
+            if idx.is_build_script(f.id) {
+                return s;
+            }
             for occ in &f.summary.occurrences {
                 if occ.kind == OccKind::DeclName {
                     continue;
@@ -746,12 +751,18 @@ fn sample_occurrences(
     let mut counts = Vec::with_capacity(order.len());
     let mut total = 0usize;
     for &fi in order {
-        let c = idx.files[fi]
-            .summary
-            .occurrences
-            .iter()
-            .filter(|o| pred(o))
-            .count();
+        // Build scripts are excluded from every sampler so admitting them cannot move a
+        // sample fingerprint or dilute the `.kt` measurement (#135, #136).
+        let c = if idx.is_build_script(idx.files[fi].id) {
+            0
+        } else {
+            idx.files[fi]
+                .summary
+                .occurrences
+                .iter()
+                .filter(|o| pred(o))
+                .count()
+        };
         counts.push(c);
         total += c;
     }
@@ -788,7 +799,13 @@ fn sample_occurrences(
 fn sample_decls(idx: &WorkspaceIndex, order: &[usize], k: usize, seed: u64) -> Vec<(usize, usize)> {
     let counts: Vec<usize> = order
         .iter()
-        .map(|&fi| idx.files[fi].summary.decls.len())
+        .map(|&fi| {
+            if idx.is_build_script(idx.files[fi].id) {
+                0
+            } else {
+                idx.files[fi].summary.decls.len()
+            }
+        })
         .collect();
     let total: usize = counts.iter().sum();
     if total == 0 {
@@ -3252,5 +3269,103 @@ mod tests {
         assert_eq!(buckets.types.pct, 60.0);
         assert_eq!(score.knav_score, 60.0);
         assert_eq!(score.bottleneck_bucket, "types");
+    }
+
+    /// #135/#136: admitting Gradle `.kts` build scripts must not move the scored buckets or
+    /// any sample: build-script files are excluded from the buckets, the occurrence samplers
+    /// (accuracy, completion and the correctness pool) and the declaration sampler.
+    #[test]
+    fn build_scripts_are_excluded_from_buckets_and_every_sampler() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        let src = root.join("app/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("A.kt"),
+            "package com.ex\n\nfun helper() {}\nfun use() { helper() }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            "plugins { id(\"com.android.application\") }\ndependencies {\n    implementation(\"androidx.core:core-ktx:1.0.0\")\n}\n",
+        )
+        .unwrap();
+
+        let model = knav_project::WorkspaceModel::discover_static_only(root).unwrap();
+        assert!(!model.build_scripts.is_empty());
+        let opts = || BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let with_scripts = WorkspaceIndex::build_from_model(model.clone(), opts()).unwrap();
+        let mut without_model = model;
+        without_model.build_scripts.clear();
+        let without = WorkspaceIndex::build_from_model(without_model, opts()).unwrap();
+
+        let a = compute_resolution_stats(&with_scripts);
+        let b = compute_resolution_stats(&without);
+        assert_eq!(a.total_occurrences, b.total_occurrences);
+        assert_eq!(a.calls_total, b.calls_total);
+        assert_eq!(a.buckets.calls.total, b.buckets.calls.total);
+        assert_eq!(a.buckets.types.total, b.buckets.types.total);
+        assert_eq!(a.buckets.members.total, b.buckets.members.total);
+        assert_eq!(a.buckets.named_args.total, b.buckets.named_args.total);
+
+        let order = sorted_file_order(&with_scripts);
+        let points = sample_occurrences(
+            &with_scripts,
+            &order,
+            10_000,
+            7,
+            accuracy_sampleable,
+        );
+        assert!(!points.is_empty());
+        assert!(
+            points
+                .iter()
+                .all(|p| !with_scripts.is_build_script(with_scripts.files[p.file].id)),
+            "a build script entered the occurrence sample"
+        );
+        let decls = sample_decls(&with_scripts, &order, 10_000, 7);
+        assert!(!decls.is_empty());
+        assert!(
+            decls
+                .iter()
+                .all(|&(fi, _)| !with_scripts.is_build_script(with_scripts.files[fi].id)),
+            "a build script entered the declaration sample"
+        );
+
+        // Same sample set as an index without the build scripts: the fingerprint is stable.
+        let without_order = sorted_file_order(&without);
+        let without_points = sample_occurrences(
+            &without,
+            &without_order,
+            10_000,
+            7,
+            accuracy_sampleable,
+        );
+        assert_eq!(
+            sample_fingerprint(&sample_ids(&with_scripts, root, &points)),
+            sample_fingerprint(&sample_ids(&without, root, &without_points)),
+            "admitting build scripts must not change the accuracy sample fingerprint"
+        );
+        let decl_names = |idx: &WorkspaceIndex, points: &[(usize, usize)]| {
+            points
+                .iter()
+                .map(|&(fi, di)| {
+                    (
+                        idx.files[fi].path.clone(),
+                        idx.files[fi].summary.decls[di].name.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            decl_names(&with_scripts, &decls),
+            decl_names(&without, &sample_decls(&without, &without_order, 10_000, 7)),
+            "admitting build scripts must not change the declaration sample"
+        );
     }
 }

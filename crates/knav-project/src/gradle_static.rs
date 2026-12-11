@@ -1,6 +1,6 @@
 use crate::{
-    CatalogEntryKind, LibraryEntry, ModelTier, ModuleDep, ModuleId, ModuleInfo, SourceSet,
-    SourceSetKind, TextSpan, VersionCatalogEntry, VersionCatalogModel, WorkspaceModel,
+    BuildScript, CatalogEntryKind, LibraryEntry, ModelTier, ModuleDep, ModuleId, ModuleInfo,
+    SourceSet, SourceSetKind, TextSpan, VersionCatalogEntry, VersionCatalogModel, WorkspaceModel,
 };
 use anyhow::Result;
 use rayon::prelude::*;
@@ -165,6 +165,12 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         global_libraries.insert(0, entry);
     }
 
+    let root_module = modules
+        .iter()
+        .find(|m| m.gradle_path == ":")
+        .map(|m| m.id);
+    let build_scripts = discover_build_scripts(root, &modules, root_module);
+
     Ok(WorkspaceModel {
         root: root.to_path_buf(),
         tier: ModelTier::StaticZeroGradle,
@@ -177,7 +183,83 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         visible_modules: Vec::new(),
         module_ranks: Vec::new(),
         reverse_dependents: Vec::new(),
+        build_scripts,
         version_catalogs: catalog.models.clone(),
+    })
+}
+
+/// Collect Gradle Kotlin build scripts (`.kts`) under `root`, excluding build output and
+/// tool caches. Each script is attributed to its deepest containing module so resolution
+/// and visibility behave like the module that owns the script.
+fn discover_build_scripts(
+    root: &Path,
+    modules: &[ModuleInfo],
+    root_module: Option<ModuleId>,
+) -> Vec<BuildScript> {
+    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut out: Vec<BuildScript> = Vec::new();
+    for entry in WalkDir::new(&canonical_root)
+        .max_depth(20)
+        .into_iter()
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            !matches!(
+                name.as_ref(),
+                ".git"
+                    | ".gradle"
+                    | ".idea"
+                    | ".knav"
+                    | "build"
+                    | "target"
+                    | "node_modules"
+                    | ".bench"
+            )
+        })
+        .flatten()
+    {
+        if !entry.file_type().is_file()
+            || entry.path().extension().and_then(|e| e.to_str()) != Some("kts")
+        {
+            continue;
+        }
+        let path = entry.path().to_path_buf();
+        let module_id = modules
+            .iter()
+            .filter(|m| path.starts_with(&m.dir))
+            .max_by_key(|m| m.dir.as_os_str().len())
+            .map(|m| m.id)
+            .or(root_module)
+            .unwrap_or(ModuleId(0));
+        out.push(BuildScript { path, module_id });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out.dedup_by(|a, b| a.path == b.path);
+    out
+}
+
+/// True when `path` is a Gradle Kotlin script admitted by startup discovery: a `.kts` file
+/// under `root` that is not inside build output or a tool cache.
+pub fn is_gradle_script_path(root: &Path, path: &Path) -> bool {
+    if path.extension().and_then(|e| e.to_str()) != Some("kts") {
+        return false;
+    }
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let Ok(rel) = path.strip_prefix(&root) else {
+        return false;
+    };
+    !rel.components().any(|c| {
+        matches!(
+            c.as_os_str().to_str(),
+            Some(".git")
+                | Some(".gradle")
+                | Some(".idea")
+                | Some(".knav")
+                | Some("build")
+                | Some("target")
+                | Some("node_modules")
+                | Some(".bench")
+        )
     })
 }
 
@@ -1794,7 +1876,7 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
                         SourceSetKind::Test => "Test",
                         SourceSetKind::TestFixtures => "TestFixtures",
                         SourceSetKind::AndroidTest => "AndroidTest",
-                        SourceSetKind::Main => "Main",
+                        SourceSetKind::Main | SourceSetKind::BuildScript => "Main",
                     }
                 );
                 if contains_source_file(&test_dir) {
@@ -1971,6 +2053,7 @@ fn classify_generated_path(gen_root: &Path, dir: &Path) -> SourceSetKind {
                 }
             }
             SourceSetKind::Main => {}
+            SourceSetKind::BuildScript => {}
         }
     }
     kind
@@ -2171,6 +2254,7 @@ fn canonical_source_set_name(kind: SourceSetKind) -> &'static str {
         SourceSetKind::Test => "test",
         SourceSetKind::AndroidTest => "androidTest",
         SourceSetKind::TestFixtures => "testFixtures",
+        SourceSetKind::BuildScript => "buildScript",
     }
 }
 
@@ -2180,6 +2264,7 @@ fn source_set_kind_rank(kind: SourceSetKind) -> u8 {
         SourceSetKind::TestFixtures => 1,
         SourceSetKind::Test => 2,
         SourceSetKind::AndroidTest => 3,
+        SourceSetKind::BuildScript => 4,
     }
 }
 
@@ -5180,5 +5265,73 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
             Some(Some("2.0.21".to_string()))
         );
         assert_eq!(coord("unresolved"), Some(None));
+    }
+
+    /// #135: Gradle Kotlin scripts are discovered as build scripts (never build output), and
+    /// each script is attributed to its deepest containing module.
+    #[test]
+    fn gradle_kts_build_scripts_are_discovered_and_module_scoped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::write(root.join("build.gradle.kts"), "plugins {}\n").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "plugins {}\n").unwrap();
+        std::fs::create_dir_all(root.join("build-logic/src/main/kotlin")).unwrap();
+        std::fs::write(
+            root.join("build-logic/src/main/kotlin/convention.gradle.kts"),
+            "package com.ex\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("app/build/generated/source")).unwrap();
+        std::fs::write(
+            root.join("app/build/generated/source/Ignored.gradle.kts"),
+            "// build output must never be indexed\n",
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let canon_root = std::fs::canonicalize(root).unwrap();
+        let scripts: Vec<String> = model
+            .build_scripts
+            .iter()
+            .map(|b| {
+                b.path
+                    .strip_prefix(&canon_root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        assert!(
+            scripts.contains(&"settings.gradle.kts".to_string()),
+            "{scripts:?}"
+        );
+        assert!(
+            scripts.contains(&"build.gradle.kts".to_string()),
+            "{scripts:?}"
+        );
+        assert!(
+            scripts.contains(&"app/build.gradle.kts".to_string()),
+            "{scripts:?}"
+        );
+        assert!(
+            scripts.contains(&"build-logic/src/main/kotlin/convention.gradle.kts".to_string()),
+            "{scripts:?}"
+        );
+        assert!(
+            !scripts.iter().any(|s| s.contains("/build/")),
+            "build output must be excluded: {scripts:?}"
+        );
+        let app = model.path_to_id[":app"];
+        let app_script = model
+            .build_scripts
+            .iter()
+            .find(|b| b.path.ends_with("app/build.gradle.kts"))
+            .unwrap();
+        assert_eq!(
+            app_script.module_id, app,
+            "script must belong to its module"
+        );
     }
 }

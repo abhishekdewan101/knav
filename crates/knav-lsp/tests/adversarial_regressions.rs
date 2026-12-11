@@ -10277,25 +10277,21 @@ fn watched_files_dynamic_registration_request() {
             GlobPattern::Relative(_) => panic!("expected a string glob pattern"),
         })
         .collect();
-    for ext in ["kt", "java", "xml"] {
+    for ext in ["kt", "kts", "java", "xml"] {
         assert!(
             patterns.iter().any(|p| p == &format!("**/*.{ext}")),
-            "watchers must cover Kotlin, Java and XML as separate patterns: {patterns:?}"
+            "watchers must cover Kotlin, Kotlin scripts, Java and XML as separate patterns: {patterns:?}"
         );
     }
     assert!(
         !patterns.iter().any(|p| p.contains('{') || p.contains('}')),
         "brace expansion is not guaranteed by LSP client globs: {patterns:?}"
     );
-    assert!(
-        !patterns.iter().any(|p| p.contains("kts")),
-        "Gradle scripts are not indexed workspace sources: {patterns:?}"
-    );
 }
 
 /// Watched-file events must be scoped exactly like startup discovery: `.kts` Gradle
-/// scripts and files under `build/` that are not declared generated source roots never
-/// enter the index, while real source files still do.
+/// scripts are workspace sources, while files under `build/` that are not declared
+/// generated source roots never enter the index.
 #[test]
 fn watched_files_only_index_workspace_sources() {
     let tmp = tempdir().unwrap();
@@ -10316,7 +10312,7 @@ fn watched_files_only_index_workspace_sources() {
     )
     .unwrap();
 
-    // `.kts` below a real source dir: rejected by extension, not just by location.
+    // `.kts` below a real source dir: admitted as a Gradle build script (#135).
     let gradle_script = kt.join("scripts.kts");
     std::fs::write(&gradle_script, "val scriptOnly = 1\n").unwrap();
     // Build output outside the declared source/generated roots: rejected by location.
@@ -10338,9 +10334,13 @@ fn watched_files_only_index_workspace_sources() {
         ],
     });
 
+    let gradle_fid = engine
+        .index
+        .file_id_for_path(&gradle_script)
+        .expect(".kts must be indexed by the watcher");
     assert!(
-        engine.index.file_id_for_path(&gradle_script).is_none(),
-        ".kts must never be indexed by the watcher"
+        engine.index.is_build_script(gradle_fid),
+        "a .kts source is always a build script for scoring"
     );
     assert!(
         engine.index.file_id_for_path(&build_output).is_none(),
@@ -11678,4 +11678,74 @@ fn compose_resource_edit_refreshes_synthesized_res() {
         }],
     });
     assert!(has(&engine, "other_name"));
+}
+
+/// #135/#136: build scripts are navigable. Go-to-definition from `build.gradle.kts` reaches
+/// the version catalog for `libs.*` and the synthetic Gradle DSL declaration for
+/// dependency configurations, even though the script is excluded from bench scoring.
+#[test]
+fn gradle_build_script_navigation_reaches_catalog_and_dsl() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("gradle")).unwrap();
+    std::fs::write(
+        root.join("gradle/libs.versions.toml"),
+        "[versions]\nkotlin = \"2.0.0\"\n\n[libraries]\nandroidx-core-ktx = { group = \"androidx.core\", name = \"core-ktx\", version.ref = \"kotlin\" }\n\n[plugins]\nandroid-application = { id = \"com.android.application\", version.ref = \"kotlin\" }\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/com/ex")).unwrap();
+    std::fs::write(
+        root.join("app/src/main/kotlin/com/ex/A.kt"),
+        "package com.ex\nclass A\n",
+    )
+    .unwrap();
+    let script = root.join("app/build.gradle.kts");
+    let src = "plugins {\n    alias(libs.plugins.android.application)\n}\n\ndependencies {\n    implementation(libs.androidx.core.ktx)\n}\n";
+    std::fs::write(&script, src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&std::fs::canonicalize(&script).unwrap()).unwrap();
+    let define = |engine: &mut LspEngine, needle: &str, name: &str| {
+        let line_no = src.lines().position(|l| l.contains(needle)).unwrap() as u32;
+        let line = src.lines().nth(line_no as usize).unwrap();
+        let col = line.find(name).unwrap() as u32;
+        engine.handle_definition(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(line_no, col),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+    };
+
+    let catalog = define(&mut engine, "alias", "application").expect("libs.* definition");
+    let GotoDefinitionResponse::Scalar(loc) = catalog else {
+        panic!("expected one catalog location, got {catalog:?}");
+    };
+    assert!(
+        loc.uri.as_str().ends_with("gradle/libs.versions.toml"),
+        "libs.* must navigate to the catalog, got {}",
+        loc.uri.as_str()
+    );
+
+    let dsl = define(&mut engine, "implementation", "implementation")
+        .expect("implementation definition");
+    let GotoDefinitionResponse::Scalar(loc) = dsl else {
+        panic!("expected one DSL location, got {dsl:?}");
+    };
+    assert!(
+        loc.uri.as_str().ends_with("gradle/knav-gradle-dsl.kt"),
+        "implementation must navigate to the Gradle DSL surface, got {}",
+        loc.uri.as_str()
+    );
 }

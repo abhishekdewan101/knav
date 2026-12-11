@@ -120,7 +120,8 @@ struct WorkspaceFileCacheRef<'a> {
 //      `if (x == null) return`, `x?.let { it }`) with the non-null marker (#297).
 // v35: anonymous object literals keep their own type and `if`/`when`/`try` initializers infer
 //      the agreed branch type (#312, #313, #314).
-const WORKSPACE_CACHE_VERSION: u32 = 36;
+// v37: Gradle `.kts` build scripts are admitted as workspace files (#135).
+const WORKSPACE_CACHE_VERSION: u32 = 37;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.
@@ -732,6 +733,7 @@ impl WorkspaceIndex {
         // declarations point into `gradle/libs.versions.toml` (#137). Appended after the disk
         // cache write so the TOML path never enters the parsed-file cache.
         append_version_catalog_files(&mut files, &project);
+        append_gradle_dsl_files(&mut files, &project);
 
         // Every summary now owns its interned names/chains; they are released when the
         // file is re-parsed or removed, or when the index is dropped.
@@ -811,9 +813,9 @@ impl WorkspaceIndex {
 
     /// Classify `path` exactly like startup discovery (`collect_workspace_files`).
     ///
-    /// Only `.kt`/`.java` files below a declared source or generated source directory
-    /// are workspace sources; returns `(module, source set, is_generated)` for them.
-    /// Gradle scripts (`.kts`) and arbitrary files under `build/` are not sources.
+    /// `.kt`/`.kts`/`.java` files below a declared source or generated source directory are
+    /// workspace sources; a `.kts` Gradle script outside one is a `BuildScript` source.
+    /// Arbitrary files under `build/` are not sources.
     pub fn classify_source_path(&self, path: &Path) -> Option<(ModuleId, SourceSetKind, bool)> {
         self.classify_canonical_source_path(&canonicalize_best_effort(path))
     }
@@ -822,10 +824,14 @@ impl WorkspaceIndex {
         &self,
         canon: &Path,
     ) -> Option<(ModuleId, SourceSetKind, bool)> {
-        if !matches!(
-            canon.extension().and_then(|e| e.to_str()),
-            Some("kt" | "java")
-        ) {
+        let ext = canon.extension().and_then(|e| e.to_str());
+        if !matches!(ext, Some("kt" | "kts" | "java")) {
+            return None;
+        }
+        // Gradle scripts are only workspace files outside build output / tool caches.
+        if ext == Some("kts")
+            && !knav_project::gradle_static::is_gradle_script_path(&self.project.root, canon)
+        {
             return None;
         }
         // Deepest containing root wins when roots nest (a generated dir inside a source dir).
@@ -840,7 +846,39 @@ impl WorkspaceIndex {
                 best = Some((depth, mod_id, ss_kind, is_generated));
             }
         }
-        best.map(|(_, module_id, source_set, is_generated)| (module_id, source_set, is_generated))
+        if let Some((_, module_id, source_set, is_generated)) = best {
+            return Some((module_id, source_set, is_generated));
+        }
+        // Build scripts outside a source root keep their owning module classification.
+        if ext == Some("kts") {
+            if let Some(bs) = self
+                .project
+                .build_scripts
+                .iter()
+                .find(|bs| canonicalize_best_effort(&bs.path) == canon)
+            {
+                return Some((bs.module_id, SourceSetKind::BuildScript, false));
+            }
+            return Some((
+                self.project.module_for_path(canon).unwrap_or(ModuleId(0)),
+                SourceSetKind::BuildScript,
+                false,
+            ));
+        }
+        None
+    }
+
+    /// True for Gradle Kotlin build scripts (`.kts`) and the synthetic Gradle DSL surface.
+    ///
+    /// Build scripts are indexed for navigation, but their occurrences are excluded from the
+    /// scored benchmark buckets and from every sampler (#135, #136): they cannot resolve
+    /// without the Gradle daemon and would dilute the `.kt` measurement.
+    pub fn is_build_script(&self, id: FileId) -> bool {
+        let Some(f) = self.get_file(id) else {
+            return false;
+        };
+        f.source_set == SourceSetKind::BuildScript
+            || f.path.extension().and_then(|e| e.to_str()) == Some("kts")
     }
 
     pub fn is_external_path(&self, path: &Path) -> bool {
@@ -2075,7 +2113,10 @@ fn collect_workspace_files(project: &WorkspaceModel) -> Vec<RawSourceFile> {
                     continue;
                 }
                 let p = entry.path();
-                if matches!(p.extension().and_then(|e| e.to_str()), Some("kt" | "java")) {
+                if matches!(
+                    p.extension().and_then(|e| e.to_str()),
+                    Some("kt" | "kts" | "java")
+                ) {
                     local.push(RawSourceFile {
                         path: p.to_path_buf(),
                         module_id: *mod_id,
@@ -2095,6 +2136,19 @@ fn collect_workspace_files(project: &WorkspaceModel) -> Vec<RawSourceFile> {
             if seen.insert(f.path.clone()) {
                 out.push(f);
             }
+        }
+    }
+    // Gradle build scripts (`.gradle.kts`, `settings.gradle.kts`, precompiled script plugins)
+    // outside regular source roots are workspace files too (#135).
+    for bs in &project.build_scripts {
+        let path = canonicalize_best_effort(&bs.path);
+        if seen.insert(path.clone()) {
+            out.push(RawSourceFile {
+                path,
+                module_id: bs.module_id,
+                source_set: SourceSetKind::BuildScript,
+                is_generated: false,
+            });
         }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -2193,6 +2247,181 @@ fn append_version_catalog_files(files: &mut Vec<IndexedFile>, project: &Workspac
             },
         });
     }
+}
+
+/// Dependency-configuration functions Gradle's Kotlin DSL generates from the project's
+/// configurations. They are not present in any Gradle JAR (they are code-generated per build),
+/// so a static model is the only way to resolve `implementation(libs.x)` without a daemon.
+const GRADLE_DEPENDENCY_CONFIGS: &[&str] = &[
+    "implementation",
+    "testImplementation",
+    "androidTestImplementation",
+    "testFixturesImplementation",
+    "debugImplementation",
+    "releaseImplementation",
+    "api",
+    "compileOnly",
+    "runtimeOnly",
+    "testRuntimeOnly",
+    "annotationProcessor",
+    "kapt",
+    "ksp",
+];
+
+/// Synthesize the generated Gradle Kotlin DSL dependency accessors (`implementation`, `api`,
+/// `ksp`, ...) as `DependencyHandlerScope` extension functions (#136). Scoped to workspaces that
+/// actually contain Gradle scripts, and never persisted (appended after the disk-cache write).
+fn append_gradle_dsl_files(files: &mut Vec<IndexedFile>, project: &WorkspaceModel) {
+    if project.build_scripts.is_empty() {
+        return;
+    }
+    let fid = FileId(files.len() as u32);
+    let zero = TextSpan::default();
+    let mut decls = Vec::new();
+    for name in GRADLE_DEPENDENCY_CONFIGS {
+        decls.push(DeclSummary {
+            name: (*name).to_string(),
+            fqn: format!("org.gradle.kotlin.dsl.{name}"),
+            kind: DeclKind::Function,
+            visibility: Visibility::Public,
+            modifiers: DeclModifiers {
+                is_extension: true,
+                ..DeclModifiers::default()
+            },
+            parent_idx: None,
+            receiver_type: Some("org.gradle.kotlin.dsl.DependencyHandlerScope".to_string()),
+            type_params: Vec::new(),
+            type_param_spans: Vec::new(),
+            params: vec![knav_syntax::ParamSummary {
+                name: "dependencyNotation".to_string(),
+                type_ref: Some("kotlin.Any".to_string()),
+                has_default: false,
+                is_vararg: false,
+                span: zero,
+            }],
+            return_type: Some("kotlin.Unit".to_string()),
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc: Some(format!(
+                "Gradle Kotlin DSL dependency configuration `{name}` (generated accessor)."
+            )),
+            name_span: zero,
+            full_span: zero,
+        });
+    }
+    // AGP's `android { }` extension (and the members build scripts set on it) is not in any
+    // Gradle JAR either: it is applied by the Android plugin. Model the common surface.
+    decls.push(DeclSummary {
+        name: "android".to_string(),
+        fqn: "org.gradle.kotlin.dsl.android".to_string(),
+        kind: DeclKind::Property,
+        visibility: Visibility::Public,
+        modifiers: DeclModifiers {
+            is_extension: true,
+            ..DeclModifiers::default()
+        },
+        parent_idx: None,
+        receiver_type: Some("org.gradle.api.Project".to_string()),
+        type_params: Vec::new(),
+        type_param_spans: Vec::new(),
+        params: Vec::new(),
+        return_type: Some("org.gradle.kotlin.dsl.GradleAndroidExtension".to_string()),
+        init_hint: None,
+        supertypes: Vec::new(),
+        doc: Some("Android Gradle Plugin extension.".to_string()),
+        name_span: zero,
+        full_span: zero,
+    });
+    let android_type_idx = decls.len() as u32;
+    decls.push(DeclSummary {
+        name: "GradleAndroidExtension".to_string(),
+        fqn: "org.gradle.kotlin.dsl.GradleAndroidExtension".to_string(),
+        kind: DeclKind::Class,
+        visibility: Visibility::Public,
+        modifiers: DeclModifiers::default(),
+        parent_idx: None,
+        receiver_type: None,
+        type_params: Vec::new(),
+        type_param_spans: Vec::new(),
+        params: Vec::new(),
+        return_type: None,
+        init_hint: None,
+        supertypes: Vec::new(),
+        doc: Some("Android Gradle Plugin `android` extension.".to_string()),
+        name_span: zero,
+        full_span: zero,
+    });
+    for (name, ty) in [
+        ("namespace", "kotlin.String"),
+        ("applicationId", "kotlin.String"),
+        ("compileSdk", "kotlin.Int"),
+        ("compileSdkVersion", "kotlin.Int"),
+        ("minSdk", "kotlin.Int"),
+        ("targetSdk", "kotlin.Int"),
+        ("buildToolsVersion", "kotlin.String"),
+        (
+            "defaultConfig",
+            "org.gradle.kotlin.dsl.GradleAndroidExtension",
+        ),
+        ("buildTypes", "org.gradle.kotlin.dsl.GradleAndroidExtension"),
+        (
+            "signingConfigs",
+            "org.gradle.kotlin.dsl.GradleAndroidExtension",
+        ),
+        ("packaging", "org.gradle.kotlin.dsl.GradleAndroidExtension"),
+        ("lint", "org.gradle.kotlin.dsl.GradleAndroidExtension"),
+        (
+            "testOptions",
+            "org.gradle.kotlin.dsl.GradleAndroidExtension",
+        ),
+        ("sourceSets", "org.gradle.kotlin.dsl.GradleAndroidExtension"),
+        ("flavorDimensions", "kotlin.collections.List<kotlin.String>"),
+    ] {
+        decls.push(DeclSummary {
+            name: name.to_string(),
+            fqn: format!("org.gradle.kotlin.dsl.GradleAndroidExtension.{name}"),
+            kind: DeclKind::Property,
+            visibility: Visibility::Public,
+            modifiers: DeclModifiers::default(),
+            parent_idx: Some(android_type_idx),
+            receiver_type: None,
+            type_params: Vec::new(),
+            type_param_spans: Vec::new(),
+            params: Vec::new(),
+            return_type: Some(ty.to_string()),
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc: None,
+            name_span: zero,
+            full_span: zero,
+        });
+    }
+    files.push(IndexedFile {
+        id: fid,
+        path: project.root.join("gradle/knav-gradle-dsl.kt"),
+        module_id: ModuleId(0),
+        source_set: SourceSetKind::BuildScript,
+        is_generated: true,
+        is_external: false,
+        is_deleted: false,
+        summary: ParsedFileSummary {
+            language: SourceLanguage::Kotlin,
+            // Gradle scripts have no package declaration, so the synthetic DSL surface lives in
+            // the default package: `dependencies { implementation(...) }` resolves as an
+            // unqualified same-package accessor without needing a Gradle daemon (#136).
+            package: String::new(),
+            imports: Vec::new(),
+            decls,
+            occurrences: Vec::new(),
+            locals: Vec::new(),
+            smart_casts: Vec::new(),
+            has_non_ascii: false,
+            jvm_name_annotations: Vec::new(),
+            labels: Vec::new(),
+            call_arg_type_hints: Vec::new(),
+            where_bound_spans: Vec::new(),
+        },
+    });
 }
 
 fn to_text_span(s: knav_project::TextSpan) -> TextSpan {
@@ -2897,6 +3126,7 @@ mod tests {
             visible_modules: Vec::new(),
             module_ranks: Vec::new(),
             reverse_dependents: Vec::new(),
+            build_scripts: Vec::new(),
             version_catalogs: Vec::new(),
         }
     }
@@ -4249,6 +4479,67 @@ mod tests {
         assert!(
             peak <= 16,
             "interner grew to {peak} entries while editing a single file"
+        );
+    }
+
+    /// #135: a `build.gradle.kts` outside a regular source root is a workspace file with the
+    /// `BuildScript` source-set classification, and its declarations enter the index. It is
+    /// marked as a build script so `bench` can exclude it from scored buckets and samples.
+    #[test]
+    fn gradle_kts_build_script_is_admitted_to_the_workspace_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("A.kt"), "package com.example\nclass A\n").unwrap();
+        let build_script = root.join("build.gradle.kts");
+        fs::write(&build_script, "val myFlag = 1\n").unwrap();
+
+        let mut model = single_module_model(root, &src);
+        model.build_scripts.push(knav_project::BuildScript {
+            path: build_script.clone(),
+            module_id: ModuleId(0),
+        });
+        let idx = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let fid = idx
+            .file_id_for_path(&build_script)
+            .expect("build.gradle.kts must be indexed");
+        assert_eq!(idx.file(fid).source_set, SourceSetKind::BuildScript);
+        assert!(idx.is_build_script(fid));
+        assert!(
+            idx.file(fid)
+                .summary
+                .decls
+                .iter()
+                .any(|d| d.name == "myFlag"),
+            "build-script declarations must enter the index"
+        );
+        assert_eq!(
+            idx.classify_source_path(&build_script).map(|c| c.1),
+            Some(SourceSetKind::BuildScript)
+        );
+        // The synthetic Gradle DSL surface is indexed for navigation but is not a scored file.
+        let dsl = idx
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("gradle/knav-gradle-dsl.kt"))
+            .expect("synthetic Gradle DSL declarations must be indexed");
+        assert!(idx.is_build_script(dsl.id));
+        assert!(
+            dsl.summary
+                .decls
+                .iter()
+                .any(|d| d.name == "implementation" && d.receiver_type.is_some()),
+            "dependency configuration accessors must be modeled"
         );
     }
 }

@@ -18,6 +18,8 @@ pub enum SourceSetKind {
     Test,
     AndroidTest,
     TestFixtures,
+    /// Gradle build script (`.gradle.kts`, `settings.gradle.kts`, precompiled script plugins).
+    BuildScript,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +36,15 @@ pub struct ModuleDep {
     pub target: ModuleId,
     pub is_api: bool,
     pub is_test: bool,
+}
+
+/// A Gradle build script (`.kts`) admitted to the workspace index outside a regular
+/// Kotlin/Java source root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildScript {
+    pub path: PathBuf,
+    /// Owning module (deepest containing module, or the root project).
+    pub module_id: ModuleId,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -248,6 +259,9 @@ pub struct WorkspaceModel {
     /// Reverse dependencies: for module M, which modules depend on M (directly or transitively).
     #[serde(skip)]
     pub reverse_dependents: Vec<Vec<ModuleId>>,
+    /// Gradle `.kts` build scripts admitted to the workspace index.
+    #[serde(default)]
+    pub build_scripts: Vec<BuildScript>,
     /// Parsed version-catalog accessor trees (`libs.*`), one per `*.versions.toml`.
     #[serde(default)]
     pub version_catalogs: Vec<VersionCatalogModel>,

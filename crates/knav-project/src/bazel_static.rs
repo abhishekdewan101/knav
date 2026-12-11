@@ -243,6 +243,7 @@ pub fn discover_bazel(root: &Path) -> Result<WorkspaceModel> {
         visible_modules: Vec::new(),
         module_ranks: Vec::new(),
         reverse_dependents: Vec::new(),
+        build_scripts: Vec::new(),
         version_catalogs: Vec::new(),
     })
 }
