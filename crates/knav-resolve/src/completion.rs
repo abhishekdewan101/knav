@@ -857,8 +857,9 @@ fn lexical_context(
             }
         }
         if b == b'"' {
-            if lang == SourceLanguage::Kotlin
-                && i + 2 < bytes.len()
+            // Triple-quoted strings exist in both Kotlin (raw strings) and Java (text blocks).
+            // Kotlin `${...}` interpolation is handled separately below.
+            if i + 2 < bytes.len()
                 && bytes[i + 1] == b'"'
                 && bytes[i + 2] == b'"'
             {
