@@ -917,73 +917,113 @@ fn needs_code_mask(bytes: &[u8]) -> bool {
 }
 
 /// Marks bytes that are executable code (outside comments, strings and char literals).
+/// Kotlin `${...}` string templates are code: the template braces are balanced and nested
+/// strings, chars and comments inside the template are masked normally (#325).
 fn code_mask(bytes: &[u8]) -> Vec<bool> {
     let mut mask = vec![true; bytes.len()];
     let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                mask[i] = false;
-                i += 1;
+    mask_code(bytes, &mut mask, &mut i, false);
+    mask
+}
+
+/// Mask one code region. When `stop_at_closing_brace` is set, returns after consuming the `}`
+/// that closes the enclosing `${` template.
+fn mask_code(bytes: &[u8], mask: &mut [bool], i: &mut usize, stop_at_closing_brace: bool) {
+    let mut brace_depth = 0u32;
+    while *i < bytes.len() {
+        let b = bytes[*i];
+        if stop_at_closing_brace {
+            if b == b'{' {
+                brace_depth += 1;
+                *i += 1;
+                continue;
+            }
+            if b == b'}' {
+                if brace_depth == 0 {
+                    *i += 1;
+                    return;
+                }
+                brace_depth -= 1;
+                *i += 1;
+                continue;
+            }
+        }
+        if b == b'/' && *i + 1 < bytes.len() && bytes[*i + 1] == b'/' {
+            while *i < bytes.len() && bytes[*i] != b'\n' {
+                mask[*i] = false;
+                *i += 1;
             }
             continue;
         }
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+        if b == b'/' && *i + 1 < bytes.len() && bytes[*i + 1] == b'*' {
             let mut depth = 1u32;
-            mask[i] = false;
-            mask[i + 1] = false;
-            i += 2;
-            while i < bytes.len() && depth > 0 {
-                if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            mask[*i] = false;
+            mask[*i + 1] = false;
+            *i += 2;
+            while *i < bytes.len() && depth > 0 {
+                if bytes[*i] == b'/' && *i + 1 < bytes.len() && bytes[*i + 1] == b'*' {
                     depth += 1;
-                    mask[i] = false;
-                    mask[i + 1] = false;
-                    i += 2;
-                } else if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                    mask[*i] = false;
+                    mask[*i + 1] = false;
+                    *i += 2;
+                } else if bytes[*i] == b'*' && *i + 1 < bytes.len() && bytes[*i + 1] == b'/' {
                     depth -= 1;
-                    mask[i] = false;
-                    mask[i + 1] = false;
-                    i += 2;
+                    mask[*i] = false;
+                    mask[*i + 1] = false;
+                    *i += 2;
                 } else {
-                    mask[i] = false;
-                    i += 1;
+                    mask[*i] = false;
+                    *i += 1;
                 }
             }
             continue;
         }
         if b == b'"' {
-            let triple = i + 2 < bytes.len() && bytes[i + 1] == b'"' && bytes[i + 2] == b'"';
+            let triple = *i + 2 < bytes.len() && bytes[*i + 1] == b'"' && bytes[*i + 2] == b'"';
             if triple {
-                mask[i] = false;
-                mask[i + 1] = false;
-                mask[i + 2] = false;
-                i += 3;
-                while i < bytes.len() {
-                    mask[i] = false;
-                    if bytes[i] == b'"'
-                        && i + 2 < bytes.len()
-                        && bytes[i + 1] == b'"'
-                        && bytes[i + 2] == b'"'
+                mask[*i] = false;
+                mask[*i + 1] = false;
+                mask[*i + 2] = false;
+                *i += 3;
+                while *i < bytes.len() {
+                    if bytes[*i] == b'$' && *i + 1 < bytes.len() && bytes[*i + 1] == b'{' {
+                        mask[*i] = false;
+                        mask[*i + 1] = false;
+                        *i += 2;
+                        mask_code(bytes, mask, i, true);
+                        continue;
+                    }
+                    mask[*i] = false;
+                    if bytes[*i] == b'"'
+                        && *i + 2 < bytes.len()
+                        && bytes[*i + 1] == b'"'
+                        && bytes[*i + 2] == b'"'
                     {
-                        mask[i + 1] = false;
-                        mask[i + 2] = false;
-                        i += 3;
+                        mask[*i + 1] = false;
+                        mask[*i + 2] = false;
+                        *i += 3;
                         break;
                     }
-                    i += 1;
+                    *i += 1;
                 }
             } else {
-                mask[i] = false;
-                i += 1;
-                while i < bytes.len() {
-                    let c = bytes[i];
-                    mask[i] = false;
-                    i += 1;
+                mask[*i] = false;
+                *i += 1;
+                while *i < bytes.len() {
+                    let c = bytes[*i];
+                    if c == b'$' && *i + 1 < bytes.len() && bytes[*i + 1] == b'{' {
+                        mask[*i] = false;
+                        mask[*i + 1] = false;
+                        *i += 2;
+                        mask_code(bytes, mask, i, true);
+                        continue;
+                    }
+                    mask[*i] = false;
+                    *i += 1;
                     if c == b'\\' {
-                        if i < bytes.len() {
-                            mask[i] = false;
-                            i += 1;
+                        if *i < bytes.len() {
+                            mask[*i] = false;
+                            *i += 1;
                         }
                         continue;
                     }
@@ -995,16 +1035,16 @@ fn code_mask(bytes: &[u8]) -> Vec<bool> {
             continue;
         }
         if b == b'\'' {
-            mask[i] = false;
-            i += 1;
-            while i < bytes.len() {
-                let c = bytes[i];
-                mask[i] = false;
-                i += 1;
+            mask[*i] = false;
+            *i += 1;
+            while *i < bytes.len() {
+                let c = bytes[*i];
+                mask[*i] = false;
+                *i += 1;
                 if c == b'\\' {
-                    if i < bytes.len() {
-                        mask[i] = false;
-                        i += 1;
+                    if *i < bytes.len() {
+                        mask[*i] = false;
+                        *i += 1;
                     }
                     continue;
                 }
@@ -1014,9 +1054,8 @@ fn code_mask(bytes: &[u8]) -> Vec<bool> {
             }
             continue;
         }
-        i += 1;
+        *i += 1;
     }
-    mask
 }
 
 pub(crate) fn is_ident_byte(b: u8) -> bool {
