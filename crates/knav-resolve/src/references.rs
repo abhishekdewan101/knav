@@ -47,8 +47,14 @@ pub fn find_references(
     col: u32,
     include_declaration: bool,
 ) -> Vec<ReferenceLocation> {
-    let Some(target) = resolve_at_with_mode(idx, file_id, line, col, ResolveMode::Strict) else {
-        return Vec::new();
+    let target = match resolve_at_with_mode(idx, file_id, line, col, ResolveMode::Strict) {
+        Some(target) => target,
+        // #252: a function-type parameter label (`(input: String) -> Unit`) has no binding,
+        // so strict resolution yields nothing. Only then pay for the label check.
+        None => match function_type_param_label_target_at(idx, file_id, line, col) {
+            Some(target) => target,
+            None => return Vec::new(),
+        },
     };
 
     match target {
@@ -189,11 +195,215 @@ pub fn find_references(
                     span,
                     include_declaration,
                 )
+            } else if is_function_type_param_label_span(idx, decl, &param_name, span) {
+                find_references_for_function_type_param(
+                    idx,
+                    decl.file,
+                    &param_name,
+                    span,
+                    include_declaration,
+                )
             } else {
                 Vec::new()
             }
         }
     }
+}
+
+/// #252: identify the cursor occurrence as a function-type parameter label. The in-memory
+/// summaries are checked first, so ordinary cursors never touch file text: only a name that
+/// really appears as a parameter label of some function type in `owner` reads the file once to
+/// verify the exact span.
+fn function_type_param_label_target_at(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    line: u32,
+    col: u32,
+) -> Option<ResolvedTarget> {
+    let f = idx.file(file_id);
+    let (_, occ) = f.summary.occurrence_at(line, col)?;
+    if occ.kind != OccKind::SimpleRef || !occ.qualifier_chain.is_empty() {
+        return None;
+    }
+    let owner = DeclId {
+        file: file_id,
+        idx: occ.enclosing_decl?,
+    };
+    // A typealias label is not yet a complete rename family: named-argument sites resolve
+    // through the expanded type to a different owner, so rename would be partial.
+    if idx.decl(owner).kind == DeclKind::TypeAlias {
+        return None;
+    }
+    if !owner_mentions_function_type_label(idx, owner, &occ.name) {
+        return None;
+    }
+    if !is_function_type_param_label_span(idx, owner, &occ.name, occ.span) {
+        return None;
+    }
+    Some(ResolvedTarget::NamedParam {
+        decl: owner,
+        param_name: occ.name.to_string(),
+        span: occ.span,
+    })
+}
+
+/// Cheap in-memory prefilter: does any function type owned by `owner` declare a parameter named
+/// `name`? Uses only indexed summaries (no file text, no disk I/O).
+fn owner_mentions_function_type_label(idx: &WorkspaceIndex, owner: DeclId, name: &str) -> bool {
+    let d = idx.decl(owner);
+    let has_label = |text: &str| -> bool {
+        if !text.contains("->") || !text.contains(name) {
+            return false;
+        }
+        let ty = TypeExpr::parse(text);
+        let Some(arity) = ty.function_arity() else {
+            return false;
+        };
+        (0..arity).any(|i| ty.function_param_name(i).as_deref() == Some(name))
+    };
+    d.params
+        .iter()
+        .filter_map(|p| p.type_ref.as_deref())
+        .any(has_label)
+        || d.return_type.as_deref().is_some_and(has_label)
+        || idx
+            .file(owner.file)
+            .summary
+            .locals
+            .iter()
+            .filter_map(|l| l.declared_type.as_deref())
+            .any(has_label)
+}
+
+/// Is `at` inside the parameter list of a function type, i.e. a `(`...`)` group followed by
+/// `->`? Ordinary declarations (`fun f(input: String)`) and constructor parameters have no
+/// trailing arrow, so their `name:` tokens are never mistaken for function-type labels.
+fn is_function_type_param_position(region: &str, at: usize) -> bool {
+    let bytes = region.as_bytes();
+    let mut depth = 0usize;
+    let mut open = None;
+    for i in (0..at).rev() {
+        match bytes[i] {
+            b')' => depth += 1,
+            b'(' => {
+                if depth == 0 {
+                    open = Some(i);
+                    break;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    let Some(open) = open else { return false };
+    let mut depth = 0usize;
+    for i in open..bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return region[i + 1..].trim_start().starts_with("->");
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Verify that `span` is exactly the `name:` label of a function-type parameter list inside
+/// `owner`'s source range. Reads the file only when the cheap prefilter already matched.
+fn is_function_type_param_label_span(
+    idx: &WorkspaceIndex,
+    owner: DeclId,
+    name: &str,
+    span: TextSpan,
+) -> bool {
+    let d = idx.decl(owner);
+    if span.start_byte < d.full_span.start_byte || span.end_byte > d.full_span.end_byte {
+        return false;
+    }
+    let Some(text) = idx.file_text(owner.file) else {
+        return false;
+    };
+    let (s, e) = (span.start_byte as usize, span.end_byte as usize);
+    if e > text.len()
+        || !text.is_char_boundary(s)
+        || !text.is_char_boundary(e)
+        || &text[s..e] != name
+    {
+        return false;
+    }
+    let start = d.full_span.start_byte as usize;
+    let end = (d.full_span.end_byte as usize).min(text.len());
+    let Some(region) = text.get(start..end) else {
+        return false;
+    };
+    let abs = s - start;
+    if !region[abs + name.len()..].trim_start().starts_with(':') {
+        return false;
+    }
+    is_function_type_param_position(region, abs)
+}
+
+/// Reference family for a function-type parameter label: the label declaration plus every
+/// named-argument occurrence resolving to the same `(owner, label span)` identity. Candidate
+/// files come from the inverted posting list, and only named arguments of that name are
+/// verified, so no per-file full resolution scan happens (#252).
+fn find_references_for_function_type_param(
+    idx: &WorkspaceIndex,
+    owner_file: FileId,
+    name: &str,
+    decl_span: TextSpan,
+    include_declaration: bool,
+) -> Vec<ReferenceLocation> {
+    let f = idx.file(owner_file);
+    let mut out = Vec::new();
+    if include_declaration {
+        out.push(ReferenceLocation {
+            file_id: Some(owner_file),
+            path: f.path.clone(),
+            span: decl_span,
+            is_declaration: true,
+        });
+    }
+    if let Some(files) = idx.ident_to_files.get(name) {
+        let cand_files: Vec<FileId> = files.iter().copied().collect();
+        let mut named: Vec<ReferenceLocation> = cand_files
+            .par_iter()
+            .flat_map(|&fid| {
+                let cf = idx.file(fid);
+                let mut local = Vec::new();
+                for occ in &cf.summary.occurrences {
+                    if occ.kind != OccKind::NamedArg || occ.name != name {
+                        continue;
+                    }
+                    if matches!(
+                        resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict),
+                        Some(ResolvedTarget::NamedParam { decl, span, .. })
+                            if decl.file == owner_file && span == decl_span
+                    ) {
+                        local.push(ReferenceLocation {
+                            file_id: Some(fid),
+                            path: cf.path.clone(),
+                            span: occ.span,
+                            is_declaration: false,
+                        });
+                    }
+                }
+                local
+            })
+            .collect();
+        out.append(&mut named);
+    }
+    out.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then(a.span.start_byte.cmp(&b.span.start_byte))
+    });
+    out.dedup_by(|a, b| a.file_id == b.file_id && a.span == b.span);
+    out
 }
 
 fn line_starts(text: &str) -> Vec<usize> {
@@ -2009,8 +2219,11 @@ pub fn can_rename_at(
         .summary
         .occurrence_at(line, col)
         .ok_or_else(|| "No renameable symbol at cursor".to_string())?;
-    let target = resolve_at_with_mode(idx, file_id, line, col, ResolveMode::Strict)
-        .ok_or_else(|| "No renameable symbol at cursor".to_string())?;
+    let target = match function_type_param_label_target_at(idx, file_id, line, col) {
+        Some(target) => target,
+        None => resolve_at_with_mode(idx, file_id, line, col, ResolveMode::Strict)
+            .ok_or_else(|| "No renameable symbol at cursor".to_string())?,
+    };
     // A constructor shares its owner's name; renaming at a constructor call must rename the type.
     let target = match target {
         ResolvedTarget::WorkspaceDecl(did) if idx.decl(did).kind == DeclKind::Constructor => {
@@ -3232,6 +3445,8 @@ pub fn plan_rename(
                 .find(|(_, l)| l.decl_span == *span)
             {
                 find_references_for_local(idx, decl.file, bi, param_name, *span, true)
+            } else if is_function_type_param_label_span(idx, *decl, param_name, *span) {
+                find_references_for_function_type_param(idx, decl.file, param_name, *span, true)
             } else {
                 Vec::new()
             }
