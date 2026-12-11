@@ -292,3 +292,9 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   parenthesized/named lambdas) with WORKSPACE_CACHE_VERSION 31 -> 32. NIA 87.52 (flat), synth 100.00;
   all 12 corpus repos pass gate + ratchet (thunderbird members +0.05, named_args +0.01). No baseline
   re-record (no genuine gain). Queue left: resolve.rs #264, #265, #267, #269.
+
+- 2026-12-11 (iteration 25 DONE, improvements-v28): merged #267 (trailing lambda pinned to the
+  last function-typed parameter, so defaulted parameters no longer flip the overload) and #265
+  (default-imported stdlib typealiases resolve in type positions) in 62dd42b. Gate PASSED
+  (NIA 87.52, synth 100.00); all 12 corpus repos pass (arrow +0.17, metro +0.10, detekt +0.10,
+  circuit/okhttp +0.03 - within tolerance, no re-record). Queue left: #264, #269.
