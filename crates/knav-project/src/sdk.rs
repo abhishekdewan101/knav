@@ -216,15 +216,19 @@ fn jdk_version(home: &Path) -> (u32, u32, u32) {
 }
 
 /// JDK modules whose standard `java.*`/`javax.*` API is indexed for JVM workspaces.
-/// `java.desktop` is deliberately excluded: it is ~20 MB of AWT/Swing classes that most
-/// JVM projects never resolve, and the subset must stay cheap to build and index.
+/// `java.desktop` supplies `javax.swing`, `java.awt`, `javax.imageio` and `javax.print`;
+/// the remaining `javax.*` modules are small and complete the JDK 9+ surface that a JDK 8
+/// `rt.jar` already provided via [`JDK_SUBSET_PREFIXES`]. The subset filter still drops
+/// JDK internals (`sun.*`, `jdk.internal.*`), so only the public API is materialized (#318).
 const JDK_CORE_MODULES: &[&str] = &[
     "java.base",
     "java.compiler",
     "java.datatransfer",
+    "java.desktop",
     "java.instrument",
     "java.logging",
     "java.management",
+    "java.management.rmi",
     "java.naming",
     "java.net.http",
     "java.prefs",
@@ -233,8 +237,10 @@ const JDK_CORE_MODULES: &[&str] = &[
     "java.security.jgss",
     "java.security.sasl",
     "java.sql",
+    "java.sql.rowset",
     "java.transaction.xa",
     "java.xml",
+    "java.xml.crypto",
 ];
 
 /// Packages kept from the JDK modules: the platform API surface, never JDK internals
@@ -249,7 +255,7 @@ const JDK_SUBSET_PREFIXES: &[&str] = &[
 
 /// Bump whenever [`jdk_subset_includes`] or [`JDK_CORE_MODULES`] changes: the materialized
 /// subset JAR is cached under a key that must encode the filter version.
-const JDK_SUBSET_FILTER_VERSION: u32 = 1;
+const JDK_SUBSET_FILTER_VERSION: u32 = 2;
 
 /// Materialized JDK core-API libraries for a workspace.
 ///
@@ -1990,6 +1996,40 @@ mod tests {
             "a returned subset JAR was unlinked by a later materialization"
         );
         assert!(second.is_file());
+    }
+
+    #[test]
+    fn jdk_subset_includes_java_desktop_swing_and_awt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let jdk = root.join("fake-jdk");
+        write_zip(
+            &jdk.join("jmods/java.base.jmod"),
+            &[("classes/java/lang/Object.class", b"x")],
+        );
+        write_zip(
+            &jdk.join("jmods/java.desktop.jmod"),
+            &[
+                ("classes/javax/swing/Icon.class", b"x"),
+                ("classes/java/awt/Component.class", b"x"),
+                ("classes/java/awt/datatransfer/StringSelection.class", b"x"),
+                ("classes/sun/awt/NotPublic.class", b"x"),
+            ],
+        );
+
+        let entries = jdk_library_entries(root, &jdk);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        let file = std::fs::File::open(&entries[0].jar_path).unwrap();
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+        assert!(zip.by_name("javax/swing/Icon.class").is_ok());
+        assert!(zip.by_name("java/awt/Component.class").is_ok());
+        assert!(zip
+            .by_name("java/awt/datatransfer/StringSelection.class")
+            .is_ok());
+        assert!(
+            zip.by_name("sun/awt/NotPublic.class").is_err(),
+            "JDK internals must stay filtered out"
+        );
     }
 
     #[test]
