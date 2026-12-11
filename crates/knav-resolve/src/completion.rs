@@ -3684,7 +3684,7 @@ fn complete_named_args(
                 }
             }
         }
-        Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+        Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
             let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
                 return;
             };
@@ -5662,7 +5662,7 @@ fn infer_expected_call_arg_type(
                             }?;
                             return param.type_ref.as_deref().map(TypeExpr::parse);
                         }
-                        ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
                             let cls = idx.binary.lookup_fqn(&fqn)?;
                             if let Some(mname) = member_name {
                                 for m in cls

@@ -42,6 +42,9 @@ pub enum ResolvedTarget {
     BinarySymbol {
         fqn: String,
         member_name: Option<String>,
+        /// Index of the selected overload in `BinaryClass::members`, preserving overload identity
+        /// after lookup (#256). `None` for type targets and for paths that only know the FQN.
+        member_index: Option<u32>,
     },
     AndroidNamespace {
         namespace: String,
@@ -77,7 +80,9 @@ impl ResolvedTarget {
             Self::AndroidResource { kind, name, .. } => {
                 Some(TargetIdentity::AndroidResource(*kind, name.clone()))
             }
-            Self::BinarySymbol { fqn, member_name } => Some(TargetIdentity::BinarySymbol(
+            // Identity intentionally stays name-based: references for a binary member span all
+            // of its overloads, exactly as before #256.
+            Self::BinarySymbol { fqn, member_name, .. } => Some(TargetIdentity::BinarySymbol(
                 fqn.clone(),
                 member_name.clone(),
             )),
@@ -713,17 +718,14 @@ fn resolve_binary_named_arg_target(
     };
     let (fqn, member_name) = match resolve_occurrence_with_mode(idx, file_id, &synth_callee, mode)?
     {
-        ResolvedTarget::BinarySymbol { fqn, member_name } => (fqn, member_name),
+        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => (fqn, member_name),
         _ => return None,
     };
     let param_name = occ.name.as_str();
     if let Some(cls) = idx.binary.lookup_fqn(&fqn) {
         if let Some(mname) = member_name.as_deref() {
             if let Some(m) = pick_binary_member_with_param(cls, mname, param_name, occ.arg_count) {
-                return Some(ResolvedTarget::BinarySymbol {
-                    fqn: cls.fqn.clone(),
-                    member_name: Some(m.name.to_string()),
-                });
+                return Some(binary_member_target(cls, m));
             }
         } else if cls
             .ctor_params
@@ -733,6 +735,7 @@ fn resolve_binary_named_arg_target(
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: cls.fqn.clone(),
                 member_name: None,
+                member_index: None,
             });
         }
         // Binary annotation attributes are zero-arg instance methods (#177).
@@ -743,10 +746,7 @@ fn resolve_binary_named_arg_target(
                     && m.param_types().is_empty()
                     && &*m.name == param_name
             }) {
-                return Some(ResolvedTarget::BinarySymbol {
-                    fqn: cls.fqn.clone(),
-                    member_name: Some(m.name.to_string()),
-                });
+                return Some(binary_member_target(cls, m));
             }
         }
     }
@@ -766,10 +766,7 @@ fn resolve_binary_named_arg_target(
                 )
             })
         {
-            return Some(ResolvedTarget::BinarySymbol {
-                fqn: cls.fqn.clone(),
-                member_name: Some(mem.name.to_string()),
-            });
+            return Some(binary_member_target(cls, mem));
         }
     }
     None
@@ -806,10 +803,7 @@ fn lenient_binary_named_arg_fallback(
         .filter(|(_, m)| m.param_names().iter().any(|n| n.as_ref() == param_name))
         .min_by_key(|(_, m)| (binary_arity_penalty(m, occ.arg_count), m.is_method()))
     {
-        return Some(ResolvedTarget::BinarySymbol {
-            fqn: cls.fqn.clone(),
-            member_name: Some(mem.name.to_string()),
-        });
+        return Some(binary_member_target(cls, mem));
     }
     for cls in idx.binary.lookup_simple(callee) {
         if let Some(m) = cls
@@ -818,10 +812,7 @@ fn lenient_binary_named_arg_fallback(
             .filter(|m| m.param_names().iter().any(|n| n.as_ref() == param_name))
             .min_by_key(|m| (binary_arity_penalty(m, occ.arg_count), m.is_method()))
         {
-            return Some(ResolvedTarget::BinarySymbol {
-                fqn: cls.fqn.clone(),
-                member_name: Some(m.name.to_string()),
-            });
+            return Some(binary_member_target(cls, m));
         }
         if cls
             .ctor_params
@@ -831,6 +822,7 @@ fn lenient_binary_named_arg_fallback(
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: cls.fqn.clone(),
                 member_name: None,
+                member_index: None,
             });
         }
     }
@@ -1401,6 +1393,7 @@ fn resolve_fqn_target(
         return Some(ResolvedTarget::BinarySymbol {
             fqn: bcls.fqn.clone(),
             member_name: None,
+            member_index: None,
         });
     }
     // Kotlin file facade class (`pkg.FooKt`, `pkg.Utils` for `@file:JvmName`): Java imports and
@@ -1435,10 +1428,7 @@ fn resolve_fqn_target(
         if let Some((bcls, bmem)) =
             pick_facade_member_best(idx, owner_or_pkg, member, arg_count, arg_hints)
         {
-            return Some(ResolvedTarget::BinarySymbol {
-                fqn: bcls.fqn.clone(),
-                member_name: Some(bmem.name.to_string()),
-            });
+            return Some(binary_member_target(bcls, bmem));
         }
         if idx.binary.lookup_fqn(owner_or_pkg).is_some() {
             if let Some(target) = lookup_member_in_binary_type(
@@ -1463,10 +1453,7 @@ fn resolve_fqn_target(
                 let mut ext_hits = idx.binary.lookup_member_extensions_on(owner_or_pkg, member);
                 ext_hits.sort_by_key(|(c, _)| if c.fqn == owner_or_pkg { 0 } else { 1 });
                 if let Some((bcls, bmem)) = ext_hits.first() {
-                    return Some(ResolvedTarget::BinarySymbol {
-                        fqn: bcls.fqn.clone(),
-                        member_name: Some(bmem.name.to_string()),
-                    });
+                    return Some(binary_member_target(bcls, bmem));
                 }
             }
         }
@@ -2362,7 +2349,7 @@ fn resolve_unqualified_expr_inner(
             ResolvedTarget::WorkspaceDecl(did) => {
                 arg_count_penalty(idx.decl(*did), occ.arg_count) == 0
             }
-            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+            ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
                 binary_target_arity_penalty(idx, &target, occ.arg_count) == 0
                     || (member_name.is_none() && idx.binary.lookup_fqn(fqn).is_some())
             }
@@ -2451,18 +2438,7 @@ fn resolve_unqualified_expr_inner(
                 occ.arg_count,
                 arg_hints,
             ) {
-                let penalty = match &target {
-                    ResolvedTarget::BinarySymbol {
-                        fqn,
-                        member_name: Some(mn),
-                    } => idx
-                        .binary
-                        .lookup_fqn(fqn)
-                        .and_then(|c| c.members.iter().find(|m| m.name.as_ref() == mn.as_str()))
-                        .map(|m| binary_arity_penalty(m, occ.arg_count))
-                        .unwrap_or(0),
-                    _ => 0,
-                };
+                let penalty = binary_target_arity_penalty(idx, &target, occ.arg_count);
                 if penalty == 0 {
                     return Some(target);
                 }
@@ -2696,10 +2672,7 @@ fn resolve_unqualified_expr_inner(
         {
             let target = |bcls: &knav_binary::BinaryClass,
                           bmem: &knav_binary::BinaryMember| {
-                ResolvedTarget::BinarySymbol {
-                    fqn: bcls.fqn.clone(),
-                    member_name: Some(bmem.name.to_string()),
-                }
+                binary_member_target(bcls, bmem)
             };
             if unqualified_extension_visible_from(
                 idx,
@@ -2764,15 +2737,13 @@ fn resolve_unqualified_expr_inner(
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
                 member_name: None,
+                member_index: None,
             });
         }
         if let Some((bcls, bmem)) =
             pick_facade_member_best(idx, pkg, &occ.name, occ.arg_count, arg_hints)
         {
-            return Some(ResolvedTarget::BinarySymbol {
-                fqn: bcls.fqn.clone(),
-                member_name: Some(bmem.name.to_string()),
-            });
+            return Some(binary_member_target(bcls, bmem));
         }
     }
 
@@ -2806,6 +2777,7 @@ fn resolve_unqualified_expr_inner(
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
                 member_name: None,
+                member_index: None,
             });
         }
         if let Some((bcls, bmem)) = idx
@@ -2814,10 +2786,7 @@ fn resolve_unqualified_expr_inner(
             .into_iter()
             .find(|(c, _)| binary_package_in_unqualified_scope(idx, file_id, &c.package))
         {
-            return Some(ResolvedTarget::BinarySymbol {
-                fqn: bcls.fqn.clone(),
-                member_name: Some(bmem.name.to_string()),
-            });
+            return Some(binary_member_target(bcls, bmem));
         }
     }
 
@@ -2901,6 +2870,7 @@ pub fn resolve_type_target_with_mode(
                 return Some(ResolvedTarget::BinarySymbol {
                     fqn: bfqn,
                     member_name: None,
+                    member_index: None,
                 });
             }
         }
@@ -2978,6 +2948,7 @@ pub fn resolve_type_target_with_mode(
         return Some(ResolvedTarget::BinarySymbol {
             fqn: bcls.fqn.clone(),
             member_name: None,
+            member_index: None,
         });
     }
 
@@ -3002,6 +2973,7 @@ pub fn resolve_type_target_with_mode(
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
                 member_name: None,
+                member_index: None,
             });
         }
     }
@@ -3016,6 +2988,7 @@ pub fn resolve_type_target_with_mode(
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: bcls.fqn.clone(),
                 member_name: None,
+                member_index: None,
             });
         }
     }
@@ -3252,7 +3225,7 @@ fn infer_chain_type_ex_args(
                         break;
                     }
                 }
-                Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
                     if let Some(mname) = member_name {
                         if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
                             if let Some(bmem) = bcls
@@ -3411,7 +3384,7 @@ fn infer_chain_type_ex_args(
                     return None;
                 }
             }
-            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
                 if let Some(mname) = member_name {
                     // Source-enum generated statics: `Enum.entries` is `List<Enum>`,
                     // `Enum.values()` is `Array<Enum>` (synthesized without bytecode).
@@ -3753,7 +3726,7 @@ fn refine_generic_call_result(
         if let Some(target) = resolve_occurrence_with_mode(idx, file_id, callee_occ, mode) {
             let type_params: Vec<String> = match target {
                 ResolvedTarget::WorkspaceDecl(did) => idx.decl(did).type_params.clone(),
-                ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
                     let cls = idx.binary.lookup_fqn(&fqn)?;
                     match member_name.as_deref() {
                         Some(mn) => cls
@@ -3821,7 +3794,7 @@ fn refine_generic_call_result(
             .iter()
             .map(|p| p.type_ref.clone().unwrap_or_default())
             .collect(),
-        ResolvedTarget::BinarySymbol { fqn, member_name } => {
+        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
             let cls = idx.binary.lookup_fqn(&fqn)?;
             match member_name.as_deref() {
                 Some(mn) => {
@@ -3891,7 +3864,7 @@ fn occurrence_expr_type(
                 infer_decl_type_with_mode(idx, did, mode, depth + 1)
             }
         }
-        ResolvedTarget::BinarySymbol { fqn, member_name } => {
+        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
             let cls = idx.binary.lookup_fqn(&fqn)?;
             match member_name.as_deref() {
                 Some(mn) => Some(TypeExpr::parse(
@@ -4118,7 +4091,8 @@ fn infer_root_segment_type(
             Some(ResolvedTarget::BinarySymbol {
                 fqn,
                 member_name: Some(mname),
-            }) => {
+
+                ..}) => {
                 if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
                     if let Some(bmem) = bcls
                         .members
@@ -4148,7 +4122,8 @@ fn infer_root_segment_type(
             Some(ResolvedTarget::BinarySymbol {
                 fqn,
                 member_name: Some(mname),
-            }) => {
+
+                ..}) => {
                 if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
                     if let Some(bmem) = bcls.members.iter().find(|m| &*m.name == mname) {
                         return Some((substitute_binary_return_type(&recv_ty, bcls, bmem), false));
@@ -4176,7 +4151,8 @@ fn infer_root_segment_type(
             if let Some(ResolvedTarget::BinarySymbol {
                 fqn,
                 member_name: Some(mname),
-            }) = lookup_member_in_binary_type(idx, &bfqn, seg, true, true, false, None, &[])
+
+                ..}) = lookup_member_in_binary_type(idx, &bfqn, seg, true, true, false, None, &[])
             {
                 if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
                     if let Some(bmem) = bcls.members.iter().find(|m| &*m.name == mname) {
@@ -4239,13 +4215,15 @@ fn infer_root_segment_type(
             ResolvedTarget::BinarySymbol {
                 fqn,
                 member_name: None,
-            } => {
+
+                ..} => {
                 return Some((TypeExpr::parse(&fqn), true));
             }
             ResolvedTarget::BinarySymbol {
                 fqn,
                 member_name: Some(mname),
-            } => {
+
+                ..} => {
                 if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
                     if let Some(bmem) = bcls
                         .members
@@ -4277,7 +4255,8 @@ fn infer_root_segment_type(
                 Some(ResolvedTarget::BinarySymbol {
                     fqn,
                     member_name: Some(mname),
-                }) => {
+
+                    ..}) => {
                     if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
                         if let Some(bmem) = bcls
                             .members
@@ -4654,6 +4633,7 @@ fn resolve_binary_typealias_target(
         .then(|| ResolvedTarget::BinarySymbol {
             fqn: target.base,
             member_name: None,
+            member_index: None,
         })
 }
 
@@ -5038,7 +5018,8 @@ fn qualify_return_type(
             Some(ResolvedTarget::BinarySymbol {
                 fqn,
                 member_name: None,
-            }) => {
+
+                ..}) => {
                 ty.base = fqn;
             }
             _ => {}
@@ -5387,6 +5368,7 @@ fn resolve_enum_member(
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: format!("{}.Companion", ed.fqn),
                 member_name: Some(member_name.to_string()),
+                member_index: None,
             });
         }
         _ => {}
@@ -5415,6 +5397,7 @@ fn resolve_enum_member(
     Some(ResolvedTarget::BinarySymbol {
         fqn: owner.to_string(),
         member_name: Some(member_name.to_string()),
+        member_index: None,
     })
 }
 
@@ -5505,6 +5488,7 @@ fn resolve_member_on_type_ex_h(
         return Some(ResolvedTarget::BinarySymbol {
             fqn: "kotlin.Array".to_string(),
             member_name: Some("size".to_string()),
+            member_index: None,
         });
     }
 
@@ -6107,6 +6091,40 @@ fn binary_default_penalty(m: &knav_binary::BinaryMember, arg_count: Option<u16>)
 }
 
 /// Arity penalty of a resolved binary member target (`0` for non-member targets or unknown arity).
+/// Resolve the exact binary member a target points at. `member_index` preserves the overload
+/// identity chosen during lookup (#256); the name is only a fallback for name-only targets.
+fn binary_member_for_target<'a>(
+    idx: &'a WorkspaceIndex,
+    fqn: &str,
+    member_name: Option<&str>,
+    member_index: Option<u32>,
+) -> Option<&'a knav_binary::BinaryMember> {
+    let cls = idx.binary.lookup_fqn(fqn)?;
+    if let Some(m) = member_index.and_then(|i| cls.members.get(i as usize))
+        && member_name.is_none_or(|n| m.name.as_ref() == n)
+    {
+        return Some(m);
+    }
+    let name = member_name?;
+    cls.members.iter().find(|m| m.name.as_ref() == name)
+}
+
+/// Build a binary member target that keeps the selected overload's identity.
+fn binary_member_target(
+    cls: &knav_binary::BinaryClass,
+    m: &knav_binary::BinaryMember,
+) -> ResolvedTarget {
+    ResolvedTarget::BinarySymbol {
+        fqn: cls.fqn.clone(),
+        member_name: Some(m.name.to_string()),
+        member_index: cls
+            .members
+            .iter()
+            .position(|cand| std::ptr::eq(cand, m))
+            .map(|i| i as u32),
+    }
+}
+
 fn binary_target_arity_penalty(
     idx: &WorkspaceIndex,
     target: &ResolvedTarget,
@@ -6115,11 +6133,9 @@ fn binary_target_arity_penalty(
     match target {
         ResolvedTarget::BinarySymbol {
             fqn,
-            member_name: Some(mn),
-        } => idx
-            .binary
-            .lookup_fqn(fqn)
-            .and_then(|c| c.members.iter().find(|m| m.name.as_ref() == mn.as_str()))
+            member_name,
+            member_index,
+        } => binary_member_for_target(idx, fqn, member_name.as_deref(), *member_index)
             .map(|m| binary_arity_penalty(m, arg_count))
             .unwrap_or(0),
         _ => 0,
@@ -6237,7 +6253,7 @@ fn lookup_member_in_binary_type(
     // Exact-arity candidates are ranked jointly across the whole BFS: arity, then argument
     // types, then depth. A nearer subclass member must not shadow an applicable inherited
     // overload (#230).
-    let mut best_exact: Option<(u32, u32, usize, bool, String, String)> = None;
+    let mut best_exact: Option<(u32, u32, usize, bool, String, String, u32)> = None;
 
     while let Some((fqn, depth)) = queue.pop_front() {
         if !visited.insert(fqn.clone()) {
@@ -6249,6 +6265,7 @@ fn lookup_member_in_binary_type(
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: nested.fqn.clone(),
                 member_name: None,
+                member_index: None,
             });
         }
         let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
@@ -6266,15 +6283,16 @@ fn lookup_member_in_binary_type(
         // regular members of `RowScope`!
         // #220: exit the BFS as soon as an exact-arity member is found. Only an arity mismatch
         // keeps walking the supertype/interface graph (#173: a deeper exact overload still wins).
-        if let Some(m) = cls
+        if let Some((mi, m)) = cls
             .members
             .iter()
-            .filter(|m| {
+            .enumerate()
+            .filter(|(_, m)| {
                 &*m.name == member_name
                     && member_allowed(m)
                     && binary_arity_penalty(m, arg_count) == 0
             })
-            .min_by_key(|m| {
+            .min_by_key(|(_, m)| {
                 (
                     m.is_method(),
                     binary_arg_type_penalty(idx, m, arg_hints),
@@ -6289,6 +6307,7 @@ fn lookup_member_in_binary_type(
                 m.is_method(),
                 cls.fqn.clone(),
                 m.name.to_string(),
+                mi as u32,
             );
             if best_exact.as_ref().is_none_or(|b| cand < *b) {
                 best_exact = Some(cand);
@@ -6297,8 +6316,9 @@ fn lookup_member_in_binary_type(
         let best_member = cls
             .members
             .iter()
-            .filter(|m| &*m.name == member_name && member_allowed(m))
-            .min_by_key(|m| {
+            .enumerate()
+            .filter(|(_, m)| &*m.name == member_name && member_allowed(m))
+            .min_by_key(|(_, m)| {
                 (
                     binary_arity_penalty(m, arg_count),
                     binary_arg_type_penalty(idx, m, arg_hints),
@@ -6306,10 +6326,11 @@ fn lookup_member_in_binary_type(
                     m.is_method(),
                 )
             });
-        if let Some(m) = best_member {
+        if let Some((mi, m)) = best_member {
             let target = ResolvedTarget::BinarySymbol {
                 fqn: cls.fqn.clone(),
                 member_name: Some(m.name.to_string()),
+                member_index: Some(mi as u32),
             };
             let penalty = binary_arity_penalty(m, arg_count);
             if penalty == 0 {
@@ -6321,11 +6342,14 @@ fn lookup_member_in_binary_type(
         }
         // Pass 2: Java bean getter fallback (disabled on type references like `ViewGroup.LayoutParams`)
         if allow_getters {
-            if let Some(m) = cls
+            if let Some((mi, m)) = cls
                 .members
                 .iter()
-                .filter(|m| (&*m.name == getter || &*m.name == is_getter) && member_allowed(m))
-                .min_by_key(|m| {
+                .enumerate()
+                .filter(|(_, m)| {
+                    (&*m.name == getter || &*m.name == is_getter) && member_allowed(m)
+                })
+                .min_by_key(|(_, m)| {
                     (
                         binary_arity_penalty(m, arg_count),
                         binary_default_penalty(m, arg_count),
@@ -6337,6 +6361,7 @@ fn lookup_member_in_binary_type(
                 let target = ResolvedTarget::BinarySymbol {
                     fqn: cls.fqn.clone(),
                     member_name: Some(m.name.to_string()),
+                    member_index: Some(mi as u32),
                 };
                 let penalty = binary_arity_penalty(m, arg_count);
                 // A same-named member on an equal-or-nearer class keeps priority over the getter.
@@ -6364,9 +6389,10 @@ fn lookup_member_in_binary_type(
         }
     }
     best_exact
-        .map(|(_, _, _, _, fqn, name)| ResolvedTarget::BinarySymbol {
+        .map(|(_, _, _, _, fqn, name, mi)| ResolvedTarget::BinarySymbol {
             fqn,
             member_name: Some(name),
+            member_index: Some(mi),
         })
         .or(fallback_member.map(|(_, t)| t))
         .or_else(|| fallback_getter.map(|(_, t)| t))
@@ -6854,7 +6880,8 @@ fn normalize_receiver_type(
         Some(ResolvedTarget::BinarySymbol {
             fqn,
             member_name: None,
-        }) => TypeExpr { base: fqn, ..ty },
+
+            ..}) => TypeExpr { base: fqn, ..ty },
         _ => ty,
     }
 }
@@ -7111,7 +7138,8 @@ fn enclosing_lambda_receiver_types(
                 Some(ResolvedTarget::BinarySymbol {
                     fqn,
                     member_name: Some(mname),
-                }) => {
+
+                    ..}) => {
                     // Dynamically inspect decoded `@ExtensionFunctionType` receiver on binary DSL builders
                     // (works for ALL third-party/custom AAR/JAR DSL builders, not just hardcoded Compose!)
                     if let Some(cls) = idx.binary.lookup_fqn(&fqn) {
@@ -7433,7 +7461,8 @@ fn unqualified_target_in_scope(
         ResolvedTarget::BinarySymbol {
             fqn,
             member_name: Some(mn),
-        } => unqualified_extension_visible_from(
+
+            ..} => unqualified_extension_visible_from(
             idx,
             file_id,
             occ.enclosing_decl,
@@ -7577,7 +7606,7 @@ fn lambda_param_type_for_target(
             let expanded = expand_typealias(idx, did.file, &te, d.parent_idx, mode, 0);
             expanded.function_param_type(param_index)
         }
-        ResolvedTarget::BinarySymbol { fqn, member_name } => {
+        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
             let cls = idx.binary.lookup_fqn(fqn)?;
             let mn = member_name.as_deref()?;
             let m = cls
@@ -7956,10 +7985,7 @@ fn resolve_binary_extension(
             arg_count,
                 arg_hints,
         ) {
-            return Some(ResolvedTarget::BinarySymbol {
-                fqn: bcls.fqn.clone(),
-                member_name: Some(bmem.name.to_string()),
-            });
+            return Some(binary_member_target(bcls, bmem));
         }
     }
     for imp in &file.summary.imports {
@@ -7973,10 +7999,7 @@ fn resolve_binary_extension(
                 arg_count,
                         arg_hints,
             ) {
-                return Some(ResolvedTarget::BinarySymbol {
-                    fqn: bcls.fqn.clone(),
-                    member_name: Some(bmem.name.to_string()),
-                });
+                return Some(binary_member_target(bcls, bmem));
             }
             // Wildcard import of a binary `object`/`Companion` (`import okio.ByteString.Companion.*`)
             let hits = idx.binary.lookup_member_extensions_on(&imp.path, name);
@@ -7988,10 +8011,7 @@ fn resolve_binary_extension(
                 arg_count,
             arg_hints,
             ) {
-                return Some(ResolvedTarget::BinarySymbol {
-                    fqn: bcls.fqn.clone(),
-                    member_name: Some(bmem.name.to_string()),
-                });
+                return Some(binary_member_target(bcls, bmem));
             }
         } else {
             let last = imp.path.rsplit('.').next();
@@ -8007,10 +8027,7 @@ fn resolve_binary_extension(
                         arg_count,
                 arg_hints,
                     ) {
-                        return Some(ResolvedTarget::BinarySymbol {
-                            fqn: bcls.fqn.clone(),
-                            member_name: Some(bmem.name.to_string()),
-                        });
+                        return Some(binary_member_target(bcls, bmem));
                     }
                     // Explicitly imported binary `object`/`Companion` member extension
                     // (`import okio.ByteString.Companion.encodeUtf8`)
@@ -8023,10 +8040,7 @@ fn resolve_binary_extension(
                         arg_count,
                 arg_hints,
                     ) {
-                        return Some(ResolvedTarget::BinarySymbol {
-                            fqn: bcls.fqn.clone(),
-                            member_name: Some(bmem.name.to_string()),
-                        });
+                        return Some(binary_member_target(bcls, bmem));
                     }
                 }
             }
@@ -8046,10 +8060,7 @@ fn resolve_binary_extension(
                 arg_count,
                         arg_hints,
             ) {
-                return Some(ResolvedTarget::BinarySymbol {
-                    fqn: bcls.fqn.clone(),
-                    member_name: Some(bmem.name.to_string()),
-                });
+                return Some(binary_member_target(bcls, bmem));
             }
         }
     }
@@ -8065,10 +8076,7 @@ fn resolve_binary_extension(
                 arg_count,
                 arg_hints,
             ) {
-                return Some(ResolvedTarget::BinarySymbol {
-                    fqn: bcls.fqn.clone(),
-                    member_name: Some(bmem.name.to_string()),
-                });
+                return Some(binary_member_target(bcls, bmem));
             }
         }
     }

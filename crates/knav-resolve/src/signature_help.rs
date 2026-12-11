@@ -223,7 +223,7 @@ pub fn signature_help_at(
                 }
             }
         }
-        ResolvedTarget::BinarySymbol { fqn, member_name } => {
+        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
             let cls = idx.binary.lookup_fqn(&fqn)?;
             if let Some(mname) = member_name {
                 let mut pairs: Vec<(&BinaryClass, &BinaryMember)> = cls
@@ -541,7 +541,7 @@ fn append_invoke_signatures(
                 }
             }
         }
-        ResolvedTarget::BinarySymbol { fqn, member_name } => {
+        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
             let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
                 return;
             };

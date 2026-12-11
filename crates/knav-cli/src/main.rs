@@ -388,6 +388,25 @@ fn main() -> Result<()> {
                     report.resolution.buckets.imports.total,
                     report.invariants.lenient_strict_divergence,
                 );
+                let dep = &report.resolution.dependency_unavailable;
+                if dep.total() > 0 {
+                    let by_bucket: Vec<String> = dep
+                        .by_bucket
+                        .iter()
+                        .map(|(b, n)| format!("{b}={n}"))
+                        .collect();
+                    let top: Vec<String> = dep
+                        .top_missing_packages
+                        .iter()
+                        .take(5)
+                        .map(|(p, n)| format!("{p} {n}"))
+                        .collect();
+                    println!(
+                        "Deps:      unavailable (reported only, not scored): {} | top: {}",
+                        by_bucket.join(", "),
+                        top.join(", ")
+                    );
+                }
                 for inv in &report.invariants.invariants {
                     println!(
                         "Invariant: {:<30} {}/{} passed",

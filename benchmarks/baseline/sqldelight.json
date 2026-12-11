@@ -8,9 +8,9 @@
     "decls": 5489,
     "binary_classes": 29350,
     "android_resources": 23,
-    "cold_index_ms": 1579.17,
-    "warm_index_ms": 240.95,
-    "rss_mb": 224.53,
+    "cold_index_ms": 1614.65,
+    "warm_index_ms": 237.37,
+    "rss_mb": 233.61,
     "resolution": {
       "total_occurrences": 64585,
       "resolved_total": 49830,
@@ -150,6 +150,97 @@
           "members",
           "named_args"
         ]
+      },
+      "dependency_unavailable": {
+        "by_bucket": {
+          "calls": 1241,
+          "imports": 1847,
+          "members": 260,
+          "refs": 1058,
+          "types": 1687
+        },
+        "top_missing_packages": [
+          [
+            "com.alecstrong.sql.psi.core.psi",
+            2067
+          ],
+          [
+            "com.google.common.truth.Truth",
+            1033
+          ],
+          [
+            "com.squareup.kotlinpoet",
+            698
+          ],
+          [
+            "com.alecstrong.sql.psi.core",
+            201
+          ],
+          [
+            "app.cash.sqldelight.dialects.postgresql.grammar.psi",
+            141
+          ],
+          [
+            "app.cash.sqldelight.core.psi",
+            115
+          ],
+          [
+            "com.alecstrong.sql.psi.test.fixtures",
+            85
+          ],
+          [
+            "com.alecstrong.sql.psi.core.psi.impl",
+            73
+          ],
+          [
+            "co.touchlab.sqliter",
+            70
+          ],
+          [
+            "javax.swing",
+            62
+          ],
+          [
+            "kotlinx.cinterop",
+            62
+          ],
+          [
+            "com.intellij.ui.dsl.builder",
+            58
+          ],
+          [
+            "platform.posix",
+            58
+          ],
+          [
+            "org.jetbrains.kotlin.psi.psiUtil",
+            51
+          ],
+          [
+            "com.intellij.openapi.actionSystem",
+            47
+          ],
+          [
+            "com.alecstrong.sql.psi.core.psi.mixins",
+            41
+          ],
+          [
+            "com.alecstrong.sql.psi.core.psi.QueryElement",
+            40
+          ],
+          [
+            "com.google.common.truth",
+            36
+          ],
+          [
+            "com.squareup.kotlinpoet.ParameterizedTypeName.Companion",
+            36
+          ],
+          [
+            "io.reactivex.rxjava3.schedulers",
+            34
+          ]
+        ]
       }
     },
     "completion": {
@@ -163,10 +254,10 @@
       "mrr": 0.75,
       "latency": {
         "count": 400,
-        "p50_ms": 0.225,
-        "p95_ms": 0.559,
-        "p99_ms": 1.226,
-        "max_ms": 3.646
+        "p50_ms": 0.226,
+        "p95_ms": 0.56,
+        "p99_ms": 1.23,
+        "max_ms": 3.604
       },
       "sample_misses": [
         "MemberAccess:hostIsLinux (prefix=hos)",
@@ -188,45 +279,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.018,
-      "p95_ms": 1.212,
-      "p99_ms": 2.667,
-      "max_ms": 12.52
+      "p50_ms": 0.021,
+      "p95_ms": 1.197,
+      "p99_ms": 2.691,
+      "max_ms": 12.845
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.174,
-      "p95_ms": 1.975,
-      "p99_ms": 4.47,
-      "max_ms": 7.985
+      "p50_ms": 0.168,
+      "p95_ms": 1.81,
+      "p99_ms": 4.449,
+      "max_ms": 7.553
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.017,
-      "p95_ms": 0.303,
-      "p99_ms": 0.882,
-      "max_ms": 1.025
+      "p50_ms": 0.016,
+      "p95_ms": 0.292,
+      "p99_ms": 0.868,
+      "max_ms": 1.028
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.161,
-      "p95_ms": 0.294,
-      "p99_ms": 0.397,
-      "max_ms": 0.559
+      "p50_ms": 0.157,
+      "p95_ms": 0.301,
+      "p99_ms": 0.444,
+      "max_ms": 0.619
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.009,
-      "p95_ms": 0.041,
-      "p99_ms": 0.059,
-      "max_ms": 0.068
+      "p50_ms": 0.01,
+      "p95_ms": 0.037,
+      "p99_ms": 0.054,
+      "max_ms": 0.065
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.348,
-      "p95_ms": 0.957,
-      "p99_ms": 2.002,
-      "max_ms": 4.988
+      "p50_ms": 0.351,
+      "p95_ms": 0.963,
+      "p99_ms": 1.965,
+      "max_ms": 5.032
     },
     "invariants": {
       "invariants": [

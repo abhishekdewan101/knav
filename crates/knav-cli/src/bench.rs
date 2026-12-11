@@ -5,7 +5,7 @@ use knav_resolve::{
     complete_at, find_references_for_decl, plan_rename, resolve_at_with_mode, resolve_occurrence,
     resolve_occurrence_with_mode, ResolveMode, ResolvedTarget,
 };
-use knav_syntax::{OccKind, Symbol, TextSpan};
+use knav_syntax::{ImportDecl, OccKind, Symbol, TextSpan};
 use lsp_types::*;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -169,6 +169,29 @@ pub struct ResolutionStats {
     pub buckets: BucketSet,
     #[serde(default)]
     pub score: Option<ScoreSummary>,
+    /// Environment diagnostic: unresolved occurrences whose explicit import owner is
+    /// provably absent from both the workspace and binary indexes. Reported, never scored.
+    #[serde(default)]
+    pub dependency_unavailable: DependencyGap,
+}
+
+/// Unresolved occurrences attributable to a dependency that is not indexed for this
+/// workspace (#258): the imported owner package/class is absent from the workspace index
+/// *and* the `BinaryIndex`, so no resolver could have found it. Kept out of the scored
+/// buckets on purpose - it explains a low bucket, it does not raise it - and never hides
+/// a miss whose owner is indexed (those stay plain unresolved).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DependencyGap {
+    /// Missing-dependency misses per bucket name (`types`, `calls`, ...).
+    pub by_bucket: BTreeMap<String, usize>,
+    /// Most frequent absent import owners (`org.junit.jupiter.api`, ...), descending.
+    pub top_missing_packages: Vec<(String, usize)>,
+}
+
+impl DependencyGap {
+    pub fn total(&self) -> usize {
+        self.by_bucket.values().sum()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -314,9 +337,71 @@ struct FileStats {
     mem_r: usize,
     buckets: [BucketStat; 6],
     unres: FxHashMap<String, usize>,
+    /// Missing-dependency misses per bucket index.
+    dep: [usize; 6],
+    dep_pkgs: FxHashMap<String, usize>,
+}
+
+/// Import owner (the imported path without its final segment) for an explicit import
+/// that binds `name`, when *every* such import owner is provably absent. Returns `None`
+/// when the name has no explicit import, or when any matching owner is indexed: a
+/// resolvable miss must stay a plain unresolved occurrence.
+fn missing_dependency_owner(
+    imports: &[ImportDecl],
+    name: &str,
+    owner_available: &impl Fn(&str) -> bool,
+) -> Option<String> {
+    let mut matched = false;
+    let mut owner = None;
+    for imp in imports {
+        if imp.is_wildcard {
+            continue;
+        }
+        let last = imp.path.rsplit('.').next().unwrap_or(imp.path.as_str());
+        let binds_name = match imp.alias.as_deref() {
+            Some(alias) => alias == name,
+            None => last == name,
+        };
+        if !binds_name {
+            continue;
+        }
+        matched = true;
+        let Some((owner_path, _)) = imp.path.rsplit_once('.') else {
+            return None;
+        };
+        if owner_available(owner_path) {
+            return None;
+        }
+        owner.get_or_insert_with(|| owner_path.to_string());
+    }
+    if matched {
+        owner
+    } else {
+        None
+    }
 }
 
 pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
+    // Dependency availability (#258): an import owner counts as indexed when the
+    // workspace declares it as a package or FQN, or the binary index knows it as a
+    // package, class, typealias or facade package. Only owners absent from ALL of
+    // these are classified as a missing dependency.
+    let ws_packages: FxHashSet<&str> = idx
+        .files
+        .iter()
+        .map(|f| f.summary.package.as_str())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let owner_available = |owner: &str| {
+        ws_packages.contains(owner)
+            || idx.fqn_to_decls.contains_key(owner)
+            || idx.binary.by_fqn.contains_key(owner)
+            || idx.binary.typealiases.contains_key(owner)
+            || idx.binary.by_package.contains_key(owner)
+            || idx.binary.facade_by_package.contains_key(owner)
+            || idx.binary.subpackages.contains_key(owner)
+    };
+
     let per_file: Vec<FileStats> = idx
         .files
         .par_iter()
@@ -380,6 +465,16 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
                     }
                 } else {
                     *s.unres.entry(occ.name.to_string()).or_insert(0) += 1;
+                    if let Some(bi) = bi {
+                        if let Some(owner) = missing_dependency_owner(
+                            &f.summary.imports,
+                            &occ.name.to_string(),
+                            &owner_available,
+                        ) {
+                            s.dep[bi] += 1;
+                            *s.dep_pkgs.entry(owner).or_insert(0) += 1;
+                        }
+                    }
                 }
             }
             s
@@ -407,6 +502,12 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
         for (k, v) in s.unres {
             *agg.unres.entry(k).or_insert(0) += v;
         }
+        for i in 0..6 {
+            agg.dep[i] += s.dep[i];
+        }
+        for (k, v) in s.dep_pkgs {
+            *agg.dep_pkgs.entry(k).or_insert(0) += v;
+        }
     }
 
     for b in agg.buckets.iter_mut() {
@@ -417,6 +518,20 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
     let mut top_unresolved: Vec<(String, usize)> = agg.unres.into_iter().collect();
     top_unresolved.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     top_unresolved.truncate(20);
+
+    let mut dep_by_bucket = BTreeMap::new();
+    for i in 0..6 {
+        if agg.dep[i] > 0 {
+            dep_by_bucket.insert(BUCKET_NAMES[i].to_string(), agg.dep[i]);
+        }
+    }
+    let mut dep_pkgs: Vec<(String, usize)> = agg.dep_pkgs.into_iter().collect();
+    dep_pkgs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    dep_pkgs.truncate(20);
+    let dependency_unavailable = DependencyGap {
+        by_bucket: dep_by_bucket,
+        top_missing_packages: dep_pkgs,
+    };
 
     let pct = if agg.total == 0 {
         100.0
@@ -441,6 +556,7 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
         top_unresolved,
         score: Some(score_from_buckets(&buckets)),
         buckets,
+        dependency_unavailable,
     }
 }
 
@@ -2552,6 +2668,7 @@ mod tests {
                 contributing_buckets: vec!["calls".into()],
             }),
             buckets,
+            dependency_unavailable: DependencyGap::default(),
         };
         BenchmarkReport {
             root: ".".into(),
@@ -2882,5 +2999,81 @@ mod tests {
         let path = dir.path().join("baseline.json");
         assert!(update_baseline(&path, &r, false).is_err());
         assert!(!path.exists());
+    }
+
+    fn import(path: &str, alias: Option<&str>, wildcard: bool) -> ImportDecl {
+        ImportDecl {
+            path: path.to_string(),
+            alias: alias.map(str::to_string),
+            is_wildcard: wildcard,
+            is_static: false,
+            span: TextSpan::default(),
+        }
+    }
+
+    #[test]
+    fn missing_dependency_owner_only_classifies_provably_absent_owners() {
+        let indexed = |owner: &str| matches!(owner, "org.assertj.core.api" | "com.example");
+
+        // Explicit import whose owner is absent from both indexes: classified.
+        let imports = vec![import("org.junit.jupiter.api.Test", None, false)];
+        assert_eq!(
+            missing_dependency_owner(&imports, "Test", &indexed).as_deref(),
+            Some("org.junit.jupiter.api")
+        );
+
+        // Owner indexed: a plain unresolved miss, never hidden as a dependency gap.
+        let imports = vec![import("org.assertj.core.api.Assertions", None, false)];
+        assert_eq!(
+            missing_dependency_owner(&imports, "Assertions", &indexed),
+            None
+        );
+
+        // Wildcard imports do not prove which owner a name came from.
+        let imports = vec![import("org.junit.jupiter.api", None, true)];
+        assert_eq!(missing_dependency_owner(&imports, "Test", &indexed), None);
+
+        // No explicit import of the name at all.
+        let imports = vec![import("org.junit.jupiter.api.Test", None, false)];
+        assert_eq!(missing_dependency_owner(&imports, "Nested", &indexed), None);
+
+        // Aliased import binds the alias, not the original simple name.
+        let imports = vec![import(
+            "org.junit.jupiter.api.Test",
+            Some("JUnitTest"),
+            false,
+        )];
+        assert_eq!(
+            missing_dependency_owner(&imports, "JUnitTest", &indexed).as_deref(),
+            Some("org.junit.jupiter.api")
+        );
+        assert_eq!(missing_dependency_owner(&imports, "Test", &indexed), None);
+
+        // Same simple name imported from an indexed owner too: ambiguous, not classified.
+        let imports = vec![
+            import("org.junit.jupiter.api.Test", None, false),
+            import("com.example.Test", None, false),
+        ];
+        assert_eq!(missing_dependency_owner(&imports, "Test", &indexed), None);
+    }
+
+    #[test]
+    fn dependency_gap_is_reported_but_never_scored() {
+        let mut buckets = BucketSet::default();
+        buckets.types = BucketStat {
+            total: 100,
+            resolved: 60,
+            pct: 60.0,
+        };
+        let score = score_from_buckets(&buckets);
+        let gap = DependencyGap {
+            by_bucket: BTreeMap::from([("types".to_string(), 30)]),
+            top_missing_packages: vec![("org.junit.jupiter.api".to_string(), 30)],
+        };
+        assert_eq!(gap.total(), 30);
+        // The diagnostic does not mutate the bucket or the score it explains.
+        assert_eq!(buckets.types.pct, 60.0);
+        assert_eq!(score.knav_score, 60.0);
+        assert_eq!(score.bottleneck_bucket, "types");
     }
 }

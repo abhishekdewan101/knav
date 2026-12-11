@@ -8,16 +8,16 @@
     "decls": 4662,
     "binary_classes": 31503,
     "android_resources": 44,
-    "cold_index_ms": 1668.67,
-    "warm_index_ms": 261.26,
-    "rss_mb": 235.19,
+    "cold_index_ms": 1663.84,
+    "warm_index_ms": 261.65,
+    "rss_mb": 249.55,
     "resolution": {
       "total_occurrences": 50750,
       "resolved_total": 47940,
       "resolution_pct": 94.46,
-      "workspace_hits": 22211,
+      "workspace_hits": 22200,
       "local_hits": 9604,
-      "binary_hits": 15880,
+      "binary_hits": 15891,
       "android_res_hits": 245,
       "type_refs_total": 8336,
       "type_refs_resolved": 8110,
@@ -150,6 +150,97 @@
           "members",
           "named_args"
         ]
+      },
+      "dependency_unavailable": {
+        "by_bucket": {
+          "calls": 118,
+          "imports": 249,
+          "members": 116,
+          "refs": 88,
+          "types": 122
+        },
+        "top_missing_packages": [
+          [
+            "androidx.compose.ui.test",
+            132
+          ],
+          [
+            "org.jetbrains.skia",
+            66
+          ],
+          [
+            "okio.fakefilesystem",
+            46
+          ],
+          [
+            "okhttp3.mockwebserver",
+            40
+          ],
+          [
+            "androidx.benchmark.macro",
+            29
+          ],
+          [
+            "kotlinx.atomicfu.locks",
+            28
+          ],
+          [
+            "com.android.build.api.dsl",
+            25
+          ],
+          [
+            "kotlinx.atomicfu",
+            18
+          ],
+          [
+            "org.khronos.webgl",
+            17
+          ],
+          [
+            "androidx.recyclerview.widget",
+            15
+          ],
+          [
+            "org.jetbrains.skia.svg",
+            15
+          ],
+          [
+            "org.robolectric.annotation",
+            14
+          ],
+          [
+            "org.w3c.fetch",
+            12
+          ],
+          [
+            "androidx.test.ext.junit.rules",
+            11
+          ],
+          [
+            "androidx.test.ext.junit.runners",
+            10
+          ],
+          [
+            "com.android.tools.lint.checks.infrastructure",
+            10
+          ],
+          [
+            "com.caverock.androidsvg",
+            10
+          ],
+          [
+            "androidx.test.uiautomator",
+            9
+          ],
+          [
+            "coil3.core.test",
+            8
+          ],
+          [
+            "com.github.takahirom.roborazzi",
+            8
+          ]
+        ]
       }
     },
     "completion": {
@@ -163,10 +254,10 @@
       "mrr": 0.895,
       "latency": {
         "count": 400,
-        "p50_ms": 0.255,
-        "p95_ms": 0.527,
-        "p99_ms": 0.667,
-        "max_ms": 1.146
+        "p50_ms": 0.256,
+        "p95_ms": 0.577,
+        "p99_ms": 0.724,
+        "max_ms": 1.158
       },
       "sample_misses": [
         "SimpleRef:executable (prefix=exe)",
@@ -189,44 +280,44 @@
     "definition": {
       "count": 250,
       "p50_ms": 0.036,
-      "p95_ms": 1.636,
-      "p99_ms": 2.323,
-      "max_ms": 5.165
+      "p95_ms": 1.598,
+      "p99_ms": 2.362,
+      "max_ms": 5.229
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.19,
-      "p95_ms": 2.278,
-      "p99_ms": 4.571,
-      "max_ms": 5.435
+      "p50_ms": 0.195,
+      "p95_ms": 2.336,
+      "p99_ms": 4.766,
+      "max_ms": 5.345
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.011,
-      "p95_ms": 0.21,
-      "p99_ms": 0.38,
-      "max_ms": 0.464
+      "p95_ms": 0.197,
+      "p99_ms": 0.354,
+      "max_ms": 0.435
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.179,
-      "p95_ms": 0.285,
-      "p99_ms": 0.364,
-      "max_ms": 0.367
+      "p50_ms": 0.166,
+      "p95_ms": 0.267,
+      "p99_ms": 0.316,
+      "max_ms": 0.366
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.011,
-      "p95_ms": 0.036,
-      "p99_ms": 0.06,
+      "p50_ms": 0.01,
+      "p95_ms": 0.035,
+      "p99_ms": 0.059,
       "max_ms": 0.073
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.646,
-      "p95_ms": 3.515,
-      "p99_ms": 7.276,
-      "max_ms": 8.562
+      "p50_ms": 0.655,
+      "p95_ms": 3.554,
+      "p99_ms": 7.055,
+      "max_ms": 8.628
     },
     "invariants": {
       "invariants": [

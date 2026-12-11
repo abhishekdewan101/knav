@@ -241,7 +241,7 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
                     }
                 }
             }
-            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+            ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
                 mods |= MOD_DEFAULT_LIBRARY;
                 if let Some(cls) = idx.binary.lookup_fqn(&fqn) {
                     if let Some(ref mname) = member_name {

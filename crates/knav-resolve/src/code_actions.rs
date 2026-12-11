@@ -1587,7 +1587,7 @@ fn resolved_target_matches_import(
             let fqn = &idx.decl(*did).fqn;
             fqn == path || fqn.starts_with(&format!("{path}."))
         }
-        ResolvedTarget::BinarySymbol { fqn, member_name } => {
+        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
             fqn == path
                 || fqn.starts_with(&format!("{path}."))
                 || member_name

@@ -8,9 +8,9 @@
     "decls": 2880,
     "binary_classes": 21334,
     "android_resources": 199,
-    "cold_index_ms": 512.5,
-    "warm_index_ms": 205.33,
-    "rss_mb": 154.45,
+    "cold_index_ms": 548.7,
+    "warm_index_ms": 190.6,
+    "rss_mb": 169.8,
     "resolution": {
       "total_occurrences": 24621,
       "resolved_total": 21713,
@@ -150,6 +150,97 @@
           "members",
           "named_args"
         ]
+      },
+      "dependency_unavailable": {
+        "by_bucket": {
+          "calls": 143,
+          "imports": 496,
+          "members": 45,
+          "refs": 194,
+          "types": 493
+        },
+        "top_missing_packages": [
+          [
+            "com.squareup.moshi",
+            182
+          ],
+          [
+            "kotlinx.collections.immutable",
+            86
+          ],
+          [
+            "timber.log",
+            79
+          ],
+          [
+            "retrofit2.http",
+            73
+          ],
+          [
+            "androidx.datastore.preferences.core",
+            55
+          ],
+          [
+            "androidx.paging",
+            44
+          ],
+          [
+            "androidx.compose.material.icons",
+            34
+          ],
+          [
+            "com.google.common.truth.Truth",
+            34
+          ],
+          [
+            "retrofit2",
+            34
+          ],
+          [
+            "nl.adaptivity.xmlutil.serialization",
+            26
+          ],
+          [
+            "dagger.model.BindingGraph",
+            23
+          ],
+          [
+            "androidx.browser.customtabs",
+            22
+          ],
+          [
+            "androidx.paging.compose",
+            22
+          ],
+          [
+            "com.google.firebase.database",
+            21
+          ],
+          [
+            "dagger.model",
+            20
+          ],
+          [
+            "com.apollographql.apollo.cache.normalized.api",
+            19
+          ],
+          [
+            "androidx.palette.graphics",
+            18
+          ],
+          [
+            "com.apollographql.apollo.api",
+            18
+          ],
+          [
+            "androidx.compose.material.icons.filled",
+            17
+          ],
+          [
+            "coil.request",
+            17
+          ]
+        ]
       }
     },
     "completion": {
@@ -163,10 +254,10 @@
       "mrr": 0.85,
       "latency": {
         "count": 400,
-        "p50_ms": 0.216,
-        "p95_ms": 0.928,
-        "p99_ms": 1.657,
-        "max_ms": 6.14
+        "p50_ms": 0.214,
+        "p95_ms": 0.948,
+        "p99_ms": 1.587,
+        "max_ms": 6.219
       },
       "sample_misses": [
         "Call:h4 (prefix=h)",
@@ -188,45 +279,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.16,
-      "p95_ms": 2.289,
-      "p99_ms": 2.993,
-      "max_ms": 3.211
+      "p50_ms": 0.155,
+      "p95_ms": 2.303,
+      "p99_ms": 3.012,
+      "max_ms": 3.193
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.146,
-      "p95_ms": 1.143,
-      "p99_ms": 3.336,
-      "max_ms": 4.318
+      "p50_ms": 0.143,
+      "p95_ms": 1.135,
+      "p99_ms": 3.237,
+      "max_ms": 3.99
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.024,
-      "p95_ms": 0.375,
-      "p99_ms": 1.728,
-      "max_ms": 2.98
+      "p50_ms": 0.023,
+      "p95_ms": 0.383,
+      "p99_ms": 1.762,
+      "max_ms": 3.017
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.147,
-      "p95_ms": 0.281,
-      "p99_ms": 0.328,
-      "max_ms": 0.425
+      "p50_ms": 0.136,
+      "p95_ms": 0.264,
+      "p99_ms": 0.322,
+      "max_ms": 0.365
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.013,
-      "p95_ms": 0.11,
-      "p99_ms": 0.124,
-      "max_ms": 0.143
+      "p95_ms": 0.111,
+      "p99_ms": 0.119,
+      "max_ms": 0.142
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.658,
-      "p95_ms": 3.119,
-      "p99_ms": 4.896,
-      "max_ms": 5.584
+      "p50_ms": 0.675,
+      "p95_ms": 3.197,
+      "p99_ms": 4.62,
+      "max_ms": 5.662
     },
     "invariants": {
       "invariants": [

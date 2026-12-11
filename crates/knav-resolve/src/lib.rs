@@ -1483,7 +1483,7 @@ fun takes(xs: List<Int>) {
             .unwrap();
         for (line, name) in [(3u32, "map"), (4, "forEach")] {
             match resolve_at(&idx, fid, line, 7).expect(name) {
-                ResolvedTarget::BinarySymbol { fqn, member_name } => {
+                ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
                     assert_eq!(fqn, "kotlin.collections.CollectionsKt", "{name}");
                     assert_eq!(member_name.as_deref(), Some(name));
                 }
@@ -1535,14 +1535,14 @@ fun probe() {
             .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
             .unwrap();
         match resolve_nth(&idx, fid, "length", 0) {
-            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
                 assert_eq!(fqn, "kotlin.String");
                 assert_eq!(member_name.as_deref(), Some("length"));
             }
             other => panic!("expected kotlin.String.length, got {other:?}"),
         }
         match resolve_nth(&idx, fid, "isEmpty", 0) {
-            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
                 assert_eq!(fqn, "kotlin.String");
                 assert_eq!(member_name.as_deref(), Some("isEmpty"));
             }
@@ -1591,7 +1591,7 @@ fun probe(s: Sub) = s.greet(1)
             .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
             .unwrap();
         match resolve_at(&idx, fid, 2, 22).expect("greet(1)") {
-            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+            ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
                 assert_eq!(fqn, "p.Base");
                 assert_eq!(member_name.as_deref(), Some("greet"));
             }
@@ -1633,7 +1633,7 @@ fun probe(s: Sub) = s.greet(1)
             .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
             .unwrap();
         match resolve_at(&idx, fid, 6, 22).expect("greet(1)") {
-            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+            ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
                 assert_eq!(fqn, "p.Base");
                 assert_eq!(member_name.as_deref(), Some("greet"));
             }
@@ -1678,7 +1678,7 @@ fun probe(s: Sub) = s.greet(1, 2, 3)
         // Workspace `Sub.greet` is 1-param (penalty 3 for 3 args); inherited `Base.greet` is
         // 4-param (penalty 1) - both mismatch, so the fallback comparison decides.
         match resolve_at(&idx, fid, 6, 22).expect("greet(1, 2, 3)") {
-            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+            ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
                 assert_eq!(fqn, "p.Base");
                 assert_eq!(member_name.as_deref(), Some("greet"));
             }
@@ -1734,14 +1734,14 @@ fun f() {
             .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
             .unwrap();
         match resolve_at(&idx, fid, 4, 19).expect("named arg input") {
-            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+            ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
                 assert_eq!(fqn, "kotlin.text.Regex");
                 assert_eq!(member_name.as_deref(), Some("find"));
             }
             other => panic!("expected Regex.find, got {other:?}"),
         }
         match resolve_at(&idx, fid, 5, 12).expect("named arg message") {
-            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+            ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
                 assert_eq!(fqn, "kotlin.io.ConsoleKt");
                 assert_eq!(member_name.as_deref(), Some("println"));
             }
@@ -1794,7 +1794,7 @@ fun f() {}
         idx.update_file(&path, kt2).unwrap();
         match resolve_at_marker(&idx, "Use2.kt", kt2, "count").expect("binary annotation element")
         {
-            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+            ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
                 assert_eq!(fqn, "p.Marker");
                 assert_eq!(member_name.as_deref(), Some("count"));
             }
@@ -1913,7 +1913,7 @@ fun test(s: String) {
             .unwrap();
         // Import line: `import okio.ByteString.Companion.encodeUtf8` (final segment at col 33).
         match resolve_at(&idx, fid, 1, 33).expect("import encodeUtf8") {
-            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+            ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
                 assert_eq!(fqn, "okio.ByteString.Companion");
                 assert_eq!(member_name.as_deref(), Some("encodeUtf8"));
             }
@@ -3504,7 +3504,8 @@ fun use() {
             Some(ResolvedTarget::BinarySymbol {
                 ref fqn,
                 ref member_name,
-            }) => {
+
+                ..}) => {
                 assert_eq!(fqn, "androidx.compose.foundation.lazy.LazyListScope");
                 assert_eq!(member_name.as_deref(), Some("item"));
             }
@@ -3514,7 +3515,8 @@ fun use() {
             Some(ResolvedTarget::BinarySymbol {
                 ref fqn,
                 ref member_name,
-            }) => {
+
+                ..}) => {
                 assert_eq!(fqn, "androidx.compose.foundation.lazy.LazyItemScope");
                 assert_eq!(member_name.as_deref(), Some("fillParentMaxWidth"));
             }
@@ -3585,7 +3587,8 @@ fun use() {
             Some(ResolvedTarget::BinarySymbol {
                 ref fqn,
                 ref member_name,
-            }) => {
+
+                ..}) => {
                 assert_eq!(fqn, "androidx.compose.foundation.lazy.grid.LazyGridItemScope");
                 assert_eq!(member_name.as_deref(), Some("gridMember"));
             }
@@ -3595,7 +3598,8 @@ fun use() {
             Some(ResolvedTarget::BinarySymbol {
                 ref fqn,
                 ref member_name,
-            }) => panic!(
+
+                ..}) => panic!(
                 "list-only LazyItemScope member leaked into a grid item: {fqn}.{member_name:?}"
             ),
             other => assert!(other.is_none(), "expected unresolved, got {other:?}"),
@@ -3733,7 +3737,8 @@ fun use() {
             Some(ResolvedTarget::BinarySymbol {
                 ref fqn,
                 ref member_name,
-            }) => {
+
+                ..}) => {
                 assert_eq!(fqn, "kotlinx.coroutines.flow.FlowCollector");
                 assert_eq!(member_name.as_deref(), Some("emit"));
             }
@@ -3837,11 +3842,87 @@ public class JavaAnon {
         expected_member: &str,
     ) {
         match resolve_nth(idx, fid, name, nth) {
-            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
                 assert_eq!(fqn, expected_fqn, "{name} owner");
                 assert_eq!(member_name.as_deref(), Some(expected_member), "{name} member");
             }
             other => panic!("expected binary {expected_fqn}.{expected_member}, got {other:?}"),
+        }
+    }
+
+    /// #256: a binary overload selected by exact arity must keep its identity, so a same-named
+    /// workspace extension cannot shadow it and go-to-definition lands on the right overload.
+    #[test]
+    fn binary_overload_identity_survives_same_named_extension() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+fun StringBuilder.append(value: String): StringBuilder = this
+fun use(s: StringBuilder) { s.append("x") }
+"#,
+        )]);
+        let sb = mk_binary_class(
+            "java.lang.StringBuilder",
+            BinaryClassKind::Class,
+            vec![
+                // Deliberately 3-arg overload FIRST: name-only consumers would pick this one.
+                mk_binary_member(
+                    "append",
+                    true,
+                    None,
+                    &[
+                        ("data", "kotlin.CharArray"),
+                        ("offset", "kotlin.Int"),
+                        ("len", "kotlin.Int"),
+                    ],
+                    &[],
+                    "java.lang.StringBuilder",
+                ),
+                mk_binary_member(
+                    "append",
+                    true,
+                    None,
+                    &[("value", "kotlin.String")],
+                    &[],
+                    "java.lang.StringBuilder",
+                ),
+            ],
+        );
+        add_binary_classes(&mut idx, vec![any_class(), sb]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| {
+                o.name == "append"
+                    && matches!(
+                        o.kind,
+                        knav_syntax::OccKind::Call | knav_syntax::OccKind::MemberCall
+                    )
+            })
+            .expect("append call occurrence")
+            .clone();
+        match resolve_occurrence(&idx, fid, &occ) {
+            Some(ResolvedTarget::BinarySymbol {
+                fqn,
+                member_name,
+                member_index,
+            }) => {
+                assert_eq!(fqn, "java.lang.StringBuilder");
+                assert_eq!(member_name.as_deref(), Some("append"));
+                let cls = idx.binary.lookup_fqn(&fqn).expect("binary class");
+                let m = &cls.members[member_index.expect("overload identity") as usize];
+                assert_eq!(
+                    m.param_types().len(),
+                    1,
+                    "must select append(String), not the 3-arg overload"
+                );
+            }
+            other => panic!("exact binary overload lost to {other:?}"),
         }
     }
 
@@ -4669,7 +4750,7 @@ public class Arrays {
             .unwrap();
         for nth in 0..3 {
             match resolve_nth(&idx, fid, "length", nth) {
-                Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
                     assert_eq!(fqn, "kotlin.Array");
                     assert_eq!(member_name.as_deref(), Some("size"));
                 }
@@ -6522,7 +6603,7 @@ fun useAlias(x: RowScopeAlias) {
                 nth,
                 ResolveMode::Lenient,
             ) {
-                Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
                     assert_eq!(fqn, "androidx.compose.foundation.layout.RowScope");
                     assert_eq!(member_name.as_deref(), Some("weight"));
                 }
@@ -7970,7 +8051,7 @@ fun demo() {
         for name in ["DEBUG", "VERSION_NAME"] {
             let (line, col) = occ_pos(&idx, fid, name, None, Some("BuildConfig"), 0);
             assert!(
-                matches!(resolve_at(&idx, fid, line, col), Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name }) if fqn == "com.ex.app.BuildConfig" && member_name.as_deref() == Some(name)),
+                matches!(resolve_at(&idx, fid, line, col), Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..}) if fqn == "com.ex.app.BuildConfig" && member_name.as_deref() == Some(name)),
                 "BuildConfig.{name}: {:?}",
                 resolve_at(&idx, fid, line, col)
             );
@@ -8795,7 +8876,7 @@ fun useS() {
             0,
             ResolveMode::Lenient,
         ) {
-            Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+            Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
                 assert_eq!(fqn, "p.BaseB");
                 assert_eq!(member_name.as_deref(), Some("helloB"));
             }
@@ -8889,7 +8970,7 @@ fun useH() {
                 nth,
                 ResolveMode::Lenient,
             ) {
-                Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
                     assert_eq!(fqn, "p.BaseB", "nth {nth}");
                     assert_eq!(member_name.as_deref(), Some("helloB"), "nth {nth}");
                 }

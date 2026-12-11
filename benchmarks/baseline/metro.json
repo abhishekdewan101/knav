@@ -8,9 +8,9 @@
     "decls": 20983,
     "binary_classes": 33008,
     "android_resources": 20,
-    "cold_index_ms": 2038.96,
-    "warm_index_ms": 397.31,
-    "rss_mb": 365.56,
+    "cold_index_ms": 1993.74,
+    "warm_index_ms": 396.09,
+    "rss_mb": 390.47,
     "resolution": {
       "total_occurrences": 296587,
       "resolved_total": 254969,
@@ -150,6 +150,97 @@
           "members",
           "named_args"
         ]
+      },
+      "dependency_unavailable": {
+        "by_bucket": {
+          "calls": 2699,
+          "imports": 3711,
+          "members": 1400,
+          "refs": 1885,
+          "types": 4188
+        },
+        "top_missing_packages": [
+          [
+            "com.google.common.truth.Truth",
+            1809
+          ],
+          [
+            "org.jetbrains.kotlin.fir.symbols.impl",
+            844
+          ],
+          [
+            "org.jetbrains.kotlin.fir.declarations",
+            731
+          ],
+          [
+            "org.jetbrains.kotlin.diagnostics",
+            719
+          ],
+          [
+            "org.jetbrains.kotlin.fir.types",
+            691
+          ],
+          [
+            "org.jetbrains.kotlin.fir",
+            559
+          ],
+          [
+            "org.jetbrains.kotlin.fir.expressions",
+            539
+          ],
+          [
+            "org.jetbrains.kotlin.descriptors",
+            436
+          ],
+          [
+            "org.jetbrains.kotlin.fir.extensions",
+            394
+          ],
+          [
+            "com.intellij.testFramework",
+            311
+          ],
+          [
+            "com.intellij.openapi.actionSystem",
+            296
+          ],
+          [
+            "org.jetbrains.kotlin.analysis.api.symbols",
+            268
+          ],
+          [
+            "org.jetbrains.kotlin.fir.declarations.utils",
+            241
+          ],
+          [
+            "org.jetbrains.kotlin.test.services",
+            234
+          ],
+          [
+            "org.jetbrains.kotlin.fir.resolve",
+            206
+          ],
+          [
+            "org.jetbrains.kotlin.analysis.api",
+            201
+          ],
+          [
+            "org.jetbrains.kotlin.analysis.api.types",
+            166
+          ],
+          [
+            "org.jetbrains.kotlin.fir.expressions.builder",
+            145
+          ],
+          [
+            "org.jetbrains.kotlin.diagnostics.SourceElementPositioningStrategies",
+            142
+          ],
+          [
+            "assertk",
+            140
+          ]
+        ]
       }
     },
     "completion": {
@@ -163,10 +254,10 @@
       "mrr": 0.78,
       "latency": {
         "count": 400,
-        "p50_ms": 0.64,
-        "p95_ms": 1.945,
-        "p99_ms": 3.51,
-        "max_ms": 7.278
+        "p50_ms": 0.689,
+        "p95_ms": 2.007,
+        "p99_ms": 3.33,
+        "max_ms": 7.352
       },
       "sample_misses": [
         "MemberCall:report (prefix=rep)",
@@ -188,45 +279,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.088,
-      "p95_ms": 1.857,
-      "p99_ms": 2.607,
-      "max_ms": 3.047
+      "p50_ms": 0.079,
+      "p95_ms": 1.851,
+      "p99_ms": 2.516,
+      "max_ms": 3.002
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.466,
-      "p95_ms": 12.807,
-      "p99_ms": 53.718,
-      "max_ms": 96.106
+      "p50_ms": 0.454,
+      "p95_ms": 15.098,
+      "p99_ms": 45.394,
+      "max_ms": 95.217
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.056,
-      "p95_ms": 0.635,
-      "p99_ms": 1.301,
-      "max_ms": 2.98
+      "p50_ms": 0.055,
+      "p95_ms": 0.644,
+      "p99_ms": 1.161,
+      "max_ms": 3.02
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.863,
-      "p95_ms": 1.48,
-      "p99_ms": 1.837,
-      "max_ms": 1.948
+      "p50_ms": 0.85,
+      "p95_ms": 1.445,
+      "p99_ms": 1.627,
+      "max_ms": 1.707
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.027,
-      "p95_ms": 0.17,
-      "p99_ms": 0.23,
-      "max_ms": 0.245
+      "p95_ms": 0.169,
+      "p99_ms": 0.238,
+      "max_ms": 0.252
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 1.45,
-      "p95_ms": 7.747,
-      "p99_ms": 14.728,
-      "max_ms": 23.852
+      "p50_ms": 1.445,
+      "p95_ms": 7.659,
+      "p99_ms": 14.819,
+      "max_ms": 21.67
     },
     "invariants": {
       "invariants": [

@@ -8,9 +8,9 @@
     "decls": 8231,
     "binary_classes": 25746,
     "android_resources": 0,
-    "cold_index_ms": 1621.12,
-    "warm_index_ms": 212.34,
-    "rss_mb": 255.2,
+    "cold_index_ms": 1610.07,
+    "warm_index_ms": 207.55,
+    "rss_mb": 265.66,
     "resolution": {
       "total_occurrences": 159106,
       "resolved_total": 142583,
@@ -150,6 +150,98 @@
           "members",
           "named_args"
         ]
+      },
+      "dependency_unavailable": {
+        "by_bucket": {
+          "calls": 1257,
+          "imports": 1671,
+          "members": 4208,
+          "named_args": 1,
+          "refs": 3606,
+          "types": 1189
+        },
+        "top_missing_packages": [
+          [
+            "io.kotest.property",
+            4833
+          ],
+          [
+            "io.kotest.matchers",
+            2310
+          ],
+          [
+            "io.kotest.property.arbitrary",
+            2178
+          ],
+          [
+            "io.kotest.matchers.string",
+            140
+          ],
+          [
+            "com.fasterxml.jackson.databind",
+            139
+          ],
+          [
+            "org.jetbrains.kotlin.fir.types",
+            135
+          ],
+          [
+            "tools.jackson.databind",
+            133
+          ],
+          [
+            "org.jetbrains.kotlin.fir.symbols.impl",
+            132
+          ],
+          [
+            "retrofit2",
+            101
+          ],
+          [
+            "kotlinx.library.watchdog",
+            96
+          ],
+          [
+            "com.google.devtools.ksp.symbol",
+            89
+          ],
+          [
+            "io.kotest.matchers.nulls",
+            80
+          ],
+          [
+            "org.jetbrains.kotlin.fir.declarations",
+            69
+          ],
+          [
+            "io.kotest.assertions.AssertionErrorBuilder.Companion",
+            60
+          ],
+          [
+            "org.jetbrains.kotlin.fir",
+            59
+          ],
+          [
+            "io.kotest.matchers.ints",
+            57
+          ],
+          [
+            "com.tschuchort.compiletesting",
+            56
+          ],
+          [
+            "org.jetbrains.kotlin.descriptors",
+            55
+          ],
+          [
+            "com.fasterxml.jackson.module.kotlin",
+            52
+          ],
+          [
+            "org.jetbrains.kotlin.diagnostics",
+            48
+          ]
+        ]
       }
     },
     "completion": {
@@ -163,10 +255,10 @@
       "mrr": 0.709,
       "latency": {
         "count": 400,
-        "p50_ms": 0.318,
-        "p95_ms": 2.921,
-        "p99_ms": 6.274,
-        "max_ms": 6.591
+        "p50_ms": 0.33,
+        "p95_ms": 2.915,
+        "p99_ms": 6.17,
+        "max_ms": 6.541
       },
       "sample_misses": [
         "SimpleRef:new (prefix=n)",
@@ -188,45 +280,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.049,
-      "p95_ms": 2.293,
-      "p99_ms": 2.496,
-      "max_ms": 3.138
+      "p50_ms": 0.048,
+      "p95_ms": 2.234,
+      "p99_ms": 2.44,
+      "max_ms": 3.014
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.2,
-      "p95_ms": 5.16,
-      "p99_ms": 15.157,
-      "max_ms": 202.502
+      "p50_ms": 0.199,
+      "p95_ms": 4.602,
+      "p99_ms": 15.135,
+      "max_ms": 184.676
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.044,
-      "p95_ms": 0.246,
-      "p99_ms": 1.717,
-      "max_ms": 3.147
+      "p95_ms": 0.233,
+      "p99_ms": 1.678,
+      "max_ms": 3.058
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.255,
-      "p95_ms": 0.442,
-      "p99_ms": 0.508,
-      "max_ms": 0.531
+      "p50_ms": 0.241,
+      "p95_ms": 0.404,
+      "p99_ms": 0.444,
+      "max_ms": 0.446
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.017,
-      "p95_ms": 0.369,
-      "p99_ms": 0.38,
-      "max_ms": 0.411
+      "p95_ms": 0.365,
+      "p99_ms": 0.374,
+      "max_ms": 0.404
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.867,
-      "p95_ms": 8.002,
-      "p99_ms": 10.604,
-      "max_ms": 12.243
+      "p50_ms": 0.86,
+      "p95_ms": 7.93,
+      "p99_ms": 10.597,
+      "max_ms": 12.147
     },
     "invariants": {
       "invariants": [

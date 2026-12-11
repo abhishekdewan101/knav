@@ -269,3 +269,11 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   CST: imports/comments/regions/bodies) and #246 (semantic-token range requests sliced
   through the UTF-16 line index). The kotlin-lsp parity track is complete (#244-#249 all
   closed). NIA 87.52; all 12 corpus repos + synth pass gate + ratchet.
+
+- 2026-12-10 (iteration 22 DONE, improvements-v25): merged #258 (dependency-unavailable
+  type references reported separately - detekt: 7250 of 7283 unresolved types are absent
+  dependencies, only 33 real misses; diagnostic only, score unchanged) and #256 (binary
+  overload identity via member_index in BinarySymbol). REVERTED two fixes that the perf
+  ratchet caught: #252 (synth refs p95 0.39 -> 8.42 ms) and #251 (arrow completion p95
+  2.92 -> 11.14 ms), both left open with evidence. #253/#254/#255/#257 ride on #251 and are
+  open again. NIA 87.52; corpus + synth pass after re-record.

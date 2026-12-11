@@ -134,7 +134,7 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
             }
             sb
         }
-        ResolvedTarget::BinarySymbol { fqn, member_name } => {
+        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
             if let Some(cls) = idx.binary.lookup_fqn(fqn) {
                 if let Some(mname) = member_name {
                     let want_call = occ_opt.map(|o| matches!(o.kind, OccKind::Call | OccKind::MemberCall));
@@ -721,7 +721,7 @@ pub fn inlay_hints_with_source(
                 Some(ResolvedTarget::WorkspaceDecl(did)) => {
                     workspace_call_params(idx, did, args.len())
                 }
-                Some(ResolvedTarget::BinarySymbol { fqn, member_name }) => {
+                Some(ResolvedTarget::BinarySymbol { fqn, member_name, ..}) => {
                     let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
                         continue;
                     };

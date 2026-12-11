@@ -25,6 +25,24 @@ mode (the same mode as go-to-definition):
 Occurrences that resolve to a local variable or type parameter are excluded from bucket
 rates entirely: they are trivially resolved and would drown out the hard cases.
 
+### Dependency availability (reported, never scored)
+
+A bucket miss can mean two very different things: the resolver failed, or the symbol's
+dependency is simply not indexed for this workspace (its jar is not in the local Gradle
+cache). The report separates them: `dependency_unavailable` (per bucket, plus the most
+frequent absent import owners) counts unresolved occurrences whose explicit import owner
+is absent from **both** the workspace index and the `BinaryIndex`. An occurrence whose
+owner is indexed is never counted there - it stays a plain unresolved miss. The bucket
+rates and the KNAV Score are unchanged by this diagnostic; it only explains them.
+
+```
+Deps:      unavailable (reported only, not scored): types=7250, calls=2998, ...
+           | top: org.junit.jupiter.api 7073, org.assertj.core.api.Assertions 2859, ...
+```
+
+This field is stored in the baseline report, so a low bucket with high dependency gaps
+is not misread as a resolver defect. It is not gated and never adjusts a bucket rate.
+
 The legacy `resolution_pct` (micro-average over every occurrence, including imports and
 locals) is still reported and gated by the old gate files. It is kept unchanged for
 compatibility; it is *not* the number to optimize.
@@ -118,6 +136,11 @@ baselines; `scripts/bench-corpus.sh` checks the whole corpus.
   `sample_fingerprint` for the accuracy, completion and correctness samples.
 - Corpus repositories are pinned to commits in `corpus.lock.json`. Ground-truth positions
   and baselines are only valid for those revisions.
+- Binary dependencies come from the local Gradle cache
+  (`GRADLE_USER_HOME/caches/modules-2/files-2.1`); the corpus script never runs Gradle, so a
+  machine with fewer cached jars resolves fewer symbols. Check `dependency_unavailable` in
+  the report before reading a low bucket as a resolver regression, and do not compare
+  buckets across machines with different caches.
 - Latency numbers are machine-specific. The blocking ratchet compares accuracy and
   correctness only; performance regressions are enforced by the absolute gate files and by
   `--perf-ratchet` (enabled in `scripts/run-regression.sh`), which also guards `--update`.

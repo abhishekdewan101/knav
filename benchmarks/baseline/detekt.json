@@ -8,9 +8,9 @@
     "decls": 13416,
     "binary_classes": 30930,
     "android_resources": 0,
-    "cold_index_ms": 1642.89,
-    "warm_index_ms": 256.28,
-    "rss_mb": 258.08,
+    "cold_index_ms": 1681.37,
+    "warm_index_ms": 251.98,
+    "rss_mb": 276.2,
     "resolution": {
       "total_occurrences": 112663,
       "resolved_total": 88746,
@@ -150,6 +150,97 @@
           "members",
           "named_args"
         ]
+      },
+      "dependency_unavailable": {
+        "by_bucket": {
+          "calls": 2998,
+          "imports": 2155,
+          "members": 347,
+          "refs": 635,
+          "types": 7250
+        },
+        "top_missing_packages": [
+          [
+            "org.junit.jupiter.api",
+            7073
+          ],
+          [
+            "org.assertj.core.api.Assertions",
+            2859
+          ],
+          [
+            "org.jetbrains.kotlin.analysis.api",
+            573
+          ],
+          [
+            "org.jetbrains.kotlin.analysis.api.resolution",
+            363
+          ],
+          [
+            "org.junit.jupiter.params.provider",
+            353
+          ],
+          [
+            "org.jetbrains.kotlin.analysis.api.symbols",
+            298
+          ],
+          [
+            "com.pinterest.ktlint.ruleset.standard.rules",
+            214
+          ],
+          [
+            "com.pinterest.ktlint.rule.engine.core.api.editorconfig",
+            210
+          ],
+          [
+            "org.junit.jupiter.params",
+            198
+          ],
+          [
+            "org.jetbrains.kotlin.lexer",
+            185
+          ],
+          [
+            "org.jetbrains.kotlin.analysis.api.components",
+            161
+          ],
+          [
+            "org.jetbrains.kotlin.analysis.api.types",
+            127
+          ],
+          [
+            "org.jetbrains.kotlin.lexer.KtTokens",
+            68
+          ],
+          [
+            "com.github.ajalt.clikt.parameters.options",
+            67
+          ],
+          [
+            "kotlinx.html",
+            55
+          ],
+          [
+            "io.github.detekt.sarif4k",
+            37
+          ],
+          [
+            "org.junit.jupiter.api.io",
+            28
+          ],
+          [
+            "org.junit.jupiter.api.extension",
+            26
+          ],
+          [
+            "com.github.ajalt.clikt.core",
+            24
+          ],
+          [
+            "org.jetbrains.kotlin.kdoc.psi.impl",
+            24
+          ]
+        ]
       }
     },
     "completion": {
@@ -163,10 +254,10 @@
       "mrr": 0.79,
       "latency": {
         "count": 400,
-        "p50_ms": 0.383,
-        "p95_ms": 0.815,
-        "p99_ms": 1.099,
-        "max_ms": 2.253
+        "p50_ms": 0.396,
+        "p95_ms": 0.882,
+        "p99_ms": 1.22,
+        "max_ms": 2.363
       },
       "sample_misses": [
         "MemberAccess:second (prefix=sec)",
@@ -188,45 +279,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.013,
-      "p95_ms": 1.547,
-      "p99_ms": 2.067,
-      "max_ms": 2.223
+      "p50_ms": 0.015,
+      "p95_ms": 1.552,
+      "p99_ms": 2.1,
+      "max_ms": 2.259
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.072,
-      "p95_ms": 0.912,
-      "p99_ms": 2.126,
-      "max_ms": 15.127
+      "p50_ms": 0.078,
+      "p95_ms": 1.102,
+      "p99_ms": 1.98,
+      "max_ms": 13.431
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.014,
-      "p95_ms": 0.133,
+      "p95_ms": 0.136,
       "p99_ms": 0.371,
-      "max_ms": 0.661
+      "max_ms": 0.614
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.408,
-      "p95_ms": 0.712,
-      "p99_ms": 0.777,
-      "max_ms": 0.833
+      "p50_ms": 0.401,
+      "p95_ms": 0.648,
+      "p99_ms": 0.705,
+      "max_ms": 0.745
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.011,
-      "p95_ms": 0.029,
-      "p99_ms": 0.05,
-      "max_ms": 0.068
+      "p95_ms": 0.028,
+      "p99_ms": 0.048,
+      "max_ms": 0.079
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.556,
-      "p95_ms": 1.906,
-      "p99_ms": 8.954,
-      "max_ms": 13.348
+      "p50_ms": 0.559,
+      "p95_ms": 2.023,
+      "p99_ms": 9.068,
+      "max_ms": 13.46
     },
     "invariants": {
       "invariants": [
