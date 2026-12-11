@@ -129,6 +129,7 @@ impl LspEngine {
             code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
                 code_action_kinds: Some(vec![
                     CodeActionKind::QUICKFIX,
+                    CodeActionKind::REFACTOR,
                     CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
                 ]),
                 work_done_progress_options: Default::default(),
@@ -947,6 +948,7 @@ impl LspEngine {
             .collect();
         let kind_of = |kind: SuggestionKind| match kind {
             SuggestionKind::QuickFix => CodeActionKind::QUICKFIX,
+            SuggestionKind::Refactor => CodeActionKind::REFACTOR,
             SuggestionKind::SourceOrganizeImports => CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
         };
 

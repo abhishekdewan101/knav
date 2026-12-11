@@ -11048,3 +11048,76 @@ fn android_xml_resource_definition_and_references() {
         "manifest usage missing: {from_kotlin:?}"
     );
 }
+
+/// #249: safe delete is advertised as a `refactor` code action, offered with a complete
+/// declaration edit when unreferenced, and withheld when a reference would dangle.
+#[test]
+fn issue_249_safe_delete_code_action() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/p")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src_path = root.join("app/src/main/kotlin/p/A.kt");
+    let src = "package p\n\nfun unused(): Int = 1\n\nfun used(): Int = 2\n\nfun call(): Int = used()\n";
+    std::fs::write(&src_path, src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let caps = LspEngine::server_capabilities_json();
+    let kinds = caps["codeActionProvider"]["codeActionKinds"]
+        .as_array()
+        .unwrap_or_else(|| panic!("codeActionKinds missing: {caps:?}"));
+    assert!(
+        kinds.iter().any(|k| k == "refactor"),
+        "refactor kind must be advertised: {kinds:?}"
+    );
+
+    let uri = path_to_uri(&src_path).unwrap();
+    let actions = |engine: &mut LspEngine, line: u32, col: u32| -> Vec<CodeAction> {
+        let pos = Position::new(line, col);
+        engine
+            .handle_code_action(CodeActionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                range: Range::new(pos, pos),
+                context: CodeActionContext::default(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|c| match c {
+                CodeActionOrCommand::CodeAction(a) => Some(a),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let del = actions(&mut engine, 2, 4)
+        .into_iter()
+        .find(|a| a.title == "Safe Delete 'unused'")
+        .expect("expected Safe Delete for unreferenced function");
+    assert_eq!(del.kind.as_ref().map(|k| k.as_str()), Some("refactor"));
+    let edits = &del.edit.as_ref().unwrap().changes.as_ref().unwrap()[&uri];
+    assert_eq!(edits.len(), 1, "safe delete must be one atomic edit: {edits:?}");
+    assert_eq!(edits[0].new_text, "");
+    assert_eq!(
+        edits[0].range,
+        Range::new(Position::new(2, 0), Position::new(4, 0)),
+        "whole declaration line plus one blank separator"
+    );
+
+    let referenced = actions(&mut engine, 4, 4);
+    assert!(
+        referenced.iter().all(|a| !a.title.starts_with("Safe Delete")),
+        "referenced declaration must not offer safe delete: {referenced:?}"
+    );
+}

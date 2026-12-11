@@ -9394,6 +9394,158 @@ class Impl : Base<String>() {
             "package p\n\nimport p.a.*\nimport p.b.B as Bee\nimport p.ops.plus\n\nclass C(val b: Bee)\n"
         );
     }
+
+    /// #249: safe delete removes a declaration (and its whole line block) when nothing references it.
+    #[test]
+    fn code_actions_safe_delete_unreferenced_declaration() {
+        let src = "package p\n\nfun unused(): Int = 1\n\nfun used(): Int = 2\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(src, "unused", 0);
+        let actions = crate::code_actions_at(&idx, fid, src, line, col);
+        let del = actions
+            .iter()
+            .find(|a| a.title == "Safe Delete 'unused'")
+            .unwrap_or_else(|| panic!("expected Safe Delete: {actions:?}"));
+        assert_eq!(del.kind.as_str(), "refactor");
+        let applied = apply_code_action_edits(src, &del.edits);
+        assert_eq!(applied, "package p\n\nfun used(): Int = 2\n");
+    }
+
+    /// #249: safe delete is never offered when a reference would be left dangling.
+    #[test]
+    fn code_actions_safe_delete_refuses_referenced_declaration() {
+        let src = "package p\n\nfun used(): Int = 2\n\nfun call(): Int = used()\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(src, "used", 0);
+        let actions = crate::code_actions_at(&idx, fid, src, line, col);
+        assert!(
+            actions.iter().all(|a| !a.title.starts_with("Safe Delete")),
+            "referenced declaration must not be deletable: {actions:?}"
+        );
+        // Not offered on usages either (only declarations are anchors).
+        let (call_line, call_col) = line_col_of(src, "used", 1);
+        let at_call = crate::code_actions_at(&idx, fid, src, call_line, call_col);
+        assert!(
+            at_call.iter().all(|a| !a.title.starts_with("Safe Delete")),
+            "safe delete must not be offered on a usage: {at_call:?}"
+        );
+    }
+
+    /// #249: a reference from another file also blocks safe delete.
+    #[test]
+    fn code_actions_safe_delete_refuses_cross_file_reference() {
+        let a = "package p\n\nfun shared(): Int = 1\n";
+        let b = "package p\n\nfun use(): Int = shared()\n";
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/p/A.kt", a),
+            ("app/src/main/kotlin/p/B.kt", b),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(a, "shared", 0);
+        let actions = crate::code_actions_at(&idx, fid, a, line, col);
+        assert!(
+            actions.iter().all(|a| !a.title.starts_with("Safe Delete")),
+            "cross-file reference must block safe delete: {actions:?}"
+        );
+    }
+
+    /// #249: deleting a type must also account for references to its members.
+    #[test]
+    fn code_actions_safe_delete_type_checks_member_references() {
+        let src = "package p\n\nclass Box {\n    fun take(): Int = 1\n}\n\nfun use(): Int = Box().take()\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(src, "Box", 0);
+        let actions = crate::code_actions_at(&idx, fid, src, line, col);
+        assert!(
+            actions.iter().all(|a| !a.title.starts_with("Safe Delete")),
+            "referenced type/member must block safe delete: {actions:?}"
+        );
+    }
+
+    /// #249: a member with no external references is deleted alone, leaving its class intact.
+    #[test]
+    fn code_actions_safe_delete_unreferenced_member_only() {
+        let src = "package p\n\nclass Box {\n    fun unused(): Int = 1\n    fun used(): Int = 2\n}\n\nfun f(): Int = Box().used()\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(src, "unused", 0);
+        let actions = crate::code_actions_at(&idx, fid, src, line, col);
+        let del = actions
+            .iter()
+            .find(|a| a.title == "Safe Delete 'unused'")
+            .unwrap_or_else(|| panic!("expected Safe Delete: {actions:?}"));
+        let applied = apply_code_action_edits(src, &del.edits);
+        assert!(!applied.contains("fun unused"), "{applied}");
+        assert!(applied.contains("class Box {"), "{applied}");
+        assert!(applied.contains("fun used(): Int = 2"), "{applied}");
+    }
+
+    /// #249: self-references inside the declaration are deleted with it, not treated as blockers.
+    #[test]
+    fn code_actions_safe_delete_allows_self_recursive_body() {
+        let src = "package p\n\nfun fact(n: Int): Int = if (n <= 1) 1 else n * fact(n - 1)\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(src, "fact", 0);
+        let actions = crate::code_actions_at(&idx, fid, src, line, col);
+        let del = actions
+            .iter()
+            .find(|a| a.title == "Safe Delete 'fact'")
+            .unwrap_or_else(|| panic!("expected Safe Delete: {actions:?}"));
+        let applied = apply_code_action_edits(src, &del.edits);
+        assert_eq!(applied, "package p\n\n");
+    }
+
+    /// #249: deleting one primary-constructor parameter would leave a malformed signature and
+    /// stale positional call sites, so it is refused.
+    #[test]
+    fn code_actions_safe_delete_refuses_primary_constructor_property() {
+        let src = "package p\n\ndata class Person(val name: String, val age: Int)\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(src, "name", 0);
+        let actions = crate::code_actions_at(&idx, fid, src, line, col);
+        assert!(
+            actions.iter().all(|a| !a.title.starts_with("Safe Delete")),
+            "constructor parameter must not be safe-deletable: {actions:?}"
+        );
+    }
+
+    /// #249: deleting a non-final enum entry takes its comma separator, leaving valid syntax.
+    #[test]
+    fn code_actions_safe_delete_enum_entry_keeps_syntax_valid() {
+        let src = "package p\n\nenum class E { A, B }\n\nfun use(): E = E.B\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(src, " A", 0);
+        let actions = crate::code_actions_at(&idx, fid, src, line, col + 1);
+        let del = actions
+            .iter()
+            .find(|a| a.title == "Safe Delete 'A'")
+            .unwrap_or_else(|| panic!("expected Safe Delete for enum entry: {actions:?}"));
+        let applied = apply_code_action_edits(src, &del.edits);
+        assert_eq!(applied, "package p\n\nenum class E { B }\n\nfun use(): E = E.B\n");
+    }
+
     /// #227: a local extension function declared inside a function body is in dispatch scope,
     /// so an explicit-receiver call resolves exactly like a top-level extension.
     #[test]
