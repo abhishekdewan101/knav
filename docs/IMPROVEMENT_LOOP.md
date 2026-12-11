@@ -258,3 +258,9 @@ compiler diagnostics - knav stays zero-JVM and latency-first.
 
 Priority: the score-driving work (#calls/#members buckets, detekt types) still comes first;
 these LSP-parity items go in waves when a wave has a free slot or when a file area is free.
+
+- 2026-12-10 (iteration 20 DONE, improvements-v23): kotlin-lsp parity wave. Merged #244
+  (incremental text sync with range edits + FULL fallback), #247 (KDoc as Markdown in
+  hover/completion/signature help), #248 (workspace symbol Class.member and qualified
+  queries), #249 (safe-delete code action). NIA 87.52; all 12 corpus repos + synth pass
+  gate + ratchet.
