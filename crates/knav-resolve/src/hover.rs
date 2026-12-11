@@ -5,7 +5,9 @@ use crate::resolve::{
 };
 use knav_binary::BinaryClassKind;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
-use knav_syntax::{DeclKind, DeclSummary, OccKind, ParamSummary, SourceLanguage, TextSpan};
+use knav_syntax::{
+    ArgTypeHint, DeclKind, DeclSummary, OccKind, ParamSummary, SourceLanguage, TextSpan,
+};
 
 use crate::types::TypeExpr;
 
@@ -736,7 +738,12 @@ pub fn inlay_hints_with_source(
         let param_meta: Vec<(String, bool)> =
             match resolve_occurrence_with_mode(idx, file_id, occ, ResolveMode::Strict) {
                 Some(ResolvedTarget::WorkspaceDecl(did)) => {
-                    let params = workspace_call_params(idx, did, args.len());
+                    let params = workspace_call_params(
+                        idx,
+                        did,
+                        args.len(),
+                        f.summary.call_arg_hints(occ.span),
+                    );
                     if params.is_empty()
                         && matches!(idx.decl(did).kind, DeclKind::Property | DeclKind::Field)
                     {
@@ -879,7 +886,12 @@ fn is_type_variable_name(name: &str) -> bool {
 /// Primary constructors live on the class declaration while secondary constructors are members,
 /// so a Java/Kotlin `new Foo(a, b, c, d)` must match the 4-arg secondary constructor rather than
 /// always painting the primary constructor's parameters.
-fn workspace_call_params(idx: &WorkspaceIndex, did: DeclId, arg_count: usize) -> Vec<(String, bool)> {
+fn workspace_call_params(
+    idx: &WorkspaceIndex,
+    did: DeclId,
+    arg_count: usize,
+    hints: &[ArgTypeHint],
+) -> Vec<(String, bool)> {
     let d = idx.decl(did);
     let mut candidates: Vec<&DeclSummary> = vec![d];
     if d.kind.is_type() {
@@ -892,9 +904,66 @@ fn workspace_call_params(idx: &WorkspaceIndex, did: DeclId, arg_count: usize) ->
     }
     candidates
         .into_iter()
-        .min_by_key(|c| param_list_penalty(&c.params, arg_count))
+        .min_by_key(|c| {
+            (
+                param_list_penalty(&c.params, arg_count),
+                param_type_penalty(c, hints),
+            )
+        })
         .map(|c| c.params.iter().map(|p| (p.name.clone(), p.is_vararg)).collect())
         .unwrap_or_default()
+}
+
+/// Cheap argument-type scoring for workspace constructor/function candidates (#363): a
+/// literal/constructor hint that cannot bind a parameter type costs one point. Unknown hints
+/// (chains, lambdas) stay neutral, and generic or common supertype parameters accept anything.
+fn param_type_penalty(d: &DeclSummary, hints: &[ArgTypeHint]) -> usize {
+    const SUPERTYPES: &[&str] = &[
+        "Any",
+        "Object",
+        "Number",
+        "Comparable",
+        "CharSequence",
+        "Serializable",
+        "Iterable",
+        "Collection",
+        "List",
+        "Set",
+        "Map",
+    ];
+    let mut penalty = 0;
+    for (i, hint) in hints.iter().enumerate() {
+        let param = match hint.name() {
+            Some(name) => d.params.iter().find(|p| p.name == name),
+            None => d.params.get(i),
+        };
+        let Some(param) = param else { break };
+        let Some(ptype) = param.type_ref.as_deref() else {
+            continue;
+        };
+        let pbase = TypeExpr::parse(ptype).simple_base().to_string();
+        if pbase.is_empty()
+            || d.type_params.iter().any(|t| *t == pbase)
+            || SUPERTYPES.contains(&pbase.as_str())
+        {
+            continue;
+        }
+        match hint.value() {
+            ArgTypeHint::Type(t) => {
+                let abase = TypeExpr::parse(t).simple_base().to_string();
+                if !abase.is_empty() && abase != pbase {
+                    penalty += 1;
+                }
+            }
+            ArgTypeHint::Null => {
+                if !ptype.trim_end().ends_with('?') {
+                    penalty += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    penalty
 }
 
 fn param_list_penalty(params: &[knav_syntax::ParamSummary], arg_count: usize) -> usize {
@@ -1450,6 +1519,37 @@ fun useAll() {
             labels,
             vec!["first =", "second =", "third ="],
             "multi-line call lost its hints when the range starts after the callee: {labels:?}"
+        );
+    }
+
+    /// #363: a same-arity secondary constructor must win when only it accepts the argument type.
+    #[test]
+    fn constructor_hints_prefer_the_applicable_secondary_constructor() {
+        let src = r#"package p
+
+class Widget(name: String) {
+    constructor(count: Int) : this("x")
+}
+
+fun make() {
+    Widget(42)
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Widget.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Widget.kt"))
+            .unwrap();
+        let hints = inlay_hints_with_source(&idx, fid, src, 0, 20);
+        let call_line = line_of(src, "Widget(42)");
+        let labels: Vec<String> = hints
+            .iter()
+            .filter(|h| h.is_param_hint && h.line == call_line)
+            .map(|h| h.label.clone())
+            .collect();
+        assert_eq!(
+            labels,
+            vec!["count ="],
+            "Int argument only binds the secondary constructor: {labels:?}"
         );
     }
 
