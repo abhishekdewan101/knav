@@ -5210,10 +5210,37 @@ fn resolved_supertype_bindings(
     }
     let mut out = Vec::new();
     for (base, flat) in groups {
-        let Some(target) = resolve_type_target_with_mode(idx, decl.file, &base, d.parent_idx, mode)
+        let Some(mut target) =
+            resolve_type_target_with_mode(idx, decl.file, &base, d.parent_idx, mode)
         else {
             continue;
         };
+        let mut flat = flat;
+        // A generic typealias supertype (`Impl : StringBox`, `typealias StringBox = Box<String>`)
+        // declares no supertypes of its own, so expand it here to keep the target's generic
+        // arguments mappable (#293).
+        if let ResolvedTarget::WorkspaceDecl(sup) = target {
+            if idx.decl(sup).kind == DeclKind::TypeAlias {
+                let alias_ty = TypeExpr {
+                    base,
+                    args: recover_supertype_args(&flat, idx.decl(sup).type_params.len()),
+                    nullable: false,
+                    is_array: false,
+                    outer_args: Vec::new(),
+                };
+                let expanded = expand_typealias(idx, decl.file, &alias_ty, d.parent_idx, mode, 0);
+                if let Some(expanded_target) = resolve_type_target_with_mode(
+                    idx,
+                    decl.file,
+                    &expanded.base,
+                    d.parent_idx,
+                    mode,
+                ) {
+                    target = expanded_target;
+                    flat = expanded.args;
+                }
+            }
+        }
         let args = match &target {
             ResolvedTarget::WorkspaceDecl(sup) => {
                 if !idx.decl(*sup).kind.is_type() {
@@ -10671,5 +10698,72 @@ fun use() {
             }
             other => panic!("same-package binary function lost in Strict mode: {other:?}"),
         }
+    }
+
+    /// #293: a class extending a generic typealias supertype must still map the alias target's
+    /// type parameters (`Impl : StringBox`, `typealias StringBox = Box<String>` -> `Box.T = String`),
+    /// while an unrelated hierarchy keeps its own arguments and an unrelated type maps to nothing.
+    #[test]
+    fn generic_typealias_supertype_maps_target_type_params() {
+        let src = r#"package p
+
+open class Box<T>(val item: T) {
+    fun get(): T = item
+}
+
+typealias StringBox = Box<String>
+
+class Impl : StringBox("s")
+
+class IntImpl : Box<Int>(1)
+
+class Plain
+
+fun use(i: Impl) {
+    val s = i.get()
+    s.length
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let box_did = idx.fqn_to_decls["p.Box"][0];
+        let mapping = |recv: &str| {
+            receiver_type_param_mapping(
+                &idx,
+                fid,
+                None,
+                ResolveMode::Lenient,
+                &TypeExpr::parse(recv),
+                box_did,
+            )
+        };
+        assert_eq!(
+            mapping("Impl"),
+            Some(vec![("T".to_string(), "String".to_string())]),
+            "generic arguments must be substituted through the typealias supertype"
+        );
+        assert_eq!(
+            mapping("IntImpl"),
+            Some(vec![("T".to_string(), "Int".to_string())]),
+            "an unrelated hierarchy must keep its own argument"
+        );
+        assert_eq!(
+            mapping("Plain"),
+            None,
+            "unrelated types must not cross-bind"
+        );
+
+        // The member return type must substitute to the concrete argument, not leak `T`.
+        let s = idx
+            .file(fid)
+            .summary
+            .locals
+            .iter()
+            .find(|lb| lb.name == "s")
+            .expect("local `s` binding");
+        let s_ty = infer_local_binding_type(&idx, fid, s, None, 0).expect("inferred type of `s`");
+        assert_eq!(s_ty.simple_base(), "String");
     }
 }
