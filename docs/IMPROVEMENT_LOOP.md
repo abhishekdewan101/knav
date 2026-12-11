@@ -303,3 +303,10 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   arity-mismatched workspace member) and #269 (binary BFS ranks exact-arity candidates by
   argument-type match across the whole hierarchy) in 9fe32ed. Gate PASSED (NIA 87.52, synth
   100.00); all 12 corpus repos pass gate + ratchet. Queue drained - next wave is a fresh sweep.
+
+- 2026-12-11 (iteration 27 DONE, improvements-v30): round-2 sweep filed #270-#282. Merged #273
+  (completion rank histogram + miss samples), #274 (Java type file rename via LSP documentChanges
+  RenameFile), #276 (return@label rename + capture check), #275 (refuse renaming XML-referenced
+  Android types) and a bench fix validating file ops as file ops. #277/#279 were merged then
+  REVERTED (61c5730): the receiver-FQN narrowing cost catchup members 83.19 -> 82.84 and failed the
+  ratchet; bisect confirmed bce3459, issues stay open for a narrower redo. Gate + 12/12 corpus green.
