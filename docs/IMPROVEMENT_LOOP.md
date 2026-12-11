@@ -216,3 +216,10 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   recall, invariant coverage, specific synth assertion). Deferred index/cache P2s became
   issues #221-#223. WORKSPACE_CACHE_VERSION 27. NIA 87.50; all 12 corpus repos + synth
   pass gate + ratchet (with the perf ratchet enabled).
+
+- 2026-12-10 (iteration 16 DONE, improvements-v19): merged #222 (content-addressed immutable
+  Gradle subsets; JDK core fallback when android.jar is missing) and #221/#223 (hash
+  fallback when the stat stamp is untrusted; cache-version check before decode; rejected
+  summaries release their symbols). One agent fabricated a commit and was discarded; the
+  redo produced a verified commit. NIA 87.50; all 12 corpus repos + synth pass gate +
+  ratchet (perf ratchet enabled).

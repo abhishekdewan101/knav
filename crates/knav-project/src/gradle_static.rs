@@ -154,15 +154,12 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
             },
         );
     }
-    // `jdk_home` was dead data (#195). On JVM-only workspaces the JDK's core API is the only
-    // source of `java.*`/`javax.*`; Android modules already get it from `android.jar`, so the
-    // subset is skipped there to avoid duplicating thousands of classes in the binary index.
-    if !modules.iter().any(|m| m.is_android) {
-        if let Some(ref jh) = jdk_home {
-            for entry in crate::sdk::jdk_library_entries(root, jh) {
-                global_libraries.insert(0, entry);
-            }
-        }
+    // `jdk_home` was dead data (#195). The JDK's core API is the only source of
+    // `java.*`/`javax.*` when `android.jar` is missing; with `android.jar` present it would only
+    // duplicate thousands of classes in the binary index (#222).
+    for entry in crate::sdk::jdk_fallback_entries(root, jdk_home.as_deref(), android_jar.as_deref())
+    {
+        global_libraries.insert(0, entry);
     }
 
     Ok(WorkspaceModel {

@@ -55,12 +55,6 @@ struct CachedFileEntry {
     summary: ParsedFileSummary,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct WorkspaceFileCache {
-    format_version: u32,
-    entries: Vec<CachedFileEntry>,
-}
-
 impl CachedFileEntry {
     fn stamp(&self) -> FileStamp {
         FileStamp {
@@ -119,7 +113,10 @@ const WORKSPACE_CACHE_VERSION: u32 = 27;
 /// v2: `ResourceEntry::name_span` records the declaration's `name` attribute range (#148).
 /// v3: values `<fraction>` entries are indexed as `ResourceKind::Fraction` (#201), so a
 ///     cached index from v2 would silently lack them.
-const ANDROID_RES_CACHE_VERSION: u32 = 3;
+/// v4: the manifest stores a content hash for files whose stat stamp cannot be trusted
+///     (coarse timestamps / no ctime), so a same-size rewrite inside one tick is detected
+///     (#221).
+const ANDROID_RES_CACHE_VERSION: u32 = 4;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -2111,6 +2108,23 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     })
 }
 
+impl FileStamp {
+    /// Whether this stamp alone can prove a file unchanged.
+    ///
+    /// The stamp is only as good as the platform and the filesystem's timestamp
+    /// resolution: without ctime/inode (non-Unix) or on a coarse-timestamp filesystem
+    /// (whole seconds or worse) a same-size rewrite inside one tick leaves every field
+    /// identical. Only trust a stamp that carries ctime + inode *and* sub-second
+    /// timestamps; otherwise callers fall back to the content hash, which is always
+    /// correct (#221).
+    fn is_trusted(&self) -> bool {
+        self.ctime_secs != 0
+            && self.inode != 0
+            && self.mtime_nanos != 0
+            && self.ctime_nanos != 0
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct FileMeta {
     stamp: FileStamp,
@@ -2152,6 +2166,29 @@ fn hash_file(path: &Path) -> Option<[u8; 32]> {
     Some(hasher.finalize().into())
 }
 
+/// Decide whether a cached summary may be reused for `path` with the current stat stamp.
+///
+/// A matching, trusted stamp is enough. Otherwise (coarse timestamps or no ctime/inode)
+/// the content hash is the only safe change detector, so a same-size rewrite inside one
+/// timestamp tick is still caught (#221).
+fn cached_entry_is_fresh(cached: &CachedFileEntry, path: &Path, stamp: FileStamp) -> bool {
+    cached_entry_is_fresh_with(cached, stamp, || hash_file(path))
+}
+
+fn cached_entry_is_fresh_with(
+    cached: &CachedFileEntry,
+    stamp: FileStamp,
+    hash: impl FnOnce() -> Option<[u8; 32]>,
+) -> bool {
+    if cached.stamp() != stamp {
+        return false;
+    }
+    if stamp.is_trusted() {
+        return true;
+    }
+    hash() == Some(cached.hash)
+}
+
 fn parse_all_files(
     raw: &[RawSourceFile],
     mut cached: FxHashMap<PathBuf, CachedFileEntry>,
@@ -2159,20 +2196,20 @@ fn parse_all_files(
     // 1. Stat files in parallel (sub-second mtime + ctime: seconds + nanos).
     let stats: Vec<Option<FileStamp>> = raw.par_iter().map(|rf| file_stamp(&rf.path)).collect();
 
-    // 2. Move cache hits out of `cached` without cloning `ParsedFileSummary`, then drop `cached` immediately.
-    // The stamp (size, mtime, ctime, inode) is the change detector: a rewrite updates ctime even
-    // when the writer pins mtime back, so the cached summary is safe to reuse without re-reading
-    // the file. Platforms without ctime/inode fall back to the content hash.
+    // 2. Move cache hits out of `cached` without cloning `ParsedFileSummary`, then release
+    // whatever is left. A matching stamp (size, mtime, ctime, inode) is the change detector
+    // only when the filesystem timestamps are trustworthy; on coarse timestamps or without
+    // ctime/inode the content hash decides (#221).
     let mut results: Vec<Option<ParsedWorkItem>> = (0..raw.len()).map(|_| None).collect();
     let mut misses: Vec<(usize, FileStamp)> = Vec::new();
     for (idx, (rf, st)) in raw.iter().zip(stats.into_iter()).enumerate() {
         let Some(stamp) = st else {
             continue;
         };
-        let metadata_matches = cached.get(&rf.path).map_or(false, |h| h.stamp() == stamp);
-        let trusted = metadata_matches
-            && (cfg!(unix) || hash_file(&rf.path) == cached.get(&rf.path).map(|h| h.hash));
-        if trusted {
+        let fresh = cached
+            .get(&rf.path)
+            .map_or(false, |h| cached_entry_is_fresh(h, &rf.path, stamp));
+        if fresh {
             if let Some(hit) = cached.remove(&rf.path) {
                 results[idx] = Some(ParsedWorkItem {
                     path: hit.path,
@@ -2186,12 +2223,16 @@ fn parse_all_files(
                     summary: hit.summary,
                     from_cache: true,
                 });
-                continue;
             }
+            continue;
         }
         misses.push((idx, stamp));
     }
-    drop(cached);
+    // Entries that were never reused (changed or deleted files) were deserialized, so they
+    // own interned symbols just like a parsed summary: release them before dropping (#223).
+    for (_, leftover) in cached {
+        release_summary_symbols(&leftover.summary);
+    }
 
     // 3. Parse only cache misses in parallel.
     let parsed_misses: Vec<(usize, Option<ParsedWorkItem>)> = misses
@@ -2229,6 +2270,40 @@ struct ResFileStamp {
     module_id: u32,
     namespace: Option<String>,
     stamp: FileStamp,
+    /// SHA-256 of the file bytes when `stamp` cannot be trusted (coarse timestamps or no
+    /// ctime/inode); zero when the stamp alone is authoritative (#221).
+    hash: [u8; 32],
+}
+
+/// Compare one cached manifest entry with the current one. A matching trusted stamp is
+/// enough; otherwise the content hash must match too, so a same-size rewrite inside one
+/// timestamp tick still invalidates the cached resource index (#221).
+fn res_stamp_matches(cached: &ResFileStamp, current: &ResFileStamp) -> bool {
+    cached.path == current.path
+        && cached.module_id == current.module_id
+        && cached.namespace == current.namespace
+        && cached.stamp == current.stamp
+        && (current.stamp.is_trusted() || cached.hash == current.hash)
+}
+
+fn res_file_stamp(
+    path: &Path,
+    module_id: u32,
+    namespace: Option<String>,
+    stamp: FileStamp,
+) -> ResFileStamp {
+    let hash = if stamp.is_trusted() {
+        [0u8; 32]
+    } else {
+        hash_file(path).unwrap_or([0u8; 32])
+    };
+    ResFileStamp {
+        path: path.to_path_buf(),
+        module_id,
+        namespace,
+        stamp,
+        hash,
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2258,24 +2333,19 @@ fn collect_res_manifest(inputs: &[(u32, Option<String>, Vec<PathBuf>)]) -> Vec<R
                     continue;
                 }
                 if let Some(stamp) = file_stamp(entry.path()) {
-                    out.push(ResFileStamp {
-                        path: entry.path().to_path_buf(),
-                        module_id: *module_id,
-                        namespace: namespace.clone(),
+                    out.push(res_file_stamp(
+                        entry.path(),
+                        *module_id,
+                        namespace.clone(),
                         stamp,
-                    });
+                    ));
                 }
             }
             // The manifest sits next to `res/` and is indexed by the same pass.
             if let Some(manifest) = res_dir.parent().map(|p| p.join("AndroidManifest.xml")) {
                 if manifest.is_file() {
                     if let Some(stamp) = file_stamp(&manifest) {
-                        out.push(ResFileStamp {
-                            path: manifest,
-                            module_id: *module_id,
-                            namespace: namespace.clone(),
-                            stamp,
-                        });
+                        out.push(res_file_stamp(&manifest, *module_id, namespace.clone(), stamp));
                     }
                 }
             }
@@ -2291,14 +2361,19 @@ fn load_android_res_cache(
     manifest: &[ResFileStamp],
 ) -> Option<AndroidResourceIndex> {
     let bytes = std::fs::read(cache_dir.join("android_res.bin")).ok()?;
-    let (cache, rest) = postcard::take_from_bytes::<AndroidResCache>(&bytes).ok()?;
+    // The format version is the first field: check it before decoding the index.
+    let (version, rest) = postcard::take_from_bytes::<u32>(&bytes).ok()?;
+    if version != ANDROID_RES_CACHE_VERSION {
+        return None;
+    }
+    let ((files, mut index), rest) =
+        postcard::take_from_bytes::<(Vec<ResFileStamp>, AndroidResourceIndex)>(rest).ok()?;
     if !rest.is_empty()
-        || cache.format_version != ANDROID_RES_CACHE_VERSION
-        || cache.files != manifest
+        || files.len() != manifest.len()
+        || !files.iter().zip(manifest).all(|(c, m)| res_stamp_matches(c, m))
     {
         return None;
     }
-    let mut index = cache.index;
     index.rebuild_maps();
     Some(index)
 }
@@ -2345,17 +2420,30 @@ fn load_file_cache(cache_dir: &Path) -> Vec<CachedFileEntry> {
     let Ok(bytes) = std::fs::read(&p) else {
         return Vec::new();
     };
+    // The format version is the first field. Check it before decoding the entries:
+    // deserializing a summary interns every symbol it contains, and a cache written for a
+    // different layout must never pay that cost (or leak those symbols) (#223).
+    let Ok((version, rest)) = postcard::take_from_bytes::<u32>(&bytes) else {
+        return Vec::new();
+    };
+    if version != WORKSPACE_CACHE_VERSION {
+        return Vec::new();
+    }
     // `from_bytes` ignores trailing bytes (postcard is not self-describing), so a cache
     // written with a different `ParsedFileSummary` layout could otherwise decode into a
     // corrupted summary while still passing the version check. Require the payload to be
     // consumed exactly.
-    let Ok((cache, rest)) = postcard::take_from_bytes::<WorkspaceFileCache>(&bytes) else {
+    let Ok((entries, rest)) = postcard::take_from_bytes::<Vec<CachedFileEntry>>(rest) else {
         return Vec::new();
     };
-    if !rest.is_empty() || cache.format_version != WORKSPACE_CACHE_VERSION {
+    if !rest.is_empty() {
+        // Decoded but unusable: release the interned symbols before dropping the summaries.
+        for entry in &entries {
+            release_summary_symbols(&entry.summary);
+        }
         return Vec::new();
     }
-    cache.entries
+    entries
 }
 
 fn save_file_cache(cache_dir: &Path, files: &[IndexedFile], file_meta: &[FileMeta]) {
@@ -2873,7 +2961,9 @@ mod tests {
         fs::create_dir_all(&src).unwrap();
         let file = src.join("A.kt");
         fs::write(&file, "fun alphaOne(): Int = 1\n").unwrap();
-        let pinned = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let pinned = SystemTime::UNIX_EPOCH
+            + Duration::from_secs(1_700_000_000)
+            + Duration::from_nanos(123_456_789);
         pin_mtime(&file, pinned);
 
         let model = single_module_model(root, &src);
@@ -2947,6 +3037,116 @@ mod tests {
         assert!(!third.name_to_decls.contains_key("unchangedOne"));
     }
 
+    /// #221: a stat stamp is only trusted when it carries ctime + inode and sub-second
+    /// timestamps. Otherwise a same-size rewrite inside one timestamp tick would be served
+    /// stale, so the content hash decides instead.
+    #[test]
+    fn workspace_cache_hashes_when_the_stat_stamp_is_untrusted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("A.kt");
+        fs::write(&file, "fun oldName(): Int = 1\n").unwrap();
+        let stamp = file_stamp(&file).unwrap();
+        let summary = parse_file(&file, "class A\n").unwrap();
+        let old_hash = hash_bytes(b"fun oldName(): Int = 1\n");
+        let new_hash = hash_bytes(b"fun newName(): Int = 1\n");
+
+        let entry = |stamp: FileStamp, hash: [u8; 32]| CachedFileEntry {
+            path: file.clone(),
+            size: stamp.size,
+            mtime_secs: stamp.mtime_secs,
+            mtime_nanos: stamp.mtime_nanos,
+            ctime_secs: stamp.ctime_secs,
+            ctime_nanos: stamp.ctime_nanos,
+            inode: stamp.inode,
+            hash,
+            summary: summary.clone(),
+        };
+
+        // A full sub-second stamp is trusted and must not hash.
+        assert!(stamp.is_trusted());
+        let trusted = entry(stamp, old_hash);
+        assert!(cached_entry_is_fresh_with(&trusted, stamp, || panic!(
+            "a trusted stamp must not hash"
+        )));
+
+        // No ctime/inode (non-Unix): the content hash decides.
+        let untrusted = FileStamp {
+            ctime_secs: 0,
+            ctime_nanos: 0,
+            inode: 0,
+            ..stamp
+        };
+        assert!(!untrusted.is_trusted());
+        let cached = entry(untrusted, old_hash);
+        assert!(cached_entry_is_fresh_with(&cached, untrusted, || Some(old_hash)));
+        // Same size, same stamp, different content: the hash still detects the rewrite.
+        assert!(!cached_entry_is_fresh_with(&cached, untrusted, || Some(new_hash)));
+
+        // Coarse timestamps (whole seconds) are not trusted even with ctime/inode.
+        let coarse = FileStamp {
+            mtime_nanos: 0,
+            ctime_nanos: 0,
+            ..stamp
+        };
+        assert!(!coarse.is_trusted());
+        // A changed stamp never reaches the hash at all.
+        let changed = FileStamp {
+            size: untrusted.size + 1,
+            ..untrusted
+        };
+        assert!(!cached_entry_is_fresh_with(&cached, changed, || panic!(
+            "a mismatched stamp must not hash"
+        )));
+    }
+
+    /// #221: the Android resource cache compares content hashes when a stamp is untrusted.
+    #[test]
+    fn android_res_cache_hashes_when_the_stat_stamp_is_untrusted() {
+        let path = PathBuf::from("/tmp/res/values/strings.xml");
+        let stamp = FileStamp {
+            size: 10,
+            mtime_secs: 5,
+            mtime_nanos: 0,
+            ctime_secs: 0,
+            ctime_nanos: 0,
+            inode: 0,
+        };
+        let entry = |stamp: FileStamp, hash: [u8; 32]| ResFileStamp {
+            path: path.clone(),
+            module_id: 0,
+            namespace: Some("com.example".to_string()),
+            stamp,
+            hash,
+        };
+        assert!(!stamp.is_trusted());
+        assert!(res_stamp_matches(&entry(stamp, [1; 32]), &entry(stamp, [1; 32])));
+        assert!(
+            !res_stamp_matches(&entry(stamp, [1; 32]), &entry(stamp, [2; 32])),
+            "a same-size rewrite inside one timestamp tick must invalidate the cache"
+        );
+
+        let trusted = FileStamp {
+            mtime_nanos: 9,
+            ctime_secs: 5,
+            ctime_nanos: 9,
+            inode: 7,
+            ..stamp
+        };
+        assert!(trusted.is_trusted());
+        assert!(
+            res_stamp_matches(&entry(trusted, [1; 32]), &entry(trusted, [2; 32])),
+            "a trusted stamp does not need the hash"
+        );
+        let other = FileStamp {
+            size: trusted.size + 1,
+            ..trusted
+        };
+        assert!(!res_stamp_matches(
+            &entry(trusted, [1; 32]),
+            &entry(other, [1; 32])
+        ));
+    }
+
     /// #142: the Android resource index is persisted and reused while every input file
     /// is unchanged; touching one XML file forces a rebuild from disk.
     #[test]
@@ -3006,6 +3206,140 @@ mod tests {
         assert!(!rebuilt.entries.iter().any(|e| e.name == "sentinel"));
         assert!(rebuilt.entries.iter().any(|e| e.name == "hello"));
         assert!(rebuilt.entries.iter().any(|e| e.name == "other"));
+    }
+
+    /// Wait (briefly) for the process-global interner to reclaim a test-unique prefix.
+    /// Reclamation is deferred while any test in the process holds an `InternGuard`, so a
+    /// plain count assertion would be racy under a parallel test run.
+    fn assert_symbols_reclaimed(prefix: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let n = knav_syntax::interned_symbol_count_with_prefix(prefix);
+            if n == 0 {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{n} symbols with prefix {prefix} were never released"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// #223: a cache from another layout must be rejected from its version header, before
+    /// postcard decodes (and interns) every summary in the payload.
+    #[test]
+    fn workspace_cache_version_is_rejected_before_decoding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_dir = tmp.path().join(".knav/cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let src = tmp.path().join("A.kt");
+        let prefix = "zq223ver";
+        let content = format!("package com.example\nclass {prefix}Alpha(val {prefix}Beta: Int)\n");
+        fs::write(&src, &content).unwrap();
+        let summary = parse_file(&src, &content).unwrap();
+
+        let stale = WorkspaceFileCacheRef {
+            format_version: WORKSPACE_CACHE_VERSION - 1,
+            entries: vec![CachedFileEntryRef {
+                path: &src,
+                size: content.len() as u64,
+                mtime_secs: 0,
+                mtime_nanos: 0,
+                ctime_secs: 0,
+                ctime_nanos: 0,
+                inode: 0,
+                hash: [0u8; 32],
+                summary: &summary,
+            }],
+        };
+        let bytes = postcard::to_allocvec(&stale).unwrap();
+        drop(stale);
+        // `parse_file` interned the names without retaining them; release so the assertion
+        // measures only what `load_file_cache` itself decodes.
+        release_summary_symbols(&summary);
+        drop(summary);
+        assert_symbols_reclaimed(prefix);
+
+        fs::write(cache_dir.join("workspace_files.bin"), bytes).unwrap();
+        assert!(load_file_cache(&cache_dir).is_empty());
+        assert_symbols_reclaimed(prefix);
+    }
+
+    /// #223: summaries decoded before a later rejection (trailing bytes) must release their
+    /// interned symbols instead of leaking them for the rest of the session.
+    #[test]
+    fn workspace_cache_releases_decoded_then_discarded_summaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_dir = tmp.path().join(".knav/cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let src = tmp.path().join("B.kt");
+        let prefix = "zq223tail";
+        let content = format!("package com.example\nclass {prefix}Gamma(val {prefix}Delta: Int)\n");
+        fs::write(&src, &content).unwrap();
+        let summary = parse_file(&src, &content).unwrap();
+
+        let current = WorkspaceFileCacheRef {
+            format_version: WORKSPACE_CACHE_VERSION,
+            entries: vec![CachedFileEntryRef {
+                path: &src,
+                size: content.len() as u64,
+                mtime_secs: 0,
+                mtime_nanos: 0,
+                ctime_secs: 0,
+                ctime_nanos: 0,
+                inode: 0,
+                hash: [0u8; 32],
+                summary: &summary,
+            }],
+        };
+        let mut bytes = postcard::to_allocvec(&current).unwrap();
+        bytes.extend_from_slice(&[0xde, 0xad]);
+        drop(current);
+        release_summary_symbols(&summary);
+        drop(summary);
+        assert_symbols_reclaimed(prefix);
+
+        fs::write(cache_dir.join("workspace_files.bin"), bytes).unwrap();
+        assert!(load_file_cache(&cache_dir).is_empty());
+        assert_symbols_reclaimed(prefix);
+    }
+
+    /// #223: cached entries for files that no longer exist are decoded and then dropped by
+    /// `parse_all_files`; they must release their symbols too.
+    #[test]
+    fn workspace_cache_releases_unused_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let gone = src.join("Gone.kt");
+        let prefix = "zq223left";
+        fs::write(
+            &gone,
+            format!("package com.example\nclass {prefix}Epsilon(val {prefix}Zeta: Int)\n"),
+        )
+        .unwrap();
+
+        let model = single_module_model(root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: true,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let first = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        assert_eq!(first.last_stats.parsed_fresh, 1);
+        drop(first);
+        assert_symbols_reclaimed(prefix);
+
+        // Remove the cached file and add another one so the cache is loaded but the entry
+        // for `Gone.kt` is never used.
+        fs::remove_file(&gone).unwrap();
+        fs::write(src.join("Kept.kt"), "package com.example\nclass Kept\n").unwrap();
+        let second = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        assert_eq!(second.last_stats.parsed_fresh, 1);
+        drop(second);
+        assert_symbols_reclaimed(prefix);
     }
 
     /// #217: a cache written by an older `ParsedFileSummary` layout carries an older
