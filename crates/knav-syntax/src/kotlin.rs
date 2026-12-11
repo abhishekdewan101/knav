@@ -995,6 +995,7 @@ impl<'a> KtCtx<'a> {
                 }
                 let callee_chain: Option<Vec<String>> =
                     enum_callee.as_ref().map(|n| vec![n.clone()]);
+                let hints = self.infer_value_arguments_hints(ch);
                 let mut ac = ch.walk();
                 let mut arg_index = 0usize;
                 for arg in ch.children(&mut ac) {
@@ -1007,6 +1008,7 @@ impl<'a> KtCtx<'a> {
                             callee_chain.as_deref(),
                             Some(arg_count),
                             arg_index,
+                            &hints,
                         );
                         arg_index += 1;
                     }
@@ -1298,6 +1300,7 @@ impl<'a> KtCtx<'a> {
                             None,
                             argc,
                             arg_index,
+                            &hints,
                         );
                     }
                 }
@@ -2303,6 +2306,7 @@ impl<'a> KtCtx<'a> {
                 callee_name.as_deref(),
                 callee_chain.as_deref(),
                 arg_count,
+                arg_hints.as_deref().unwrap_or(&[]),
             );
             if let (Some(cn), Some(chain)) = (callee, callee_chain.as_deref()) {
                 self.record_safe_call_lambda_narrowing(cn, suf, chain);
@@ -2428,6 +2432,7 @@ impl<'a> KtCtx<'a> {
         callee_name: Option<&str>,
         callee_chain: Option<&[String]>,
         arg_count: Option<u16>,
+        arg_hints: &[ArgTypeHint],
     ) {
         let mut c = suffix.walk();
         for ch in suffix.children(&mut c) {
@@ -2449,6 +2454,7 @@ impl<'a> KtCtx<'a> {
                                 callee_chain,
                                 arg_count,
                                 arg_index,
+                                arg_hints,
                             );
                             arg_index += 1;
                         }
@@ -2470,6 +2476,7 @@ impl<'a> KtCtx<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn walk_value_argument(
         &mut self,
         arg: Node,
@@ -2479,6 +2486,7 @@ impl<'a> KtCtx<'a> {
         callee_chain: Option<&[String]>,
         arg_count: Option<u16>,
         arg_index: usize,
+        arg_hints: &[ArgTypeHint],
     ) {
         // Check for named argument: `simple_identifier = expr`
         let mut children = Vec::new();
@@ -2493,9 +2501,10 @@ impl<'a> KtCtx<'a> {
             if has_eq && !skipped_label && ch.kind() == "simple_identifier" {
                 skipped_label = true;
                 arg_name = Some(self.text(ch));
+                let span = self.span(ch);
                 self.occurrences.push(IdentOccurrence {
                     name: (self.text(ch).to_string()).into(),
-                    span: self.span(ch),
+                    span,
                     kind: OccKind::NamedArg,
                     qualifier_chain: (callee_qual.to_vec()).into(),
                     enclosing_decl: enclosing,
@@ -2503,6 +2512,9 @@ impl<'a> KtCtx<'a> {
                     callee_hint: callee_name.map(|s| s.into()),
                     qualifier_segment: false,
                 });
+                // The named-argument occurrence stands in for the callee during named-arg
+                // resolution, so it carries the call's argument hints under its own span (#369).
+                self.record_call_arg_hints(span, Some(arg_hints));
             } else if ch.kind() == "lambda_literal" {
                 // Lambdas passed as regular (positional or named) arguments still bind implicit `it` (#67)
                 self.handle_lambda(ch, enclosing, callee_chain, Some(arg_index), arg_name);
@@ -3047,6 +3059,7 @@ impl<'a> KtCtx<'a> {
             match ch.kind() {
                 "user_type" => self.handle_user_type(ch, enclosing, kind),
                 "value_arguments" => {
+                    let hints = self.infer_value_arguments_hints(ch);
                     let mut ac = ch.walk();
                     let mut arg_index = 0usize;
                     for arg in ch.children(&mut ac) {
@@ -3059,6 +3072,7 @@ impl<'a> KtCtx<'a> {
                                 Some(callee_chain.as_slice()),
                                 arg_count,
                                 arg_index,
+                                &hints,
                             );
                             arg_index += 1;
                         }
@@ -3938,8 +3952,33 @@ impl<'a> KtCtx<'a> {
 
     fn record_call_arg_hints(&mut self, span: TextSpan, hints: Option<&[ArgTypeHint]>) {
         if let Some(hints) = hints.filter(|h| !h.is_empty()) {
-            self.call_arg_type_hints.push((span, hints.to_vec()));
+            // Entries are normally recorded in source order; keep the list sorted by span
+            // unconditionally because lookups binary-search it.
+            let key = (span.start_byte, span.end_byte);
+            let pos = self
+                .call_arg_type_hints
+                .partition_point(|(s, _)| (s.start_byte, s.end_byte) < key);
+            if self
+                .call_arg_type_hints
+                .get(pos)
+                .is_some_and(|(s, _)| (s.start_byte, s.end_byte) == key)
+            {
+                return;
+            }
+            self.call_arg_type_hints.insert(pos, (span, hints.to_vec()));
         }
+    }
+
+    /// Best-effort argument types for a `value_arguments` node.
+    fn infer_value_arguments_hints(&self, node: Node) -> Vec<ArgTypeHint> {
+        let mut out = Vec::new();
+        let mut ac = node.walk();
+        for arg in node.children(&mut ac) {
+            if arg.kind() == "value_argument" {
+                out.push(self.infer_value_argument_hint(arg));
+            }
+        }
+        out
     }
 
     /// Best-effort argument types for a call suffix (parenthesized args and trailing lambdas).
@@ -3948,14 +3987,7 @@ impl<'a> KtCtx<'a> {
         let mut c = suffix.walk();
         for ch in suffix.children(&mut c) {
             match ch.kind() {
-                "value_arguments" => {
-                    let mut ac = ch.walk();
-                    for arg in ch.children(&mut ac) {
-                        if arg.kind() == "value_argument" {
-                            out.push(self.infer_value_argument_hint(arg));
-                        }
-                    }
-                }
+                "value_arguments" => out.extend(self.infer_value_arguments_hints(ch)),
                 "lambda_literal" | "annotated_lambda" => out.push(ArgTypeHint::Lambda {
                     arity: self.lambda_arity(ch),
                 }),
@@ -4409,10 +4441,16 @@ fun probe() {
 }
 "#;
         let p = parse_kotlin(src);
-        let hints: Vec<&ArgTypeHint> = p
-            .call_arg_type_hints
+        // Query the hints per call through the span-keyed accessor: named-argument occurrences
+        // also carry their call's hints under their own span.
+        let calls: Vec<&IdentOccurrence> = p
+            .occurrences
             .iter()
-            .flat_map(|(_, hs)| hs.iter())
+            .filter(|o| matches!(o.kind, OccKind::Call) && matches!(o.name.as_str(), "run" | "pick"))
+            .collect();
+        let hints: Vec<&ArgTypeHint> = calls
+            .iter()
+            .flat_map(|o| p.call_arg_hints(o.span).iter())
             .collect();
         let zero_arity = hints
             .iter()

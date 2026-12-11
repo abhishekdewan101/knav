@@ -343,6 +343,10 @@ fn resolve_named_arg_target(
 ) -> Option<(DeclId, TextSpan)> {
     let file = idx.file(file_id);
     let param_name = &occ.name;
+    // The named-argument occurrence carries the call's argument-type hints under its own span,
+    // so an inapplicable same-named-parameter overload cannot win on the default-argument
+    // tie-break (#369).
+    let arg_hints = file.summary.call_arg_hints(occ.span);
 
     // 1. Synthesize a callee occurrence so we resolve the callee using full lexical/import/receiver scoping!
     let synth_callee = IdentOccurrence {
@@ -502,7 +506,7 @@ fn resolve_named_arg_target(
                         .collect()
                 })
                 .unwrap_or_default();
-            if let Some(best) = pick_best_decl(idx, file.id, &siblings, occ.arg_count, &[]) {
+            if let Some(best) = pick_best_decl(idx, file.id, &siblings, occ.arg_count, arg_hints) {
                 if let Some(p) = idx.decl(best).params.iter().find(|p| p.name == *param_name) {
                     return Some((best, p.span));
                 }
@@ -532,7 +536,7 @@ fn resolve_named_arg_target(
                         && md.params.iter().any(|p| p.name == *param_name)
                 })
                 .collect();
-            if let Some(best) = pick_best_decl(idx, file.id, &ctor_cands, occ.arg_count, &[])
+            if let Some(best) = pick_best_decl(idx, file.id, &ctor_cands, occ.arg_count, arg_hints)
             {
                 if let Some(p) = idx.decl(best).params.iter().find(|p| p.name == *param_name) {
                     return Some((best, p.span));
@@ -574,7 +578,7 @@ fn resolve_named_arg_target(
                     })
                     .collect();
                 if let Some(best) =
-                    pick_best_decl(idx, file.id, &elements, occ.arg_count, &[])
+                    pick_best_decl(idx, file.id, &elements, occ.arg_count, arg_hints)
                 {
                     return Some((best, idx.decl(best).name_span));
                 }
@@ -636,7 +640,7 @@ fn resolve_named_arg_target(
                     && idx.decl(d).params.iter().any(|p| p.name == *param_name)
             })
             .collect();
-        let best = pick_best_decl(idx, file.id, &with_param, occ.arg_count, &[])?;
+        let best = pick_best_decl(idx, file.id, &with_param, occ.arg_count, arg_hints)?;
         let p = idx
             .decl(best)
             .params

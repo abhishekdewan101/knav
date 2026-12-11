@@ -10322,4 +10322,45 @@ fun useF(f: F) {
         }
     }
 
+    /// #369: a named-argument call must keep the call's argument-type hints, so a
+    /// same-named-parameter overload with an incompatible parameter type cannot win the
+    /// default-argument tie-break.
+    #[test]
+    fn named_arg_call_keeps_argument_type_hints() {
+        let src = r#"package p
+
+fun ov(x: Int) {}
+fun ov(x: String, y: Int = 0) {}
+
+fun cases() {
+    ov(x = "s")
+    ov(x = 1)
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let named: Vec<_> = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.kind == knav_syntax::OccKind::NamedArg)
+            .cloned()
+            .collect();
+        assert_eq!(named.len(), 2, "two named arguments expected");
+        for (occ, expected) in named.iter().zip(["String", "Int"]) {
+            match resolve_occurrence_with_mode(&idx, fid, occ, ResolveMode::Strict) {
+                Some(ResolvedTarget::NamedParam { decl, .. }) => assert_eq!(
+                    idx.decl(decl).params[0].type_ref.as_deref(),
+                    Some(expected),
+                    "ov(x = ...) must bind the {expected} overload, got {}",
+                    idx.decl(decl).fqn
+                ),
+                other => panic!("expected the {expected} overload, got {other:?}"),
+            }
+        }
+    }
+
 }
