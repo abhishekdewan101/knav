@@ -121,7 +121,7 @@ struct WorkspaceFileCacheRef<'a> {
 // v35: anonymous object literals keep their own type and `if`/`when`/`try` initializers infer
 //      the agreed branch type (#312, #313, #314).
 // v37: Gradle `.kts` build scripts are admitted as workspace files (#135).
-const WORKSPACE_CACHE_VERSION: u32 = 38;
+const WORKSPACE_CACHE_VERSION: u32 = 39;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.
