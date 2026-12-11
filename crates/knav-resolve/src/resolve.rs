@@ -4740,11 +4740,7 @@ fn set_type_param_mapping(mapping: &mut Vec<(String, String)>, name: &str, value
 /// Interpret the flat `TypeRef` occurrence run that follows a `SupertypeRef` as the
 /// supertype's top-level type arguments. `DeclSummary::supertypes` strips arguments, so this
 /// is the only argument information available from the summary alone.
-fn recover_supertype_args(
-    flat: &[String],
-    expected: usize,
-    decl_type_params: &[String],
-) -> Vec<String> {
+fn recover_supertype_args(flat: &[String], expected: usize) -> Vec<String> {
     if expected == 0 || flat.is_empty() {
         return Vec::new();
     }
@@ -4752,12 +4748,8 @@ fn recover_supertype_args(
         return flat.to_vec();
     }
     if expected == 1 {
-        // A `where` clause after the supertype contributes extra TypeRefs (`where T : Bound`):
-        // its first name is a type parameter of the declaring type, so keep only the real arg.
-        if decl_type_params.iter().any(|t| t == &flat[1]) {
-            return vec![flat[0].clone()];
-        }
-        // Nested generic argument: `Base<Map<K, V>>` flattens to Map, K, V.
+        // One top-level argument: everything after the head belongs to its nested arguments
+        // (`Base<List<T>>` flattens to List, T). `where` bounds are already filtered out.
         return vec![format!("{}<{}>", flat[0], flat[1..].join(", "))];
     }
     flat[..expected].to_vec()
@@ -4796,6 +4788,10 @@ fn direct_supertype_bindings(
                 if saw_decl_name {
                     continue;
                 }
+                // `where T : Bound` constraints follow the supertype; they are not its arguments.
+                if file.summary.where_bound_spans.contains(&occ.span) {
+                    continue;
+                }
                 if let Some((_, args)) = groups.last_mut() {
                     let mut full = occ.qualifier_chain.join(".");
                     if !full.is_empty() {
@@ -4823,7 +4819,7 @@ fn direct_supertype_bindings(
         if !idx.decl(sup).kind.is_type() {
             continue;
         }
-        let args = recover_supertype_args(&flat, idx.decl(sup).type_params.len(), &d.type_params);
+        let args = recover_supertype_args(&flat, idx.decl(sup).type_params.len());
         out.push((sup, args));
     }
     out
@@ -4869,7 +4865,11 @@ fn receiver_type_param_mapping(
     }
     for anc in ancestors.into_iter().rev() {
         let ad = idx.decl(anc);
-        if let Some((_, args)) = expanded.outer_args.iter().find(|(h, _)| h == &ad.name) {
+        if let Some((_, _, args)) = expanded
+            .outer_args
+            .iter()
+            .find(|(_, h, _)| h == &ad.name)
+        {
             for (tp, arg) in ad.type_params.iter().zip(args.iter()) {
                 set_type_param_mapping(&mut root_mapping, tp, arg.clone());
             }
@@ -5713,7 +5713,7 @@ fn pick_facade_member_best_filtered<'a>(
                 accepts,
                 vararg_penalty,
                 m.param_types().len().abs_diff(ac),
-                binary_arg_type_penalty(m, arg_hints),
+                binary_arg_type_penalty(idx, m, arg_hints),
             )
         })
 }
@@ -5898,7 +5898,9 @@ fn lookup_member_in_binary_type(
                     && member_allowed(m)
                     && binary_arity_penalty(m, arg_count) == 0
             })
-            .min_by_key(|m| (m.is_method(), binary_arg_type_penalty(m, arg_hints)))
+            .min_by_key(|m| {
+                (m.is_method(), binary_arg_type_penalty(idx, m, arg_hints))
+            })
         {
             return Some(ResolvedTarget::BinarySymbol {
                 fqn: cls.fqn.clone(),
@@ -5913,7 +5915,7 @@ fn lookup_member_in_binary_type(
                 (
                     binary_arity_penalty(m, arg_count),
                     m.is_method(),
-                    binary_arg_type_penalty(m, arg_hints),
+                    binary_arg_type_penalty(idx, m, arg_hints),
                 )
             });
         if let Some(m) = best_member {
@@ -5939,7 +5941,7 @@ fn lookup_member_in_binary_type(
                     (
                         binary_arity_penalty(m, arg_count),
                         m.is_method(),
-                        binary_arg_type_penalty(m, arg_hints),
+                        binary_arg_type_penalty(idx, m, arg_hints),
                     )
                 })
             {
@@ -6342,7 +6344,7 @@ fn resolve_extension_by_name(
             !same_pkg,
             vis_rank,
             arity_penalty,
-            arg_type_penalty(decl, arg_hints),
+            arg_type_penalty(idx, file.id, d.file, decl, arg_hints),
         )
     });
 
@@ -7513,7 +7515,7 @@ fn pick_binary_ext<'a>(
             let key = (
                 arity_key(mem),
                 rank,
-                binary_arg_type_penalty(mem, arg_hints),
+                binary_arg_type_penalty(idx, mem, arg_hints),
                 mem.is_method(),
             );
             if best.as_ref().map_or(true, |b| key < (b.0, b.1, b.2, b.3)) {
@@ -7525,7 +7527,7 @@ fn pick_binary_ext<'a>(
     exts.into_iter().min_by_key(|(_, m)| {
         (
             arity_key(m),
-            binary_arg_type_penalty(m, arg_hints),
+            binary_arg_type_penalty(idx, m, arg_hints),
             m.is_method(),
         )
     })
@@ -7944,7 +7946,7 @@ fn pick_best_decl(
         let source_set_rank = source_set_rank(from, f);
         let gen_rank = if f.is_generated { 1 } else { 0 };
         let arity = arg_count_penalty(d, arg_count);
-        let type_penalty = arg_type_penalty(d, arg_hints);
+        let type_penalty = arg_type_penalty(idx, from_file, did.file, d, arg_hints);
         // Call syntax prefers actual callables over a same-named non-callable property
         // (`foo()` must bind `fun foo()`, never `val foo`).
         let kind_rank = if arg_count.is_some() {
@@ -8064,19 +8066,115 @@ fn is_numeric_type(t: &str) -> bool {
     )
 }
 
+/// Context needed to decide whether a known argument type is assignable to a parameter type
+/// beyond plain name equality (workspace supertypes, binary supertypes).
+struct HintCtx<'a> {
+    idx: &'a WorkspaceIndex,
+    /// File containing the call site (for resolving the argument's type name).
+    hint_file: Option<FileId>,
+    /// File containing the declaration whose parameter type is being checked.
+    param_file: Option<FileId>,
+    param_enclosing: Option<u32>,
+}
+
+fn resolve_type_name_in(
+    idx: &WorkspaceIndex,
+    file: FileId,
+    enclosing: Option<u32>,
+    name: &str,
+) -> Option<DeclId> {
+    let base = TypeExpr::parse(name).base;
+    match resolve_type_target_with_mode(idx, file, &base, enclosing, ResolveMode::Strict) {
+        Some(ResolvedTarget::WorkspaceDecl(did)) if idx.decl(did).kind.is_type() => Some(did),
+        _ => None,
+    }
+}
+
+/// Walk the binary supertype graph by simple/FQN name. Used only as a tie-breaker for
+/// same-arity overloads, never for correctness of the chosen member.
+fn binary_hint_is_subtype(idx: &WorkspaceIndex, hint: &str, param: &str) -> bool {
+    let ps = simple_type_name(param);
+    if ps.is_empty() {
+        return false;
+    }
+    let mut queue: Vec<String> = Vec::new();
+    if hint.contains('.') {
+        if idx.binary.lookup_fqn(hint).is_some() {
+            queue.push(hint.to_string());
+        }
+    } else {
+        for c in idx.binary.lookup_simple(simple_type_name(hint)) {
+            queue.push(c.fqn.clone());
+        }
+    }
+    let mut visited: FxHashSet<String> = FxHashSet::default();
+    while let Some(fqn) = queue.pop() {
+        if !visited.insert(fqn.clone()) {
+            continue;
+        }
+        if fqn == param || simple_type_name(&fqn) == ps {
+            return true;
+        }
+        if let Some(c) = idx.binary.lookup_fqn(&fqn) {
+            if let Some(sup) = &c.super_fqn {
+                queue.push(sup.clone());
+            }
+            queue.extend(c.interfaces.iter().cloned());
+        }
+    }
+    false
+}
+
+fn hint_is_subtype(ctx: Option<&HintCtx<'_>>, hint_name: &str, param: &str) -> bool {
+    let Some(ctx) = ctx else {
+        return false;
+    };
+    let ps = simple_type_name(param);
+    if let (Some(hf), Some(pf)) = (ctx.hint_file, ctx.param_file) {
+        let hint_did = resolve_type_name_in(ctx.idx, hf, None, hint_name);
+        let param_did = resolve_type_name_in(ctx.idx, pf, ctx.param_enclosing, param);
+        if let (Some(h), Some(p)) = (hint_did, param_did) {
+            if is_subtype_of(ctx.idx, h, p) {
+                return true;
+            }
+        }
+        // A workspace argument type can implement a binary parameter interface.
+        if !ps.is_empty() {
+            if let Some(h) = hint_did {
+                if collect_binary_supertypes(ctx.idx, h, ResolveMode::Strict)
+                    .iter()
+                    .any(|f| simple_type_name(f) == ps)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    binary_hint_is_subtype(ctx.idx, hint_name, param)
+}
+
 /// Penalty of one argument hint against one declared parameter type:
-/// `0` compatible, `1` unknown, `2` definite mismatch.
-fn hint_param_penalty(hint: &ArgTypeHint, param: &str, type_params: &[String]) -> u32 {
+/// `0` compatible (exact or a subtype), `1` unknown/less specific, `2` definite mismatch.
+fn hint_param_penalty(
+    ctx: Option<&HintCtx<'_>>,
+    hint: &ArgTypeHint,
+    param: &str,
+    type_params: &[String],
+) -> u32 {
     let param = param.trim();
     if param.is_empty() {
         return 1;
     }
     let ps = simple_type_name(param);
-    match hint {
+    match hint.value() {
         ArgTypeHint::Unknown => 1,
+        // `value()` strips every named wrapper; keep an arm for exhaustiveness.
+        ArgTypeHint::Named(..) => 1,
         ArgTypeHint::Null => {
-            if param.ends_with('?') || ps == "Any" {
+            if param.ends_with('?') {
                 0
+            } else if ps == "Any" {
+                1
             } else {
                 2
             }
@@ -8090,11 +8188,13 @@ fn hint_param_penalty(hint: &ArgTypeHint, param: &str, type_params: &[String]) -
                 return 1;
             }
             let hs = simple_type_name(h);
-            if ps == "Any" {
-                return 0;
-            }
             if hs == ps {
                 return 0;
+            }
+            // `Any` accepts everything, but is the least specific parameter: a real
+            // supertype match below must outrank it.
+            if ps == "Any" {
+                return 1;
             }
             // Integer literals can be typed as a wider numeric type when expected.
             if hs == "Int" && matches!(ps, "Long" | "Short" | "Byte" | "Double" | "Float") {
@@ -8106,47 +8206,137 @@ fn hint_param_penalty(hint: &ArgTypeHint, param: &str, type_params: &[String]) -
             if ps == "Number" && is_numeric_type(hs) {
                 return 0;
             }
+            if hint_is_subtype(ctx, h, param) {
+                return 0;
+            }
             2
         }
     }
 }
 
-fn arg_type_penalty(d: &DeclSummary, hints: &[ArgTypeHint]) -> u32 {
+fn arg_type_penalty(
+    idx: &WorkspaceIndex,
+    from_file: FileId,
+    param_file: FileId,
+    d: &DeclSummary,
+    hints: &[ArgTypeHint],
+) -> u32 {
     if hints.is_empty() {
         return 0;
     }
+    let ctx = HintCtx {
+        idx,
+        hint_file: Some(from_file),
+        param_file: Some(param_file),
+        param_enclosing: d.parent_idx,
+    };
     let mut score = 0u32;
-    for (i, hint) in hints.iter().enumerate() {
-        let Some(p) = d.params.get(i) else {
-            // Extra args are only legal for a vararg parameter.
+    let mut claimed = vec![false; d.params.len()];
+    // Named arguments bind by parameter name, never by call order.
+    for hint in hints {
+        let Some(name) = hint.name() else { continue };
+        match d.params.iter().position(|p| p.name == name) {
+            Some(pi) => {
+                claimed[pi] = true;
+                let p = &d.params[pi];
+                if p.is_vararg {
+                    score += 1;
+                } else {
+                    score += hint_param_penalty(
+                        Some(&ctx),
+                        hint,
+                        p.type_ref.as_deref().unwrap_or(""),
+                        &d.type_params,
+                    );
+                }
+            }
+            // This overload does not accept the named argument at all.
+            None => score += 2,
+        }
+    }
+    // Positional arguments fill the remaining slots in declaration order.
+    let mut next = 0usize;
+    for hint in hints {
+        if hint.name().is_some() {
+            continue;
+        }
+        while next < d.params.len() && claimed[next] {
+            next += 1;
+        }
+        let Some(p) = d.params.get(next) else {
             score += u32::from(!d.params.last().is_some_and(|p| p.is_vararg));
             continue;
         };
         if p.is_vararg {
             score += 1;
-            continue;
+        } else {
+            next += 1;
+            score += hint_param_penalty(
+                Some(&ctx),
+                hint,
+                p.type_ref.as_deref().unwrap_or(""),
+                &d.type_params,
+            );
         }
-        score += hint_param_penalty(hint, p.type_ref.as_deref().unwrap_or(""), &d.type_params);
     }
     score
 }
 
-pub(crate) fn binary_arg_type_penalty(m: &knav_binary::BinaryMember, hints: &[ArgTypeHint]) -> u32 {
+pub(crate) fn binary_arg_type_penalty(
+    idx: &WorkspaceIndex,
+    m: &knav_binary::BinaryMember,
+    hints: &[ArgTypeHint],
+) -> u32 {
     if hints.is_empty() {
         return 0;
     }
+    let ctx = HintCtx {
+        idx,
+        hint_file: None,
+        param_file: None,
+        param_enclosing: None,
+    };
     let params = m.param_types();
+    let names = m.param_names();
     let mut score = 0u32;
-    for (i, hint) in hints.iter().enumerate() {
-        let Some(p) = params.get(i) else {
+    let mut claimed = vec![false; params.len()];
+    for hint in hints {
+        let Some(name) = hint.name() else { continue };
+        match names.iter().position(|p| p.as_ref() == name) {
+            Some(pi) => {
+                claimed[pi] = true;
+                if m.param_is_vararg(pi) {
+                    score += 1;
+                } else {
+                    score += hint_param_penalty(
+                        Some(&ctx),
+                        hint,
+                        params.get(pi).map(|p| p.as_ref()).unwrap_or(""),
+                        &[],
+                    );
+                }
+            }
+            None => score += 2,
+        }
+    }
+    let mut next = 0usize;
+    for hint in hints {
+        if hint.name().is_some() {
+            continue;
+        }
+        while next < params.len() && claimed[next] {
+            next += 1;
+        }
+        let Some(p) = params.get(next) else {
             score += u32::from(m.vararg_index().is_none());
             continue;
         };
-        if m.param_is_vararg(i) {
+        if m.param_is_vararg(next) {
             score += 1;
-            continue;
+        } else {
+            next += 1;
+            score += hint_param_penalty(Some(&ctx), hint, p, &[]);
         }
-        score += hint_param_penalty(hint, p, &[]);
     }
     score
 }

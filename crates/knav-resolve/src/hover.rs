@@ -183,7 +183,7 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                         (
                             kind_pen,
                             arity_pen,
-                            binary_arg_type_penalty(m, arg_hints),
+                            binary_arg_type_penalty(idx, m, arg_hints),
                             has_names_pen,
                         )
                     });

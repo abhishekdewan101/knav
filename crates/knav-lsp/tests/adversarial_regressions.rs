@@ -4,7 +4,7 @@ use knav_lsp::{LspEngine, dispatch_request, path_to_uri, register_watched_files}
 use knav_project::WorkspaceModel;
 use knav_resolve::{
     ResolveMode, ResolvedTarget, find_implementations, find_references, plan_rename, resolve_at,
-    resolve_at_with_mode,
+    resolve_at_with_mode, resolve_android_xml_at,
 };
 use knav_syntax::{DeclKind, Visibility, kotlin::parse_kotlin};
 use lsp_server::{ErrorCode, Message, Request, RequestId};
@@ -2537,6 +2537,193 @@ fn android_resource_rename_from_xml_declaration_handles_xml_only_resource() {
             edits.iter().all(|e| e.new_text == "app_title"),
             "unexpected edits for {suffix}: {edits:?}"
         );
+    }
+}
+
+/// Rename in an unsaved XML buffer must map the cursor and edit ranges against the live
+/// buffer overlay, never the stale on-disk text.
+#[test]
+fn android_xml_rename_uses_open_buffer_overlay_for_cursor_and_edits() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/res/layout")).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex.app" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/src/main/res/values/strings.xml"),
+        r#"<resources><string name="app_name">App</string></resources>"#,
+    )
+    .unwrap();
+    let layout = root.join("app/src/main/res/layout/main.xml");
+    let disk_text = r#"<TextView xmlns:android="http://schemas.android.com/apk/res/android" android:text="@string/app_name" />"#;
+    std::fs::write(&layout, disk_text).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    // Unsaved edit inserts a line before the reference: every on-disk offset is now wrong.
+    let overlay = format!("<!-- unsaved -->\n{disk_text}");
+    let uri = path_to_uri(&layout).unwrap();
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "xml".to_string(),
+            version: 1,
+            text: overlay.clone(),
+        },
+    });
+    let line_text = overlay.lines().nth(1).unwrap();
+    let col = line_text.find("app_name").unwrap() as u32;
+    let position = Position::new(1, col);
+
+    let prep = engine
+        .handle_prepare_rename(TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            position,
+        })
+        .expect("prepareRename against the unsaved XML buffer");
+    match prep {
+        PrepareRenameResponse::RangeWithPlaceholder { range, placeholder } => {
+            assert_eq!(placeholder, "app_name");
+            assert_eq!(range.start, Position::new(1, col));
+            assert_eq!(range.end, Position::new(1, col + "app_name".len() as u32));
+        }
+        other => panic!("expected RangeWithPlaceholder, got {other:?}"),
+    }
+
+    let edit = engine
+        .handle_rename(RenameParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position,
+            },
+            new_name: "app_title".to_string(),
+            work_done_progress_params: Default::default(),
+        })
+        .expect("rename from the unsaved XML buffer");
+    let changes = edit.changes.expect("WorkspaceEdit.changes");
+    let (_, layout_edits) = changes
+        .iter()
+        .find(|(u, _)| u.as_str().ends_with("layout/main.xml"))
+        .expect("layout edit");
+    assert_eq!(layout_edits.len(), 1, "expected one layout edit: {layout_edits:?}");
+    assert_eq!(layout_edits[0].new_text, "app_title");
+    assert_eq!(layout_edits[0].range.start, Position::new(1, col));
+    assert_eq!(
+        layout_edits[0].range.end,
+        Position::new(1, col + "app_name".len() as u32)
+    );
+}
+
+/// `prepareRename` must not offer a rename that `rename` categorically rejects (file-backed
+/// drawable/layout/id references).
+#[test]
+fn android_xml_prepare_rename_matches_rename_supported_kinds() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/res/drawable")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/res/layout")).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex.app" }"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("app/src/main/res/drawable/icon.xml"), "<vector/>").unwrap();
+    let layout = root.join("app/src/main/res/layout/main.xml");
+    let layout_text = r#"<TextView xmlns:android="http://schemas.android.com/apk/res/android" android:background="@drawable/icon" />"#;
+    std::fs::write(&layout, layout_text).unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&layout).unwrap();
+    let col = layout_text.find("icon").unwrap() as u32;
+    let prep = engine.handle_prepare_rename(TextDocumentPositionParams {
+        text_document: TextDocumentIdentifier { uri: uri.clone() },
+        position: Position::new(0, col),
+    });
+    assert!(
+        prep.is_none(),
+        "prepareRename must not offer a file-backed drawable rename: {prep:?}"
+    );
+    let err = engine
+        .handle_rename(RenameParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position: Position::new(0, col),
+            },
+            new_name: "other_icon".to_string(),
+            work_done_progress_params: Default::default(),
+        })
+        .expect_err("file-backed drawable rename must be rejected");
+    assert!(err.contains("file-backed"), "unexpected rename error: {err}");
+}
+
+/// Watched-file events for `AndroidManifest.xml` must reach the Android resource index even
+/// though the manifest is not under `res/`.
+#[test]
+fn watched_android_manifest_changes_reach_resource_index() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex.app" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/src/main/res/values/strings.xml"),
+        r#"<resources><string name="old_name">Old</string><string name="new_name">New</string></resources>"#,
+    )
+    .unwrap();
+    let manifest = root.join("app/src/main/AndroidManifest.xml");
+    std::fs::write(
+        &manifest,
+        r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="@string/old_name" /></manifest>"#,
+    )
+    .unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let updated = r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="@string/new_name" /></manifest>"#;
+    std::fs::write(&manifest, updated).unwrap();
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: path_to_uri(&manifest).unwrap(),
+            typ: FileChangeType::CHANGED,
+        }],
+    });
+
+    let byte = updated.find("new_name").unwrap();
+    match resolve_android_xml_at(&engine.index, &manifest, byte) {
+        Some(ResolvedTarget::AndroidResource { name, .. }) => assert_eq!(name, "new_name"),
+        other => panic!("expected watched manifest reference to resolve, got {other:?}"),
     }
 }
 

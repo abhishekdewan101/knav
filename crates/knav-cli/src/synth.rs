@@ -45,6 +45,11 @@ pub enum GroundTruthCase {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         anchor: Option<GroundTruthAnchor>,
         expected_target_substring: String,
+        /// Optional exact parameter the target must declare. A substring alone cannot tell
+        /// `heading.substring(startIndex = ...)` resolving the parameter from resolving the
+        /// function itself, so named-argument cases pin the parameter name here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_param: Option<String>,
     },
     References {
         label: String,
@@ -352,6 +357,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("feat0_heading", 1, 0),
                 expected_target_substring: "strings.xml".to_string(),
+                expected_param: None,
             },
             GroundTruthCase::Definition {
                 label: "Cross-module interface method call".to_string(),
@@ -361,6 +367,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("fetchItems", 1, 0),
                 expected_target_substring: "Repository0.fetchItems".to_string(),
+                expected_param: None,
             },
             GroundTruthCase::Definition {
                 label: "Cross-module extension via inferred generic receiver".to_string(),
@@ -370,6 +377,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("first.formattedTitle", 1, "first.".len()),
                 expected_target_substring: "formattedTitle".to_string(),
+                expected_param: None,
             },
             GroundTruthCase::Definition {
                 label: "Cross-module Kotlin -> Java bean getter".to_string(),
@@ -379,6 +387,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("helper.badge", 1, "helper.".len()),
                 expected_target_substring: "JavaHelper0.getBadge".to_string(),
+                expected_param: None,
             },
             GroundTruthCase::Definition {
                 label: "Sealed UiState definition from Ready usage".to_string(),
@@ -388,6 +397,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("Feat0UiState.Ready", 1, "Feat0UiState.".len()),
                 expected_target_substring: "Ready".to_string(),
+                expected_param: None,
             },
             GroundTruthCase::Definition {
                 label: "Binary list.first() member call".to_string(),
@@ -397,6 +407,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("list.first", 1, "list.".len()),
                 expected_target_substring: "first".to_string(),
+                expected_param: None,
             },
             GroundTruthCase::Definition {
                 label: "Concrete repository type reference".to_string(),
@@ -406,6 +417,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("defaultRepo: DefaultRepository0", 1, "defaultRepo: ".len()),
                 expected_target_substring: "DefaultRepository0".to_string(),
+                expected_param: None,
             },
             GroundTruthCase::Definition {
                 label: "NamedArg on workspace factory function parameter".to_string(),
@@ -415,6 +427,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("makeEntity0(id =", 1, "makeEntity0(".len()),
                 expected_target_substring: "param:id".to_string(),
+                expected_param: None,
             },
             GroundTruthCase::Definition {
                 label: "NamedArg on workspace constructor property".to_string(),
@@ -424,6 +437,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("EntityHost0(entity =", 1, "EntityHost0(".len()),
                 expected_target_substring: "EntityHost0.entity".to_string(),
+                expected_param: None,
             },
             GroundTruthCase::Definition {
                 label: "NamedArg on member extension parameter".to_string(),
@@ -433,6 +447,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("host.withScore(score =", 1, "host.withScore(".len()),
                 expected_target_substring: "param:score".to_string(),
+                expected_param: None,
             },
             GroundTruthCase::Definition {
                 label: "NamedArg on operator fun invoke parameter".to_string(),
@@ -442,6 +457,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("factory(id =", 1, "factory(".len()),
                 expected_target_substring: "param:id".to_string(),
+                expected_param: None,
             },
             GroundTruthCase::Definition {
                 label: "NamedArg on sealed data class constructor property".to_string(),
@@ -451,6 +467,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("Feat0UiState.Ready(item =", 1, "Feat0UiState.Ready(".len()),
                 expected_target_substring: "Ready.item".to_string(),
+                expected_param: None,
             },
             GroundTruthCase::Definition {
                 label: "NamedArg on binary stdlib member parameter".to_string(),
@@ -460,6 +477,8 @@ class MainActivity {
                 col: None,
                 anchor: anchored("heading.substring(startIndex =", 1, "heading.substring(".len()),
                 expected_target_substring: "substring".to_string(),
+                // `substring` also matches the function itself: pin the exact parameter.
+                expected_param: Some("startIndex".to_string()),
             },
             GroundTruthCase::Implementation {
                 label: "Interface -> concrete implementation".to_string(),
@@ -576,6 +595,38 @@ fn case_position(
     }
 }
 
+fn binary_member_declares_param(
+    cls: &knav_binary::BinaryClass,
+    member_name: Option<&str>,
+    param: &str,
+) -> bool {
+    match member_name {
+        Some(name) => cls
+            .members
+            .iter()
+            .filter(|m| &*m.name == name)
+            .any(|m| m.param_names().iter().any(|n| &**n == param)),
+        None => cls
+            .ctor_params
+            .iter()
+            .any(|ps| ps.iter().any(|p| p.name == param)),
+    }
+}
+
+fn target_declares_param(idx: &WorkspaceIndex, target: &ResolvedTarget, param: &str) -> bool {
+    match target {
+        ResolvedTarget::NamedParam { param_name, .. } => param_name == param,
+        ResolvedTarget::WorkspaceDecl(did) => &*idx.decl(*did).name == param,
+        ResolvedTarget::BinarySymbol { fqn, member_name } => idx
+            .binary
+            .lookup_fqn(fqn)
+            .map_or(false, |cls| {
+                binary_member_declares_param(cls, member_name.as_deref(), param)
+            }),
+        _ => false,
+    }
+}
+
 pub fn verify_ground_truth(
     root: &Path,
     suite_path: &Path,
@@ -604,6 +655,7 @@ pub fn verify_ground_truth(
                 col,
                 anchor,
                 expected_target_substring,
+                expected_param,
             } => {
                 let fpath = root.join(file);
                 let Some(fid) = idx.file_id_for_path(&fpath) else {
@@ -619,6 +671,10 @@ pub fn verify_ground_truth(
                 };
                 match resolve_at(&idx, fid, line, col) {
                     Some(target) => {
+                        // Check the parameter before `desc` consumes the target.
+                        let param_ok = expected_param
+                            .as_deref()
+                            .map_or(true, |p| target_declares_param(&idx, &target, p));
                         let desc = match target {
                             ResolvedTarget::WorkspaceDecl(did) => idx.decl(did).fqn.clone(),
                             ResolvedTarget::LocalVar { name, .. } => format!("local:{name}"),
@@ -643,16 +699,20 @@ pub fn verify_ground_truth(
                                     .unwrap_or_else(|| "facade".to_string());
                                 format!("facade:{fqn}")
                             }
-                            ResolvedTarget::BinarySymbol { fqn, member_name } => match member_name {
+                            ResolvedTarget::BinarySymbol { ref fqn, member_name: ref m } => match m {
                                 Some(m) => format!("{fqn}.{m}"),
-                                None => fqn,
+                                None => fqn.clone(),
                             },
                         };
-                        if desc.contains(expected_target_substring) {
+                        if desc.contains(expected_target_substring) && param_ok {
                             passed += 1;
                         } else {
                             failures.push(format!(
-                                "[FAIL] {label}: expected `{expected_target_substring}`, got `{desc}`"
+                                "[FAIL] {label}: expected `{expected_target_substring}`{param_note}, got `{desc}`",
+                                param_note = expected_param
+                                    .as_deref()
+                                    .map(|p| format!(" declaring parameter `{p}`"))
+                                    .unwrap_or_default()
                             ));
                         }
                     }
@@ -771,6 +831,44 @@ pub fn verify_ground_truth(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The binary named-arg ground truth must pin the parameter, not just the containing
+    /// function: `desc.contains("substring")` is true for both.
+    #[test]
+    fn binary_named_arg_pins_the_parameter() {
+        let member = knav_binary::BinaryMember::new(
+            "substring",
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            vec!["Int".into(), "Int".into()],
+            vec!["startIndex".into(), "endIndex".into()],
+            &[],
+            "String",
+        );
+        let cls = knav_binary::BinaryClass {
+            fqn: "kotlin.text.substring".into(),
+            simple_name: "substring".into(),
+            package: "kotlin.text".into(),
+            kind: knav_binary::BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: vec![],
+            members: vec![member],
+            ctor_params: vec![],
+            type_params: vec![],
+            typealiases: vec![],
+            jar_id: 0,
+        };
+        assert!(binary_member_declares_param(&cls, Some("substring"), "startIndex"));
+        assert!(binary_member_declares_param(&cls, Some("substring"), "endIndex"));
+        assert!(!binary_member_declares_param(&cls, Some("substring"), "nope"));
+        // Resolving the function itself (no member) does not declare the parameter.
+        assert!(!binary_member_declares_param(&cls, None, "startIndex"));
+    }
 
     /// #182: the scale fixture must exercise the `named_args` bucket, otherwise the bench
     /// silently drops it from the KNAV Score and a named-argument regression is invisible.

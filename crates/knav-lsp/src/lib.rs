@@ -247,7 +247,7 @@ impl LspEngine {
         if let Some(fid) = self.index.file_id_for_path(path) {
             return self.span_to_lsp_range_cached(fid, span, cache);
         }
-        if let Ok(text) = std::fs::read_to_string(path) {
+        if let Some(text) = self.index.path_text(path) {
             return span_to_range_with_text(&text, span);
         }
         span_to_raw_range(span)
@@ -255,8 +255,13 @@ impl LspEngine {
 
     pub fn handle_did_open(&mut self, params: DidOpenTextDocumentParams) {
         if let Some(path) = uri_to_path(&params.text_document.uri) {
-            if let Some(fid) = self.index.update_file(&path, &params.text_document.text) {
-                self.index.set_text_overlay(fid, params.text_document.text);
+            let text = params.text_document.text;
+            if self.try_sync_android_resource(&path, false, Some(&text)) {
+                self.index.set_path_text_overlay(&path, text);
+                return;
+            }
+            if let Some(fid) = self.index.update_file(&path, &text) {
+                self.index.set_text_overlay(fid, text);
             }
         }
     }
@@ -264,6 +269,10 @@ impl LspEngine {
     pub fn handle_did_change(&mut self, params: DidChangeTextDocumentParams) {
         if let Some(path) = uri_to_path(&params.text_document.uri) {
             if let Some(change) = params.content_changes.into_iter().last() {
+                if self.try_sync_android_resource(&path, false, Some(&change.text)) {
+                    self.index.set_path_text_overlay(&path, change.text);
+                    return;
+                }
                 if let Some(fid) = self.index.update_file(&path, &change.text) {
                     self.index.set_text_overlay(fid, change.text);
                 }
@@ -273,7 +282,21 @@ impl LspEngine {
 
     pub fn handle_did_save(&mut self, params: DidSaveTextDocumentParams) {
         if let Some(path) = uri_to_path(&params.text_document.uri) {
-            if self.try_sync_android_resource(&path, false, params.text.as_deref()) {
+            let was_open_path = self.index.has_path_text_overlay(&path);
+            // An open XML buffer is authoritative: re-index the overlay even when the
+            // client omits `text` from didSave.
+            let overlay_text = self.index.path_text_overlay(&path).map(str::to_owned);
+            let text_override = params.text.as_deref().or(overlay_text.as_deref());
+            if self
+                .try_sync_android_resource(&path, false, text_override)
+            {
+                match params.text {
+                    Some(text) if was_open_path => {
+                        self.index.set_path_text_overlay(&path, text)
+                    }
+                    _ if !was_open_path => self.index.clear_path_text_overlay(&path),
+                    _ => {}
+                }
                 return;
             }
             let text = params
@@ -300,6 +323,10 @@ impl LspEngine {
     /// On `didClose`, discard unsaved buffer edits by re-indexing the on-disk file (or removing if deleted).
     pub fn handle_did_close(&mut self, params: DidCloseTextDocumentParams) {
         if let Some(path) = uri_to_path(&params.text_document.uri) {
+            if self.try_sync_android_resource(&path, !path.is_file(), None) {
+                self.index.clear_path_text_overlay(&path);
+                return;
+            }
             if let Some(fid) = self.index.file_id_for_path(&path) {
                 self.index.clear_text_overlay(fid);
             }
@@ -322,6 +349,10 @@ impl LspEngine {
             let Some(path) = uri_to_path(&change.uri) else {
                 continue;
             };
+            // An open document is authoritative over disk for XML resources too.
+            if self.index.has_path_text_overlay(&path) {
+                continue;
+            }
             match change.typ {
                 FileChangeType::DELETED => {
                     if self.try_sync_android_resource(&path, true, None) {
@@ -378,7 +409,16 @@ impl LspEngine {
             for ss in &m.source_sets {
                 for rdir in &ss.resource_dirs {
                     let rcanon = knav_index::canonicalize_best_effort(rdir);
-                    if canon.starts_with(&rcanon) {
+                    // The manifest sits next to `res/` and is indexed with it, so watched
+                    // manifest events must reach the Android resource index too.
+                    let manifest = rdir.parent().map(|p| p.join("AndroidManifest.xml"));
+                    let is_manifest = canon.file_name().and_then(|n| n.to_str())
+                        == Some("AndroidManifest.xml")
+                        && manifest
+                            .as_deref()
+                            .map(knav_index::canonicalize_best_effort)
+                            == Some(canon.clone());
+                    if canon.starts_with(&rcanon) || is_manifest {
                         if is_deleted {
                             self.index.android_res.remove_file(&canon);
                         } else {
@@ -423,7 +463,7 @@ impl LspEngine {
         // Android XML (manifest, layouts, values) is not a workspace source file: resolve the
         // cursor against the Android resource index so `@string/foo` reaches `strings.xml`.
         let path = uri_to_path(&position.text_document.uri)?;
-        let text = std::fs::read_to_string(&path).ok()?;
+        let text = self.index.path_text(&path)?;
         let byte = byte_offset_for_position(&text, position.position)?;
         let target = resolve_android_xml_at(&self.index, &path, byte)?;
         self.target_to_goto_response(target)
@@ -466,7 +506,7 @@ impl LspEngine {
         } else {
             // Same XML entry point as definition: `@string/foo` is not an indexed occurrence.
             let path = uri_to_path(&position.text_document.uri)?;
-            let text = std::fs::read_to_string(&path).ok()?;
+            let text = self.index.path_text(&path)?;
             let byte = byte_offset_for_position(&text, position.position)?;
             find_android_xml_references(&self.index, &path, byte, include_declaration)
         };
@@ -564,7 +604,7 @@ impl LspEngine {
         // the Android resource index instead so rename can start from `@string/foo` or the
         // values declaration itself.
         let path = uri_to_path(&params.text_document.uri)?;
-        let text = std::fs::read_to_string(&path).ok()?;
+        let text = self.index.path_text(&path)?;
         let byte = byte_offset_for_position(&text, params.position)?;
         let (span, placeholder) = android_xml_rename_span(&self.index, &path, byte)?;
         Some(PrepareRenameResponse::RangeWithPlaceholder {
@@ -580,8 +620,10 @@ impl LspEngine {
             plan_rename(&self.index, fid, line, col, &params.new_name)?
         } else {
             let path = uri_to_path(uri).ok_or_else(|| "Invalid document URI".to_string())?;
-            let text = std::fs::read_to_string(&path)
-                .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+            let text = self
+                .index
+                .path_text(&path)
+                .ok_or_else(|| format!("Cannot read {}", path.display()))?;
             let byte = byte_offset_for_position(&text, params.text_document_position.position)
                 .ok_or_else(|| "Invalid cursor position".to_string())?;
             let (kind, name, namespace) = android_resource_at_xml(&self.index, &path, byte)

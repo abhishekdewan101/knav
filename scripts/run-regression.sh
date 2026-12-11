@@ -24,6 +24,7 @@ fi
 if [ -f "$ROOT_DIR/benchmarks/baseline/nowinandroid.json" ]; then
   "$KNAV" bench "$NIA_DIR" --queries 250 --gate "$ROOT_DIR/benchmarks/nowinandroid_gate.json" \
     --ratchet "$ROOT_DIR/benchmarks/baseline/nowinandroid.json" \
+    --perf-ratchet \
     --targets "$ROOT_DIR/benchmarks/targets.json"
 else
   "$KNAV" bench "$NIA_DIR" --queries 250 --gate "$ROOT_DIR/benchmarks/nowinandroid_gate.json"
@@ -40,6 +41,7 @@ echo "=== [5/5] Verifying 250-module scale ground-truth & performance gate ==="
 if [ -f "$ROOT_DIR/benchmarks/baseline/synth250.json" ]; then
   "$KNAV" bench "$SYNTH_DIR" --queries 250 --gate "$ROOT_DIR/benchmarks/synth250_gate.json" \
     --ratchet "$ROOT_DIR/benchmarks/baseline/synth250.json" \
+    --perf-ratchet \
     --targets "$ROOT_DIR/benchmarks/targets.json"
 else
   "$KNAV" bench "$SYNTH_DIR" --queries 250 --gate "$ROOT_DIR/benchmarks/synth250_gate.json"

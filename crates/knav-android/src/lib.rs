@@ -200,6 +200,11 @@ pub struct AndroidResourceIndex {
     refs_by_file: FxHashMap<PathBuf, Vec<usize>>,
 }
 
+/// Android's R-name normalization: `.` becomes `_` (`Theme.Nia` -> `Theme_Nia`).
+fn normalize_resource_name(name: &str) -> String {
+    name.replace('.', "_")
+}
+
 impl AndroidResourceIndex {
     pub fn build(inputs: &[(u32, Option<String>, Vec<PathBuf>)]) -> Self {
         let collected: Vec<(Vec<ResourceEntry>, Vec<ResourceReference>)> = inputs
@@ -273,13 +278,15 @@ impl AndroidResourceIndex {
         self.refs_by_ns_kind_name.clear();
         self.refs_by_file.clear();
         for (i, r) in self.references.iter().enumerate() {
+            // Android maps `.` to `_` in R names: `@style/Theme.Nia` is `R.style.Theme_Nia`.
+            let name = normalize_resource_name(&r.name);
             self.refs_by_kind_name
-                .entry((r.kind, r.name.clone()))
+                .entry((r.kind, name.clone()))
                 .or_default()
                 .push(i);
             if let Some(ref ns) = r.namespace {
                 self.refs_by_ns_kind_name
-                    .entry((ns.clone(), r.kind, r.name.clone()))
+                    .entry((ns.clone(), r.kind, name))
                     .or_default()
                     .push(i);
             }
@@ -368,17 +375,18 @@ impl AndroidResourceIndex {
         name: &str,
         strict_namespace: bool,
     ) -> Vec<&ResourceReference> {
+        let name = normalize_resource_name(name);
         let indices = if let Some(ns) = namespace {
             let exact = self
                 .refs_by_ns_kind_name
-                .get(&(ns.to_string(), kind, name.to_string()));
+                .get(&(ns.to_string(), kind, name.clone()));
             if strict_namespace {
                 exact
             } else {
-                exact.or_else(|| self.refs_by_kind_name.get(&(kind, name.to_string())))
+                exact.or_else(|| self.refs_by_kind_name.get(&(kind, name)))
             }
         } else {
-            self.refs_by_kind_name.get(&(kind, name.to_string()))
+            self.refs_by_kind_name.get(&(kind, name))
         };
         indices
             .map(|v| v.iter().map(|&i| &self.references[i]).collect())

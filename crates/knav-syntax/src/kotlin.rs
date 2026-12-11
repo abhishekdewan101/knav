@@ -46,6 +46,7 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
             jvm_name_annotations: Vec::new(),
             labels: Vec::new(),
             call_arg_type_hints: Vec::new(),
+            where_bound_spans: Vec::new(),
         };
     };
 
@@ -60,6 +61,7 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
         jvm_name_annotations: Vec::new(),
         labels: Vec::new(),
         call_arg_type_hints: Vec::new(),
+        where_bound_spans: Vec::new(),
         enum_subject_hint: None,
     };
     ctx.walk_root(tree.root_node());
@@ -78,6 +80,7 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
         jvm_name_annotations: ctx.jvm_name_annotations,
         labels: ctx.labels,
         call_arg_type_hints: ctx.call_arg_type_hints,
+        where_bound_spans: ctx.where_bound_spans,
     }
 }
 
@@ -92,6 +95,7 @@ struct KtCtx<'a> {
     jvm_name_annotations: Vec<(TextSpan, String, Option<u32>)>,
     labels: Vec<(String, TextSpan)>,
     call_arg_type_hints: Vec<(TextSpan, Vec<ArgTypeHint>)>,
+    where_bound_spans: Vec<TextSpan>,
     /// While walking the conditions of a `when` entry: the simple subject expression name, so
     /// unqualified enum entries (`when (c) { RED -> }`) can be bound to the subject's enum type.
     enum_subject_hint: Option<String>,
@@ -1181,8 +1185,10 @@ impl<'a> KtCtx<'a> {
                         })
                         .unwrap_or_default();
                     let argc = Some(args.len() as u16);
-                    let hints: Vec<ArgTypeHint> =
-                        args.iter().map(|a| self.infer_arg_hint(*a)).collect();
+                    let hints: Vec<ArgTypeHint> = args
+                        .iter()
+                        .map(|a| self.infer_value_argument_hint(*a))
+                        .collect();
                     // The delegation keyword itself is a reference to the delegated constructor (#114).
                     if let Some(kw) = kw_node {
                         let span = self.span(kw);
@@ -2669,6 +2675,7 @@ impl<'a> KtCtx<'a> {
             match ch.kind() {
                 "type_parameter" | "type_constraint" => {
                     let is_decl = ch.kind() == "type_parameter";
+                    let occ_start = self.occurrences.len();
                     let mut pc = ch.walk();
                     let mut seen_name = false;
                     for sub in ch.children(&mut pc) {
@@ -2698,6 +2705,15 @@ impl<'a> KtCtx<'a> {
                             }
                             _ => {}
                         }
+                    }
+                    if !is_decl {
+                        // `where T : Bound<Arg>` TypeRefs are bounds, not supertype arguments.
+                        let spans: Vec<TextSpan> = self.occurrences[occ_start..]
+                            .iter()
+                            .filter(|o| o.kind == OccKind::TypeRef)
+                            .map(|o| o.span)
+                            .collect();
+                        self.where_bound_spans.extend(spans);
                     }
                 }
                 _ => {}
@@ -3484,15 +3500,37 @@ impl<'a> KtCtx<'a> {
     }
 
     fn infer_value_argument_hint(&self, arg: Node) -> ArgTypeHint {
+        let mut has_eq = false;
+        let mut c = arg.walk();
+        for ch in arg.children(&mut c) {
+            if ch.kind() == "=" {
+                has_eq = true;
+                break;
+            }
+        }
+        let mut name: Option<String> = None;
         let mut expr = None;
         let mut c = arg.walk();
         for ch in arg.children(&mut c) {
-            if is_code_node(ch) && ch.kind() != "=" {
-                expr = Some(ch);
+            if ch.kind() == "=" {
+                continue;
             }
+            if !is_code_node(ch) {
+                continue;
+            }
+            if has_eq && name.is_none() && ch.kind() == "simple_identifier" {
+                name = Some(self.text(ch).to_string());
+                continue;
+            }
+            expr = Some(ch);
         }
-        expr.map(|e| self.infer_arg_hint(e))
-            .unwrap_or(ArgTypeHint::Unknown)
+        let hint = expr
+            .map(|e| self.infer_arg_hint(e))
+            .unwrap_or(ArgTypeHint::Unknown);
+        match name {
+            Some(name) => ArgTypeHint::Named(name, Box::new(hint)),
+            None => hint,
+        }
     }
 
     fn infer_arg_hint(&self, node: Node) -> ArgTypeHint {

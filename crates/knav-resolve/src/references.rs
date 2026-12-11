@@ -2427,8 +2427,13 @@ fn is_values_resource_file(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+fn normalize_android_name(name: &str) -> String {
+    name.replace('.', "_")
+}
+
+/// Android maps `.` to `_` in R names: `@style/Theme.Nia` and `Theme_Nia` are one identity.
 fn android_reference_name_matches(raw: &str, name: &str) -> bool {
-    raw == name || raw.replace('.', "_") == name
+    raw == name || normalize_android_name(raw) == normalize_android_name(name)
 }
 
 /// All values declarations for one Android resource identity, rejecting ambiguous ownership.
@@ -2536,7 +2541,7 @@ fn android_dynamic_name_usage(idx: &WorkspaceIndex, name: &str) -> Option<PathBu
         if f.is_external {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&f.path) else {
+        let Some(text) = idx.file_text(fid) else {
             continue;
         };
         // Look inside each call's argument window: a file-level "mentions both" check would
@@ -2597,6 +2602,69 @@ fn is_valid_android_resource_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// A style can inherit its parent implicitly through its dotted name (`Theme.Nia`), or
+/// explicitly through `parent="Theme"`. Renaming the parent without rewriting every child
+/// would leave dangling parents, so refuse and let the caller rename the child first.
+fn android_style_parent_conflict(
+    idx: &WorkspaceIndex,
+    canonical_name: &str,
+    namespace: Option<&str>,
+) -> Option<PathBuf> {
+    let child_prefix = format!("{canonical_name}_");
+    let mut scanned: FxHashSet<PathBuf> = FxHashSet::default();
+    for e in idx
+        .android_res
+        .entries
+        .iter()
+        .filter(|e| e.kind == ResourceKind::Style)
+    {
+        if let Some(ns) = namespace {
+            if e.namespace.as_deref().is_some_and(|ens| ens != ns) {
+                continue;
+            }
+        }
+        let Some(text) = idx.path_text(&e.file) else {
+            continue;
+        };
+        if let Some(span) = e.name_span {
+            if let Some(raw) = text.get(span.start_byte..span.end_byte) {
+                let raw = raw.trim();
+                if raw.contains('.') && normalize_android_name(raw).starts_with(&child_prefix) {
+                    return Some(e.file.clone());
+                }
+            }
+        }
+        if scanned.insert(e.file.clone()) && text_mentions_style_parent(&text, canonical_name) {
+            return Some(e.file.clone());
+        }
+    }
+    None
+}
+
+fn text_mentions_style_parent(text: &str, canonical_name: &str) -> bool {
+    let mut search = 0usize;
+    while let Some(rel) = text[search..].find("parent") {
+        let i = search + rel;
+        let after = &text[i + "parent".len()..];
+        let after = after.trim_start();
+        if let Some(rest) = after.strip_prefix('=') {
+            let rest = rest.trim_start();
+            if let Some(q) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') {
+                let value = &rest[q.len_utf8()..];
+                if let Some(end) = value.find(q) {
+                    let value = value[..end].trim();
+                    let value = value.strip_prefix("@style/").unwrap_or(value);
+                    if normalize_android_name(value) == canonical_name {
+                        return true;
+                    }
+                }
+            }
+        }
+        search = i + "parent".len();
+    }
+    false
+}
+
 pub fn plan_android_resource_rename(
     idx: &WorkspaceIndex,
     kind: ResourceKind,
@@ -2612,6 +2680,15 @@ pub fn plan_android_resource_rename(
     if new_name == name {
         return Err(format!("Android resource is already named `{name}`"));
     }
+    let canonical_name = normalize_android_name(name);
+    if kind == ResourceKind::Style {
+        if let Some(path) = android_style_parent_conflict(idx, &canonical_name, namespace) {
+            return Err(format!(
+                "Cannot rename Android style `{name}`: it is a parent of a style in {} (rename the child first or update its parent explicitly)",
+                path.display()
+            ));
+        }
+    }
     let entries = collect_android_rename_entries(idx, kind, name, namespace)?;
     if entries.is_empty() {
         return Err(format!(
@@ -2626,7 +2703,7 @@ pub fn plan_android_resource_rename(
         ));
     }
     check_android_rename_collision(idx, kind, namespace, new_name)?;
-    if let Some(path) = android_dynamic_name_usage(idx, name) {
+    if let Some(path) = android_dynamic_name_usage(idx, &canonical_name) {
         return Err(format!(
             "Cannot rename Android resource `{}.{name}`: it is referenced dynamically by getIdentifier in {}",
             kind.as_r_class_name(),
@@ -2674,11 +2751,11 @@ pub fn plan_android_resource_rename(
 
     // Kotlin/Java occurrences resolving to the same (kind, name, namespace): `R.string.foo`,
     // `import pkg.R.string.foo`, `string.foo`, `findViewById(R.id.foo)` style references.
-    if let Some(files) = idx.ident_to_files.get(name) {
+    if let Some(files) = idx.ident_to_files.get(canonical_name.as_str()) {
         for &fid in files {
             let f = idx.file(fid);
             for occ in &f.summary.occurrences {
-                if occ.name != name {
+                if occ.name != canonical_name {
                     continue;
                 }
                 let Some(ResolvedTarget::AndroidResource {
@@ -2691,7 +2768,7 @@ pub fn plan_android_resource_rename(
                 else {
                     continue;
                 };
-                if is_kind || ref_kind != kind || ref_name != name {
+                if is_kind || ref_kind != kind || ref_name != canonical_name {
                     continue;
                 }
                 match (ref_ns.as_deref(), namespace) {
@@ -2846,9 +2923,14 @@ pub fn resolve_android_xml_at(
         .into_iter()
         .map(|m| m.0)
         .collect();
-    let entries =
-        idx.android_res
-            .lookup_with_mode(namespace.as_deref(), kind, &name, &preferred, strict);
+    let lookup_name = normalize_android_name(&name);
+    let entries = idx.android_res.lookup_with_mode(
+        namespace.as_deref(),
+        kind,
+        &lookup_name,
+        &preferred,
+        strict,
+    );
     if entries.is_empty() {
         return None;
     }
@@ -2856,10 +2938,15 @@ pub fn resolve_android_xml_at(
         .first()
         .and_then(|e| e.namespace.clone())
         .or(namespace);
+    // Report the canonical R name (`Theme_Nia`) so R.* and XML reference lookups agree.
+    let canonical_name = entries
+        .first()
+        .map(|e| e.name.clone())
+        .unwrap_or(lookup_name);
     Some(ResolvedTarget::AndroidResource {
         namespace: resolved_ns,
         kind,
-        name,
+        name: canonical_name,
         entries: entries.into_iter().cloned().collect(),
         is_kind: false,
     })
@@ -2916,9 +3003,14 @@ pub fn android_xml_rename_span(
     byte: usize,
 ) -> Option<(TextSpan, String)> {
     let canon = knav_index::canonicalize_best_effort(path);
-    let text = std::fs::read_to_string(&canon).ok()?;
+    let text = idx.path_text(&canon)?;
     let starts = line_starts(&text);
     if let Some(r) = idx.android_res.reference_at(&canon, byte) {
+        // Keep `prepareRename` in lockstep with `plan_android_resource_rename`: never offer
+        // a rename that the planner categorically rejects (file-backed kinds, ids, ...).
+        if !is_stage1_android_rename_kind(r.kind) {
+            return None;
+        }
         let start = r.end_byte.checked_sub(r.name.len())?;
         if start < r.start_byte || byte < r.start_byte || byte > r.end_byte {
             return None;
@@ -2937,6 +3029,9 @@ pub fn android_xml_rename_span(
     }
     for e in idx.android_res.entries.iter() {
         if e.file != canon && e.file != path {
+            continue;
+        }
+        if !is_stage1_android_rename_kind(e.kind) || !is_values_resource_file(&e.file) {
             continue;
         }
         let Some(ns) = e.name_span else {

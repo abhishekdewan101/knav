@@ -205,3 +205,14 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   repos up or flat (detekt 69.97 -> 74.82, metro 79.34 -> 84.99, sqldelight 69.74 -> 72.86).
   Metro had one cold-index noise spike (2915 ms vs a consistent 1930-1980 ms) - the
   absolute gate passed on re-run; noted as measurement noise, not a threshold change.
+
+- 2026-12-10 (iteration 15 DONE, improvements-v18): the loop's cumulative diff
+  (56578ad..main, 46 files / ~19k lines) was reviewed by 4 adversarial lenses. Confirmed
+  findings fixed: interner reclamation P0 (generation-tagged handles, retired allocations
+  never freed), XML rename P0 (overlay-backed cursor/edit ranges) + implicit style parents
+  + dotted refs + prepare/rename parity, argument-type matching P1s (named-arg hints,
+  subtype penalties, nested supertype args, TypeExpr::format), benchmark integrity P1/P2s
+  (perf ratchet on --update + enabled in run-regression, fingerprint-safety, completion
+  recall, invariant coverage, specific synth assertion). Deferred index/cache P2s became
+  issues #221-#223. WORKSPACE_CACHE_VERSION 27. NIA 87.50; all 12 corpus repos + synth
+  pass gate + ratchet (with the perf ratchet enabled).
