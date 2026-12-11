@@ -2841,6 +2841,22 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             ret,
         )
     };
+    let mk_mem_params = |name: &str, ret: &str, params: &[&str]| {
+        BinaryMember::new(
+            name,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            params.iter().map(|p| p.to_string()).collect(),
+            Vec::new(),
+            &[],
+            ret,
+        )
+    };
     let mk_class_ext = |pkg: &str,
                         simple: &str,
                         kind: BinaryClassKind,
@@ -3134,6 +3150,45 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         ]
     };
 
+    let numeric_ops = |ty: &str| {
+        // `.kotlin_builtins` declares the arithmetic/range/compare members on the primitive
+        // value types; no `.class` file carries them (#322).
+        let mut mems = vec![
+            mk_mem_params("plus", ty, &[ty]),
+            mk_mem_params("compareTo", "Int", &[ty]),
+        ];
+        // Widen `Int + Long` to Long, `Int + Double` to Double, ... while keeping the
+        // same-receiver overload first so plain `1 + 2` stays Int.
+        let wider: &[(&str, &str)] = match ty {
+            "Byte" | "Short" | "Int" => &[("Long", "Long"), ("Float", "Float"), ("Double", "Double")],
+            "Long" => &[("Float", "Float"), ("Double", "Double")],
+            "Float" => &[("Double", "Double")],
+            _ => &[],
+        };
+        for &(param, ret) in wider {
+            mems.push(mk_mem_params("plus", ret, &[param]));
+        }
+        let range = match ty {
+            "Long" => Some("LongRange"),
+            "Char" => Some("CharRange"),
+            "ULong" => Some("ULongRange"),
+            "UInt" => Some("UIntRange"),
+            "UByte" => Some("UByteRange"),
+            "UShort" => Some("UShortRange"),
+            "Byte" | "Short" | "Int" => Some("IntRange"),
+            _ => None,
+        };
+        if let Some(range) = range {
+            mems.push(mk_mem_params("rangeTo", range, &[ty]));
+        }
+        mems
+    };
+    let numeric_members = |ty: &str| {
+        let mut mems = numeric_consts(ty);
+        mems.extend(numeric_ops(ty));
+        mems
+    };
+
     let mut out = vec![
         mk_class("kotlin", "Any", BinaryClassKind::Class, any_members),
         mk_class("kotlin", "Unit", BinaryClassKind::Object, vec![]),
@@ -3165,67 +3220,67 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             "kotlin",
             "Byte",
             BinaryClassKind::Class,
-            numeric_consts("Byte"),
+            numeric_members("Byte"),
         ),
         mk_class(
             "kotlin",
             "Short",
             BinaryClassKind::Class,
-            numeric_consts("Short"),
+            numeric_members("Short"),
         ),
         mk_class(
             "kotlin",
             "Int",
             BinaryClassKind::Class,
-            numeric_consts("Int"),
+            numeric_members("Int"),
         ),
         mk_class(
             "kotlin",
             "Long",
             BinaryClassKind::Class,
-            numeric_consts("Long"),
+            numeric_members("Long"),
         ),
         mk_class(
             "kotlin",
             "Float",
             BinaryClassKind::Class,
-            numeric_consts("Float"),
+            numeric_members("Float"),
         ),
         mk_class(
             "kotlin",
             "Double",
             BinaryClassKind::Class,
-            numeric_consts("Double"),
+            numeric_members("Double"),
         ),
         mk_class(
             "kotlin",
             "UByte",
             BinaryClassKind::Class,
-            numeric_consts("UByte"),
+            numeric_members("UByte"),
         ),
         mk_class(
             "kotlin",
             "UShort",
             BinaryClassKind::Class,
-            numeric_consts("UShort"),
+            numeric_members("UShort"),
         ),
         mk_class(
             "kotlin",
             "UInt",
             BinaryClassKind::Class,
-            numeric_consts("UInt"),
+            numeric_members("UInt"),
         ),
         mk_class(
             "kotlin",
             "ULong",
             BinaryClassKind::Class,
-            numeric_consts("ULong"),
+            numeric_members("ULong"),
         ),
         mk_class(
             "kotlin",
             "Char",
             BinaryClassKind::Class,
-            numeric_consts("Char"),
+            numeric_members("Char"),
         ),
         mk_class(
             "kotlin",
@@ -3430,6 +3485,24 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
                 | "kotlin.Double"
         ) {
             cls.super_fqn = Some("kotlin.Number".to_string());
+        }
+        // Primitive value types (signed, unsigned and Char) are Comparable in Kotlin (#322).
+        if matches!(
+            cls.fqn.as_str(),
+            "kotlin.Byte"
+                | "kotlin.Short"
+                | "kotlin.Int"
+                | "kotlin.Long"
+                | "kotlin.Float"
+                | "kotlin.Double"
+                | "kotlin.UByte"
+                | "kotlin.UShort"
+                | "kotlin.UInt"
+                | "kotlin.ULong"
+                | "kotlin.Char"
+        ) && !cls.interfaces.iter().any(|i| i == "kotlin.Comparable")
+        {
+            cls.interfaces.push("kotlin.Comparable".to_string());
         }
     }
 
@@ -4016,6 +4089,41 @@ mod tests {
         assert!(ifaces("kotlin.collections.Set").contains(&"kotlin.collections.Collection"));
         assert!(ifaces("kotlin.collections.MutableSet").contains(&"kotlin.collections.Set"));
         assert!(ifaces("kotlin.collections.MutableMap").contains(&"kotlin.collections.Map"));
+    }
+
+    #[test]
+    fn numeric_builtins_expose_arithmetic_range_and_compare_members() {
+        // #322: `Int.plus`, `Int.rangeTo` and `Int.compareTo` are `.kotlin_builtins` members
+        // that no `.class` file can supply, so the synthetic stubs must declare them.
+        let idx = BinaryIndex::build(&[], None, None);
+        let member = |fqn: &str, name: &str| {
+            idx.lookup_fqn(fqn)
+                .and_then(|c| c.members.iter().find(|m| &*m.name == name))
+                .unwrap_or_else(|| panic!("{fqn}.{name} missing"))
+        };
+        for ty in ["Int", "Long", "Double"] {
+            let cls = idx.lookup_fqn(&format!("kotlin.{ty}")).unwrap();
+            for name in ["plus", "compareTo"] {
+                assert!(
+                    cls.members.iter().any(|m| &*m.name == name),
+                    "kotlin.{ty}.{name} missing"
+                );
+            }
+            assert!(
+                cls.interfaces.iter().any(|i| i == "kotlin.Comparable"),
+                "kotlin.{ty} must implement kotlin.Comparable"
+            );
+        }
+        assert_eq!(member("kotlin.Int", "plus").return_type.as_ref(), "Int");
+        assert_eq!(member("kotlin.Int", "plus").param_types().len(), 1);
+        assert_eq!(member("kotlin.Int", "compareTo").return_type.as_ref(), "Int");
+        assert_eq!(member("kotlin.Int", "rangeTo").return_type.as_ref(), "IntRange");
+        assert_eq!(member("kotlin.Long", "rangeTo").return_type.as_ref(), "LongRange");
+        assert_eq!(
+            idx.lookup_fqn("kotlin.Int").unwrap().super_fqn.as_deref(),
+            Some("kotlin.Number"),
+            "adding Comparable must not replace the Number supertype"
+        );
     }
 
     #[test]
