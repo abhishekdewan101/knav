@@ -1,9 +1,8 @@
 use crate::resolve::{
     ResolveMode, ResolvedTarget, TargetIdentity, collect_receiver_simple_names,
-    enclosing_instance_type_chain, expand_typealias, is_function_type_param_label, is_subtype_of,
-    java_accessor_property_names, property_jvm_names, resolve_at, resolve_at_with_mode,
-    resolve_occurrence_with_mode, resolve_type_target_with_mode, to_java_getter, to_java_is_getter,
-    to_java_setter,
+    enclosing_instance_type_chain, expand_typealias, is_subtype_of, java_accessor_property_names,
+    property_jvm_names, resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode,
+    resolve_type_target_with_mode, to_java_getter, to_java_is_getter, to_java_setter,
 };
 use crate::types::TypeExpr;
 use knav_android::{ResourceEntry, ResourceKind, ResourceReference};
@@ -186,14 +185,6 @@ pub fn find_references(
                     idx,
                     decl.file,
                     bi,
-                    &param_name,
-                    span,
-                    include_declaration,
-                )
-            } else if is_function_type_param_label(idx, decl, &param_name, span) {
-                find_references_for_function_type_param(
-                    idx,
-                    decl.file,
                     &param_name,
                     span,
                     include_declaration,
@@ -575,65 +566,6 @@ fn find_references_for_local(
         }
     }
 
-    out.sort_by(|a, b| {
-        a.path
-            .cmp(&b.path)
-            .then(a.span.start_byte.cmp(&b.span.start_byte))
-    });
-    out.dedup_by(|a, b| a.file_id == b.file_id && a.span == b.span);
-    out
-}
-
-/// Reference family for a function-type parameter label (`(input: String) -> Unit`): the label
-/// declaration itself plus every named-argument occurrence that resolves to the same
-/// `(owner, label span)` identity. Labels are not `LocalBinding`s, so the ordinary local family
-/// cannot see them (#252).
-fn find_references_for_function_type_param(
-    idx: &WorkspaceIndex,
-    owner_file: FileId,
-    name: &str,
-    decl_span: TextSpan,
-    include_declaration: bool,
-) -> Vec<ReferenceLocation> {
-    let f = idx.file(owner_file);
-    let mut out = Vec::new();
-    if include_declaration {
-        out.push(ReferenceLocation {
-            file_id: Some(owner_file),
-            path: f.path.clone(),
-            span: decl_span,
-            is_declaration: true,
-        });
-    }
-    if let Some(files) = idx.ident_to_files.get(name) {
-        let cand_files: Vec<FileId> = files.iter().copied().collect();
-        let named: Vec<ReferenceLocation> = cand_files
-            .par_iter()
-            .flat_map(|&fid| {
-                let cf = idx.file(fid);
-                let mut local = Vec::new();
-                for occ in &cf.summary.occurrences {
-                    if occ.kind != OccKind::NamedArg || occ.name != name {
-                        continue;
-                    }
-                    if matches!(
-                        resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict),
-                        Some(ResolvedTarget::NamedParam { decl, span, .. })
-                            if decl.file == owner_file && span == decl_span
-                    ) {
-                        local.push(ReferenceLocation {
-                            file_id: Some(fid),
-                            path: cf.path.clone(),
-                            span: occ.span,
-                            is_declaration: false,
-                        });
-                    }
-                }
-                local
-            })
-            .collect();
-        out.extend(named);
-    }
     out.sort_by(|a, b| {
         a.path
             .cmp(&b.path)
@@ -2417,21 +2349,10 @@ pub fn can_rename_at(
             name.clone()
         }
         ResolvedTarget::NamedParam {
-            decl, param_name, span,
+            decl, param_name, ..
         } => {
             if idx.file(decl.file).is_external {
                 return Err("Cannot rename external library parameter".to_string());
-            }
-            let has_local = idx
-                .file(decl.file)
-                .summary
-                .locals
-                .iter()
-                .any(|l| l.decl_span == *span);
-            if !has_local && !is_function_type_param_label(idx, *decl, param_name, *span) {
-                return Err(format!(
-                    "Cannot rename `{param_name}`: no reference family is tracked for this parameter"
-                ));
             }
             check_param_overload_collision(idx, *decl, param_name)?;
             param_name.clone()
@@ -3311,8 +3232,6 @@ pub fn plan_rename(
                 .find(|(_, l)| l.decl_span == *span)
             {
                 find_references_for_local(idx, decl.file, bi, param_name, *span, true)
-            } else if is_function_type_param_label(idx, *decl, param_name, *span) {
-                find_references_for_function_type_param(idx, decl.file, param_name, *span, true)
             } else {
                 Vec::new()
             }
