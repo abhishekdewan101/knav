@@ -232,3 +232,9 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   re-record) - issue kept open with evidence. The perf ratchet (enabled this loop) needed
   an absolute noise floor (1 ms latency / 50 ms index) after sub-ms hover jitter failed it;
   measurement fixed, not the factor. Still queued: #229-#233. Baselines re-recorded.
+
+- 2026-12-10 (iteration 18 DONE, improvements-v21): merged #229-#233 (function-typed call
+  results keep their result type, exact-arity subclass shadowing, default-arg overload
+  ties, navigation-expression/non-constructor hints, extension ranking by argument-type
+  match before module distance). NIA 87.52; all 12 corpus repos + synth pass gate +
+  ratchet.
