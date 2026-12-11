@@ -1,3 +1,4 @@
+pub mod folding;
 pub mod uri;
 pub mod utf16;
 
@@ -10,7 +11,8 @@ use knav_resolve::{
     find_references, format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source,
     plan_android_resource_rename, plan_rename, resolve_android_xml_at, resolve_at,
     resolve_type_definition, signature_help_at, type_hierarchy_subtypes, type_hierarchy_supertypes,
-    CompletionKind, ResolvedTarget, SuggestionKind, SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
+    CompletionKind, ResolvedTarget, SemanticTokenSpan, SuggestionKind, SEMANTIC_TOKEN_MODIFIERS,
+    SEMANTIC_TOKEN_TYPES,
 };
 use knav_syntax::{DeclKind, TextSpan};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
@@ -126,6 +128,7 @@ impl LspEngine {
                 retrigger_characters: Some(vec![",".to_string()]),
                 work_done_progress_options: Default::default(),
             }),
+            folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
             code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
                 code_action_kinds: Some(vec![
                     CodeActionKind::QUICKFIX,
@@ -147,7 +150,7 @@ impl LspEngine {
                             .map(|&s| SemanticTokenModifier::new(s))
                             .collect(),
                     },
-                    range: Some(false),
+                    range: Some(true),
                     full: Some(SemanticTokensFullOptions::Bool(true)),
                     work_done_progress_options: Default::default(),
                 }),
@@ -999,60 +1002,67 @@ impl LspEngine {
         Some(actions)
     }
 
+    /// UTF-16 `LineIndex` for `fid`, but only when the file actually contains non-ASCII text
+    /// (pure-ASCII documents are already UTF-16 == UTF-8 and take the O(1) fast path).
+    fn line_index_for(&self, fid: FileId) -> Option<utf16::LineIndex> {
+        let has_non_ascii = self
+            .index
+            .get_file(fid)
+            .map_or(false, |f| f.summary.has_non_ascii);
+        if has_non_ascii {
+            self.index
+                .file_text(fid)
+                .map(|t| utf16::LineIndex::new(t.into_owned()))
+        } else {
+            None
+        }
+    }
+
     pub fn handle_semantic_tokens_full(
         &mut self,
         params: SemanticTokensParams,
     ) -> Option<SemanticTokensResult> {
         let fid = self.resolve_file_id(&params.text_document.uri)?;
         let spans = collect_semantic_tokens(&self.index, fid);
-        let has_non_ascii = self
-            .index
-            .get_file(fid)
-            .map_or(false, |f| f.summary.has_non_ascii);
-        let line_idx = if has_non_ascii {
-            self.index.file_text(fid).map(|t| utf16::LineIndex::new(t.into_owned()))
-        } else {
-            None
-        };
-
-        let mut data: Vec<SemanticToken> = Vec::with_capacity(spans.len());
-        let mut prev_line = 0u32;
-        let mut prev_start = 0u32;
-
-        for tok in spans {
-            let line = tok.span.start_line;
-            let (start_col, end_col) = match line_idx.as_ref() {
-                Some(li) => (
-                    li.utf8_to_utf16(line, tok.span.start_col),
-                    li.utf8_to_utf16(line, tok.span.end_col),
-                ),
-                None => (tok.span.start_col, tok.span.end_col),
-            };
-            let length = end_col.saturating_sub(start_col);
-            if length == 0 {
-                continue;
-            }
-            let delta_line = line.saturating_sub(prev_line);
-            let delta_start = if delta_line == 0 {
-                start_col.saturating_sub(prev_start)
-            } else {
-                start_col
-            };
-            data.push(SemanticToken {
-                delta_line,
-                delta_start,
-                length,
-                token_type: tok.token_type,
-                token_modifiers_bitset: tok.modifiers,
-            });
-            prev_line = line;
-            prev_start = start_col;
-        }
-
+        let line_idx = self.line_index_for(fid);
         Some(SemanticTokensResult::Tokens(SemanticTokens {
+            result_id: None,
+            data: encode_semantic_tokens(spans, line_idx.as_ref()),
+        }))
+    }
+
+    /// `textDocument/semanticTokens/range` (#246): slice the full token stream to the tokens
+    /// overlapping the requested UTF-16 range. Filtering converts the range to UTF-8 columns
+    /// through the same `LineIndex` used for encoding, so emoji/CJK text is never mis-sliced.
+    pub fn handle_semantic_tokens_range(
+        &mut self,
+        params: SemanticTokensRangeParams,
+    ) -> Option<SemanticTokensRangeResult> {
+        let fid = self.resolve_file_id(&params.text_document.uri)?;
+        let spans = collect_semantic_tokens(&self.index, fid);
+        let line_idx = self.line_index_for(fid);
+        let (start_line, start_col) = range_pos_to_utf8(line_idx.as_ref(), params.range.start);
+        let (end_line, end_col) = range_pos_to_utf8(line_idx.as_ref(), params.range.end);
+        let in_range = spans.into_iter().filter(|tok| {
+            let token_start = (tok.span.start_line, tok.span.start_col);
+            let token_end = (tok.span.end_line, tok.span.end_col);
+            // Half-open overlap: token_end > range_start && token_start < range_end.
+            token_end > (start_line, start_col) && token_start < (end_line, end_col)
+        });
+        let data = encode_semantic_tokens(in_range.collect(), line_idx.as_ref());
+        Some(SemanticTokensRangeResult::Tokens(SemanticTokens {
             result_id: None,
             data,
         }))
+    }
+
+    /// `textDocument/foldingRange` (#245): folds derived from the existing CST summary spans
+    /// plus a text scan for comments, raw strings and region markers.
+    pub fn handle_folding_range(&mut self, params: FoldingRangeParams) -> Option<Vec<FoldingRange>> {
+        let fid = self.resolve_file_id(&params.text_document.uri)?;
+        let summary = &self.index.get_file(fid)?.summary;
+        let text = self.index.file_text(fid);
+        Some(folding::folding_ranges(summary, text.as_deref()))
     }
 
     pub fn handle_inlay_hints(&mut self, params: InlayHintParams) -> Option<Vec<InlayHint>> {
@@ -1484,6 +1494,14 @@ pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
             let p = parse_or_err!(SemanticTokensParams);
             ok_resp(id, engine.handle_semantic_tokens_full(p))
         }
+        "textDocument/semanticTokens/range" => {
+            let p = parse_or_err!(SemanticTokensRangeParams);
+            ok_resp(id, engine.handle_semantic_tokens_range(p))
+        }
+        "textDocument/foldingRange" => {
+            let p = parse_or_err!(FoldingRangeParams);
+            ok_resp(id, engine.handle_folding_range(p))
+        }
         other => Response::new_err(
             id,
             ErrorCode::MethodNotFound as i32,
@@ -1536,6 +1554,57 @@ fn apply_content_change(text: &mut String, change: &TextDocumentContentChangeEve
     let end = utf16::position_to_byte_offset(text, range.end.line, range.end.character);
     if start <= end {
         text.replace_range(start..end, &change.text);
+    }
+}
+
+/// Delta-encode sorted, non-overlapping semantic token spans (LSP 3.17 §semanticTokens).
+/// `delta_line`/`delta_start` are relative to `(0, 0)` for the first token, so range
+/// responses stay document-relative exactly like full-document responses.
+fn encode_semantic_tokens(
+    spans: Vec<SemanticTokenSpan>,
+    line_idx: Option<&utf16::LineIndex>,
+) -> Vec<SemanticToken> {
+    let mut data: Vec<SemanticToken> = Vec::with_capacity(spans.len());
+    let mut prev_line = 0u32;
+    let mut prev_start = 0u32;
+
+    for tok in spans {
+        let line = tok.span.start_line;
+        let (start_col, end_col) = match line_idx {
+            Some(li) => (
+                li.utf8_to_utf16(line, tok.span.start_col),
+                li.utf8_to_utf16(line, tok.span.end_col),
+            ),
+            None => (tok.span.start_col, tok.span.end_col),
+        };
+        let length = end_col.saturating_sub(start_col);
+        if length == 0 {
+            continue;
+        }
+        let delta_line = line.saturating_sub(prev_line);
+        let delta_start = if delta_line == 0 {
+            start_col.saturating_sub(prev_start)
+        } else {
+            start_col
+        };
+        data.push(SemanticToken {
+            delta_line,
+            delta_start,
+            length,
+            token_type: tok.token_type,
+            token_modifiers_bitset: tok.modifiers,
+        });
+        prev_line = line;
+        prev_start = start_col;
+    }
+    data
+}
+
+/// Convert an LSP UTF-16 position to the UTF-8 `(line, byte column)` used by `TextSpan`.
+fn range_pos_to_utf8(line_idx: Option<&utf16::LineIndex>, pos: Position) -> (u32, u32) {
+    match line_idx.and_then(|li| li.line(pos.line)) {
+        Some(line) => (pos.line, utf16::utf16_to_utf8_col(line, pos.character)),
+        None => (pos.line, pos.character),
     }
 }
 

@@ -11121,3 +11121,208 @@ fn issue_249_safe_delete_code_action() {
         "referenced declaration must not offer safe delete: {referenced:?}"
     );
 }
+
+/// #245: `textDocument/foldingRange` is advertised and folds imports, multi-line comments,
+/// region markers, type bodies and functions derived from the existing CST summaries.
+#[test]
+fn folding_ranges_imports_comments_regions_types_and_functions() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        kt.join("Folds.kt"),
+        r#"package com.ex
+import a.b.C
+import a.b.D
+import a.b.E
+/* multi-line
+   comment */
+// region Widgets
+class Widget {
+    fun draw() {
+        val x = 1
+    }
+}
+// endregion
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let caps = LspEngine::server_capabilities_json();
+    assert_eq!(
+        caps.get("foldingRangeProvider"),
+        Some(&serde_json::Value::Bool(true)),
+        "foldingRangeProvider must be advertised: {caps}"
+    );
+
+    let p = std::fs::canonicalize(kt.join("Folds.kt")).unwrap();
+    let uri = path_to_uri(&p).unwrap();
+    let resp = dispatch_request(
+        &mut engine,
+        Request {
+            id: RequestId::from(1),
+            method: "textDocument/foldingRange".to_string(),
+            params: serde_json::to_value(FoldingRangeParams {
+                text_document: TextDocumentIdentifier { uri },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .unwrap(),
+        },
+    );
+    let val = resp
+        .response_result
+        .expect("textDocument/foldingRange must be supported");
+    let folds: Vec<FoldingRange> = serde_json::from_value(val).unwrap();
+
+    let has = |start: u32, end: u32, kind: Option<FoldingRangeKind>| {
+        folds
+            .iter()
+            .any(|f| f.start_line == start && f.end_line == end && f.kind == kind)
+    };
+    assert!(
+        has(1, 3, Some(FoldingRangeKind::Imports)),
+        "imports fold missing: {folds:?}"
+    );
+    assert!(
+        has(4, 5, Some(FoldingRangeKind::Comment)),
+        "multi-line comment fold missing: {folds:?}"
+    );
+    assert!(
+        has(6, 12, Some(FoldingRangeKind::Region)),
+        "region fold missing: {folds:?}"
+    );
+    assert!(has(7, 11, None), "class body fold missing: {folds:?}");
+    assert!(has(8, 10, None), "function fold missing: {folds:?}");
+    assert!(
+        folds.iter().all(|f| f.end_line > f.start_line),
+        "empty folds must never be emitted: {folds:?}"
+    );
+}
+
+/// #246: `textDocument/semanticTokens/range` is advertised and slices full tokens through the
+/// UTF-16 line index, keeping `semanticTokens/full` intact.
+#[test]
+fn semantic_tokens_range_slices_full_tokens_with_utf16() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        kt.join("Range.kt"),
+        r#"package com.ex
+class Holder {
+    fun process() {}
+}
+fun run(h: Holder) {
+    val l = "🚀"; h.process()
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let caps = LspEngine::server_capabilities_json();
+    assert_eq!(
+        caps.pointer("/semanticTokensProvider/range"),
+        Some(&serde_json::Value::Bool(true)),
+        "semanticTokensProvider.range must be advertised: {caps}"
+    );
+
+    let p = std::fs::canonicalize(kt.join("Range.kt")).unwrap();
+    let uri = path_to_uri(&p).unwrap();
+    let full = |engine: &mut LspEngine| -> SemanticTokens {
+        let resp = dispatch_request(
+            engine,
+            Request {
+                id: RequestId::from(2),
+                method: "textDocument/semanticTokens/full".to_string(),
+                params: serde_json::to_value(SemanticTokensParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    work_done_progress_params: Default::default(),
+                    partial_result_params: Default::default(),
+                })
+                .unwrap(),
+            },
+        );
+        let val = resp.response_result.expect("semanticTokens/full");
+        match serde_json::from_value::<SemanticTokensResult>(val).unwrap() {
+            SemanticTokensResult::Tokens(t) => t,
+            other => panic!("expected full tokens, got {other:?}"),
+        }
+    };
+    let range = |engine: &mut LspEngine, range: Range| -> SemanticTokens {
+        let resp = dispatch_request(
+            engine,
+            Request {
+                id: RequestId::from(3),
+                method: "textDocument/semanticTokens/range".to_string(),
+                params: serde_json::to_value(SemanticTokensRangeParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    range,
+                    work_done_progress_params: Default::default(),
+                    partial_result_params: Default::default(),
+                })
+                .unwrap(),
+            },
+        );
+        let val = resp.response_result.expect("semanticTokens/range");
+        match serde_json::from_value::<SemanticTokensRangeResult>(val).unwrap() {
+            SemanticTokensRangeResult::Tokens(t) => t,
+            other => panic!("expected range tokens, got {other:?}"),
+        }
+    };
+
+    let full_tokens = full(&mut engine);
+    assert!(!full_tokens.data.is_empty());
+
+    // A range covering the whole file must produce exactly the full token stream.
+    let whole = range(
+        &mut engine,
+        Range::new(Position::new(0, 0), Position::new(6, 0)),
+    );
+    assert_eq!(
+        whole.data, full_tokens.data,
+        "whole-file range must equal the full token stream"
+    );
+
+    // `process` on line 5 starts at UTF-16 column 20 (`🚀` is one char but two UTF-16
+    // units) while its UTF-8 byte column is 22. A one-character range at [20, 21) must
+    // still return it, proving the range is sliced in UTF-16, not raw bytes.
+    let slice = range(
+        &mut engine,
+        Range::new(Position::new(5, 20), Position::new(5, 21)),
+    );
+    assert_eq!(
+        slice.data.len(),
+        1,
+        "expected exactly the overlapping `process` token: {:?}",
+        slice.data
+    );
+    assert_eq!(slice.data[0].delta_line, 5);
+    assert_eq!(slice.data[0].delta_start, 20);
+}
