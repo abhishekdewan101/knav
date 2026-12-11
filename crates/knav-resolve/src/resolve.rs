@@ -673,6 +673,7 @@ fn function_type_param_label_span(
         let after = region[abs + label.len()..].trim_start();
         if after.starts_with(':')
             && !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+            && is_function_type_param_position(region, abs)
         {
             hits.push(abs);
         }
@@ -691,6 +692,114 @@ fn function_type_param_label_span(
         start_col: col,
         end_line: line,
         end_col: col + label.len() as u32,
+    })
+}
+
+/// Is `at` inside the parameter list of a function type, i.e. a `(`...`)` group followed by
+/// `->`? Ordinary declarations (`fun f(input: String)`) and constructor parameters have no
+/// trailing arrow, so their `name:` tokens are never mistaken for function-type labels.
+fn is_function_type_param_position(region: &str, at: usize) -> bool {
+    let bytes = region.as_bytes();
+    let mut depth = 0usize;
+    let mut open = None;
+    for i in (0..at).rev() {
+        match bytes[i] {
+            b')' => depth += 1,
+            b'(' => {
+                if depth == 0 {
+                    open = Some(i);
+                    break;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    let Some(open) = open else { return false };
+    let mut depth = 0usize;
+    for i in open..bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return region[i + 1..].trim_start().starts_with("->");
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Stable identity check for a function-type parameter label declaration: `span` must be the
+/// label `name` of one of `owner`'s function-type annotations (`(name: T) -> R`), including
+/// function-typed local declarations inside `owner`. Shared by reference search, rename and
+/// cursor resolution so all three agree on the family (#252).
+pub(crate) fn is_function_type_param_label(
+    idx: &WorkspaceIndex,
+    owner: DeclId,
+    name: &str,
+    span: TextSpan,
+) -> bool {
+    let d = idx.decl(owner);
+    let mut type_texts: Vec<&str> = Vec::new();
+    type_texts.extend(d.params.iter().filter_map(|p| p.type_ref.as_deref()));
+    if let Some(rt) = d.return_type.as_deref() {
+        type_texts.push(rt);
+    }
+    let f = idx.file(owner.file);
+    type_texts.extend(f.summary.locals.iter().filter_map(|l| l.declared_type.as_deref()));
+    for text in type_texts {
+        if !text.contains("->") {
+            continue;
+        }
+        let ty = TypeExpr::parse(text);
+        let Some(arity) = ty.function_arity() else { continue };
+        for i in 0..arity {
+            if ty.function_param_name(i).as_deref() == Some(name)
+                && function_type_param_label_span(idx, owner, name, i) == Some(span)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Resolve a cursor on a function-type parameter label declaration.
+fn resolve_function_type_param_label_decl(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &IdentOccurrence,
+) -> Option<ResolvedTarget> {
+    if occ.kind != OccKind::SimpleRef || !occ.qualifier_chain.is_empty() {
+        return None;
+    }
+    let owner = DeclId {
+        file: file_id,
+        idx: occ.enclosing_decl?,
+    };
+    // A typealias label is not yet a complete rename family: named-argument sites resolve
+    // through the expanded type to a different owner, so rename would be partial.
+    if idx.decl(owner).kind == DeclKind::TypeAlias {
+        return None;
+    }
+    let text = idx.file_text(file_id)?;
+    let end = occ.span.end_byte as usize;
+    if end > text.len()
+        || !text.is_char_boundary(end)
+        || !text[end..].trim_start().starts_with(':')
+    {
+        return None;
+    }
+    if !is_function_type_param_label(idx, owner, &occ.name, occ.span) {
+        return None;
+    }
+    Some(ResolvedTarget::NamedParam {
+        decl: owner,
+        param_name: occ.name.to_string(),
+        span: occ.span,
     })
 }
 
@@ -2164,6 +2273,13 @@ fn resolve_unqualified_expr_inner(
         if let Some(td) = enclosing_labeled_type_decl(idx, file_id, occ.enclosing_decl, label) {
             return Some(ResolvedTarget::WorkspaceDecl(td));
         }
+    }
+
+    // Function-type parameter label declaration (`(input: String) -> Unit`): a source-level
+    // name with no local binding. Resolve it to the same `(owner, label span)` identity as its
+    // named-argument uses so references and rename see one family (#252).
+    if let Some(target) = resolve_function_type_param_label_decl(idx, file_id, occ) {
+        return Some(target);
     }
 
     // `this(...)` / `super(...)` constructor delegation (#114).
