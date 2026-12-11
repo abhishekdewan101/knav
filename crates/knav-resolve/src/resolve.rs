@@ -1518,6 +1518,18 @@ fn lookup_workspace_file_facade_member(
                 if d.name == member_name {
                     return true;
                 }
+                let did = DeclId {
+                    file: fid,
+                    idx: *i as u32,
+                };
+                // A function-level `@JvmName("x")` is the name Java sees on the facade.
+                if d.kind == DeclKind::Function
+                    && jvm_name_annotations_for(idx, did)
+                        .iter()
+                        .any(|n| n == member_name)
+                {
+                    return true;
+                }
                 if !matches!(d.kind, DeclKind::Property | DeclKind::Field) {
                     return false;
                 }
@@ -1526,10 +1538,6 @@ fn lookup_workspace_file_facade_member(
                 }
                 // `@get:JvmName("x")` / `@JvmName` pinned accessors are visible from Java
                 // under the annotation's name, not the Kotlin property name (#163).
-                let did = DeclId {
-                    file: fid,
-                    idx: *i as u32,
-                };
                 property_jvm_names(idx, did).iter().any(|n| n == member_name)
             })
             .map(|(i, _)| DeclId {

@@ -1179,6 +1179,12 @@ fn reference_search(idx: &WorkspaceIndex, target_decl: DeclId) -> ReferenceSearc
                 search_names.push(n);
             }
         }
+        // #292: Java calls a `@JvmName`-pinned function under the annotation's name.
+        for n in property_jvm_names(idx, target_decl) {
+            if !search_names.contains(&n) {
+                search_names.push(n);
+            }
+        }
     }
     // `super(...)` / `this(...)` constructor delegation keywords are references to the
     // delegated type: `super` resolves to a supertype and `this` to the enclosing type. They
@@ -2513,17 +2519,18 @@ fn java_synthetic_call_site_left_behind(idx: &WorkspaceIndex, did: DeclId) -> Op
     let d = idx.decl(did);
     let family = collect_override_family(idx, did);
     let mut names: Vec<String> = Vec::new();
-    let jvm_names = if matches!(d.kind, DeclKind::Property | DeclKind::Field) {
-        property_jvm_names(idx, did)
-    } else {
-        Vec::new()
-    };
+    let jvm_names = property_jvm_names(idx, did);
     match d.kind {
         DeclKind::Object | DeclKind::CompanionObject => names.push("INSTANCE".to_string()),
         DeclKind::Property | DeclKind::Field => {
             for n in 1..=9 {
                 names.push(format!("component{n}"));
             }
+            names.extend(jvm_names.iter().cloned());
+        }
+        // #292: a function-level `@JvmName` pins the name Java calls; a Kotlin-level rename
+        // never rewrites the annotation, so any Java site under that name blocks rename.
+        DeclKind::Function if !jvm_names.is_empty() => {
             names.extend(jvm_names.iter().cloned());
         }
         _ => return None,
@@ -2867,7 +2874,7 @@ pub fn can_rename_at(
             }
             if let Some(left) = java_synthetic_call_site_left_behind(idx, *did) {
                 return Err(format!(
-                    "Cannot safely rename `{}`: Java call site uses JVM name `{left}` which rename cannot update",
+                    "Cannot safely rename `{}`: Java call site uses @JvmName-pinned name `{left}` which rename cannot update",
                     d.name
                 ));
             }
@@ -5523,4 +5530,42 @@ fun use(cb: Callback) {
             "plan_rename must refuse too"
         );
     }
+
+    /// #292: a Kotlin function pinned with `@JvmName` is called from Java under the pinned
+    /// name. The Java call must resolve to the Kotlin declaration, and rename must refuse
+    /// rather than leave that call site dangling.
+    #[test]
+    fn function_jvm_name_java_call_resolves_and_rename_refuses() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/KotlinUse.kt",
+                "package p\n\n@JvmName(\"renamedFun\")\nfun originalFun(): Int = 1\n",
+            ),
+            (
+                "app/src/main/java/p/CallKt.java",
+                "package p;\n\npublic class CallKt {\n    void use() {\n        int x = KotlinUseKt.renamedFun();\n    }\n}\n",
+            ),
+        ]);
+        let jfid = file_id(&idx, &tmp, "app/src/main/java/p/CallKt.java");
+        let (jl, jc) = occ_pos(&idx, jfid, "renamedFun", None, 0);
+        let target = resolve_at(&idx, jfid, jl, jc).expect("Java call must resolve");
+        match target {
+            ResolvedTarget::WorkspaceDecl(d) => assert_eq!(idx.decl(d).name, "originalFun"),
+            other => panic!("expected originalFun, got {other:?}"),
+        }
+        let kfid = file_id(&idx, &tmp, "app/src/main/kotlin/p/KotlinUse.kt");
+        let (kl, kc) = occ_pos(&idx, kfid, "originalFun", Some(OccKind::DeclName), 0);
+        let refs = find_references(&idx, kfid, kl, kc, false);
+        assert!(
+            refs.iter().any(|r| r.file_id == Some(jfid)),
+            "Java call under the @JvmName-pinned name missing from references: {refs:?}"
+        );
+        let err = can_rename_at(&idx, kfid, kl, kc).unwrap_err();
+        assert!(err.contains("JvmName"), "unexpected refusal: {err}");
+        assert!(
+            plan_rename(&idx, kfid, kl, kc, "newFun").is_err(),
+            "plan_rename must refuse too"
+        );
+    }
+
 }
