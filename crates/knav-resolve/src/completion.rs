@@ -5027,12 +5027,14 @@ fn detect_type_position(
                 b'>' => depth += 1,
                 b'<' => {
                     if depth == 0 {
-                        // Check identifier immediately before `<` starts with uppercase (type name, not `a < b`)
+                        // A `<` adjacent to a callee identifier is a type-argument position even
+                        // for lowercase generic functions (`listOf<`, `mapOf<`). Requiring
+                        // adjacency keeps spaced comparisons (`a < b`) out.
                         let mut k = i;
                         while k > 0 && is_ident_byte(bytes[k - 1]) {
                             k -= 1;
                         }
-                        if k < i && bytes[k].is_ascii_uppercase() {
+                        if k < i {
                             return Some(None);
                         }
                         break;
@@ -6422,6 +6424,32 @@ mod scope_regression_tests {
              }\n",
         );
         assert!(labels.iter().any(|l| l.ends_with("B1")), "{labels:?}");
+    }
+
+    #[test]
+    fn lowercase_generic_callee_opens_a_type_argument_position() {
+        let labels = complete_labels(
+            "package com.app\n\
+             fun f() {\n\
+                 val count = 1\n\
+                 val xs = listOf<|\n\
+             }\n",
+        );
+        assert!(!labels.iter().any(|l| l == "count"), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "Int"), "{labels:?}");
+    }
+
+    #[test]
+    fn second_type_argument_of_lowercase_generic_callee_is_a_type_position() {
+        let labels = complete_labels(
+            "package com.app\n\
+             fun f() {\n\
+                 val count = 1\n\
+                 val m = mapOf<String, |\n\
+             }\n",
+        );
+        assert!(!labels.iter().any(|l| l == "count"), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "Int"), "{labels:?}");
     }
 
     #[test]
