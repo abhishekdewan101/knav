@@ -264,3 +264,8 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   hover/completion/signature help), #248 (workspace symbol Class.member and qualified
   queries), #249 (safe-delete code action). NIA 87.52; all 12 corpus repos + synth pass
   gate + ratchet.
+
+- 2026-12-10 (iteration 21 DONE, improvements-v24): merged #245 (folding ranges from the
+  CST: imports/comments/regions/bodies) and #246 (semantic-token range requests sliced
+  through the UTF-16 line index). The kotlin-lsp parity track is complete (#244-#249 all
+  closed). NIA 87.52; all 12 corpus repos + synth pass gate + ratchet.
