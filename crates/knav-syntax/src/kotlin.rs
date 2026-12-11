@@ -2532,23 +2532,33 @@ impl<'a> KtCtx<'a> {
 
         let mut prefix = Vec::new();
         let last_idx = segs.len().saturating_sub(1);
+        let mut seen_type_segment = false;
         for (i, seg) in segs.into_iter().enumerate() {
             let name = self.text(seg).to_string();
-            // For qualified annotations `@com.ex.MyAnn`, only mark the final segment as AnnotationRef!
-            let seg_kind = if kind == OccKind::AnnotationRef && i < last_idx {
-                OccKind::TypeRef
-            } else {
-                kind
-            };
-            self.occurrences.push(IdentOccurrence {
-                name: (name.clone()).into(),
-                span: self.span(seg),
-                kind: seg_kind,
-                qualifier_chain: (prefix.clone()).into(),
-                enclosing_decl: enclosing,
-                arg_count: None,
-                callee_hint: None,
-            });
+            // #234: a leading lowercase segment of `com.probe.Dog` is a package qualifier, not a
+            // type reference. Like the import extractor, never emit lowercase package prefixes.
+            let is_type_like = name.chars().next().map_or(false, |c| c.is_uppercase());
+            let is_package_segment = i < last_idx && !seen_type_segment && !is_type_like;
+            if is_type_like {
+                seen_type_segment = true;
+            }
+            if !is_package_segment {
+                // For qualified annotations `@com.ex.MyAnn`, only mark the final segment as AnnotationRef!
+                let seg_kind = if kind == OccKind::AnnotationRef && i < last_idx {
+                    OccKind::TypeRef
+                } else {
+                    kind
+                };
+                self.occurrences.push(IdentOccurrence {
+                    name: (name.clone()).into(),
+                    span: self.span(seg),
+                    kind: seg_kind,
+                    qualifier_chain: (prefix.clone()).into(),
+                    enclosing_decl: enclosing,
+                    arg_count: None,
+                    callee_hint: None,
+                });
+            }
             prefix.push(name);
         }
 

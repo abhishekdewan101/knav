@@ -1226,6 +1226,90 @@ class Sub extends Base {
         let summary = crate::java::parse_java(&jv);
         assert_eq!(summary.language, SourceLanguage::Java);
     }
+    /// #234: package qualifier segments of a dotted type name are not type references.
+    #[test]
+    fn issue234_package_segments_of_qualified_types_are_not_type_refs() {
+        let kt = r#"package com.probe
+
+class Dog
+class Outer { class Inner }
+
+fun use() {
+    val pFqn: com.probe.Dog = Dog()
+    val nested: Outer.Inner = Outer.Inner()
+    val gen: kotlin.collections.List<com.probe.Dog> = TODO()
+}
+
+@kotlinx.coroutines.ExperimentalCoroutinesApi
+fun ann() {}
+"#;
+        let p = crate::kotlin::parse_kotlin(kt);
+        let type_refs: Vec<&str> = p
+            .occurrences
+            .iter()
+            .filter(|o| matches!(o.kind, OccKind::TypeRef | OccKind::AnnotationRef))
+            .map(|o| o.name.as_str())
+            .collect();
+        for pkg in ["com", "probe", "kotlin", "collections", "kotlinx", "coroutines"] {
+            assert!(
+                !type_refs.contains(&pkg),
+                "package segment `{pkg}` must not be a type reference: {type_refs:?}"
+            );
+            assert!(
+                !p.occurrences.iter().any(|o| o.name == pkg),
+                "package segment `{pkg}` must not be an occurrence"
+            );
+        }
+        for ty in ["Dog", "Outer", "Inner", "List"] {
+            assert!(
+                type_refs.contains(&ty),
+                "expected TypeRef for {ty}: {type_refs:?}"
+            );
+        }
+        assert!(
+            p.occurrences
+                .iter()
+                .any(|o| o.name == "ExperimentalCoroutinesApi"
+                    && o.kind == OccKind::AnnotationRef),
+            "final annotation segment stays AnnotationRef"
+        );
+        let dog = p
+            .occurrences
+            .iter()
+            .find(|o| o.name == "Dog" && o.kind == OccKind::TypeRef)
+            .expect("Dog TypeRef");
+        assert_eq!(dog.qualifier_chain.join("."), "com.probe");
+    }
+
+    #[test]
+    fn issue234_java_package_segments_of_qualified_types_are_not_type_refs() {
+        let jv = r#"package com.probe;
+public class J {
+    private java.util.ArrayList<Dog> jFqnList;
+    private Outer.Inner nested;
+}
+"#;
+        let p = crate::java::parse_java(jv);
+        let type_refs: Vec<&str> = p
+            .occurrences
+            .iter()
+            .filter(|o| o.kind == OccKind::TypeRef)
+            .map(|o| o.name.as_str())
+            .collect();
+        for pkg in ["java", "util"] {
+            assert!(
+                !type_refs.contains(&pkg),
+                "package segment `{pkg}` must not be a type reference: {type_refs:?}"
+            );
+        }
+        for ty in ["ArrayList", "Dog", "Outer", "Inner"] {
+            assert!(
+                type_refs.contains(&ty),
+                "expected TypeRef for {ty}: {type_refs:?}"
+            );
+        }
+    }
+
     /// Non-ASCII text in an annotation outside a string literal must not panic the @JvmName scan.
     #[test]
     fn non_ascii_annotation_text_does_not_panic() {
