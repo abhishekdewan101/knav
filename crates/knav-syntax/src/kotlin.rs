@@ -465,11 +465,34 @@ impl<'a> KtCtx<'a> {
 
     fn extract_kdoc(&self, node: Node) -> Option<String> {
         let prev = node.prev_sibling()?;
-        if prev.kind() == "multiline_comment" {
-            let txt = self.text(prev);
-            if txt.starts_with("/**") {
-                return Some(clean_kdoc(txt));
+        match prev.kind() {
+            "multiline_comment" => {
+                let txt = self.text(prev);
+                if txt.trim_start().starts_with("/**") {
+                    return Some(clean_kdoc(txt));
+                }
             }
+            "line_comment" => {
+                // Consecutive `///` line KDoc comments (Kotlin's line-based KDoc form).
+                let mut lines = Vec::new();
+                let mut cur = Some(prev);
+                while let Some(n) = cur {
+                    if n.kind() != "line_comment" {
+                        break;
+                    }
+                    let txt = self.text(n).trim();
+                    if !txt.starts_with("///") {
+                        break;
+                    }
+                    lines.push(txt);
+                    cur = n.prev_sibling();
+                }
+                if !lines.is_empty() {
+                    lines.reverse();
+                    return Some(clean_line_kdoc(&lines));
+                }
+            }
+            _ => {}
         }
         None
     }
@@ -3894,18 +3917,45 @@ fn strip_type_args(s: &str) -> String {
 }
 
 fn clean_kdoc(raw: &str) -> String {
-    let inner = raw
-        .trim()
-        .strip_prefix("/**")
-        .unwrap_or(raw)
-        .strip_suffix("*/")
-        .unwrap_or(raw);
-    inner
+    let trimmed = raw.trim();
+    let inner = trimmed.strip_prefix("/**").unwrap_or(trimmed);
+    let inner = inner.strip_suffix("*/").unwrap_or(inner);
+    let mut lines: Vec<String> = inner
         .lines()
-        .map(|l| l.trim().trim_start_matches('*').trim())
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+        .map(|line| {
+            let line = line.trim_end().trim_start();
+            let line = line.strip_prefix('*').unwrap_or(line);
+            // Drop at most one space after the leading `*` so Markdown code blocks keep
+            // their relative indentation.
+            line.strip_prefix(' ').unwrap_or(line).to_string()
+        })
+        .collect();
+    trim_blank_edges(&mut lines);
+    lines.join("\n")
+}
+
+fn clean_line_kdoc(lines: &[&str]) -> String {
+    let mut out: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            let rest = line.strip_prefix("///").unwrap_or(line);
+            rest.strip_prefix(' ')
+                .unwrap_or(rest)
+                .trim_end()
+                .to_string()
+        })
+        .collect();
+    trim_blank_edges(&mut out);
+    out.join("\n")
+}
+
+fn trim_blank_edges(lines: &mut Vec<String>) {
+    while lines.first().is_some_and(|l| l.is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
 }
 
 fn is_kotlin_keyword(s: &str) -> bool {

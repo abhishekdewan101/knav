@@ -458,7 +458,7 @@ fn build_workspace_signature(d: &DeclSummary) -> SignatureItem {
     };
     SignatureItem {
         label,
-        documentation: d.doc.clone(),
+        documentation: d.doc.as_deref().map(crate::hover::format_kdoc_markdown),
         parameters,
         active_parameter: None,
     }

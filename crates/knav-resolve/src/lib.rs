@@ -7546,6 +7546,70 @@ public class User {
         );
     }
 
+    /// #247: hover renders KDoc as Markdown, including block tags and `///` line KDoc.
+    #[test]
+    fn hover_renders_kdoc_as_markdown() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Doc.kt",
+            r#"package p
+
+/**
+ * Adds two numbers.
+ *
+ * See [Math].
+ *
+ * @param a the first number
+ * @param b the second number
+ * @return the sum
+ */
+fun add(a: Int, b: Int): Int = a + b
+
+/// Line KDoc for the demo function.
+///
+/// @param unused nothing
+fun demo() {
+    val total = add(1, 2)
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Doc.kt"))
+            .unwrap();
+        let (line, col) = occ_pos(&idx, fid, "add", Some(knav_syntax::OccKind::Call), None, 0);
+        let hover = hover_at(&idx, fid, line, col).expect("hover on add call");
+        assert!(
+            hover.markdown.contains("Adds two numbers."),
+            "hover must include the KDoc description: {}",
+            hover.markdown
+        );
+        assert!(
+            hover.markdown.contains("See `Math`."),
+            "KDoc [links] must become inline code: {}",
+            hover.markdown
+        );
+        assert!(
+            hover.markdown.contains("**Parameters**")
+                && hover.markdown.contains("- `a`: the first number")
+                && hover.markdown.contains("- `b`: the second number"),
+            "KDoc @param tags must become a Markdown list: {}",
+            hover.markdown
+        );
+        assert!(
+            hover.markdown.contains("**Returns**") && hover.markdown.contains("the sum"),
+            "KDoc @return must become a Markdown section: {}",
+            hover.markdown
+        );
+
+        let (line, col) = occ_pos(&idx, fid, "demo", Some(knav_syntax::OccKind::DeclName), None, 0);
+        let hover = hover_at(&idx, fid, line, col).expect("hover on demo declaration");
+        assert!(
+            hover.markdown.contains("Line KDoc for the demo function.")
+                && hover.markdown.contains("- `unused`: nothing"),
+            "`///` line KDoc must be rendered too: {}",
+            hover.markdown
+        );
+    }
+
     /// #214: class signatures carry the primary constructor parameters (hover + completion detail).
     #[test]
     fn hover_class_shows_primary_constructor_params() {
