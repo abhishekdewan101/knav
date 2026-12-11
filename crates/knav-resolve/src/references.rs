@@ -5567,5 +5567,42 @@ fun use(cb: Callback) {
             "plan_rename must refuse too"
         );
     }
-
+    /// #291: a Java annotation element named argument (`@Ann(count = 2)`) must bind to the
+    /// `@interface` element and join the same reference family as Kotlin named arguments.
+    #[test]
+    fn java_annotation_named_argument_resolves_to_element() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/java/p/Ann.java",
+                "package p;\npublic @interface Ann {\n    int count();\n    String name() default \"\";\n}\n",
+            ),
+            (
+                "app/src/main/java/p/JavaUse.java",
+                "package p;\n@Ann(count = 2, name = \"x\")\npublic class JavaUse {}\n",
+            ),
+            (
+                "app/src/main/kotlin/p/KotlinUse.kt",
+                "package p\n@Ann(count = 3)\nclass KotlinUse\n",
+            ),
+        ]);
+        let jfid = file_id(&idx, &tmp, "app/src/main/java/p/JavaUse.java");
+        let kfid = file_id(&idx, &tmp, "app/src/main/kotlin/p/KotlinUse.kt");
+        let afid = file_id(&idx, &tmp, "app/src/main/java/p/Ann.java");
+        let (jl, jc) = occ_pos(&idx, jfid, "count", None, 0);
+        match resolve_at(&idx, jfid, jl, jc) {
+            Some(ResolvedTarget::WorkspaceDecl(d)) => {
+                assert_eq!(idx.decl(d).name, "count");
+                assert_eq!(idx.decl(d).kind, DeclKind::Function);
+            }
+            other => panic!("Java @Ann(count = 2) must bind to Ann.count, got {other:?}"),
+        }
+        let (al, ac) = occ_pos(&idx, afid, "count", Some(OccKind::DeclName), 0);
+        let refs = find_references(&idx, afid, al, ac, false);
+        for (label, fid) in [("Java", jfid), ("Kotlin", kfid)] {
+            assert!(
+                refs.iter().any(|r| r.file_id == Some(fid)),
+                "{label} annotation use missing from references: {refs:?}"
+            );
+        }
+    }
 }

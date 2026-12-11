@@ -212,6 +212,46 @@ impl<'a> JavaCtx<'a> {
                     });
                 }
             }
+            "element_value_pair" => {
+                // `@Ann(count = 2)`: the element name is a named argument of the annotation,
+                // not a plain identifier reference (#291). The annotation type is the callee.
+                let key = node.child_by_field_name("key");
+                let callee = node
+                    .parent()
+                    .and_then(|args| args.parent())
+                    .filter(|a| matches!(a.kind(), "annotation" | "marker_annotation"))
+                    .and_then(|a| a.child_by_field_name("name"))
+                    .map(|n| self.text(n).to_string());
+                let (callee_hint, callee_qual): (Option<String>, Vec<String>) = match callee {
+                    Some(full) => match full.rsplit_once('.') {
+                        Some((qual, simple)) => (
+                            Some(simple.to_string()),
+                            qual.split('.').map(str::to_string).collect(),
+                        ),
+                        None => (Some(full), Vec::new()),
+                    },
+                    None => (None, Vec::new()),
+                };
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if Some(ch) == key {
+                        let name = self.text(ch);
+                        if !name.is_empty() {
+                            self.occurrences.push(IdentOccurrence {
+                                name: (name.to_string()).into(),
+                                span: self.span(ch),
+                                kind: OccKind::NamedArg,
+                                qualifier_chain: (callee_qual.clone()).into(),
+                                enclosing_decl: enclosing,
+                                arg_count: None,
+                                callee_hint: callee_hint.clone().map(Into::into),
+                            });
+                        }
+                    } else {
+                        self.walk_node(ch, enclosing);
+                    }
+                }
+            }
             "identifier" => {
                 let name = self.text(node);
                 if !name.is_empty() && name != "this" && name != "super" {
