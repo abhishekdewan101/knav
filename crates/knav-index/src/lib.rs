@@ -822,6 +822,7 @@ impl WorkspaceIndex {
                     ctor_params: Vec::new(),
                     type_params: Vec::new(),
                     typealiases: Vec::new(),
+                    value_class_underlying: None,
                     jar_id: knav_binary::BUILTIN_JAR_ID,
                 });
                 synthesized = true;
@@ -965,6 +966,7 @@ impl WorkspaceIndex {
                         ctor_params: Vec::new(),
                         type_params: Vec::new(),
                         typealiases: Vec::new(),
+                        value_class_underlying: None,
                         jar_id: knav_binary::BUILTIN_JAR_ID,
                     });
                     synthesized = true;
@@ -2710,6 +2712,7 @@ fn synthesize_compose_res(
         ctor_params: Vec::new(),
         type_params: Vec::new(),
         typealiases: Vec::new(),
+        value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
     });
 
@@ -2759,6 +2762,7 @@ fn synthesize_compose_res(
             ctor_params: Vec::new(),
             type_params: Vec::new(),
             typealiases: Vec::new(),
+            value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
         });
     }
@@ -2774,6 +2778,7 @@ fn synthesize_compose_res(
         ctor_params: Vec::new(),
         type_params: Vec::new(),
         typealiases: Vec::new(),
+        value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
     });
 }
