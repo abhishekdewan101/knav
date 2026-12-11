@@ -5546,6 +5546,26 @@ fn receiver_type_param_mapping(
     None
 }
 
+/// Structurally unify a declared extension receiver pattern (`Source<T>`, `Box<List<T>>`)
+/// against the actual receiver type, binding the extension's own type parameters.
+fn unify_extension_receiver(
+    pattern: &TypeExpr,
+    actual: &TypeExpr,
+    type_params: &[String],
+    out: &mut Vec<(String, String)>,
+) {
+    if type_params.iter().any(|tp| tp == &pattern.base) && pattern.args.is_empty() {
+        set_type_param_mapping(out, &pattern.base, actual.format());
+        return;
+    }
+    if pattern.args.is_empty() || actual.simple_base() != pattern.simple_base() {
+        return;
+    }
+    for (pa, aa) in pattern.args.iter().zip(actual.args.iter()) {
+        unify_extension_receiver(&TypeExpr::parse(pa), &TypeExpr::parse(aa), type_params, out);
+    }
+}
+
 fn substitute_type_params(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -5576,19 +5596,44 @@ fn substitute_type_params(
     }
     // Generic extension functions bind their OWN type parameters through the receiver type
     // (`fun <K, V> Map<K, V>.firstValue(): V` on `Map<String, Thing>` -> `V = Thing`)!
+    // #333: walk the actual receiver's supertype graph to the declared extension receiver
+    // and unify nested type arguments structurally, so `Source<T>.value()` on
+    // `Impl : Source<Payload>` and `Box<List<T>>.flat()` on `Box<List<Payload>>` both bind `T`.
     if let Some(ref recv_raw) = member.receiver_type {
         let ext_recv = TypeExpr::parse(recv_raw);
-        if ext_recv.simple_base() == recv.simple_base() {
-            for (i, arg) in ext_recv.args.iter().enumerate() {
-                let tp = arg.trim();
-                if member.type_params.iter().any(|p| p == tp) {
-                    if let Some(actual) = recv.args.get(i) {
-                        if !mapping.iter().any(|(k, _)| k == tp) {
-                            mapping.push((tp.to_string(), actual.clone()));
+        let target = resolve_type_target_with_mode(idx, file_id, &ext_recv.base, enclosing, mode);
+        let actual = match target {
+            Some(ResolvedTarget::WorkspaceDecl(target_did))
+                if idx.decl(target_did).kind.is_type() =>
+            {
+                receiver_type_param_mapping(idx, file_id, enclosing, mode, recv, target_did).map(
+                    |m| {
+                        let td = idx.decl(target_did);
+                        let args = td
+                            .type_params
+                            .iter()
+                            .map(|tp| {
+                                m.iter()
+                                    .find(|(k, _)| k == tp)
+                                    .map(|(_, v)| v.clone())
+                                    .unwrap_or_else(|| tp.clone())
+                            })
+                            .collect();
+                        TypeExpr {
+                            base: td.name.clone(),
+                            args,
+                            nullable: false,
+                            is_array: false,
+                            outer_args: Vec::new(),
                         }
-                    }
-                }
+                    },
+                )
             }
+            _ if ext_recv.simple_base() == recv.simple_base() => Some(recv.clone()),
+            _ => None,
+        };
+        if let Some(actual) = actual {
+            unify_extension_receiver(&ext_recv, &actual, &member.type_params, &mut mapping);
         }
     }
     if !mapping.is_empty() {
@@ -11269,5 +11314,49 @@ fun render(x: Widget?) {
         let ty = non_null_smart_cast_type(&idx, &target, occ("it.name")).expect("non-null it");
         assert_eq!(ty.format(), "Widget");
         assert!(!ty.nullable);
+    }
+
+    /// #333: a generic extension's return type must substitute through the receiver's
+    /// supertype graph and into nested type arguments, not only for a base-equal receiver
+    /// with a bare type parameter at the same position.
+    #[test]
+    fn generic_extension_return_type_substitutes_through_supertypes_and_nested_args() {
+        let src = r#"package probe
+class Payload { fun marker(): Int = 1 }
+
+interface Source<T>
+class Impl : Source<Payload>
+fun <T> Source<T>.value(): T = null as T
+fun useSubtype(i: Impl) { i.value().marker() }
+fun useSameBase(s: Source<Payload>) { s.value().marker() }
+
+class Box<T>(val item: T)
+fun <T> Box<List<T>>.flat(): T = null as T
+fun useNested(b: Box<List<Payload>>) { b.flat().marker() }
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/probe/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/probe/A.kt"))
+            .unwrap();
+        let markers: Vec<_> = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "marker" && o.kind == OccKind::MemberCall)
+            .cloned()
+            .collect();
+        assert_eq!(markers.len(), 3, "three `.marker()` call sites");
+        for occ in markers {
+            match resolve_occurrence_with_mode(&idx, fid, &occ, ResolveMode::Strict) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).name, "marker");
+                }
+                other => panic!(
+                    "marker at byte {} must resolve through the generic extension return type, got {other:?}",
+                    occ.span.start_byte
+                ),
+            }
+        }
     }
 }
