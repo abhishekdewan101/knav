@@ -689,7 +689,9 @@ pub fn inlay_hints_with_source(
         if !matches!(occ.kind, OccKind::Call | OccKind::MemberCall) {
             continue;
         }
-        if occ.span.start_line < start_line || occ.span.start_line > end_line {
+        // The callee line may sit above the requested range while its argument list (and
+        // every hint position) is inside it (#365); only skip calls that start after the range.
+        if occ.span.start_line > end_line {
             continue;
         }
         // Locate `(` immediately after call identifier (skipping optional whitespace & `<...>`)
@@ -1421,4 +1423,34 @@ fun useAll() {
             "comparison must not merge the two call arguments: {labels:?}"
         );
     }
+    /// #365: a range starting on the first argument line still yields every hint inside it.
+    #[test]
+    fn multi_line_call_hints_survive_a_range_starting_after_the_callee() {
+        let src = r#"package p
+
+fun multiLine(first: Int, second: Int, third: Int) {}
+
+fun useAll() {
+    multiLine(
+        1,
+        2,
+        3,
+    )
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Multi.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Multi.kt"))
+            .unwrap();
+        let first_arg_line = line_of(src, "        1,");
+        let closing_line = line_of(src, "    )");
+        let hints = inlay_hints_with_source(&idx, fid, src, first_arg_line, closing_line);
+        let labels = param_labels(&hints);
+        assert_eq!(
+            labels,
+            vec!["first =", "second =", "third ="],
+            "multi-line call lost its hints when the range starts after the callee: {labels:?}"
+        );
+    }
+
 }
