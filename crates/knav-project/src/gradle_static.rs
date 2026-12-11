@@ -185,6 +185,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         reverse_dependents: Vec::new(),
         build_scripts,
         version_catalogs: catalog.models.clone(),
+        artifact_resolution: Default::default(),
     })
 }
 

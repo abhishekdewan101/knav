@@ -1,6 +1,8 @@
 use crate::LibraryEntry;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -457,17 +459,218 @@ pub fn maven_local_repository_dir() -> Option<PathBuf> {
     }
 }
 
-pub fn gradle_cache_modules_dir() -> Option<PathBuf> {
-    let base = std::env::var("GRADLE_USER_HOME")
+fn gradle_user_home() -> Option<PathBuf> {
+    std::env::var("GRADLE_USER_HOME")
         .ok()
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var("HOME")
                 .ok()
                 .map(|h| PathBuf::from(h).join(".gradle"))
-        })?;
-    let dir = base.join("caches/modules-2/files-2.1");
+        })
+}
+
+pub fn gradle_cache_modules_dir() -> Option<PathBuf> {
+    let dir = gradle_user_home()?.join("caches/modules-2/files-2.1");
     if dir.is_dir() { Some(dir) } else { None }
+}
+
+/// Filesystem roots consulted when a declared Maven coordinate is resolved.
+///
+/// This is the single description of "where artifacts can come from": the Gradle modules
+/// cache is authoritative, `mavenLocal()` is the fallback, and the Android SDK / JDK /
+/// Gradle distribution API are non-coordinate roots reported for availability only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArtifactRoots {
+    pub android_sdk: Option<PathBuf>,
+    pub jdk_home: Option<PathBuf>,
+    pub gradle_modules: Option<PathBuf>,
+    pub maven_local: Option<PathBuf>,
+    pub gradle_home: Option<PathBuf>,
+}
+
+impl ArtifactRoots {
+    /// Discover the roots for `workspace_root` (or the process defaults when `None`).
+    pub fn discover(workspace_root: Option<&Path>) -> Self {
+        Self {
+            android_sdk: workspace_root.and_then(find_sdk_root),
+            jdk_home: discover_jdk_home(),
+            gradle_modules: gradle_cache_modules_dir(),
+            maven_local: maven_local_repository_dir(),
+            gradle_home: gradle_user_home(),
+        }
+    }
+
+    /// The roots that exist on this machine, in a stable order.
+    pub fn scanned_roots(&self) -> Vec<ScannedRoot> {
+        let mut out = Vec::new();
+        for (name, path) in [
+            ("android_sdk", &self.android_sdk),
+            ("jdk", &self.jdk_home),
+            ("gradle_modules", &self.gradle_modules),
+            ("maven_local", &self.maven_local),
+            ("gradle_home", &self.gradle_home),
+        ] {
+            if let Some(path) = path {
+                out.push(ScannedRoot {
+                    name: name.to_string(),
+                    path: path.clone(),
+                });
+            }
+        }
+        out
+    }
+}
+
+/// One root that was inspected while resolving artifacts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScannedRoot {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// Which artifact root satisfied a coordinate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArtifactRootKind {
+    GradleModules,
+    MavenLocal,
+}
+
+/// Declared/resolved/unresolved coordinates for one artifact root.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactRootReport {
+    pub name: String,
+    pub path: PathBuf,
+    pub declared: usize,
+    pub resolved: usize,
+    pub unresolved: Vec<String>,
+}
+
+/// Availability of declared Maven coordinates for a workspace.
+///
+/// Reported only: it explains missing binary symbols, it never changes which JARs are
+/// selected for the binary index and it is never part of a benchmark score.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactResolution {
+    pub declared: usize,
+    pub resolved: usize,
+    pub unresolved: Vec<String>,
+    #[serde(default)]
+    pub roots: Vec<ArtifactRootReport>,
+    #[serde(default)]
+    pub scanned_roots: Vec<ScannedRoot>,
+}
+
+thread_local! {
+    /// Report from the most recent coordinate resolution on this thread. Discovery runs on
+    /// the caller's thread (never inside the rayon parse), so [`crate::WorkspaceModel::discover`]
+    /// can drain it without racing another workspace.
+    static LAST_ARTIFACT_RESOLUTION: RefCell<Option<ArtifactResolution>> = const { RefCell::new(None) };
+}
+
+fn record_artifact_resolution(report: ArtifactResolution) {
+    LAST_ARTIFACT_RESOLUTION.with(|slot| *slot.borrow_mut() = Some(report));
+}
+
+/// Take the artifact report recorded by the most recent coordinate resolution on this thread.
+///
+/// Drained exactly once by [`crate::WorkspaceModel::discover`] / `discover_static_only`.
+pub fn take_last_artifact_resolution() -> Option<ArtifactResolution> {
+    LAST_ARTIFACT_RESOLUTION.with(|slot| slot.borrow_mut().take())
+}
+
+fn declared_label(group: &str, artifact: &str, version: Option<&str>) -> String {
+    match version {
+        Some(v) => format!("{group}:{artifact}:{v}"),
+        None => format!("{group}:{artifact}"),
+    }
+}
+
+/// Build the report from the declared coordinates and the artifacts that actually resolved.
+///
+/// The Gradle modules cache is authoritative, so the `maven_local` funnel only sees the
+/// coordinates the Gradle cache missed - exactly the lookup order used by resolution.
+fn build_artifact_resolution(
+    coordinates: &[(String, String, Option<String>)],
+    cache_root: Option<&Path>,
+    maven_root: Option<&Path>,
+    resolved_via: &FxHashMap<((String, String), Option<String>), (ArtifactRootKind, String)>,
+) -> ArtifactResolution {
+    let mut declared: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut seen = FxHashSet::default();
+    for (g, a, v) in coordinates {
+        if seen.insert((g.clone(), a.clone(), v.clone())) {
+            declared.push((g.clone(), a.clone(), v.clone()));
+        }
+    }
+
+    let mut gradle = cache_root.map(|path| ArtifactRootReport {
+        name: "gradle_modules".to_string(),
+        path: path.to_path_buf(),
+        declared: declared.len(),
+        ..ArtifactRootReport::default()
+    });
+    let mut maven = maven_root.map(|path| ArtifactRootReport {
+        name: "maven_local".to_string(),
+        path: path.to_path_buf(),
+        ..ArtifactRootReport::default()
+    });
+
+    let mut report = ArtifactResolution::default();
+    let mut missed_gradle: Vec<String> = Vec::new();
+    for (g, a, v) in &declared {
+        let label = declared_label(g, a, v.as_deref());
+        report.declared += 1;
+        match resolved_via.get(&((g.clone(), a.clone()), v.clone())) {
+            Some((ArtifactRootKind::GradleModules, _)) => {
+                report.resolved += 1;
+                if let Some(root) = gradle.as_mut() {
+                    root.resolved += 1;
+                }
+            }
+            Some((ArtifactRootKind::MavenLocal, _)) => {
+                report.resolved += 1;
+                if let Some(root) = gradle.as_mut() {
+                    root.unresolved.push(label.clone());
+                }
+                missed_gradle.push(label);
+                if let Some(root) = maven.as_mut() {
+                    root.resolved += 1;
+                }
+            }
+            None => {
+                report.unresolved.push(label.clone());
+                if let Some(root) = gradle.as_mut() {
+                    root.unresolved.push(label.clone());
+                }
+                missed_gradle.push(label);
+            }
+        }
+    }
+    if let Some(root) = maven.as_mut() {
+        root.declared = missed_gradle.len();
+        root.unresolved = missed_gradle
+            .into_iter()
+            .filter(|label| report.unresolved.contains(label))
+            .collect();
+    }
+    report.roots.extend(gradle);
+    report.roots.extend(maven);
+    report
+}
+
+fn all_unresolved(
+    coordinates: &[(String, String, Option<String>)],
+    roots: &ArtifactRoots,
+) -> ArtifactResolution {
+    let mut report = build_artifact_resolution(
+        coordinates,
+        roots.gradle_modules.as_deref(),
+        roots.maven_local.as_deref(),
+        &FxHashMap::default(),
+    );
+    report.scanned_roots = roots.scanned_roots();
+    report
 }
 
 /// Resolve declared Maven coordinates (`group:artifact:version` or `group:artifact`)
@@ -475,11 +678,19 @@ pub fn gradle_cache_modules_dir() -> Option<PathBuf> {
 pub fn resolve_cached_libraries(
     coordinates: &[(String, String, Option<String>)],
 ) -> Vec<LibraryEntry> {
-    let Some(cache_root) = gradle_cache_modules_dir() else {
+    let roots = ArtifactRoots::discover(None);
+    let Some(cache_root) = roots.gradle_modules.as_deref() else {
+        record_artifact_resolution(all_unresolved(coordinates, &roots));
         return Vec::new();
     };
-    let maven_root = maven_local_repository_dir();
-    resolve_cached_libraries_with_roots(coordinates, &cache_root, maven_root.as_deref())
+    let (out, mut report) = resolve_cached_libraries_with_roots_reporting(
+        coordinates,
+        cache_root,
+        roots.maven_local.as_deref(),
+    );
+    report.scanned_roots = roots.scanned_roots();
+    record_artifact_resolution(report);
+    out
 }
 
 #[cfg(test)]
@@ -490,11 +701,22 @@ fn resolve_cached_libraries_with_root(
     resolve_cached_libraries_with_roots(coordinates, cache_root, None)
 }
 
+#[cfg(test)]
 fn resolve_cached_libraries_with_roots(
     coordinates: &[(String, String, Option<String>)],
     cache_root: &Path,
     maven_root: Option<&Path>,
 ) -> Vec<LibraryEntry> {
+    resolve_cached_libraries_with_roots_reporting(coordinates, cache_root, maven_root).0
+}
+
+/// Resolve coordinates and describe which declared ones were satisfied by which root.
+/// The library selection is identical to [`resolve_cached_libraries_with_roots`].
+fn resolve_cached_libraries_with_roots_reporting(
+    coordinates: &[(String, String, Option<String>)],
+    cache_root: &Path,
+    maven_root: Option<&Path>,
+) -> (Vec<LibraryEntry>, ArtifactResolution) {
     let mut seen_jars = FxHashSet::default();
 
     // Always include core Kotlin / Coroutines / Compose / AndroidX / Test artifacts if cached.
@@ -584,9 +806,23 @@ fn resolve_cached_libraries_with_roots(
         }
     }
 
-    let mut out = resolve_cached_libraries_in(&merged, cache_root, maven_root, &mut seen_jars);
+    let mut resolved_via: FxHashMap<((String, String), Option<String>), (ArtifactRootKind, String)> =
+        FxHashMap::default();
+    let mut out = resolve_cached_libraries_in(
+        &merged,
+        cache_root,
+        maven_root,
+        &mut seen_jars,
+        &mut resolved_via,
+    );
     out.sort_by(|a, b| a.jar_path.cmp(&b.jar_path));
-    out
+    let report = build_artifact_resolution(
+        coordinates,
+        Some(cache_root),
+        maven_root,
+        &resolved_via,
+    );
+    (out, report)
 }
 
 /// Package roots of compiler-plugin APIs in `kotlin-compiler-embeddable` that make the JAR part
@@ -768,17 +1004,21 @@ pub fn resolve_cached_libraries_scoped(
     coordinates: &[(String, String, Option<String>)],
     scopes: &ScopedImportRoots,
 ) -> Vec<LibraryEntry> {
-    let Some(cache_root) = gradle_cache_modules_dir() else {
+    let roots = ArtifactRoots::discover(Some(root));
+    let Some(cache_root) = roots.gradle_modules.as_deref() else {
+        record_artifact_resolution(all_unresolved(coordinates, &roots));
         return Vec::new();
     };
-    let maven_root = maven_local_repository_dir();
-    resolve_cached_libraries_scoped_with_roots(
+    let (out, mut report) = resolve_cached_libraries_scoped_reporting(
         root,
         coordinates,
-        &cache_root,
-        maven_root.as_deref(),
+        cache_root,
+        roots.maven_local.as_deref(),
         scopes,
-    )
+    );
+    report.scanned_roots = roots.scanned_roots();
+    record_artifact_resolution(report);
+    out
 }
 
 #[cfg(test)]
@@ -791,6 +1031,7 @@ fn resolve_cached_libraries_scoped_with_root(
     resolve_cached_libraries_scoped_with_roots(root, coordinates, cache_root, None, scopes)
 }
 
+#[cfg(test)]
 fn resolve_cached_libraries_scoped_with_roots(
     root: &Path,
     coordinates: &[(String, String, Option<String>)],
@@ -798,9 +1039,29 @@ fn resolve_cached_libraries_scoped_with_roots(
     maven_root: Option<&Path>,
     scopes: &ScopedImportRoots,
 ) -> Vec<LibraryEntry> {
-    let mut out = resolve_cached_libraries_with_roots(coordinates, cache_root, maven_root);
+    let (out, mut report) = resolve_cached_libraries_scoped_reporting(
+        root,
+        coordinates,
+        cache_root,
+        maven_root,
+        scopes,
+    );
+    report.scanned_roots = ArtifactRoots::discover(Some(root)).scanned_roots();
+    record_artifact_resolution(report);
+    out
+}
+
+fn resolve_cached_libraries_scoped_reporting(
+    root: &Path,
+    coordinates: &[(String, String, Option<String>)],
+    cache_root: &Path,
+    maven_root: Option<&Path>,
+    scopes: &ScopedImportRoots,
+) -> (Vec<LibraryEntry>, ArtifactResolution) {
+    let (mut out, report) =
+        resolve_cached_libraries_with_roots_reporting(coordinates, cache_root, maven_root);
     if scopes.is_empty() {
-        return out;
+        return (out, report);
     }
     let mut seen: FxHashSet<PathBuf> = out.iter().map(|l| l.jar_path.clone()).collect();
 
@@ -841,7 +1102,7 @@ fn resolve_cached_libraries_scoped_with_roots(
     );
 
     out.sort_by(|a, b| a.jar_path.cmp(&b.jar_path));
-    out
+    (out, report)
 }
 
 fn slash_terminated(prefixes: &[String]) -> Vec<String> {
@@ -1054,6 +1315,7 @@ fn resolve_cached_libraries_in(
     cache_root: &Path,
     maven_root: Option<&Path>,
     seen_jars: &mut FxHashSet<PathBuf>,
+    resolved_via: &mut FxHashMap<((String, String), Option<String>), (ArtifactRootKind, String)>,
 ) -> Vec<LibraryEntry> {
     let mut out = Vec::new();
     // Bound total transitive expansion so a large monorepo can never inflate the binary index
@@ -1088,13 +1350,20 @@ fn resolve_cached_libraries_in(
         };
         'cand_loop: for cand_art in artifact_candidates {
             let artifact_dir = cache_root.join(&group).join(&cand_art);
-            let mut resolved: Option<(String, PathBuf, Option<PathBuf>, PathBuf)> = None;
+            let mut resolved: Option<(String, PathBuf, Option<PathBuf>, PathBuf, ArtifactRootKind)> =
+                None;
             if artifact_dir.is_dir() {
                 for (ver, vdir) in sorted_version_dirs(&artifact_dir, version_opt.as_deref()) {
                     if let Some((bin_path, src_path)) =
                         find_artifact_files(&vdir, &artifact_dir, &ver)
                     {
-                        resolved = Some((ver, bin_path, src_path, vdir));
+                        resolved = Some((
+                            ver,
+                            bin_path,
+                            src_path,
+                            vdir,
+                            ArtifactRootKind::GradleModules,
+                        ));
                         break;
                     }
                 }
@@ -1112,14 +1381,23 @@ fn resolve_cached_libraries_in(
                             if let Some((bin_path, src_path)) =
                                 find_maven_artifact_files(&vdir, &cand_art, &ver)
                             {
-                                resolved = Some((ver, bin_path, src_path, vdir));
+                                resolved = Some((
+                                    ver,
+                                    bin_path,
+                                    src_path,
+                                    vdir,
+                                    ArtifactRootKind::MavenLocal,
+                                ));
                                 break;
                             }
                         }
                     }
                 }
             }
-            if let Some((ver, bin_path, src_path, vdir)) = resolved {
+            if let Some((ver, bin_path, src_path, vdir, root_kind)) = resolved {
+                resolved_via
+                    .entry(((group.clone(), artifact.clone()), version_opt.clone()))
+                    .or_insert((root_kind, format!("{group}:{cand_art}:{ver}")));
                 if seen_jars.insert(bin_path.clone()) {
                     out.push(LibraryEntry {
                         coordinates: Some(format!("{group}:{cand_art}:{ver}")),
@@ -2102,7 +2380,7 @@ mod tests {
             (Some("3.6.1".to_string()), false),
         );
         let mut seen = FxHashSet::default();
-        let libs = resolve_cached_libraries_in(&by_ga, root, None, &mut seen);
+        let libs = resolve_cached_libraries_in(&by_ga, root, None, &mut seen, &mut FxHashMap::default());
         assert_eq!(
             libs.len(),
             2,
@@ -2157,7 +2435,13 @@ mod tests {
             ("com.ex".to_string(), "parent".to_string()),
             (Some("1.0".to_string()), true),
         );
-        let libs = resolve_cached_libraries_in(&by_ga, root, None, &mut FxHashSet::default());
+        let libs = resolve_cached_libraries_in(
+            &by_ga,
+            root,
+            None,
+            &mut FxHashSet::default(),
+            &mut FxHashMap::default(),
+        );
         let coords: Vec<_> = libs.iter().filter_map(|l| l.coordinates.clone()).collect();
         assert!(
             coords.iter().any(|c| c == "com.ex:parent:1.0"),
@@ -2423,6 +2707,124 @@ mod tests {
     }
 
     #[test]
+    fn artifact_report_is_drained_once_per_resolution() {
+        record_artifact_resolution(ArtifactResolution {
+            declared: 1,
+            ..ArtifactResolution::default()
+        });
+        assert_eq!(take_last_artifact_resolution().unwrap().declared, 1);
+        assert!(
+            take_last_artifact_resolution().is_none(),
+            "a report must never leak into the next discovery"
+        );
+    }
+
+    #[test]
+    fn artifact_report_lists_resolved_and_unresolved_declared_coordinates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gradle = tmp.path().join("gradle-cache");
+        std::fs::create_dir_all(&gradle).unwrap();
+        let maven = tmp.path().join("m2/repository");
+        write_zip(
+            &gradle.join("org.example/present/1.0/h1/present-1.0.jar"),
+            &[("org/example/Present.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        let coords = vec![
+            (
+                "org.example".to_string(),
+                "present".to_string(),
+                Some("1.0".to_string()),
+            ),
+            (
+                "org.example".to_string(),
+                "absent".to_string(),
+                Some("2.0".to_string()),
+            ),
+        ];
+
+        let (libs, report) =
+            resolve_cached_libraries_with_roots_reporting(&coords, &gradle, Some(&maven));
+
+        // The diagnostic never changes library selection.
+        let plain = resolve_cached_libraries_with_roots(&coords, &gradle, Some(&maven));
+        let digest = |v: &[LibraryEntry]| {
+            v.iter()
+                .map(|l| (l.coordinates.clone(), l.jar_path.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(digest(&libs), digest(&plain));
+        assert_eq!(libs.len(), 1, "{libs:?}");
+
+        assert_eq!(report.declared, 2);
+        assert_eq!(report.resolved, 1);
+        assert_eq!(report.unresolved, vec!["org.example:absent:2.0".to_string()]);
+
+        let gradle_root = report
+            .roots
+            .iter()
+            .find(|r| r.name == "gradle_modules")
+            .unwrap();
+        assert_eq!(gradle_root.path, gradle);
+        assert_eq!(gradle_root.declared, 2);
+        assert_eq!(gradle_root.resolved, 1);
+        assert_eq!(
+            gradle_root.unresolved,
+            vec!["org.example:absent:2.0".to_string()]
+        );
+
+        let maven_root = report
+            .roots
+            .iter()
+            .find(|r| r.name == "maven_local")
+            .unwrap();
+        assert_eq!(maven_root.path, maven);
+        assert_eq!(maven_root.declared, 1);
+        assert_eq!(maven_root.resolved, 0);
+        assert_eq!(
+            maven_root.unresolved,
+            vec!["org.example:absent:2.0".to_string()]
+        );
+    }
+
+    #[test]
+    fn artifact_report_attributes_maven_local_resolution() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gradle = tmp.path().join("gradle-cache");
+        std::fs::create_dir_all(&gradle).unwrap();
+        let maven = tmp.path().join("m2/repository");
+        write_zip(
+            &maven.join("org.example/frommaven/1.0/frommaven-1.0.jar"),
+            &[("org/example/FromMaven.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        let coords = vec![(
+            "org.example".to_string(),
+            "frommaven".to_string(),
+            Some("1.0".to_string()),
+        )];
+        let (libs, report) =
+            resolve_cached_libraries_with_roots_reporting(&coords, &gradle, Some(&maven));
+        assert_eq!(libs.len(), 1, "{libs:?}");
+        assert_eq!(report.resolved, 1);
+        let gradle_root = report
+            .roots
+            .iter()
+            .find(|r| r.name == "gradle_modules")
+            .unwrap();
+        assert_eq!(gradle_root.resolved, 0);
+        assert_eq!(
+            gradle_root.unresolved,
+            vec!["org.example:frommaven:1.0".to_string()]
+        );
+        let maven_root = report
+            .roots
+            .iter()
+            .find(|r| r.name == "maven_local")
+            .unwrap();
+        assert_eq!(maven_root.resolved, 1);
+        assert!(maven_root.unresolved.is_empty());
+    }
+
+    #[test]
     fn maven_local_repository_supplies_artifacts_missing_from_gradle_cache() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -2537,7 +2939,13 @@ mod tests {
         // Case A: version_opt = None (newest 2.0.0 is pom-only -> falls back to 1.9.0)
         let mut by_ga = FxHashMap::default();
         by_ga.insert(("com.ex".to_string(), "lib".to_string()), (None, false));
-        let libs_none = resolve_cached_libraries_in(&by_ga, root, None, &mut FxHashSet::default());
+        let libs_none = resolve_cached_libraries_in(
+            &by_ga,
+            root,
+            None,
+            &mut FxHashSet::default(),
+            &mut FxHashMap::default(),
+        );
         assert_eq!(libs_none.len(), 1);
         assert_eq!(
             libs_none[0].coordinates.as_deref(),
@@ -2549,7 +2957,13 @@ mod tests {
             ("com.ex".to_string(), "lib".to_string()),
             (Some("2.0.0".to_string()), false),
         );
-        let libs_exact = resolve_cached_libraries_in(&by_ga, root, None, &mut FxHashSet::default());
+        let libs_exact = resolve_cached_libraries_in(
+            &by_ga,
+            root,
+            None,
+            &mut FxHashSet::default(),
+            &mut FxHashMap::default(),
+        );
         assert_eq!(libs_exact.len(), 1);
         assert_eq!(
             libs_exact[0].coordinates.as_deref(),

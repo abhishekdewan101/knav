@@ -245,6 +245,7 @@ pub fn discover_bazel(root: &Path) -> Result<WorkspaceModel> {
         reverse_dependents: Vec::new(),
         build_scripts: Vec::new(),
         version_catalogs: Vec::new(),
+        artifact_resolution: Default::default(),
     })
 }
 

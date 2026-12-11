@@ -341,6 +341,10 @@ pub struct BenchmarkReport {
     #[serde(default)]
     pub rss_mb: Option<f64>,
     pub resolution: ResolutionStats,
+    /// Declared Maven coordinates and where each was satisfied (Gradle cache / mavenLocal).
+    /// Reported only: it is never scored and never changes a bucket rate.
+    #[serde(default)]
+    pub artifact_resolution: knav_project::sdk::ArtifactResolution,
     pub completion: CompletionStats,
     pub definition: LatencySummary,
     pub references: LatencySummary,
@@ -979,6 +983,7 @@ pub fn run_benchmark(
     let rss_mb = current_rss_mb();
 
     let resolution = compute_resolution_stats(&warm_idx);
+    let artifact_resolution = warm_idx.project.artifact_resolution.clone();
     let stats = warm_idx.last_stats.clone();
 
     // ---- sampling (before the index moves into the engine) ----
@@ -1282,6 +1287,7 @@ pub fn run_benchmark(
         warm_index_ms: round2(warm_index_ms),
         rss_mb: rss_mb.map(round2),
         resolution,
+        artifact_resolution,
         completion,
         definition: summarize_latencies(&mut def_times),
         references: summarize_latencies(&mut ref_times),
@@ -2873,6 +2879,12 @@ mod tests {
             warm_index_ms: 1.0,
             rss_mb: Some(1.0),
             resolution,
+            artifact_resolution: knav_project::sdk::ArtifactResolution {
+                declared: 2,
+                resolved: 1,
+                unresolved: vec!["org.example:absent:1.0".into()],
+                ..Default::default()
+            },
             completion: CompletionStats {
                 queries: 1,
                 top1_hits: 1,
@@ -3249,6 +3261,28 @@ mod tests {
             import("com.example.Test", None, false),
         ];
         assert_eq!(missing_dependency_owner(&imports, "Test", &indexed), None);
+    }
+
+    #[test]
+    fn artifact_resolution_is_reported_but_never_scored() {
+        let mut buckets = BucketSet::default();
+        buckets.types = BucketStat {
+            total: 10,
+            resolved: 5,
+            pct: 50.0,
+        };
+        let score = score_from_buckets(&buckets);
+        let artifacts = knav_project::sdk::ArtifactResolution {
+            declared: 2,
+            resolved: 1,
+            unresolved: vec!["org.example:absent:1.0".into()],
+            ..Default::default()
+        };
+        assert_eq!(artifacts.declared - artifacts.resolved, artifacts.unresolved.len());
+        // The diagnostic does not mutate the buckets or the score it explains.
+        assert_eq!(buckets.types.pct, 50.0);
+        assert_eq!(score.knav_score, 50.0);
+        assert_eq!(score.bottleneck_bucket, "types");
     }
 
     #[test]

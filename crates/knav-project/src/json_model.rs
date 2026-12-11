@@ -310,6 +310,7 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
         reverse_dependents: Vec::new(),
         build_scripts: Vec::new(),
         version_catalogs: Vec::new(),
+        artifact_resolution: Default::default(),
     })
 }
 

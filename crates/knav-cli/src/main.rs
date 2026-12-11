@@ -276,6 +276,31 @@ fn main() -> Result<()> {
                         score.knav_score, score.bottleneck_bucket, score.bottleneck
                     );
                 }
+                let artifacts = &idx.project.artifact_resolution;
+                if artifacts.declared > 0 {
+                    println!(
+                        "  Dependencies: declared={}, resolved={}, unresolved={} (reported only, not scored)",
+                        artifacts.declared,
+                        artifacts.resolved,
+                        artifacts.unresolved.len()
+                    );
+                    for root in &artifacts.roots {
+                        println!(
+                            "    {} ({}): declared={}, resolved={}, unresolved={}",
+                            root.name,
+                            root.path.display(),
+                            root.declared,
+                            root.resolved,
+                            root.unresolved.len()
+                        );
+                        for coord in root.unresolved.iter().take(10) {
+                            println!("      missing {coord}");
+                        }
+                        if root.unresolved.len() > 10 {
+                            println!("      ... (+{} more)", root.unresolved.len() - 10);
+                        }
+                    }
+                }
                 println!("  Top unresolved:");
                 for (name, count) in stats.top_unresolved.iter().take(15) {
                     println!("    {name}: {count}");
@@ -406,6 +431,31 @@ fn main() -> Result<()> {
                         by_bucket.join(", "),
                         top.join(", ")
                     );
+                }
+                let artifacts = &report.artifact_resolution;
+                if artifacts.declared > 0 {
+                    println!(
+                        "Artifacts: declared={} resolved={} unresolved={} (reported only, not scored)",
+                        artifacts.declared,
+                        artifacts.resolved,
+                        artifacts.unresolved.len()
+                    );
+                    for root in &artifacts.roots {
+                        println!(
+                            "           {} ({}): declared={} resolved={} unresolved={}",
+                            root.name,
+                            root.path.display(),
+                            root.declared,
+                            root.resolved,
+                            root.unresolved.len()
+                        );
+                        for coord in root.unresolved.iter().take(5) {
+                            println!("             missing {coord}");
+                        }
+                        if root.unresolved.len() > 5 {
+                            println!("             ... (+{} more)", root.unresolved.len() - 5);
+                        }
+                    }
                 }
                 for inv in &report.invariants.invariants {
                     println!(

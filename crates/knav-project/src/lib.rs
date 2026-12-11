@@ -265,6 +265,11 @@ pub struct WorkspaceModel {
     /// Parsed version-catalog accessor trees (`libs.*`), one per `*.versions.toml`.
     #[serde(default)]
     pub version_catalogs: Vec<VersionCatalogModel>,
+    /// Declared Maven coordinates and where each was satisfied (Gradle cache / mavenLocal).
+    /// Reported only (`knav stats`, benchmark dependency section): it never changes which
+    /// JARs are selected for the binary index. `#[serde(default)]` keeps old models loading.
+    #[serde(default)]
+    pub artifact_resolution: sdk::ArtifactResolution,
 }
 
 /// True when the workspace has a Gradle settings file at its root.
@@ -290,6 +295,9 @@ impl WorkspaceModel {
     /// Tier-0 precedence is Gradle settings -> Bazel root -> Gradle walk fallback.
     pub fn discover(root: &Path) -> Result<Self> {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        // Drop any report from an earlier resolution on this thread: only this discovery's
+        // artifact availability may be persisted.
+        let _ = sdk::take_last_artifact_resolution();
         let mut model = if let Some(json_path) = json_model::find_model_json(&root) {
             match json_model::load_model_json(&root, &json_path) {
                 Ok(m) => m,
@@ -298,6 +306,8 @@ impl WorkspaceModel {
         } else {
             discover_tier0(&root)?
         };
+        model.artifact_resolution =
+            sdk::take_last_artifact_resolution().unwrap_or_default();
         model.finalize_graphs();
         Ok(model)
     }
@@ -305,7 +315,10 @@ impl WorkspaceModel {
     /// Force Tier 0 zero-Gradle static discovery (useful for benchmarking and regression tests).
     pub fn discover_static_only(root: &Path) -> Result<Self> {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let _ = sdk::take_last_artifact_resolution();
         let mut model = gradle_static::discover_static(&root)?;
+        model.artifact_resolution =
+            sdk::take_last_artifact_resolution().unwrap_or_default();
         model.finalize_graphs();
         Ok(model)
     }
@@ -477,6 +490,33 @@ mod tests {
             compose_resources_package: None,
             compose_resources_dirs: Vec::new(),
         }
+    }
+
+    /// The artifact report is persisted but optional: an old model without it still loads,
+    /// and a model that carries it round-trips unchanged.
+    #[test]
+    fn artifact_resolution_is_optional_in_persisted_models() {
+        let legacy = r#"{
+            "root": "/tmp/ws",
+            "tier": "StaticZeroGradle",
+            "modules": [],
+            "android_jar": null,
+            "android_sources_dir": null,
+            "jdk_home": null,
+            "global_libraries": []
+        }"#;
+        let mut model: WorkspaceModel = serde_json::from_str(legacy).unwrap();
+        assert_eq!(model.artifact_resolution, sdk::ArtifactResolution::default());
+
+        model.artifact_resolution = sdk::ArtifactResolution {
+            declared: 1,
+            resolved: 0,
+            unresolved: vec!["org.example:absent:1.0".to_string()],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&model).unwrap();
+        let back: WorkspaceModel = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.artifact_resolution, model.artifact_resolution);
     }
 
     /// #122: AGP built-in BuildConfig fields are synthesized even with zero custom fields,
