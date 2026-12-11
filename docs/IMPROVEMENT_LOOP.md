@@ -423,3 +423,8 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   package-private visibility) was merged then REVERTED (0a02701): catchup members 82.82 < 83.17
   (tol 0.25), bisected to 5854362; issue stays open for a narrower redo. An incremental round-2
   sweep filed #343/#344. Gate + 12/12 corpus green.
+
+- 2026-12-11 (iteration 46 DONE, improvements-v48): merged the narrow #342 redo (Java
+  package-private enforced only same-package within a module; catchup members 83.27, ratchet
+  green) and #344 (ViewBinding/Compose Res synthesis reads unsaved XML overlays). WORKSPACE_CACHE
+  version 39 -> 40. Gate + 12/12 corpus green.
