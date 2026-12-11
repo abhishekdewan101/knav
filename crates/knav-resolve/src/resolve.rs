@@ -9258,7 +9258,7 @@ fn hint_type_penalty(
     if param.contains("->") || (param.starts_with('(') && param.contains(')')) {
         return 1;
     }
-    if type_params.iter().any(|t| t == ps) {
+    if type_params.iter().any(|t| t == ps) || is_simple_type_param(ps) {
         return 1;
     }
     let hs = normalize_primitive_type_name(simple_type_name(h));
@@ -9464,6 +9464,7 @@ pub(crate) fn binary_arg_type_penalty(
     };
     let params = m.param_types();
     let names = m.param_names();
+    let type_params: Vec<String> = m.type_params().iter().map(|t| t.to_string()).collect();
     let mut score = 0u32;
     let mut claimed = vec![false; params.len()];
     for hint in hints {
@@ -9478,7 +9479,7 @@ pub(crate) fn binary_arg_type_penalty(
                         Some(&ctx),
                         hint,
                         params.get(pi).map(|p| p.as_ref()).unwrap_or(""),
-                        &[],
+                        &type_params,
                     );
                 }
             }
@@ -9506,7 +9507,7 @@ pub(crate) fn binary_arg_type_penalty(
             if pi == next {
                 next += 1;
             }
-            score += hint_param_penalty(Some(&ctx), hint, &ptypes[pi], &[]);
+            score += hint_param_penalty(Some(&ctx), hint, &ptypes[pi], &type_params);
         }
     }
     score
@@ -10288,6 +10289,41 @@ public class Bar {
                 "FooKt.overload(\"hello\") must bind overload(x: String)"
             ),
             other => panic!("expected the String overload, got {other:?}"),
+        }
+    }
+
+    /// #280: a binary member parameter spelled as a type parameter is generic, not a
+    /// definite mismatch, so it must not lose to a concrete same-arity overload.
+    #[test]
+    fn binary_type_parameter_parameter_is_not_a_mismatch() {
+        let src = r#"package p
+
+fun use(b: Box) {
+    b.get("s")
+}
+"#;
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let concrete = mk_binary_member("get", true, None, &[("x", "Int")], &[], "Unit");
+        let generic = mk_binary_member("get", true, None, &[("x", "T")], &[], "Unit")
+            .with_type_params(&["T".to_string()]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "p.Box",
+                BinaryClassKind::Class,
+                vec![concrete, generic],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ(&idx, fid, "get", OccKind::MemberCall) {
+            Some(ResolvedTarget::BinarySymbol { member_index, .. }) => assert_eq!(
+                member_index,
+                Some(1),
+                "get(x: T) must outrank get(x: Int) for a String argument"
+            ),
+            other => panic!("expected the generic binary member, got {other:?}"),
         }
     }
 }
