@@ -862,6 +862,7 @@ mod tests {
             ctor_params: vec![],
             type_params: vec![],
             typealiases: vec![],
+            value_class_underlying: None,
             jar_id: 0,
         };
         assert!(binary_member_declares_param(&cls, Some("substring"), "startIndex"));
