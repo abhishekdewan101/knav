@@ -4140,6 +4140,15 @@ fn infer_root_segment_type(
         if let Some(enc) = enclosing_labeled_type_decl(idx, file_id, enclosing, label) {
             return Some((TypeExpr::parse(&idx.decl(enc).fqn), false));
         }
+        // `this@parZip` inside `parZip { ... }`: the label is the lambda's implicit label
+        // (its callee name), so resolve to that lambda's receiver type (#312).
+        if let Some(recv) =
+            enclosing_labeled_lambda_receiver_types(idx, file_id, enclosing, at_byte, mode, label)
+                .into_iter()
+                .next()
+        {
+            return Some((recv, false));
+        }
         return None;
     }
     if seg == "super" {
@@ -7447,6 +7456,37 @@ pub(crate) fn enclosing_lambda_receiver_types(
     at_byte: Option<u32>,
     mode: ResolveMode,
 ) -> Vec<TypeExpr> {
+    enclosing_lambda_receiver_types_matching(idx, file_id, from_enclosing, at_byte, mode, None)
+}
+
+/// Receiver types of enclosing lambdas whose implicit label (the callee name) is `label`,
+/// innermost first. `this@parZip` inside `parZip { ... }` is the lambda's receiver (#312).
+fn enclosing_labeled_lambda_receiver_types(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    from_enclosing: Option<u32>,
+    at_byte: u32,
+    mode: ResolveMode,
+    label: &str,
+) -> Vec<TypeExpr> {
+    enclosing_lambda_receiver_types_matching(
+        idx,
+        file_id,
+        from_enclosing,
+        Some(at_byte),
+        mode,
+        Some(label),
+    )
+}
+
+fn enclosing_lambda_receiver_types_matching(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    from_enclosing: Option<u32>,
+    at_byte: Option<u32>,
+    mode: ResolveMode,
+    label_filter: Option<&str>,
+) -> Vec<TypeExpr> {
     use std::cell::Cell;
     thread_local! {
         static IN_LAMBDA_RECEIVER_SCOPES: Cell<bool> = const { Cell::new(false) };
@@ -7512,6 +7552,13 @@ pub(crate) fn enclosing_lambda_receiver_types(
                 }
                 _ => continue,
             };
+            if let Some(label) = label_filter {
+                match &scope {
+                    LambdaScope::Call { chain, .. }
+                        if chain.last().map(|s| s.as_str()) == Some(label) => {}
+                    _ => continue,
+                }
+            }
             let same = |other: &LambdaScope| match (other, &scope) {
                 (
                     LambdaScope::Call {
@@ -10344,6 +10391,33 @@ fun use(flag: Boolean) {
             }
         }
     }
+
+    /// #312: `this@label` inside a lambda resolves to the lambda's receiver when the label is
+    /// the callee name (the lambda's implicit label).
+    #[test]
+    fn labeled_this_resolves_to_lambda_receiver() {
+        let src = r#"package probe
+
+interface CoroutineScope { fun launch(): Int }
+
+inline fun parZip(block: CoroutineScope.() -> Int): Int = block()
+
+fun use(): Int = parZip { this@parZip.launch() }
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/probe/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/probe/A.kt"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "launch", OccKind::MemberCall) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "launch");
+                let parent = idx.decl(did).parent_idx.unwrap();
+                assert_eq!(idx.decl(DeclId { file: fid, idx: parent }).name, "CoroutineScope");
+            }
+            other => panic!("this@parZip.launch must resolve on CoroutineScope, got {other:?}"),
+        }
+    }
+
     /// #283: a non-public `@Metadata` constructor is not offered for display, but its named
     /// parameters must still resolve at call sites that legally reach it (friend paths,
     /// same-module `internal`, `super(...)`).
