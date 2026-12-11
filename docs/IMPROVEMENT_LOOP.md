@@ -179,3 +179,13 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   typealias receivers, KMP source-set ranking) and #122/#123/#154/#200 (AGP built-in
   BuildConfig fields, Groovy space-form DSL, map-put/named-arg fields, buildFeatures from
   applied scripts/convention plugins). Baselines re-recorded (only within-tolerance noise).
+
+- 2026-12-10 (iteration 12 DONE, improvements-v15): merged #201/#202 (fraction values,
+  complete R kind list), #195 (JDK classpath from jmods/rt.jar with a filtered subset),
+  #212 (refcounted, chunked symbol/qualifier interners with reclamation on file removal).
+  #174 (extension receiver scope) was REVERTED (a7135f0): it restored the out-of-scope
+  rejection but dropped NIA calls 88.10 -> 86.65 (46 calls), so it needs a narrower rule.
+  Bisect method this wave: revert one commit at a time on a scratch state, rebuild, run the
+  NIA ratchet, then `git reset --hard` back. Also: after a wave, `cargo clean` (full) is
+  the only reliable cure for shared-target poisoning - `cargo clean -p` missed a release
+  rlib variant.
