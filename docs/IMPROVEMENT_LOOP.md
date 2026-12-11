@@ -329,3 +329,8 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   for full and incremental symbol indexing) and #285 (re-synthesize the Android/Compose/ViewBinding
   binary surface on incremental XML updates) in 8aadf81/ab9df1d. Hover and KMP/Java sweeps filed
   #287-#293. Gate + 12/12 corpus green (NIA warm now 157 ms after the startup perf work).
+
+- 2026-12-11 (iteration 31 DONE, improvements-v34): merged #287-#290 (generic property hover
+  declares type params, vararg/default markers kept, inlay hints after a non-final vararg, hints
+  through invoke/function-typed values) and #293 (typealias supertype generic substitution).
+  Gate + 12/12 corpus green (NIA warm 154 ms).
