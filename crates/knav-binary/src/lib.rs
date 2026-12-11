@@ -2852,7 +2852,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             ret,
         )
     };
-    let mk_mem_params = |name: &str, ret: &str, params: &[&str]| {
+    let mk_mem_params = |name: &str, ret: &str, params: &[(&str, &str)]| {
         BinaryMember::new(
             name,
             true,
@@ -2862,8 +2862,8 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             false,
             false,
             None,
-            params.iter().map(|p| p.to_string()).collect(),
-            Vec::new(),
+            params.iter().map(|(_, t)| t.to_string()).collect(),
+            params.iter().map(|(n, _)| n.to_string()).collect(),
             &[],
             ret,
         )
@@ -2984,8 +2984,8 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
                 mk_mem("size", false, "Int"),
                 mk_mem("isEmpty", true, "Boolean"),
                 mk_mem("isNotEmpty", true, "Boolean"),
-                mk_mem("contains", true, "Boolean"),
-                mk_mem("containsAll", true, "Boolean"),
+                mk_mem_params("contains", "Boolean", &[("element", "Any?")]),
+                mk_mem_params("containsAll", "Boolean", &[("elements", "Collection<Any?>")]),
                 mk_mem("orEmpty", true, "Collection"),
             ])
             .collect(),
@@ -2996,14 +2996,14 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             .iter()
             .cloned()
             .chain(vec![
-                mk_mem("get", true, "Any"),
-                mk_mem("getOrNull", true, "Any?"),
-                mk_mem("getOrElse", true, "Any"),
-                mk_mem("lastIndexOf", true, "Int"),
-                mk_mem("subList", true, "List"),
+                mk_mem_params("get", "Any", &[("index", "Int")]),
+                mk_mem_params("getOrNull", "Any?", &[("index", "Int")]),
+                mk_mem_params("getOrElse", "Any", &[("index", "Int"), ("defaultValue", "() -> Any")]),
+                mk_mem_params("lastIndexOf", "Int", &[("element", "Any?")]),
+                mk_mem_params("subList", "List", &[("fromIndex", "Int"), ("toIndex", "Int")]),
                 mk_mem("listIterator", true, "ListIterator"),
                 mk_mem("asReversed", true, "List"),
-                mk_mem("binarySearch", true, "Int"),
+                mk_mem_params("binarySearch", "Int", &[("element", "Any?")]),
             ])
             .collect(),
     );
@@ -3013,13 +3013,13 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             .iter()
             .cloned()
             .chain(vec![
-                mk_mem("add", true, "Boolean"),
-                mk_mem("addAll", true, "Boolean"),
-                mk_mem("remove", true, "Boolean"),
-                mk_mem("removeAt", true, "Any"),
-                mk_mem("removeAll", true, "Boolean"),
-                mk_mem("retainAll", true, "Boolean"),
-                mk_mem("set", true, "Any"),
+                mk_mem_params("add", "Boolean", &[("element", "Any")]),
+                mk_mem_params("addAll", "Boolean", &[("elements", "Collection<Any>")]),
+                mk_mem_params("remove", "Boolean", &[("element", "Any")]),
+                mk_mem_params("removeAt", "Any", &[("index", "Int")]),
+                mk_mem_params("removeAll", "Boolean", &[("elements", "Collection<Any>")]),
+                mk_mem_params("retainAll", "Boolean", &[("elements", "Collection<Any>")]),
+                mk_mem_params("set", "Any", &[("index", "Int"), ("element", "Any")]),
                 mk_mem("clear", true, "Unit"),
                 mk_mem("sort", true, "Unit"),
                 mk_mem("shuffle", true, "Unit"),
@@ -3052,11 +3052,11 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         mk_mem("keys", false, "Set"),
         mk_mem("values", false, "Collection"),
         mk_mem("entries", false, "Set"),
-        mk_mem("get", true, "Any?"),
-        mk_mem("getOrDefault", true, "Any?"),
-        mk_mem("getOrElse", true, "Any"),
-        mk_mem("containsKey", true, "Boolean"),
-        mk_mem("containsValue", true, "Boolean"),
+        mk_mem_params("get", "Any?", &[("key", "Any")]),
+        mk_mem_params("getOrDefault", "Any?", &[("key", "Any"), ("defaultValue", "Any?")]),
+        mk_mem_params("getOrElse", "Any", &[("key", "Any"), ("defaultValue", "() -> Any")]),
+        mk_mem_params("containsKey", "Boolean", &[("key", "Any")]),
+        mk_mem_params("containsValue", "Boolean", &[("value", "Any?")]),
         mk_mem("isEmpty", true, "Boolean"),
         mk_mem("isNotEmpty", true, "Boolean"),
         mk_mem("forEach", true, "Unit"),
@@ -3073,13 +3073,13 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             .iter()
             .cloned()
             .chain(vec![
-                mk_mem("put", true, "Any?"),
-                mk_mem("putAll", true, "Unit"),
-                mk_mem("putIfAbsent", true, "Any?"),
-                mk_mem("remove", true, "Any?"),
+                mk_mem_params("put", "Any?", &[("key", "Any"), ("value", "Any")]),
+                mk_mem_params("putAll", "Unit", &[("from", "Map<Any, Any>")]),
+                mk_mem_params("putIfAbsent", "Any?", &[("key", "Any"), ("value", "Any")]),
+                mk_mem_params("remove", "Any?", &[("key", "Any")]),
                 mk_mem("clear", true, "Unit"),
-                mk_mem("getOrPut", true, "Any"),
-                mk_mem("replace", true, "Any?"),
+                mk_mem_params("getOrPut", "Any", &[("key", "Any"), ("defaultValue", "() -> Any")]),
+                mk_mem_params("replace", "Any?", &[("key", "Any"), ("value", "Any")]),
             ])
             .collect(),
     );
@@ -3089,9 +3089,9 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             .iter()
             .cloned()
             .chain(vec![
-                mk_mem("get", true, "Any"),
-                mk_mem("set", true, "Unit"),
-                mk_mem("indexOf", true, "Int"),
+                mk_mem_params("get", "Any", &[("index", "Int")]),
+                mk_mem_params("set", "Unit", &[("index", "Int"), ("element", "Any")]),
+                mk_mem_params("indexOf", "Int", &[("element", "Any")]),
                 mk_mem("contentToString", true, "String"),
             ])
             .collect(),
@@ -3106,16 +3106,16 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         mk_mem("trim", true, "String"),
         mk_mem("lowercase", true, "String"),
         mk_mem("uppercase", true, "String"),
-        mk_mem("split", true, "List<String>"),
-        mk_mem("contains", true, "Boolean"),
-        mk_mem("startsWith", true, "Boolean"),
-        mk_mem("endsWith", true, "Boolean"),
-        mk_mem("replace", true, "String"),
-        mk_mem("substring", true, "String"),
-        mk_mem_params("get", "Char", &["Int"]),
-        mk_mem_params("plus", "String", &["Any?"]),
-        mk_mem_params("subSequence", "CharSequence", &["Int", "Int"]),
-        mk_mem_params("compareTo", "Int", &["String"]),
+        mk_mem_params("split", "List<String>", &[("delimiters", "String")]),
+        mk_mem_params("contains", "Boolean", &[("other", "CharSequence")]),
+        mk_mem_params("startsWith", "Boolean", &[("prefix", "String")]),
+        mk_mem_params("endsWith", "Boolean", &[("suffix", "String")]),
+        mk_mem_params("replace", "String", &[("oldValue", "String"), ("newValue", "String")]),
+        mk_mem_params("substring", "String", &[("startIndex", "Int"), ("endIndex", "Int")]),
+        mk_mem_params("get", "Char", &[("index", "Int")]),
+        mk_mem_params("plus", "String", &[("other", "Any?")]),
+        mk_mem_params("subSequence", "CharSequence", &[("startIndex", "Int"), ("endIndex", "Int")]),
+        mk_mem_params("compareTo", "Int", &[("other", "String")]),
         BinaryMember::new(
             "format",
             true,
@@ -3169,8 +3169,8 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         // `.kotlin_builtins` declares the arithmetic/range/compare members on the primitive
         // value types; no `.class` file carries them (#322).
         let mut mems = vec![
-            mk_mem_params("plus", ty, &[ty]),
-            mk_mem_params("compareTo", "Int", &[ty]),
+            mk_mem_params("plus", ty, &[("other", ty)]),
+            mk_mem_params("compareTo", "Int", &[("other", ty)]),
         ];
         // Widen `Int + Long` to Long, `Int + Double` to Double, ... while keeping the
         // same-receiver overload first so plain `1 + 2` stays Int.
@@ -3181,7 +3181,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             _ => &[],
         };
         for &(param, ret) in wider {
-            mems.push(mk_mem_params("plus", ret, &[param]));
+            mems.push(mk_mem_params("plus", ret, &[("other", param)]));
         }
         let range = match ty {
             "Long" => Some("LongRange"),
@@ -3194,7 +3194,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             _ => None,
         };
         if let Some(range) = range {
-            mems.push(mk_mem_params("rangeTo", range, &[ty]));
+            mems.push(mk_mem_params("rangeTo", range, &[("other", ty)]));
         }
         mems
     };
@@ -4343,13 +4343,11 @@ mod tests {
                 .map(|m| m.param_names())
                 .collect::<Vec<_>>()
         );
-        assert!(
-            !substrings[0]
-                .param_names()
-                .iter()
-                .any(|n| matches!(&**n, "beginIndex" | "endIndex")),
+        assert_eq!(
+            &*substrings[0].param_names()[0],
+            "startIndex",
             "the JDK substring(beginIndex, endIndex) signature must not replace the Kotlin\
-             placeholder, or `substring(startIndex = ..., endIndex = ...)` stops binding: {:?}",
+             placeholder, or `substring(startIndex = ...)` stops binding: {:?}",
             substrings[0].param_names()
         );
         assert!(
@@ -4641,6 +4639,33 @@ mod tests {
         );
         assert!(has("kotlin.collections.Map.Entry", "key"));
         assert!(has("kotlin.collections.Map.Entry", "value"));
+    }
+
+    /// #371: synthetic builtin members must declare parameter names, otherwise named
+    /// arguments (`l.removeAt(index = 0)`) have nothing to bind to.
+    #[test]
+    fn builtin_members_declare_parameter_names() {
+        let idx = BinaryIndex::build(&[], None, None);
+        let param_names = |fqn: &str, name: &str| -> Vec<String> {
+            idx.lookup_fqn(fqn)
+                .and_then(|c| c.members.iter().find(|m| &*m.name == name))
+                .map(|m| m.param_names().iter().map(|n| n.to_string()).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            param_names("kotlin.collections.MutableList", "removeAt"),
+            ["index"]
+        );
+        assert_eq!(
+            param_names("kotlin.collections.List", "subList"),
+            ["fromIndex", "toIndex"]
+        );
+        assert_eq!(
+            param_names("kotlin.collections.Map", "getOrDefault"),
+            ["key", "defaultValue"]
+        );
+        assert_eq!(param_names("kotlin.String", "substring")[0], "startIndex");
+        assert_eq!(param_names("kotlin.String", "get"), ["index"]);
     }
 
     #[test]

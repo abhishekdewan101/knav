@@ -10363,4 +10363,53 @@ fun cases() {
         }
     }
 
+    /// #371: synthetic Kotlin builtin members must declare parameter names so named
+    /// arguments on stdlib members resolve instead of falling through to nothing.
+    #[test]
+    fn builtin_stdlib_member_named_arguments_resolve() {
+        let src = r#"package p
+
+fun cases(l: MutableList<String>, s: String, m: MutableMap<String, Int>) {
+    l.removeAt(index = 0)
+    l.subList(fromIndex = 0, toIndex = 1)
+    m.getOrDefault(key = "k", defaultValue = 1)
+    s.substring(startIndex = 1)
+}
+"#;
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let builtins = knav_binary::BinaryIndex::build(&[], None, None);
+        add_binary_classes(&mut idx, builtins.classes);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let named: Vec<_> = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.kind == knav_syntax::OccKind::NamedArg)
+            .cloned()
+            .collect();
+        let expected = [
+            "removeAt",
+            "subList",
+            "subList",
+            "getOrDefault",
+            "getOrDefault",
+            "substring",
+        ];
+        assert_eq!(named.len(), expected.len(), "named arguments: {named:?}");
+        for (occ, member) in named.iter().zip(expected) {
+            match resolve_occurrence_with_mode(&idx, fid, occ, ResolveMode::Strict) {
+                Some(ResolvedTarget::BinarySymbol { member_name, .. }) => assert_eq!(
+                    member_name.as_deref(),
+                    Some(member),
+                    "{} = ... must bind {member}",
+                    occ.name
+                ),
+                other => panic!("{} = ... expected {member}, got {other:?}", occ.name),
+            }
+        }
+    }
+
 }
