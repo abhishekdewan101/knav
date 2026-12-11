@@ -10374,6 +10374,75 @@ fun use(): Int = parZip { this@parZip.launch() }
         }
     }
 
+    /// #314: `if` / `when` / `try` initializers keep their type when every branch agrees.
+    #[test]
+    fn branch_expression_initializers_infer_local_type() {
+        let src = r#"package probe
+
+class Loaded(val payload: String)
+
+fun use(flag: Boolean) {
+    val x = if (flag) Loaded("a") else Loaded("b")
+    x.payload.length
+
+    val y = when (flag) {
+        true -> Loaded("a")
+        false -> Loaded("b")
+    }
+    y.payload.length
+
+    val z = try { Loaded("a") } catch (e: Exception) { Loaded("b") }
+    z.payload.length
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/probe/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/probe/A.kt"))
+            .unwrap();
+        let uses: Vec<_> = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "payload" && o.kind == OccKind::MemberAccess)
+            .cloned()
+            .collect();
+        assert_eq!(uses.len(), 3, "expected x/y/z payload accesses, got {uses:?}");
+        for occ in uses {
+            match resolve_occurrence_with_mode(&idx, fid, &occ, ResolveMode::Strict) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).name, "payload");
+                }
+                other => panic!("payload at {:?}: expected Loaded.payload, got {other:?}", occ.span),
+            }
+        }
+    }
+
+    /// Safety counterpart of #314: agreeing *literal* branches stay untyped, so Strict mode
+    /// never binds an arbitrary same-name extension on the receiver
+    /// (`pkg_strict_extension_lookup_guards_when_receiver_inference_fails`).
+    #[test]
+    fn literal_branch_initializers_stay_unknown_for_strict_extensions() {
+        let src = r#"package probe
+
+fun Int.only(): Int = this
+fun String.only(): Int = length
+
+fun useOnly(cond: Boolean) {
+    val x = if (cond) "a" else "b"
+    x.only()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/probe/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/probe/A.kt"))
+            .unwrap();
+        assert!(
+            resolve_first_occ_strict(&idx, fid, "only", OccKind::MemberCall).is_none(),
+            "literal branch receiver must stay unknown in Strict mode"
+        );
+    }
+
     /// #283: a non-public `@Metadata` constructor is not offered for display, but its named
     /// parameters must still resolve at call sites that legally reach it (friend paths,
     /// same-module `internal`, `super(...)`).
