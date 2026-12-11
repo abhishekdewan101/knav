@@ -1865,6 +1865,72 @@ enum class Size(val dp: Int) {
         );
     }
 
+    /// #252: function-type parameter labels (`(input: String) -> Unit`) form a reference family
+    /// of their own: the label declaration plus every named-argument call site. `prepareRename`
+    /// and `rename` must agree, from either end of the family.
+    #[test]
+    fn function_type_parameter_labels_have_a_reference_family() {
+        let source = r#"package p
+
+fun use(block: (input: String) -> Unit) {
+    block(input = "hello")
+}
+
+val callback: (name: String, count: Int) -> Unit = { _, _ -> }
+
+fun call() {
+    callback(count = 1, name = "x")
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", source)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+
+        let assert_family = |label: &str, label_line: u32, arg_line: u32| {
+            let (ll, lc) = occ_pos(&idx, fid, label, Some(knav_syntax::OccKind::SimpleRef), None, 0);
+            let (al, ac) = occ_pos(&idx, fid, label, Some(knav_syntax::OccKind::NamedArg), None, 0);
+            assert_eq!(ll, label_line, "label declaration line for {label}");
+
+            let from_label = find_references(&idx, fid, ll, lc, true);
+            let from_arg = find_references(&idx, fid, al, ac, true);
+            for (origin, refs) in [("label", &from_label), ("named arg", &from_arg)] {
+                assert_eq!(
+                    refs.len(),
+                    2,
+                    "{origin}: declaration + named argument expected for {label}: {refs:?}"
+                );
+                assert!(
+                    refs.iter().any(|r| r.is_declaration && r.span.start_line == label_line),
+                    "{origin}: label declaration missing for {label}: {refs:?}"
+                );
+                assert!(
+                    refs.iter().any(|r| !r.is_declaration && r.span.start_line == arg_line),
+                    "{origin}: named argument missing for {label}: {refs:?}"
+                );
+            }
+
+            for (origin, line, col) in [("label", ll, lc), ("named arg", al, ac)] {
+                assert!(
+                    can_rename_at(&idx, fid, line, col).is_ok(),
+                    "{origin}: prepareRename must accept {label}"
+                );
+                let edits = plan_rename(&idx, fid, line, col, "renamed")
+                    .unwrap_or_else(|e| panic!("{origin}: rename {label}: {e}"));
+                let mut lines: Vec<u32> = edits.iter().map(|e| e.span.start_line).collect();
+                lines.sort_unstable();
+                assert_eq!(
+                    lines,
+                    vec![label_line, arg_line],
+                    "{origin}: rename edits for {label}: {edits:?}"
+                );
+            }
+        };
+
+        assert_family("input", 2, 3);
+        assert_family("name", 6, 9);
+    }
+
     /// #22: explicitly and wildcard-imported binary object/Companion member extensions resolve on
     /// their import line and on literal/named receivers.
     #[test]
@@ -9692,6 +9758,229 @@ fun useLambda() {
         for nth in 0..5 {
             let (line, col) = line_col_of(source, "Target().fmt()", nth);
             resolve_ws_strict(&idx, fid, line, col + 9, "p.Host.fmt");
+        }
+    }
+
+
+    /// #251: extensions on function-type receivers must match both the sugar form
+    /// (`(A, B) -> R`) and the explicit JVM `FunctionN` form, and only the matching arity.
+    #[test]
+    fn function_type_receiver_extensions_match_sugar_and_function_n() {
+        let src = r#"package p
+
+fun <A, B, R> ((A, B) -> R).curried(): (A) -> (B) -> R = TODO()
+fun <A, B, C, R> ((A, B, C) -> R).curried(): (A) -> (B) -> (C) -> R = TODO()
+fun <A, B, R> ((A, B) -> R).sugar(): R = TODO()
+fun <A, B, R> Function2<A, B, R>.explicit(): R = TODO()
+
+fun use(f: (Int, Int) -> Int, g: (Int, Int, Int) -> Int) {
+    f.curried()
+    g.curried()
+    f.sugar()
+    f.explicit()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (nth, expected_params) in [(2usize, 2usize), (3, 3)] {
+            match resolve_nth(&idx, fid, "curried", nth) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    let recv = idx.decl(did).receiver_type.clone().unwrap_or_default();
+                    let arity = TypeExpr::parse(&recv).function_arity().unwrap_or(0);
+                    assert_eq!(
+                        arity, expected_params,
+                        "curried occurrence {nth} must bind the {expected_params}-parameter overload, got receiver {recv}"
+                    );
+                }
+                other => panic!("expected curried extension for occurrence {nth}, got {other:?}"),
+            }
+        }
+        for name in ["sugar", "explicit"] {
+            match resolve_nth(&idx, fid, name, 1) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert!(idx.decl(did).receiver_type.is_some(), "{name} must resolve")
+                }
+                other => panic!("expected {name} extension, got {other:?}"),
+            }
+        }
+    }
+
+    /// #253: a class-level type parameter must be substituted from the receiver before
+    /// scoring argument hints, so `Box<String>.put("s")` prefers `put(x: T)` over `put(x: Any)`.
+    #[test]
+    fn class_type_parameter_is_substituted_before_argument_scoring() {
+        for any_first in [false, true] {
+            let members = if any_first {
+                "    fun put(x: Any) {}\n    fun put(x: T) {}\n"
+            } else {
+                "    fun put(x: T) {}\n    fun put(x: Any) {}\n"
+            };
+            let src = format!(
+                "package p\n\nclass Box<T> {{\n{members}}}\n\nfun use(b: Box<String>) {{\n    b.put(\"s\")\n}}\n"
+            );
+            let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src.as_str())]);
+            let fid = idx
+                .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+                .unwrap();
+            match resolve_nth(&idx, fid, "put", 2) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                    idx.decl(did).params.first().and_then(|p| p.type_ref.as_deref()),
+                    Some("T"),
+                    "any_first={any_first}: b.put(\"s\") must bind put(x: T)"
+                ),
+                other => panic!("any_first={any_first}: expected put overload, got {other:?}"),
+            }
+        }
+    }
+
+    /// #254: a lambda argument is only applicable to a function-typed parameter, so it must
+    /// beat a value parameter of the same arity (and its arity disambiguates overloads).
+    #[test]
+    fn lambda_argument_prefers_function_type_overload() {
+        for value_first in [false, true] {
+            let members = if value_first {
+                "fun show(text: String) {}\nfun show(content: () -> Unit) {}\n"
+            } else {
+                "fun show(content: () -> Unit) {}\nfun show(text: String) {}\n"
+            };
+            let src = format!("package p\n\n{members}\nfun probe() {{\n    show {{ }}\n}}\n");
+            let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src.as_str())]);
+            let fid = idx
+                .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+                .unwrap();
+            match resolve_nth(&idx, fid, "show", 2) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                    idx.decl(did).params.first().and_then(|p| p.type_ref.as_deref()),
+                    Some("() -> Unit"),
+                    "value_first={value_first}: show {{ }} must bind the function-typed overload"
+                ),
+                other => panic!("value_first={value_first}: expected show overload, got {other:?}"),
+            }
+        }
+    }
+
+    /// #254: an explicit lambda parameter count must disambiguate same-named function types.
+    #[test]
+    fn lambda_arity_disambiguates_function_type_overloads() {
+        let src = r#"package p
+
+fun pick(cb: () -> Unit) {}
+fun pick(cb: (Int) -> Unit) {}
+
+fun probe() {
+    pick { x -> }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "pick", 2) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                idx.decl(did).params.first().and_then(|p| p.type_ref.as_deref()),
+                Some("(Int) -> Unit"),
+                "pick {{ x -> }} must bind the one-parameter lambda overload"
+            ),
+            other => panic!("expected pick overload, got {other:?}"),
+        }
+    }
+
+    /// #255: named arguments must mark the parameters they satisfy, so an overload missing a
+    /// required parameter is inapplicable even when the argument count fits.
+    #[test]
+    fn named_arguments_make_inapplicable_overload_lose() {
+        for inapplicable_first in [false, true] {
+            let members = if inapplicable_first {
+                "    fun f(a: Int = 0, b: String) = 1\n    fun f(a: Int, b: String = \"\") = 2\n"
+            } else {
+                "    fun f(a: Int, b: String = \"\") = 2\n    fun f(a: Int = 0, b: String) = 1\n"
+            };
+            let src = format!(
+                "package p\n\nclass C {{\n{members}}}\n\nfun probe(c: C) {{\n    c.f(a = 1)\n}}\n"
+            );
+            let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src.as_str())]);
+            let fid = idx
+                .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+                .unwrap();
+            match resolve_nth(&idx, fid, "f", 2) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    let d = idx.decl(did);
+                    assert!(
+                        !d.params[0].has_default && d.params[1].has_default,
+                        "inapplicable_first={inapplicable_first}: c.f(a = 1) must bind f(a: Int, b: String = \"\"), got {} {:?}",
+                        d.fqn,
+                        d.params.iter().map(|p| (&p.name, p.has_default)).collect::<Vec<_>>()
+                    );
+                }
+                other => panic!("inapplicable_first={inapplicable_first}: expected f overload, got {other:?}"),
+            }
+        }
+    }
+
+    /// #257: a multi-parameter supertype must regroup nested type arguments instead of slicing
+    /// the flattened token run (`Root<List<T>, U>` -> R=List<T>, S=U).
+    #[test]
+    fn multi_argument_supertype_keeps_nested_first_argument() {
+        let src = r#"package p
+interface Root<R, S> { fun first(): R; fun second(): S }
+class Marker { fun markerOnly(): Marker = this }
+class Leaf<T> : Root<List<T>, T>
+fun use(l: Leaf<Marker>) = l.first().first().markerOnly()
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "markerOnly")
+            .nth(1)
+            .cloned()
+            .expect("markerOnly call");
+        match resolve_occurrence_with_mode(&idx, fid, &occ, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Marker.markerOnly")
+            }
+            other => panic!("nested supertype arguments were mis-bound, got {other:?}"),
+        }
+    }
+
+    /// #257: a function type as the first supertype argument must survive regrouping
+    /// (`Node<() -> Marker>` must bind N to the whole function type, not to `Marker`).
+    #[test]
+    fn function_type_supertype_argument_is_preserved() {
+        let src = r#"package p
+interface Node<N> { fun node(): N }
+class Marker { fun markerOnly(): Marker = this }
+class F : Node<() -> Marker>
+fun useF(f: F) {
+    val cb = f.node()
+    cb().markerOnly()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "markerOnly")
+            .nth(1)
+            .cloned()
+            .expect("markerOnly call");
+        match resolve_occurrence_with_mode(&idx, fid, &occ, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Marker.markerOnly")
+            }
+            other => panic!("function-type supertype argument was truncated, got {other:?}"),
         }
     }
 

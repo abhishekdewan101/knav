@@ -2009,7 +2009,34 @@ impl<'a> JavaCtx<'a> {
                     }
                 }
             }
+            "lambda_expression" => ArgTypeHint::Lambda {
+                arity: self.java_lambda_arity(node),
+            },
             _ => ArgTypeHint::Unknown,
+        }
+    }
+
+    /// Explicit parameter count of a Java lambda (`x ->`, `(x, y) ->`, `() ->`).
+    fn java_lambda_arity(&self, node: Node) -> Option<usize> {
+        let params = node.child_by_field_name("parameters")?;
+        match params.kind() {
+            "identifier" => Some(1),
+            "inferred_parameters" => {
+                let mut c = params.walk();
+                Some(params.children(&mut c).filter(|p| p.kind() == "identifier").count())
+            }
+            "formal_parameters" => {
+                let mut c = params.walk();
+                Some(
+                    params
+                        .children(&mut c)
+                        .filter(|p| {
+                            matches!(p.kind(), "formal_parameter" | "spread_parameter")
+                        })
+                        .count(),
+                )
+            }
+            _ => None,
         }
     }
 
