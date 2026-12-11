@@ -1020,7 +1020,10 @@ fn code_mask(bytes: &[u8]) -> Vec<bool> {
 }
 
 pub(crate) fn is_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
+    // Every byte of a multi-byte UTF-8 character is >= 0x80. Treating all of them as identifier
+    // bytes lets backward/forward scans step over `café` completely and still land on a char
+    // boundary when slicing (#324).
+    b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
 }
 
 /// Complete identifier spanning the caret, e.g. `toS|tring` -> `toString`. Returns `None` when

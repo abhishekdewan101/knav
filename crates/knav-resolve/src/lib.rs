@@ -6430,8 +6430,10 @@ fun use(a: Vec, b: Vec) {
     #[test]
     fn qualifier_scanner_is_utf8_safe_before_angle_and_at() {
         // `ééé<Int>(` -- the `super` lookback is 5 bytes wide, which used to land inside `é`.
+        // Non-ASCII identifier bytes are now consumed as a whole segment (#324), so the scanner
+        // returns the complete `ééé` receiver instead of splitting a multi-byte character.
         let chain = crate::completion::scan_qualifier_chain_backward("ééé<Int>(", 11);
-        assert!(chain.is_empty(), "unexpected chain: {chain:?}");
+        assert_eq!(chain, vec!["ééé".to_string()]);
         // `éés@x(` -- the `this@` lookback is 4 bytes wide, which used to land inside `é`.
         let chain = crate::completion::scan_qualifier_chain_backward("éés@x(", 7);
         assert_eq!(chain, vec!["x".to_string()]);
