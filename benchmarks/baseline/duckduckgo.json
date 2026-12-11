@@ -6,25 +6,25 @@
     "modules": 202,
     "files": 7011,
     "decls": 129935,
-    "binary_classes": 19878,
+    "binary_classes": 20408,
     "android_resources": 75609,
-    "cold_index_ms": 2867.55,
-    "warm_index_ms": 967.25,
-    "rss_mb": 970.67,
+    "cold_index_ms": 2784.75,
+    "warm_index_ms": 1022.91,
+    "rss_mb": 991.5,
     "resolution": {
       "total_occurrences": 1384404,
-      "resolved_total": 1231714,
-      "resolution_pct": 88.97,
-      "workspace_hits": 698677,
+      "resolved_total": 1236529,
+      "resolution_pct": 89.32,
+      "workspace_hits": 697364,
       "local_hits": 145352,
-      "binary_hits": 363839,
+      "binary_hits": 369967,
       "android_res_hits": 23846,
       "type_refs_total": 174181,
-      "type_refs_resolved": 165638,
+      "type_refs_resolved": 166032,
       "calls_total": 233088,
-      "calls_resolved": 176323,
+      "calls_resolved": 176473,
       "member_refs_total": 361335,
-      "member_refs_resolved": 305754,
+      "member_refs_resolved": 308855,
       "top_unresolved": [
         [
           "whenever",
@@ -64,7 +64,7 @@
         ],
         [
           "value",
-          965
+          964
         ],
         [
           "verifyNoInteractions",
@@ -87,10 +87,6 @@
           670
         ],
         [
-          "root",
-          665
-        ],
-        [
           "LifecycleOwner",
           634
         ],
@@ -105,44 +101,48 @@
         [
           "InstrumentationRegistry",
           596
+        ],
+        [
+          "Moshi",
+          588
         ]
       ],
       "buckets": {
         "types": {
           "total": 173718,
-          "resolved": 165175,
-          "pct": 95.08
+          "resolved": 165569,
+          "pct": 95.31
         },
         "calls": {
           "total": 232465,
-          "resolved": 175700,
-          "pct": 75.58
+          "resolved": 175850,
+          "pct": 75.65
         },
         "members": {
           "total": 361330,
-          "resolved": 305749,
-          "pct": 84.62
+          "resolved": 308850,
+          "pct": 85.48
         },
         "named_args": {
           "total": 87026,
-          "resolved": 83852,
-          "pct": 96.35
+          "resolved": 83844,
+          "pct": 96.34
         },
         "refs": {
           "total": 269805,
-          "resolved": 258771,
-          "pct": 95.91
+          "resolved": 259561,
+          "pct": 96.2
         },
         "imports": {
           "total": 114708,
-          "resolved": 97115,
-          "pct": 84.66
+          "resolved": 97503,
+          "pct": 85.0
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 87.91,
-        "bottleneck": 75.58,
+        "knav_score": 88.2,
+        "bottleneck": 75.65,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
           "types",
@@ -163,10 +163,10 @@
       "mrr": 0.889,
       "latency": {
         "count": 400,
-        "p50_ms": 2.792,
-        "p95_ms": 6.131,
-        "p99_ms": 7.224,
-        "max_ms": 7.812
+        "p50_ms": 2.946,
+        "p95_ms": 6.384,
+        "p99_ms": 7.473,
+        "max_ms": 9.268
       },
       "sample_misses": [
         "MemberCall:bindViewToPosition (prefix=bin)",
@@ -188,45 +188,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.085,
-      "p95_ms": 1.421,
-      "p99_ms": 1.873,
-      "max_ms": 2.362
+      "p50_ms": 0.095,
+      "p95_ms": 1.605,
+      "p99_ms": 2.158,
+      "max_ms": 2.444
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.29,
-      "p95_ms": 5.266,
-      "p99_ms": 39.13,
-      "max_ms": 51.741
+      "p50_ms": 0.35,
+      "p95_ms": 6.792,
+      "p99_ms": 53.179,
+      "max_ms": 74.525
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.044,
-      "p95_ms": 0.474,
-      "p99_ms": 1.626,
-      "max_ms": 2.269
+      "p50_ms": 0.047,
+      "p95_ms": 0.53,
+      "p99_ms": 2.442,
+      "max_ms": 2.803
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 1.055,
-      "p95_ms": 2.533,
-      "p99_ms": 2.814,
-      "max_ms": 5.047
+      "p50_ms": 1.061,
+      "p95_ms": 2.452,
+      "p99_ms": 2.72,
+      "max_ms": 2.867
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.014,
       "p95_ms": 0.078,
-      "p99_ms": 0.147,
+      "p99_ms": 0.152,
       "max_ms": 0.261
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 4.194,
-      "p95_ms": 18.212,
-      "p99_ms": 35.705,
-      "max_ms": 40.474
+      "p50_ms": 4.153,
+      "p95_ms": 18.396,
+      "p99_ms": 35.243,
+      "max_ms": 39.148
     },
     "invariants": {
       "invariants": [
@@ -260,8 +260,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 42,
-          "total": 42,
+          "passed": 39,
+          "total": 39,
           "failures": [],
           "notes": []
         },

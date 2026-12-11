@@ -6,25 +6,25 @@
     "modules": 4,
     "files": 669,
     "decls": 10124,
-    "binary_classes": 17428,
-    "android_resources": 59065,
-    "cold_index_ms": 1175.76,
-    "warm_index_ms": 150.79,
-    "rss_mb": 232.48,
+    "binary_classes": 17435,
+    "android_resources": 59060,
+    "cold_index_ms": 1192.4,
+    "warm_index_ms": 161.51,
+    "rss_mb": 221.44,
     "resolution": {
       "total_occurrences": 118809,
-      "resolved_total": 100187,
-      "resolution_pct": 84.33,
-      "workspace_hits": 38265,
+      "resolved_total": 100778,
+      "resolution_pct": 84.82,
+      "workspace_hits": 38443,
       "local_hits": 20941,
-      "binary_hits": 35321,
+      "binary_hits": 35734,
       "android_res_hits": 5660,
       "type_refs_total": 16330,
       "type_refs_resolved": 13456,
       "calls_total": 9747,
-      "calls_resolved": 7588,
+      "calls_resolved": 7670,
       "member_refs_total": 33093,
-      "member_refs_resolved": 25403,
+      "member_refs_resolved": 25810,
       "top_unresolved": [
         [
           "Res",
@@ -115,13 +115,13 @@
         },
         "calls": {
           "total": 9687,
-          "resolved": 7528,
-          "pct": 77.71
+          "resolved": 7610,
+          "pct": 78.56
         },
         "members": {
           "total": 33093,
-          "resolved": 25403,
-          "pct": 76.76
+          "resolved": 25810,
+          "pct": 77.99
         },
         "named_args": {
           "total": 2388,
@@ -130,19 +130,19 @@
         },
         "refs": {
           "total": 26343,
-          "resolved": 23603,
-          "pct": 89.6
+          "resolved": 23649,
+          "pct": 89.77
         },
         "imports": {
           "total": 10171,
-          "resolved": 7324,
-          "pct": 72.01
+          "resolved": 7380,
+          "pct": 72.56
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 80.91,
-        "bottleneck": 76.76,
+        "knav_score": 81.43,
+        "bottleneck": 77.99,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -154,19 +154,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 349,
-      "top5_hits": 351,
-      "any_hits": 351,
-      "top1_pct": 87.25,
-      "top5_pct": 87.75,
-      "any_pct": 87.75,
-      "mrr": 0.875,
+      "top1_hits": 351,
+      "top5_hits": 353,
+      "any_hits": 353,
+      "top1_pct": 87.75,
+      "top5_pct": 88.25,
+      "any_pct": 88.25,
+      "mrr": 0.88,
       "latency": {
         "count": 400,
-        "p50_ms": 0.24,
-        "p95_ms": 0.589,
-        "p99_ms": 0.803,
-        "max_ms": 5.66
+        "p50_ms": 0.245,
+        "p95_ms": 0.621,
+        "p99_ms": 1.046,
+        "max_ms": 5.916
       },
       "sample_misses": [
         "SimpleRef:smallestScreenWidthDp (prefix=sma)",
@@ -174,7 +174,6 @@
         "MemberAccess:name (prefix=na)",
         "MemberCall:getVideoStreams (prefix=get)",
         "Call:setResult (prefix=set)",
-        "MemberCall:loadUrl (prefix=loa)",
         "MemberCall:setArguments (prefix=set)",
         "MemberCall:getDislikeCount (prefix=get)",
         "Call:requireActivity (prefix=req)",
@@ -183,50 +182,51 @@
         "MemberCall:getInstance (prefix=get)",
         "MemberCall:getApplicationContext (prefix=get)",
         "SimpleRef:itemView (prefix=ite)",
-        "Call:listenerAction (prefix=lis)"
+        "Call:listenerAction (prefix=lis)",
+        "MemberCall:getDefaultSharedPreferences (prefix=get)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.039,
-      "p95_ms": 0.844,
-      "p99_ms": 1.533,
-      "max_ms": 16.105
+      "p50_ms": 0.044,
+      "p95_ms": 0.82,
+      "p99_ms": 1.485,
+      "max_ms": 15.94
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.26,
-      "p95_ms": 5.139,
-      "p99_ms": 74.974,
-      "max_ms": 459.906
+      "p50_ms": 0.283,
+      "p95_ms": 4.98,
+      "p99_ms": 75.99,
+      "max_ms": 484.869
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.009,
-      "p95_ms": 0.144,
-      "p99_ms": 0.623,
-      "max_ms": 15.341
+      "p50_ms": 0.011,
+      "p95_ms": 0.198,
+      "p99_ms": 0.722,
+      "max_ms": 16.068
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.412,
-      "p95_ms": 0.64,
-      "p99_ms": 0.746,
-      "max_ms": 0.899
+      "p50_ms": 0.424,
+      "p95_ms": 0.708,
+      "p99_ms": 0.857,
+      "max_ms": 0.979
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.016,
-      "p95_ms": 0.091,
-      "p99_ms": 0.151,
-      "max_ms": 0.16
+      "p95_ms": 0.082,
+      "p99_ms": 0.153,
+      "max_ms": 0.165
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.747,
-      "p95_ms": 4.158,
-      "p99_ms": 6.986,
-      "max_ms": 14.896
+      "p50_ms": 0.752,
+      "p95_ms": 4.295,
+      "p99_ms": 7.074,
+      "max_ms": 15.066
     },
     "invariants": {
       "invariants": [

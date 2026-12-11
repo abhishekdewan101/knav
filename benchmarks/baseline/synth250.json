@@ -8,9 +8,9 @@
     "decls": 4340,
     "binary_classes": 14227,
     "android_resources": 249,
-    "cold_index_ms": 415.67,
-    "warm_index_ms": 141.1,
-    "rss_mb": 131.11,
+    "cold_index_ms": 403.19,
+    "warm_index_ms": 147.07,
+    "rss_mb": 128.25,
     "resolution": {
       "total_occurrences": 22215,
       "resolved_total": 22215,
@@ -82,10 +82,10 @@
       "mrr": 0.963,
       "latency": {
         "count": 400,
-        "p50_ms": 0.144,
-        "p95_ms": 0.308,
-        "p99_ms": 0.348,
-        "max_ms": 0.588
+        "p50_ms": 0.142,
+        "p95_ms": 0.312,
+        "p99_ms": 0.36,
+        "max_ms": 0.624
       },
       "sample_misses": [
         "NamedArg:endIndex = (prefix=end)",
@@ -106,44 +106,44 @@
     "definition": {
       "count": 250,
       "p50_ms": 0.003,
-      "p95_ms": 1.361,
-      "p99_ms": 2.019,
-      "max_ms": 2.283
+      "p95_ms": 1.36,
+      "p99_ms": 2.054,
+      "max_ms": 2.389
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.049,
-      "p95_ms": 1.492,
-      "p99_ms": 2.803,
-      "max_ms": 2.903
+      "p50_ms": 0.051,
+      "p95_ms": 1.451,
+      "p99_ms": 2.649,
+      "max_ms": 3.407
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.003,
-      "p95_ms": 0.019,
-      "p99_ms": 0.023,
-      "max_ms": 0.024
+      "p95_ms": 0.025,
+      "p99_ms": 0.041,
+      "max_ms": 0.044
     },
     "workspace_symbol": {
       "count": 100,
       "p50_ms": 0.064,
       "p95_ms": 0.082,
-      "p99_ms": 0.108,
-      "max_ms": 0.122
+      "p99_ms": 0.113,
+      "max_ms": 0.123
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.002,
-      "p95_ms": 0.006,
-      "p99_ms": 0.011,
-      "max_ms": 0.016
+      "p95_ms": 0.007,
+      "p99_ms": 0.009,
+      "max_ms": 0.011
     },
     "incremental_edit": {
       "count": 100,
       "p50_ms": 0.143,
-      "p95_ms": 0.466,
-      "p99_ms": 0.476,
-      "max_ms": 0.576
+      "p95_ms": 0.455,
+      "p99_ms": 0.48,
+      "max_ms": 0.574
     },
     "invariants": {
       "invariants": [

@@ -4,13 +4,13 @@ pub mod utf16;
 use anyhow::Result;
 use knav_index::{BuildOptions, DeclId, FileId, WorkspaceIndex};
 use knav_resolve::{
-    call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at,
-    code_actions_at_with_overlays,
+    android_resource_at_xml, android_xml_rename_span, call_hierarchy_incoming,
+    call_hierarchy_outgoing, can_rename_at, code_actions_at_with_overlays,
     collect_semantic_tokens, complete_at, find_implementations, find_references,
-    format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source, plan_rename, resolve_at,
-    resolve_type_definition, signature_help_at, type_hierarchy_subtypes,
-    type_hierarchy_supertypes, CompletionKind, ResolvedTarget, SuggestionKind,
-    SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
+    format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source,
+    plan_android_resource_rename, plan_rename, resolve_at, resolve_type_definition,
+    signature_help_at, type_hierarchy_subtypes, type_hierarchy_supertypes, CompletionKind,
+    ResolvedTarget, SuggestionKind, SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
 };
 use knav_syntax::{DeclKind, TextSpan};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
@@ -537,21 +537,48 @@ impl LspEngine {
         &mut self,
         params: TextDocumentPositionParams,
     ) -> Option<PrepareRenameResponse> {
-        let fid = self.resolve_file_id(&params.text_document.uri)?;
-        let (line, col) = self.lsp_pos_to_utf8(fid, params.position);
-        let (_target, span, placeholder) = can_rename_at(&self.index, fid, line, col).ok()?;
+        if let Some(fid) = self.resolve_file_id(&params.text_document.uri) {
+            let (line, col) = self.lsp_pos_to_utf8(fid, params.position);
+            let (_target, span, placeholder) = can_rename_at(&self.index, fid, line, col).ok()?;
+            return Some(PrepareRenameResponse::RangeWithPlaceholder {
+                range: self.span_to_lsp_range(fid, span),
+                placeholder,
+            });
+        }
+        // Android XML resources are not workspace source files: resolve the cursor against
+        // the Android resource index instead so rename can start from `@string/foo` or the
+        // values declaration itself.
+        let path = uri_to_path(&params.text_document.uri)?;
+        let text = std::fs::read_to_string(&path).ok()?;
+        let byte = byte_offset_for_position(&text, params.position)?;
+        let (span, placeholder) = android_xml_rename_span(&self.index, &path, byte)?;
         Some(PrepareRenameResponse::RangeWithPlaceholder {
-            range: self.span_to_lsp_range(fid, span),
+            range: span_to_range_with_text(&text, span),
             placeholder,
         })
     }
 
     pub fn handle_rename(&mut self, params: RenameParams) -> std::result::Result<WorkspaceEdit, String> {
-        let fid = self
-            .resolve_file_id(&params.text_document_position.text_document.uri)
-            .ok_or_else(|| "File not indexed".to_string())?;
-        let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position.position);
-        let edits = plan_rename(&self.index, fid, line, col, &params.new_name)?;
+        let uri = &params.text_document_position.text_document.uri;
+        let edits = if let Some(fid) = self.resolve_file_id(uri) {
+            let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position.position);
+            plan_rename(&self.index, fid, line, col, &params.new_name)?
+        } else {
+            let path = uri_to_path(uri).ok_or_else(|| "Invalid document URI".to_string())?;
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+            let byte = byte_offset_for_position(&text, params.text_document_position.position)
+                .ok_or_else(|| "Invalid cursor position".to_string())?;
+            let (kind, name, namespace) = android_resource_at_xml(&self.index, &path, byte)
+                .ok_or_else(|| "No renameable symbol at cursor".to_string())?;
+            plan_android_resource_rename(
+                &self.index,
+                kind,
+                &name,
+                namespace.as_deref(),
+                &params.new_name,
+            )?
+        };
 
         let mut cache = FxHashMap::default();
         let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
@@ -1424,6 +1451,19 @@ fn span_to_raw_range(span: TextSpan) -> Range {
         Position::new(span.start_line, span.start_col),
         Position::new(span.end_line, span.end_col),
     )
+}
+
+/// UTF-16 LSP position -> UTF-8 byte offset in `text` (Android XML rename entry point).
+fn byte_offset_for_position(text: &str, pos: Position) -> Option<usize> {
+    let mut offset = 0usize;
+    for (i, line) in text.split('\n').enumerate() {
+        if i as u32 == pos.line {
+            let line = line.trim_end_matches('\r');
+            return Some(offset + utf16::utf16_to_utf8_col(line, pos.character) as usize);
+        }
+        offset += line.len() + 1;
+    }
+    None
 }
 
 fn span_to_range_with_text(text: &str, span: TextSpan) -> Range {

@@ -109,11 +109,12 @@ struct WorkspaceFileCacheRef<'a> {
 //      same-arity overload selection (#149).
 // v24: literal receivers (`"x".length`, `1.toString()`) contribute a synthetic `(lit:T)`
 //      root segment to qualifier chains (#115).
-const WORKSPACE_CACHE_VERSION: u32 = 25;
+const WORKSPACE_CACHE_VERSION: u32 = 26;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference` or the manifest stamp layout changes.
-const ANDROID_RES_CACHE_VERSION: u32 = 1;
+/// v2: `ResourceEntry::name_span` records the declaration's `name` attribute range (#148).
+const ANDROID_RES_CACHE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -152,6 +153,39 @@ pub fn file_facade_fqn(f: &IndexedFile) -> Option<String> {
     }
 }
 
+/// Distinct lowercased ASCII bytes of a declaration name.
+///
+/// Almost every identifier has fewer than a dozen distinct bytes, so the common case is
+/// stored inline: one heap allocation per declaration slot was a measurable part of the
+/// workspace index footprint (#126). Longer names fall back to a boxed slice.
+#[derive(Clone)]
+enum SlotChars {
+    Inline { len: u8, bytes: [u8; 12] },
+    Heap(Box<[u8]>),
+}
+
+impl SlotChars {
+    fn new(chars: Vec<u8>) -> Self {
+        if chars.len() <= 12 {
+            let mut bytes = [0u8; 12];
+            bytes[..chars.len()].copy_from_slice(&chars);
+            Self::Inline {
+                len: chars.len() as u8,
+                bytes,
+            }
+        } else {
+            Self::Heap(chars.into_boxed_slice())
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Inline { len, bytes } => &bytes[..*len as usize],
+            Self::Heap(chars) => chars,
+        }
+    }
+}
+
 /// Index backing `workspace/symbol`.
 ///
 /// Declarations get a dense slot id and every distinct ASCII byte in their lowercased
@@ -165,7 +199,7 @@ struct SymbolSearchIndex {
     slots: Vec<DeclId>,
     slot_of: FxHashMap<DeclId, u32>,
     /// Distinct lowercased ASCII bytes for each slot (parallel to `slots`).
-    slot_chars: Vec<Box<[u8]>>,
+    slot_chars: Vec<SlotChars>,
     char_bits: FxHashMap<u8, Vec<u64>>,
 }
 
@@ -204,7 +238,7 @@ impl SymbolSearchIndex {
             bits[word] |= bit;
         }
         self.slots.push(did);
-        self.slot_chars.push(chars.into_boxed_slice());
+        self.slot_chars.push(SlotChars::new(chars));
         self.slot_of.insert(did, slot);
     }
 
@@ -218,7 +252,7 @@ impl SymbolSearchIndex {
         let removed_chars = self.slot_chars.swap_remove(slot);
         let word = slot / 64;
         let bit = 1u64 << (slot % 64);
-        for &b in removed_chars.iter() {
+        for &b in removed_chars.as_slice() {
             if let Some(bits) = self.char_bits.get_mut(&b) {
                 bits[word] &= !bit;
             }
@@ -228,7 +262,7 @@ impl SymbolSearchIndex {
             self.slot_of.insert(moved, slot as u32);
             let moved_word = last / 64;
             let moved_bit = 1u64 << (last % 64);
-            for &b in self.slot_chars[slot].iter() {
+            for &b in self.slot_chars[slot].as_slice() {
                 if let Some(bits) = self.char_bits.get_mut(&b) {
                     bits[moved_word] &= !moved_bit;
                     bits[word] |= bit;
@@ -700,6 +734,7 @@ impl WorkspaceIndex {
                     line: rv.line,
                     col: 0,
                     value_preview: None,
+                    name_span: None,
                 });
             }
         }
@@ -797,11 +832,11 @@ impl WorkspaceIndex {
                     let slot = bindings.entry(binding).or_default();
                     if slot.root_type.is_none() && !info.root_type.is_empty() {
                         slot.root_type = Some(info.root_type);
-                            }
+                    }
                     for field in info.fields {
                         slot.fields.entry(field.id).or_insert(field.view_type);
-                        }
                     }
+                }
                 for (binding, draft) in bindings {
                     let binding_fqn = format!("{ns}.databinding.{binding}");
                     let root_type = draft
@@ -2471,7 +2506,7 @@ fn synthesize_compose_res(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use knav_project::{ModelTier, ModuleInfo, SourceSet};
+    use knav_project::{BuildConfigField, ModelTier, ModuleInfo, SourceSet};
     use std::fs;
     use std::time::{Duration, SystemTime};
 
@@ -2512,6 +2547,59 @@ mod tests {
             reverse_dependents: Vec::new(),
             version_catalogs: Vec::new(),
         }
+    }
+
+    /// #122/#154: AGP built-in BuildConfig fields are synthesized for every Android module, and
+    /// custom fields carry their declared Kotlin type instead of a hard-coded `String`.
+    #[test]
+    fn synthesized_build_config_has_agp_builtins_and_typed_custom_fields() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("A.kt"), "package com.example\nclass A\n").unwrap();
+
+        let mut model = single_module_model(&root, &src);
+        model.modules[0].is_android = true;
+        model.modules[0].build_config_fields = vec![
+            BuildConfigField::typed("METADATA_VERSION", "Int"),
+            BuildConfigField::untyped("API_URL"),
+        ];
+        let index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let bc = index
+            .binary
+            .classes
+            .iter()
+            .find(|c| c.fqn == "com.example.BuildConfig")
+            .expect("BuildConfig must be synthesized for an Android module");
+        let member = |name: &str| {
+            bc.members
+                .iter()
+                .find(|m| m.name.as_ref() == name)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing {name}: {:?}",
+                        bc.members
+                            .iter()
+                            .map(|m| m.name.as_ref())
+                            .collect::<Vec<_>>()
+                    )
+                })
+        };
+        assert_eq!(member("DEBUG").return_type.as_ref(), "Boolean");
+        assert_eq!(member("VERSION_NAME").return_type.as_ref(), "String");
+        assert_eq!(member("VERSION_CODE").return_type.as_ref(), "Int");
+        assert_eq!(member("METADATA_VERSION").return_type.as_ref(), "Int");
+        assert_eq!(member("API_URL").return_type.as_ref(), "String");
     }
 
     fn pin_mtime(path: &Path, t: SystemTime) {
@@ -2555,6 +2643,64 @@ mod tests {
         let bits = s.candidates(b"widget").expect("ascii query is prunable");
         assert_eq!(bits.iter().map(|w| w.count_ones()).sum::<u32>(), 1);
         assert_eq!(s.slots.len(), 2);
+    }
+
+    /// #126: the per-slot character sets are inline for ordinary identifiers, and the
+    /// heap fallback still follows `swap_remove` correctly when a long name moves slots.
+    #[test]
+    fn symbol_search_slot_chars_follow_swap_remove() {
+        let mut s = SymbolSearchIndex::default();
+        let names = [
+            "ab",
+            "AlphaBetaGammaDeltaEpsilonZeta",
+            "xy",
+            "WidgetFactoryProviderRepository",
+            "q",
+            "MediumName",
+        ];
+        let ids: Vec<DeclId> = (0..names.len() as u32)
+            .map(|idx| DeclId {
+                file: FileId(0),
+                idx,
+            })
+            .collect();
+        for (did, name) in ids.iter().zip(names) {
+            s.insert(*did, name);
+        }
+
+        let contains = |s: &SymbolSearchIndex, did: DeclId, name: &str| {
+            let mut probe = name.to_ascii_lowercase().into_bytes();
+            probe.sort_unstable();
+            probe.dedup();
+            let bits = s.candidates(&probe).expect("ascii query is prunable");
+            bits.iter().enumerate().any(|(wi, word)| {
+                let mut word = *word;
+                let mut found = false;
+                while word != 0 {
+                    let bit = word.trailing_zeros() as usize;
+                    word &= word - 1;
+                    found |= s.slots.get(wi * 64 + bit) == Some(&did);
+                }
+                found
+            })
+        };
+
+        // Remove slots in an order that forces the last (long) name to move.
+        let mut removed = [false; 6];
+        for remove_idx in [0usize, 2, 1] {
+            let did = ids[remove_idx];
+            s.remove(did);
+            removed[remove_idx] = true;
+            for (i, name) in names.iter().enumerate() {
+                if removed[i] {
+                    continue;
+                }
+                assert!(
+                    contains(&s, ids[i], name),
+                    "missing candidates for {name} after removing {did:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2771,6 +2917,7 @@ mod tests {
             line: 0,
             col: 0,
             value_preview: None,
+            name_span: None,
         });
         save_android_res_cache(&cache_dir, &manifest, &sentinel);
 

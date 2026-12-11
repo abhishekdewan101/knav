@@ -181,13 +181,29 @@ impl TypeExpr {
                 return repl;
             }
             // Function types (`T.() -> Unit`, `(A, T) -> B`) are kept verbatim in `base`, so an
-            // exact-base match can never fire: substitute type-parameter identifiers textually
-            // (typealias type parameters are not re-bound inside a function type).
-            if self.base.contains("->") {
+            // exact-base match can never fire: substitute each component structurally while
+            // preserving modifiers/annotations in the prefix (#203).
+            if has_top_level_arrow(&self.base) {
+                if let Some(base) = substitute_function_type_base(&self.base, mapping) {
+                    return TypeExpr {
+                        base,
+                        ..self.clone()
+                    };
+                }
                 return TypeExpr {
                     base: substitute_identifiers(&self.base, mapping),
                     ..self.clone()
                 };
+            }
+            // Annotated simple types (`@JvmSuppressWildcards T`) never equal the bare type
+            // parameter: strip annotations before matching (#203).
+            let bare = strip_leading_annotations(&self.base);
+            if bare != self.base {
+                let mut repl = TypeExpr::parse(bare).substitute(mapping);
+                if self.nullable {
+                    repl.nullable = true;
+                }
+                return repl;
             }
             return self.clone();
         }
@@ -397,6 +413,104 @@ fn substitute_arg_list(args: &[String], mapping: &[(String, String)]) -> Vec<Str
             }
         })
         .collect()
+}
+
+/// Strip leading annotations (optionally with use-site targets and arguments) from a type
+/// expression: `@JvmSuppressWildcards T` -> `T`, `@get:Composable Box<T>` -> `Box<T>`.
+fn strip_leading_annotations(mut s: &str) -> &str {
+    loop {
+        let t = s.trim_start();
+        if !t.starts_with('@') {
+            return t;
+        }
+        let rest = &t[1..];
+        let end = rest
+            .char_indices()
+            .find(|(_, c)| !(*c == '_' || c.is_alphanumeric() || *c == '.' || *c == ':'))
+            .map(|(i, _)| i)
+            .unwrap_or(rest.len());
+        let after = rest[end..].trim_start();
+        if after.starts_with('(') {
+            if let Some(close) = find_matching_paren(after) {
+                s = &after[close + 1..];
+                continue;
+            }
+        }
+        s = after;
+    }
+}
+
+/// Structurally substitute type parameters inside a function type kept verbatim in
+/// `TypeExpr::base` (`T.() -> Unit`, `suspend (A, T) -> B`, `@Composable T.(Int) -> R`),
+/// preserving modifiers/annotations in the prefix.
+fn substitute_function_type_base(s: &str, mapping: &[(String, String)]) -> Option<String> {
+    let core = unwrap_function_type(s);
+    let offset = core.as_ptr() as usize - s.as_ptr() as usize;
+    let prefix = &s[..offset];
+    let params_start = find_function_param_open_paren(core)?;
+    let close = params_start + find_matching_paren(&core[params_start..])?;
+    let arrow = close + 1 + find_top_level_arrow_index(&core[close + 1..])?;
+    let receiver = if params_start > 0 {
+        Some(core[..params_start].trim_end_matches('.').trim())
+    } else {
+        None
+    };
+    let params = split_top_level_args(&core[params_start + 1..close]);
+    let ret = core[arrow + 2..].trim();
+    let mut out = String::with_capacity(s.len());
+    if prefix.contains("context") {
+        out.push_str(&substitute_identifiers(prefix, mapping));
+    } else {
+        out.push_str(prefix);
+    }
+    if let Some(recv) = receiver {
+        let recv = TypeExpr::parse(recv).substitute(mapping).format();
+        // A function-typed receiver needs grouping: `((A) -> B).() -> C`.
+        if has_top_level_arrow(&recv)
+            && !(recv.starts_with('(') && find_matching_paren(&recv) == Some(recv.len() - 1))
+        {
+            out.push_str(&format!("({recv})"));
+        } else {
+            out.push_str(&recv);
+        }
+        out.push('.');
+    }
+    out.push('(');
+    let params: Vec<String> = params
+        .iter()
+        .map(|p| match split_param_label(p) {
+            Some((label, ty)) if !label.is_empty() => format!(
+                "{label}: {}",
+                TypeExpr::parse(ty).substitute(mapping).format()
+            ),
+            _ => TypeExpr::parse(p).substitute(mapping).format(),
+        })
+        .collect();
+    out.push_str(&params.join(", "));
+    out.push(')');
+    out.push_str(" -> ");
+    out.push_str(&TypeExpr::parse(ret).substitute(mapping).format());
+    Some(out)
+}
+
+/// Byte offset of the `-` in the first top-level `->` (ignoring arrows inside `<...>` or
+/// `(...)`).
+fn find_top_level_arrow_index(s: &str) -> Option<usize> {
+    let mut depth_angle = 0i32;
+    let mut depth_paren = 0i32;
+    let mut prev = '\0';
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '<' => depth_angle += 1,
+            '>' if prev == '-' && depth_angle == 0 && depth_paren == 0 => return Some(i - 1),
+            '>' if prev != '-' => depth_angle = (depth_angle - 1).max(0),
+            '(' => depth_paren += 1,
+            ')' => depth_paren = (depth_paren - 1).max(0),
+            _ => {}
+        }
+        prev = ch;
+    }
+    None
 }
 
 fn strip_variance(s: &str) -> &str {

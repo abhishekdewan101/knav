@@ -171,3 +171,11 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   (synth 100 -> 94.10 calls 87.15, NIA top1 84 -> 81, arrow/catchup/coil scores down)
   because build-script occurrences dilute the scored buckets and completion sample.
   Reverted (4ba72ca); #135/#136 stay open. Baselines were NOT lowered.
+
+- 2026-12-10 (iteration 11 DONE, improvements-v14): merged #148 (staged Android resource
+  rename: values declaration then Kotlin/Java/XML references, with conservative guards),
+  #125/#126/#127 (index-driven completion/symbol queries - already implemented, the agent
+  added guard tests instead of redoing), #203/#204/#205 (typealias function types,
+  typealias receivers, KMP source-set ranking) and #122/#123/#154/#200 (AGP built-in
+  BuildConfig fields, Groovy space-form DSL, map-put/named-arg fields, buildFeatures from
+  applied scripts/convention plugins). Baselines re-recorded (only within-tolerance noise).

@@ -297,6 +297,21 @@ fn xml_reference_location(r: &ResourceReference) -> ReferenceLocation {
 fn resource_entry_span(entry: &ResourceEntry) -> Option<TextSpan> {
     let text = std::fs::read_to_string(&entry.file).ok()?;
     let starts = line_starts(&text);
+    if let Some(ns) = entry.name_span {
+        if ns.end_byte <= text.len() && ns.start_byte <= ns.end_byte {
+            let mut start = ns.start_byte;
+            // `@+id/foo` declarations are also recorded as references spanning the whole
+            // token; keep the entry location identical so references dedup instead of
+            // reporting the same declaration twice.
+            if entry.kind == ResourceKind::Id {
+                let prefix = "@+id/";
+                if start >= prefix.len() && &text[start - prefix.len()..start] == prefix {
+                    start -= prefix.len();
+                }
+            }
+            return Some(span_from_bytes(&text, &starts, start, ns.end_byte));
+        }
+    }
     let line_start = *starts.get(entry.line as usize)?;
     let offset = line_start + entry.col as usize;
     if offset > text.len() {
@@ -2215,11 +2230,46 @@ pub fn can_rename_at(
         ResolvedTarget::AndroidNamespace { namespace } => {
             return Err(format!("Cannot rename Android R namespace `{namespace}`"));
         }
-        ResolvedTarget::AndroidResource { kind, name, .. } => {
-            return Err(format!(
-                "XML resource rename for R.{}.{name} is not enabled yet",
-                kind.as_r_class_name()
-            ));
+        ResolvedTarget::AndroidResource {
+            namespace,
+            kind,
+            name,
+            is_kind,
+            ..
+        } => {
+            if *is_kind {
+                return Err(format!(
+                    "Cannot rename the Android resource kind `R.{}`; rename a concrete resource",
+                    kind.as_r_class_name()
+                ));
+            }
+            if *kind == ResourceKind::Id {
+                return Err(
+                    "Cannot rename `@+id` resources yet: view-binding generated ids are not tracked"
+                        .to_string(),
+                );
+            }
+            let entries = collect_android_rename_entries(idx, *kind, name, namespace.as_deref())?;
+            if entries.is_empty() {
+                return Err(format!(
+                    "No XML declaration found for `{}.{name}`",
+                    kind.as_r_class_name()
+                ));
+            }
+            if !is_stage1_android_rename_kind(*kind) {
+                return Err(format!(
+                    "Cannot rename Android resource `{}.{name}`: only values-backed scalar resources are supported",
+                    kind.as_r_class_name()
+                ));
+            }
+            if let Some(path) = android_dynamic_name_usage(idx, name) {
+                return Err(format!(
+                    "Cannot rename Android resource `{}.{name}`: it is referenced dynamically by getIdentifier in {}",
+                    kind.as_r_class_name(),
+                    path.display()
+                ));
+            }
+            name.clone()
         }
         ResolvedTarget::NamedParam {
             decl, param_name, ..
@@ -2406,6 +2456,412 @@ fn java_accessor_property_conflict(idx: &WorkspaceIndex, did: DeclId) -> Option<
     None
 }
 
+/// Values-backed resource kinds Stage 1 can rename atomically. File-backed kinds
+/// (`layout`, `drawable`, `mipmap`, `raw`, ...) need `RenameFile` edits and are refused.
+fn is_stage1_android_rename_kind(kind: ResourceKind) -> bool {
+    matches!(
+        kind,
+        ResourceKind::String
+            | ResourceKind::Color
+            | ResourceKind::Dimen
+            | ResourceKind::Bool
+            | ResourceKind::Integer
+            | ResourceKind::Plurals
+            | ResourceKind::Array
+            | ResourceKind::Fraction
+            | ResourceKind::Style
+    )
+}
+
+fn is_values_resource_file(path: &std::path::Path) -> bool {
+    path.parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().starts_with("values"))
+        .unwrap_or(false)
+}
+
+fn android_reference_name_matches(raw: &str, name: &str) -> bool {
+    raw == name || raw.replace('.', "_") == name
+}
+
+/// All values declarations for one Android resource identity, rejecting ambiguous ownership.
+/// File-backed declarations are rejected explicitly: Stage 1 only emits text edits.
+fn collect_android_rename_entries<'a>(
+    idx: &'a WorkspaceIndex,
+    kind: ResourceKind,
+    name: &str,
+    namespace: Option<&str>,
+) -> Result<Vec<&'a ResourceEntry>, String> {
+    let candidates: Vec<&ResourceEntry> = idx
+        .android_res
+        .entries
+        .iter()
+        .filter(|e| e.kind == kind && android_reference_name_matches(&e.name, name))
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let exact: Vec<&ResourceEntry> = match namespace {
+        Some(ns) => {
+            if candidates.iter().any(|e| e.namespace.is_none()) {
+                return Err(format!(
+                    "Cannot rename Android resource `{}.{name}`: some declarations have no known Android namespace",
+                    kind.as_r_class_name()
+                ));
+            }
+            candidates
+                .into_iter()
+                .filter(|e| e.namespace.as_deref() == Some(ns))
+                .collect()
+        }
+        None => {
+            let namespaces: FxHashSet<Option<String>> =
+                candidates.iter().map(|e| e.namespace.clone()).collect();
+            if namespaces.len() > 1 {
+                return Err(format!(
+                    "Cannot rename Android resource `{}.{name}`: it is declared under multiple namespaces",
+                    kind.as_r_class_name()
+                ));
+            }
+            candidates
+        }
+    };
+    if let Some(e) = exact.iter().find(|e| !is_values_resource_file(&e.file)) {
+        return Err(format!(
+            "Cannot rename file-backed Android resource `{}.{name}` ({}): only values-backed resources are supported",
+            kind.as_r_class_name(),
+            e.file.display()
+        ));
+    }
+    Ok(exact)
+}
+
+/// XML references (`@string/foo`, `AndroidManifest.xml`, localized values, ...) belonging to
+/// the same resource identity. Unknown namespaces are treated as ambiguous, never guessed.
+fn collect_android_rename_references<'a>(
+    idx: &'a WorkspaceIndex,
+    kind: ResourceKind,
+    name: &str,
+    namespace: Option<&str>,
+) -> Result<Vec<&'a ResourceReference>, String> {
+    let candidates: Vec<&ResourceReference> = idx
+        .android_res
+        .references
+        .iter()
+        .filter(|r| r.kind == kind && android_reference_name_matches(&r.name, name))
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    match namespace {
+        Some(ns) => {
+            if candidates.iter().any(|r| r.namespace.is_none()) {
+                return Err(format!(
+                    "Cannot rename Android resource `{}.{name}`: some XML references have no known Android namespace",
+                    kind.as_r_class_name()
+                ));
+            }
+            Ok(candidates
+                .into_iter()
+                .filter(|r| r.namespace.as_deref() == Some(ns))
+                .collect())
+        }
+        None => {
+            let namespaces: FxHashSet<Option<String>> =
+                candidates.iter().map(|r| r.namespace.clone()).collect();
+            if namespaces.len() > 1 {
+                return Err(format!(
+                    "Cannot rename Android resource `{}.{name}`: XML references disagree on the owning namespace",
+                    kind.as_r_class_name()
+                ));
+            }
+            Ok(candidates)
+        }
+    }
+}
+
+/// `getIdentifier("foo", ...)` cannot be updated by rename: find a file that mentions both
+/// the call and the resource name and refuse rather than leaving a dynamic lookup stale.
+fn android_dynamic_name_usage(idx: &WorkspaceIndex, name: &str) -> Option<PathBuf> {
+    let files = idx.ident_to_files.get("getIdentifier")?;
+    for &fid in files {
+        let f = idx.file(fid);
+        if f.is_external {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&f.path) else {
+            continue;
+        };
+        // Look inside each call's argument window: a file-level "mentions both" check would
+        // reject a rename just because the same file has an unrelated resource name.
+        let mut search = 0usize;
+        while let Some(rel) = text[search..].find("getIdentifier") {
+            let start = search + rel;
+            let end = text[start..]
+                .find(')')
+                .map(|p| start + p)
+                .unwrap_or_else(|| (start + 300).min(text.len()));
+            if text[start..end].contains(name) {
+                return Some(f.path.clone());
+            }
+            search = start + "getIdentifier".len();
+        }
+    }
+    None
+}
+
+fn check_android_rename_collision(
+    idx: &WorkspaceIndex,
+    kind: ResourceKind,
+    namespace: Option<&str>,
+    new_name: &str,
+) -> Result<(), String> {
+    let entry_exists = idx.android_res.entries.iter().any(|e| {
+        e.kind == kind
+            && android_reference_name_matches(&e.name, new_name)
+            && e.namespace.as_deref() == namespace
+    });
+    if entry_exists {
+        return Err(format!(
+            "Cannot rename Android resource to `{}.{new_name}`: it already exists",
+            kind.as_r_class_name()
+        ));
+    }
+    let reference_exists = idx.android_res.references.iter().any(|r| {
+        r.kind == kind
+            && android_reference_name_matches(&r.name, new_name)
+            && r.namespace.as_deref() == namespace
+    });
+    if reference_exists {
+        return Err(format!(
+            "Cannot rename Android resource to `{}.{new_name}`: that name is already referenced",
+            kind.as_r_class_name()
+        ));
+    }
+    Ok(())
+}
+
+fn is_valid_android_resource_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_lowercase()
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+pub fn plan_android_resource_rename(
+    idx: &WorkspaceIndex,
+    kind: ResourceKind,
+    name: &str,
+    namespace: Option<&str>,
+    new_name: &str,
+) -> Result<Vec<RenameEdit>, String> {
+    if !is_valid_android_resource_name(new_name) || is_hard_keyword(new_name) {
+        return Err(format!(
+            "`{new_name}` is not a valid Android resource name (expected lowercase letters, digits and `_`)"
+        ));
+    }
+    if new_name == name {
+        return Err(format!("Android resource is already named `{name}`"));
+    }
+    let entries = collect_android_rename_entries(idx, kind, name, namespace)?;
+    if entries.is_empty() {
+        return Err(format!(
+            "No XML declaration found for `{}.{name}`",
+            kind.as_r_class_name()
+        ));
+    }
+    if !is_stage1_android_rename_kind(kind) {
+        return Err(format!(
+            "Cannot rename Android resource `{}.{name}`: only values-backed scalar resources are supported",
+            kind.as_r_class_name()
+        ));
+    }
+    check_android_rename_collision(idx, kind, namespace, new_name)?;
+    if let Some(path) = android_dynamic_name_usage(idx, name) {
+        return Err(format!(
+            "Cannot rename Android resource `{}.{name}`: it is referenced dynamically by getIdentifier in {}",
+            kind.as_r_class_name(),
+            path.display()
+        ));
+    }
+
+    let mut raw_edits: Vec<RenameEdit> = Vec::new();
+    for entry in entries {
+        let Some(span) = resource_entry_span(entry) else {
+            return Err(format!(
+                "Cannot rename Android resource `{}.{name}`: declaration span is unavailable in {}",
+                kind.as_r_class_name(),
+                entry.file.display()
+            ));
+        };
+        raw_edits.push(RenameEdit {
+            path: entry.file.clone(),
+            span,
+            new_text: new_name.to_string(),
+        });
+    }
+    for reference in collect_android_rename_references(idx, kind, name, namespace)? {
+        let start = reference.end_byte.saturating_sub(reference.name.len());
+        if start < reference.start_byte {
+            return Err(format!(
+                "Cannot rename Android resource `{}.{name}`: malformed XML reference in {}",
+                kind.as_r_class_name(),
+                reference.file.display()
+            ));
+        }
+        raw_edits.push(RenameEdit {
+            path: reference.file.clone(),
+            span: TextSpan {
+                start_byte: start as u32,
+                end_byte: reference.end_byte as u32,
+                start_line: reference.line,
+                start_col: reference.col + (start - reference.start_byte) as u32,
+                end_line: reference.line,
+                end_col: reference.col + (reference.end_byte - reference.start_byte) as u32,
+            },
+            new_text: new_name.to_string(),
+        });
+    }
+
+    // Kotlin/Java occurrences resolving to the same (kind, name, namespace): `R.string.foo`,
+    // `import pkg.R.string.foo`, `string.foo`, `findViewById(R.id.foo)` style references.
+    if let Some(files) = idx.ident_to_files.get(name) {
+        for &fid in files {
+            let f = idx.file(fid);
+            for occ in &f.summary.occurrences {
+                if occ.name != name {
+                    continue;
+                }
+                let Some(ResolvedTarget::AndroidResource {
+                    namespace: ref_ns,
+                    kind: ref_kind,
+                    name: ref_name,
+                    is_kind,
+                    ..
+                }) = resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict)
+                else {
+                    continue;
+                };
+                if is_kind || ref_kind != kind || ref_name != name {
+                    continue;
+                }
+                match (ref_ns.as_deref(), namespace) {
+                    (a, b) if a == b => raw_edits.push(RenameEdit {
+                        path: f.path.clone(),
+                        span: occ.span,
+                        new_text: new_name.to_string(),
+                    }),
+                    (None, Some(_)) => {
+                        return Err(format!(
+                            "Cannot rename Android resource `{}.{name}`: a Kotlin/Java usage has no known Android namespace",
+                            kind.as_r_class_name()
+                        ));
+                    }
+                    // A different (or unknown-target) namespace is a separate resource.
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    raw_edits.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then(a.span.start_byte.cmp(&b.span.start_byte))
+            .then(a.span.end_byte.cmp(&b.span.end_byte))
+    });
+    let mut edits: Vec<RenameEdit> = Vec::with_capacity(raw_edits.len());
+    for e in raw_edits {
+        if let Some(prev) = edits.last() {
+            if prev.path == e.path && prev.span == e.span && prev.new_text == e.new_text {
+                continue;
+            }
+            if prev.path == e.path && e.span.start_byte < prev.span.end_byte {
+                return Err(format!(
+                    "Cannot rename Android resource `{}.{name}`: overlapping edits in {}",
+                    kind.as_r_class_name(),
+                    e.path.display()
+                ));
+            }
+        }
+        edits.push(e);
+    }
+    if edits.is_empty() {
+        return Err("No references found to rename".to_string());
+    }
+    Ok(edits)
+}
+
+/// The Android resource identity at `byte` in an XML file: either a `@kind/name` reference
+/// token or a `name="..."` declaration. Used to start rename from XML, which is not part of
+/// the Kotlin/Java workspace file index.
+pub fn android_resource_at_xml(
+    idx: &WorkspaceIndex,
+    path: &std::path::Path,
+    byte: usize,
+) -> Option<(ResourceKind, String, Option<String>)> {
+    let canon = knav_index::canonicalize_best_effort(path);
+    if let Some(r) = idx.android_res.reference_at(&canon, byte) {
+        return Some((r.kind, r.name.clone(), r.namespace.clone()));
+    }
+    idx.android_res
+        .entries
+        .iter()
+        .filter(|e| e.file == canon || e.file == path)
+        .find_map(|e| {
+            let ns = e.name_span?;
+            (ns.start_byte <= byte && byte <= ns.end_byte)
+                .then(|| (e.kind, e.name.clone(), e.namespace.clone()))
+        })
+}
+
+/// The LSP rename range + placeholder for an Android resource at `byte` in XML: the name
+/// suffix of a reference token (`app_name` inside `@string/app_name`) or the declaration's
+/// `name` attribute value.
+pub fn android_xml_rename_span(
+    idx: &WorkspaceIndex,
+    path: &std::path::Path,
+    byte: usize,
+) -> Option<(TextSpan, String)> {
+    let canon = knav_index::canonicalize_best_effort(path);
+    let text = std::fs::read_to_string(&canon).ok()?;
+    let starts = line_starts(&text);
+    if let Some(r) = idx.android_res.reference_at(&canon, byte) {
+        let start = r.end_byte.checked_sub(r.name.len())?;
+        if start < r.start_byte || byte < r.start_byte || byte > r.end_byte {
+            return None;
+        }
+        return Some((
+            TextSpan {
+                start_byte: start as u32,
+                end_byte: r.end_byte as u32,
+                start_line: r.line,
+                start_col: r.col + (start - r.start_byte) as u32,
+                end_line: r.line,
+                end_col: r.col + (r.end_byte - r.start_byte) as u32,
+            },
+            r.name.clone(),
+        ));
+    }
+    for e in idx.android_res.entries.iter() {
+        if e.file != canon && e.file != path {
+            continue;
+        }
+        let Some(ns) = e.name_span else {
+            continue;
+        };
+        if ns.start_byte <= byte && byte <= ns.end_byte && ns.end_byte <= text.len() {
+            return Some((
+                span_from_bytes(&text, &starts, ns.start_byte, ns.end_byte),
+                text[ns.start_byte..ns.end_byte].to_string(),
+            ));
+        }
+    }
+    None
+}
+
 /// Plan a semantically verified rename across the workspace (rejecting invalid identifiers,
 /// import-alias usages, implicit `it`, or read-only binary library symbols).
 pub fn plan_rename(
@@ -2422,6 +2878,22 @@ pub fn plan_rename(
     }
 
     let (target, _occ_span, target_orig_name) = can_rename_at(idx, file_id, line, col)?;
+
+    if let ResolvedTarget::AndroidResource {
+        namespace,
+        kind,
+        name,
+        ..
+    } = &target
+    {
+        return plan_android_resource_rename(
+            idx,
+            *kind,
+            name,
+            namespace.as_deref(),
+            new_name,
+        );
+    }
 
     let refs = match &target {
         ResolvedTarget::WorkspaceDecl(did) => find_references_for_decl(idx, *did, true),
