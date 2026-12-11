@@ -438,3 +438,7 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
 
 - 2026-12-11 (iteration 49 DONE, improvements-v50): merged #345 (supertype text read once per
   request). KMP round-2 sweep filed #357/#358. Gate + 12/12 corpus green.
+
+- 2026-12-11 (iteration 50 DONE, improvements-v51): merged #357 (KMP hierarchical source sets
+  preserved with depends_on + distance ranking; WORKSPACE_CACHE_VERSION 40 -> 41) and #358
+  (typealias chains expand fully, cycles broken). Gate + 12/12 corpus green.
