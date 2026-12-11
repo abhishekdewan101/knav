@@ -365,3 +365,8 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   REVERTED (055d0e3): it broke the Strict guard `pkg_strict_extension_lookup_guards_when_receiver_inference_fails`
   (bisected bf646aa passes / cc1a94a fails) - issue stays open for a narrow redo. Detekt baseline
   re-recorded (all buckets up or flat, occurrence indices shifted). Gate + 12/12 corpus green.
+
+- 2026-12-11 (iteration 37 DONE, improvements-v40): merged #314 narrow redo (agreeing branch
+  initializer types; Strict guard test stays green), #315 (multi-release JAR base class kept),
+  #316 (mavenLocal scan), #317 (sources JAR version match), #318 (java.desktop + javax JDK
+  modules); CACHE_FORMAT_VERSION 27 -> 28. Gate + 12/12 corpus green.
