@@ -8444,4 +8444,72 @@ class Impl : Base<String>() {
             "package p\n\nimport p.a.*\nimport p.b.B as Bee\nimport p.ops.plus\n\nclass C(val b: Bee)\n"
         );
     }
+    /// #227: a local extension function declared inside a function body is in dispatch scope,
+    /// so an explicit-receiver call resolves exactly like a top-level extension.
+    #[test]
+    fn local_extension_function_is_in_dispatch_scope() {
+        let source = r#"package p
+
+class Target
+class Other
+
+fun use(t: Target, o: Other) {
+    fun Target.fmt() = "t"
+    fun Other.fmt() = "o"
+    t.fmt()
+    o.fmt()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", source)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (nth, recv) in [(0, "Target"), (1, "Other")] {
+            let (line, col) = line_col_of(source, ".fmt()", nth + 2);
+            match resolve_at_with_mode(&idx, fid, line, col + 1, ResolveMode::Strict) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, "p.use.fmt");
+                    assert_eq!(idx.decl(did).receiver_type.as_deref(), Some(recv));
+                }
+                other => panic!("expected local extension {recv}.fmt, got {other:?}"),
+            }
+        }
+    }
+
+    /// #228: member extensions declared in a class are in dispatch scope when that class is an
+    /// implicit receiver (`with`/`apply`/`run`, receiver lambda, enclosing extension receiver).
+    #[test]
+    fn member_extensions_of_implicit_receivers_resolve() {
+        let source = r#"package p
+
+class Host {
+    fun Target.fmt() = 1
+}
+class Target
+
+fun use(h: Host) {
+    with(h) { Target().fmt() }
+    h.apply { Target().fmt() }
+    h.run { Target().fmt() }
+}
+
+fun Host.ext() {
+    Target().fmt()
+}
+
+fun build(block: Host.() -> Unit) {}
+fun useLambda() {
+    build { Target().fmt() }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", source)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for nth in 0..5 {
+            let (line, col) = line_col_of(source, "Target().fmt()", nth);
+            resolve_ws_strict(&idx, fid, line, col + 9, "p.Host.fmt");
+        }
+    }
+
 }

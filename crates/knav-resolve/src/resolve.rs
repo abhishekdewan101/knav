@@ -1828,6 +1828,7 @@ fn resolve_qualified(
                         idx,
                         file_id,
                         occ.enclosing_decl,
+                        Some(occ.span.start_byte),
                         Some(rt),
                         &occ.name,
                         Some(0),
@@ -1856,6 +1857,7 @@ fn resolve_qualified(
             idx,
             file_id,
             occ.enclosing_decl,
+            Some(occ.span.start_byte),
             None,
             &occ.name,
             occ.arg_count,
@@ -2475,6 +2477,7 @@ fn resolve_unqualified_expr_inner(
             idx,
             file_id,
             occ.enclosing_decl,
+            Some(occ.span.start_byte),
             Some(&enc_ty),
             &occ.name,
             occ.arg_count,
@@ -2579,6 +2582,7 @@ fn resolve_unqualified_expr_inner(
             idx,
             file_id,
             occ.enclosing_decl,
+            Some(occ.span.start_byte),
             Some(lr),
             &occ.name,
             occ.arg_count,
@@ -4689,6 +4693,7 @@ fn extract_destructured_component_type(
         idx,
         file_id,
         enclosing,
+        None,
         Some(&expanded),
         &comp_name,
         Some(0),
@@ -5325,6 +5330,7 @@ fn resolve_member_on_type_ex_h(
             idx,
             file_id,
             enclosing,
+            at_byte,
             Some(&expanded),
             member_name,
             arg_count,
@@ -6180,6 +6186,7 @@ fn resolve_extension_by_name(
     idx: &WorkspaceIndex,
     file_id: FileId,
     from_enclosing: Option<u32>,
+    at_byte: Option<u32>,
     recv_type: Option<&TypeExpr>,
     name: &str,
     arg_count: Option<u16>,
@@ -6194,6 +6201,7 @@ fn resolve_extension_by_name(
     // plain top-level extension lookups do not walk the enclosing-type chain on every call.
     let mut recv_names: Option<Option<Vec<String>>> = None;
     let mut scope_chains: Option<(Vec<DeclId>, Vec<DeclId>)> = None;
+    let mut implicit_dispatch: Option<Vec<DeclId>> = None;
 
     let mut matching: Vec<(DeclId, u8, bool)> = Vec::new();
     for &cid in cands {
@@ -6211,12 +6219,6 @@ fn resolve_extension_by_name(
         let mut is_in_dispatch_scope = false;
         let mut owner_fqn_for_wildcard: Option<&str> = None;
         if let Some(pidx) = d.parent_idx {
-            let (inst_chain, all_enc_types) = scope_chains.get_or_insert_with(|| {
-                (
-                    enclosing_instance_type_chain(idx, file_id, from_enclosing),
-                    enclosing_type_chain(idx, file_id, from_enclosing),
-                )
-            });
             let owner = DeclId {
                 file: cid.file,
                 idx: pidx,
@@ -6226,6 +6228,12 @@ fn resolve_extension_by_name(
                 owner_decl.kind,
                 DeclKind::Object | DeclKind::CompanionObject
             ) {
+                let (_, all_enc_types) = scope_chains.get_or_insert_with(|| {
+                    (
+                        enclosing_instance_type_chain(idx, file_id, from_enclosing),
+                        enclosing_type_chain(idx, file_id, from_enclosing),
+                    )
+                });
                 owner_fqn_for_wildcard = Some(owner_decl.fqn.as_str());
                 let comp_host = if owner_decl.kind == DeclKind::CompanionObject {
                     owner_decl.parent_idx.map(|hi| DeclId {
@@ -6235,15 +6243,51 @@ fn resolve_extension_by_name(
                 } else {
                     None
                 };
-                if all_enc_types.iter().any(|&enc| {
+                let in_lexical = all_enc_types.iter().any(|&enc| {
                     enc == owner || comp_host == Some(enc) || is_subtype_of(idx, enc, owner)
-                }) {
+                });
+                let in_implicit = !in_lexical
+                    && implicit_dispatch
+                        .get_or_insert_with(|| {
+                            implicit_receiver_dispatch_owners(
+                                idx, file_id, from_enclosing, at_byte, mode,
+                            )
+                        })
+                        .iter()
+                        .any(|&recv| recv == owner || is_subtype_of(idx, recv, owner));
+                if in_lexical || in_implicit {
                     is_in_dispatch_scope = true;
                 }
+            } else if !owner_decl.kind.is_type() && owner_decl.kind != DeclKind::EnumEntry {
+                // #227: a local extension (`fun use() { fun Target.fmt() {} }`) is owned by a
+                // non-type lexical scope. It is in dispatch scope only inside that scope.
+                if !enclosing_decl_chain_contains(idx, file_id, from_enclosing, owner) {
+                    continue;
+                }
+                is_in_dispatch_scope = true;
             } else {
-                let in_scope = inst_chain
+                let (inst_chain, _) = scope_chains.get_or_insert_with(|| {
+                    (
+                        enclosing_instance_type_chain(idx, file_id, from_enclosing),
+                        enclosing_type_chain(idx, file_id, from_enclosing),
+                    )
+                });
+                let mut in_scope = inst_chain
                     .iter()
                     .any(|&enc| enc == owner || is_subtype_of(idx, enc, owner));
+                // #228: member extensions of an implicit receiver (`with(h) { ... }`,
+                // `h.apply { ... }`, `Host.() -> Unit`, `fun Host.ext()`) are in dispatch scope
+                // exactly like member extensions of a lexically enclosing class.
+                if !in_scope {
+                    in_scope = implicit_dispatch
+                        .get_or_insert_with(|| {
+                            implicit_receiver_dispatch_owners(
+                                idx, file_id, from_enclosing, at_byte, mode,
+                            )
+                        })
+                        .iter()
+                        .any(|&recv| recv == owner || is_subtype_of(idx, recv, owner));
+                }
                 if !in_scope {
                     continue;
                 }
@@ -6827,6 +6871,31 @@ pub(crate) fn enclosing_implicit_receiver_types(
     // 3. Context parameters (`context(c: Ctx)`) and legacy context receivers (`context(Ctx)`)
     collect_context_receiver_types(idx, file_id, from_enclosing, at_byte, mode, &mut out);
 
+    out
+}
+
+/// Workspace types that are implicit dispatch receivers at `at_byte`: lambda receivers
+/// (`with(x)`, `x.apply/run`, `Builder.() -> Unit`), the enclosing extension receiver and context
+/// receivers, resolved to their workspace declarations. Used to keep member extensions of those
+/// receivers in dispatch scope (#228).
+fn implicit_receiver_dispatch_owners(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    from_enclosing: Option<u32>,
+    at_byte: Option<u32>,
+    mode: ResolveMode,
+) -> Vec<DeclId> {
+    let mut out: Vec<DeclId> = Vec::new();
+    for ty in enclosing_implicit_receiver_types(idx, file_id, from_enclosing, at_byte, mode) {
+        let ty = expand_typealias(idx, file_id, &ty, from_enclosing, mode, 0);
+        if let Some(ResolvedTarget::WorkspaceDecl(did)) =
+            resolve_type_target_with_mode(idx, file_id, &ty.base, from_enclosing, mode)
+        {
+            if idx.decl(did).kind.is_type() && !out.contains(&did) {
+                out.push(did);
+            }
+        }
+    }
     out
 }
 
@@ -7810,6 +7879,32 @@ fn enclosing_labeled_extension_receiver(
         enclosing = d.parent_idx;
     }
     None
+}
+
+/// Is `target` on the lexical declaration ancestor chain of `from_enclosing` (or equal to it)?
+/// Used for local declarations, whose owner is a function/property rather than a type (#227).
+fn enclosing_decl_chain_contains(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    from_enclosing: Option<u32>,
+    target: DeclId,
+) -> bool {
+    if target.file != file_id {
+        return false;
+    }
+    let file = idx.file(file_id);
+    let mut cur = from_enclosing;
+    while let Some(didx) = cur {
+        if didx == target.idx {
+            return true;
+        }
+        cur = file
+            .summary
+            .decls
+            .get(didx as usize)
+            .and_then(|d| d.parent_idx);
+    }
+    false
 }
 
 pub fn is_decl_visible_from(
