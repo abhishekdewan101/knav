@@ -21,8 +21,9 @@ pub use hover::{
 pub use references::{
     CallHierarchyEdge, ReferenceLocation, RenameEdit, android_resource_at_xml,
     android_xml_rename_span, call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at,
-    find_implementations, find_implementations_for_decl, find_references, find_references_for_decl,
-    plan_android_resource_rename, plan_rename, type_hierarchy_subtypes, type_hierarchy_supertypes,
+    find_android_xml_references, find_implementations, find_implementations_for_decl,
+    find_references, find_references_for_decl, plan_android_resource_rename, plan_rename,
+    resolve_android_xml_at, type_hierarchy_subtypes, type_hierarchy_supertypes,
 };
 pub use resolve::{
     ResolveMode, ResolvedTarget, TargetIdentity, resolve_at, resolve_at_with_mode,

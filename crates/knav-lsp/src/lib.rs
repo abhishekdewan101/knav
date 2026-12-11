@@ -6,11 +6,11 @@ use knav_index::{BuildOptions, DeclId, FileId, WorkspaceIndex};
 use knav_resolve::{
     android_resource_at_xml, android_xml_rename_span, call_hierarchy_incoming,
     call_hierarchy_outgoing, can_rename_at, code_actions_at_with_overlays,
-    collect_semantic_tokens, complete_at, find_implementations, find_references,
-    format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source,
-    plan_android_resource_rename, plan_rename, resolve_at, resolve_type_definition,
-    signature_help_at, type_hierarchy_subtypes, type_hierarchy_supertypes, CompletionKind,
-    ResolvedTarget, SuggestionKind, SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
+    collect_semantic_tokens, complete_at, find_android_xml_references, find_implementations,
+    find_references, format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source,
+    plan_android_resource_rename, plan_rename, resolve_android_xml_at, resolve_at,
+    resolve_type_definition, signature_help_at, type_hierarchy_subtypes, type_hierarchy_supertypes,
+    CompletionKind, ResolvedTarget, SuggestionKind, SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
 };
 use knav_syntax::{DeclKind, TextSpan};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
@@ -410,10 +410,22 @@ impl LspEngine {
         None
     }
 
-    pub fn handle_definition(&mut self, params: GotoDefinitionParams) -> Option<GotoDefinitionResponse> {
-        let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
-        let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
-        let target = resolve_at(&self.index, fid, line, col)?;
+    pub fn handle_definition(
+        &mut self,
+        params: GotoDefinitionParams,
+    ) -> Option<GotoDefinitionResponse> {
+        let position = params.text_document_position_params;
+        if let Some(fid) = self.resolve_file_id(&position.text_document.uri) {
+            let (line, col) = self.lsp_pos_to_utf8(fid, position.position);
+            let target = resolve_at(&self.index, fid, line, col)?;
+            return self.target_to_goto_response(target);
+        }
+        // Android XML (manifest, layouts, values) is not a workspace source file: resolve the
+        // cursor against the Android resource index so `@string/foo` reaches `strings.xml`.
+        let path = uri_to_path(&position.text_document.uri)?;
+        let text = std::fs::read_to_string(&path).ok()?;
+        let byte = byte_offset_for_position(&text, position.position)?;
+        let target = resolve_android_xml_at(&self.index, &path, byte)?;
         self.target_to_goto_response(target)
     }
 
@@ -446,15 +458,18 @@ impl LspEngine {
     }
 
     pub fn handle_references(&mut self, params: ReferenceParams) -> Option<Vec<Location>> {
-        let fid = self.resolve_file_id(&params.text_document_position.text_document.uri)?;
-        let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position.position);
-        let refs = find_references(
-            &self.index,
-            fid,
-            line,
-            col,
-            params.context.include_declaration,
-        );
+        let position = params.text_document_position;
+        let include_declaration = params.context.include_declaration;
+        let refs = if let Some(fid) = self.resolve_file_id(&position.text_document.uri) {
+            let (line, col) = self.lsp_pos_to_utf8(fid, position.position);
+            find_references(&self.index, fid, line, col, include_declaration)
+        } else {
+            // Same XML entry point as definition: `@string/foo` is not an indexed occurrence.
+            let path = uri_to_path(&position.text_document.uri)?;
+            let text = std::fs::read_to_string(&path).ok()?;
+            let byte = byte_offset_for_position(&text, position.position)?;
+            find_android_xml_references(&self.index, &path, byte, include_declaration)
+        };
         let mut cache = FxHashMap::default();
         let locs: Vec<Location> = refs
             .into_iter()
