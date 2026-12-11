@@ -1837,14 +1837,22 @@ fn line_end_byte(text: &str, line: u32) -> usize {
         .unwrap_or(text.len())
 }
 
-fn import_rendered(imp: &ImportDecl) -> String {
-    let mut s = format!("import {}", imp.path);
+fn import_rendered(imp: &ImportDecl, language: SourceLanguage) -> String {
+    let mut s = String::from("import ");
+    // Java static imports must keep the keyword: `import a.B.c;` does not compile.
+    if imp.is_static {
+        s.push_str("static ");
+    }
+    s.push_str(&imp.path);
     if imp.is_wildcard {
         s.push_str(".*");
     }
     if let Some(alias) = &imp.alias {
         s.push_str(" as ");
         s.push_str(alias);
+    }
+    if language == SourceLanguage::Java {
+        s.push(';');
     }
     s
 }
@@ -1905,7 +1913,7 @@ fn resolved_target_matches_import(
             let fqn = &idx.decl(*did).fqn;
             fqn == path || fqn.starts_with(&format!("{path}."))
         }
-        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
+        ResolvedTarget::BinarySymbol { fqn, member_name, .. } => {
             fqn == path
                 || fqn.starts_with(&format!("{path}."))
                 || member_name
@@ -2060,6 +2068,7 @@ fn collect_import_hygiene_actions(
     if imports.is_empty() {
         return;
     }
+    let language = idx.file(file_id).summary.language;
     let unused = unused_import_indices(idx, file_id, source_text);
 
     // Per-import quickfix when the cursor sits on an unused import line.
@@ -2070,7 +2079,9 @@ fn collect_import_hygiene_actions(
         out.push(CodeActionSuggestion {
             title: format!(
                 "Remove unused import '{}'",
-                import_rendered(imp).trim_start_matches("import ")
+                import_rendered(imp, language)
+                    .trim_start_matches("import ")
+                    .trim_end_matches(';')
             ),
             kind: SuggestionKind::QuickFix,
             is_preferred: false,
@@ -2112,18 +2123,38 @@ fn collect_import_hygiene_actions(
     }
 
     let mut original: Vec<String> = Vec::new();
-    let mut kept: Vec<String> = Vec::new();
+    let mut kept_regular: Vec<String> = Vec::new();
+    let mut kept_static: Vec<String> = Vec::new();
     for (i, imp) in imports.iter().enumerate() {
-        let rendered = import_rendered(imp);
+        let rendered = import_rendered(imp, language);
         if !original.contains(&rendered) {
             original.push(rendered.clone());
         }
-        if !unused.contains(&i) && !kept.contains(&rendered) {
+        if unused.contains(&i) {
+            continue;
+        }
+        let kept = if imp.is_static {
+            &mut kept_static
+        } else {
+            &mut kept_regular
+        };
+        if !kept.contains(&rendered) {
             kept.push(rendered);
         }
     }
-    kept.sort();
-    if kept == original {
+    kept_regular.sort();
+    kept_static.sort();
+    // Java convention: regular imports, then a blank line, then the static block.
+    let mut kept = kept_regular;
+    if !kept_static.is_empty() {
+        if !kept.is_empty() {
+            kept.push(String::new());
+        }
+        kept.extend(kept_static);
+    }
+    // A pure grouping/blank-line change is not worth an edit.
+    let kept_flat: Vec<&String> = kept.iter().filter(|l| !l.is_empty()).collect();
+    if kept_flat.iter().map(|l| l.as_str()).eq(original.iter().map(|l| l.as_str())) {
         return;
     }
 
@@ -2385,4 +2416,88 @@ fn byte_to_line_col(text: &str, byte_offset: usize) -> (u32, u32) {
         .map(|p| (clamped - p - 1) as u32)
         .unwrap_or(clamped as u32);
     (line, col)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use knav_index::BuildOptions;
+    use tempfile::tempdir;
+
+    fn build_single_file(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceIndex) {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        for (rel, content) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        (tmp, idx)
+    }
+
+    fn apply_edits(text: &str, edits: &[CodeActionEdit]) -> String {
+        let mut spans: Vec<(usize, usize, String)> = edits
+            .iter()
+            .map(|e| {
+                (
+                    line_col_to_byte(text, e.start_line, e.start_col) as usize,
+                    line_col_to_byte(text, e.end_line, e.end_col) as usize,
+                    e.new_text.clone(),
+                )
+            })
+            .collect();
+        spans.sort_by_key(|(s, _, _)| *s);
+        let mut out = String::new();
+        let mut pos = 0usize;
+        for (start, end, new_text) in spans {
+            out.push_str(&text[pos..start]);
+            out.push_str(&new_text);
+            pos = end;
+        }
+        out.push_str(&text[pos..]);
+        out
+    }
+
+    fn organize(src: &str, idx: &WorkspaceIndex, fid: FileId) -> String {
+        let actions = code_actions_at(idx, fid, src, 0, 0);
+        let organize = actions
+            .iter()
+            .find(|a| a.title == "Organize imports")
+            .unwrap_or_else(|| panic!("expected Organize imports: {actions:?}"));
+        apply_edits(src, &organize.edits)
+    }
+
+    /// #360: `import static a.B.c;` must keep the `static` keyword (and the Java `;`) when
+    /// organize-imports rewrites the import block, otherwise the file stops compiling.
+    #[test]
+    fn organize_imports_preserves_java_static_imports() {
+        // The static import comes first, so a plain lexicographic sort reorders the block.
+        let src = "package p;\n\nimport static java.util.Collections.emptyList;\nimport java.util.List;\n\nclass A {\n    List<String> xs = emptyList();\n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/java/p/A.java", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/A.java"))
+            .unwrap();
+        let applied = organize(src, &idx, fid);
+        assert!(
+            applied.contains("import static java.util.Collections.emptyList;"),
+            "static import lost its `static` keyword: {applied}"
+        );
+        assert!(
+            applied.contains("import java.util.List;"),
+            "non-static import must keep its `;`: {applied}"
+        );
+    }
+
 }
