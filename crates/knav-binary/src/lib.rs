@@ -5,7 +5,7 @@ use classfile::{
     ACC_ANNOTATION, ACC_ENUM, ACC_FINAL, ACC_INTERFACE, ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC,
     ACC_VARARGS,
     jvm_descriptor_to_kotlin, map_jvm_internal_to_binary_fqn, parse_class_file,
-    parse_method_descriptor,
+    parse_method_descriptor, ParsedClassFile,
 };
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -1407,9 +1407,12 @@ fn index_jar_or_aar(path: &Path) -> Vec<BinaryClass> {
 }
 
 fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> Vec<BinaryClass> {
-    // Pre-pass: map value-class FQNs to their unboxed underlying Kotlin type so a parameter
-    // typed as `Duration` matches its erased JVM `long`/`J` slot during overload scoring (#284).
+    // Single pass over the archive: parse each class once, collect value-class underlyings
+    // (needed by overload scoring) and retain the parsed class for the indexing loop below.
+    // A separate pre-pass used to decompress + parse every class twice (#284 startup cost).
     let mut value_class_underlyings: FxHashMap<String, String> = FxHashMap::default();
+    let mut parsed_classes: Vec<ParsedClassFile> = Vec::new();
+    let mut buf = Vec::with_capacity(4096);
     for i in 0..archive.len() {
         let Ok(mut entry) = archive.by_index(i) else {
             continue;
@@ -1422,47 +1425,21 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
         {
             continue;
         }
-        let mut bytes = Vec::new();
-        if entry.read_to_end(&mut bytes).is_err() {
-            continue;
-        }
-        let Some(parsed) = parse_class_file(&bytes) else {
-            continue;
-        };
-        let Some(raw) = parsed.kotlin_metadata.as_ref() else {
-            continue;
-        };
-        let Some(underlying) = kotlin_meta::decode_value_class_underlying(raw) else {
-            continue;
-        };
-        let fqn = parsed.internal_name.replace('/', ".").replace('$', ".");
-        value_class_underlyings.insert(fqn, underlying);
-    }
-
-    let mut out = Vec::new();
-    let mut buf = Vec::with_capacity(4096);
-
-    for i in 0..archive.len() {
-        let Ok(mut entry) = archive.by_index(i) else {
-            continue;
-        };
-        let name = entry.name().to_string();
-        if !name.ends_with(".class") || name.ends_with("module-info.class") || name.contains("$$") {
-            continue;
-        }
-        // Skip anonymous / lambda synthetic classes like Foo$1.class
-        if is_anonymous_class_name(&name) {
-            continue;
-        }
-
         buf.clear();
         if entry.read_to_end(&mut buf).is_err() {
             continue;
         }
-
         let Some(parsed) = parse_class_file(&buf) else {
             continue;
         };
+        // Map value-class FQNs to their unboxed underlying Kotlin type so a parameter typed
+        // as `Duration` matches its erased JVM `long`/`J` slot during overload scoring.
+        if let Some(raw) = parsed.kotlin_metadata.as_ref() {
+            if let Some(underlying) = kotlin_meta::decode_value_class_underlying(raw) {
+                let fqn = parsed.internal_name.replace('/', ".").replace('$', ".");
+                value_class_underlyings.insert(fqn, underlying);
+            }
+        }
         // Keep public types AND Kotlin multi-file class parts (k=2, 4, 5) which are often package-private
         let is_kotlin_facade_part = parsed
             .kotlin_metadata
@@ -1471,7 +1448,12 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
         if (parsed.access_flags & ACC_PUBLIC) == 0 && !is_kotlin_facade_part {
             continue;
         }
+        parsed_classes.push(parsed);
+    }
 
+    let mut out = Vec::new();
+
+    for parsed in parsed_classes {
         // Split package BEFORE converting `$` nested-class separators into `.`
         // so `androidx/compose/ui/Modifier$Companion` keeps package `androidx.compose.ui`!
         let (package, class_part) = match parsed.internal_name.rsplit_once('/') {
