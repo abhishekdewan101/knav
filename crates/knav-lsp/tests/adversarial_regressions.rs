@@ -10614,3 +10614,130 @@ fn android_r_references_include_xml_locations_with_utf16_ranges() {
         "declaration missing: {refs:?}"
     );
 }
+
+/// #43: XML `@string/...` references are navigable and findable: definition from
+/// AndroidManifest.xml reaches the values declaration, references from the XML token find the
+/// Kotlin `R.string.app_name` use, and the reverse direction still includes the manifest.
+#[test]
+fn android_xml_resource_definition_and_references() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    let values = root.join("app/src/main/res/values");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::create_dir_all(&values).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        values.join("strings.xml"),
+        "<resources>\n    <string name=\"app_name\">App</string>\n</resources>\n",
+    )
+    .unwrap();
+    let manifest = root.join("app/src/main/AndroidManifest.xml");
+    let manifest_text = "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <application android:label=\"@string/app_name\" />\n</manifest>\n";
+    std::fs::write(&manifest, manifest_text).unwrap();
+    let screen = kt.join("Screen.kt");
+    std::fs::write(&screen, "package com.ex\nval label = R.string.app_name\n").unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let manifest_uri = path_to_uri(&std::fs::canonicalize(&manifest).unwrap()).unwrap();
+    let manifest_line = manifest_text
+        .lines()
+        .position(|l| l.contains("@string/app_name"))
+        .unwrap() as u32;
+    let manifest_line_text = manifest_text.lines().nth(manifest_line as usize).unwrap();
+    let manifest_col =
+        (manifest_line_text.find("@string/app_name").unwrap() + "@string/".len()) as u32;
+
+    let def = engine
+        .handle_definition(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: manifest_uri.clone(),
+                },
+                position: Position::new(manifest_line, manifest_col),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("definition from @string/app_name in AndroidManifest.xml");
+    let GotoDefinitionResponse::Scalar(loc) = def else {
+        panic!("expected one location, got {def:?}");
+    };
+    assert!(
+        loc.uri.as_str().ends_with("/res/values/strings.xml"),
+        "definition must reach strings.xml, got {}",
+        loc.uri.as_str()
+    );
+
+    let from_xml = engine
+        .handle_references(ReferenceParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: manifest_uri },
+                position: Position::new(manifest_line, manifest_col),
+            },
+            context: ReferenceContext {
+                include_declaration: true,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("references from @string/app_name in AndroidManifest.xml");
+    for suffix in [
+        "/AndroidManifest.xml",
+        "/res/values/strings.xml",
+        "/kotlin/com/ex/Screen.kt",
+    ] {
+        assert!(
+            from_xml.iter().any(|l| l.uri.as_str().ends_with(suffix)),
+            "missing {suffix}: {from_xml:?}"
+        );
+    }
+
+    // The reverse direction (Kotlin `R.string.app_name` -> manifest) must stay wired.
+    let fid = engine.index.file_id_for_path(&screen).unwrap();
+    let (line, col) = engine
+        .index
+        .file(fid)
+        .summary
+        .occurrences
+        .iter()
+        .find(|o| {
+            o.name == "app_name" && o.qualifier_chain.first().map(String::as_str) == Some("R")
+        })
+        .map(|o| (o.span.start_line, o.span.start_col))
+        .expect("R.string.app_name occurrence");
+    let from_kotlin = engine
+        .handle_references(ReferenceParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: path_to_uri(&screen).unwrap(),
+                },
+                position: Position::new(line, col),
+            },
+            context: ReferenceContext {
+                include_declaration: false,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("references from R.string.app_name");
+    assert!(
+        from_kotlin
+            .iter()
+            .any(|l| l.uri.as_str().ends_with("/AndroidManifest.xml")),
+        "manifest usage missing: {from_kotlin:?}"
+    );
+}

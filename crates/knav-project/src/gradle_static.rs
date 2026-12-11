@@ -1568,6 +1568,28 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
                     }
                 }
             }
+            // Test sources can live beside `src` inside the source-set directory:
+            //   <module>/<sourceSet>/test[/<lang>]   (kotlinx.coroutines, ktor)
+            for (test_name, test_kind) in [
+                ("test", SourceSetKind::Test),
+                ("testFixtures", SourceSetKind::TestFixtures),
+                ("androidTest", SourceSetKind::AndroidTest),
+            ] {
+                let test_dir = base.join(test_name);
+                if !test_dir.is_dir() {
+                    continue;
+                }
+                if contains_source_file(&test_dir) {
+                    add_source_dir(&mut by_kind, test_kind, test_dir.clone());
+                } else {
+                    for lang in ["kotlin", "java"] {
+                        let d = test_dir.join(lang);
+                        if d.is_dir() {
+                            add_source_dir(&mut by_kind, test_kind, d);
+                        }
+                    }
+                }
+            }
             for lang in ["kotlin", "java"] {
                 let d = base.join(lang);
                 if d.is_dir() {
@@ -3577,6 +3599,53 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
     }
 
     #[test]
+    fn kmp_source_set_test_dirs_beside_src_are_discovered() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        for p in [
+            "common/src/kotlinx/Foo.kt",
+            "common/test/kotlinx/FooTest.kt",
+            "jvm/test/kotlinx/JvmTest.kt",
+            "jvm/testFixtures/kotlinx/JvmFixture.kt",
+            "native/test/kotlin/kotlinx/NativeTest.kt",
+        ] {
+            let f = module.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "class X").unwrap();
+        }
+        let mut is_android = false;
+        let sets = discover_source_sets(module, &mut is_android);
+        let dirs_for = |kind: SourceSetKind| {
+            sets.iter()
+                .filter(|s| s.kind == kind)
+                .flat_map(|s| s.source_dirs.iter().cloned())
+                .collect::<Vec<_>>()
+        };
+        let test = dirs_for(SourceSetKind::Test);
+        assert!(
+            test.contains(&module.join("common/test")),
+            "common/test: {test:?}"
+        );
+        assert!(
+            test.contains(&module.join("jvm/test")),
+            "jvm/test: {test:?}"
+        );
+        assert!(
+            test.contains(&module.join("native/test")),
+            "nested lang dir under a source root: {test:?}"
+        );
+        assert!(
+            !test.contains(&module.join("native/test/kotlin")),
+            "must not add both the source root and its lang child: {test:?}"
+        );
+        let fixtures = dirs_for(SourceSetKind::TestFixtures);
+        assert!(
+            fixtures.contains(&module.join("jvm/testFixtures")),
+            "jvm/testFixtures: {fixtures:?}"
+        );
+    }
+
+    #[test]
     fn kotlin_source_sets_src_dir_declarations_are_indexed() {
         let tmp = tempdir().unwrap();
         let module = tmp.path();
@@ -3967,6 +4036,41 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         assert!(
             !model.path_to_id.contains_key(":ktor-server:server-core"),
             "directory-derived path must not shadow the Gradle path"
+        );
+    }
+
+    #[test]
+    fn custom_settings_project_dsl_respects_project_dir_override() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"
+            projects {
+                server {
+                    +"server-core"
+                }
+            }
+            project(":server-core").projectDir = file("ktor-server/server-core")
+            "#,
+        )
+        .unwrap();
+        for p in ["ktor-server/server-core", "other/server-core"] {
+            let d = root.join(p);
+            std::fs::create_dir_all(d.join("common/src/kotlin")).unwrap();
+            std::fs::write(d.join("build.gradle.kts"), "").unwrap();
+            std::fs::write(d.join("common/src/kotlin/Foo.kt"), "class Foo").unwrap();
+        }
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let id = *model
+            .path_to_id
+            .get(":server-core")
+            .expect("custom DSL project must be discovered");
+        assert_eq!(
+            model.module(id).unwrap().dir,
+            std::fs::canonicalize(root.join("ktor-server/server-core")).unwrap(),
+            "explicit projectDir must win over the nested DSL prefix and basename fallback"
         );
     }
 

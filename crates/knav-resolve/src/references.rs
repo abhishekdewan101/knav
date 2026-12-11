@@ -73,76 +73,11 @@ pub fn find_references(
         ResolvedTarget::AndroidNamespace { .. } => Vec::new(),
 
         ResolvedTarget::AndroidResource {
-            namespace: _,
             kind,
             name,
             is_kind,
             ..
-        } => {
-            let candidate_files: Vec<FileId> = idx
-                .ident_to_files
-                .get(name.as_str())
-                .map(|s| s.iter().copied().collect())
-                .unwrap_or_default();
-
-            let mut out: Vec<ReferenceLocation> = candidate_files
-                .par_iter()
-                .flat_map(|&fid| {
-                    let f = idx.file(fid);
-                    let mut local = Vec::new();
-                    for occ in &f.summary.occurrences {
-                        if occ.name != name {
-                            continue;
-                        }
-                        if matches!(
-                            resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict),
-                            Some(ResolvedTarget::AndroidResource {
-                                namespace: _,
-                                kind: k,
-                                name: ref n,
-                                ..
-                            }) if k == kind && n == &name
-                        ) {
-                            local.push(ReferenceLocation {
-                                file_id: Some(fid),
-                                path: f.path.clone(),
-                                span: occ.span,
-                                is_declaration: false,
-                            });
-                        }
-                    }
-                    local
-                })
-                .collect();
-
-            // XML usages (`@string/foo` in layouts, menus, manifests, ...) are not part of the
-            // Kotlin/Java occurrence index, so merge them from the Android resource index.
-            // #124 keeps R references global per `(kind, name)` rather than per caller module.
-            if !is_kind {
-                out.extend(
-                    idx.android_res
-                        .references_to(None, kind, &name, false)
-                        .into_iter()
-                        .map(xml_reference_location),
-                );
-                if include_declaration {
-                    out.extend(
-                        idx.android_res
-                            .entries
-                            .iter()
-                            .filter(|e| e.kind == kind && e.name == name)
-                            .map(resource_entry_location),
-                    );
-                }
-            }
-            out.sort_by(|a, b| {
-                a.path
-                    .cmp(&b.path)
-                    .then(a.span.start_byte.cmp(&b.span.start_byte))
-            });
-            out.dedup_by(|a, b| a.path == b.path && a.span == b.span);
-            out
-        }
+        } => find_references_for_android_resource(idx, kind, &name, is_kind, include_declaration),
 
         ResolvedTarget::WorkspaceDecl(target_decl) => {
             find_references_for_decl(idx, target_decl, include_declaration)
@@ -2792,6 +2727,149 @@ pub fn plan_android_resource_rename(
         return Err("No references found to rename".to_string());
     }
     Ok(edits)
+}
+
+/// References to one Android resource: Kotlin/Java occurrences resolving to the same
+/// `(kind, name)` plus XML usages and, on request, the XML declarations.
+fn find_references_for_android_resource(
+    idx: &WorkspaceIndex,
+    kind: ResourceKind,
+    name: &str,
+    is_kind: bool,
+    include_declaration: bool,
+) -> Vec<ReferenceLocation> {
+    let candidate_files: Vec<FileId> = idx
+        .ident_to_files
+        .get(name)
+        .map(|s| s.iter().copied().collect())
+        .unwrap_or_default();
+
+    let mut out: Vec<ReferenceLocation> = candidate_files
+        .par_iter()
+        .flat_map(|&fid| {
+            let f = idx.file(fid);
+            let mut local = Vec::new();
+            for occ in &f.summary.occurrences {
+                if occ.name != name {
+                    continue;
+                }
+                if matches!(
+                    resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict),
+                    Some(ResolvedTarget::AndroidResource {
+                        namespace: _,
+                        kind: k,
+                        name: ref n,
+                        ..
+                    }) if k == kind && n == name
+                ) {
+                    local.push(ReferenceLocation {
+                        file_id: Some(fid),
+                        path: f.path.clone(),
+                        span: occ.span,
+                        is_declaration: false,
+                    });
+                }
+            }
+            local
+        })
+        .collect();
+
+    // XML usages (`@string/foo` in layouts, menus, manifests, ...) are not part of the
+    // Kotlin/Java occurrence index, so merge them from the Android resource index.
+    // #124 keeps R references global per `(kind, name)` rather than per caller module.
+    if !is_kind {
+        out.extend(
+            idx.android_res
+                .references_to(None, kind, name, false)
+                .into_iter()
+                .map(xml_reference_location),
+        );
+        if include_declaration {
+            out.extend(
+                idx.android_res
+                    .entries
+                    .iter()
+                    .filter(|e| e.kind == kind && e.name == name)
+                    .map(resource_entry_location),
+            );
+        }
+    }
+    out.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then(a.span.start_byte.cmp(&b.span.start_byte))
+    });
+    out.dedup_by(|a, b| a.path == b.path && a.span == b.span);
+    out
+}
+
+/// Resolve an Android XML cursor (`@string/foo`, `?attr/bar`, or a `name="..."`
+/// declaration) to the workspace resource it denotes. XML files are not part of the
+/// Kotlin/Java file index, so definition/references need this entry point.
+pub fn resolve_android_xml_at(
+    idx: &WorkspaceIndex,
+    path: &std::path::Path,
+    byte: usize,
+) -> Option<ResolvedTarget> {
+    let canon = knav_index::canonicalize_best_effort(path);
+    let (kind, name, namespace, module_id) =
+        if let Some(r) = idx.android_res.reference_at(&canon, byte) {
+            (r.kind, r.name.clone(), r.namespace.clone(), r.module_id)
+        } else {
+            let e = idx.android_res.entries.iter().find(|e| {
+                (e.file == canon || e.file == path)
+                    && e.name_span
+                        .is_some_and(|ns| ns.start_byte <= byte && byte <= ns.end_byte)
+            })?;
+            (e.kind, e.name.clone(), e.namespace.clone(), e.module_id)
+        };
+    // Mirror R.* resolution: stay strict only when the namespace owns indexed resources,
+    // otherwise module namespaces may be statically unknown and entries carry `None`.
+    let strict = namespace
+        .as_deref()
+        .is_some_and(|ns| idx.android_res.has_namespace(ns));
+    let preferred: Vec<u32> = idx
+        .project
+        .module_search_order(knav_project::ModuleId(module_id))
+        .into_iter()
+        .map(|m| m.0)
+        .collect();
+    let entries =
+        idx.android_res
+            .lookup_with_mode(namespace.as_deref(), kind, &name, &preferred, strict);
+    if entries.is_empty() {
+        return None;
+    }
+    let resolved_ns = entries
+        .first()
+        .and_then(|e| e.namespace.clone())
+        .or(namespace);
+    Some(ResolvedTarget::AndroidResource {
+        namespace: resolved_ns,
+        kind,
+        name,
+        entries: entries.into_iter().cloned().collect(),
+        is_kind: false,
+    })
+}
+
+/// References to the Android resource under `byte` in an XML file (manifest, layout, menu,
+/// values, ...), including Kotlin/Java `R.*` usages and other XML usages.
+pub fn find_android_xml_references(
+    idx: &WorkspaceIndex,
+    path: &std::path::Path,
+    byte: usize,
+    include_declaration: bool,
+) -> Vec<ReferenceLocation> {
+    match resolve_android_xml_at(idx, path, byte) {
+        Some(ResolvedTarget::AndroidResource {
+            kind,
+            name,
+            is_kind,
+            ..
+        }) => find_references_for_android_resource(idx, kind, &name, is_kind, include_declaration),
+        _ => Vec::new(),
+    }
 }
 
 /// The Android resource identity at `byte` in an XML file: either a `@kind/name` reference

@@ -21,8 +21,9 @@ pub use hover::{
 pub use references::{
     CallHierarchyEdge, ReferenceLocation, RenameEdit, android_resource_at_xml,
     android_xml_rename_span, call_hierarchy_incoming, call_hierarchy_outgoing, can_rename_at,
-    find_implementations, find_implementations_for_decl, find_references, find_references_for_decl,
-    plan_android_resource_rename, plan_rename, type_hierarchy_subtypes, type_hierarchy_supertypes,
+    find_android_xml_references, find_implementations, find_implementations_for_decl,
+    find_references, find_references_for_decl, plan_android_resource_rename, plan_rename,
+    resolve_android_xml_at, type_hierarchy_subtypes, type_hierarchy_supertypes,
 };
 pub use resolve::{
     ResolveMode, ResolvedTarget, TargetIdentity, resolve_at, resolve_at_with_mode,
@@ -3645,6 +3646,228 @@ fun use() { Date.getInstance() }
             "java.util.GregorianCalendar",
             "getInstance",
         );
+    }
+
+    /// #174: `tag(1)` must not bind the same-package extension `String.tag` when no `String`
+    /// receiver is in scope, while a receiverless `tag` is callable.
+    #[test]
+    fn unqualified_call_prefers_receiverless_over_out_of_scope_extension() {
+        // The extension is declared first so `pick_best_decl`'s stable tie-break would prefer it.
+        let source = r#"package p
+
+fun String.tag(x: Int): String = "ext"
+fun tag(x: Int): String = "plain"
+
+fun use() = tag(1)
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", source)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(source, "tag(1)", 0);
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_at_with_mode(&idx, fid, line, col, mode) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert!(
+                    idx.decl(did).receiver_type.is_none(),
+                    "{mode:?} bound tag(1) to the out-of-scope String.tag"
+                ),
+                other => panic!("{mode:?}: expected p.tag, got {other:?}"),
+            }
+        }
+        // Strict references of `String.tag` must not claim the receiverless `tag(1)` call site.
+        let (dline, dcol) = line_col_of(source, "tag(x: Int)", 0);
+        let refs = find_references(&idx, fid, dline, dcol, false);
+        let (call_line, call_col) = line_col_of(source, "tag(1)", 0);
+        assert!(
+            !refs
+                .iter()
+                .any(|r| (r.span.start_line, r.span.start_col) == (call_line, call_col)),
+            "String.tag references include the receiverless tag(1) call: {refs:?}"
+        );
+    }
+
+    /// #174: the wildcard-import path prefers the receiverless declaration too.
+    #[test]
+    fn unqualified_call_prefers_receiverless_over_wildcard_imported_extension() {
+        let lib = "package q\n\nfun String.label(x: Int): String = \"ext\"\nfun label(x: Int): String = \"plain\"\n";
+        let caller = "package p\n\nimport q.*\n\nfun use() = label(1)\n";
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/q/Lib.kt", lib),
+            ("app/src/main/kotlin/p/Use.kt", caller),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(caller, "label(1)", 0);
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_at_with_mode(&idx, fid, line, col, mode) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert!(
+                    idx.decl(did).receiver_type.is_none(),
+                    "{mode:?} bound label(1) to the out-of-scope String.label"
+                ),
+                other => panic!("{mode:?}: expected q.label, got {other:?}"),
+            }
+        }
+    }
+
+    /// #174: an out-of-scope extension with no callable alternative is kept as a last resort.
+    /// Implicit-receiver inference cannot see every scope (binary DSL lambdas, annotated lambda
+    /// types), so the extension must not be dropped outright - the reverted attempt did that and
+    /// lost real NowInAndroid calls.
+    #[test]
+    fn out_of_scope_extension_is_kept_when_nothing_else_is_callable() {
+        let source = r#"package p
+
+fun String.only(x: Int): String = "ext"
+
+fun use() = only(1)
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", source)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(source, "only(1)", 0);
+        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
+            match resolve_at_with_mode(&idx, fid, line, col, mode) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                    idx.decl(did).receiver_type.as_deref(),
+                    Some("String"),
+                    "{mode:?}: expected the String.only fallback, got {}",
+                    idx.decl(did).fqn
+                ),
+                other => panic!("{mode:?}: expected String.only fallback, got {other:?}"),
+            }
+        }
+    }
+
+    /// #174: a same-package extension whose receiver is the enclosing extension receiver is
+    /// still in scope.
+    #[test]
+    fn same_package_extension_with_enclosing_receiver_still_resolves() {
+        let source = r#"package p
+
+fun String.tint(x: Int): String = "ext"
+
+fun String.use() = tint(1)
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", source)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(source, "tint(1)", 0);
+        match resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "tint");
+                assert_eq!(idx.decl(did).receiver_type.as_deref(), Some("String"));
+            }
+            other => panic!("expected p.String.tint, got {other:?}"),
+        }
+    }
+
+    /// #174: explicitly imported extensions keep binding when the receiver is in scope.
+    #[test]
+    fn explicitly_imported_extension_with_receiver_in_scope_still_resolves() {
+        let lib = "package q\n\nfun String.label(x: Int): String = \"ext\"\n";
+        let caller =
+            "package p\n\nimport q.label\n\nfun String.use() = label(1)\n";
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/q/Lib.kt", lib),
+            ("app/src/main/kotlin/p/Use.kt", caller),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(caller, "label(1)", 0);
+        match resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "q.label"),
+            other => panic!("expected q.label, got {other:?}"),
+        }
+    }
+
+    /// #174: wildcard-imported extensions keep binding when the receiver is in scope.
+    #[test]
+    fn wildcard_imported_extension_with_receiver_in_scope_still_resolves() {
+        let lib = "package q\n\nfun String.label(x: Int): String = \"ext\"\n";
+        let caller = "package p\n\nimport q.*\n\nfun String.use() = label(1)\n";
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/q/Lib.kt", lib),
+            ("app/src/main/kotlin/p/Use.kt", caller),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(caller, "label(1)", 0);
+        match resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).fqn, "q.label"),
+            other => panic!("expected q.label, got {other:?}"),
+        }
+    }
+
+    /// #174: a dispatch receiver (enclosing class instance) counts as an implicit receiver.
+    #[test]
+    fn same_package_extension_with_dispatch_receiver_still_resolves() {
+        let source = r#"package p
+
+class Builder {
+    fun run() = tint(1)
+}
+
+fun Builder.tint(x: Int): String = "b"
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", source)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(source, "tint(1)", 0);
+        match resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "tint");
+                assert_eq!(idx.decl(did).receiver_type.as_deref(), Some("Builder"));
+            }
+            other => panic!("expected p.Builder.tint, got {other:?}"),
+        }
+    }
+
+    /// #174: an out-of-scope same-package extension must not shadow a default-imported stdlib
+    /// function: the extension is only a last resort, not an early return.
+    #[test]
+    fn out_of_scope_extension_does_not_shadow_default_stdlib() {
+        let Some(stdlib) = cached_stdlib_jar() else {
+            return;
+        };
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")").unwrap();
+        let app = root.join("app");
+        std::fs::create_dir_all(app.join("src/main/kotlin/p")).unwrap();
+        std::fs::write(app.join("build.gradle.kts"), "").unwrap();
+        let kt = app.join("src/main/kotlin/p/A.kt");
+        let source = r#"package p
+
+fun String.println(x: Int): String = "ext"
+
+fun use() = println(1)
+"#;
+        std::fs::write(&kt, source).unwrap();
+        let mut idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        idx.binary = knav_binary::BinaryIndex::build(&[(stdlib, None)], None, None);
+        let fid = idx.file_id_for_path(&kt).unwrap();
+        let (line, col) = line_col_of(source, "println(1)", 0);
+        match resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Strict) {
+            Some(ResolvedTarget::BinarySymbol {
+                member_name: Some(ref m),
+                ..
+            }) => assert_eq!(m, "println"),
+            other => panic!("expected stdlib println, got {other:?}"),
+        }
     }
 
     /// #24: an unimported cross-package extension `fun <T> T.check(...)` must never shadow an

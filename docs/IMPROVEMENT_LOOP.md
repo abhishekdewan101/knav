@@ -189,3 +189,10 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
   NIA ratchet, then `git reset --hard` back. Also: after a wave, `cargo clean` (full) is
   the only reliable cure for shared-target poisoning - `cargo clean -p` missed a release
   rlib variant.
+
+- 2026-12-10 (iteration 13 DONE, improvements-v16): merged #99/#100 (KMP test source
+  sets beside src; the settings projects DSL was already handled), #43 (XML resource
+  references + definition, manifest included, with LSP fallback for non-source URIs) and
+  a NARROW redo of #174 (cbe473d) that rejects the out-of-scope extension binding while
+  keeping NIA calls at 88.10 (the first attempt had cost 46 calls and was reverted).
+  NIA 87.46; all 12 corpus repos + synth pass gate + ratchet.
