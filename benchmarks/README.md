@@ -87,13 +87,16 @@ knav bench .bench/nowinandroid --queries 250 \
 | --- | --- |
 | KNAV Score | 0.25 |
 | each scored bucket | 0.25 pp |
-| completion top1 / top5 | 2.0 pp |
+| completion top1 / top5 / any | 2.0 pp |
 | completion MRR | 0.02 |
 | legacy resolution | 0.25 pp |
 | invariant failures | 0 (a single new failure fails; pass counts are not compared because the check total moves with resolution) |
+| invariant coverage | at most a 4x shrink (a total that collapses toward zero fails even with zero failures) |
 
 `--update` is monotone: it refuses to lower a number unless `--force` is passed, so the
-baseline can only ratchet upward. It also refuses to compare or update across machines
+baseline can only ratchet upward. The guard applies to performance metrics too, and to a
+re-record with a new sample fingerprint: changing the sample set is not a license to
+ratchet down. It also refuses to compare or update across machines
 (`--allow-machine-mismatch` overrides) and refuses to compare against a baseline recorded
 with a different sample set (the sample fingerprint changed: re-record).
 
@@ -116,8 +119,8 @@ baselines; `scripts/bench-corpus.sh` checks the whole corpus.
 - Corpus repositories are pinned to commits in `corpus.lock.json`. Ground-truth positions
   and baselines are only valid for those revisions.
 - Latency numbers are machine-specific. The blocking ratchet compares accuracy and
-  correctness only; performance regressions are enforced by the absolute gate files and,
-  optionally, `--perf-ratchet`.
+  correctness only; performance regressions are enforced by the absolute gate files and by
+  `--perf-ratchet` (enabled in `scripts/run-regression.sh`), which also guards `--update`.
 - Ground-truth cases may use a byte `anchor` (text + occurrence + offset) instead of
   line/column, so unrelated upstream edits do not silently move an assertion.
 

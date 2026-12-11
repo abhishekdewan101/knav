@@ -1676,6 +1676,7 @@ pub struct RatchetMetrics {
     pub buckets: Vec<(String, f64)>,
     pub completion_top1: f64,
     pub completion_top5: f64,
+    pub completion_any: f64,
     pub completion_mrr: f64,
     pub legacy_resolution: f64,
     pub invariants: Vec<(String, usize, usize)>,
@@ -1690,6 +1691,7 @@ pub fn ratchet_metrics(r: &BenchmarkReport) -> RatchetMetrics {
             .collect(),
         completion_top1: r.completion.top1_pct,
         completion_top5: r.completion.top5_pct,
+        completion_any: r.completion.any_pct,
         completion_mrr: r.completion.mrr,
         legacy_resolution: r.resolution.resolution_pct,
         invariants: r
@@ -1705,6 +1707,11 @@ pub const TOL_BUCKET: f64 = 0.25;
 pub const TOL_SCORE: f64 = 0.25;
 pub const TOL_COMPLETION: f64 = 2.0;
 pub const TOL_MRR: f64 = 0.02;
+/// Invariant totals move with resolution (I4 = unresolved occurrences), so an exact
+/// coverage comparison would reject improvements. Only a collapse is a regression: the
+/// oracle must retain at least a quarter of the checks it had in the baseline. Without
+/// this, an invariant that silently shrank to nothing still PASSed (0 failures out of 0).
+pub const MIN_INVARIANT_COVERAGE_RATIO: f64 = 0.25;
 
 /// Returns the list of regressions (empty = pass) and the list of improvements.
 pub fn compare_ratchet(cur: &RatchetMetrics, base: &RatchetMetrics) -> (Vec<String>, Vec<String>) {
@@ -1736,6 +1743,12 @@ pub fn compare_ratchet(cur: &RatchetMetrics, base: &RatchetMetrics) -> (Vec<Stri
         TOL_COMPLETION,
     );
     cmp(
+        "completion any",
+        cur.completion_any,
+        base.completion_any,
+        TOL_COMPLETION,
+    );
+    cmp(
         "completion mrr",
         cur.completion_mrr,
         base.completion_mrr,
@@ -1756,6 +1769,16 @@ pub fn compare_ratchet(cur: &RatchetMetrics, base: &RatchetMetrics) -> (Vec<Stri
             Some((_, c_passed, c_total)) => {
                 let b_fail = b_total.saturating_sub(*b_passed);
                 let c_fail = c_total.saturating_sub(*c_passed);
+                // Coverage ratchet: a shrinking oracle is invisible to a failure-count
+                // comparison (0/0 has no failures). Legitimate shrink is tolerated, a
+                // collapse is not.
+                if *b_total > 0
+                    && (*c_total as f64) < (*b_total as f64) * MIN_INVARIANT_COVERAGE_RATIO
+                {
+                    fail.push(format!(
+                        "invariant {id} coverage collapsed: {c_total} checks < baseline {b_total} x{MIN_INVARIANT_COVERAGE_RATIO}"
+                    ));
+                }
                 if c_fail > b_fail {
                     fail.push(format!(
                         "invariant {id} {c_fail} failures > baseline {b_fail} ({c_passed}/{c_total} vs {b_passed}/{b_total})"
@@ -1947,20 +1970,23 @@ pub fn update_baseline(path: &Path, report: &BenchmarkReport, force: bool) -> Re
                 report.machine
             ));
         }
-        // A different sample set means the numbers are not comparable: this is a
-        // re-record, not a regression, so the monotone check does not apply.
-        let same_sample = base.report.sample_fingerprint == report.sample_fingerprint
-            && base.report.completion_fingerprint == report.completion_fingerprint
-            && base.report.correctness_fingerprint == report.correctness_fingerprint;
-        if same_sample {
-            let (regressions, _) =
-                compare_ratchet(&ratchet_metrics(report), &ratchet_metrics(&base.report));
-            if !regressions.is_empty() && !force {
-                bail!(
-                    "refusing to lower the baseline (ratchet is monotone). Regressions:\n  - {}\nPass --force to override.",
-                    regressions.join("\n  - ")
-                );
-            }
+        // A different sample set means the accuracy numbers are not strictly comparable,
+        // but a re-record must still never silently ratchet DOWN: the monotone guard is
+        // applied unconditionally and a lower value needs --force even when the sample
+        // fingerprint changed (the old code skipped the guard entirely in that case).
+        let (regressions, _) =
+            compare_ratchet(&ratchet_metrics(report), &ratchet_metrics(&base.report));
+        // Performance is part of the baseline too: a slower index or query must not be
+        // recorded silently. Missing perf data in an old baseline is what this re-record
+        // fixes, so only real regressions count.
+        let mut perf = compare_perf(report, &base.report);
+        perf.retain(|f| !f.contains("baseline unavailable"));
+        if (!regressions.is_empty() || !perf.is_empty()) && !force {
+            let all: Vec<String> = regressions.into_iter().chain(perf).collect();
+            bail!(
+                "refusing to lower the baseline (ratchet is monotone). Regressions:\n  - {}\nPass --force to override.",
+                all.join("\n  - ")
+            );
         }
     }
     if let Some(parent) = path.parent() {
@@ -2348,6 +2374,7 @@ mod tests {
             buckets: vec![("calls".into(), calls)],
             completion_top1: 60.0,
             completion_top5: 90.0,
+            completion_any: 95.0,
             completion_mrr: 0.7,
             legacy_resolution: 85.0,
             invariants: vec![("I1".into(), inv, 60)],
@@ -2395,6 +2422,50 @@ mod tests {
         };
         let (fail, _) = compare_ratchet(&missing, &base);
         assert!(fail.iter().any(|f| f.contains("missing")), "{fail:?}");
+    }
+
+    #[test]
+    fn ratchet_rejects_completion_recall_drop() {
+        let base = metrics(70.0, 80.0, 50);
+        // `any` is the recall ceiling: a candidate can vanish from the list while top1,
+        // top5 and MRR stay flat. It must be ratcheted too.
+        let mut cur = metrics(70.0, 80.0, 50);
+        cur.completion_any = base.completion_any - 5.0;
+        let (fail, _) = compare_ratchet(&cur, &base);
+        assert!(
+            fail.iter().any(|f| f.contains("completion any")),
+            "{fail:?}"
+        );
+        // Within the 2pp noise tolerance it passes.
+        cur.completion_any = base.completion_any - 1.0;
+        let (fail, _) = compare_ratchet(&cur, &base);
+        assert!(
+            !fail.iter().any(|f| f.contains("completion any")),
+            "{fail:?}"
+        );
+    }
+
+    #[test]
+    fn ratchet_rejects_invariant_coverage_collapse() {
+        let base = metrics(70.0, 80.0, 60); // I1 60/60
+        // The oracle shrank to nothing: 0 failures out of 0 checks is not a pass.
+        let collapsed = RatchetMetrics {
+            invariants: vec![("I1".into(), 0, 0)],
+            ..metrics(70.0, 80.0, 0)
+        };
+        let (fail, _) = compare_ratchet(&collapsed, &base);
+        assert!(
+            fail.iter().any(|f| f.contains("coverage collapsed")),
+            "{fail:?}"
+        );
+        // A real shrink (resolution improved, so I4 has fewer unresolved cases) is not a
+        // collapse and must not fail: 20 >= 60 * 0.25.
+        let shrunk = RatchetMetrics {
+            invariants: vec![("I1".into(), 20, 20)],
+            ..metrics(70.0, 80.0, 20)
+        };
+        let (fail, _) = compare_ratchet(&shrunk, &base);
+        assert!(!fail.iter().any(|f| f.contains("coverage")), "{fail:?}");
     }
 
     #[test]
@@ -2560,19 +2631,47 @@ mod tests {
     }
 
     #[test]
-    fn update_treats_a_new_sample_set_as_a_rerecord() {
+    fn update_requires_force_to_lower_across_a_new_sample_set() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("baseline.json");
         let mut r = report_with(70.0, 50.0, 9);
         update_baseline(&path, &r, false).unwrap();
-        // Same metrics but a new sample fingerprint: no monotone rejection.
+        // A new sample fingerprint is not a license to ratchet DOWN: the monotone guard
+        // still applies, so lowering needs --force.
         r.sample_fingerprint = "different".into();
         r.resolution.score.as_mut().unwrap().knav_score = 10.0;
-        update_baseline(&path, &r, false).unwrap();
+        assert!(update_baseline(&path, &r, false).is_err());
+        update_baseline(&path, &r, true).unwrap();
         assert_eq!(
             load_baseline(&path).unwrap().report.sample_fingerprint,
             "different"
         );
+        // An improvement across a new sample set is accepted without --force.
+        r.completion_fingerprint = "another".into();
+        r.resolution.score.as_mut().unwrap().knav_score = 90.0;
+        update_baseline(&path, &r, false).unwrap();
+        assert_eq!(
+            load_baseline(&path).unwrap().report.resolution.score.unwrap().knav_score,
+            90.0
+        );
+    }
+
+    #[test]
+    fn update_refuses_to_lower_perf_without_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("baseline.json");
+        let mut r = report_with(70.0, 50.0, 9);
+        r.definition = latency(1.0, 10.0, 20.0);
+        update_baseline(&path, &r, false).unwrap();
+        // p95 blows past the 1.5x noise factor: a re-record must not lower it silently.
+        let mut slow = r.clone();
+        slow.definition = latency(1.0, 16.0, 20.0);
+        assert!(update_baseline(&path, &slow, false).is_err());
+        update_baseline(&path, &slow, true).unwrap();
+        // Within the generous noise factors (p50 x2, p95 x1.5, max x2) it passes.
+        let mut noisy = r.clone();
+        noisy.definition = latency(1.9, 14.0, 39.0);
+        update_baseline(&path, &noisy, false).unwrap();
     }
 
     #[test]
