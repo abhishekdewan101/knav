@@ -287,16 +287,13 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
         .jdk
         .and_then(|j| j.home.map(PathBuf::from))
         .or_else(crate::sdk::discover_jdk_home);
-    // jdk_home used to be dead data. Feed the JDK's core API into the binary index so
-    // `java.*`/`javax.*` resolve on JVM-only workspaces. Android workspaces already get the
-    // same API surface from `android.jar`, so the JDK subset is skipped there (it would only
-    // duplicate thousands of classes and inflate startup/RSS).
-    if let Some(ref jh) = jdk_home {
-        if !modules.iter().any(|m| m.is_android) {
-            for entry in crate::sdk::jdk_library_entries(root, jh) {
-                global_libraries.insert(0, entry);
-            }
-        }
+    // jdk_home used to be dead data. Feed the JDK's core API into the binary index whenever
+    // `android.jar` is absent - including Android workspaces whose SDK was not found, where it is
+    // the only source of `java.*`/`javax.*` (#222). With `android.jar` present the same API
+    // surface is already indexed and the subset would only duplicate thousands of classes.
+    for entry in crate::sdk::jdk_fallback_entries(root, jdk_home.as_deref(), android_jar.as_deref())
+    {
+        global_libraries.insert(0, entry);
     }
 
     Ok(WorkspaceModel {
@@ -339,6 +336,22 @@ mod tests {
         zip.finish().unwrap();
     }
 
+    /// Pin the Android SDK lookup to a fake SDK so the JDK-fallback assertions never depend on
+    /// the machine's `ANDROID_HOME`/installed SDK.
+    fn write_fake_android_sdk(root: &Path, with_android_jar: bool) {
+        let sdk = root.join("fake-sdk");
+        let platform = sdk.join("platforms/android-34");
+        fs::create_dir_all(&platform).unwrap();
+        if with_android_jar {
+            fs::write(platform.join("android.jar"), b"x").unwrap();
+        }
+        write(
+            root,
+            "local.properties",
+            &format!("sdk.dir={}\n", sdk.display()),
+        );
+    }
+
     /// #195: a `jdk.home` in the exported model must become indexed `java.*` libraries.
     /// Before the fix `jdk_home` was stored but never read, so a JVM-only project had no
     /// JDK classpath at all.
@@ -347,6 +360,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        write_fake_android_sdk(root, false);
         let jdk = root.join("fake-jdk");
         write_zip(
             &jdk.join("jmods/java.base.jmod"),
@@ -398,13 +412,14 @@ mod tests {
         );
     }
 
-    /// Android workspaces already get the `java.*` surface from `android.jar`; the JDK subset
-    /// must be skipped there so it cannot duplicate thousands of classes in the binary index.
+    /// Android workspaces with a located `android.jar` already get the `java.*` surface from it;
+    /// the JDK subset must be skipped there so it cannot duplicate thousands of classes.
     #[test]
-    fn android_workspace_does_not_index_the_jdk_subset() {
+    fn android_workspace_with_android_jar_does_not_index_the_jdk_subset() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        write_fake_android_sdk(root, true);
         let jdk = root.join("fake-jdk");
         write_zip(
             &jdk.join("jmods/java.base.jmod"),
@@ -436,6 +451,48 @@ mod tests {
                 .as_deref()
                 .is_some_and(|c| c.starts_with("jdk:"))),
             "Android workspaces must not duplicate android.jar's java.* classes with the JDK"
+        );
+    }
+
+    /// #222: an Android workspace whose SDK (android.jar) was not found still needs the JDK core
+    /// API, otherwise `java.*`/`javax.*` stays unresolved there.
+    #[test]
+    fn android_workspace_without_android_jar_indexes_the_jdk_subset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        write_fake_android_sdk(root, false);
+        let jdk = root.join("fake-jdk");
+        write_zip(
+            &jdk.join("jmods/java.base.jmod"),
+            &[("classes/java/lang/Object.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        write(
+            root,
+            ".knav/project.json",
+            &format!(
+                r#"{{
+                  "version": 1,
+                  "jdk": {{ "home": "{}" }},
+                  "modules": [{{
+                    "path": ":app",
+                    "directory": "app",
+                    "isAndroid": true,
+                    "sourceSets": [{{ "name": "main", "sourceDirectories": ["app/src/main/kotlin"] }}]
+                  }}]
+                }}"#,
+                jdk.display()
+            ),
+        );
+
+        let model = load_model_json(root, &root.join(".knav/project.json")).unwrap();
+        assert!(model.android_jar.is_none());
+        assert!(
+            model.global_libraries.iter().any(|l| l
+                .coordinates
+                .as_deref()
+                .is_some_and(|c| c.starts_with("jdk:"))),
+            "an Android workspace without android.jar must still index the JDK core API"
         );
     }
 
@@ -626,12 +683,14 @@ mod tests {
             "main-source dependency must remain visible"
         );
         assert_eq!(model.module_rank(app, shared), 1);
-        assert!(model
-            .module(app)
-            .unwrap()
-            .deps
-            .iter()
-            .any(|d| d.target == shared && !d.is_test));
+        assert!(
+            model
+                .module(app)
+                .unwrap()
+                .deps
+                .iter()
+                .any(|d| d.target == shared && !d.is_test)
+        );
     }
 
     /// Existing `.knav/project.json` files (and `.kotlin-analyzer/project.json`) omit newer

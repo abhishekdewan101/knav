@@ -145,11 +145,7 @@ fn discover_jdk_home_with(
         .into_iter()
         .filter(|p| is_jdk_home(p) && seen.insert(p.clone()))
         .collect();
-    valid.sort_by(|a, b| {
-        jdk_version(b)
-            .cmp(&jdk_version(a))
-            .then_with(|| a.cmp(b))
-    });
+    valid.sort_by(|a, b| jdk_version(b).cmp(&jdk_version(a)).then_with(|| a.cmp(b)));
     valid.into_iter().next()
 }
 
@@ -278,6 +274,26 @@ pub fn jdk_library_entries(root: &Path, jdk_home: &Path) -> Vec<LibraryEntry> {
     }]
 }
 
+/// JDK core-API libraries for a workspace, unless `android.jar` already supplies them.
+///
+/// `android.jar` contains the full `java.*`/`javax.*` surface, so indexing the JDK subset on
+/// top of it would only duplicate thousands of classes and inflate startup/RSS. The decision
+/// is keyed on the *actual* classpath (is `android.jar` present?), never on whether some
+/// module merely looks Android: an Android workspace whose SDK could not be located still
+/// needs the JDK subset, otherwise `java.*` stays unresolved (#222).
+pub fn jdk_fallback_entries(
+    root: &Path,
+    jdk_home: Option<&Path>,
+    android_jar: Option<&Path>,
+) -> Vec<LibraryEntry> {
+    if android_jar.is_some() {
+        return Vec::new();
+    }
+    jdk_home
+        .map(|jh| jdk_library_entries(root, jh))
+        .unwrap_or_default()
+}
+
 fn jdk_class_sources(jdk_home: &Path) -> Vec<PathBuf> {
     let jmods = jdk_home.join("jmods");
     if jmods.is_dir() {
@@ -390,10 +406,7 @@ fn materialize_jdk_subset(root: &Path, jdk_home: &Path) -> Option<PathBuf> {
             if !jdk_subset_includes(&raw) {
                 continue;
             }
-            let name = raw
-                .strip_prefix("classes/")
-                .unwrap_or(&raw)
-                .to_string();
+            let name = raw.strip_prefix("classes/").unwrap_or(&raw).to_string();
             if !written.insert(name.clone()) {
                 continue;
             }
@@ -1356,16 +1369,11 @@ fn materialize_gradle_subset(
     }
     std::fs::create_dir_all(&cache).ok()?;
 
-    // Clean stale subsets for this kind (never the live one or a temp file).
-    if let Ok(entries) = std::fs::read_dir(&cache) {
-        for e in entries.flatten() {
-            let n = e.file_name().to_string_lossy().to_string();
-            let is_stale = n.starts_with(&format!("{stem}-")) && n.ends_with("-subset.jar");
-            if is_stale && e.path() != dest {
-                let _ = std::fs::remove_file(e.path());
-            }
-        }
-    }
+    // Subset JARs are content-addressed and immutable: the name encodes the source JARs'
+    // metadata and the filter version, and the file is only ever created by an atomic rename.
+    // Nothing here may delete a *different* subset JAR - another build (or another workspace)
+    // may have just returned that exact path and still be indexing it (#222). Superseded
+    // subsets are left for the user's cache eviction; a returned path stays valid forever.
 
     let tmp = cache.join(format!(
         "{stem}-{key:016x}-subset.jar.{}.tmp",
@@ -1650,6 +1658,58 @@ mod tests {
             zip.write_all(data).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    #[test]
+    fn gradle_subset_materialization_is_immutable_across_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        let a = root.join("gradle-home/8.10/generated-gradle-jars/gradle-api-8.10.jar");
+        write_zip(&a, &[("org/gradle/api/Project.class", b"a")]);
+        let first = materialize_gradle_subset(root, std::slice::from_ref(&a), GradleSubset::Api)
+            .expect("first subset");
+        assert!(first.is_file());
+
+        // A second Gradle distribution materializes a different content key. The first path may
+        // still be in use by another build, so it must never be unlinked (#222).
+        let b = root.join("gradle-home/8.11/generated-gradle-jars/gradle-api-8.11.jar");
+        write_zip(&b, &[("org/gradle/api/Project.class", b"b")]);
+        let second = materialize_gradle_subset(root, &[b], GradleSubset::Api).expect("second");
+        assert_ne!(first, second);
+        assert!(
+            first.is_file(),
+            "a returned subset JAR was unlinked by a later materialization"
+        );
+        assert!(second.is_file());
+    }
+
+    #[test]
+    fn jdk_fallback_is_used_only_when_android_jar_is_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let jdk = root.join("fake-jdk");
+        write_zip(
+            &jdk.join("jmods/java.base.jmod"),
+            &[("classes/java/lang/Object.class", b"x")],
+        );
+        let android_jar = root.join("android.jar");
+        std::fs::write(&android_jar, b"x").unwrap();
+
+        assert!(
+            jdk_fallback_entries(root, Some(&jdk), Some(&android_jar)).is_empty(),
+            "android.jar already supplies java.*"
+        );
+        let entries = jdk_fallback_entries(root, Some(&jdk), None);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert!(
+            entries[0]
+                .coordinates
+                .as_deref()
+                .is_some_and(|c| c.starts_with("jdk:core:"))
+        );
+        assert!(entries[0].jar_path.is_file());
+        assert!(jdk_fallback_entries(root, None, None).is_empty());
     }
 
     #[test]
@@ -1986,9 +2046,7 @@ mod tests {
         // AndroidX annotations are ubiquitous transitively (NonNull/Nullable) and are published
         // under the KMP `-jvm` suffix rather than the bare `annotation` coordinate.
         write_zip(
-            &root.join(
-                "androidx.annotation/annotation-jvm/1.10.0/h3/annotation-jvm-1.10.0.jar",
-            ),
+            &root.join("androidx.annotation/annotation-jvm/1.10.0/h3/annotation-jvm-1.10.0.jar"),
             &[("androidx/annotation/NonNull.class", b"\xCA\xFE\xBA\xBE")],
         );
 
@@ -2126,7 +2184,10 @@ mod tests {
         drop(z);
 
         // Deterministic: a second call reuses exactly the same subset.
-        assert_eq!(jdk_library_entries(root, &jdk)[0].jar_path, libs[0].jar_path);
+        assert_eq!(
+            jdk_library_entries(root, &jdk)[0].jar_path,
+            libs[0].jar_path
+        );
     }
 
     /// JDK 8 layout: a single `rt.jar` is filtered the same way (no `classes/` prefix).
