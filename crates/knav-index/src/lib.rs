@@ -21,6 +21,12 @@ use walkdir::WalkDir;
 /// builtins) so an incremental refresh can drop exactly the synthesized surface (#285).
 const SYNTHESIZED_JAR_ID: u32 = u32::MAX - 1;
 
+#[cfg(test)]
+std::thread_local! {
+    /// Number of `update_file` calls whose table postings were reused instead of rebuilt.
+    static INCREMENTAL_TABLE_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct FileId(pub u32);
 
@@ -148,26 +154,67 @@ pub struct IndexStats {
 /// Fully-qualified JVM facade class name Java sees for a Kotlin file: the file-level
 /// `@file:JvmName("...")` when present, otherwise `<file stem>Kt` (#163).
 pub fn file_facade_fqn(f: &IndexedFile) -> Option<String> {
-    if f.summary.language != SourceLanguage::Kotlin {
+    summary_facade_fqn(&f.path, &f.summary)
+}
+
+fn summary_facade_fqn(path: &Path, summary: &ParsedFileSummary) -> Option<String> {
+    if summary.language != SourceLanguage::Kotlin {
         return None;
     }
-    let name = f
-        .summary
+    let name = summary
         .jvm_name_annotations
         .iter()
         .find(|(_, _, owner)| owner.is_none())
         .map(|(_, name, _)| name.clone())
         .or_else(|| {
-            f.path
-                .file_stem()
+            path.file_stem()
                 .and_then(|s| s.to_str())
                 .map(|stem| format!("{stem}Kt"))
         })?;
-    if f.summary.package.is_empty() {
+    if summary.package.is_empty() {
         Some(name)
     } else {
-        Some(format!("{}.{name}", f.summary.package))
+        Some(format!("{}.{name}", summary.package))
     }
+}
+
+/// Alias target simple names, the only import detail the lookup tables depend on.
+fn table_alias_targets(summary: &ParsedFileSummary) -> Vec<&str> {
+    let mut targets: Vec<&str> = summary
+        .imports
+        .iter()
+        .filter(|imp| imp.alias.is_some())
+        .map(|imp| imp.path.rsplit('.').next().unwrap_or(&imp.path))
+        .collect();
+    targets.sort_unstable();
+    targets
+}
+
+/// Whether every per-declaration posting of `new` is identical to `old`'s at the same index.
+/// Spans, docs, parameters and bodies are deliberately excluded: no lookup table stores them.
+fn decl_table_shape_eq(a: &DeclSummary, b: &DeclSummary) -> bool {
+    a.name == b.name
+        && a.fqn == b.fqn
+        && a.kind == b.kind
+        && a.parent_idx == b.parent_idx
+        && a.modifiers.is_extension == b.modifiers.is_extension
+        && a.supertypes == b.supertypes
+        && (a.kind != DeclKind::TypeAlias || a.return_type == b.return_type)
+}
+
+/// True when the declaration-derived postings of `old` and `new` are provably identical, so an
+/// edit only has to refresh the file-level occurrence postings. Anything ambiguous falls back
+/// to the full remove/insert path.
+fn can_reuse_table_postings(old: &ParsedFileSummary, new: &ParsedFileSummary) -> bool {
+    old.language == new.language
+        && old.package == new.package
+        && table_alias_targets(old) == table_alias_targets(new)
+        && old.decls.len() == new.decls.len()
+        && old
+            .decls
+            .iter()
+            .zip(&new.decls)
+            .all(|(a, b)| decl_table_shape_eq(a, b))
 }
 
 /// Distinct lowercased ASCII bytes of a declaration name.
@@ -1440,15 +1487,24 @@ impl WorkspaceIndex {
         retain_summary_symbols(&new_summary);
         let is_external = self.is_external_path(&canon);
 
-        let file_id = if let Some(&fid) = self.path_to_file.get(&canon) {
-            if !self.files[fid.0 as usize].is_external && !self.files[fid.0 as usize].is_deleted {
+        let (file_id, tables_already_current) = if let Some(&fid) = self.path_to_file.get(&canon) {
+            let old = &self.files[fid.0 as usize];
+            let reusable = !old.is_external
+                && !is_external
+                && !old.is_deleted
+                && can_reuse_table_postings(&old.summary, &new_summary)
+                && summary_facade_fqn(&old.path, &old.summary)
+                    == summary_facade_fqn(&canon, &new_summary);
+            if reusable {
+                self.reuse_file_table_postings(fid, &new_summary);
+            } else if !old.is_external && !old.is_deleted {
                 self.remove_file_from_tables(fid);
             }
             release_summary_symbols(&self.files[fid.0 as usize].summary);
             self.files[fid.0 as usize].is_deleted = false;
             self.files[fid.0 as usize].is_external = is_external;
             self.files[fid.0 as usize].summary = new_summary;
-            fid
+            (fid, reusable)
         } else {
             let fid = FileId(self.files.len() as u32);
             // Keep the startup classification for known sources; files outside the
@@ -1474,10 +1530,10 @@ impl WorkspaceIndex {
                 summary: new_summary,
             });
             self.path_to_file.insert(canon, fid);
-            fid
+            (fid, false)
         };
 
-        if !self.files[file_id.0 as usize].is_external {
+        if !tables_already_current && !self.files[file_id.0 as usize].is_external {
             self.insert_file_into_tables(file_id);
         }
         // The caller just told us this is the current content: keep it as the text overlay so
@@ -1485,6 +1541,32 @@ impl WorkspaceIndex {
         self.text_overlays.insert(file_id, content.to_string());
         drop(intern_guard);
         Some(file_id)
+    }
+
+    /// Refresh only the file-level occurrence postings for an edit whose declaration-derived
+    /// postings are unchanged (`can_reuse_table_postings`). The result is identical to a full
+    /// remove/insert, without touching every per-declaration posting on each keystroke.
+    fn reuse_file_table_postings(&mut self, fid: FileId, new_summary: &ParsedFileSummary) {
+        let old_names: FxHashSet<Symbol> = self.files[fid.0 as usize]
+            .summary
+            .occurrences
+            .iter()
+            .map(|occ| occ.name)
+            .collect();
+        let new_names: FxHashSet<Symbol> = new_summary.occurrences.iter().map(|occ| occ.name).collect();
+        for name in old_names.difference(&new_names) {
+            if let Some(files) = self.ident_to_files.get_mut(name) {
+                files.remove(&fid);
+                if files.is_empty() {
+                    self.ident_to_files.remove(name);
+                }
+            }
+        }
+        for name in new_names.difference(&old_names) {
+            self.ident_to_files.entry(*name).or_default().insert(fid);
+        }
+        #[cfg(test)]
+        INCREMENTAL_TABLE_UPDATES.with(|count| count.set(count.get() + 1));
     }
 
     /// Remove a deleted file's declarations and occurrences from all lookup tables.
@@ -3458,6 +3540,101 @@ mod tests {
                 .search_symbols("WorkspaceIndex.missing", 10)
                 .is_empty()
         );
+    }
+
+    fn assert_table_state_eq(a: &WorkspaceIndex, b: &WorkspaceIndex) {
+        assert_eq!(a.fqn_to_decls, b.fqn_to_decls, "fqn postings");
+        assert_eq!(a.name_to_decls, b.name_to_decls, "name postings");
+        assert_eq!(a.pkg_to_decls, b.pkg_to_decls, "package postings");
+        assert_eq!(a.extension_by_name, b.extension_by_name, "extension postings");
+        assert_eq!(a.members_by_parent, b.members_by_parent, "member postings");
+        assert_eq!(a.subtypes_by_super, b.subtypes_by_super, "subtype postings");
+        assert_eq!(a.ident_to_files, b.ident_to_files, "identifier postings");
+        assert_eq!(a.alias_to_files, b.alias_to_files, "alias postings");
+        assert_eq!(a.facade_to_files, b.facade_to_files, "facade postings");
+        assert_eq!(a.completion_index.names, b.completion_index.names);
+        assert_eq!(a.completion_index.name_bigrams, b.completion_index.name_bigrams);
+        assert_eq!(a.completion_index.name_chars, b.completion_index.name_chars);
+        assert_eq!(a.completion_index.pkg_names, b.completion_index.pkg_names);
+        assert_eq!(a.completion_index.extensions, b.completion_index.extensions);
+        assert_eq!(a.completion_index.fqns, b.completion_index.fqns);
+        assert_eq!(a.completion_index.annotations, b.completion_index.annotations);
+        assert_eq!(a.completion_index.types, b.completion_index.types);
+    }
+
+    fn assert_summary_eq(a: &WorkspaceIndex, b: &WorkspaceIndex, fid: FileId) {
+        let sa = postcard::to_allocvec(&a.files[fid.0 as usize].summary).unwrap();
+        let sb = postcard::to_allocvec(&b.files[fid.0 as usize].summary).unwrap();
+        assert_eq!(sa, sb, "incremental summary must equal a fresh parse");
+    }
+
+    /// #347: a body-only edit must reuse every declaration posting while leaving the index
+    /// exactly equal to a fresh build of the edited text.
+    #[test]
+    fn incremental_body_edit_reuses_postings_and_matches_fresh_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("A.kt");
+        let before = "package com.example\n\nclass Greeter {\n    fun greet(name: String): String {\n        val prefix = \"Hi\"\n        return prefix + name\n    }\n}\n";
+        let after = before.replace("prefix", "salutation");
+        fs::write(&file, before).unwrap();
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut incremental =
+            WorkspaceIndex::build_from_model(single_module_model(&root, &src), opts).unwrap();
+
+        let counter_before = INCREMENTAL_TABLE_UPDATES.with(|count| count.get());
+        let fid = incremental.update_file(&file, &after).unwrap();
+        let counter_after = INCREMENTAL_TABLE_UPDATES.with(|count| count.get());
+        assert_eq!(
+            counter_after,
+            counter_before + 1,
+            "a body-only edit must take the posting-reuse path"
+        );
+
+        fs::write(&file, &after).unwrap();
+        let fresh = WorkspaceIndex::build_from_model(single_module_model(&root, &src), opts).unwrap();
+        assert_table_state_eq(&incremental, &fresh);
+        assert_summary_eq(&incremental, &fresh, fid);
+        assert_eq!(incremental.file_text(fid).unwrap().as_ref(), after);
+    }
+
+    /// #347: an edit that changes the declaration shape must keep the full rebuild path (and
+    /// still land exactly on a fresh build).
+    #[test]
+    fn structural_edit_falls_back_and_matches_fresh_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("A.kt");
+        fs::write(&file, "package com.example\nclass Alpha\n").unwrap();
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut incremental =
+            WorkspaceIndex::build_from_model(single_module_model(&root, &src), opts).unwrap();
+
+        let counter_before = INCREMENTAL_TABLE_UPDATES.with(|count| count.get());
+        let after = "package com.example\nclass Alpha\nclass Beta\n";
+        let fid = incremental.update_file(&file, after).unwrap();
+        assert_eq!(
+            INCREMENTAL_TABLE_UPDATES.with(|count| count.get()),
+            counter_before,
+            "adding a declaration must rebuild the postings"
+        );
+
+        fs::write(&file, after).unwrap();
+        let fresh = WorkspaceIndex::build_from_model(single_module_model(&root, &src), opts).unwrap();
+        assert_table_state_eq(&incremental, &fresh);
+        assert_summary_eq(&incremental, &fresh, fid);
     }
 
     #[test]

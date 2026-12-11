@@ -291,9 +291,9 @@ impl LspEngine {
                 self.index.set_path_text_overlay(&path, text);
                 return;
             }
-            if let Some(fid) = self.index.update_file(&path, &text) {
-                self.index.set_text_overlay(fid, text);
-            }
+            // `update_file` already stores `text` as the document overlay; setting it again
+            // would keep a second full copy of the buffer alive (#347).
+            let _ = self.index.update_file(&path, &text);
         } else {
             // No filesystem path (`untitled:`, unnamed buffers): keep the buffer so text-only
             // features can serve it instead of silently dropping the document (#320).
@@ -340,9 +340,8 @@ impl LspEngine {
             self.index.set_path_text_overlay(&path, text);
             return;
         }
-        if let Some(fid) = self.index.update_file(&path, &text) {
-            self.index.set_text_overlay(fid, text);
-        }
+        // `update_file` stores the new text as the overlay, so do not copy the buffer again.
+        let _ = self.index.update_file(&path, &text);
     }
 
     pub fn handle_did_save(&mut self, params: DidSaveTextDocumentParams) {

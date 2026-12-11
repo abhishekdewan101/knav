@@ -1,4 +1,4 @@
-use knav_index::BuildOptions;
+use knav_index::{BuildOptions, WorkspaceIndex};
 use knav_lsp::{path_to_uri, LspEngine};
 use lsp_types::*;
 use tempfile::tempdir;
@@ -87,6 +87,64 @@ fun FeedScreen(repo: FeedRepo) {
     )
     .unwrap();
     (tmp, engine)
+}
+
+fn assert_index_tables_eq(a: &WorkspaceIndex, b: &WorkspaceIndex) {
+    assert_eq!(a.fqn_to_decls, b.fqn_to_decls, "fqn postings");
+    assert_eq!(a.name_to_decls, b.name_to_decls, "name postings");
+    assert_eq!(a.pkg_to_decls, b.pkg_to_decls, "package postings");
+    assert_eq!(a.extension_by_name, b.extension_by_name, "extension postings");
+    assert_eq!(a.members_by_parent, b.members_by_parent, "member postings");
+    assert_eq!(a.subtypes_by_super, b.subtypes_by_super, "subtype postings");
+    assert_eq!(a.ident_to_files, b.ident_to_files, "identifier postings");
+    assert_eq!(a.alias_to_files, b.alias_to_files, "alias postings");
+    assert_eq!(a.facade_to_files, b.facade_to_files, "facade postings");
+    assert_eq!(a.completion_index.names, b.completion_index.names);
+    assert_eq!(a.completion_index.name_bigrams, b.completion_index.name_bigrams);
+    assert_eq!(a.completion_index.name_chars, b.completion_index.name_chars);
+    assert_eq!(a.completion_index.pkg_names, b.completion_index.pkg_names);
+    assert_eq!(a.completion_index.extensions, b.completion_index.extensions);
+    assert_eq!(a.completion_index.fqns, b.completion_index.fqns);
+    assert_eq!(a.completion_index.annotations, b.completion_index.annotations);
+    assert_eq!(a.completion_index.types, b.completion_index.types);
+}
+
+/// #347: a small `didChange` must leave the index exactly equal to a fresh build of the edited
+/// text (the incremental-update invariant), including every per-file posting.
+#[test]
+fn did_change_index_equals_fresh_build() {
+    let (tmp, mut engine) = setup_e2e_workspace();
+    let root_canon = std::fs::canonicalize(tmp.path()).unwrap();
+    let screen_path =
+        root_canon.join("feature/feed/src/main/kotlin/com/app/feed/FeedScreen.kt");
+    let uri = path_to_uri(&screen_path).unwrap();
+    let before = std::fs::read_to_string(&screen_path).unwrap();
+    let after = before.replacen("val h = first.headline", "val headline = first.headline", 1);
+    assert_ne!(before, after);
+
+    // Range edit replacing the single `h` identifier on line 10.
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier { uri, version: 2 },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: Some(Range::new(Position::new(10, 8), Position::new(10, 9))),
+            range_length: None,
+            text: "headline".to_string(),
+        }],
+    });
+
+    std::fs::write(&screen_path, &after).unwrap();
+    let fresh = LspEngine::open_workspace(
+        &root_canon,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    assert_index_tables_eq(&engine.index, &fresh.index);
+    let fid = engine.index.file_id_for_path(&screen_path).unwrap();
+    assert_eq!(engine.index.file_text(fid).unwrap().as_ref(), after);
 }
 
 #[test]
