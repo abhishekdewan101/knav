@@ -6,25 +6,25 @@
     "modules": 41,
     "files": 1074,
     "decls": 13416,
-    "binary_classes": 30930,
+    "binary_classes": 30936,
     "android_resources": 0,
-    "cold_index_ms": 1681.37,
-    "warm_index_ms": 251.98,
-    "rss_mb": 276.2,
+    "cold_index_ms": 1628.92,
+    "warm_index_ms": 200.72,
+    "rss_mb": 288.59,
     "resolution": {
       "total_occurrences": 112663,
-      "resolved_total": 88746,
-      "resolution_pct": 78.77,
-      "workspace_hits": 43898,
+      "resolved_total": 89217,
+      "resolution_pct": 79.19,
+      "workspace_hits": 43931,
       "local_hits": 19178,
-      "binary_hits": 25670,
+      "binary_hits": 26108,
       "android_res_hits": 0,
       "type_refs_total": 17817,
-      "type_refs_resolved": 10534,
+      "type_refs_resolved": 10542,
       "calls_total": 16072,
       "calls_resolved": 12795,
       "member_refs_total": 33300,
-      "member_refs_resolved": 24118,
+      "member_refs_resolved": 24286,
       "top_unresolved": [
         [
           "Test",
@@ -71,10 +71,6 @@
           221
         ],
         [
-          "KtTokens",
-          208
-        ],
-        [
           "ParameterizedTest",
           185
         ],
@@ -105,13 +101,17 @@
         [
           "isTrue",
           111
+        ],
+        [
+          "output",
+          106
         ]
       ],
       "buckets": {
         "types": {
           "total": 17646,
-          "resolved": 10363,
-          "pct": 58.73
+          "resolved": 10371,
+          "pct": 58.77
         },
         "calls": {
           "total": 16010,
@@ -120,8 +120,8 @@
         },
         "members": {
           "total": 33295,
-          "resolved": 24113,
-          "pct": 72.42
+          "resolved": 24281,
+          "pct": 72.93
         },
         "named_args": {
           "total": 2185,
@@ -130,19 +130,19 @@
         },
         "refs": {
           "total": 14670,
-          "resolved": 13598,
-          "pct": 92.69
+          "resolved": 13767,
+          "pct": 93.84
         },
         "imports": {
           "total": 9679,
-          "resolved": 6828,
-          "pct": 70.54
+          "resolved": 6954,
+          "pct": 71.85
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 74.79,
-        "bottleneck": 58.73,
+        "knav_score": 74.93,
+        "bottleneck": 58.77,
         "bottleneck_bucket": "types",
         "contributing_buckets": [
           "types",
@@ -154,10 +154,10 @@
       "dependency_unavailable": {
         "by_bucket": {
           "calls": 2998,
-          "imports": 2155,
+          "imports": 2062,
           "members": 347,
-          "refs": 635,
-          "types": 7250
+          "refs": 466,
+          "types": 7242
         },
         "top_missing_packages": [
           [
@@ -197,20 +197,12 @@
             198
           ],
           [
-            "org.jetbrains.kotlin.lexer",
-            185
-          ],
-          [
             "org.jetbrains.kotlin.analysis.api.components",
             161
           ],
           [
             "org.jetbrains.kotlin.analysis.api.types",
             127
-          ],
-          [
-            "org.jetbrains.kotlin.lexer.KtTokens",
-            68
           ],
           [
             "com.github.ajalt.clikt.parameters.options",
@@ -239,31 +231,38 @@
           [
             "org.jetbrains.kotlin.kdoc.psi.impl",
             24
+          ],
+          [
+            "org.junit.jupiter.api.condition",
+            22
+          ],
+          [
+            "org.junit.jupiter.params.provider.Arguments",
+            20
           ]
         ]
       }
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 314,
-      "top5_hits": 318,
-      "any_hits": 318,
-      "top1_pct": 78.5,
-      "top5_pct": 79.5,
-      "any_pct": 79.5,
-      "mrr": 0.79,
+      "top1_hits": 316,
+      "top5_hits": 321,
+      "any_hits": 321,
+      "top1_pct": 79.0,
+      "top5_pct": 80.25,
+      "any_pct": 80.25,
+      "mrr": 0.796,
       "latency": {
         "count": 400,
-        "p50_ms": 0.396,
-        "p95_ms": 0.882,
-        "p99_ms": 1.22,
-        "max_ms": 2.363
+        "p50_ms": 0.405,
+        "p95_ms": 0.944,
+        "p99_ms": 1.365,
+        "max_ms": 3.137
       },
       "sample_misses": [
         "MemberAccess:second (prefix=sec)",
         "MemberCall:contains (prefix=con)",
         "MemberCall:contains (prefix=con)",
-        "Call:register (prefix=reg)",
         "Call:execution (prefix=exe)",
         "MemberCall:containsAll (prefix=con)",
         "MemberCall:to (prefix=t)",
@@ -274,50 +273,65 @@
         "MemberCall:isThrownBy (prefix=isT)",
         "MemberCall:contains (prefix=con)",
         "MemberAccess:output (prefix=out)",
-        "Call:addSubmodule (prefix=add)"
+        "MemberCall:startsWith (prefix=sta)",
+        "MemberCall:contains (prefix=con)"
+      ],
+      "rank_histogram": [
+        316,
+        4,
+        1,
+        0,
+        0
+      ],
+      "sample_rank_misses": [
+        "NamedArg:location = (prefix=loc, rank=2)",
+        "SimpleRef:settings (prefix=set, rank=2)",
+        "SimpleRef:item (prefix=it, rank=3)",
+        "Call:addAll (prefix=add, rank=2)",
+        "SimpleRef:visitor (prefix=vis, rank=2)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.015,
-      "p95_ms": 1.552,
-      "p99_ms": 2.1,
-      "max_ms": 2.259
+      "p50_ms": 0.014,
+      "p95_ms": 1.546,
+      "p99_ms": 2.068,
+      "max_ms": 2.188
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.078,
-      "p95_ms": 1.102,
-      "p99_ms": 1.98,
-      "max_ms": 13.431
+      "p50_ms": 0.079,
+      "p95_ms": 1.06,
+      "p99_ms": 3.39,
+      "max_ms": 12.794
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.014,
-      "p95_ms": 0.136,
-      "p99_ms": 0.371,
-      "max_ms": 0.614
+      "p95_ms": 0.135,
+      "p99_ms": 0.386,
+      "max_ms": 0.703
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.401,
-      "p95_ms": 0.648,
-      "p99_ms": 0.705,
-      "max_ms": 0.745
+      "p50_ms": 0.4,
+      "p95_ms": 0.66,
+      "p99_ms": 0.727,
+      "max_ms": 0.73
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.011,
-      "p95_ms": 0.028,
-      "p99_ms": 0.048,
-      "max_ms": 0.079
+      "p95_ms": 0.031,
+      "p99_ms": 0.05,
+      "max_ms": 0.087
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.559,
-      "p95_ms": 2.023,
-      "p99_ms": 9.068,
-      "max_ms": 13.46
+      "p50_ms": 0.546,
+      "p95_ms": 1.921,
+      "p99_ms": 8.895,
+      "max_ms": 13.747
     },
     "invariants": {
       "invariants": [
@@ -336,21 +350,20 @@
           "notes": [
             "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt: hit cap reached (500) while checking `lint`",
             "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt: hit cap reached (500) while checking `subject`",
-            "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/UndocumentedPublicClassSpec.kt: hit cap reached (500) while checking `lint`",
-            "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/UndocumentedPublicPropertySpec.kt: hit cap reached (500) while checking `lint`"
+            "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/UndocumentedPublicClassSpec.kt: hit cap reached (500) while checking `lint`"
           ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 17,
-          "total": 17,
+          "passed": 18,
+          "total": 18,
           "failures": [],
           "notes": []
         },
         {
           "id": "I4_negative_control",
-          "passed": 68,
-          "total": 68,
+          "passed": 66,
+          "total": 66,
           "failures": [],
           "notes": []
         },
@@ -367,7 +380,7 @@
     "seed": 0,
     "sample_fingerprint": "04d27a3f7867afa3",
     "completion_fingerprint": "27db4fa0a71d5b49",
-    "correctness_fingerprint": "605b7ed09682969f",
+    "correctness_fingerprint": "39d2af924f37197e",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }
