@@ -47,8 +47,9 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         normalized_to_id.insert(norm, id);
     }
 
-    // Convention plugins (`build-logic`) inject project dependencies statically.
-    let convention_plugins = discover_convention_plugins(root, &catalog);
+    // Convention plugins (`build-logic`) inject project dependencies and generated-Android
+    // artifacts (`viewBinding`, `buildConfigField`, `resValue`) statically.
+    let (convention_plugins, convention_artifacts) = discover_convention_plugins(root, &catalog);
     // Top-level string constants declared in `buildSrc`/`build-logic` (e.g.
     // `const val APP_ID = "org.example.app"`) are commonly used as Android namespaces.
     let build_constants = discover_build_constants(root);
@@ -69,11 +70,13 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
                 gradle_path,
                 &accessor_key,
                 dir,
+                root,
                 &path_to_id,
                 &accessor_to_id,
                 &normalized_to_id,
                 &catalog,
                 &convention_plugins,
+                &convention_artifacts,
                 &build_constants,
                 root_group.as_deref(),
             )
@@ -466,8 +469,12 @@ fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
 fn discover_convention_plugins(
     root: &Path,
     catalog: &VersionCatalog,
-) -> FxHashMap<String, Vec<(String, bool)>> {
+) -> (
+    FxHashMap<String, Vec<(String, bool)>>,
+    FxHashMap<String, GeneratedArtifacts>,
+) {
     let mut map: FxHashMap<String, Vec<(String, bool)>> = FxHashMap::default();
+    let mut artifact_map: FxHashMap<String, GeneratedArtifacts> = FxHashMap::default();
     let mut dirs: Vec<PathBuf> = Vec::new();
     for rel in [
         "build-logic",
@@ -577,10 +584,14 @@ fn discover_convention_plugins(
 
     // class simple name -> injected project deps
     let mut class_deps: FxHashMap<String, Vec<(String, bool)>> = FxHashMap::default();
+    // class simple name -> generated-Android artifacts declared by that plugin class
+    let mut class_artifacts: FxHashMap<String, GeneratedArtifacts> = FxHashMap::default();
     // plugin id -> implementation class
     let mut registrations: Vec<(String, String)> = Vec::new();
     // plugin id -> deps when both live in the same file
     let mut direct: FxHashMap<String, Vec<(String, bool)>> = FxHashMap::default();
+    // plugin id -> artifacts when both live in the same file
+    let mut direct_artifacts: FxHashMap<String, GeneratedArtifacts> = FxHashMap::default();
 
     for p in sources {
         {
@@ -588,6 +599,7 @@ fn discover_convention_plugins(
                 continue;
             };
             let text = strip_comments(&raw);
+            let artifacts = parse_artifacts_with_applied(&text, p.parent().unwrap_or(root), root);
 
             let mut deps: Vec<(String, bool)> = Vec::new();
             for cap in regex_dep_project().captures_iter(&text) {
@@ -635,9 +647,17 @@ fn discover_convention_plugins(
                         .entry(cap[1].to_string())
                         .or_default()
                         .extend(deps.iter().cloned());
+                    class_artifacts
+                        .entry(cap[1].to_string())
+                        .or_default()
+                        .merge(&artifacts);
                 }
                 for id in ids {
-                    direct.entry(id).or_default().extend(deps.iter().cloned());
+                    direct
+                        .entry(id.clone())
+                        .or_default()
+                        .extend(deps.iter().cloned());
+                    direct_artifacts.entry(id).or_default().merge(&artifacts);
                 }
             }
 
@@ -656,7 +676,11 @@ fn discover_convention_plugins(
                     _ => stem.to_string(),
                 };
                 if !id.is_empty() {
-                    direct.entry(id).or_default().extend(deps.iter().cloned());
+                    direct
+                        .entry(id.clone())
+                        .or_default()
+                        .extend(deps.iter().cloned());
+                    direct_artifacts.entry(id).or_default().merge(&artifacts);
                 }
             }
         }
@@ -665,10 +689,18 @@ fn discover_convention_plugins(
     for (id, deps) in direct {
         map.entry(id).or_default().extend(deps);
     }
+    for (id, arts) in direct_artifacts {
+        artifact_map.entry(id).or_default().merge(&arts);
+    }
     for (id, impl_class) in registrations {
         let simple = impl_class.rsplit('.').next().unwrap_or(&impl_class);
         if let Some(deps) = class_deps.get(simple) {
-            map.entry(id).or_default().extend(deps.iter().cloned());
+            map.entry(id.clone())
+                .or_default()
+                .extend(deps.iter().cloned());
+        }
+        if let Some(arts) = class_artifacts.get(simple) {
+            artifact_map.entry(id).or_default().merge(arts);
         }
     }
     // Deterministic, deduplicated deps: the same project may be injected as both api and
@@ -684,7 +716,10 @@ fn discover_convention_plugins(
             }
         });
     }
-    map
+    for arts in artifact_map.values_mut() {
+        arts.finish();
+    }
+    (map, artifact_map)
 }
 
 /// True when `dir` is itself a Gradle project root (has a build script). Such a directory must
@@ -769,11 +804,13 @@ fn parse_module(
     gradle_path: &str,
     accessor_key: &str,
     dir: &Path,
+    root: &Path,
     path_to_id: &FxHashMap<String, ModuleId>,
     accessor_to_id: &FxHashMap<String, ModuleId>,
     normalized_to_id: &FxHashMap<String, ModuleId>,
     catalog: &VersionCatalog,
     convention_plugins: &FxHashMap<String, Vec<(String, bool)>>,
+    convention_artifacts: &FxHashMap<String, GeneratedArtifacts>,
     build_constants: &FxHashMap<String, String>,
     root_group: Option<&str>,
 ) -> (
@@ -791,9 +828,7 @@ fn parse_module(
     let mut compile_sdk = None;
     let mut deps_set: FxHashMap<(ModuleId, bool), bool> = FxHashMap::default();
     let mut coords: Vec<(String, String, Option<String>)> = Vec::new();
-    let mut res_values: Vec<crate::ResValue> = Vec::new();
-    let mut build_config_fields: Vec<String> = Vec::new();
-    let mut view_binding = false;
+    let mut generated = GeneratedArtifacts::default();
     let mut compose_package: Option<String> = None;
 
     if let Some(bf) = build_file {
@@ -820,27 +855,12 @@ fn parse_module(
                 compile_sdk = cap[1].parse::<u32>().ok();
             }
 
-            // Generated Android artifacts declared in build scripts (no prior Gradle build).
-            for cap in regex_res_value().captures_iter(&text) {
-                let off = cap.get(0).map(|m| m.start()).unwrap_or(0);
-                let line = text[..off].bytes().filter(|&b| b == b'\n').count() as u32;
-                res_values.push(crate::ResValue {
-                    kind: cap[1].to_string(),
-                    name: cap[2].to_string(),
-                    line,
-                });
-            }
-            for cap in regex_build_config_field().captures_iter(&text) {
-                build_config_fields.push(cap[2].to_string());
-            }
-            if regex_view_binding().is_match(&text) {
-                view_binding = true;
-            }
+            // Generated Android artifacts declared in build scripts (no prior Gradle build),
+            // including scripts applied with `apply from:` and convention plugins applied below.
+            generated.merge(&parse_artifacts_with_applied(&text, dir, root));
             if let Some(cap) = regex_compose_package().captures(&text) {
                 compose_package = Some(cap[1].to_string());
             }
-            build_config_fields.sort();
-            build_config_fields.dedup();
 
             // Project dependencies via project(":foo:bar")
             let test_ranges = test_source_set_ranges(&text);
@@ -896,6 +916,9 @@ fn parse_module(
                 }
             }
             for pid in applied_ids {
+                if let Some(arts) = convention_artifacts.get(&pid) {
+                    generated.merge(arts);
+                }
                 if let Some(cdeps) = convention_plugins.get(&pid) {
                     for (ppath, is_api) in cdeps {
                         if let Some(&target_id) = path_to_id.get(ppath) {
@@ -946,6 +969,7 @@ fn parse_module(
         }
     }
 
+    generated.finish();
     let source_sets = discover_source_sets(dir, &mut is_android);
     let compose_dirs = discover_compose_dirs(dir);
     if !compose_dirs.is_empty() && compose_package.is_none() {
@@ -972,9 +996,9 @@ fn parse_module(
             source_sets,
             deps,
             libraries: Vec::new(),
-            res_values,
-            build_config_fields,
-            view_binding,
+            res_values: generated.res_values,
+            build_config_fields: generated.build_config_fields,
+            view_binding: generated.view_binding,
             compose_resources_package: compose_package,
             compose_resources_dirs: compose_dirs,
         },
@@ -983,44 +1007,392 @@ fn parse_module(
     )
 }
 
-/// Re-parse the generated-Android-artifact declarations (`resValue`, `buildConfigField`,
-/// `viewBinding`) from a module's build script. Used by the Tier-1 JSON loader so these
-/// declarations survive `.knav/project.json` round-trips.
+/// Generated-Android artifacts declared in Gradle scripts (`resValue`, `buildConfigField`,
+/// `viewBinding`), including declarations inherited from applied scripts/convention plugins.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct GeneratedArtifacts {
+    pub res_values: Vec<crate::ResValue>,
+    pub build_config_fields: Vec<crate::BuildConfigField>,
+    pub view_binding: bool,
+}
+
+impl GeneratedArtifacts {
+    pub(crate) fn merge(&mut self, other: &Self) {
+        self.res_values.extend(other.res_values.iter().cloned());
+        self.build_config_fields
+            .extend(other.build_config_fields.iter().cloned());
+        self.view_binding |= other.view_binding;
+    }
+
+    /// Deterministic ordering and dedup. For a field declared both typed and untyped, the
+    /// declared type wins; custom fields are sorted by name.
+    pub(crate) fn finish(&mut self) {
+        self.res_values.sort_by(|a, b| {
+            (a.kind.as_str(), a.name.as_str(), a.line).cmp(&(
+                b.kind.as_str(),
+                b.name.as_str(),
+                b.line,
+            ))
+        });
+        self.res_values
+            .dedup_by(|a, b| a.kind == b.kind && a.name == b.name);
+        self.build_config_fields
+            .sort_by(|a, b| a.name.cmp(&b.name).then(a.ty.cmp(&b.ty)));
+        let mut fields: Vec<crate::BuildConfigField> =
+            Vec::with_capacity(self.build_config_fields.len());
+        for field in self.build_config_fields.drain(..) {
+            if let Some(existing) = fields.iter_mut().find(|f| f.name == field.name) {
+                if existing.ty.is_none() {
+                    existing.ty = field.ty;
+                }
+            } else {
+                fields.push(field);
+            }
+        }
+        self.build_config_fields = fields;
+    }
+}
+
+/// Re-parse the generated-Android-artifact declarations from a module's build script (without
+/// root context, so applied scripts resolve relative to the module). Kept for callers/tests that
+/// only need names.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn parse_generated_artifacts(
     module_dir: &Path,
 ) -> (Vec<crate::ResValue>, Vec<String>, bool) {
-    let mut res_values = Vec::new();
-    let mut build_config_fields = Vec::new();
-    let mut view_binding = false;
+    let artifacts = parse_generated_artifacts_in(module_dir, module_dir);
+    (
+        artifacts.res_values,
+        artifacts
+            .build_config_fields
+            .into_iter()
+            .map(|f| f.name)
+            .collect(),
+        artifacts.view_binding,
+    )
+}
+
+/// Re-parse the generated-Android-artifact declarations, following `apply from:` scripts.
+pub(crate) fn parse_generated_artifacts_in(root: &Path, module_dir: &Path) -> GeneratedArtifacts {
     let build_file = ["build.gradle.kts", "build.gradle"]
         .iter()
         .map(|f| module_dir.join(f))
         .find(|p| p.is_file());
     let Some(bf) = build_file else {
-        return (res_values, build_config_fields, view_binding);
+        return GeneratedArtifacts::default();
     };
     let Ok(raw) = std::fs::read_to_string(&bf) else {
-        return (res_values, build_config_fields, view_binding);
+        return GeneratedArtifacts::default();
     };
     let text = strip_comments(&raw);
-    for cap in regex_res_value().captures_iter(&text) {
+    parse_artifacts_with_applied(&text, module_dir, root)
+}
+
+fn parse_artifacts_with_applied(text: &str, module_dir: &Path, root: &Path) -> GeneratedArtifacts {
+    let mut out = parse_artifacts_from_text(text);
+    let mut visited = FxHashSet::default();
+    for script in applied_script_files(text, module_dir, root) {
+        out.merge(&collect_script_artifacts(&script, root, &mut visited, 0));
+    }
+    out.finish();
+    out
+}
+
+fn collect_script_artifacts(
+    path: &Path,
+    root: &Path,
+    visited: &mut FxHashSet<PathBuf>,
+    depth: usize,
+) -> GeneratedArtifacts {
+    if depth > 8 || !visited.insert(path.to_path_buf()) {
+        return GeneratedArtifacts::default();
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return GeneratedArtifacts::default();
+    };
+    let text = strip_comments(&raw);
+    let mut out = parse_artifacts_from_text(&text);
+    let dir = path.parent().unwrap_or(root);
+    for script in applied_script_files(&text, dir, root) {
+        out.merge(&collect_script_artifacts(&script, root, visited, depth + 1));
+    }
+    out.finish();
+    out
+}
+
+/// `apply from: "..."` (Groovy) / `apply(from = "...")` (Kotlin) script references.
+fn applied_script_files(text: &str, module_dir: &Path, root: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = regex_apply_from()
+        .captures_iter(text)
+        .filter_map(|cap| resolve_gradle_script_expr(&cap[1], module_dir, root))
+        .filter(|p| p.is_file())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn resolve_gradle_script_expr(expr: &str, module_dir: &Path, root: &Path) -> Option<PathBuf> {
+    let lit = first_string_literal(expr)?;
+    let root_str = root.to_string_lossy();
+    let module_str = module_dir.to_string_lossy();
+    let mut path = lit;
+    for (token, base) in [
+        ("${rootProject.projectDir}", root_str.as_ref()),
+        ("$rootProject.projectDir", root_str.as_ref()),
+        ("${rootProject.rootDir}", root_str.as_ref()),
+        ("$rootProject.rootDir", root_str.as_ref()),
+        ("${project.rootDir}", root_str.as_ref()),
+        ("$project.rootDir", root_str.as_ref()),
+        ("${rootDir}", root_str.as_ref()),
+        ("$rootDir", root_str.as_ref()),
+        ("${project.projectDir}", module_str.as_ref()),
+        ("$project.projectDir", module_str.as_ref()),
+        ("${projectDir}", module_str.as_ref()),
+        ("$projectDir", module_str.as_ref()),
+    ] {
+        if path.contains(token) {
+            path = path.replace(token, base);
+        }
+    }
+    let p = PathBuf::from(path);
+    let joined = if p.is_absolute() {
+        p
+    } else if expr.contains("rootProject.file") || expr.contains("rootDir") {
+        root.join(p)
+    } else {
+        module_dir.join(p)
+    };
+    Some(normalize_fs_path(&joined))
+}
+
+fn normalize_fs_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Extract the first quoted string literal from `text` (handling escapes).
+fn first_string_literal(text: &str) -> Option<String> {
+    let mut chars = text.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        if ch != '"' && ch != '\'' {
+            continue;
+        }
+        let quote = ch;
+        let start = idx + ch.len_utf8();
+        let mut end = None;
+        let mut escaped = false;
+        for (i, c) in chars.by_ref() {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == quote {
+                end = Some(i);
+                break;
+            }
+        }
+        if let Some(end) = end {
+            return Some(text[start..end].to_string());
+        }
+    }
+    None
+}
+
+/// Inner argument text of every `name(...)` call (balanced parentheses, string-aware).
+fn call_args(text: &str, name: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut search_from = 0;
+    while let Some(rel) = text[search_from..].find(name) {
+        let start = search_from + rel;
+        let after = start + name.len();
+        search_from = after;
+        // Keyword boundary: preceding char must not be an identifier char.
+        if start > 0 {
+            let prev = bytes[start - 1] as char;
+            if prev.is_ascii_alphanumeric() || prev == '_' {
+                continue;
+            }
+        }
+        let rest = &text[after..];
+        let mut i = 0;
+        while i < rest.len() && rest.as_bytes()[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if rest.as_bytes().get(i) != Some(&b'(') {
+            continue;
+        }
+        let open = after + i;
+        let mut depth = 0usize;
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
+        for (offset, ch) in text[open..].char_indices() {
+            if let Some(q) = quote {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match ch {
+                '"' | '\'' => quote = Some(ch),
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        out.push(text[open + 1..open + offset].to_string());
+                        search_from = open + offset + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Parse `key = value` named arguments at the top level of a call's argument list.
+fn parse_named_args(args: &str) -> FxHashMap<String, String> {
+    let mut out = FxHashMap::default();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut start = 0;
+    let mut parts: Vec<&str> = Vec::new();
+    for (i, ch) in args.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&args[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&args[start..]);
+    for part in parts {
+        if let Some(eq) = top_level_eq(part) {
+            let key = part[..eq].trim();
+            if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                out.insert(key.to_string(), part[eq + 1..].trim().to_string());
+            }
+        }
+    }
+    out
+}
+
+fn top_level_eq(part: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, ch) in part.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '=' if depth == 0 => {
+                let next = part.as_bytes().get(i + 1);
+                if next != Some(&b'=') && i > 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_artifacts_from_text(text: &str) -> GeneratedArtifacts {
+    let mut out = GeneratedArtifacts::default();
+    for cap in regex_res_value().captures_iter(text) {
         let off = cap.get(0).map(|m| m.start()).unwrap_or(0);
-        let line = text[..off].bytes().filter(|&b| b == b'\n').count() as u32;
-        res_values.push(crate::ResValue {
+        out.res_values.push(crate::ResValue {
             kind: cap[1].to_string(),
             name: cap[2].to_string(),
-            line,
+            line: text[..off].bytes().filter(|&b| b == b'\n').count() as u32,
         });
     }
-    for cap in regex_build_config_field().captures_iter(&text) {
-        build_config_fields.push(cap[2].to_string());
+    for cap in regex_build_config_field().captures_iter(text) {
+        out.build_config_fields.push(crate::BuildConfigField::typed(
+            cap[2].to_string(),
+            cap[1].to_string(),
+        ));
     }
-    build_config_fields.sort();
-    build_config_fields.dedup();
-    if regex_view_binding().is_match(&text) {
-        view_binding = true;
+
+    // Named-argument forms: buildConfigField(name = "X", type = "Int", value = ...).
+    for args in call_args(text, "buildConfigField") {
+        let named = parse_named_args(&args);
+        if let Some(name) = named.get("name").and_then(|v| first_string_literal(v)) {
+            let ty = named.get("type").and_then(|v| first_string_literal(v));
+            out.build_config_fields
+                .push(crate::BuildConfigField { name, ty });
+        }
     }
-    (res_values, build_config_fields, view_binding)
+    for args in call_args(text, "resValue") {
+        let named = parse_named_args(&args);
+        if let Some(name) = named.get("name").and_then(|v| first_string_literal(v)) {
+            let kind = named
+                .get("type")
+                .and_then(|v| first_string_literal(v))
+                .unwrap_or_else(|| "string".to_string());
+            out.res_values.push(crate::ResValue {
+                kind,
+                name,
+                line: 0,
+            });
+        }
+    }
+
+    // AGP's map API: buildConfigFields.put("NAME", ...) / buildConfigFields["NAME"] = ...
+    for cap in regex_build_config_fields_map().captures_iter(text) {
+        let name = cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str());
+        if let Some(name) = name {
+            out.build_config_fields
+                .push(crate::BuildConfigField::untyped(name));
+        }
+    }
+
+    if regex_view_binding().is_match(text) {
+        out.view_binding = true;
+    }
+    out.finish();
+    out
 }
 
 fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceSet> {
@@ -1383,7 +1755,6 @@ fn declared_source_dirs(text: &str) -> Vec<(SourceSetKind, String)> {
     }
     out
 }
-
 
 fn classify_source_set(name: &str) -> SourceSetKind {
     let lower = name.to_ascii_lowercase();
@@ -2137,8 +2508,7 @@ fn ident_tokens_outside_strings(expr: &str) -> impl Iterator<Item = &str> {
             _ => {
                 if bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' {
                     let st = i;
-                    while i < bytes.len()
-                        && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
+                    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
                     {
                         i += 1;
                     }
@@ -2452,7 +2822,7 @@ fn regex_res_value() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(r#"resValue\s*(?:\(\s*)?["']([A-Za-z0-9_]+)["']\s*,\s*["']([^"']+)["']"#)
-        .unwrap()
+            .unwrap()
     })
 }
 
@@ -2460,13 +2830,31 @@ fn regex_build_config_field() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(r#"buildConfigField\s*(?:\(\s*)?["']([^"']+)["']\s*,\s*["']([^"']+)["']"#)
-        .unwrap()
+            .unwrap()
     })
 }
 
 fn regex_view_binding() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r#"viewBinding\s*(?:=\s*)?true\b"#).unwrap())
+}
+
+/// `apply from: "..."` (Groovy) / `apply(from = "...")` (Kotlin).
+fn regex_apply_from() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"apply\s*(?:\(\s*)?from\s*[:=]\s*([^)\n]+)"#).unwrap())
+}
+
+/// AGP's `buildConfigFields` map API: `buildConfigFields.put("NAME", ...)` and
+/// `buildConfigFields["NAME"] = ...` (including `it.buildConfigFields!!.put(...)`).
+fn regex_build_config_fields_map() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r#"buildConfigFields\s*(?:!!|\?)?\s*(?:\[\s*["']([^"']+)["']\s*\]\s*=|(?:\.|\?\.)put\s*\(\s*["']([^"']+)["'])"#,
+        )
+        .unwrap()
+    })
 }
 
 fn regex_plugin_apply() -> &'static Regex {
@@ -3308,6 +3696,164 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         assert_eq!(fields, vec!["KOTLIN_FIELD".to_string()]);
         assert!(res_values.iter().any(|r| r.name == "k_name"));
         assert!(!view_binding);
+    }
+
+    /// #154: AGP map-put, named-argument and typed positional field declarations.
+    #[test]
+    fn build_config_map_put_named_args_and_types_are_parsed() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            android {
+                buildTypes {
+                    debug {
+                        buildConfigField("Int", "METADATA_VERSION", "1")
+                        buildConfigField(name = "PII_SAFE_PLUGIN_ID", value = "\"com.ex\"")
+                        buildConfigField(type = "boolean", name = "NAMED_TYPED", value = "true")
+                        resValue(type = "string", name = "named_res", value = "R")
+                        it.buildConfigFields!!.put("BACKEND_URL", backendUrl.map { value -> "\"$value\"" })
+                        buildConfigFields["MAP_INDEXED"] = "\"indexed\""
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        let artifacts = parse_generated_artifacts_in(module, module);
+        let fields: Vec<(String, String)> = artifacts
+            .build_config_fields
+            .iter()
+            .map(|f| {
+                (
+                    f.name.clone(),
+                    crate::normalize_build_config_type(f.ty.as_deref()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            fields,
+            vec![
+                ("BACKEND_URL".to_string(), "String".to_string()),
+                ("MAP_INDEXED".to_string(), "String".to_string()),
+                ("METADATA_VERSION".to_string(), "Int".to_string()),
+                ("NAMED_TYPED".to_string(), "Boolean".to_string()),
+                ("PII_SAFE_PLUGIN_ID".to_string(), "String".to_string()),
+            ]
+        );
+        assert!(
+            artifacts
+                .res_values
+                .iter()
+                .any(|r| r.kind == "string" && r.name == "named_res")
+        );
+    }
+
+    /// #200: `apply from:` scripts (and scripts they apply) contribute build features and fields.
+    #[test]
+    fn applied_gradle_scripts_contribute_generated_artifacts() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let module = root.join("feature");
+        std::fs::create_dir_all(module.join("src/main")).unwrap();
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::write(
+            root.join("gradle/android-library.gradle"),
+            r#"
+            apply from: "$rootProject.projectDir/gradle/common.gradle"
+            android {
+                buildFeatures { viewBinding = true }
+                buildConfigField "String", "FROM_SCRIPT", "\"x\""
+                resValue "string", "script_app_name", "App"
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("gradle/common.gradle"),
+            r#"android { buildConfigField "Boolean", "FROM_NESTED_SCRIPT", "true" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            module.join("build.gradle"),
+            r#"apply from: "$rootProject.projectDir/gradle/android-library.gradle""#,
+        )
+        .unwrap();
+
+        let artifacts = parse_generated_artifacts_in(root, &module);
+        assert!(artifacts.view_binding, "viewBinding from applied script");
+        let names: Vec<&str> = artifacts
+            .build_config_fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert!(names.contains(&"FROM_SCRIPT"), "{names:?}");
+        assert!(names.contains(&"FROM_NESTED_SCRIPT"), "{names:?}");
+        assert!(
+            artifacts
+                .res_values
+                .iter()
+                .any(|r| r.name == "script_app_name")
+        );
+    }
+
+    /// #200: a convention plugin that enables `viewBinding` is applied to the module.
+    #[test]
+    fn convention_plugin_build_features_apply_to_modules() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            "include(\":app\", \":lib\")\n",
+        )
+        .unwrap();
+        let cb = root.join("build-logic/convention");
+        std::fs::create_dir_all(cb.join("src/main/kotlin/com/ex")).unwrap();
+        std::fs::write(
+            cb.join("build.gradle.kts"),
+            r#"gradlePlugin { plugins { create("androidLibrary") { id = "com.ex.android.library"; implementationClass = "AndroidLibraryConventionPlugin" } } }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            cb.join("src/main/kotlin/com/ex/AndroidLibraryConventionPlugin.kt"),
+            r#"
+            import org.gradle.api.Plugin
+            import org.gradle.api.Project
+            class AndroidLibraryConventionPlugin : Plugin<Project> {
+                override fun apply(target: Project) {
+                    with(target) {
+                        android { buildFeatures { viewBinding = true } }
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        for (name, plugins) in [
+            ("app", r#"plugins { id("com.ex.android.library") }"#),
+            ("lib", r#"plugins { id("com.android.library") }"#),
+        ] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(dir.join("src/main/kotlin")).unwrap();
+            std::fs::write(
+                dir.join("build.gradle.kts"),
+                format!("{plugins}\nandroid {{ namespace = \"com.ex.{name}\" }}\n"),
+            )
+            .unwrap();
+        }
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let app = model.path_to_id[":app"];
+        let lib = model.path_to_id[":lib"];
+        assert!(
+            model.module(app).unwrap().view_binding,
+            "viewBinding from convention plugin must apply"
+        );
+        assert!(
+            !model.module(lib).unwrap().view_binding,
+            "module not applying the plugin must stay false"
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use crate::{
-    LibraryEntry, ModelTier, ModuleDep, ModuleId, ModuleInfo, SourceSet, SourceSetKind,
-    WorkspaceModel, gradle_static::gradle_path_to_accessor,
+    BuildConfigField, LibraryEntry, ModelTier, ModuleDep, ModuleId, ModuleInfo, SourceSet,
+    SourceSetKind, WorkspaceModel, gradle_static::gradle_path_to_accessor,
 };
 use anyhow::{Context, Result};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -203,12 +203,12 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
             || jm.build_config_fields.is_empty()
             || jm.view_binding.is_none();
         let parsed = if needs_static {
-            crate::gradle_static::parse_generated_artifacts(&dir)
+            crate::gradle_static::parse_generated_artifacts_in(root, &dir)
         } else {
-            (Vec::new(), Vec::new(), false)
+            crate::gradle_static::GeneratedArtifacts::default()
         };
         let res_values = if jm.res_values.is_empty() {
-            parsed.0
+            parsed.res_values
         } else {
             jm.res_values
                 .into_iter()
@@ -220,11 +220,23 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
                 .collect()
         };
         let build_config_fields = if jm.build_config_fields.is_empty() {
-            parsed.1
+            parsed.build_config_fields
         } else {
+            // Tier-1 JSON only exports names; recover the declared type from the static parse
+            // of the same module when available.
             jm.build_config_fields
+                .into_iter()
+                .map(|name| {
+                    parsed
+                        .build_config_fields
+                        .iter()
+                        .find(|f| f.name == name)
+                        .cloned()
+                        .unwrap_or_else(|| BuildConfigField::untyped(name))
+                })
+                .collect()
         };
-        let view_binding = jm.view_binding.unwrap_or(parsed.2);
+        let view_binding = jm.view_binding.unwrap_or(parsed.view_binding);
         let (compose_resources_package, compose_resources_dirs) =
             crate::gradle_static::discover_compose_resources(
                 &dir,

@@ -99,9 +99,9 @@ pub struct ModuleInfo {
     /// `resValue(...)` declarations from build scripts (kind, name, line).
     #[serde(default)]
     pub res_values: Vec<ResValue>,
-    /// `buildConfigField(...)` field names synthesized into `BuildConfig`.
+    /// `buildConfigField(...)` fields synthesized into `BuildConfig`, with their declared types.
     #[serde(default)]
-    pub build_config_fields: Vec<String>,
+    pub build_config_fields: Vec<BuildConfigField>,
     /// `buildFeatures { viewBinding = true }` enables `*Binding` synthesis.
     #[serde(default)]
     pub view_binding: bool,
@@ -125,24 +125,92 @@ pub const AGP_BUILTIN_BUILD_CONFIG_FIELDS: &[(&str, &str)] = &[
     ("VERSION_NAME", "String"),
 ];
 
+/// A `buildConfigField(...)` declaration: the field name plus its declared AGP/Kotlin type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BuildConfigField {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ty: Option<String>,
+}
+
+impl BuildConfigField {
+    pub fn typed(name: impl Into<String>, ty: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ty: Some(ty.into()),
+        }
+    }
+
+    pub fn untyped(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ty: None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for BuildConfigField {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Name(String),
+            Full {
+                name: String,
+                #[serde(default)]
+                ty: Option<String>,
+            },
+        }
+        Ok(match Repr::deserialize(deserializer)? {
+            Repr::Name(name) => Self { name, ty: None },
+            Repr::Full { name, ty } => Self { name, ty },
+        })
+    }
+}
+
+/// Normalize an AGP/Groovy/Kotlin declared `BuildConfig` type to a Kotlin type name.
+pub fn normalize_build_config_type(ty: Option<&str>) -> String {
+    let ty = ty.unwrap_or("String").trim().trim_matches(['\'', '"']);
+    match ty {
+        "int" | "Int" | "Integer" | "java.lang.Integer" => "Int".to_string(),
+        "boolean" | "Boolean" | "java.lang.Boolean" => "Boolean".to_string(),
+        "long" | "Long" | "java.lang.Long" => "Long".to_string(),
+        "float" | "Float" | "java.lang.Float" => "Float".to_string(),
+        "double" | "Double" | "java.lang.Double" => "Double".to_string(),
+        "char" | "Char" | "Character" | "java.lang.Character" => "Char".to_string(),
+        "String" | "string" | "java.lang.String" => "String".to_string(),
+        "" => "String".to_string(),
+        other => other.to_string(),
+    }
+}
+
 impl ModuleInfo {
     /// Members of the synthesized `BuildConfig` class: AGP built-ins first, then custom fields.
     /// A custom field that shadows a built-in keeps the built-in's type and is not duplicated.
-    pub fn build_config_members(&self) -> Vec<(String, &'static str)> {
-        let mut out: Vec<(String, &'static str)> = AGP_BUILTIN_BUILD_CONFIG_FIELDS
+    pub fn build_config_members(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = AGP_BUILTIN_BUILD_CONFIG_FIELDS
             .iter()
-            .map(|&(name, ty)| (name.to_string(), ty))
+            .map(|&(name, ty)| (name.to_string(), ty.to_string()))
             .collect();
-        for field in &self.build_config_fields {
-            if !out.iter().any(|(name, _)| name == field) {
-                out.push((field.clone(), "String"));
+        let mut custom: Vec<&BuildConfigField> = self.build_config_fields.iter().collect();
+        custom.sort_by(|a, b| a.name.cmp(&b.name).then(a.ty.cmp(&b.ty)));
+        for field in custom {
+            if out.iter().any(|(name, _)| name == &field.name) {
+                continue;
             }
+            out.push((
+                field.name.clone(),
+                normalize_build_config_type(field.ty.as_deref()),
+            ));
         }
         out
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResValue {
     pub kind: String,
     pub name: String,
@@ -358,7 +426,7 @@ impl WorkspaceModel {
 mod tests {
     use super::*;
 
-    fn module_with_fields(fields: &[&str]) -> ModuleInfo {
+    fn module_with_fields(fields: &[BuildConfigField]) -> ModuleInfo {
         ModuleInfo {
             id: ModuleId(0),
             gradle_path: ":app".to_string(),
@@ -370,7 +438,7 @@ mod tests {
             deps: Vec::new(),
             libraries: Vec::new(),
             res_values: Vec::new(),
-            build_config_fields: fields.iter().map(|f| f.to_string()).collect(),
+            build_config_fields: fields.to_vec(),
             view_binding: false,
             compose_resources_package: None,
             compose_resources_dirs: Vec::new(),
@@ -401,18 +469,24 @@ mod tests {
             );
         }
 
-        let custom = module_with_fields(&["API_URL", "DEBUG"]);
+        let custom = module_with_fields(&[
+            BuildConfigField::untyped("API_URL"),
+            BuildConfigField::typed("DEBUG", "String"),
+            BuildConfigField::typed("METADATA_VERSION", "int"),
+        ]);
         let members = custom.build_config_members();
         assert_eq!(
             members.iter().filter(|(n, _)| n == "DEBUG").count(),
             1,
             "DEBUG must not be duplicated: {members:?}"
         );
-        assert!(members.iter().any(|(n, t)| n == "DEBUG" && *t == "Boolean"));
+        assert!(members.iter().any(|(n, t)| n == "DEBUG" && t == "Boolean"));
+        assert!(members.iter().any(|(n, t)| n == "API_URL" && t == "String"));
         assert!(
             members
                 .iter()
-                .any(|(n, t)| n == "API_URL" && *t == "String")
+                .any(|(n, t)| n == "METADATA_VERSION" && t == "Int"),
+            "declared AGP type must be normalized to Kotlin: {members:?}"
         );
     }
 }

@@ -109,7 +109,7 @@ struct WorkspaceFileCacheRef<'a> {
 //      same-arity overload selection (#149).
 // v24: literal receivers (`"x".length`, `1.toString()`) contribute a synthetic `(lit:T)`
 //      root segment to qualifier chains (#115).
-const WORKSPACE_CACHE_VERSION: u32 = 25;
+const WORKSPACE_CACHE_VERSION: u32 = 26;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference` or the manifest stamp layout changes.
@@ -832,11 +832,11 @@ impl WorkspaceIndex {
                     let slot = bindings.entry(binding).or_default();
                     if slot.root_type.is_none() && !info.root_type.is_empty() {
                         slot.root_type = Some(info.root_type);
-                            }
+                    }
                     for field in info.fields {
                         slot.fields.entry(field.id).or_insert(field.view_type);
-                        }
                     }
+                }
                 for (binding, draft) in bindings {
                     let binding_fqn = format!("{ns}.databinding.{binding}");
                     let root_type = draft
@@ -2506,7 +2506,7 @@ fn synthesize_compose_res(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use knav_project::{ModelTier, ModuleInfo, SourceSet};
+    use knav_project::{BuildConfigField, ModelTier, ModuleInfo, SourceSet};
     use std::fs;
     use std::time::{Duration, SystemTime};
 
@@ -2547,6 +2547,59 @@ mod tests {
             reverse_dependents: Vec::new(),
             version_catalogs: Vec::new(),
         }
+    }
+
+    /// #122/#154: AGP built-in BuildConfig fields are synthesized for every Android module, and
+    /// custom fields carry their declared Kotlin type instead of a hard-coded `String`.
+    #[test]
+    fn synthesized_build_config_has_agp_builtins_and_typed_custom_fields() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("A.kt"), "package com.example\nclass A\n").unwrap();
+
+        let mut model = single_module_model(&root, &src);
+        model.modules[0].is_android = true;
+        model.modules[0].build_config_fields = vec![
+            BuildConfigField::typed("METADATA_VERSION", "Int"),
+            BuildConfigField::untyped("API_URL"),
+        ];
+        let index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let bc = index
+            .binary
+            .classes
+            .iter()
+            .find(|c| c.fqn == "com.example.BuildConfig")
+            .expect("BuildConfig must be synthesized for an Android module");
+        let member = |name: &str| {
+            bc.members
+                .iter()
+                .find(|m| m.name.as_ref() == name)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing {name}: {:?}",
+                        bc.members
+                            .iter()
+                            .map(|m| m.name.as_ref())
+                            .collect::<Vec<_>>()
+                    )
+                })
+        };
+        assert_eq!(member("DEBUG").return_type.as_ref(), "Boolean");
+        assert_eq!(member("VERSION_NAME").return_type.as_ref(), "String");
+        assert_eq!(member("VERSION_CODE").return_type.as_ref(), "Int");
+        assert_eq!(member("METADATA_VERSION").return_type.as_ref(), "Int");
+        assert_eq!(member("API_URL").return_type.as_ref(), "String");
     }
 
     fn pin_mtime(path: &Path, t: SystemTime) {
