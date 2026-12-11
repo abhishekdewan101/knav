@@ -880,43 +880,18 @@ fn parse_module(
                 compose_package = Some(cap[1].to_string());
             }
 
-            // Project dependencies via project(":foo:bar")
-            let test_ranges = test_source_set_ranges(&text);
-            let in_test_source_set =
-                |pos: usize| test_ranges.iter().any(|&(s, e)| pos > s && pos < e);
-            for cap in regex_dep_project().captures_iter(&text) {
-                let cfg = cap[1].trim_matches(|c| c == '\'' || c == '"');
-                let target_path = normalize_gradle_path(&cap[2]);
-                if let Some(&target_id) = path_to_id.get(&target_path) {
-                    if target_id != id {
-                        let is_api = cfg == "api" || cfg.ends_with("Api");
-                        let is_test = cfg.contains("test")
-                            || cfg.contains("Test")
-                            || in_test_source_set(cap.get(0).unwrap().start());
-                        let entry = deps_set.entry((target_id, is_test)).or_insert(false);
-                        *entry = *entry || is_api;
-                    }
-                }
-            }
-
-            // Type-safe project accessors: implementation(projects.core.data)
-            for cap in regex_dep_accessor().captures_iter(&text) {
-                let cfg = cap[1].trim_matches(|c| c == '\'' || c == '"');
-                let acc = &cap[2];
-                let target = accessor_to_id
-                    .get(acc)
-                    .or_else(|| normalized_to_id.get(&normalize_accessor(acc)));
-                if let Some(&target_id) = target {
-                    if target_id != id {
-                        let is_api = cfg == "api" || cfg.ends_with("Api");
-                        let is_test = cfg.contains("test")
-                            || cfg.contains("Test")
-                            || in_test_source_set(cap.get(0).unwrap().start());
-                        let entry = deps_set.entry((target_id, is_test)).or_insert(false);
-                        *entry = *entry || is_api;
-                    }
-                }
-            }
+            // Project, catalog, Maven and `kotlin("...")` dependencies (also from applied scripts).
+            collect_dependency_coords(
+                &text,
+                id,
+                path_to_id,
+                accessor_to_id,
+                normalized_to_id,
+                catalog,
+                build_constants,
+                &mut deps_set,
+                &mut coords,
+            );
 
             // Convention plugins applied by id or version-catalog alias inject project deps.
             // `apply false` only declares a plugin for subprojects and must not inject deps.
@@ -949,30 +924,29 @@ fn parse_module(
                 }
             }
 
-            // External deps via libs.bundles.foo OR libs.foo.bar
-            for cap in regex_dep_libs().captures_iter(&text) {
-                let alias = &cap[1];
-                if let Some(bundle_name) = alias.strip_prefix("bundles.") {
-                    if let Some(members) = catalog.bundles.get(bundle_name) {
-                        for m in members {
-                            if let Some(coord) = catalog.libraries.get(m) {
-                                coords.push(coord.clone());
-                            }
-                        }
-                    }
-                } else if let Some(coord) = catalog.libraries.get(alias) {
-                    coords.push(coord.clone());
-                }
-            }
-
-            // Direct string Maven coordinates: implementation("group:name:ver"), or
-            // version-less "group:name" for BOM-managed / workspace-published artifacts.
-            for cap in regex_dep_maven().captures_iter(&text) {
-                coords.push((
-                    cap[1].to_string(),
-                    cap[2].to_string(),
-                    cap.get(3).map(|m| m.as_str().to_string()),
-                ));
+            // Dependencies declared in `apply from:` scripts belong to this applying module,
+            // exactly as Gradle executes the script in the project context.
+            let mut applied_texts = Vec::new();
+            collect_applied_script_texts(
+                &text,
+                dir,
+                root,
+                &mut FxHashSet::default(),
+                0,
+                &mut applied_texts,
+            );
+            for script_text in &applied_texts {
+                collect_dependency_coords(
+                    script_text,
+                    id,
+                    path_to_id,
+                    accessor_to_id,
+                    normalized_to_id,
+                    catalog,
+                    build_constants,
+                    &mut deps_set,
+                    &mut coords,
+                );
             }
         }
     }
@@ -1149,6 +1123,111 @@ fn applied_script_files(text: &str, module_dir: &Path, root: &Path) -> Vec<PathB
     out.sort();
     out.dedup();
     out
+}
+
+/// Transitively collect the stripped text of every `apply from:` script, with cycle/depth guards.
+fn collect_applied_script_texts(
+    text: &str,
+    module_dir: &Path,
+    root: &Path,
+    visited: &mut FxHashSet<PathBuf>,
+    depth: usize,
+    out: &mut Vec<String>,
+) {
+    if depth > 8 {
+        return;
+    }
+    for script in applied_script_files(text, module_dir, root) {
+        if !visited.insert(script.clone()) {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&script) else {
+            continue;
+        };
+        let script_text = strip_comments(&raw);
+        let dir = script.parent().unwrap_or(root).to_path_buf();
+        collect_applied_script_texts(&script_text, &dir, root, visited, depth + 1, out);
+        out.push(script_text);
+    }
+}
+
+/// Extract project/catalog/Maven/`kotlin(...)` dependencies from one Gradle script body and
+/// attribute them to `id` (the module that owns or applies the script).
+#[allow(clippy::too_many_arguments)]
+fn collect_dependency_coords(
+    text: &str,
+    id: ModuleId,
+    path_to_id: &FxHashMap<String, ModuleId>,
+    accessor_to_id: &FxHashMap<String, ModuleId>,
+    normalized_to_id: &FxHashMap<String, ModuleId>,
+    catalog: &VersionCatalog,
+    _build_constants: &FxHashMap<String, String>,
+    deps_set: &mut FxHashMap<(ModuleId, bool), bool>,
+    coords: &mut Vec<(String, String, Option<String>)>,
+) {
+    let test_ranges = test_source_set_ranges(text);
+    let in_test_source_set = |pos: usize| test_ranges.iter().any(|&(s, e)| pos > s && pos < e);
+
+    // Project dependencies via project(":foo:bar")
+    for cap in regex_dep_project().captures_iter(text) {
+        let cfg = cap[1].trim_matches(|c| c == '\'' || c == '"');
+        let target_path = normalize_gradle_path(&cap[2]);
+        if let Some(&target_id) = path_to_id.get(&target_path) {
+            if target_id != id {
+                let is_api = cfg == "api" || cfg.ends_with("Api");
+                let is_test = cfg.contains("test")
+                    || cfg.contains("Test")
+                    || in_test_source_set(cap.get(0).unwrap().start());
+                let entry = deps_set.entry((target_id, is_test)).or_insert(false);
+                *entry = *entry || is_api;
+            }
+        }
+    }
+
+    // Type-safe project accessors: implementation(projects.core.data)
+    for cap in regex_dep_accessor().captures_iter(text) {
+        let cfg = cap[1].trim_matches(|c| c == '\'' || c == '"');
+        let acc = &cap[2];
+        let target = accessor_to_id
+            .get(acc)
+            .or_else(|| normalized_to_id.get(&normalize_accessor(acc)));
+        if let Some(&target_id) = target {
+            if target_id != id {
+                let is_api = cfg == "api" || cfg.ends_with("Api");
+                let is_test = cfg.contains("test")
+                    || cfg.contains("Test")
+                    || in_test_source_set(cap.get(0).unwrap().start());
+                let entry = deps_set.entry((target_id, is_test)).or_insert(false);
+                *entry = *entry || is_api;
+            }
+        }
+    }
+
+    // External deps via libs.bundles.foo OR libs.foo.bar
+    for cap in regex_dep_libs().captures_iter(text) {
+        let alias = &cap[1];
+        if let Some(bundle_name) = alias.strip_prefix("bundles.") {
+            if let Some(members) = catalog.bundles.get(bundle_name) {
+                for m in members {
+                    if let Some(coord) = catalog.libraries.get(m) {
+                        coords.push(coord.clone());
+                    }
+                }
+            }
+        } else if let Some(coord) = catalog.libraries.get(alias) {
+            coords.push(coord.clone());
+        }
+    }
+
+    // Direct string Maven coordinates: implementation("group:name:ver"), or
+    // version-less "group:name" for BOM-managed / workspace-published artifacts.
+    for cap in regex_dep_maven().captures_iter(text) {
+        coords.push((
+            cap[1].to_string(),
+            cap[2].to_string(),
+            cap.get(3).map(|m| m.as_str().to_string()),
+        ));
+    }
 }
 
 fn resolve_gradle_script_expr(expr: &str, module_dir: &Path, root: &Path) -> Option<PathBuf> {
@@ -3159,6 +3238,40 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    /// Run `parse_module` with minimal lookup tables and return the module plus its external
+    /// dependency coordinates (the third tuple element normally consumed by SDK discovery).
+    fn parse_module_deps(
+        root: &Path,
+        module_dir: &Path,
+        gradle_path: &str,
+        catalog: &VersionCatalog,
+        build_constants: &FxHashMap<String, String>,
+        projects: &[(&str, ModuleId)],
+    ) -> (ModuleInfo, Vec<(String, String, Option<String>)>) {
+        let mut path_to_id: FxHashMap<String, ModuleId> = FxHashMap::default();
+        path_to_id.insert(gradle_path.to_string(), ModuleId(0));
+        for (path, id) in projects {
+            path_to_id.insert((*path).to_string(), *id);
+        }
+        let accessor = gradle_path_to_accessor(gradle_path);
+        let (module, _, coords) = parse_module(
+            ModuleId(0),
+            gradle_path,
+            &accessor,
+            module_dir,
+            root,
+            &path_to_id,
+            &FxHashMap::default(),
+            &FxHashMap::default(),
+            catalog,
+            &FxHashMap::default(),
+            &FxHashMap::default(),
+            build_constants,
+            None,
+        );
+        (module, coords)
+    }
+
     #[test]
     fn discovers_multi_module_typesafe_accessors_and_namespaces() {
         let tmp = tempdir().unwrap();
@@ -4715,4 +4828,54 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
         );
         assert_eq!(home_mod.compose_resources_dirs.len(), 1);
     }
+
+
+    #[test]
+    fn applied_script_dependencies_are_attributed_to_applying_module() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::write(
+            root.join("gradle/android-library.gradle"),
+            r#"
+            dependencies {
+                lintChecks project(':lint-rules')
+                testImplementation 'org.junit.vintage:junit-vintage-engine:5.10.2'
+            }
+            "#,
+        )
+        .unwrap();
+        let module = root.join("app");
+        std::fs::create_dir_all(module.join("src/main/kotlin")).unwrap();
+        std::fs::write(
+            module.join("build.gradle"),
+            r#"apply from: "$rootProject.projectDir/gradle/android-library.gradle""#,
+        )
+        .unwrap();
+
+        let catalog = VersionCatalog::default();
+        let (parsed, coords) = parse_module_deps(
+            root,
+            &module,
+            ":app",
+            &catalog,
+            &FxHashMap::default(),
+            &[(":lint-rules", ModuleId(1))],
+        );
+        assert!(
+            parsed.deps.iter().any(|d| d.target == ModuleId(1)),
+            "applied-script project dependency must be attributed to the module: {:?}",
+            parsed.deps
+        );
+        assert!(
+            coords.contains(&(
+                "org.junit.vintage".to_string(),
+                "junit-vintage-engine".to_string(),
+                Some("5.10.2".to_string())
+            )),
+            "applied-script Maven dependency missing: {coords:?}"
+        );
+    }
+
+
 }
