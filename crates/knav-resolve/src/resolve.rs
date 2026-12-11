@@ -7263,7 +7263,32 @@ fn resolve_extension_by_name(
     mode: ResolveMode,
 ) -> Option<DeclId> {
     let file = idx.file(file_id);
-    let cands = idx.extension_by_name.get(name)?;
+    // #336: an aliased import (`import p1.alias as renamed`) makes the extension callable
+    // under the alias, but `extension_by_name` is keyed by the declared name only.
+    let mut cands: Vec<DeclId> = idx
+        .extension_by_name
+        .get(name)
+        .map(|c| c.to_vec())
+        .unwrap_or_default();
+    for imp in &file.summary.imports {
+        if imp.is_wildcard || imp.alias.as_deref() != Some(name) {
+            continue;
+        }
+        let Some((_, last)) = imp.path.rsplit_once('.') else {
+            continue;
+        };
+        let Some(decls) = idx.extension_by_name.get(last) else {
+            continue;
+        };
+        for &cid in decls {
+            if idx.decl(cid).fqn == imp.path && !cands.contains(&cid) {
+                cands.push(cid);
+            }
+        }
+    }
+    if cands.is_empty() {
+        return None;
+    }
     // These are only needed for receiver-typed / member extensions. Compute them lazily so
     // plain top-level extension lookups do not walk the enclosing-type chain on every call.
     let mut recv_names: Option<Option<Vec<String>>> = None;
@@ -7271,7 +7296,7 @@ fn resolve_extension_by_name(
     let mut implicit_dispatch: Option<Vec<DeclId>> = None;
 
     let mut matching: Vec<(DeclId, u8, bool)> = Vec::new();
-    for &cid in cands {
+    for cid in cands {
         if !is_decl_visible_from(idx, file_id, from_enclosing, cid) {
             continue;
         }
@@ -11471,6 +11496,30 @@ fun use(l: Leaf) {
                 Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, name),
                 other => panic!("{name}: expected the generic extension, got {other:?}"),
             }
+        }
+    }
+
+    /// #336: an extension imported under an alias is callable under that alias with a
+    /// receiver (`import p1.alias as renamed; r.renamed()`).
+    #[test]
+    fn aliased_extension_import_resolves_at_qualified_call_site() {
+        let files = [
+            (
+                "app/src/main/kotlin/p1/Alias.kt",
+                "package p1\nclass Recv\nfun Recv.alias(): Recv = this\n",
+            ),
+            (
+                "app/src/main/kotlin/p2/UseAlias.kt",
+                "package p2\nimport p1.Recv\nimport p1.alias as renamed\nfun use(r: Recv) { r.renamed() }\n",
+            ),
+        ];
+        let (tmp, idx) = build_single_file(&files);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p2/UseAlias.kt"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "renamed", OccKind::MemberCall) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(idx.decl(did).name, "alias"),
+            other => panic!("renamed: expected the aliased extension `alias`, got {other:?}"),
         }
     }
 }
