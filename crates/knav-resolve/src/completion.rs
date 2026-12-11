@@ -2729,6 +2729,15 @@ fn complete_member(
     let file = idx.file(file_id);
     let is_kotlin = file.summary.language == SourceLanguage::Kotlin;
     let prefix_lower = prefix.to_lowercase();
+    // Expected type of the enclosing initializer/call argument, used to rank members by return
+    // type (`val x: Foo = factory.` promotes `makeFoo(): Foo`).
+    let expected = infer_expected_type_at_cursor(
+        idx,
+        file_id,
+        source_text_for_completion,
+        cursor_byte,
+        enclosing,
+    );
 
     // 0a. Parenthesized Kotlin cast receiver: `(expr as TargetType).<prefix>`
     if let Some(first) = chain.first() {
@@ -2746,6 +2755,7 @@ fn complete_member(
                     false,
                     is_callable_ref,
                     import_anchor,
+                    expected.as_ref(),
                     out,
                 );
                 return;
@@ -2766,6 +2776,7 @@ fn complete_member(
                 is_kotlin,
                 is_callable_ref,
                 1,
+                expected.as_ref(),
                 out,
             );
             let ty = TypeExpr::parse(&cls.fqn);
@@ -2916,6 +2927,7 @@ fn complete_member(
                         false,
                         is_callable_ref,
                         1,
+                        expected.as_ref(),
                         out,
                     );
                 }
@@ -2933,6 +2945,7 @@ fn complete_member(
                     false,
                     is_callable_ref,
                     import_anchor,
+                    expected.as_ref(),
                     out,
                 );
             }
@@ -2958,6 +2971,7 @@ fn complete_member(
             static_only,
             is_callable_ref,
             1,
+            expected.as_ref(),
             out,
         );
         let ty = TypeExpr::parse(&idx.decl(qual_did).fqn);
@@ -2990,6 +3004,7 @@ fn complete_member(
             is_kotlin,
             is_callable_ref,
             1,
+            expected.as_ref(),
             out,
         );
         let ty = TypeExpr::parse(&bin_fqn);
@@ -3042,6 +3057,7 @@ fn complete_member(
             static_only,
             is_callable_ref,
             import_anchor,
+            expected.as_ref(),
             out,
         );
     }
@@ -3074,6 +3090,7 @@ fn collect_members_for_type(
     static_only: bool,
     is_callable_ref: bool,
     import_anchor: &ImportAnchor,
+    expected: Option<&TypeExpr>,
     out: &mut CandidateCollector,
 ) {
     let expanded = expand_typealias(idx, file_id, recv_type, enclosing, ResolveMode::Lenient, 0);
@@ -3095,6 +3112,7 @@ fn collect_members_for_type(
                 static_only,
                 is_callable_ref,
                 1,
+                expected,
                 out,
             );
         }
@@ -3109,6 +3127,7 @@ fn collect_members_for_type(
                 idx.file(file_id).summary.language == SourceLanguage::Kotlin,
                 is_callable_ref,
                 1,
+                expected,
                 out,
             );
         }
@@ -3129,6 +3148,19 @@ fn collect_members_for_type(
     );
 }
 
+/// Rank a member whose declared return type matches the expected type at the cursor above its
+/// siblings (`val x: Foo = factory.` promotes `makeFoo(): Foo`).
+fn expected_type_priority(return_type: Option<&str>, expected: Option<&TypeExpr>, base: u8) -> u8 {
+    let (Some(exp), Some(rt)) = (expected, return_type) else {
+        return base;
+    };
+    if TypeExpr::parse(rt).simple_base() == exp.simple_base() {
+        0
+    } else {
+        base
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_workspace_type_members(
     idx: &WorkspaceIndex,
@@ -3140,6 +3172,7 @@ fn collect_workspace_type_members(
     static_only: bool,
     is_callable_ref: bool,
     base_prio: u8,
+    expected: Option<&TypeExpr>,
     out: &mut CandidateCollector,
 ) {
     let is_kotlin = idx.file(file_id).summary.language == SourceLanguage::Kotlin;
@@ -3204,7 +3237,7 @@ fn collect_workspace_type_members(
             if matches_prefix(&md.name, prefix_lower) {
                 out.push(make_workspace_decl_candidate(
                     md,
-                    base_prio,
+                    expected_type_priority(md.return_type.as_deref(), expected, base_prio),
                     None,
                     is_callable_ref,
                 ));
@@ -3259,7 +3292,11 @@ fn collect_workspace_type_members(
                     if matches_prefix(&cmd.name, prefix_lower) {
                         out.push(make_workspace_decl_candidate(
                             cmd,
-                            base_prio,
+                            expected_type_priority(
+                                cmd.return_type.as_deref(),
+                                expected,
+                                base_prio,
+                            ),
                             None,
                             is_callable_ref,
                         ));
@@ -3289,6 +3326,7 @@ fn collect_workspace_type_members(
                         is_kotlin,
                         is_callable_ref,
                         base_prio + 1,
+                        expected,
                         out,
                     );
                 }
@@ -3311,6 +3349,7 @@ fn collect_workspace_type_members(
             true,
             is_callable_ref,
             base_prio.saturating_add(2),
+            expected,
             out,
         );
     }
@@ -3324,6 +3363,7 @@ fn collect_workspace_type_members(
         is_kotlin,
         is_callable_ref,
         base_prio.saturating_add(2),
+        expected,
         out,
     );
 }
@@ -3339,6 +3379,7 @@ fn collect_binary_type_members(
     is_kotlin: bool,
     is_callable_ref: bool,
     base_prio: u8,
+    expected: Option<&TypeExpr>,
     out: &mut CandidateCollector,
 ) {
     let mut visited = FxHashSet::default();
@@ -3397,6 +3438,7 @@ fn collect_binary_type_members(
             is_kotlin,
             is_callable_ref,
             member_prio,
+            expected,
             out,
         );
         if include_companion && !fqn.ends_with(".Companion") {
@@ -3437,6 +3479,7 @@ fn collect_binary_type_members(
             is_kotlin,
             is_callable_ref,
             base_prio.saturating_add(2),
+            expected,
             out,
         );
     }
@@ -3463,6 +3506,7 @@ fn push_binary_members(
     is_kotlin: bool,
     is_callable_ref: bool,
     prio: u8,
+    expected: Option<&TypeExpr>,
     out: &mut CandidateCollector,
 ) {
     let is_obj_or_comp = cls.kind == BinaryClassKind::Object || fqn.ends_with(".Companion");
@@ -3491,7 +3535,18 @@ fn push_binary_members(
             out.push(make_binary_member_candidate(
                 cls,
                 m,
-                prio,
+                match expected {
+                    Some(exp)
+                        if TypeExpr::parse(&knav_binary::format_binary_type_display(
+                            &m.return_type,
+                        ))
+                        .simple_base()
+                            == exp.simple_base() =>
+                    {
+                        0
+                    }
+                    _ => prio,
+                },
                 None,
                 is_callable_ref,
             ));
@@ -4197,6 +4252,7 @@ fn complete_identifier(
             false,
             false,
             import_anchor,
+            expected_type.as_ref(),
             out,
         );
     }
@@ -4215,6 +4271,7 @@ fn complete_identifier(
             false,
             false,
             import_anchor,
+            expected_type.as_ref(),
             out,
         );
     }
@@ -4230,6 +4287,7 @@ fn complete_identifier(
             false,
             false,
             1,
+            expected_type.as_ref(),
             out,
         );
     }
@@ -4247,6 +4305,7 @@ fn complete_identifier(
             true,
             false,
             1,
+            expected_type.as_ref(),
             out,
         );
     }
@@ -5924,6 +5983,51 @@ fn enclosing_property_type_from_text(before: &str) -> Option<String> {
     None
 }
 
+/// Strip a trailing partial receiver expression (`factory.`, `factory.make().`, `xs[0].`) so the
+/// enclosing `= <expr>` initializer is visible again. Only identifier bytes, member dots and
+/// balanced `(...)`/`[...]` groups are consumed; any operator stops the scan.
+fn strip_trailing_receiver_expr(pre: &str) -> &str {
+    let bytes = pre.as_bytes();
+    let mut i = bytes.len();
+    loop {
+        // Never cross a line boundary: a previous statement's `=` must not be mistaken for the
+        // initializer of the expression under the cursor (`return Load` after `val x: T = ...`).
+        while i > 0 && matches!(bytes[i - 1], b' ' | b'\t') {
+            i -= 1;
+        }
+        if i == 0 {
+            break;
+        }
+        match bytes[i - 1] {
+            b')' | b']' => {
+                let (open, close) = if bytes[i - 1] == b')' {
+                    (b'(', b')')
+                } else {
+                    (b'[', b']')
+                };
+                let mut depth = 1i32;
+                i -= 1;
+                while i > 0 {
+                    if bytes[i - 1] == close {
+                        depth += 1;
+                    } else if bytes[i - 1] == open {
+                        depth -= 1;
+                        if depth == 0 {
+                            i -= 1;
+                            break;
+                        }
+                    }
+                    i -= 1;
+                }
+            }
+            b if is_ident_byte(b) => i -= 1,
+            b'.' => i -= 1,
+            _ => break,
+        }
+    }
+    &pre[..i]
+}
+
 /// Infer the expected expression type at `cursor_byte` from surrounding syntax:
 /// - `val x: ExpectedType = <prefix>` / `var x: ExpectedType = <prefix>`
 /// - `return <prefix>` inside a typed function
@@ -5945,6 +6049,9 @@ fn infer_expected_type_at_cursor(
         prefix_start -= 1;
     }
     let pre = before[..prefix_start].trim_end();
+    // `val x: Foo = factory.` / `val x: Foo = factory.make` : the receiver expression between the
+    // initializer `=` and the cursor must not hide the expected type of the whole initializer.
+    let init_pre = strip_trailing_receiver_expr(pre);
 
     // 1. Inside a call argument (`callee(param = <prefix>)` or `callee(a, <prefix>)`)
     if let Some(exp) =
@@ -5971,7 +6078,7 @@ fn infer_expected_type_at_cursor(
 
     // 2. Typed local/property initializer (or expression-bodied function/getter):
     //    `val/var name: Type = <prefix>`, `fun f(): Type = <prefix>`, `val p: Type get() = <prefix>`
-    if let Some(before_eq) = pre.strip_suffix('=').filter(|s| {
+    if let Some(before_eq) = init_pre.strip_suffix('=').filter(|s| {
         !s.ends_with('=') && !s.ends_with('!') && !s.ends_with('<') && !s.ends_with('>')
     }) {
         let line_start = before_eq.rfind('\n').map(|i| i + 1).unwrap_or(0);
@@ -6626,6 +6733,24 @@ mod lexer_tests {
     }
 
     #[test]
+    fn java_text_blocks_are_plain_strings() {
+        let src = "class A {\n    void f() {\n        String sql = \"\"\"\n            select * from t\n            where name = \n            \"\"\";\n    }\n}\n";
+        let pos = src.find("where name = ").unwrap() + "where name = ".len();
+        assert!(is_inside_comment_or_plain_string(
+            src,
+            pos as u32,
+            SourceLanguage::Java
+        ));
+        // Code after the closing delimiter is code again.
+        let after = src.rfind(";\n    }").unwrap();
+        assert!(!is_inside_comment_or_plain_string(
+            src,
+            after as u32,
+            SourceLanguage::Java
+        ));
+    }
+
+    #[test]
     fn matching_open_backward_ignores_brackets_inside_strings() {
         let src = "sb.append(\"(\").ap";
         let expect = src.find("append(").unwrap() + "append".len();
@@ -6743,7 +6868,7 @@ mod ranking_tests {
             out.push(cand(&format!("x{i}"), 0, false, false));
         }
         assert!(out.is_full());
-        push_binary_members(&cls, "pkg.Big", "", false, false, true, false, 1, &mut out);
+        push_binary_members(&cls, "pkg.Big", "", false, false, true, false, 1, None, &mut out);
         assert_eq!(out.items.len(), 3);
         assert!(out.is_incomplete);
     }
@@ -6852,6 +6977,64 @@ mod scope_regression_tests {
              }\n",
         );
         assert!(labels.iter().any(|l| l == "alpha"), "{labels:?}");
+    }
+
+    #[test]
+    fn non_ascii_identifiers_extend_prefix_and_qualifier_chain() {
+        let labels = complete_labels(
+            "package com.app\n\
+             class Café { fun brew() {} }\n\
+             fun f(café: Café) {\n\
+                 café.|\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l == "brew"), "{labels:?}");
+
+        let labels = complete_labels(
+            "package com.app\n\
+             fun f() {\n\
+                 val café = 1\n\
+                 val zzz = 2\n\
+                 café|\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l == "café"), "{labels:?}");
+        assert!(!labels.iter().any(|l| l == "zzz"), "{labels:?}");
+    }
+
+    #[test]
+    fn named_args_resolve_the_call_inside_a_string_template() {
+        let labels = complete_labels(
+            "package com.app\n\
+             fun render(name: String, count: Int) {}\n\
+             fun check(label: String, flag: Boolean) {}\n\
+             fun f() {\n\
+                 check(\"value: ${render(|)}\", true)\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l == "name ="), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "count ="), "{labels:?}");
+        assert!(!labels.iter().any(|l| l == "flag ="), "{labels:?}");
+    }
+
+    #[test]
+    fn expected_type_ranks_member_completions() {
+        let labels = complete_labels(
+            "package com.app\n\
+             interface Foo\n\
+             interface Bar\n\
+             class Factory {\n\
+                 fun makeBar(): Bar = TODO()\n\
+                 fun makeFoo(): Foo = TODO()\n\
+             }\n\
+             fun f(factory: Factory) {\n\
+                 val x: Foo = factory.|\n\
+             }\n",
+        );
+        let foo = labels.iter().position(|l| l == "makeFoo");
+        let bar = labels.iter().position(|l| l == "makeBar");
+        assert!(foo.is_some() && bar.is_some(), "{labels:?}");
+        assert!(foo < bar, "{labels:?}");
     }
 
     #[test]
