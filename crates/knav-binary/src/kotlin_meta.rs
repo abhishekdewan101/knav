@@ -11,6 +11,10 @@ pub struct DecodedKotlinClassMeta {
     pub is_companion: bool,
     pub is_data: bool,
     pub is_sealed: bool,
+    /// `Class.flags & IS_VALUE_CLASS` (bit 13).
+    pub is_value_class: bool,
+    /// Unboxed underlying type of a value class (`kotlin.time.Duration` -> `kotlin.Long`).
+    pub value_class_underlying: Option<String>,
     pub type_params: Vec<String>,
     pub constructors: Vec<DecodedKotlinConstructor>,
     pub functions: Vec<DecodedKotlinFunction>,
@@ -176,6 +180,57 @@ pub fn decode_metadata(raw: &RawKotlinMetadata) -> DecodedKotlinClassMeta {
     }
 
     meta
+}
+
+/// Cheaply decode only the value-class bit and unboxed underlying type from `ProtoBuf.Class`.
+///
+/// Used by the jar indexer's pre-pass to build an FQN -> underlying-type map without decoding
+/// every function and property of every dependency class.
+pub fn decode_value_class_underlying(raw: &RawKotlinMetadata) -> Option<String> {
+    if raw.kind != 1 {
+        return None;
+    }
+    let bytes = decode_bit_encoding(&raw.d1)?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut pos = 0usize;
+    let st_len = read_varint(&bytes, &mut pos)? as usize;
+    let st_end = pos.checked_add(st_len)?;
+    if st_end > bytes.len() {
+        return None;
+    }
+    let strings = build_string_table(&bytes[pos..st_end], &raw.d2);
+    let payload = &bytes[st_end..];
+
+    let empty_tps: FxHashMap<u32, String> = FxHashMap::default();
+    let mut type_table = RawTypeTable::empty();
+    let mut flags = 0u64;
+    let mut direct: Option<String> = None;
+    let mut type_id: Option<usize> = None;
+    let mut p = 0usize;
+    while p < payload.len() {
+        let (field, wire) = read_tag(payload, &mut p)?;
+        match (field, wire) {
+            (1, 0) => flags = read_varint(payload, &mut p)?,
+            (18, 2) => {
+                let tb = read_len_delim(payload, &mut p)?;
+                if direct.is_none() {
+                    direct = parse_type_proto(tb, &strings, &type_table, &empty_tps, 0);
+                }
+            }
+            (19, 0) => type_id = Some(read_varint(payload, &mut p)? as usize),
+            (30, 2) => {
+                let tt = read_len_delim(payload, &mut p)?;
+                type_table = parse_raw_type_table(tt);
+            }
+            _ => skip_field(payload, &mut p, wire)?,
+        }
+    }
+    if ((flags >> 13) & 1) == 0 {
+        return None;
+    }
+    direct.or_else(|| type_id.and_then(|id| type_table.resolve(id, &strings, &empty_tps, 0)))
 }
 
 #[derive(Debug, Clone)]
@@ -525,6 +580,24 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
                     let modality = (flags >> 4) & 0x3;
                     meta.is_sealed = modality == 3;
                     meta.is_data = ((flags >> 10) & 1) == 1;
+                    meta.is_value_class = ((flags >> 13) & 1) == 1;
+                }
+            }
+            (18, 2) => {
+                if let Some(tb) = read_len_delim(bytes, &mut pos) {
+                    if meta.value_class_underlying.is_none() {
+                        meta.value_class_underlying =
+                            parse_type_proto(tb, strings, &type_table, &class_tps, 0);
+                    }
+                } else {
+                    break;
+                }
+            }
+            (19, 0) => {
+                let tid = read_varint(bytes, &mut pos).unwrap_or(0) as usize;
+                if meta.value_class_underlying.is_none() {
+                    meta.value_class_underlying =
+                        type_table.resolve(tid, strings, &class_tps, 0);
                 }
             }
             (8, 2) => {
@@ -1508,6 +1581,49 @@ mod tests {
         assert!(meta.constructors[1].is_secondary());
         assert!(meta.constructors[2].is_public());
         assert!(!meta.constructors[2].is_secondary());
+    }
+
+    #[test]
+    fn decodes_value_class_flag_and_underlying_type() {
+        // #284: Class.flags bit 13 = IS_VALUE_CLASS; field 18 = inline_class_underlying_type,
+        // field 19 = inline_class_underlying_type_id. Ground truth for `kotlin.time.Duration`:
+        // flags = 8199 (0x2007), underlying `kotlin/Long`.
+        let strings = vec!["kotlin/Long".to_string()];
+        let mut underlying = Vec::new();
+        push_tag(&mut underlying, 6, 0);
+        push_varint(&mut underlying, 0); // kotlin/Long
+        let mut class_proto = Vec::new();
+        push_tag(&mut class_proto, 1, 0);
+        push_varint(&mut class_proto, 8199);
+        push_len_delim(&mut class_proto, 18, &underlying);
+
+        let mut meta = DecodedKotlinClassMeta::default();
+        parse_class_proto(&class_proto, &strings, &mut meta);
+        assert!(meta.is_value_class);
+        assert_eq!(meta.value_class_underlying.as_deref(), Some("kotlin.Long"));
+
+        // The underlying type may also be referenced through the TypeTable (field 19).
+        let mut tt = Vec::new();
+        push_len_delim(&mut tt, 1, &underlying);
+        let mut class_proto = Vec::new();
+        push_tag(&mut class_proto, 1, 0);
+        push_varint(&mut class_proto, 8199);
+        push_tag(&mut class_proto, 19, 0);
+        push_varint(&mut class_proto, 0);
+        push_len_delim(&mut class_proto, 30, &tt);
+        let mut meta = DecodedKotlinClassMeta::default();
+        parse_class_proto(&class_proto, &strings, &mut meta);
+        assert!(meta.is_value_class);
+        assert_eq!(meta.value_class_underlying.as_deref(), Some("kotlin.Long"));
+
+        // A plain class (Pair, flags = 1030) is not a value class.
+        let mut class_proto = Vec::new();
+        push_tag(&mut class_proto, 1, 0);
+        push_varint(&mut class_proto, 1030);
+        let mut meta = DecodedKotlinClassMeta::default();
+        parse_class_proto(&class_proto, &strings, &mut meta);
+        assert!(!meta.is_value_class);
+        assert!(meta.value_class_underlying.is_none());
     }
 
     #[test]

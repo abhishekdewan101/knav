@@ -473,6 +473,9 @@ pub struct BinaryClass {
     pub type_params: Vec<String>,
     #[serde(default)]
     pub typealiases: Vec<BinaryTypeAlias>,
+    /// Unboxed underlying Kotlin type when this class is a value (inline) class.
+    #[serde(default)]
+    pub value_class_underlying: Option<Arc<str>>,
     /// Index into `BinaryIndex.jars`, or `BUILTIN_JAR_ID` for synthetic Kotlin stdlib builtins.
     #[serde(skip)]
     pub jar_id: u32,
@@ -826,6 +829,7 @@ impl BinaryIndex {
                 let new_ci = self.classes.len() as u32;
                 self.classes.push(BinaryClass {
                     fqn: alias_fqn.clone(),
+                    value_class_underlying: None,
                     simple_name: aname.clone(),
                     package: alias_pkg.clone(),
                     kind: BinaryClassKind::Class,
@@ -1403,6 +1407,38 @@ fn index_jar_or_aar(path: &Path) -> Vec<BinaryClass> {
 }
 
 fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> Vec<BinaryClass> {
+    // Pre-pass: map value-class FQNs to their unboxed underlying Kotlin type so a parameter
+    // typed as `Duration` matches its erased JVM `long`/`J` slot during overload scoring (#284).
+    let mut value_class_underlyings: FxHashMap<String, String> = FxHashMap::default();
+    for i in 0..archive.len() {
+        let Ok(mut entry) = archive.by_index(i) else {
+            continue;
+        };
+        let name = entry.name().to_string();
+        if !name.ends_with(".class")
+            || name.ends_with("module-info.class")
+            || name.contains("$$")
+            || is_anonymous_class_name(&name)
+        {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if entry.read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        let Some(parsed) = parse_class_file(&bytes) else {
+            continue;
+        };
+        let Some(raw) = parsed.kotlin_metadata.as_ref() else {
+            continue;
+        };
+        let Some(underlying) = kotlin_meta::decode_value_class_underlying(raw) else {
+            continue;
+        };
+        let fqn = parsed.internal_name.replace('/', ".").replace('$', ".");
+        value_class_underlyings.insert(fqn, underlying);
+    }
+
     let mut out = Vec::new();
     let mut buf = Vec::with_capacity(4096);
 
@@ -1595,13 +1631,14 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                 overload_cands
                     .into_iter()
                     .min_by_key(|&(fi, f)| {
-                        let (a, b, c, d, e) = kotlin_overload_score(
+                        let (a, b, c, d, e) = kotlin_overload_score_with(
                             f,
                             &m.name,
                             &m.descriptor,
                             &params,
                             user_jvm_params,
                             used_kt_funcs.contains(&fi),
+                            &value_class_underlyings,
                         );
                         (a, b, c, d, e, fi)
                     })
@@ -1962,6 +1999,10 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
             ctor_params,
             type_params,
             typealiases,
+            value_class_underlying: kt_meta
+                .as_ref()
+                .and_then(|m| m.value_class_underlying.as_deref())
+                .map(Arc::from),
             jar_id: BUILTIN_JAR_ID,
         });
     }
@@ -2063,7 +2104,12 @@ fn is_single_type_param(s: &str) -> bool {
     s.len() == 1 && s.chars().all(|c| c.is_ascii_uppercase())
 }
 
-fn kotlin_recv_matches_jvm_param(kt_recv: &str, jvm_param: &str) -> bool {
+fn erased_full_name(ty: &str) -> &str {
+    let no_generic = ty.split('<').next().unwrap_or(ty);
+    no_generic.trim().trim_end_matches('?')
+}
+
+fn kotlin_recv_matches_jvm_param_direct(kt_recv: &str, jvm_param: &str) -> bool {
     let rs = erased_simple_name(kt_recv);
     let fs = erased_simple_name(jvm_param);
     if rs == fs {
@@ -2083,6 +2129,29 @@ fn kotlin_recv_matches_jvm_param(kt_recv: &str, jvm_param: &str) -> bool {
             | ("BooleanArray", "Array<Boolean>")
             | ("CharArray", "Array<Char>")
     )
+}
+
+/// Match a Kotlin receiver/parameter type against its erased JVM type, unboxing value classes
+/// (`kotlin.time.Duration` -> `long`, `kotlin.UInt` -> `int`, `Dp` -> `float`) (#284).
+fn kotlin_recv_matches_jvm_param(
+    kt_recv: &str,
+    jvm_param: &str,
+    value_classes: &FxHashMap<String, String>,
+) -> bool {
+    if kotlin_recv_matches_jvm_param_direct(kt_recv, jvm_param) {
+        return true;
+    }
+    let mut cur = erased_full_name(kt_recv);
+    for _ in 0..8 {
+        let Some(underlying) = value_classes.get(cur) else {
+            break;
+        };
+        if kotlin_recv_matches_jvm_param_direct(underlying, jvm_param) {
+            return true;
+        }
+        cur = erased_full_name(underlying);
+    }
+    false
 }
 
 fn is_jvm_array_type(jvm_param: &str) -> bool {
@@ -2126,8 +2195,12 @@ fn vararg_element_type(array_ty: &str) -> Option<String> {
     Some(elem.to_string())
 }
 
-fn kotlin_param_matches_jvm_param(kt_ty: &str, jvm_param: &str) -> bool {
-    if kotlin_recv_matches_jvm_param(kt_ty, jvm_param) {
+fn kotlin_param_matches_jvm_param(
+    kt_ty: &str,
+    jvm_param: &str,
+    value_classes: &FxHashMap<String, String>,
+) -> bool {
+    if kotlin_recv_matches_jvm_param(kt_ty, jvm_param, value_classes) {
         return true;
     }
     // Function / extension-lambda types erase to `kotlin.jvm.functions.FunctionN` on JVM
@@ -2147,13 +2220,14 @@ fn kotlin_param_matches_jvm_param(kt_ty: &str, jvm_param: &str) -> bool {
 /// A plain metadata entry (no `JvmMethodSignature`) whose name matches must NOT lose to a sibling
 /// that merely shares the JVM descriptor or the JVM name without one (#128); exact
 /// `(jvm_name, jvm_desc)` still wins (#9).
-fn kotlin_overload_score(
+fn kotlin_overload_score_with(
     f: &kotlin_meta::DecodedKotlinFunction,
     jvm_name: &str,
     jvm_desc: &str,
     jvm_params: &[String],
     user_jvm_params: usize,
     already_used: bool,
+    value_classes: &FxHashMap<String, String>,
 ) -> (u8, usize, u8, usize, u8) {
     let jvm_signature_rank: u8 = match (f.jvm_name.as_deref(), f.jvm_desc.as_deref()) {
         // Explicit signature that matches the JVM method exactly (including @JvmName).
@@ -2176,7 +2250,7 @@ fn kotlin_overload_score(
     let arity_diff = expected_jvm.abs_diff(user_jvm_params);
     let recv_rank: u8 = match (&f.receiver_type, jvm_params.first()) {
         (Some(rt), Some(fp)) => {
-            if kotlin_recv_matches_jvm_param(rt, fp) {
+            if kotlin_recv_matches_jvm_param(rt, fp, value_classes) {
                 0
             } else if is_single_type_param(erased_simple_name(rt)) {
                 1
@@ -2200,7 +2274,7 @@ fn kotlin_overload_score(
             }
             kp.ty
                 .as_deref()
-                .map_or(false, |kt| !kotlin_param_matches_jvm_param(kt, jp))
+                .map_or(false, |kt| !kotlin_param_matches_jvm_param(kt, jp, value_classes))
         })
         .count();
     (
@@ -2209,6 +2283,26 @@ fn kotlin_overload_score(
         recv_rank,
         param_mismatches,
         u8::from(already_used),
+    )
+}
+
+#[cfg(test)]
+fn kotlin_overload_score(
+    f: &kotlin_meta::DecodedKotlinFunction,
+    jvm_name: &str,
+    jvm_desc: &str,
+    jvm_params: &[String],
+    user_jvm_params: usize,
+    already_used: bool,
+) -> (u8, usize, u8, usize, u8) {
+    kotlin_overload_score_with(
+        f,
+        jvm_name,
+        jvm_desc,
+        jvm_params,
+        user_jvm_params,
+        already_used,
+        &FxHashMap::default(),
     )
 }
 
@@ -2443,7 +2537,13 @@ fn generate_kotlin_stub(
         BinaryClassKind::Enum => "enum class",
         BinaryClassKind::Annotation => "annotation class",
         BinaryClassKind::Object => "object",
-        BinaryClassKind::FileFacade | BinaryClassKind::Class => "class",
+        BinaryClassKind::FileFacade | BinaryClassKind::Class => {
+            if cls.value_class_underlying.is_some() {
+                "value class"
+            } else {
+                "class"
+            }
+        }
     };
 
     if cls.kind != BinaryClassKind::FileFacade {
@@ -2667,6 +2767,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         simple_name: simple.to_string(),
         package: pkg.to_string(),
         kind,
+        value_class_underlying: None,
         super_fqn: match super_fqn {
             Some(s) => Some(s.to_string()),
             None if simple == "Any" => None,
@@ -3348,6 +3449,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             let pkg = outer_fqn.rsplit_once('.').map(|(p, _)| p).unwrap_or("");
             BinaryClass {
                 fqn: format!("{outer_fqn}.{simple}"),
+                value_class_underlying: None,
                 simple_name: simple.to_string(),
                 package: pkg.to_string(),
                 kind,
@@ -3887,6 +3989,7 @@ mod tests {
         let mut classes = builtin_kotlin_classes();
         classes.push(BinaryClass {
             fqn: "java.util.Collection".to_string(),
+            value_class_underlying: None,
             simple_name: "Collection".to_string(),
             package: "java.util".to_string(),
             kind: BinaryClassKind::Interface,
@@ -3917,6 +4020,7 @@ mod tests {
             package: "java.util".to_string(),
             kind: BinaryClassKind::Interface,
             super_fqn: Some("java.util.Collection".to_string()),
+            value_class_underlying: None,
             interfaces: Vec::new(),
             members: Vec::new(),
             ctor_params: Vec::new(),
@@ -3926,6 +4030,7 @@ mod tests {
         });
         classes.push(BinaryClass {
             fqn: "com.example.MyList".to_string(),
+            value_class_underlying: None,
             simple_name: "MyList".to_string(),
             package: "com.example".to_string(),
             kind: BinaryClassKind::Class,
@@ -4035,6 +4140,7 @@ mod tests {
             package: "java.util".to_string(),
             kind: BinaryClassKind::Interface,
             super_fqn: None,
+            value_class_underlying: None,
             interfaces: Vec::new(),
             members: vec![
                 BinaryMember::new(
@@ -4136,6 +4242,7 @@ mod tests {
             std::mem::size_of::<BinaryMember>()
         );
         let mk = |pkg: &str, fqn: &str| BinaryClass {
+            value_class_underlying: None,
             fqn: fqn.to_string(),
             simple_name: fqn.rsplit('.').next().unwrap_or(fqn).to_string(),
             package: pkg.to_string(),
@@ -4195,6 +4302,7 @@ mod tests {
         };
         let cls = BinaryClass {
             fqn: "androidx.compose.foundation.layout.PaddingKt".to_string(),
+            value_class_underlying: None,
             simple_name: "PaddingKt".to_string(),
             package: "androidx.compose.foundation.layout".to_string(),
             kind: BinaryClassKind::FileFacade,
@@ -4571,6 +4679,7 @@ mod tests {
         // member name alone deleted the stub and left every `byteArrayOf(...)` call in
         // okhttp unresolved. Facades only shadow stubs in a shared package scope.
         let facade = |pkg: &str, simple: &str, name: &str| BinaryClass {
+            value_class_underlying: None,
             fqn: format!("{pkg}.{simple}"),
             simple_name: simple.to_string(),
             package: pkg.to_string(),
@@ -4633,6 +4742,7 @@ mod tests {
                 ctor_params: Vec::new(),
                 type_params: Vec::new(),
                 typealiases: aliases,
+                value_class_underlying: None,
                 jar_id: BUILTIN_JAR_ID,
             }
         }
@@ -4670,6 +4780,68 @@ mod tests {
         );
         assert!(idx.lookup_typealias("com.example.Missing").is_none());
     }
+    #[test]
+    fn value_class_parameters_unbox_for_jvm_matching() {
+        // #284: `Duration` erases to `long`, `UInt` to `int`; without the map they are counted
+        // as definite type mismatches when binding a JVM method to its `@Metadata` overload.
+        let mut value_classes = FxHashMap::default();
+        value_classes.insert("kotlin.time.Duration".to_string(), "kotlin.Long".to_string());
+        value_classes.insert("kotlin.UInt".to_string(), "kotlin.Int".to_string());
+
+        assert!(kotlin_param_matches_jvm_param(
+            "kotlin.time.Duration",
+            "Long",
+            &value_classes
+        ));
+        assert!(kotlin_param_matches_jvm_param(
+            "kotlin.UInt",
+            "Int",
+            &value_classes
+        ));
+        assert!(!kotlin_param_matches_jvm_param(
+            "kotlin.time.Duration",
+            "String",
+            &value_classes
+        ));
+        assert!(
+            !kotlin_param_matches_jvm_param(
+                "kotlin.time.Duration",
+                "Long",
+                &FxHashMap::default()
+            ),
+            "unboxing must be driven by decoded value-class metadata"
+        );
+
+        // `Duration.plus(other: Duration)` binds to `plus-LRDsOJo(JJ)J` with zero mismatches.
+        let plus = kfn(
+            "plus",
+            Some("plus-LRDsOJo"),
+            Some("(JJ)J"),
+            &["kotlin.time.Duration"],
+        );
+        let jvm_params = ["Long".to_string(), "Long".to_string()];
+        let unboxed = kotlin_overload_score_with(
+            &plus,
+            "plus-LRDsOJo",
+            "(JJ)J",
+            &jvm_params,
+            2,
+            false,
+            &value_classes,
+        );
+        let boxed = kotlin_overload_score_with(
+            &plus,
+            "plus-LRDsOJo",
+            "(JJ)J",
+            &jvm_params,
+            2,
+            false,
+            &FxHashMap::default(),
+        );
+        assert_eq!(unboxed.3, 0);
+        assert_eq!(boxed.3, 1);
+        assert!(unboxed < boxed);
+    }
 }
 
 #[cfg(test)]
@@ -4695,6 +4867,7 @@ mod source_and_stub_tests {
         BinaryClass {
             fqn: fqn.to_string(),
             simple_name: fqn.rsplit('.').next().unwrap().to_string(),
+            value_class_underlying: None,
             package: fqn
                 .rsplit_once('.')
                 .map(|(p, _)| p.to_string())
@@ -4975,6 +5148,29 @@ mod source_and_stub_tests {
             "{text}"
         );
         assert!(text.contains("var count: Int"), "{text}");
+    }
+
+    #[test]
+    fn stub_renders_value_class_header() {
+        // #284: value classes must not be rendered as ordinary `class` stubs.
+        let tmp = tempfile::tempdir().unwrap();
+        let cls = BinaryClass {
+            fqn: "kotlin.time.Duration".to_string(),
+            simple_name: "Duration".to_string(),
+            package: "kotlin.time".to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: Some("kotlin.Comparable".to_string()),
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            value_class_underlying: Some(Arc::from("kotlin.Long")),
+            jar_id: BUILTIN_JAR_ID,
+        };
+        let (path, _) = generate_kotlin_stub(&cls, "test.jar", None, None, tmp.path()).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains("value class Duration"), "{text}");
     }
 
     // ---- Kotlin @Metadata protobuf field-number regressions (#187, #188, #189) ----
