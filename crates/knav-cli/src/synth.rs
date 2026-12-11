@@ -617,7 +617,7 @@ fn target_declares_param(idx: &WorkspaceIndex, target: &ResolvedTarget, param: &
     match target {
         ResolvedTarget::NamedParam { param_name, .. } => param_name == param,
         ResolvedTarget::WorkspaceDecl(did) => &*idx.decl(*did).name == param,
-        ResolvedTarget::BinarySymbol { fqn, member_name } => idx
+        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => idx
             .binary
             .lookup_fqn(fqn)
             .map_or(false, |cls| {
@@ -699,7 +699,8 @@ pub fn verify_ground_truth(
                                     .unwrap_or_else(|| "facade".to_string());
                                 format!("facade:{fqn}")
                             }
-                            ResolvedTarget::BinarySymbol { ref fqn, member_name: ref m } => match m {
+                            ResolvedTarget::BinarySymbol { ref fqn, member_name: ref m ,
+                ..} => match m {
                                 Some(m) => format!("{fqn}.{m}"),
                                 None => fqn.clone(),
                             },

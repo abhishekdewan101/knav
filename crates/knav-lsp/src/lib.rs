@@ -1222,11 +1222,16 @@ impl LspEngine {
                     range: Range::new(pos, pos),
                 }))
             }
-            ResolvedTarget::BinarySymbol { fqn, member_name } => {
+            ResolvedTarget::BinarySymbol {
+                fqn,
+                member_name,
+                member_index,
+            } => {
                 let cls = self.index.binary.lookup_fqn(&fqn)?;
                 let (path, line) = self.index.binary.materialize_definition(
                     cls,
                     member_name.as_deref(),
+                    member_index.map(|i| i as usize),
                     &self.index.cache_dir,
                 )?;
                 let pos = Position::new(line, 0);

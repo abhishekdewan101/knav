@@ -1143,6 +1143,7 @@ impl BinaryIndex {
         &self,
         cls: &BinaryClass,
         member_name: Option<&str>,
+        member_index: Option<usize>,
         cache_dir: &Path,
     ) -> Option<(PathBuf, u32)> {
         // 1. Try real sources JAR
@@ -1173,7 +1174,7 @@ impl BinaryIndex {
             .jar_path_for(cls)
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "<kotlin-builtins>".to_string());
-        generate_kotlin_stub(cls, &jar_disp, member_name, cache_dir)
+        generate_kotlin_stub(cls, &jar_disp, member_name, member_index, cache_dir)
     }
 }
 
@@ -2403,6 +2404,7 @@ fn generate_kotlin_stub(
     cls: &BinaryClass,
     jar_display: &str,
     member_name: Option<&str>,
+    member_index: Option<usize>,
     cache_dir: &Path,
 ) -> Option<(PathBuf, u32)> {
     let stub_dir = cache_dir.join("stubs").join(cls.package.replace('.', "/"));
@@ -2464,8 +2466,14 @@ fn generate_kotlin_stub(
     let mut target_line = 0u32;
     let mut cur_line = sb.lines().count() as u32;
 
-    for m in &cls.members {
-        if member_name == Some(&*m.name) && target_line == 0 {
+    for (mi, m) in cls.members.iter().enumerate() {
+        // Preserve overload identity (#256): prefer the exact selected member index, falling
+        // back to the first same-named member only for name-only targets.
+        let selected = match member_index {
+            Some(want) => mi == want,
+            None => member_name == Some(&*m.name) && target_line == 0,
+        };
+        if selected && target_line == 0 {
             target_line = cur_line;
         }
         if m.is_method() {
@@ -4782,10 +4790,61 @@ mod source_and_stub_tests {
                 "kotlin.collections.List<R>",
             )],
         );
-        let (path, _) = generate_kotlin_stub(&cls, "test.jar", Some("map"), tmp.path()).unwrap();
+        let (path, _) = generate_kotlin_stub(&cls, "test.jar", Some("map"), None, tmp.path()).unwrap();
         let text = std::fs::read_to_string(path).unwrap();
         assert!(text.contains("fun <R> kotlin.CharSequence.map("), "{text}");
         assert!(text.contains("): kotlin.collections.List<R>"), "{text}");
+    }
+
+    #[test]
+    fn stub_definition_targets_selected_overload() {
+        // #256: the selected overload's identity must survive into go-to-definition.
+        let tmp = tempfile::tempdir().unwrap();
+        let cls = facade(
+            "kotlin.text.StringBuilderKt",
+            vec![
+                BinaryMember::new(
+                    "append",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    Some("kotlin.text.StringBuilder".to_string()),
+                    vec![
+                        "kotlin.CharArray".to_string(),
+                        "kotlin.Int".to_string(),
+                        "kotlin.Int".to_string(),
+                    ],
+                    vec!["data".to_string(), "offset".to_string(), "len".to_string()],
+                    &[],
+                    "kotlin.text.StringBuilder",
+                ),
+                BinaryMember::new(
+                    "append",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    Some("kotlin.text.StringBuilder".to_string()),
+                    vec!["kotlin.String".to_string()],
+                    vec!["value".to_string()],
+                    &[],
+                    "kotlin.text.StringBuilder",
+                ),
+            ],
+        );
+        let (path, line) =
+            generate_kotlin_stub(&cls, "test.jar", Some("append"), Some(1), tmp.path()).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        let target = text.lines().nth(line as usize).unwrap_or_default();
+        assert!(
+            target.contains("append(value: String)"),
+            "line {line} was {target:?}\n{text}"
+        );
     }
 
     #[test]
@@ -4812,7 +4871,7 @@ mod source_and_stub_tests {
             )
             .with_type_params(&["Elem".to_string()])],
         );
-        let (path, _) = generate_kotlin_stub(&cls, "test.jar", Some("first"), tmp.path()).unwrap();
+        let (path, _) = generate_kotlin_stub(&cls, "test.jar", Some("first"), None, tmp.path()).unwrap();
         let text = std::fs::read_to_string(path).unwrap();
         assert!(text.contains("fun <Elem> kotlin.sequences.Sequence.first("), "{text}");
     }
@@ -4839,7 +4898,7 @@ mod source_and_stub_tests {
         ]);
         cls.kind = BinaryClassKind::Interface;
         cls.type_params = vec!["K".to_string(), "V".to_string()];
-        let (path, _) = generate_kotlin_stub(&cls, "test.jar", Some("get"), tmp.path()).unwrap();
+        let (path, _) = generate_kotlin_stub(&cls, "test.jar", Some("get"), None, tmp.path()).unwrap();
         let text = std::fs::read_to_string(path).unwrap();
         assert!(text.contains("interface Holder<K, V>"), "{text}");
         assert!(text.contains("fun get(): V"), "{text}");
@@ -4889,7 +4948,7 @@ mod source_and_stub_tests {
             has_default: false,
             is_vararg: false,
         }]];
-        let (path, _) = generate_kotlin_stub(&cls, "test.jar", Some("ext"), tmp.path()).unwrap();
+        let (path, _) = generate_kotlin_stub(&cls, "test.jar", Some("ext"), None, tmp.path()).unwrap();
         let text = std::fs::read_to_string(path).unwrap();
         assert!(text.contains("class WidgetKt(id: Int)"), "{text}");
         assert!(

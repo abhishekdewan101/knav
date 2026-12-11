@@ -4822,18 +4822,18 @@ fun LayoutDemo() {
     // Inside `fun RowScope.Demo()`
     assert!(matches!(
         knav_resolve::resolve_at(&engine.index, fid, 7, 22),
-        Some(knav_resolve::ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+        Some(knav_resolve::ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..})
             if fqn == "androidx.compose.foundation.layout.RowScope" && member_name.as_deref() == Some("weight")
     ));
     // Inside `Row { Box { Modifier.weight(1f); Modifier.align() } }`
     assert!(matches!(
         knav_resolve::resolve_at(&engine.index, fid, 13, 30),
-        Some(knav_resolve::ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+        Some(knav_resolve::ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..})
             if fqn == "androidx.compose.foundation.layout.RowScope" && member_name.as_deref() == Some("weight")
     ));
     assert!(matches!(
         knav_resolve::resolve_at(&engine.index, fid, 14, 30),
-        Some(knav_resolve::ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+        Some(knav_resolve::ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..})
             if fqn == "androidx.compose.foundation.layout.BoxScope" && member_name.as_deref() == Some("align")
     ));
 
@@ -4942,7 +4942,7 @@ fun test(h: Holder, raw: ByteArray, s: String?) {
     // 2. Static binary member import `SDK_INT` resolves!
     assert!(matches!(
         knav_resolve::resolve_at(&engine.index, fid, 7, 15),
-        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..})
             if fqn == "android.os.Build.VERSION" && member_name.as_deref() == Some("SDK_INT")
     ));
 
@@ -4953,7 +4953,7 @@ fun test(h: Holder, raw: ByteArray, s: String?) {
     ));
     assert!(matches!(
         knav_resolve::resolve_at(&engine.index, fid, 8, 19),
-        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..})
             if fqn == "kotlin.Int" && member_name.as_deref() == Some("MAX_VALUE")
     ));
     assert!(matches!(
@@ -5220,7 +5220,7 @@ public class GetExample {
     assert!(resolve_at(&engine.index, fkt, 60, 20).is_none());
     assert!(matches!(
         resolve_at(&engine.index, fkt, 61, 20),
-        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..})
             if fqn == "kotlin.Int" && member_name.as_deref() == Some("MAX_VALUE")
     ));
 }
@@ -5520,19 +5520,19 @@ fun probe() {
     // Workspace `private fun Row(content: BoxScope.() -> Unit)` beats hardcoded Compose `Row` -> `BoxScope.align`!
     assert!(matches!(
         resolve_at(&engine.index, fid, 11, 29),
-        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..})
             if fqn == "androidx.compose.foundation.layout.BoxScope" && member_name.as_deref() == Some("align")
     ));
     // Nullable `(RowScope.() -> Unit)?` resolves `RowScope.weight`!
     assert!(matches!(
         resolve_at(&engine.index, fid, 12, 44),
-        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..})
             if fqn == "androidx.compose.foundation.layout.RowScope" && member_name.as_deref() == Some("weight")
     ));
     // Local receiver `boxHost.scoped { ... }` resolves `BoxScope.align` in Strict mode & emits semantic tokens!
     assert!(matches!(
         resolve_at_with_mode(&engine.index, fid, 14, 40, ResolveMode::Strict),
-        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..})
             if fqn == "androidx.compose.foundation.layout.BoxScope" && member_name.as_deref() == Some("align")
     ));
     let toks = collect_semantic_tokens(&engine.index, fid);
@@ -7232,7 +7232,7 @@ class Validator {
     assert!(
         matches!(
             check_target,
-            ResolvedTarget::BinarySymbol { ref fqn, ref member_name }
+            ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..}
                 if fqn.starts_with("kotlin.") && member_name.as_deref() == Some("check")
         ),
         "unimported com.other.check shadowed kotlin.check! got {check_target:?}"
@@ -7433,7 +7433,7 @@ fun demo(a: Int) {
     assert!(
         matches!(
             dsl_target,
-            ResolvedTarget::BinarySymbol { ref fqn, ref member_name }
+            ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..}
                 if fqn == "com.custom.CustomScope" && member_name.as_deref() == Some("customWeight")
         ),
         "expected dynamic @ExtensionFunctionType CustomScope.customWeight, got {dsl_target:?}"
@@ -7666,7 +7666,7 @@ fun useSub() { Sub.make() }
         assert!(
             matches!(
                 got,
-                Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+                Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..})
                     if fqn == "okio.ByteString.Companion" && member_name.as_deref() == Some("encodeUtf8")
             ),
             "expected encodeUtf8 at {line}:{col}, got {got:?}"
@@ -7682,7 +7682,7 @@ fun useSub() { Sub.make() }
     assert!(
         matches!(
             got,
-            Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+            Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..})
                 if fqn == "okio.ByteString.Companion" && member_name.as_deref() == Some("encodeUtf8")
         ),
         "expected wildcard encodeUtf8, got {got:?}"
@@ -7694,7 +7694,7 @@ fun useSub() { Sub.make() }
     assert!(
         matches!(
             got,
-            Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+            Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..})
                 if fqn == "java.lang.Throwable" && member_name.as_deref() == Some("message")
         ),
         "expected Throwable.message, got {got:?}"
@@ -7704,7 +7704,7 @@ fun useSub() { Sub.make() }
     assert!(
         matches!(
             got,
-            Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name })
+            Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..})
                 if fqn == "java.lang.Throwable" && member_name.as_deref() == Some("printStackTrace")
         ),
         "expected Throwable.printStackTrace, got {got:?}"
@@ -7811,7 +7811,7 @@ fun test() {
     ));
     assert!(matches!(
         resolve_at(&engine.index, fid, 7, 24),
-        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name }) if fqn == "com.ex.app.BuildConfig" && member_name.as_deref() == Some("API_URL")
+        Some(ResolvedTarget::BinarySymbol { ref fqn, ref member_name, ..}) if fqn == "com.ex.app.BuildConfig" && member_name.as_deref() == Some("API_URL")
     ));
     assert!(matches!(
         resolve_at(&engine.index, fid, 8, 12),

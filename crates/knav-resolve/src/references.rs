@@ -83,7 +83,7 @@ pub fn find_references(
             find_references_for_decl(idx, target_decl, include_declaration)
         }
 
-        ResolvedTarget::BinarySymbol { fqn, member_name } => {
+        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
             // A binary member can be reached under several spellings: a Java accessor
             // (`getName`) is a Kotlin synthetic property (`name`) and vice versa; a binary
             // type can be imported under an alias (#224). Gather every spelling, but verify
