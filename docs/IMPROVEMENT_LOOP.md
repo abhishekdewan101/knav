@@ -370,3 +370,11 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   initializer types; Strict guard test stays green), #315 (multi-release JAR base class kept),
   #316 (mavenLocal scan), #317 (sources JAR version match), #318 (java.desktop + javax JDK
   modules); CACHE_FORMAT_VERSION 27 -> 28. Gate + 12/12 corpus green.
+
+- 2026-12-11 (iteration 39 DONE, improvements-v41): merged #319-#321 (LSP: rename edits target
+  the new URI, non-file URIs served, flat documentSymbol fallback), #322 (numeric builtins),
+  #324/#325/#330/#331 (completion: non-ASCII prefixes, template code mask, expected-type member
+  ranking, Java text blocks), #326-#329 (Gradle: Compose resources group, kotlin(test/reflect),
+  apply-from attribution, interpolated versions). #323 was REVERTED (4866836): its String/JDK
+  merge broke the synth NamedArg ground-truth case (bisected 2f56bde passes / 5935bf8 fails).
+  Gate + 12/12 corpus green.
