@@ -13,6 +13,7 @@ use knav_syntax::{
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceLocation {
@@ -1294,6 +1295,7 @@ fn classify_reference_occurrence(
     search_names: &[String],
     equivalent_decls: &FxHashSet<DeclId>,
     include_declaration: bool,
+    write_ctx: Option<&AccessorWriteCtx<'_>>,
     occ: &IdentOccurrence,
 ) -> Option<ReferenceLocation> {
     if !occurrence_name_matches(&occ.name, target_name, local_alias, search_names) {
@@ -1324,14 +1326,29 @@ fn classify_reference_occurrence(
     }
     if let Some(ResolvedTarget::WorkspaceDecl(resolved_id)) =
         resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict)
-        && equivalent_decls.contains(&resolved_id)
     {
-        return Some(ReferenceLocation {
-            file_id: Some(fid),
-            path: f.path.clone(),
-            span: occ.span,
-            is_declaration: false,
-        });
+        if let Some(write) = write_ctx
+            && let Some(attribution) =
+                write.attribute(idx, fid, occ, resolved_id, equivalent_decls)
+        {
+            return match attribution {
+                WriteAttribution::Include => Some(ReferenceLocation {
+                    file_id: Some(fid),
+                    path: f.path.clone(),
+                    span: occ.span,
+                    is_declaration: false,
+                }),
+                WriteAttribution::Exclude => None,
+            };
+        }
+        if equivalent_decls.contains(&resolved_id) {
+            return Some(ReferenceLocation {
+                file_id: Some(fid),
+                path: f.path.clone(),
+                span: occ.span,
+                is_declaration: false,
+            });
+        }
     }
     // #337: a static import can name the member through a JVM owner that differs from the
     // declaration's FQN (`@JvmStatic` companion member, inherited Java static). Both the import
@@ -1345,6 +1362,143 @@ fn classify_reference_occurrence(
             span: occ.span,
             is_declaration: false,
         });
+    }
+    None
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteKind {
+    None,
+    /// Pure assignment target (`b.v = 3`): only the setter is used.
+    Write,
+    /// `b.v += 3`, `b.v++`, `++b.v`: the getter and the setter are both used.
+    ReadWrite,
+}
+
+enum WriteAttribution {
+    Include,
+    Exclude,
+}
+
+/// Read/write attribution for a Java bean accessor search (#338). The source text is loaded at
+/// most once per file and only when an occurrence actually needs the read/write distinction, so
+/// ordinary (non-accessor) reference searches never touch the filesystem here.
+struct AccessorWriteCtx<'a> {
+    target_name: &'a str,
+    is_setter: bool,
+    text: OnceLock<Option<String>>,
+}
+
+impl AccessorWriteCtx<'_> {
+    fn write_kind(&self, idx: &WorkspaceIndex, fid: FileId, occ: &IdentOccurrence) -> WriteKind {
+        let text = self
+            .text
+            .get_or_init(|| idx.file_text(fid).map(|t| t.into_owned()));
+        match text.as_deref() {
+            Some(text) => occurrence_write_kind(text, occ),
+            None => WriteKind::None,
+        }
+    }
+
+    /// Decide whether a synthetic-property occurrence belongs to the searched accessor.
+    /// `None` means "no opinion": the ordinary reference rules apply.
+    fn attribute(
+        &self,
+        idx: &WorkspaceIndex,
+        fid: FileId,
+        occ: &IdentOccurrence,
+        resolved_id: DeclId,
+        equivalent_decls: &FxHashSet<DeclId>,
+    ) -> Option<WriteAttribution> {
+        if occ.name.as_str() == self.target_name
+            || !matches!(
+                occ.kind,
+                OccKind::MemberAccess | OccKind::SimpleRef | OccKind::Call | OccKind::MemberCall
+            )
+        {
+            return None;
+        }
+        let resolved_name = idx.decl(resolved_id).name.as_str();
+        if self.is_setter {
+            // `b.v = 3` / `b.v += 1` resolve to the getter, but the setter owns the write.
+            if is_java_getter_name(resolved_name)
+                && is_getter_counterpart_of_setter(resolved_name, self.target_name)
+                && self.write_kind(idx, fid, occ) != WriteKind::None
+            {
+                return Some(WriteAttribution::Include);
+            }
+        } else if equivalent_decls.contains(&resolved_id)
+            && is_java_getter_name(resolved_name)
+            && self.write_kind(idx, fid, occ) == WriteKind::Write
+        {
+            // A pure write never reads the getter. Compound assignments still do.
+            return Some(WriteAttribution::Exclude);
+        }
+        None
+    }
+}
+
+/// Classify how an occurrence is written through from a bounded window of source text around
+/// it. Only assignment-target occurrences of a member/property can be writes; named arguments
+/// (`f(v = 3)`) and declarations are excluded by kind.
+fn occurrence_write_kind(text: &str, occ: &IdentOccurrence) -> WriteKind {
+    if !matches!(
+        occ.kind,
+        OccKind::MemberAccess | OccKind::SimpleRef | OccKind::Call | OccKind::MemberCall
+    ) {
+        return WriteKind::None;
+    }
+    let start = occ.span.start_byte as usize;
+    let end = occ.span.end_byte as usize;
+    if start > end || end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end)
+    {
+        return WriteKind::None;
+    }
+    // Prefix/postfix increment look back at most two bytes.
+    if start >= 2
+        && text.is_char_boundary(start - 2)
+        && matches!(&text[start - 2..start], "++" | "--")
+    {
+        return WriteKind::ReadWrite;
+    }
+    let rest = text[end..].trim_start();
+    let bytes = rest.as_bytes();
+    if bytes.starts_with(b"==") || bytes.starts_with(b"=>") {
+        return WriteKind::None;
+    }
+    if bytes.starts_with(b"=") {
+        return WriteKind::Write;
+    }
+    const COMPOUND: [&str; 9] = ["+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++"];
+    if COMPOUND.iter().any(|op| bytes.starts_with(op.as_bytes())) || bytes.starts_with(b"--") {
+        return WriteKind::ReadWrite;
+    }
+    WriteKind::None
+}
+
+fn is_java_getter_name(name: &str) -> bool {
+    (name.starts_with("get") && name.len() > 3) || (name.starts_with("is") && name.len() > 2)
+}
+
+/// Does `getter` read the same Java bean property that `setter` writes? (`getV`/`setV`,
+/// `isActive`/`setActive`).
+fn is_getter_counterpart_of_setter(getter: &str, setter: &str) -> bool {
+    java_accessor_property_names(getter)
+        .iter()
+        .any(|prop| to_java_setter(prop) == setter)
+}
+
+/// `Some(is_setter)` when `name` is exactly a Java bean accessor spelling (`getV`, `isActive`,
+/// `setV`), `None` otherwise. This gates the read/write attribution so ordinary searches never
+/// pay for it.
+fn accessor_kind(name: &str) -> Option<bool> {
+    for prop in java_accessor_property_names(name) {
+        if to_java_setter(&prop) == name {
+            return Some(true);
+        }
+        if to_java_getter(&prop) == name || to_java_is_getter(&prop) == name {
+            return Some(false);
+        }
     }
     None
 }
@@ -1508,6 +1662,9 @@ fn find_references_for_decl_cached(
 ) -> Vec<ReferenceLocation> {
     let target_name = idx.decl(target_decl).name.clone();
     let scope = reference_search(ctx, idx, target_decl);
+    // #338: read/write attribution is only meaningful for Java bean accessor searches. For any
+    // other target `accessor` is `None` and the scan below is exactly the old hot path.
+    let accessor = accessor_kind(&target_name);
 
     let mut out: Vec<ReferenceLocation> = scope
         .candidate_files
@@ -1515,6 +1672,11 @@ fn find_references_for_decl_cached(
         .flat_map(|&fid| {
             let f = idx.file(fid);
             let local_alias = local_alias_for(idx, fid, &idx.decl(target_decl).fqn);
+            let write_ctx = accessor.map(|is_setter| AccessorWriteCtx {
+                target_name: &target_name,
+                is_setter,
+                text: OnceLock::new(),
+            });
             let scan = |occ: &IdentOccurrence| -> Option<ReferenceLocation> {
                 classify_reference_occurrence(
                     idx,
@@ -1525,6 +1687,7 @@ fn find_references_for_decl_cached(
                     &scope.search_names,
                     &scope.equivalent_decls,
                     include_declaration,
+                    write_ctx.as_ref(),
                     occ,
                 )
             };
@@ -3449,6 +3612,7 @@ fn java_accessor_property_conflict(
                     &scope.search_names,
                     &scope.equivalent_decls,
                     false,
+                    None,
                     occ,
                 )
                 .is_some()
@@ -5966,6 +6130,46 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
                 "rename missed inherited static import/call line {line}: {run_edits:?}"
             );
         }
+    }
+
+    /// #338: a Kotlin write to a Java bean property belongs to the setter, never the getter.
+    #[test]
+    fn java_bean_write_belongs_to_setter() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/java/com/ex/Bean.java",
+                "package com.ex;\npublic class Bean {\n    private int v;\n    public int getV() { return v; }\n    public void setV(int v) { this.v = v; }\n}\n",
+            ),
+            (
+                "app/src/main/kotlin/com/ex/SetterUse.kt",
+                "package com.ex\nfun setIt(b: Bean) { b.v = 3 }\nfun readIt(b: Bean): Int = b.v\n",
+            ),
+        ]);
+        let bfid = file_id(&idx, &tmp, "app/src/main/java/com/ex/Bean.java");
+        let kfid = file_id(&idx, &tmp, "app/src/main/kotlin/com/ex/SetterUse.kt");
+        let (sl, sc) = occ_pos(&idx, bfid, "setV", Some(OccKind::DeclName), 0);
+        let (gl, gc) = occ_pos(&idx, bfid, "getV", Some(OccKind::DeclName), 0);
+
+        let setter_refs = find_references(&idx, bfid, sl, sc, true);
+        assert!(
+            setter_refs
+                .iter()
+                .any(|r| r.file_id == Some(kfid) && r.span.start_line == 1),
+            "Kotlin write missing from setter references: {setter_refs:?}"
+        );
+        let getter_refs = find_references(&idx, bfid, gl, gc, true);
+        assert!(
+            !getter_refs
+                .iter()
+                .any(|r| r.file_id == Some(kfid) && r.span.start_line == 1),
+            "getter must not own the Kotlin write: {getter_refs:?}"
+        );
+        assert!(
+            getter_refs
+                .iter()
+                .any(|r| r.file_id == Some(kfid) && r.span.start_line == 2),
+            "getter must still own the Kotlin read: {getter_refs:?}"
+        );
     }
 
     fn sifid_path(idx: &WorkspaceIndex, fid: FileId) -> PathBuf {

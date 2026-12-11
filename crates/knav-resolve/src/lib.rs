@@ -5327,7 +5327,21 @@ fun use(helper: JavaHelper, other: OtherHelper) {
             0,
         );
         let refs = find_references(&idx, jfid, jl, jc, true);
+        let use_src = idx.file_text(kfid).unwrap();
+        let is_write = |span: &knav_syntax::TextSpan| {
+            use_src[span.end_byte as usize..]
+                .trim_start()
+                .starts_with('=')
+        };
         for span in &helper_spans {
+            if is_write(span) {
+                // #338: a pure write belongs to the setter, never to the getter.
+                assert!(
+                    !refs.iter().any(|r| r.file_id == Some(kfid) && r.span == *span),
+                    "Kotlin write at {span:?} must not be a getter reference: {refs:?}"
+                );
+                continue;
+            }
             assert!(
                 refs.iter().any(|r| r.file_id == Some(kfid) && r.span == *span),
                 "Kotlin synthetic access at {span:?} missing from Java getter references: {refs:?}"
