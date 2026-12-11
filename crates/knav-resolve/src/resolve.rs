@@ -5098,6 +5098,36 @@ fn resolve_member_on_type_ex(
     )
 }
 
+/// #57: Kotlin function-type sugar `(A, B) -> R` / `Receiver.(A) -> R` is the JVM `FunctionN`
+/// interface (`Function2<A, B, R>` / `Function2<Receiver, A, R>`). Member lookup on the sugar
+/// form (`cb.invoke(1)`) must behave exactly like the explicit `FunctionN<...>` receiver, so
+/// normalize it before resolving the member target. Arrow-safe: `TypeExpr` parsing keeps
+/// `->` intact (see `has_top_level_arrow`).
+fn function_type_as_function_n(ty: &TypeExpr) -> Option<TypeExpr> {
+    let arity = ty.function_arity()?;
+    let receiver = ty.function_receiver_type();
+    let type_arg_count = arity + usize::from(receiver.is_some());
+    let mut args = Vec::with_capacity(type_arg_count + 1);
+    if let Some(recv) = receiver {
+        args.push(recv.format());
+    }
+    for i in 0..arity {
+        args.push(ty.function_param_type(i)?.format());
+    }
+    args.push(
+        ty.function_return_type()
+            .map(|r| r.format())
+            .unwrap_or_else(|| "Unit".to_string()),
+    );
+    Some(TypeExpr {
+        base: format!("kotlin.jvm.functions.Function{type_arg_count}"),
+        args,
+        nullable: ty.nullable,
+        is_array: false,
+        outer_args: Vec::new(),
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_member_on_type_ex_h(
     idx: &WorkspaceIndex,
@@ -5114,6 +5144,10 @@ fn resolve_member_on_type_ex_h(
     at_byte: Option<u32>,
 ) -> Option<ResolvedTarget> {
     let expanded = expand_typealias(idx, file_id, recv_type, enclosing, mode, 0);
+    // #57: `(A) -> R` and `Receiver.(A) -> R` resolve members through `FunctionN`, exactly like
+    // an explicit `Function1<A, R>` receiver. Extensions still see the sugar form below.
+    let function_n = function_type_as_function_n(&expanded);
+    let member_ty = function_n.as_ref().unwrap_or(&expanded);
 
     // JVM array members: Java arrays expose `length: Int` (and Kotlin arrays `size`).
     // The array element type is still used for member lookup on the element itself.
@@ -5127,7 +5161,7 @@ fn resolve_member_on_type_ex_h(
     // 1 + 2. Single-pass target lookup for `expanded.base` (workspace OR binary!)
     let mut fallback_ws_member: Option<DeclId> = None;
     let mut fallback_bin_member: Option<ResolvedTarget> = None;
-    match resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, mode) {
+    match resolve_type_target_with_mode(idx, file_id, &member_ty.base, enclosing, mode) {
         Some(ResolvedTarget::WorkspaceDecl(type_decl)) => {
             if let Some(mem) = lookup_member_in_workspace_type_ex(
                 idx,
@@ -5335,6 +5369,25 @@ fn resolve_member_on_type_ex_h(
         (Some(w), _) => Some(ResolvedTarget::WorkspaceDecl(w)),
         (None, b) => b,
     }
+}
+
+/// #62: does `decl` carry a kotlinx.serialization `@Serializable` annotation? Annotations are
+/// recorded as `AnnotationRef` occurrences owned by the annotated declaration, so no schema
+/// change is needed. Qualified annotations (`@kotlinx.serialization.Serializable`) and the
+/// unqualified form (with a matching import) are recognized; unrelated same-named annotations
+/// are not.
+pub(crate) fn decl_has_serializable_annotation(idx: &WorkspaceIndex, decl: DeclId) -> bool {
+    let file = idx.file(decl.file);
+    let imported = file.summary.imports.iter().any(|imp| {
+        imp.path.contains("serialization")
+            && (imp.is_wildcard || imp.path.ends_with("Serializable"))
+    });
+    file.summary.occurrences.iter().any(|o| {
+        o.kind == OccKind::AnnotationRef
+            && o.enclosing_decl == Some(decl.idx)
+            && o.name == "Serializable"
+            && (o.qualifier_chain.iter().any(|q| q == "serialization") || imported)
+    })
 }
 
 fn lookup_member_in_workspace_type(
@@ -5576,6 +5629,20 @@ fn lookup_member_in_workspace_type_ex(
                     }
                 }
             }
+        }
+
+        // #62: kotlinx.serialization's compiler plugin adds a companion `serializer()` (and the
+        // `Companion` object itself) to every `@Serializable` class. No source declaration
+        // exists, so the class is the definition target; only the annotation makes them exist,
+        // and a real member/companion above always wins.
+        if static_only
+            && curr == type_decl
+            && best_exact.is_none()
+            && best_getter.is_none()
+            && matches!(member_name, "serializer" | "Companion")
+            && decl_has_serializable_annotation(idx, curr)
+        {
+            return Some(curr);
         }
 
         // Enum entries implicitly extend their parent `EnumClass`

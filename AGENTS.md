@@ -94,6 +94,7 @@ knav-cli  ──► knav-lsp ──► knav-resolve ──► knav-index ──�
 
 ### 3.5 Binary Dependencies & Jetpack Compose Member Extensions
 - `sdk.rs` excludes KMP metadata-only `-all.jar` archives (`is_auxiliary_jar`) and picks the largest primary `.jar` deterministically so `kotlin-stdlib-X.Y.Z.jar` is never shadowed by `kotlin-stdlib-X.Y.Z-all.jar`.
+- Cached `kotlin-compiler-embeddable`, `intellij-core` and `hamcrest-core` JARs are seeded only for projects that import their packages (`detect_scoped_imports` scans `import` lines in module source dirs), and only a filtered subset is materialized: imported types first, then the package alphabetically up to `MAX_SCOPED_CLASSES_PER_JAR`. Eagerly indexing the full JARs doubles the binary index and fails the startup/RSS gate (#144, #145, #146).
 - `knav-binary` decodes BOTH static `FileFacade` extensions AND non-static member extensions (`RowScope.weight`, `BoxScope.align`, `ColumnScope.weight`, `LazyItemScope.animateItem`).
 - `resolve_binary_extension` checks `enclosing_binary_dispatch_scopes(idx, file_id, from_enclosing, at_byte, mode)` FIRST:
   1. Enclosing trailing-lambda receiver scopes covering `at_byte` (Jetpack Compose layout/lazy/animation builders `Row`/`Column`/`Box`/`BoxWithConstraints`/`FlowRow`/`FlowColumn`/`LazyColumn`/`LazyRow`/`LazyVerticalGrid`/`item`/`items`/`AnimatedVisibility`/etc., `x.apply`/`x.run`, AND workspace functions with receiver-lambda parameters like `fun MyRow(content: RowScope.() -> Unit)`).

@@ -110,7 +110,18 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
 
     let (android_jar, android_sources_dir) = crate::sdk::discover_android_sdk(root, preferred_sdk);
     let jdk_home = crate::sdk::discover_jdk_home();
-    let mut global_libraries = crate::sdk::resolve_cached_libraries(&all_coords);
+    // Cached IDE/compiler/test-tooling JARs are only part of the semantic model when the
+    // workspace imports their packages; otherwise indexing them would double the binary index
+    // for no resolution benefit (#144, #145, #146).
+    let source_dirs: FxHashSet<&Path> = modules
+        .iter()
+        .flat_map(|m| m.source_sets.iter())
+        .flat_map(|ss| ss.source_dirs.iter())
+        .map(PathBuf::as_path)
+        .collect();
+    let scoped_imports = crate::sdk::detect_scoped_imports(source_dirs);
+    let mut global_libraries =
+        crate::sdk::resolve_cached_libraries_scoped(root, &all_coords, &scoped_imports);
     // Gradle's own API JARs for `build-logic` / `java-gradle-plugin` / `kotlin-dsl` modules.
     let gradle_home = std::env::var("GRADLE_USER_HOME")
         .ok()

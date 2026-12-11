@@ -127,7 +127,11 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
                 "testFixtures" => SourceSetKind::TestFixtures,
                 _ => SourceSetKind::Main,
             };
-            let is_test = matches!(kind, SourceSetKind::Test | SourceSetKind::AndroidTest);
+            // Any non-main source set (test, androidTest, testFixtures, KMP test variants) is
+            // test-only: its project dependencies must never leak into main-source visibility.
+            // Derive from the kind rather than an explicit list so new source-set kinds cannot
+            // silently regress this (#206).
+            let is_test = kind != SourceSetKind::Main;
 
             for d in jss.module_dependencies {
                 if let Some(&tid) = path_to_id.get(&d.module) {
@@ -536,6 +540,98 @@ mod tests {
             .find(|d| d.target == ModuleId(2) && !d.is_test)
             .expect("KMP dependency on :shared");
         assert!(shared.is_api);
+    }
+
+    /// #206: a project dependency declared only by a `testFixtures` source set is test-only and
+    /// must never leak into main-source visibility, matching Tier-0 static discovery. Test
+    /// sources still see it because the dependency entry is kept with `is_test: true`.
+    #[test]
+    fn test_fixtures_dependency_is_not_visible_to_main_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for d in [
+            "app/src/main/kotlin",
+            "app/src/testFixtures/kotlin",
+            "fixtures-util/src/main/kotlin",
+            "shared-util/src/main/kotlin",
+        ] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        write(
+            root,
+            ".knav/project.json",
+            &r#"{
+              "version": 1,
+              "jdk": { "home": "__JDK__" },
+              "modules": [
+                {
+                  "path": ":app",
+                  "directory": "app",
+                  "sourceSets": [
+                    { "name": "main", "kind": "main",
+                      "sourceDirectories": ["app/src/main/kotlin"],
+                      "moduleDependencies": [{ "module": ":shared-util", "isApi": false }] },
+                    { "name": "testFixtures", "kind": "testFixtures",
+                      "sourceDirectories": ["app/src/testFixtures/kotlin"],
+                      "moduleDependencies": [{ "module": ":fixtures-util", "isApi": false }] }
+                  ]
+                },
+                {
+                  "path": ":fixtures-util",
+                  "directory": "fixtures-util",
+                  "sourceSets": [
+                    { "name": "main", "kind": "main",
+                      "sourceDirectories": ["fixtures-util/src/main/kotlin"] }
+                  ]
+                },
+                {
+                  "path": ":shared-util",
+                  "directory": "shared-util",
+                  "sourceSets": [
+                    { "name": "main", "kind": "main",
+                      "sourceDirectories": ["shared-util/src/main/kotlin"] }
+                  ]
+                }
+              ]
+            }"#
+            .replace("__JDK__", &root.join("empty-jdk").to_string_lossy()),
+        );
+
+        let mut model = load_model_json(root, &root.join(".knav/project.json")).unwrap();
+        model.finalize_graphs();
+        let app = model.path_to_id[":app"];
+        let util = model.path_to_id[":fixtures-util"];
+
+        let dep = model
+            .module(app)
+            .unwrap()
+            .deps
+            .iter()
+            .find(|d| d.target == util)
+            .expect("testFixtures dependency on :fixtures-util");
+        assert!(
+            dep.is_test,
+            "testFixturesImplementation deps must be is_test, got {dep:?}"
+        );
+        assert!(
+            !model.is_visible(app, util),
+            "testFixtures-only dep leaked into main visibility"
+        );
+        assert_eq!(model.module_rank(app, util), u32::MAX);
+
+        // A dependency declared by `main` as well stays visible (no over-correction).
+        let shared = model.path_to_id[":shared-util"];
+        assert!(
+            model.is_visible(app, shared),
+            "main-source dependency must remain visible"
+        );
+        assert_eq!(model.module_rank(app, shared), 1);
+        assert!(model
+            .module(app)
+            .unwrap()
+            .deps
+            .iter()
+            .any(|d| d.target == shared && !d.is_test));
     }
 
     /// Existing `.knav/project.json` files (and `.kotlin-analyzer/project.json`) omit newer

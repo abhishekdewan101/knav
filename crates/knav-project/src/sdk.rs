@@ -1,6 +1,8 @@
 use crate::LibraryEntry;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
+use walkdir::WalkDir;
 
 /// Locate Android SDK `android.jar` and optional `sources/android-XX` directory.
 pub fn discover_android_sdk(
@@ -300,9 +302,10 @@ fn jdk_subset_includes(name: &str) -> bool {
     JDK_SUBSET_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
-/// Shared cache directory for JDK subsets: `KNAV_CACHE_DIR`, then `XDG_CACHE_HOME`, then
-/// `$HOME/.cache/knav`, falling back to the workspace's own `.knav/cache`.
-fn jdk_subset_cache_dir(root: &Path) -> PathBuf {
+/// Shared cache directory for materialized JAR subsets: `KNAV_CACHE_DIR`, then
+/// `XDG_CACHE_HOME`, then `$HOME/.cache/knav`, falling back to the workspace's own
+/// `.knav/cache`.
+fn subset_cache_dir(root: &Path) -> PathBuf {
     if let Some(dir) = std::env::var_os("KNAV_CACHE_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir);
     }
@@ -352,7 +355,7 @@ fn materialize_jdk_subset(root: &Path, jdk_home: &Path) -> Option<PathBuf> {
     // The JDK subset is workspace-independent, so it lives in the user cache and is shared by
     // every workspace (and every test binary). Fall back to the project cache when no home
     // directory is available.
-    let mut cache = jdk_subset_cache_dir(root);
+    let mut cache = subset_cache_dir(root);
     if std::fs::create_dir_all(&cache).is_err() {
         cache = root.join(".knav/cache");
         std::fs::create_dir_all(&cache).ok()?;
@@ -529,6 +532,424 @@ fn resolve_cached_libraries_with_root(
     let mut out = resolve_cached_libraries_in(&merged, cache_root, &mut seen_jars);
     out.sort_by(|a, b| a.jar_path.cmp(&b.jar_path));
     out
+}
+
+/// Package roots of compiler-plugin APIs in `kotlin-compiler-embeddable` that make the JAR part
+/// of a project's semantic model (`ClassId`, `IrClass`, `KtFile`, ...).
+const KOTLIN_COMPILER_IMPORT_ROOTS: &[&str] =
+    &["ir", "name", "psi", "resolve", "config", "cli", "backend"];
+
+/// Imported package roots that pull otherwise-excluded build-tooling JARs into the project.
+///
+/// Cached `kotlin-compiler-embeddable`, `intellij-core` and `hamcrest-core` JARs contain tens of
+/// thousands of classes and are only meaningful to projects that actually import their packages.
+/// Detecting those imports keeps the binary index proportional to real usage instead of eagerly
+/// doubling it (the reverted #144/#145/#146 attempt).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ScopedImportRoots {
+    /// Slash-separated package roots imported from `intellij-core` (`com/intellij/psi`).
+    pub intellij: Vec<String>,
+    /// Fully qualified types imported from `intellij-core` (`com/intellij/psi/PsiMethod`).
+    /// These are indexed first when the per-JAR class budget is applied.
+    pub intellij_types: Vec<String>,
+    /// Slash-separated package roots imported from `kotlin-compiler-embeddable`
+    /// (`org/jetbrains/kotlin/ir`).
+    pub kotlin_compiler: Vec<String>,
+    /// Fully qualified types imported from `kotlin-compiler-embeddable`.
+    pub kotlin_compiler_types: Vec<String>,
+    /// `org.hamcrest.*` is imported (the JAR is tiny, so the whole package is indexed).
+    pub hamcrest: bool,
+}
+
+impl ScopedImportRoots {
+    pub fn is_empty(&self) -> bool {
+        self.intellij.is_empty() && self.kotlin_compiler.is_empty() && !self.hamcrest
+    }
+}
+
+/// Scan the workspace's Kotlin/Java sources for imports of the scoped tooling APIs.
+///
+/// Only `import` lines are inspected, each file is read once, and the scan is bounded by source
+/// bytes - it never opens the cached JARs. Generated sources (which dwarf handwritten code and
+/// never import IDE/compiler APIs in practice) are skipped by size.
+pub fn detect_scoped_imports<'a>(
+    source_dirs: impl IntoIterator<Item = &'a Path>,
+) -> ScopedImportRoots {
+    const MAX_SCANNED_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+    // Nested/overlapping source dirs (e.g. `src/main` and `src/main/kotlin`) would otherwise be
+    // walked and parsed twice; keep only the outermost roots.
+    let mut roots: Vec<&Path> = source_dirs.into_iter().filter(|d| d.is_dir()).collect();
+    roots.sort_unstable();
+    let mut deduped: Vec<&Path> = Vec::with_capacity(roots.len());
+    for dir in roots {
+        if !deduped.iter().any(|kept| dir.starts_with(kept)) {
+            deduped.push(dir);
+        }
+    }
+
+    // Walking the source trees is I/O bound, so fan directories out too.
+    let mut files: Vec<PathBuf> = deduped
+        .par_iter()
+        .flat_map_iter(|dir| {
+            WalkDir::new(dir)
+                .follow_links(false)
+                .into_iter()
+                .filter_map(|e| e.ok())
+                .filter(|entry| entry.file_type().is_file())
+                .map(|entry| entry.into_path())
+                .filter(|path| {
+                    matches!(
+                        path.extension().and_then(|e| e.to_str()).unwrap_or(""),
+                        "kt" | "java" | "kts"
+                    )
+                })
+                .filter(|path| {
+                    std::fs::metadata(path)
+                        .map(|m| m.len() <= MAX_SCANNED_FILE_BYTES)
+                        .unwrap_or(false)
+                })
+        })
+        .collect();
+    files.sort_unstable();
+    files.dedup();
+
+    // File reads dominate the scan, so fan them out across the rayon pool.
+    let scanned: Vec<ScopedImportRoots> = files
+        .par_iter()
+        .map(|path| scan_scoped_imports_in_file(path))
+        .collect();
+    let mut roots = ScopedImportRoots::default();
+    for found in scanned {
+        roots.intellij.extend(found.intellij);
+        roots.intellij_types.extend(found.intellij_types);
+        roots.kotlin_compiler.extend(found.kotlin_compiler);
+        roots
+            .kotlin_compiler_types
+            .extend(found.kotlin_compiler_types);
+        roots.hamcrest |= found.hamcrest;
+    }
+    roots.intellij.sort_unstable();
+    roots.intellij.dedup();
+    roots.kotlin_compiler.sort_unstable();
+    roots.kotlin_compiler.dedup();
+    roots.intellij_types.sort_unstable();
+    roots.intellij_types.dedup();
+    roots.kotlin_compiler_types.sort_unstable();
+    roots.kotlin_compiler_types.dedup();
+    roots
+}
+
+fn scan_scoped_imports_in_file(path: &Path) -> ScopedImportRoots {
+    let mut found = ScopedImportRoots::default();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return found;
+    };
+    for line in text.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("import ") else {
+            continue;
+        };
+        let fqn = rest
+            .split(|c: char| c.is_whitespace() || c == ';' || c == '*')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('.');
+        let segs: Vec<&str> = fqn.split('.').filter(|s| !s.is_empty()).collect();
+        if segs.len() >= 3 && segs[0] == "com" && segs[1] == "intellij" {
+            found.intellij.push(segs[..3].join("/"));
+            if segs
+                .last()
+                .is_some_and(|s| s.starts_with(|c: char| c.is_uppercase()))
+            {
+                found.intellij_types.push(segs.join("/"));
+            }
+        } else if segs.len() >= 4
+            && segs[0] == "org"
+            && segs[1] == "jetbrains"
+            && segs[2] == "kotlin"
+            && KOTLIN_COMPILER_IMPORT_ROOTS.contains(&segs[3])
+        {
+            found.kotlin_compiler.push(segs[..4].join("/"));
+            if segs
+                .last()
+                .is_some_and(|s| s.starts_with(|c: char| c.is_uppercase()))
+            {
+                found.kotlin_compiler_types.push(segs.join("/"));
+            }
+        } else if segs.len() >= 2 && segs[0] == "org" && segs[1] == "hamcrest" {
+            found.hamcrest = true;
+        }
+    }
+    found
+}
+
+/// Resolve declared/default libraries plus the project-scoped subsets of cached tooling JARs.
+pub fn resolve_cached_libraries_scoped(
+    root: &Path,
+    coordinates: &[(String, String, Option<String>)],
+    scopes: &ScopedImportRoots,
+) -> Vec<LibraryEntry> {
+    let Some(cache_root) = gradle_cache_modules_dir() else {
+        return Vec::new();
+    };
+    resolve_cached_libraries_scoped_with_root(root, coordinates, &cache_root, scopes)
+}
+
+fn resolve_cached_libraries_scoped_with_root(
+    root: &Path,
+    coordinates: &[(String, String, Option<String>)],
+    cache_root: &Path,
+    scopes: &ScopedImportRoots,
+) -> Vec<LibraryEntry> {
+    let mut out = resolve_cached_libraries_with_root(coordinates, cache_root);
+    if scopes.is_empty() {
+        return out;
+    }
+    let mut seen: FxHashSet<PathBuf> = out.iter().map(|l| l.jar_path.clone()).collect();
+
+    push_scoped_subset(
+        root,
+        cache_root,
+        "com.android.tools.external.com-intellij",
+        "intellij-core",
+        &slash_terminated(&scopes.intellij),
+        &scopes.intellij_types,
+        &mut out,
+        &mut seen,
+    );
+    push_scoped_subset(
+        root,
+        cache_root,
+        "org.jetbrains.kotlin",
+        "kotlin-compiler-embeddable",
+        &slash_terminated(&scopes.kotlin_compiler),
+        &scopes.kotlin_compiler_types,
+        &mut out,
+        &mut seen,
+    );
+    let hamcrest = if scopes.hamcrest {
+        vec!["org/hamcrest/".to_string()]
+    } else {
+        Vec::new()
+    };
+    push_scoped_subset(
+        root,
+        cache_root,
+        "org.hamcrest",
+        "hamcrest-core",
+        &hamcrest,
+        &[],
+        &mut out,
+        &mut seen,
+    );
+
+    out.sort_by(|a, b| a.jar_path.cmp(&b.jar_path));
+    out
+}
+
+fn slash_terminated(prefixes: &[String]) -> Vec<String> {
+    prefixes.iter().map(|p| format!("{p}/")).collect()
+}
+
+/// Materialize (or reuse) the `prefixes` subset of a cached JAR as a standalone JAR.
+fn push_scoped_subset(
+    root: &Path,
+    cache_root: &Path,
+    group: &str,
+    artifact: &str,
+    prefixes: &[String],
+    priority_types: &[String],
+    out: &mut Vec<LibraryEntry>,
+    seen: &mut FxHashSet<PathBuf>,
+) {
+    if prefixes.is_empty() {
+        return;
+    }
+    let Some((ver, bin, sources)) = find_scoped_artifact(cache_root, group, artifact) else {
+        return;
+    };
+    // An explicitly declared coordinate already indexes the full JAR: a subset would only
+    // duplicate its classes.
+    if out.iter().any(|l| l.jar_path == bin) {
+        return;
+    }
+    let Some(subset) = materialize_scoped_subset(root, &bin, artifact, prefixes, priority_types)
+    else {
+        return;
+    };
+    if seen.insert(subset.clone()) {
+        out.push(LibraryEntry {
+            coordinates: Some(format!("{group}:{artifact}:{ver}-scoped")),
+            jar_path: subset,
+            sources_jar: sources,
+        });
+    }
+}
+
+/// Locate a cached artifact's primary JAR without opening the archive.
+///
+/// [`find_artifact_files`] validates bytecode by parsing every candidate JAR's central directory,
+/// which costs tens of milliseconds for the huge tooling JARs this subsetting targets. The scoped
+/// artifacts are known-good JARs, so a filename-based lookup is enough.
+fn find_scoped_artifact(
+    cache_root: &Path,
+    group: &str,
+    artifact: &str,
+) -> Option<(String, PathBuf, Option<PathBuf>)> {
+    let artifact_dir = cache_root.join(group).join(artifact);
+    if !artifact_dir.is_dir() {
+        return None;
+    }
+    for (ver, vdir) in sorted_version_dirs(&artifact_dir, None) {
+        let mut bin: Option<PathBuf> = None;
+        let mut sources: Option<PathBuf> = None;
+        for hash_entry in std::fs::read_dir(&vdir).ok()?.flatten() {
+            if !hash_entry.path().is_dir() {
+                continue;
+            }
+            for f in std::fs::read_dir(hash_entry.path()).ok()?.flatten() {
+                let fname = f.file_name().to_string_lossy().to_string();
+                if fname.ends_with("-sources.jar") && !fname.contains("-samples-sources.jar") {
+                    sources = Some(f.path());
+                } else if fname.ends_with(".jar") && !is_auxiliary_jar(&fname) {
+                    let exact = fname == format!("{artifact}-{ver}.jar");
+                    let replace = match &bin {
+                        None => true,
+                        Some(prev) => {
+                            exact
+                                || (!prev
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy() == format!("{artifact}-{ver}.jar"))
+                                    .unwrap_or(false)
+                                    && std::fs::metadata(f.path()).map_or(0, |m| m.len())
+                                        > std::fs::metadata(prev).map_or(0, |m| m.len()))
+                        }
+                    };
+                    if replace {
+                        bin = Some(f.path());
+                    }
+                }
+            }
+        }
+        if let Some(bin) = bin {
+            return Some((ver, bin, sources));
+        }
+    }
+    None
+}
+
+/// Bump whenever [`scoped_subset_includes`], the prefix selection or the class budget changes:
+/// materialized subsets are cached by a hash of the source JAR metadata and the prefixes.
+const SCOPED_SUBSET_FILTER_VERSION: u32 = 3;
+
+/// Upper bound on materialized classes per scoped JAR.
+///
+/// The full JARs add tens of thousands of classes and blow the startup/RSS budget (the reverted
+/// eager seeding doubled NowInAndroid's binary index). Entries are sorted by name before the
+/// budget is applied, which keeps the public API types - `PsiElement` sorts before
+/// `PsiElementVisitor` and `PsiMethodImpl` - and bounds the warm-start deserialization cost.
+const MAX_SCOPED_CLASSES_PER_JAR: usize = 256;
+
+fn scoped_subset_includes(name: &str, prefixes: &[String]) -> bool {
+    name.ends_with(".class")
+        && !name.ends_with("module-info.class")
+        && prefixes.iter().any(|p| name.starts_with(p.as_str()))
+}
+
+fn materialize_scoped_subset(
+    root: &Path,
+    src: &Path,
+    label: &str,
+    prefixes: &[String],
+    priority_types: &[String],
+) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+
+    let meta = std::fs::metadata(src).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    "scoped-subset".hash(&mut hasher);
+    SCOPED_SUBSET_FILTER_VERSION.hash(&mut hasher);
+    label.hash(&mut hasher);
+    meta.len().hash(&mut hasher);
+    mtime.hash(&mut hasher);
+    prefixes.hash(&mut hasher);
+    priority_types.hash(&mut hasher);
+    MAX_SCOPED_CLASSES_PER_JAR.hash(&mut hasher);
+    let key = hasher.finish();
+
+    let mut cache = subset_cache_dir(root);
+    if std::fs::create_dir_all(&cache).is_err() {
+        cache = root.join(".knav/cache");
+        std::fs::create_dir_all(&cache).ok()?;
+    }
+    let dest = cache.join(format!(
+        "{label}-{key:016x}-v{SCOPED_SUBSET_FILTER_VERSION}-subset.jar"
+    ));
+    if dest.is_file() {
+        return Some(dest);
+    }
+
+    // Unique per call so concurrent builders in the same process never share a temp path.
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = cache.join(format!(
+        "{label}-{key:016x}-subset.jar.{}.{seq}.tmp",
+        std::process::id()
+    ));
+    let out = std::fs::File::create(&tmp).ok()?;
+    let mut zout = zip::ZipWriter::new(out);
+    let opts = zip::write::SimpleFileOptions::default();
+    {
+        let file = std::fs::File::open(src).ok()?;
+        let mut zin = zip::ZipArchive::new(file).ok()?;
+        let mut selected: Vec<String> = zin
+            .file_names()
+            .filter(|n| scoped_subset_includes(n, prefixes))
+            .map(str::to_string)
+            .collect();
+        // Imported types first (their members/definition must resolve), then the rest of the
+        // package alphabetically so the budget keeps the public API surface.
+        let is_priority = |name: &str| {
+            let normalized = name
+                .trim_end_matches(".class")
+                .replace('/', ".")
+                .replace('$', ".");
+            priority_types
+                .iter()
+                .any(|t| t.replace('/', ".") == normalized)
+        };
+        selected.sort_by(|a, b| is_priority(b).cmp(&is_priority(a)).then_with(|| a.cmp(b)));
+        selected.dedup();
+        selected.truncate(MAX_SCOPED_CLASSES_PER_JAR);
+        for name in selected {
+            let Ok(mut e) = zin.by_name(&name) else {
+                continue;
+            };
+            if !e.is_file() {
+                continue;
+            }
+            zout.start_file(name, opts).ok()?;
+            std::io::copy(&mut e, &mut zout).ok()?;
+        }
+    }
+    zout.finish().ok()?;
+    if std::fs::rename(&tmp, &dest).is_err() {
+        // Another process may have won the race: reuse its complete artifact.
+        let _ = std::fs::remove_file(&tmp);
+        if !dest.is_file() {
+            return None;
+        }
+    }
+    Some(dest)
 }
 
 fn resolve_cached_libraries_in(
@@ -1728,5 +2149,130 @@ mod tests {
         assert!(z.by_name("java/lang/String.class").is_ok());
         assert!(z.by_name("javax/swing/JFrame.class").is_ok());
         assert!(z.by_name("sun/misc/Unsafe.class").is_err());
+    }
+
+    /// Cached tooling JARs are seeded per project, and only the imported package roots are
+    /// indexed: a project importing `com.intellij.psi.*` gets the `psi` subset of
+    /// `intellij-core`, while a project importing none of the scoped packages gets nothing.
+    #[test]
+    fn scoped_imports_seed_only_referenced_cached_jar_packages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        write_zip(
+            &root.join(
+                "com.android.tools.external.com-intellij/intellij-core/32.5.0/h1/intellij-core-32.5.0.jar",
+            ),
+            &[
+                ("com/intellij/psi/PsiMethod.class", b"\xCA\xFE\xBA\xBE"),
+                ("com/intellij/psi/PsiElement.class", b"\xCA\xFE\xBA\xBE"),
+                ("com/intellij/openapi/project/Project.class", b"\xCA\xFE\xBA\xBE"),
+                ("com/intellij/util/Unrelated.class", b"\xCA\xFE\xBA\xBE"),
+            ],
+        );
+
+        let src = root.join("app/src/main/kotlin");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("Detector.kt"),
+            "import com.intellij.psi.PsiMethod\n\nclass Detector\n",
+        )
+        .unwrap();
+
+        let scopes = detect_scoped_imports([src.as_path()]);
+        assert_eq!(scopes.intellij, vec!["com/intellij/psi".to_string()]);
+        assert_eq!(
+            scopes.intellij_types,
+            vec!["com/intellij/psi/PsiMethod".to_string()]
+        );
+
+        let libs = resolve_cached_libraries_scoped_with_root(root, &[], root, &scopes);
+        let intellij = libs
+            .iter()
+            .find(|l| {
+                l.coordinates.as_deref().is_some_and(|c| {
+                    c.starts_with("com.android.tools.external.com-intellij:intellij-core")
+                })
+            })
+            .unwrap_or_else(|| panic!("intellij-core subset seeded: {libs:?}"));
+        let names: Vec<String> =
+            zip::ZipArchive::new(std::fs::File::open(&intellij.jar_path).unwrap())
+                .unwrap()
+                .file_names()
+                .map(str::to_string)
+                .collect();
+        assert!(
+            names
+                .iter()
+                .any(|n| n == "com/intellij/psi/PsiMethod.class"),
+            "{names:?}"
+        );
+        assert!(
+            names
+                .iter()
+                .any(|n| n == "com/intellij/psi/PsiElement.class"),
+            "{names:?}"
+        );
+        assert!(!names.iter().any(|n| n.contains("openapi")), "{names:?}");
+        assert!(!names.iter().any(|n| n.contains("util")), "{names:?}");
+
+        // No scoped imports: the JARs stay out of the binary index entirely.
+        let no_scopes = detect_scoped_imports([root.join("missing-src").as_path()]);
+        assert!(no_scopes.is_empty(), "{no_scopes:?}");
+        let libs_none = resolve_cached_libraries_scoped_with_root(root, &[], root, &no_scopes);
+        assert!(
+            !libs_none
+                .iter()
+                .any(|l| l.coordinates.as_deref().is_some_and(|c| {
+                    c.contains("intellij-core")
+                        || c.contains("hamcrest")
+                        || c.contains("kotlin-compiler")
+                })),
+            "{libs_none:?}"
+        );
+    }
+
+    /// The per-JAR class budget bounds startup/RSS cost, and imported types win over the
+    /// alphabetical remainder so their definition/members always resolve.
+    #[test]
+    fn scoped_subset_is_bounded_and_prioritizes_imported_types() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let jar = root.join(
+            "com.android.tools.external.com-intellij/intellij-core/32.5.0/h1/intellij-core-32.5.0.jar",
+        );
+        std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        let file = std::fs::File::create(&jar).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        for i in 0..(MAX_SCOPED_CLASSES_PER_JAR + 100) {
+            zip.start_file(format!("com/intellij/psi/Type{i:04}.class"), opts)
+                .unwrap();
+            zip.write_all(b"\xCA\xFE\xBA\xBE").unwrap();
+        }
+        zip.start_file("com/intellij/psi/PsiMethod.class", opts)
+            .unwrap();
+        zip.write_all(b"\xCA\xFE\xBA\xBE").unwrap();
+        zip.finish().unwrap();
+
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("A.kt"), "import com.intellij.psi.PsiMethod\n").unwrap();
+        let scopes = detect_scoped_imports([src.as_path()]);
+        let libs = resolve_cached_libraries_scoped_with_root(root, &[], root, &scopes);
+        let intellij = libs
+            .iter()
+            .find(|l| {
+                l.coordinates.as_deref().is_some_and(|c| {
+                    c.starts_with("com.android.tools.external.com-intellij:intellij-core")
+                })
+            })
+            .unwrap_or_else(|| panic!("intellij-core subset seeded: {libs:?}"));
+        let z = zip::ZipArchive::new(std::fs::File::open(&intellij.jar_path).unwrap()).unwrap();
+        assert_eq!(z.len(), MAX_SCOPED_CLASSES_PER_JAR);
+        assert!(
+            z.file_names()
+                .any(|n| n == "com/intellij/psi/PsiMethod.class")
+        );
     }
 }

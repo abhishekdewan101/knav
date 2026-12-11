@@ -263,6 +263,17 @@ impl TypeExpr {
     }
 
     /// For a Kotlin lambda/function type `(A, B) -> R`, `suspend (A) -> R`, `((A) -> R)?`,
+    /// or `Receiver.(A) -> R`, extract its return type `R` (arrow-safe: `->` contains `>`).
+    pub fn function_return_type(&self) -> Option<TypeExpr> {
+        let s = unwrap_function_type(&self.base);
+        let params_start = find_function_param_open_paren(s)?;
+        let rest = &s[params_start..];
+        let close = find_matching_paren(rest)?;
+        let ret = rest[close + 1..].trim_start().strip_prefix("->")?.trim();
+        Some(TypeExpr::parse(ret))
+    }
+
+    /// For a Kotlin lambda/function type `(A, B) -> R`, `suspend (A) -> R`, `((A) -> R)?`,
     /// or `Receiver.(A) -> R`, extract parameter `idx`.
     pub fn function_param_type(&self, idx: usize) -> Option<TypeExpr> {
         let s = unwrap_function_type(&self.base);
