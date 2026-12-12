@@ -639,9 +639,10 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
                     if let Some(ctor) =
                         parse_constructor_proto(cbytes, strings, &type_table, &class_tps)
                     {
-                        if !ctor.params.is_empty() {
-                            meta.constructors.push(ctor);
-                        }
+                        // Keep zero-parameter constructors too: `ArrayDeque`'s metadata has a
+                        // public no-arg constructor that must not be lost, and dropping only
+                        // some entries would also suppress the JVM `<init>` fallback (#405).
+                        meta.constructors.push(ctor);
                     }
                 } else {
                     break;
@@ -771,7 +772,7 @@ fn parse_function_proto(
 ) -> Option<DecodedKotlinFunction> {
     let (tps, tp_names) = collect_type_params(bytes, 4, strings, outer_tps);
     let mut pos = 0;
-    let mut flags = 0u64;
+    let mut flags: Option<u64> = None;
     let mut name_idx: Option<usize> = None;
     let mut jvm_name: Option<String> = None;
     let mut jvm_desc: Option<String> = None;
@@ -784,8 +785,8 @@ fn parse_function_proto(
     while pos < bytes.len() {
         let (field, wire) = read_tag(bytes, &mut pos)?;
         match (field, wire) {
-            (1, 0) if flags == 0 => flags = read_varint(bytes, &mut pos)?,
-            (9, 0) => flags = read_varint(bytes, &mut pos)?,
+            (1, 0) if flags.is_none() => flags = Some(read_varint(bytes, &mut pos)?),
+            (9, 0) => flags = Some(read_varint(bytes, &mut pos)?),
             (2, 0) => name_idx = Some(read_varint(bytes, &mut pos)? as usize),
             (12, 2) => {
                 let ab = read_len_delim(bytes, &mut pos)?;
@@ -838,12 +839,15 @@ fn parse_function_proto(
     if name.is_empty() {
         return None;
     }
+    // `metadata.proto`: `optional int32 flags = 9 [default = 6]` (PUBLIC). An explicitly
+    // encoded `0` is a real value (INTERNAL), not "absent" (#405).
+    let flags = flags.unwrap_or(6);
     let is_suspend = ((flags >> 13) & 1) == 1;
     let is_inline = ((flags >> 10) & 1) == 1;
     // Visibility lives in bits 1..3 (metadata.proto: INTERNAL=0, PRIVATE=1, PROTECTED=2,
-    // PUBLIC=3). An absent flags field (flags == 0) is treated as public for compatibility.
+    // PUBLIC=3).
     let vis = (flags >> 1) & 0x7;
-    let is_public = flags == 0 || vis == 3;
+    let is_public = vis == 3;
     let is_protected = vis == 2;
     Some(DecodedKotlinFunction {
         name,
@@ -1646,6 +1650,53 @@ mod tests {
         assert!(meta.constructors[1].is_secondary());
         assert!(meta.constructors[2].is_public());
         assert!(!meta.constructors[2].is_secondary());
+    }
+
+    #[test]
+    fn explicit_zero_function_flags_is_internal_not_public() {
+        // #405: field 9 = 0 is an explicitly encoded INTERNAL visibility (96 stdlib functions,
+        // e.g. `SequencesKt.flatMapIndexed`), not an absent field.
+        let strings = vec!["f".to_string()];
+        let mut f = Vec::new();
+        push_tag(&mut f, 2, 0);
+        push_varint(&mut f, 0); // name = "f"
+        push_tag(&mut f, 9, 0);
+        push_varint(&mut f, 0); // flags = 0 (INTERNAL)
+        let mut class_proto = Vec::new();
+        push_len_delim(&mut class_proto, 9, &f);
+        let mut meta = DecodedKotlinClassMeta::default();
+        parse_class_proto(&class_proto, &strings, &mut meta);
+        assert_eq!(meta.functions.len(), 1);
+        assert!(
+            !meta.functions[0].is_public,
+            "an explicit flags = 0 must stay INTERNAL"
+        );
+
+        // Omitted field 9 defaults to 6 (PUBLIC), as metadata.proto declares.
+        let mut omitted = Vec::new();
+        push_tag(&mut omitted, 2, 0);
+        push_varint(&mut omitted, 0);
+        let mut class_proto = Vec::new();
+        push_len_delim(&mut class_proto, 9, &omitted);
+        let mut meta = DecodedKotlinClassMeta::default();
+        parse_class_proto(&class_proto, &strings, &mut meta);
+        assert!(meta.functions[0].is_public);
+    }
+
+    #[test]
+    fn zero_parameter_constructor_is_kept() {
+        // #405: `kotlin.collections.ArrayDeque` has a public no-arg constructor in metadata;
+        // dropping it also suppressed the JVM `<init>` fallback.
+        let mut ctor = Vec::new();
+        push_tag(&mut ctor, 1, 0);
+        push_varint(&mut ctor, 6); // PUBLIC primary
+        let mut class_proto = Vec::new();
+        push_len_delim(&mut class_proto, 8, &ctor);
+        let mut meta = DecodedKotlinClassMeta::default();
+        parse_class_proto(&class_proto, &[], &mut meta);
+        assert_eq!(meta.constructors.len(), 1);
+        assert!(meta.constructors[0].params.is_empty());
+        assert!(meta.constructors[0].is_public());
     }
 
     #[test]

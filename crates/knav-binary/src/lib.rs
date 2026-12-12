@@ -5553,6 +5553,34 @@ mod tests {
     }
 
     #[test]
+    fn internal_stdlib_functions_decode_as_non_public() {
+        // #405: `SequencesKt.flatMapIndexed` carries an explicit `flags = 0` (INTERNAL).
+        // Its JVM method is public, so it stays callable as a Java facade; what must not
+        // happen is that the metadata declares it public.
+        let Some(jar) = cached_kotlin_jar("kotlin-stdlib") else {
+            return;
+        };
+        let (_, entries) = parse_jar_or_aar(&jar).expect("stdlib jar parses");
+        let km = entries
+            .iter()
+            .find_map(|(pf, km)| {
+                (pf.internal_name == "kotlin/sequences/SequencesKt__SequencesKt")
+                    .then_some(km.as_ref())
+                    .flatten()
+            })
+            .expect("SequencesKt__SequencesKt metadata");
+        let flat_map_indexed = km
+            .functions
+            .iter()
+            .find(|f| f.name == "flatMapIndexed")
+            .expect("flatMapIndexed metadata");
+        assert!(
+            !flat_map_indexed.is_public,
+            "an explicitly internal stdlib function must not decode as public"
+        );
+    }
+
+    #[test]
     fn indexes_inline_only_facade_members_from_metadata() {
         // #159: `Appendable.appendLine` is `@InlineOnly` - a private static synthetic JVM
         // method with no public forwarder - and it is NOT generic, so the metadata
