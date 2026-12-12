@@ -8,15 +8,15 @@
     "decls": 2969,
     "binary_classes": 21326,
     "android_resources": 199,
-    "cold_index_ms": 473.23,
-    "warm_index_ms": 137.45,
-    "rss_mb": 241.45,
+    "cold_index_ms": 492.53,
+    "warm_index_ms": 140.15,
+    "rss_mb": 196.95,
     "resolution": {
-      "total_occurrences": 24621,
-      "resolved_total": 21767,
+      "total_occurrences": 24620,
+      "resolved_total": 21766,
       "resolution_pct": 88.41,
       "workspace_hits": 6055,
-      "local_hits": 3818,
+      "local_hits": 3817,
       "binary_hits": 11552,
       "android_res_hits": 342,
       "type_refs_total": 4570,
@@ -479,95 +479,94 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 343,
-      "top5_hits": 350,
-      "any_hits": 350,
-      "top1_pct": 85.75,
-      "top5_pct": 87.5,
-      "any_pct": 87.5,
-      "mrr": 0.866,
+      "top1_hits": 345,
+      "top5_hits": 351,
+      "any_hits": 351,
+      "top1_pct": 86.25,
+      "top5_pct": 87.75,
+      "any_pct": 87.75,
+      "mrr": 0.87,
       "latency": {
         "count": 400,
-        "p50_ms": 0.236,
-        "p95_ms": 1.014,
-        "p99_ms": 1.506,
-        "max_ms": 2.139
+        "p50_ms": 0.228,
+        "p95_ms": 0.948,
+        "p99_ms": 1.44,
+        "max_ms": 2.375
       },
       "sample_misses": [
+        "MemberCall:asRequestBody (prefix=asR)",
+        "MemberAccess:title (prefix=ti)",
         "SimpleRef:typedElement (prefix=typ)",
+        "NamedArg:cacheResolver = (prefix=cac)",
+        "MemberCall:or (prefix=o)",
+        "MemberAccess:height (prefix=hei)",
+        "MemberCall:first (prefix=fi)",
+        "MemberCall:orEmpty (prefix=orE)",
+        "TypeRef:MediatorResult (prefix=Med)",
+        "MemberCall:toDp (prefix=to)",
+        "MemberCall:let (prefix=l)",
         "MemberAccess:dp (prefix=d)",
-        "MemberAccess:timestamp (prefix=tim)",
-        "MemberCall:pxOrElse (prefix=pxO)",
-        "MemberCall:build (prefix=bu)",
-        "MemberCall:withIndex (prefix=wit)",
-        "NamedArg:model = (prefix=mo)",
-        "MemberCall:itemKey (prefix=ite)",
-        "MemberAccess:dp (prefix=d)",
-        "MemberCall:toString (prefix=toS)",
-        "MemberCall:from (prefix=fr)",
-        "TypeRef:Error (prefix=Er)",
-        "MemberCall:appendLine (prefix=app)",
-        "Call:horizontalLineTo (prefix=hor)",
-        "MemberAccess:imageUrl (prefix=ima)"
+        "MemberCall:collectAsLazyPagingItems (prefix=col)",
+        "Call:verticalLineToRelative (prefix=ver)",
+        "MemberCall:showFullScreenOverlay (prefix=sho)"
       ],
       "rank_histogram": [
-        343,
-        7,
-        0,
+        345,
+        5,
+        1,
         0,
         0
       ],
       "sample_rank_misses": [
         "SimpleRef:Intent (prefix=Int, rank=2)",
+        "Call:Intent (prefix=Int, rank=2)",
         "SimpleRef:Intent (prefix=Int, rank=2)",
-        "MemberCall:addAll (prefix=add, rank=2)",
+        "Call:item (prefix=it, rank=2)",
         "SimpleRef:Intent (prefix=Int, rank=2)",
-        "SimpleRef:item (prefix=it, rank=2)",
-        "SimpleRef:item (prefix=it, rank=2)",
-        "SimpleRef:fabPlaceables (prefix=fab, rank=2)"
+        "Call:logError (prefix=log, rank=3)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.183,
-      "p95_ms": 2.332,
-      "p99_ms": 3.247,
-      "max_ms": 3.507
+      "p50_ms": 0.109,
+      "p95_ms": 2.076,
+      "p99_ms": 2.827,
+      "max_ms": 3.77
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.181,
-      "p95_ms": 1.192,
-      "p99_ms": 2.469,
-      "max_ms": 3.464
+      "p50_ms": 0.157,
+      "p95_ms": 1.066,
+      "p99_ms": 2.654,
+      "max_ms": 3.105
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.032,
-      "p95_ms": 0.432,
-      "p99_ms": 1.744,
-      "max_ms": 3.035
+      "p50_ms": 0.023,
+      "p95_ms": 0.474,
+      "p99_ms": 1.194,
+      "max_ms": 1.924
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.133,
-      "p95_ms": 0.255,
-      "p99_ms": 0.291,
-      "max_ms": 0.364
+      "p50_ms": 0.109,
+      "p95_ms": 0.253,
+      "p99_ms": 0.327,
+      "max_ms": 0.342
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.015,
-      "p95_ms": 0.136,
-      "p99_ms": 0.15,
-      "max_ms": 0.188
+      "p95_ms": 0.132,
+      "p99_ms": 0.143,
+      "max_ms": 0.164
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.528,
-      "p95_ms": 2.942,
-      "p99_ms": 4.552,
-      "max_ms": 4.786
+      "p50_ms": 0.509,
+      "p95_ms": 2.895,
+      "p99_ms": 4.332,
+      "max_ms": 4.749
     },
     "invariants": {
       "invariants": [
@@ -589,25 +588,25 @@
         },
         {
           "id": "I3_rename_contract",
-          "passed": 20,
-          "total": 20,
-          "covered": 20,
+          "passed": 19,
+          "total": 19,
+          "covered": 19,
           "failures": [],
           "notes": []
         },
         {
           "id": "I4_negative_control",
-          "passed": 38,
-          "total": 38,
-          "covered": 38,
+          "passed": 34,
+          "total": 34,
+          "covered": 34,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 43,
-          "total": 43,
-          "covered": 43,
+          "passed": 38,
+          "total": 38,
+          "covered": 38,
           "failures": [],
           "notes": []
         }
@@ -615,9 +614,9 @@
       "lenient_strict_divergence": 0
     },
     "seed": 0,
-    "sample_fingerprint": "15477939e14851b9",
-    "completion_fingerprint": "032fc5646e0332cf",
-    "correctness_fingerprint": "68977e12de6cd2d6",
+    "sample_fingerprint": "97221e02057e0229",
+    "completion_fingerprint": "b7378d8bd0334cfa",
+    "correctness_fingerprint": "5768376e9b0de596",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

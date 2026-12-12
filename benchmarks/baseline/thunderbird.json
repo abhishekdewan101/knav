@@ -8,19 +8,19 @@
     "decls": 39665,
     "binary_classes": 21356,
     "android_resources": 72681,
-    "cold_index_ms": 2277.09,
-    "warm_index_ms": 712.25,
-    "rss_mb": 542.09,
+    "cold_index_ms": 2187.18,
+    "warm_index_ms": 725.15,
+    "rss_mb": 544.33,
     "resolution": {
-      "total_occurrences": 434574,
-      "resolved_total": 394105,
+      "total_occurrences": 434544,
+      "resolved_total": 394075,
       "resolution_pct": 90.69,
-      "workspace_hits": 200805,
-      "local_hits": 73953,
-      "binary_hits": 111936,
+      "workspace_hits": 200810,
+      "local_hits": 73914,
+      "binary_hits": 111940,
       "android_res_hits": 7411,
-      "type_refs_total": 66788,
-      "type_refs_resolved": 64020,
+      "type_refs_total": 66797,
+      "type_refs_resolved": 64029,
       "calls_total": 58205,
       "calls_resolved": 45747,
       "member_refs_total": 97518,
@@ -109,9 +109,9 @@
       ],
       "buckets": {
         "types": {
-          "total": 65565,
-          "resolved": 62867,
-          "pct": 95.88
+          "total": 65574,
+          "resolved": 62876,
+          "pct": 95.89
         },
         "calls": {
           "total": 57519,
@@ -141,7 +141,7 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 89.0,
+        "knav_score": 89.01,
         "bottleneck": 78.34,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
@@ -523,89 +523,92 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 354,
-      "top5_hits": 355,
-      "any_hits": 355,
-      "top1_pct": 88.5,
-      "top5_pct": 88.75,
-      "any_pct": 88.75,
-      "mrr": 0.886,
+      "top1_hits": 363,
+      "top5_hits": 367,
+      "any_hits": 367,
+      "top1_pct": 90.75,
+      "top5_pct": 91.75,
+      "any_pct": 91.75,
+      "mrr": 0.912,
       "latency": {
         "count": 400,
-        "p50_ms": 0.97,
-        "p95_ms": 2.389,
-        "p99_ms": 3.878,
-        "max_ms": 7.394
+        "p50_ms": 0.985,
+        "p95_ms": 2.217,
+        "p99_ms": 3.696,
+        "max_ms": 10.683
       },
       "sample_misses": [
-        "MemberCall:toList (prefix=toL)",
-        "MemberCall:debug (prefix=de)",
-        "Call:startActivityAndWait (prefix=sta)",
-        "MemberAccess:onErrorContainer (prefix=onE)",
-        "MemberAccess:isReadOnly (prefix=isR)",
-        "NamedArg:size = (prefix=si)",
-        "MemberCall:none (prefix=no)",
-        "Call:factory (prefix=fac)",
-        "MemberCall:openRawResource (prefix=ope)",
-        "Call:get (prefix=g)",
+        "Call:on (prefix=o)",
         "MemberCall:isEqualTo (prefix=isE)",
+        "SimpleRef:stopPushing (prefix=sto)",
         "MemberCall:isEqualTo (prefix=isE)",
-        "MemberAccess:Success (prefix=Suc)",
-        "MemberAccess:double (prefix=dou)",
-        "NamedArg:unreadMessageCount = (prefix=unr)"
+        "MemberCall:idle (prefix=id)",
+        "MemberCall:isEqualTo (prefix=isE)",
+        "MemberAccess:dp (prefix=d)",
+        "MemberCall:generateRandomCodeVerifier (prefix=gen)",
+        "NamedArg:message = (prefix=mes)",
+        "MemberAccess:sentSpecialFolderOptions (prefix=sen)",
+        "MemberAccess:entries (prefix=ent)",
+        "NamedArg:items = (prefix=it)",
+        "MemberAccess:name (prefix=na)",
+        "MemberAccess:serverId (prefix=ser)",
+        "MemberCall:toPort (prefix=toP)"
       ],
       "rank_histogram": [
-        354,
+        363,
+        3,
         1,
-        0,
         0,
         0
       ],
       "sample_rank_misses": [
+        "MemberCall:putAll (prefix=put, rank=2)",
+        "TypeRef:Settings (prefix=Set, rank=3)",
+        "Call:runTest (prefix=run, rank=2)",
         "Call:Intent (prefix=Int, rank=2)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.042,
-      "p95_ms": 1.003,
-      "p99_ms": 2.407,
-      "max_ms": 2.621
+      "p50_ms": 0.038,
+      "p95_ms": 1.476,
+      "p99_ms": 2.496,
+      "max_ms": 2.857
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.256,
-      "p95_ms": 3.913,
-      "p99_ms": 11.358,
-      "max_ms": 15.26
+      "p50_ms": 0.264,
+      "p95_ms": 3.997,
+      "p99_ms": 10.446,
+      "max_ms": 15.276
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.023,
-      "p95_ms": 0.244,
-      "p99_ms": 0.495,
-      "max_ms": 1.554
+      "p50_ms": 0.018,
+      "p95_ms": 0.289,
+      "p99_ms": 1.425,
+      "max_ms": 2.348
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.402,
-      "p95_ms": 0.791,
-      "p99_ms": 0.991,
-      "max_ms": 1.212
+      "p50_ms": 0.522,
+      "p95_ms": 1.002,
+      "p99_ms": 1.146,
+      "max_ms": 1.391
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.011,
-      "p95_ms": 0.038,
-      "p99_ms": 0.248,
-      "max_ms": 0.291
+      "p50_ms": 0.012,
+      "p95_ms": 0.048,
+      "p99_ms": 0.245,
+      "max_ms": 0.299
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.334,
-      "p95_ms": 2.128,
-      "p99_ms": 3.4,
-      "max_ms": 4.961
+      "p50_ms": 0.339,
+      "p95_ms": 2.22,
+      "p99_ms": 3.44,
+      "max_ms": 5.149
     },
     "invariants": {
       "invariants": [
@@ -627,25 +630,25 @@
         },
         {
           "id": "I3_rename_contract",
-          "passed": 18,
-          "total": 18,
-          "covered": 18,
+          "passed": 20,
+          "total": 20,
+          "covered": 20,
           "failures": [],
           "notes": []
         },
         {
           "id": "I4_negative_control",
-          "passed": 21,
-          "total": 21,
-          "covered": 21,
+          "passed": 32,
+          "total": 32,
+          "covered": 32,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 18,
-          "total": 18,
-          "covered": 18,
+          "passed": 9,
+          "total": 9,
+          "covered": 9,
           "failures": [],
           "notes": []
         }
@@ -653,9 +656,9 @@
       "lenient_strict_divergence": 0
     },
     "seed": 0,
-    "sample_fingerprint": "8a27385f2ea7b71f",
-    "completion_fingerprint": "8db06440c5e7efb4",
-    "correctness_fingerprint": "c255843fd8e0dfc1",
+    "sample_fingerprint": "3010734ead2de581",
+    "completion_fingerprint": "f0398fa2121c897a",
+    "correctness_fingerprint": "042b7e92adf3e669",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }
