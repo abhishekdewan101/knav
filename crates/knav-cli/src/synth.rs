@@ -1007,6 +1007,7 @@ mod tests {
             members: vec![member],
             ctor_params: vec![],
             type_params: vec![],
+            type_param_decls: Vec::new(),
             typealiases: vec![],
             value_class_underlying: None,
             jar_id: 0,

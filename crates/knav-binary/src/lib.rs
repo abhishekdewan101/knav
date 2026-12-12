@@ -551,6 +551,10 @@ pub struct BinaryClass {
     pub ctor_params: Vec<Vec<BinaryParam>>,
     #[serde(default)]
     pub type_params: Vec<String>,
+    /// Source-like declarations for `type_params` (`out E : Comparable<in E>`), keeping
+    /// `type_params` bare for generic substitution.
+    #[serde(default)]
+    pub type_param_decls: Vec<String>,
     #[serde(default)]
     pub typealiases: Vec<BinaryTypeAlias>,
     /// Unboxed underlying Kotlin type when this class is a value (inline) class.
@@ -1113,6 +1117,7 @@ impl BinaryIndex {
                     members: Vec::new(),
                     ctor_params: Vec::new(),
                     type_params: Vec::new(),
+                    type_param_decls: Vec::new(),
                     typealiases: Vec::new(),
                     is_deprecated: false,
                     jar_id,
@@ -2918,6 +2923,10 @@ fn finalize_classes_recording(
             members,
             ctor_params,
             type_params,
+            type_param_decls: kt_meta
+                .as_ref()
+                .map(|m| m.type_param_decls.clone())
+                .unwrap_or_default(),
             typealiases,
             value_class_underlying: kt_meta
                 .as_ref()
@@ -3635,7 +3644,11 @@ fn generate_kotlin_stub(
     };
 
     if cls.kind != BinaryClassKind::FileFacade {
-        let tps = format_type_params(&cls.type_params);
+        let tps = format_type_params(if cls.type_param_decls.is_empty() {
+            &cls.type_params
+        } else {
+            &cls.type_param_decls
+        });
         sb.push_str(&format!("{kw} {}{tps}", cls.simple_name));
         if let Some(ctor) = cls.ctor_params.iter().find(|c| !c.is_empty()) {
             let ps = ctor
@@ -3970,6 +3983,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         members,
         ctor_params: Vec::new(),
         type_params: Vec::new(),
+        type_param_decls: Vec::new(),
         typealiases: Vec::new(),
         jar_id: BUILTIN_JAR_ID,
         is_deprecated: false,
@@ -4820,6 +4834,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
                 members,
                 ctor_params: Vec::new(),
                 type_params: Vec::new(),
+                type_param_decls: Vec::new(),
                 typealiases: Vec::new(),
                 jar_id: BUILTIN_JAR_ID,
                 is_deprecated: false,
@@ -5667,6 +5682,7 @@ mod tests {
             ],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
+            type_param_decls: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 0,
             is_deprecated: false,
@@ -5695,6 +5711,7 @@ mod tests {
             )],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
+            type_param_decls: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 0,
             is_deprecated: false,
@@ -5778,6 +5795,7 @@ mod tests {
             ],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
+            type_param_decls: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 0,
             is_deprecated: false,
@@ -5855,6 +5873,7 @@ mod tests {
                 members: jdk_members,
                 ctor_params: Vec::new(),
                 type_params: Vec::new(),
+                type_param_decls: Vec::new(),
                 typealiases: Vec::new(),
                 jar_id: 0,
                 is_deprecated: false,
@@ -6352,6 +6371,7 @@ mod tests {
             )],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
+            type_param_decls: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 0,
             is_deprecated: false,
@@ -6367,6 +6387,7 @@ mod tests {
             members: Vec::new(),
             ctor_params: Vec::new(),
             type_params: Vec::new(),
+            type_param_decls: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 0,
             is_deprecated: false,
@@ -6382,6 +6403,7 @@ mod tests {
             members: Vec::new(),
             ctor_params: Vec::new(),
             type_params: Vec::new(),
+            type_param_decls: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 0,
             is_deprecated: false,
@@ -6573,6 +6595,7 @@ mod tests {
             ],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
+            type_param_decls: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 0,
             is_deprecated: false,
@@ -6624,6 +6647,7 @@ mod tests {
             members: Vec::new(),
             ctor_params: Vec::new(),
             type_params: Vec::new(),
+            type_param_decls: Vec::new(),
             typealiases: Vec::new(),
             jar_id: BUILTIN_JAR_ID,
             is_deprecated: false,
@@ -6684,6 +6708,7 @@ mod tests {
             members: vec![member(), member()],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
+            type_param_decls: Vec::new(),
             typealiases: Vec::new(),
             jar_id: BUILTIN_JAR_ID,
             is_deprecated: false,
@@ -7118,6 +7143,7 @@ mod tests {
             )],
             ctor_params: Vec::new(),
             type_params: Vec::new(),
+            type_param_decls: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 1,
             is_deprecated: false,
@@ -7158,6 +7184,7 @@ mod tests {
                 members: Vec::new(),
                 ctor_params: Vec::new(),
                 type_params: Vec::new(),
+                type_param_decls: Vec::new(),
                 typealiases: aliases,
                 value_class_underlying: None,
                 jar_id: BUILTIN_JAR_ID,
@@ -7324,6 +7351,7 @@ mod source_and_stub_tests {
             members,
             ctor_params: Vec::new(),
             type_params: Vec::new(),
+            type_param_decls: Vec::new(),
             typealiases: Vec::new(),
             jar_id: BUILTIN_JAR_ID,
             is_deprecated: false,
@@ -8088,6 +8116,44 @@ mod source_and_stub_tests {
     }
 
     #[test]
+    fn stub_class_header_renders_type_parameter_declarations() {
+        // #463: variance/upper bounds are rendered from `type_param_decls` while the bare
+        // `type_params` stay available for generic substitution.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cls = facade(
+            "com.ex.Holder",
+            vec![BinaryMember::new(
+                "get",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "V",
+            )],
+        );
+        cls.kind = BinaryClassKind::Interface;
+        cls.type_params = vec!["K".to_string(), "V".to_string()];
+        cls.type_param_decls = vec![
+            "out K : kotlin.Any".to_string(),
+            "in V".to_string(),
+        ];
+        let (path, _) =
+            generate_kotlin_stub(&cls, "test.jar", Some("get"), None, tmp.path()).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(
+            text.contains("interface Holder<out K : kotlin.Any, in V>"),
+            "{text}"
+        );
+        assert!(text.contains("fun get(): V"), "{text}");
+    }
+
+    #[test]
     fn stub_uses_metadata_param_names_defaults_ctor_and_mutability() {
         let tmp = tempfile::tempdir().unwrap();
         let mut cls = facade(
@@ -8154,6 +8220,7 @@ mod source_and_stub_tests {
             members: Vec::new(),
             ctor_params: Vec::new(),
             type_params: Vec::new(),
+            type_param_decls: Vec::new(),
             typealiases: Vec::new(),
             value_class_underlying: Some(Arc::from("kotlin.Long")),
             jar_id: BUILTIN_JAR_ID,

@@ -2880,6 +2880,7 @@ mod tests {
             members,
             ctor_params: Vec::new(),
             type_params: Vec::new(),
+            type_param_decls: Vec::new(),
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
