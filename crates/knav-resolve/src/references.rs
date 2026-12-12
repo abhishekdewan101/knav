@@ -8,8 +8,8 @@ use crate::types::TypeExpr;
 use knav_android::{ResourceEntry, ResourceKind, ResourceReference};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
 use knav_syntax::{
-    DeclKind, IdentOccurrence, InitExprHint, OccKind, ParamSummary, SourceLanguage, TextSpan,
-    Visibility,
+    DeclKind, IdentOccurrence, InitExprHint, OccKind, ParamSummary, SourceLanguage, Symbol,
+    TextSpan, Visibility,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1151,6 +1151,8 @@ struct ReferenceSearch {
     equivalent_decls: FxHashSet<DeclId>,
     search_names: Vec<String>,
     candidate_files: Vec<FileId>,
+    /// Target data-class parameters when `copy` is one of the search names.
+    copy_params: Option<FxHashSet<String>>,
 }
 
 fn reference_search(
@@ -1232,12 +1234,16 @@ fn reference_search(
     // round-trips (`I1`) and find-references from a `copy` call disagree. Strict verification in
     // `classify_reference_occurrence` keeps `copy` calls on unrelated types out, and rename never
     // rewrites the `copy` name itself (its occurrence name differs from the target's).
-    if decl.kind.is_type()
+    // Only a real `data class` synthesizes `copy`; a `data object` does not.
+    let copy_params: Option<FxHashSet<String>> = if decl.kind == DeclKind::Class
         && decl.modifiers.is_data
         && !search_names.iter().any(|s| s == "copy")
     {
         search_names.push("copy".to_string());
-    }
+        Some(decl.params.iter().map(|p| p.name.clone()).collect())
+    } else {
+        None
+    };
     let mut candidate_set: FxHashSet<FileId> = FxHashSet::default();
     for name in &search_names {
         if let Some(files) = idx.ident_to_files.get(name.as_str()) {
@@ -1309,6 +1315,7 @@ fn reference_search(
         equivalent_decls,
         search_names,
         candidate_files,
+        copy_params,
     }
 }
 
@@ -1326,10 +1333,27 @@ fn classify_reference_occurrence(
     equivalent_decls: &FxHashSet<DeclId>,
     include_declaration: bool,
     write_ctx: Option<&AccessorWriteCtx<'_>>,
+    copy_params: Option<&FxHashSet<String>>,
+    copy_args: Option<&FxHashMap<u32, Vec<Symbol>>>,
+    #[cfg(test)] copy_scans: &std::sync::atomic::AtomicUsize,
     occ: &IdentOccurrence,
 ) -> Option<ReferenceLocation> {
     if !occurrence_name_matches(&occ.name, target_name, local_alias, search_names) {
         return None;
+    }
+    // The synthesized `copy` of the target data class takes exactly its primary-constructor
+    // parameters, so a copy call passing a named argument the class does not have can never be
+    // a reference to it. A call with no named arguments cannot be ruled out and is kept.
+    if occ.name.as_str() == "copy"
+        && let Some(params) = copy_params
+        && let Some(arg_names) = copy_args.and_then(|m| m.get(&occ.span.start_byte))
+        && arg_names.iter().any(|n| !params.contains(n.as_str()))
+    {
+        return None;
+    }
+    #[cfg(test)]
+    if occ.name.as_str() == "copy" {
+        copy_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     // A lambda / loop label with the same name shadows the declaration label:
     // `this@Label` then refers to the lambda, not to our declaration. Only a declaring
@@ -1675,6 +1699,32 @@ fn local_member_aliases_for(
         .collect()
 }
 
+/// Named-argument names of each `copy(...)` call, keyed by the call occurrence's start byte.
+/// A named argument belongs to the innermost call occurrence that precedes it; when that call
+/// is a `copy`, the argument is recorded for it. Calls without named arguments are absent and
+/// are always kept: this filter must never drop a real reference.
+fn copy_named_args_by_call(f: &knav_index::IndexedFile) -> FxHashMap<u32, Vec<Symbol>> {
+    let mut calls: Vec<(u32, &Symbol)> = f
+        .summary
+        .occurrences
+        .iter()
+        .filter(|o| matches!(o.kind, OccKind::Call | OccKind::MemberCall))
+        .map(|o| (o.span.start_byte, &o.name))
+        .collect();
+    calls.sort_unstable_by_key(|c| c.0);
+    let mut map: FxHashMap<u32, Vec<Symbol>> = FxHashMap::default();
+    for occ in &f.summary.occurrences {
+        if occ.kind != OccKind::NamedArg {
+            continue;
+        }
+        let pos = calls.partition_point(|c| c.0 < occ.span.start_byte);
+        if pos > 0 && calls[pos - 1].1.as_str() == "copy" {
+            map.entry(calls[pos - 1].0).or_default().push(occ.name.clone());
+        }
+    }
+    map
+}
+
 pub fn find_references_for_decl(
     idx: &WorkspaceIndex,
     target_decl: DeclId,
@@ -1682,6 +1732,22 @@ pub fn find_references_for_decl(
 ) -> Vec<ReferenceLocation> {
     let mut ctx = RenameCtx::default();
     find_references_for_decl_cached(&mut ctx, idx, target_decl, include_declaration)
+}
+
+/// Test-only variant returning how many `copy` occurrences reached Strict resolution.
+#[cfg(test)]
+pub(crate) fn find_references_for_decl_counting(
+    idx: &WorkspaceIndex,
+    target_decl: DeclId,
+    include_declaration: bool,
+) -> (Vec<ReferenceLocation>, usize) {
+    let mut ctx = RenameCtx::default();
+    let refs = find_references_for_decl_cached(&mut ctx, idx, target_decl, include_declaration);
+    (
+        refs,
+        ctx.copy_scans
+            .load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 fn find_references_for_decl_cached(
@@ -1709,6 +1775,12 @@ fn find_references_for_decl_cached(
                 is_setter,
                 text: OnceLock::new(),
             });
+            let copy_args = scope
+                .copy_params
+                .as_ref()
+                .map(|_| copy_named_args_by_call(f));
+            #[cfg(test)]
+            let copy_scans = &ctx.copy_scans;
             let scan = |occ: &IdentOccurrence| -> Option<ReferenceLocation> {
                 classify_reference_occurrence(
                     idx,
@@ -1720,6 +1792,10 @@ fn find_references_for_decl_cached(
                     &scope.equivalent_decls,
                     include_declaration,
                     write_ctx.as_ref(),
+                    scope.copy_params.as_ref(),
+                    copy_args.as_ref(),
+                    #[cfg(test)]
+                    copy_scans,
                     occ,
                 )
             };
@@ -2442,6 +2518,9 @@ struct RenameCtx {
     /// Supertype source text cache shared by every family walk in this request so each file is
     /// read at most once (open-document overlays are always preferred, #139).
     text_cache: FxHashMap<FileId, Option<String>>,
+    /// Test-only: how many `copy` occurrences survived the named-argument filter.
+    #[cfg(test)]
+    copy_scans: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -3719,6 +3798,10 @@ fn java_accessor_property_conflict(
                     &scope.equivalent_decls,
                     false,
                     None,
+                    None,
+                    None,
+                    #[cfg(test)]
+                    &std::sync::atomic::AtomicUsize::new(0),
                     occ,
                 )
                 .is_some()
@@ -6637,6 +6720,5 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
         assert_eq!(computes, 1, "scope recomputed instead of memoized");
         assert_eq!(hits, 1, "second occurrence in the region must hit the memo");
     }
-
 
 }

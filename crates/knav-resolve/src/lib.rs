@@ -10880,4 +10880,69 @@ fun use(server: Outer.Inner) {
             "rename must rewrite the class declaration: {edits:?}"
         );
     }
+
+    /// `copy` is synthesized for every data class, so its name is present in hundreds of files.
+    /// A `.copy(...)` call can only belong to the target when every named argument names one of
+    /// the target's parameters; the reference scan must use that necessary condition to keep
+    /// unrelated copy files out of Strict verification (Thunderbird references p95).
+    #[test]
+    fn data_class_copy_candidates_are_filtered_by_named_args() {
+        let mut files: Vec<(String, String)> = Vec::new();
+        files.push((
+            "app/src/main/kotlin/p/Target.kt".to_string(),
+            r#"package p
+
+data class Target(val a: Int, val b: String)
+"#
+            .to_string(),
+        ));
+        // Compatible copy site in a file that never names `Target`: the receiver type comes from
+        // a lambda parameter, exactly like Thunderbird's `INPUT.updateOutgoingServer { server -> }`.
+        files.push((
+            "app/src/main/kotlin/p/UseTarget.kt".to_string(),
+            r#"package p
+
+fun useTarget(block: Target.() -> Unit) = Unit
+
+fun callIt() {
+    useTarget { copy(a = 1) }
+}
+"#
+            .to_string(),
+        ));
+        // Unrelated data classes whose copy calls pass named arguments Target does not have.
+        for i in 0..20 {
+            files.push((
+                format!("app/src/main/kotlin/p/Other{i}.kt"),
+                format!(
+                    r#"package p
+
+data class Other{i}(val zzz{i}: Int)
+
+fun use{i}(o: Other{i}) {{
+    o.copy(zzz{i} = 1)
+}}
+"#
+                ),
+            ));
+        }
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+        let (tmp, idx) = build_single_file(&files);
+        let target_file = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Target.kt"))
+            .unwrap();
+        let target = knav_index::DeclId { file: target_file, idx: 0 };
+
+        let (refs, copy_scans) =
+            crate::references::find_references_for_decl_counting(&idx, target, false);
+
+        assert_eq!(
+            copy_scans, 1,
+            "only the copy call passing Target's named argument may reach Strict resolution"
+        );
+        assert!(
+            refs.iter().any(|r| r.path.ends_with("UseTarget.kt")),
+            "the compatible copy site must still be a reference: {refs:?}"
+        );
+    }
 }
