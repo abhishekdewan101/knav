@@ -179,13 +179,30 @@ fn summary_facade_fqn(path: &Path, summary: &ParsedFileSummary) -> Option<String
         .or_else(|| {
             path.file_stem()
                 .and_then(|s| s.to_str())
-                .map(|stem| format!("{stem}Kt"))
+                .map(file_facade_class_name)
         })?;
     if summary.package.is_empty() {
         Some(name)
     } else {
         Some(format!("{}.{name}", summary.package))
     }
+}
+
+/// Kotlin's generated file-facade class name: the stem sanitized to a Java identifier
+/// (invalid characters become `_`), its first character ASCII-capitalized, then `Kt`.
+/// `foo.kt` -> `FooKt`, `createMapForCache.kt` -> `CreateMapForCacheKt`.
+fn file_facade_class_name(stem: &str) -> String {
+    let mut out = String::with_capacity(stem.len() + 2);
+    for (i, ch) in stem.chars().enumerate() {
+        let ch = if ch.is_ascii_alphanumeric() || ch == '_' {
+            ch
+        } else {
+            '_'
+        };
+        out.push(if i == 0 { ch.to_ascii_uppercase() } else { ch });
+    }
+    out.push_str("Kt");
+    out
 }
 
 /// The import-alias detail the lookup tables depend on: `(alias_name, target_simple)`.
@@ -4056,6 +4073,53 @@ mod tests {
         assert_eq!(updated, fid);
         index.remove_file(&walked_file);
         assert!(index.file(fid).is_deleted);
+    }
+
+    /// #417: Kotlin capitalizes the file stem when it generates the facade class
+    /// (`foo.kt` -> `FooKt`), and sanitizes non-identifier characters. An explicit
+    /// `@file:JvmName` stays authoritative.
+    #[test]
+    fn file_facade_fqn_capitalizes_and_sanitizes_the_stem() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("foo.kt"), "package com.example\nfun top() {}\n").unwrap();
+        fs::write(
+            src.join("createMapForCache.kt"),
+            "package com.example\nfun map() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            src.join("my-file.kt"),
+            "package com.example\nfun dashed() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            src.join("renamed.kt"),
+            "@file:JvmName(\"Custom\")\npackage com.example\nfun custom() {}\n",
+        )
+        .unwrap();
+        let index = WorkspaceIndex::build_from_model(
+            single_module_model(&root, &src),
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let facade = |name: &str| {
+            let fid = index.file_id_for_path(&src.join(name)).unwrap();
+            file_facade_fqn(index.file(fid))
+        };
+        assert_eq!(facade("foo.kt").as_deref(), Some("com.example.FooKt"));
+        assert_eq!(
+            facade("createMapForCache.kt").as_deref(),
+            Some("com.example.CreateMapForCacheKt")
+        );
+        assert_eq!(facade("my-file.kt").as_deref(), Some("com.example.My_fileKt"));
+        assert_eq!(facade("renamed.kt").as_deref(), Some("com.example.Custom"));
     }
 
     /// #385: `subtypes_by_super` is keyed by the import alias name as well as the target
