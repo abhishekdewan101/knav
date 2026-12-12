@@ -776,47 +776,60 @@ fn xml_reference_location(r: &ResourceReference) -> ReferenceLocation {
 
 /// Best-effort span of the `name="..."` (values) or `@+id/...` (layout) token that declares
 /// `entry`, so the declaration location lands on the resource name rather than the tag start.
-fn resource_entry_span(entry: &ResourceEntry) -> Option<TextSpan> {
-    let text = std::fs::read_to_string(&entry.file).ok()?;
-    let starts = line_starts(&text);
+fn resource_entry_span(idx: &WorkspaceIndex, entry: &ResourceEntry) -> Option<TextSpan> {
+    // The Android resource index is built from the open-buffer overlay when one exists, so the
+    // entry's byte offsets must be interpreted against that same text, never stale disk text
+    // (#375).
+    let text = idx.path_text(&entry.file)?;
+    let text = text.as_ref();
+    let starts = line_starts(text);
+    // Clamp any offset to a char boundary: offsets from an index built against different text
+    // (or a UTF-16 column) can land inside a multi-byte character and panic on slicing.
+    let clamp = |i: usize| -> usize {
+        let mut i = i.min(text.len());
+        while i > 0 && !text.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    };
     if let Some(ns) = entry.name_span {
-        if ns.end_byte <= text.len() && ns.start_byte <= ns.end_byte {
-            let mut start = ns.start_byte;
+        let end = clamp(ns.end_byte as usize);
+        let mut start = clamp(ns.start_byte as usize);
+        if start <= end {
             // `@+id/foo` declarations are also recorded as references spanning the whole
             // token; keep the entry location identical so references dedup instead of
             // reporting the same declaration twice.
             if entry.kind == ResourceKind::Id {
                 let prefix = "@+id/";
-                if start >= prefix.len() && &text[start - prefix.len()..start] == prefix {
+                if start >= prefix.len()
+                    && text.get(start - prefix.len()..start) == Some(prefix)
+                {
                     start -= prefix.len();
                 }
             }
-            return Some(span_from_bytes(&text, &starts, start, ns.end_byte));
+            return Some(span_from_bytes(text, &starts, start, end));
         }
     }
     let line_start = *starts.get(entry.line as usize)?;
-    let offset = line_start + entry.col as usize;
-    if offset > text.len() {
-        return None;
-    }
-    let window_end = text[offset..]
-        .find('>')
-        .map(|p| offset + p + 1)
-        .unwrap_or_else(|| (offset + 512).min(text.len()));
-    let window = &text[offset..window_end];
+    let offset = clamp(line_start + entry.col as usize);
+    let window_end = text
+        .get(offset..)
+        .and_then(|rest| rest.find('>').map(|p| offset + p + 1))
+        .unwrap_or_else(|| clamp(offset + 512));
+    let window = text.get(offset..window_end)?;
 
     if entry.kind == ResourceKind::Id {
         let needle = format!("@+id/{}", entry.name);
         if let Some(rel) = window.find(&needle) {
             let start = offset + rel;
-            return Some(span_from_bytes(&text, &starts, start, start + needle.len()));
+            return Some(span_from_bytes(text, &starts, start, start + needle.len()));
         }
     }
 
     let mut search = 0usize;
-    while let Some(rel) = window[search..].find("name=") {
+    while let Some(rel) = window.get(search..).and_then(|w| w.find("name=")) {
         let attr = search + rel;
-        let mut value_start = offset + attr + "name=".len();
+        let mut value_start = clamp(offset + attr + "name=".len());
         while text
             .as_bytes()
             .get(value_start)
@@ -829,11 +842,12 @@ fn resource_entry_span(entry: &ResourceEntry) -> Option<TextSpan> {
         };
         if quote == b'"' || quote == b'\'' {
             let value_start = value_start + 1;
-            if let Some(vend) = text[value_start..].find(quote as char) {
+            if let Some(vend) = text.get(value_start..).and_then(|v| v.find(quote as char)) {
                 let value_end = value_start + vend;
-                let value = &text[value_start..value_end];
-                if value.replace('.', "_") == entry.name {
-                    return Some(span_from_bytes(&text, &starts, value_start, value_end));
+                if let Some(value) = text.get(value_start..value_end) {
+                    if value.replace('.', "_") == entry.name {
+                        return Some(span_from_bytes(text, &starts, value_start, value_end));
+                    }
                 }
             }
         }
@@ -842,19 +856,15 @@ fn resource_entry_span(entry: &ResourceEntry) -> Option<TextSpan> {
 
     // Fallback: the element tag name (`<string`, `<item`, ...).
     let tag_start = offset + window.find(|c: char| c.is_ascii_alphabetic())?;
-    let tag_len = text[tag_start..]
-        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+    let tag_len = text
+        .get(tag_start..)
+        .and_then(|t| t.find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-'))
         .unwrap_or(1);
-    Some(span_from_bytes(
-        &text,
-        &starts,
-        tag_start,
-        tag_start + tag_len,
-    ))
+    Some(span_from_bytes(text, &starts, tag_start, tag_start + tag_len))
 }
 
-fn resource_entry_location(entry: &ResourceEntry) -> ReferenceLocation {
-    let span = resource_entry_span(entry).unwrap_or(TextSpan {
+fn resource_entry_location(idx: &WorkspaceIndex, entry: &ResourceEntry) -> ReferenceLocation {
+    let span = resource_entry_span(idx, entry).unwrap_or(TextSpan {
         start_byte: 0,
         end_byte: 0,
         start_line: entry.line,
@@ -3856,8 +3866,16 @@ fn android_dynamic_name_usage(idx: &WorkspaceIndex, name: &str) -> Option<PathBu
             let end = text[start..]
                 .find(')')
                 .map(|p| start + p)
-                .unwrap_or_else(|| (start + 300).min(text.len()));
-            if text[start..end].contains(name) {
+                .unwrap_or_else(|| {
+                    // Clamp the fallback window to a char boundary: a long CJK line with no
+                    // closing `)` used to slice mid-UTF-8 and panic (#375).
+                    let mut end = (start + 300).min(text.len());
+                    while end > start && !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    end
+                });
+            if text.get(start..end).is_some_and(|w| w.contains(name)) {
                 return Some(f.path.clone());
             }
             search = start + "getIdentifier".len();
@@ -4017,7 +4035,7 @@ pub fn plan_android_resource_rename(
 
     let mut raw_edits: Vec<RenameEdit> = Vec::new();
     for entry in entries {
-        let Some(span) = resource_entry_span(entry) else {
+        let Some(span) = resource_entry_span(idx, entry) else {
             return Err(format!(
                 "Cannot rename Android resource `{}.{name}`: declaration span is unavailable in {}",
                 kind.as_r_class_name(),
@@ -4186,7 +4204,7 @@ fn find_references_for_android_resource(
                     .entries
                     .iter()
                     .filter(|e| e.kind == kind && e.name == name)
-                    .map(resource_entry_location),
+                    .map(|e| resource_entry_location(idx, e)),
             );
         }
     }
@@ -6320,6 +6338,20 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
                 .any(|r| r.file_id == Some(kfid) && r.span.start_line == 2),
             "getter must still own the Kotlin read: {getter_refs:?}"
         );
+    }
+
+    /// #375: the `getIdentifier` argument window must clamp to a char boundary. A long CJK
+    /// line with no closing `)` used to slice mid-UTF-8 and panic.
+    #[test]
+    fn get_identifier_window_clamps_to_char_boundary() {
+        let cjk = "漢".repeat(200);
+        let src = format!("package p\nfun probe() {{ getIdentifier(xy{cjk}\n");
+        let (_tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src.as_str())]);
+        assert!(
+            idx.ident_to_files.get("getIdentifier").is_some(),
+            "getIdentifier occurrence missing"
+        );
+        assert_eq!(android_dynamic_name_usage(&idx, "app_name"), None);
     }
 
     fn sifid_path(idx: &WorkspaceIndex, fid: FileId) -> PathBuf {

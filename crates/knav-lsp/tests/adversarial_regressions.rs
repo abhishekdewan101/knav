@@ -2554,11 +2554,9 @@ fn android_xml_rename_uses_open_buffer_overlay_for_cursor_and_edits() {
         r#"android { namespace = "com.ex.app" }"#,
     )
     .unwrap();
-    std::fs::write(
-        root.join("app/src/main/res/values/strings.xml"),
-        r#"<resources><string name="app_name">App</string></resources>"#,
-    )
-    .unwrap();
+    let strings = root.join("app/src/main/res/values/strings.xml");
+    let strings_disk = r#"<resources><string name="app_name">App</string></resources>"#;
+    std::fs::write(&strings, strings_disk).unwrap();
     let layout = root.join("app/src/main/res/layout/main.xml");
     let disk_text = r#"<TextView xmlns:android="http://schemas.android.com/apk/res/android" android:text="@string/app_name" />"#;
     std::fs::write(&layout, disk_text).unwrap();
@@ -2584,6 +2582,36 @@ fn android_xml_rename_uses_open_buffer_overlay_for_cursor_and_edits() {
             text: overlay.clone(),
         },
     });
+
+    // The DECLARING strings.xml is unsaved too: its name attribute moved by a line, so the
+    // rename edit range must come from the overlay, never stale disk text.
+    let strings_uri = path_to_uri(&strings).unwrap();
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: strings_uri.clone(),
+            language_id: "xml".to_string(),
+            version: 1,
+            text: strings_disk.to_string(),
+        },
+    });
+    let strings_overlay = format!("<!-- unsaved -->\n{strings_disk}");
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: strings_uri,
+            version: 2,
+        },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: strings_overlay.clone(),
+        }],
+    });
+    let strings_col = strings_overlay
+        .lines()
+        .nth(1)
+        .unwrap()
+        .find("app_name")
+        .unwrap() as u32;
     let line_text = overlay.lines().nth(1).unwrap();
     let col = line_text.find("app_name").unwrap() as u32;
     let position = Position::new(1, col);
@@ -2624,6 +2652,20 @@ fn android_xml_rename_uses_open_buffer_overlay_for_cursor_and_edits() {
     assert_eq!(
         layout_edits[0].range.end,
         Position::new(1, col + "app_name".len() as u32)
+    );
+    let (_, strings_edits) = changes
+        .iter()
+        .find(|(u, _)| u.as_str().ends_with("values/strings.xml"))
+        .expect("strings edit");
+    assert_eq!(
+        strings_edits.len(),
+        1,
+        "expected one strings edit: {strings_edits:?}"
+    );
+    assert_eq!(strings_edits[0].range.start, Position::new(1, strings_col));
+    assert_eq!(
+        strings_edits[0].range.end,
+        Position::new(1, strings_col + "app_name".len() as u32)
     );
 }
 
