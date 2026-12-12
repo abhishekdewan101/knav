@@ -10567,6 +10567,108 @@ fn find_local_in_scope_for<'a>(
 /// Find the nearest function-local `fun` declaration visible at `at_byte`, walking the lexical
 /// enclosing-declaration chain outward. Later declarations with the same name win, matching
 /// Kotlin's sequential local scope.
+/// Span (exclusive of the braces) of the innermost `{ ... }` block containing `at_byte`,
+/// scanning Kotlin source from `from_byte`. Local `fun` declarations are not recorded with a
+/// block span in the summary, so recover it from the (overlay-aware) file text (#458).
+fn enclosing_block_span(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    from_byte: u32,
+    at_byte: u32,
+) -> Option<(u32, u32)> {
+    let text = idx.file_text(file_id)?;
+    block_span_in_text(&text, from_byte as usize, at_byte as usize)
+}
+
+fn block_span_in_text(text: &str, from: usize, at: usize) -> Option<(u32, u32)> {
+    let bytes = text.as_bytes();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut target: Option<usize> = None;
+    let mut i = from.min(bytes.len());
+    while i < bytes.len() {
+        if target.is_none() && i >= at {
+            target = stack.last().copied();
+            if target.is_none() {
+                return None;
+            }
+        }
+        match bytes[i] {
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                let mut depth = 1usize;
+                while i < bytes.len() && depth > 0 {
+                    if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'"' => i = skip_kotlin_string(bytes, i),
+            b'\'' => i = skip_char_literal(bytes, i),
+            b'{' => {
+                stack.push(i);
+                i += 1;
+            }
+            b'}' => {
+                let opened = stack.pop();
+                if let (Some(t), Some(o)) = (target, opened) {
+                    if o == t {
+                        return Some((o as u32 + 1, i as u32));
+                    }
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn skip_kotlin_string(bytes: &[u8], start: usize) -> usize {
+    if bytes.get(start..start + 3) == Some(b"\"\"\"") {
+        let mut i = start + 3;
+        while i + 2 < bytes.len() {
+            if &bytes[i..i + 3] == b"\"\"\"" {
+                return i + 3;
+            }
+            i += 1;
+        }
+        return bytes.len();
+    }
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' | b'\n' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+fn skip_char_literal(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'\'' | b'\n' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
 fn find_local_function_in_scope(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -10590,6 +10692,18 @@ fn find_local_function_in_scope(
                 || d.full_span.start_byte > at_byte
             {
                 continue;
+            }
+            // Local functions are block-scoped: a declaration in a nested block is invisible
+            // after that block closes (#458). Without source text fall back to byte order.
+            if let Some((start, end)) = enclosing_block_span(
+                idx,
+                file_id,
+                host.full_span.start_byte,
+                d.name_span.start_byte,
+            ) {
+                if at_byte < start || at_byte > end {
+                    continue;
+                }
             }
             if best.map_or(true, |b| {
                 d.full_span.start_byte >= file.summary.decls[b as usize].full_span.start_byte
@@ -10641,7 +10755,13 @@ pub fn enclosing_instance_type_chain(
                 file: file_id,
                 idx: didx,
             });
-            if !d.modifiers.is_inner && d.kind != DeclKind::EnumEntry {
+            // A non-`inner` nested type does not capture the outer instance, but a LOCAL class
+            // (parent is a function/block, not a type) does (#458).
+            let parent_is_type = d.parent_idx.is_some_and(|p| {
+                let pd = &file.summary.decls[p as usize];
+                pd.kind.is_type() || pd.kind == DeclKind::EnumEntry
+            });
+            if !d.modifiers.is_inner && d.kind != DeclKind::EnumEntry && parent_is_type {
                 break;
             }
         }

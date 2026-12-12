@@ -6341,6 +6341,120 @@ fun host(): Int {
         );
     }
 
+    /// #458 (1): a local `fun` is block-scoped: it is invisible after its block, and a later
+    /// sibling-block declaration never shadows an earlier visible one.
+    #[test]
+    fn local_function_is_block_scoped() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun use(): Int {
+    if (true) { fun helper() = 1 }
+    return helper()
+}
+
+fun g() = 1
+
+fun h(): Int {
+    if (false) { fun g() = 2 }
+    return g()
+}
+
+fun k(): Int {
+    if (false) { fun g() = 2; return g() }
+    return 0
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let helper = resolve_occ(
+            &idx,
+            fid,
+            "helper",
+            Some(knav_syntax::OccKind::Call),
+            None,
+            0,
+            ResolveMode::Strict,
+        );
+        assert!(
+            helper.is_none(),
+            "out-of-block local function must not resolve: {helper:?}"
+        );
+        for (nth, expected) in [(0, "p.g"), (1, "p.k.g")] {
+            match resolve_occ(
+                &idx,
+                fid,
+                "g",
+                Some(knav_syntax::OccKind::Call),
+                None,
+                nth,
+                ResolveMode::Strict,
+            ) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(did).fqn, expected, "g call #{nth}")
+                }
+                other => panic!("g call #{nth} unresolved: {other:?}"),
+            }
+        }
+    }
+
+    /// #458 (2): a local class captures the enclosing dispatch receiver (`this`), while a
+    /// non-`inner` nested class still does not.
+    #[test]
+    fn local_class_keeps_enclosing_dispatch_receiver() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Host {
+    val x = 1
+    fun f(): Int {
+        class Local { fun h() = x }
+        return Local().h()
+    }
+}
+
+class Outer {
+    val y = 1
+    class Nested { fun n() = y }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "x",
+            Some(knav_syntax::OccKind::SimpleRef),
+            None,
+            0,
+            ResolveMode::Strict,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Host.x")
+            }
+            other => panic!("local class lost enclosing this: {other:?}"),
+        }
+        let nested = resolve_occ(
+            &idx,
+            fid,
+            "y",
+            Some(knav_syntax::OccKind::SimpleRef),
+            None,
+            0,
+            ResolveMode::Strict,
+        );
+        assert!(
+            nested.is_none(),
+            "non-inner nested class must not capture Outer.this: {nested:?}"
+        );
+    }
+
     /// #66: labeled `this@Label` references resolve to their labeled declaration/receiver.
     #[test]
     fn labeled_this_references_resolve() {
