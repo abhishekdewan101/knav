@@ -3133,6 +3133,7 @@ fn map_jvm_fqn_to_kotlin(fqn: &str) -> String {
         "java.lang.String" => "kotlin.String".to_string(),
         "java.lang.CharSequence" => "kotlin.CharSequence".to_string(),
         "java.lang.Throwable" => "kotlin.Throwable".to_string(),
+        "java.lang.Boolean" => "kotlin.Boolean".to_string(),
         "java.lang.Comparable" => "kotlin.Comparable".to_string(),
         "java.lang.Iterable" => "kotlin.collections.Iterable".to_string(),
         "java.util.Collection" => "kotlin.collections.Collection".to_string(),
@@ -3671,7 +3672,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         };
 
     let any_members = vec![
-        mk_mem("equals", true, "Boolean"),
+        mk_mem_params("equals", "Boolean", &[("other", "Any?")]),
         mk_mem("hashCode", true, "Int"),
         mk_mem("toString", true, "String"),
         mk_mem("let", true, "Any"),
@@ -3941,29 +3942,73 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
 
     let numeric_ops = |ty: &str| {
         // `.kotlin_builtins` declares the arithmetic/range/compare members on the primitive
-        // value types; no `.class` file carries them (#322).
-        let mut mems = vec![
-            mk_mem_params("plus", ty, &[("other", ty)]),
-            mk_mem_params("compareTo", "Int", &[("other", ty)]),
-        ];
-        // Widen `Int + Long` to Long, `Int + Double` to Double, ... while keeping the
-        // same-receiver overload first so plain `1 + 2` stays Int.
-        let wider: &[(&str, &str)] = match ty {
-            "Byte" | "Short" | "Int" => &[("Long", "Long"), ("Float", "Float"), ("Double", "Double")],
-            "Long" => &[("Float", "Float"), ("Double", "Double")],
-            "Float" => &[("Double", "Double")],
-            _ => &[],
+        // value types; no `.class` file carries them (#322, #435).
+        if ty == "Char" {
+            return vec![
+                mk_mem_params("plus", "Char", &[("other", "Int")]),
+                mk_mem_params("minus", "Int", &[("other", "Char")]),
+                mk_mem_params("minus", "Char", &[("other", "Int")]),
+                mk_mem_params("compareTo", "Int", &[("other", "Char")]),
+                mk_mem("inc", true, "Char"),
+                mk_mem("dec", true, "Char"),
+                mk_mem_params("rangeTo", "CharRange", &[("other", "Char")]),
+            ];
+        }
+        let unsigned = matches!(ty, "UByte" | "UShort" | "UInt" | "ULong");
+        let rank = |t: &str| -> u8 {
+            match t {
+                "Byte" | "UByte" => 0,
+                "Short" | "UShort" => 1,
+                "Int" | "UInt" => 2,
+                "Long" | "ULong" => 3,
+                "Float" => 4,
+                _ => 5,
+            }
         };
-        for &(param, ret) in wider {
-            mems.push(mk_mem_params("plus", ret, &[("other", param)]));
+        let arg_types: &[&str] = if unsigned {
+            &["UByte", "UShort", "UInt", "ULong"]
+        } else {
+            &["Byte", "Short", "Int", "Long", "Float", "Double"]
+        };
+        // Kotlin numeric promotion: Byte/Short arithmetic is Int, unsigned arithmetic is at
+        // least UInt, and the wider operand wins (Int + Long is Long, ...).
+        let result = |arg: &str| -> String {
+            if unsigned {
+                if ty == "ULong" || arg == "ULong" {
+                    "ULong".to_string()
+                } else {
+                    "UInt".to_string()
+                }
+            } else {
+                match rank(ty).max(rank(arg)).max(2) {
+                    2 => "Int".to_string(),
+                    3 => "Long".to_string(),
+                    4 => "Float".to_string(),
+                    _ => "Double".to_string(),
+                }
+            }
+        };
+        let mut mems = numeric_consts(ty);
+        for name in ["plus", "minus", "times", "div", "rem"] {
+            for arg in arg_types {
+                mems.push(mk_mem_params(name, &result(arg), &[("other", arg)]));
+            }
+        }
+        // Keep the same-receiver overload first: `1 + 2` must stay Int.
+        mems.push(mk_mem_params("compareTo", "Int", &[("other", ty)]));
+        mems.push(mk_mem("inc", true, ty));
+        mems.push(mk_mem("dec", true, ty));
+        if !unsigned {
+            let unary = if matches!(ty, "Byte" | "Short") { "Int" } else { ty };
+            mems.push(mk_mem("unaryPlus", true, unary));
+            mems.push(mk_mem("unaryMinus", true, unary));
         }
         let range = match ty {
             "Long" => Some("LongRange"),
-            "Char" => Some("CharRange"),
             "ULong" => Some("ULongRange"),
-            "UInt" => Some("UIntRange"),
             "UByte" => Some("UByteRange"),
             "UShort" => Some("UShortRange"),
+            "UInt" => Some("UIntRange"),
             "Byte" | "Short" | "Int" => Some("IntRange"),
             _ => None,
         };
@@ -3992,7 +4037,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             "kotlin",
             "Comparable",
             BinaryClassKind::Interface,
-            vec![mk_mem("compareTo", true, "Int")],
+            vec![mk_mem_params("compareTo", "Int", &[("other", "T")])],
         ),
         mk_class("kotlin", "Annotation", BinaryClassKind::Interface, vec![]),
         mk_class(
@@ -4004,7 +4049,20 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
                 mk_mem("ordinal", false, "Int"),
             ],
         ),
-        mk_class("kotlin", "Boolean", BinaryClassKind::Class, vec![]),
+        mk_class(
+            "kotlin",
+            "Boolean",
+            BinaryClassKind::Class,
+            vec![
+                mk_mem("not", true, "Boolean"),
+                mk_mem_params("and", "Boolean", &[("other", "Boolean")]),
+                mk_mem_params("or", "Boolean", &[("other", "Boolean")]),
+                mk_mem_params("xor", "Boolean", &[("other", "Boolean")]),
+                mk_mem_params("compareTo", "Int", &[("other", "Boolean")]),
+                mk_mem("toString", true, "String"),
+                mk_mem("hashCode", true, "Int"),
+            ],
+        ),
         mk_class(
             "kotlin",
             "Byte",
@@ -4289,6 +4347,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
                 | "kotlin.UInt"
                 | "kotlin.ULong"
                 | "kotlin.Char"
+                | "kotlin.Boolean"
         ) && !cls.interfaces.iter().any(|i| i == "kotlin.Comparable")
         {
             cls.interfaces.push("kotlin.Comparable".to_string());
@@ -4410,8 +4469,8 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             }
         };
     let entry_members = vec![
-        mk_mem("key", false, "Any"),
-        mk_mem("value", false, "Any"),
+        mk_mem("key", false, "K"),
+        mk_mem("value", false, "V"),
     ];
     out.push(mk_nested(
         "kotlin.collections.Map",
@@ -4424,9 +4483,9 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         "MutableEntry",
         BinaryClassKind::Interface,
         vec![
-            mk_mem("key", false, "Any"),
-            mk_mem("value", false, "Any"),
-            mk_mem("setValue", true, "Any"),
+            mk_mem("key", false, "K"),
+            mk_mem("value", false, "V"),
+            mk_mem_params("setValue", "V", &[("newValue", "V")]),
         ],
     ));
     // On the JVM Kotlin's `Map.Entry` is `java.util.Map.Entry`; provide the JVM-named
@@ -4441,22 +4500,22 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         "kotlin.collections",
         "Iterator",
         BinaryClassKind::Interface,
-        vec![mk_mem("next", true, "Any"), mk_mem("hasNext", true, "Boolean")],
+        vec![mk_mem("next", true, "T"), mk_mem("hasNext", true, "Boolean")],
     ));
     out.push(mk_class(
         "kotlin.collections",
         "ListIterator",
         BinaryClassKind::Interface,
         vec![
-            mk_mem("next", true, "Any"),
-            mk_mem("previous", true, "Any"),
+            mk_mem("next", true, "T"),
+            mk_mem("previous", true, "T"),
             mk_mem("hasNext", true, "Boolean"),
             mk_mem("hasPrevious", true, "Boolean"),
             mk_mem("nextIndex", true, "Int"),
             mk_mem("previousIndex", true, "Int"),
-            mk_mem("add", true, "Unit"),
+            mk_mem_params("add", "Unit", &[("element", "T")]),
             mk_mem("remove", true, "Unit"),
-            mk_mem("set", true, "Unit"),
+            mk_mem_params("set", "Unit", &[("element", "T")]),
         ],
     ));
 
@@ -4477,6 +4536,9 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             | "kotlin.collections.Map.Entry"
             | "kotlin.collections.MutableMap.MutableEntry"
             | "java.util.Map.Entry" => &["K", "V"],
+            "kotlin.collections.Iterator"
+            | "kotlin.collections.ListIterator"
+            | "kotlin.Comparable" => &["T"],
             _ => &[],
         };
         cls.type_params = tps.iter().map(|s| s.to_string()).collect();
@@ -4960,6 +5022,141 @@ mod tests {
             Some("kotlin.Number"),
             "adding Comparable must not replace the Number supertype"
         );
+    }
+
+    #[test]
+    fn boolean_builtin_exposes_logical_members_and_is_comparable() {
+        // #435: kotlin.Boolean has members and is Comparable in `.kotlin_builtins`.
+        let idx = BinaryIndex::build(&[], None, None);
+        let boolean = idx.lookup_fqn("kotlin.Boolean").unwrap();
+        for name in ["not", "and", "or", "xor", "compareTo", "toString"] {
+            assert!(
+                boolean.members.iter().any(|m| &*m.name == name),
+                "kotlin.Boolean.{name} missing"
+            );
+        }
+        let compare = boolean
+            .members
+            .iter()
+            .find(|m| &*m.name == "compareTo")
+            .unwrap();
+        assert_eq!(compare.param_types().len(), 1);
+        assert!(boolean.interfaces.iter().any(|i| i == "kotlin.Comparable"));
+        assert_eq!(map_jvm_fqn_to_kotlin("java.lang.Boolean"), "kotlin.Boolean");
+    }
+
+    #[test]
+    fn numeric_builtins_expose_convention_operators_and_widen_results() {
+        // #435: `*`, `/`, `%`, `-`, `++`, `--` are `.kotlin_builtins` members too, and the
+        // arithmetic result follows Kotlin's numeric promotion (Byte+Byte is Int, ...).
+        let idx = BinaryIndex::build(&[], None, None);
+        let member = |fqn: &str, name: &str| {
+            idx.lookup_fqn(fqn)
+                .and_then(|c| c.members.iter().find(|m| &*m.name == name))
+                .unwrap_or_else(|| panic!("{fqn}.{name} missing"))
+        };
+        let overload = |fqn: &str, name: &str, param: &str| {
+            idx.lookup_fqn(fqn)
+                .and_then(|c| {
+                    c.members.iter().find(|m| {
+                        &*m.name == name
+                            && m.param_types().first().map(|p| &**p) == Some(param)
+                    })
+                })
+                .unwrap_or_else(|| panic!("{fqn}.{name}({param}) missing"))
+        };
+        for ty in [
+            "Byte", "Short", "Int", "Long", "Float", "Double", "UByte", "UShort", "UInt",
+            "ULong",
+        ] {
+            let cls = idx.lookup_fqn(&format!("kotlin.{ty}")).unwrap();
+            for name in ["minus", "times", "div", "rem", "inc", "dec"] {
+                assert!(
+                    cls.members.iter().any(|m| &*m.name == name),
+                    "kotlin.{ty}.{name} missing"
+                );
+            }
+        }
+        for ty in ["Byte", "Short", "Int", "Long", "Float", "Double"] {
+            let cls = idx.lookup_fqn(&format!("kotlin.{ty}")).unwrap();
+            for name in ["unaryMinus", "unaryPlus"] {
+                assert!(
+                    cls.members.iter().any(|m| &*m.name == name),
+                    "kotlin.{ty}.{name} missing"
+                );
+            }
+        }
+        assert_eq!(member("kotlin.Byte", "plus").return_type.as_ref(), "Int");
+        assert_eq!(member("kotlin.UByte", "plus").return_type.as_ref(), "UInt");
+        assert_eq!(overload("kotlin.Int", "plus", "Long").return_type.as_ref(), "Long");
+        assert_eq!(overload("kotlin.UInt", "plus", "ULong").return_type.as_ref(), "ULong");
+        assert_eq!(member("kotlin.Byte", "inc").return_type.as_ref(), "Byte");
+        assert_eq!(member("kotlin.Byte", "unaryMinus").return_type.as_ref(), "Int");
+    }
+
+    #[test]
+    fn map_entry_and_iterator_members_keep_element_types() {
+        // #435: Entry.key/value are K/V and Iterator.next is T, not Any.
+        let idx = BinaryIndex::build(&[], None, None);
+        let entry = idx.lookup_fqn("kotlin.collections.Map.Entry").unwrap();
+        assert_eq!(entry.type_params, vec!["K".to_string(), "V".to_string()]);
+        for (name, ty) in [("key", "K"), ("value", "V")] {
+            let m = entry.members.iter().find(|m| &*m.name == name).unwrap();
+            assert_eq!(m.return_type.as_ref(), ty);
+        }
+        let mut_entry = idx
+            .lookup_fqn("kotlin.collections.MutableMap.MutableEntry")
+            .unwrap();
+        assert_eq!(
+            mut_entry
+                .members
+                .iter()
+                .find(|m| &*m.name == "setValue")
+                .unwrap()
+                .return_type
+                .as_ref(),
+            "V"
+        );
+        for fqn in [
+            "kotlin.collections.Iterator",
+            "kotlin.collections.ListIterator",
+        ] {
+            let cls = idx.lookup_fqn(fqn).unwrap();
+            assert_eq!(cls.type_params, vec!["T".to_string()], "{fqn}");
+            assert_eq!(
+                cls.members
+                    .iter()
+                    .find(|m| &*m.name == "next")
+                    .unwrap()
+                    .return_type
+                    .as_ref(),
+                "T"
+            );
+        }
+    }
+
+    #[test]
+    fn any_equals_and_comparable_compare_to_declare_parameters() {
+        // #435: zero-arg stubs made `x.equals(y)` bind the stub and `x.equals()` resolve.
+        let idx = BinaryIndex::build(&[], None, None);
+        let equals = idx
+            .lookup_fqn("kotlin.Any")
+            .unwrap()
+            .members
+            .iter()
+            .find(|m| &*m.name == "equals")
+            .unwrap();
+        assert_eq!(equals.param_types().len(), 1);
+        assert_eq!(&*equals.param_types()[0], "Any?");
+        let comparable = idx.lookup_fqn("kotlin.Comparable").unwrap();
+        let compare = comparable
+            .members
+            .iter()
+            .find(|m| &*m.name == "compareTo")
+            .unwrap();
+        assert_eq!(compare.param_types().len(), 1);
+        assert_eq!(&*compare.param_types()[0], "T");
+        assert_eq!(comparable.type_params, vec!["T".to_string()]);
     }
 
     #[test]
