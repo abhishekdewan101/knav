@@ -1082,11 +1082,23 @@ impl WorkspaceIndex {
                     })
                     .collect();
                 // Merge ids/root types across qualifier variants of the same layout
-                // (`layout/`, `layout-land/`). BTreeMap keeps synthesis deterministic.
+                // (`layout/`, `layout-land/`). BTreeMap keeps synthesis deterministic, and
+                // the variants are merged in AGP's preference order (default configuration
+                // first, then sorted by path) so the result never depends on walk order.
+                let mut layout_entries: Vec<_> = android_res
+                    .entries
+                    .iter()
+                    .filter(|e| {
+                        e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Layout
+                    })
+                    .collect();
+                layout_entries.sort_by(|a, b| {
+                    layout_variant_rank(&a.file)
+                        .cmp(&layout_variant_rank(&b.file))
+                        .then_with(|| a.file.cmp(&b.file))
+                });
                 let mut bindings: BTreeMap<String, LayoutBindingDraft> = BTreeMap::new();
-                for layout_entry in android_res.entries.iter().filter(|e| {
-                    e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Layout
-                }) {
+                for layout_entry in layout_entries {
                     let binding = format!("{}Binding", pascal_case(&layout_entry.name));
                     if generated_stems.contains(&binding) {
                         continue;
@@ -3113,6 +3125,17 @@ fn camel_case(name: &str) -> String {
     }
 }
 
+/// AGP prefers the default (unqualified) resource configuration, so `layout/` must be
+/// merged before `layout-land/`, `layout-v21/`, ... regardless of directory walk order.
+fn layout_variant_rank(path: &Path) -> u8 {
+    let dir = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    u8::from(dir.contains('-'))
+}
+
 /// Merged ViewBinding layout shape across qualifier variants.
 #[derive(Default)]
 struct LayoutBindingDraft {
@@ -4488,6 +4511,88 @@ mod tests {
         assert!(
             !names.contains(&"portraitOnly"),
             "an ignored variant must not contribute ids: {names:?}"
+        );
+    }
+
+    /// #379: qualifier variants merge in AGP preference order (default configuration
+    /// first), not directory-walk order. Reversing `android_res.entries` must not change
+    /// the synthesized binding's root or field types.
+    #[test]
+    fn view_binding_qualifier_merge_is_independent_of_entry_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let app = root.join("app");
+        fs::create_dir_all(app.join("src/main/kotlin")).unwrap();
+        let layout = app.join("src/main/res/layout");
+        let land = app.join("src/main/res/layout-land");
+        fs::create_dir_all(&layout).unwrap();
+        fs::create_dir_all(&land).unwrap();
+        fs::write(
+            app.join("build.gradle.kts"),
+            r#"android {
+    namespace = "com.ex.app"
+    buildFeatures { viewBinding = true }
+}"#,
+        )
+        .unwrap();
+        fs::write(
+            layout.join("activity_main.xml"),
+            r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <TextView android:id="@+id/title" />
+</LinearLayout>"#,
+        )
+        .unwrap();
+        fs::write(
+            land.join("activity_main.xml"),
+            r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <Button android:id="@+id/title" />
+</FrameLayout>"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let mut index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let merged_types = |index: &WorkspaceIndex| -> Vec<(String, String)> {
+            index
+                .binary
+                .lookup_fqn("com.ex.app.databinding.ActivityMainBinding")
+                .expect("ActivityMainBinding")
+                .members
+                .iter()
+                .filter(|m| matches!(&*m.name, "root" | "title"))
+                .map(|m| (m.name.to_string(), m.return_type.to_string()))
+                .collect()
+        };
+
+        let forward = merged_types(&index);
+        assert!(
+            forward
+                .iter()
+                .any(|(n, t)| n == "root" && t == "android.widget.LinearLayout"),
+            "the default configuration must win the root type: {forward:?}"
+        );
+        assert!(
+            forward
+                .iter()
+                .any(|(n, t)| n == "title" && t == "android.widget.TextView"),
+            "the default configuration must win a field type: {forward:?}"
+        );
+
+        index.android_res.entries.reverse();
+        index.refresh_android_synthesis();
+        assert_eq!(
+            merged_types(&index),
+            forward,
+            "qualifier merge must not depend on resource entry order"
         );
     }
 
