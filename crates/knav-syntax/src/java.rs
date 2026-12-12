@@ -60,6 +60,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
         anon_counter: 0,
         switch_subject_hint: None,
         call_arg_type_hints: Vec::new(),
+        labels: Vec::new(),
     };
     ctx.walk_node(tree.root_node(), None);
 
@@ -73,7 +74,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
         smart_casts: Vec::new(),
         has_non_ascii,
         jvm_name_annotations: Vec::new(),
-        labels: Vec::new(),
+        labels: ctx.labels,
         call_arg_type_hints: ctx.call_arg_type_hints,
         where_bound_spans: Vec::new(),
     }
@@ -93,6 +94,8 @@ struct JavaCtx<'a> {
     switch_subject_hint: Option<String>,
     /// Argument-expression type hints for Java calls, keyed by the callee span (#240).
     call_arg_type_hints: Vec<(TextSpan, Vec<ArgTypeHint>)>,
+    /// Java statement labels (`outer:`) and their uses in `break` / `continue` (#439).
+    labels: Vec<LabelSummary>,
 }
 
 impl<'a> JavaCtx<'a> {
@@ -168,6 +171,10 @@ impl<'a> JavaCtx<'a> {
             "enhanced_for_statement" => self.handle_enhanced_for(node, enclosing),
             "catch_clause" => self.handle_catch_clause(node, enclosing),
             "instanceof_expression" => self.handle_instanceof(node, enclosing),
+            "labeled_statement" => self.handle_labeled_statement(node, enclosing),
+            "break_statement" | "continue_statement" => {
+                self.handle_jump_statement(node, enclosing)
+            }
             "type_pattern" => self.handle_type_pattern(node, enclosing),
             "record_pattern" => self.handle_record_pattern(node, enclosing),
             "lambda_expression" => self.handle_lambda(node, enclosing),
@@ -830,7 +837,16 @@ impl<'a> JavaCtx<'a> {
                         return self.span(alt);
                     }
                 }
-                return cons.map(|c| self.span(c)).unwrap_or_else(|| self.span(p));
+                // `if (o instanceof Foo f && f.bar())`: the pattern is in scope for the rest
+                // of the condition, and in the consequence only when the condition's truth
+                // definitely implies it matched (#439).
+                let (extent_end, definitely_matched) = self.pattern_condition_extent(node);
+                let end = if definitely_matched {
+                    cons.unwrap_or(extent_end)
+                } else {
+                    extent_end
+                };
+                return self.span_between(node, end);
             }
             if matches!(
                 p.kind(),
@@ -852,6 +868,74 @@ impl<'a> JavaCtx<'a> {
             cur = p.parent();
         }
         self.span(node)
+    }
+
+    /// Extent of the condition in which a pattern is in scope, and whether the enclosing
+    /// condition being true definitely implies the pattern matched. `&&` extends the extent to
+    /// its right operand (JLS 6.3.1); `||` / `!` make definite matching conservative.
+    fn pattern_condition_extent<'b>(&self, node: Node<'b>) -> (Node<'b>, bool) {
+        let mut cur = node;
+        let mut end = node;
+        let mut definitely_matched = true;
+        while let Some(p) = cur.parent() {
+            match p.kind() {
+                "parenthesized_expression" => cur = p,
+                "unary_expression" => {
+                    let mut c = p.walk();
+                    if p.children(&mut c).any(|ch| ch.kind() == "!") {
+                        definitely_matched = false;
+                    }
+                    cur = p;
+                }
+                "binary_expression" => {
+                    let op = p
+                        .child_by_field_name("operator")
+                        .map(|o| self.text(o))
+                        .unwrap_or("");
+                    match op {
+                        "&&" => {
+                            if definitely_matched {
+                                end = p;
+                            }
+                            cur = p;
+                        }
+                        "||" => {
+                            definitely_matched = false;
+                            cur = p;
+                        }
+                        _ => break,
+                    }
+                }
+                "if_statement"
+                | "while_statement"
+                | "do_statement"
+                | "for_statement"
+                | "enhanced_for_statement"
+                | "switch_rule"
+                | "switch_block_statement_group"
+                | "switch_expression"
+                | "guard"
+                | "block"
+                | "method_declaration"
+                | "constructor_declaration"
+                | "lambda_expression" => break,
+                _ => cur = p,
+            }
+        }
+        (end, definitely_matched)
+    }
+
+    fn span_between<'b>(&self, start: Node<'b>, end: Node<'b>) -> TextSpan {
+        let s = start.start_position();
+        let e = end.end_position();
+        TextSpan {
+            start_byte: start.start_byte() as u32,
+            end_byte: end.end_byte() as u32,
+            start_line: s.row as u32,
+            start_col: s.column as u32,
+            end_line: e.row as u32,
+            end_col: e.column as u32,
+        }
     }
 
     fn push_pattern_binding(
@@ -888,6 +972,47 @@ impl<'a> JavaCtx<'a> {
             callee_hint: None,
             qualifier_segment: false,
         });
+    }
+
+    /// `outer: for (...) { break outer; }`: record the label declaration and skip its
+    /// identifier, which is not an ordinary variable reference (#439).
+    fn handle_labeled_statement(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut label_id = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if label_id.is_none() && ch.kind() == "identifier" {
+                label_id = Some(ch.id());
+                self.labels.push(LabelSummary {
+                    name: self.text(ch).to_string(),
+                    span: self.span(ch),
+                    scope_span: self.span(node),
+                    is_declaration: true,
+                });
+            }
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if Some(ch.id()) != label_id {
+                self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    /// `break outer;` / `continue outer;`: the identifier is a label use, not a `SimpleRef`.
+    fn handle_jump_statement(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "identifier" {
+                self.labels.push(LabelSummary {
+                    name: self.text(ch).to_string(),
+                    span: self.span(ch),
+                    scope_span: self.span(ch),
+                    is_declaration: false,
+                });
+            } else {
+                self.walk_node(ch, enclosing);
+            }
+        }
     }
 
     /// `x instanceof Foo f` / `case Foo f ->`
