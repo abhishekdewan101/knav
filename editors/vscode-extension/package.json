@@ -1,0 +1,264 @@
+{
+  "name": "knav-vscode",
+  "displayName": "knav - Kotlin / Java / Android Language Server",
+  "description": "Zero-JVM Kotlin, Java and Android language support powered by knav: navigation, references, safe rename, completion, hover, inlay hints and semantic highlighting.",
+  "version": "0.1.0",
+  "publisher": "knav",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "kotlin",
+    "java",
+    "android",
+    "compose",
+    "gradle",
+    "language-server",
+    "lsp"
+  ],
+  "main": "./out/src/extension.js",
+  "activationEvents": [
+    "onLanguage:kotlin",
+    "onLanguage:java",
+    "workspaceContains:settings.gradle.kts",
+    "workspaceContains:settings.gradle",
+    "workspaceContains:.knav",
+    "onCommand:knav.restartServer",
+    "onCommand:knav.showServerOutput"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true,
+      "description": "knav only reads the workspace and spawns the local language server binary."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "kotlin",
+        "aliases": [
+          "Kotlin",
+          "kotlin"
+        ],
+        "extensions": [
+          ".kt",
+          ".kts"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "kotlin",
+        "scopeName": "source.kotlin",
+        "path": "./syntaxes/kotlin.tmLanguage.json"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "kotlin",
+        "scopes": {
+          "namespace": [
+            "entity.name.namespace"
+          ],
+          "class": [
+            "entity.name.type.class"
+          ],
+          "interface": [
+            "entity.name.type.interface"
+          ],
+          "enum": [
+            "entity.name.type.enum"
+          ],
+          "enumMember": [
+            "variable.other.enummember"
+          ],
+          "typeParameter": [
+            "entity.name.type.parameter"
+          ],
+          "type": [
+            "entity.name.type"
+          ],
+          "parameter": [
+            "variable.parameter"
+          ],
+          "variable": [
+            "variable.other.readwrite"
+          ],
+          "property": [
+            "variable.other.property"
+          ],
+          "function": [
+            "entity.name.function"
+          ],
+          "method": [
+            "entity.name.function.member"
+          ],
+          "decorator": [
+            "entity.name.function.decorator"
+          ],
+          "*.composable": [
+            "entity.name.function.composable"
+          ],
+          "*.async": [
+            "entity.name.function.async"
+          ],
+          "*.extension": [
+            "entity.name.function.extension"
+          ],
+          "*.namedArgument": [
+            "variable.parameter.named"
+          ],
+          "*.androidResource": [
+            "variable.other.constant.android"
+          ],
+          "*.mutable": [
+            "variable.other.mutable"
+          ],
+          "*.smartCast": [
+            "variable.other.smartcast"
+          ],
+          "*.deprecated": [
+            "invalid.deprecated"
+          ]
+        }
+      },
+      {
+        "language": "java",
+        "scopes": {
+          "namespace": [
+            "entity.name.namespace"
+          ],
+          "class": [
+            "entity.name.type.class"
+          ],
+          "interface": [
+            "entity.name.type.interface"
+          ],
+          "enum": [
+            "entity.name.type.enum"
+          ],
+          "enumMember": [
+            "variable.other.enummember"
+          ],
+          "typeParameter": [
+            "entity.name.type.parameter"
+          ],
+          "type": [
+            "entity.name.type"
+          ],
+          "parameter": [
+            "variable.parameter"
+          ],
+          "variable": [
+            "variable.other.readwrite"
+          ],
+          "property": [
+            "variable.other.property"
+          ],
+          "function": [
+            "entity.name.function"
+          ],
+          "method": [
+            "entity.name.function.member"
+          ],
+          "decorator": [
+            "entity.name.function.decorator"
+          ],
+          "*.composable": [
+            "entity.name.function.composable"
+          ],
+          "*.async": [
+            "entity.name.function.async"
+          ],
+          "*.extension": [
+            "entity.name.function.extension"
+          ],
+          "*.namedArgument": [
+            "variable.parameter.named"
+          ],
+          "*.androidResource": [
+            "variable.other.constant.android"
+          ],
+          "*.mutable": [
+            "variable.other.mutable"
+          ],
+          "*.smartCast": [
+            "variable.other.smartcast"
+          ],
+          "*.deprecated": [
+            "invalid.deprecated"
+          ]
+        }
+      }
+    ],
+    "configuration": {
+      "title": "knav",
+      "properties": {
+        "knav.serverPath": {
+          "type": "string",
+          "default": "knav",
+          "scope": "resource",
+          "description": "Path to the knav executable, or a command name resolved on PATH (for example `knav`)."
+        },
+        "knav.extraArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "description": "Extra arguments appended after `serve` when starting the knav language server."
+        },
+        "knav.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "scope": "window",
+          "description": "Trace the LSP messages exchanged between VS Code and knav."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "knav.restartServer",
+        "title": "knav: Restart Language Server"
+      },
+      {
+        "command": "knav.showServerOutput",
+        "title": "knav: Show Server Output"
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p .",
+    "watch": "tsc -w -p .",
+    "check": "tsc -p . --noEmit",
+    "test:unit": "npm run compile && node --test out/test/unit/",
+    "test:integration": "npm run compile && node out/test/runTest.js",
+    "package": "npm run compile && vsce package --out knav-vscode.vsix"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.20.0",
+    "@types/vscode": "1.91.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
+    "mocha": "^10.8.2",
+    "typescript": "^5.9.3"
+  }
+}

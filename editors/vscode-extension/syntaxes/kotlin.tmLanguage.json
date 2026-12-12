@@ -1,0 +1,110 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Kotlin",
+  "scopeName": "source.kotlin",
+  "fileTypes": ["kt", "kts"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.kotlin",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "patterns": [
+            {
+              "name": "comment.block.documentation.kotlin",
+              "match": "@(param|return|throws|sample|see|author|since|suppress|property|constructor|receiver)\\b"
+            }
+          ]
+        },
+        {
+          "name": "comment.line.double-slash.kotlin",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.kotlin",
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.kotlin",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.kotlin",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.kotlin",
+              "match": "\\\\[tbnrf\"'\\\\$u]|\\\\u[0-9A-Fa-f]{4}"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.kotlin",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.kotlin",
+              "match": "\\\\[tbnrf\"'\\\\$u]|\\\\u[0-9A-Fa-f]{4}"
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.kotlin",
+          "match": "\\b0[xX][0-9a-fA-F_]+(?:[uU]?[lL]?)\\b"
+        },
+        {
+          "name": "constant.numeric.binary.kotlin",
+          "match": "\\b0[bB][01_]+(?:[uU]?[lL]?)\\b"
+        },
+        {
+          "name": "constant.numeric.float.kotlin",
+          "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9_]+)?[fFdD]?\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.other.soft.kotlin",
+          "match": "\\b(by|catch|constructor|delegate|dynamic|field|file|finally|get|import|init|param|property|receiver|set|setparam|where)\\b"
+        },
+        {
+          "name": "keyword.control.kotlin",
+          "match": "\\b(break|continue|do|else|for|if|in|is|!in|!is|return|throw|try|when|while)\\b"
+        },
+        {
+          "name": "storage.type.kotlin",
+          "match": "\\b(class|interface|object|fun|val|var|typealias|enum|annotation|companion|data|sealed|open|abstract|final|override|private|protected|public|internal|inline|noinline|crossinline|reified|suspend|tailrec|operator|infix|external|lateinit|const|inner|actual|expect|value)\\b"
+        },
+        {
+          "name": "constant.language.kotlin",
+          "match": "\\b(true|false|null|this|super)\\b"
+        },
+        {
+          "name": "keyword.operator.kotlin",
+          "match": "(?:\\?:|!!|::|->|===|!==|==|!=|<=|>=|&&|\\|\\||\\+\\+|--|\\+=|-=|\\*=|/=|%=|[+\\-*/%<>=!&|^~?:.])"
+        }
+      ]
+    }
+  }
+}

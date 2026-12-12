@@ -1,0 +1,97 @@
+import * as assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  buildServerArgs,
+  folderDocumentSelectorPattern,
+  resolveServerPath,
+} from '../../src/server';
+
+test('resolveServerPath returns an absolute path that exists', () => {
+  const seen: string[] = [];
+  const resolved = resolveServerPath('/opt/knav/bin/knav', {
+    platform: 'darwin',
+    fileExists: (candidate) => {
+      seen.push(candidate);
+      return candidate === '/opt/knav/bin/knav';
+    },
+  });
+  assert.equal(resolved, '/opt/knav/bin/knav');
+  assert.deepEqual(seen, ['/opt/knav/bin/knav']);
+});
+
+test('resolveServerPath rejects an absolute path that does not exist', () => {
+  const resolved = resolveServerPath('/missing/knav', {
+    platform: 'darwin',
+    fileExists: () => false,
+  });
+  assert.equal(resolved, undefined);
+});
+
+test('resolveServerPath finds a bare command on PATH', () => {
+  const resolved = resolveServerPath(undefined, {
+    platform: 'darwin',
+    envPath: '/usr/bin:/usr/local/bin:/opt/homebrew/bin',
+    fileExists: (candidate) => candidate === '/opt/homebrew/bin/knav',
+  });
+  assert.equal(resolved, '/opt/homebrew/bin/knav');
+});
+
+test('resolveServerPath honours the configured command name', () => {
+  const resolved = resolveServerPath('knav-dev', {
+    platform: 'linux',
+    envPath: '/usr/bin:/opt/knav',
+    fileExists: (candidate) => candidate === '/opt/knav/knav-dev',
+  });
+  assert.equal(resolved, '/opt/knav/knav-dev');
+});
+
+test('resolveServerPath returns undefined when the command is not on PATH', () => {
+  const resolved = resolveServerPath('knav', {
+    platform: 'darwin',
+    envPath: '/usr/bin:/bin',
+    fileExists: () => false,
+  });
+  assert.equal(resolved, undefined);
+});
+
+test('resolveServerPath uses PATHEXT on Windows', () => {
+  const resolved = resolveServerPath('knav', {
+    platform: 'win32',
+    envPath: 'C:\\tools;C:\\Windows\\System32',
+    pathExt: '.EXE;.CMD',
+    fileExists: (candidate) => candidate === 'C:\\tools\\knav.EXE',
+  });
+  assert.equal(resolved, 'C:\\tools\\knav.EXE');
+});
+
+test('resolveServerPath treats an empty setting as the default command', () => {
+  const resolved = resolveServerPath('   ', {
+    platform: 'darwin',
+    envPath: '/usr/local/bin',
+    fileExists: (candidate) => candidate === '/usr/local/bin/knav',
+  });
+  assert.equal(resolved, '/usr/local/bin/knav');
+});
+
+test('buildServerArgs always starts with serve', () => {
+  assert.deepEqual(buildServerArgs(undefined), ['serve']);
+  assert.deepEqual(buildServerArgs([]), ['serve']);
+});
+
+test('buildServerArgs appends extra args in order and drops empty values', () => {
+  assert.deepEqual(
+    buildServerArgs(['--log-level', 'debug', '', '   ', 42, null, '--stdio']),
+    ['serve', '--log-level', 'debug', '--stdio'],
+  );
+});
+
+test('folderDocumentSelectorPattern scopes a POSIX folder', () => {
+  assert.equal(folderDocumentSelectorPattern('/work/app/'), '/work/app/**/*');
+});
+
+test('folderDocumentSelectorPattern normalises Windows separators', () => {
+  assert.equal(
+    folderDocumentSelectorPattern('C:\\work\\app\\'),
+    'C:/work/app/**/*',
+  );
+});
