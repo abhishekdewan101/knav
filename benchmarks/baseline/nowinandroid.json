@@ -8,23 +8,23 @@
     "decls": 2341,
     "binary_classes": 26975,
     "android_resources": 115,
-    "cold_index_ms": 1547.59,
-    "warm_index_ms": 172.3,
-    "rss_mb": 315.94,
+    "cold_index_ms": 1589.35,
+    "warm_index_ms": 163.38,
+    "rss_mb": 265.69,
     "resolution": {
       "total_occurrences": 27417,
-      "resolved_total": 24111,
-      "resolution_pct": 87.94,
+      "resolved_total": 24104,
+      "resolution_pct": 87.92,
       "workspace_hits": 9343,
       "local_hits": 2867,
-      "binary_hits": 11467,
+      "binary_hits": 11460,
       "android_res_hits": 434,
       "type_refs_total": 3650,
       "type_refs_resolved": 3275,
       "calls_total": 3262,
       "calls_resolved": 2884,
       "member_refs_total": 6039,
-      "member_refs_resolved": 4891,
+      "member_refs_resolved": 4884,
       "top_unresolved": [
         [
           "onNodeWithText",
@@ -120,8 +120,8 @@
         },
         "members": {
           "total": 6039,
-          "resolved": 4891,
-          "pct": 80.99
+          "resolved": 4884,
+          "pct": 80.87
         },
         "named_args": {
           "total": 3803,
@@ -141,8 +141,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 87.89,
-        "bottleneck": 80.99,
+        "knav_score": 87.86,
+        "bottleneck": 80.87,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -435,9 +435,9 @@
       "latency": {
         "count": 400,
         "p50_ms": 0.235,
-        "p95_ms": 0.747,
-        "p99_ms": 1.191,
-        "max_ms": 3.614
+        "p95_ms": 0.735,
+        "p99_ms": 1.18,
+        "max_ms": 3.608
       },
       "sample_misses": [
         "MemberCall:apply (prefix=ap)",
@@ -472,45 +472,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.087,
-      "p95_ms": 1.937,
-      "p99_ms": 2.559,
-      "max_ms": 6.852
+      "p50_ms": 0.078,
+      "p95_ms": 1.91,
+      "p99_ms": 2.515,
+      "max_ms": 6.987
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.162,
-      "p95_ms": 0.974,
-      "p99_ms": 2.313,
-      "max_ms": 5.729
+      "p50_ms": 0.158,
+      "p95_ms": 0.956,
+      "p99_ms": 2.373,
+      "max_ms": 5.738
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.015,
-      "p95_ms": 0.272,
-      "p99_ms": 1.007,
-      "max_ms": 7.116
+      "p50_ms": 0.014,
+      "p95_ms": 0.261,
+      "p99_ms": 1.005,
+      "max_ms": 6.869
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.208,
-      "p95_ms": 0.316,
+      "p50_ms": 0.213,
+      "p95_ms": 0.315,
       "p99_ms": 0.361,
-      "max_ms": 0.376
+      "max_ms": 0.389
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.006,
+      "p50_ms": 0.005,
       "p95_ms": 0.039,
-      "p99_ms": 0.047,
-      "max_ms": 0.061
+      "p99_ms": 0.056,
+      "max_ms": 0.057
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.284,
-      "p95_ms": 1.339,
-      "p99_ms": 2.764,
-      "max_ms": 2.82
+      "p50_ms": 0.285,
+      "p95_ms": 1.313,
+      "p99_ms": 2.657,
+      "max_ms": 2.795
     },
     "invariants": {
       "invariants": [
