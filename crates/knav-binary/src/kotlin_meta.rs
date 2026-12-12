@@ -16,6 +16,8 @@ pub struct DecodedKotlinClassMeta {
     /// Unboxed underlying type of a value class (`kotlin.time.Duration` -> `kotlin.Long`).
     pub value_class_underlying: Option<String>,
     pub type_params: Vec<String>,
+    /// `Class.context_receiver_type(_id)` (fields 20/21), resolved to type strings.
+    pub context_receiver_types: Vec<String>,
     /// `Class.annotation` (field 25) contains `kotlin.Deprecated` / `java.lang.Deprecated`.
     pub is_deprecated: bool,
     pub constructors: Vec<DecodedKotlinConstructor>,
@@ -62,6 +64,10 @@ pub struct DecodedKotlinFunction {
     pub return_type: Option<String>,
     pub param_count: usize,
     pub params: Vec<DecodedKotlinParam>,
+    /// `Function.context_receiver_type(_id)` (fields 10/11).
+    pub context_receiver_types: Vec<String>,
+    /// `Function.context_parameter` (field 13).
+    pub context_params: Vec<DecodedKotlinParam>,
     pub is_suspend: bool,
     /// `Function.isInline` (flags bit 10): `@InlineOnly` functions have no public JVM forwarder.
     pub is_inline: bool,
@@ -73,17 +79,39 @@ pub struct DecodedKotlinFunction {
     pub is_deprecated: bool,
 }
 
+impl DecodedKotlinFunction {
+    /// Number of extra JVM parameters introduced by context receivers/parameters.
+    ///
+    /// Recent metadata encodes the same context element both as a legacy
+    /// `context_receiver_type` and as a `context_parameter`, so the two views are never
+    /// additive; a declaration uses one syntax or the other.
+    pub fn context_arity(&self) -> usize {
+        self.context_receiver_types.len().max(self.context_params.len())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DecodedKotlinProperty {
     pub name: String,
     pub receiver_type: Option<String>,
     pub return_type: Option<String>,
+    /// `Property.context_receiver_type(_id)` (fields 12/13).
+    pub context_receiver_types: Vec<String>,
+    /// `Property.context_parameter` (field 17).
+    pub context_params: Vec<DecodedKotlinParam>,
     pub is_var: bool,
     pub is_public: bool,
     pub is_protected: bool,
     /// `Property.annotation` (field 14) or `getter_annotation` (field 15) contains
     /// `kotlin.Deprecated` / `java.lang.Deprecated`.
     pub is_deprecated: bool,
+}
+
+impl DecodedKotlinProperty {
+    /// Number of extra JVM parameters introduced by context receivers/parameters.
+    pub fn context_arity(&self) -> usize {
+        self.context_receiver_types.len().max(self.context_params.len())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -669,6 +697,21 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
                         type_table.resolve(tid, strings, &class_tps, 0);
                 }
             }
+            (20, 2) => {
+                if let Some(tb) = read_len_delim(bytes, &mut pos) {
+                    if let Some(ty) = parse_type_proto(tb, strings, &type_table, &class_tps, 0) {
+                        meta.context_receiver_types.push(ty);
+                    }
+                } else {
+                    break;
+                }
+            }
+            (21, 0) => {
+                let tid = read_varint(bytes, &mut pos).unwrap_or(0) as usize;
+                if let Some(ty) = type_table.resolve(tid, strings, &class_tps, 0) {
+                    meta.context_receiver_types.push(ty);
+                }
+            }
             (25, 2) => {
                 if let Some(ab) = read_len_delim(bytes, &mut pos) {
                     if let Some(name) = parse_annotation_id(ab, strings) {
@@ -824,6 +867,9 @@ fn parse_function_proto(
     let mut recv_type: Option<String> = None;
     let mut param_count = 0usize;
     let mut params: Vec<DecodedKotlinParam> = Vec::new();
+    let mut context_receiver_types: Vec<String> = Vec::new();
+    let mut context_receiver_type_ids: Vec<usize> = Vec::new();
+    let mut context_params: Vec<DecodedKotlinParam> = Vec::new();
     let mut is_deprecated = false;
 
     while pos < bytes.len() {
@@ -865,6 +911,19 @@ fn parse_function_proto(
                     params.push(vp);
                 }
             }
+            (10, 2) => {
+                let tb = read_len_delim(bytes, &mut pos)?;
+                if let Some(ty) = parse_type_proto(tb, strings, type_table, &tps, 0) {
+                    context_receiver_types.push(ty);
+                }
+            }
+            (11, 0) => context_receiver_type_ids.push(read_varint(bytes, &mut pos)? as usize),
+            (13, 2) => {
+                let pb = read_len_delim(bytes, &mut pos)?;
+                if let Some(vp) = parse_value_parameter_proto(pb, strings, type_table, &tps) {
+                    context_params.push(vp);
+                }
+            }
             (100, 2) => {
                 let sb = read_len_delim(bytes, &mut pos)?;
                 let (jn, jd) = parse_jvm_method_signature(sb, strings);
@@ -893,6 +952,13 @@ fn parse_function_proto(
     let vis = (flags >> 1) & 0x7;
     let is_public = vis == 3;
     let is_protected = vis == 2;
+    if context_receiver_types.is_empty() {
+        for id in context_receiver_type_ids {
+            if let Some(ty) = type_table.resolve(id, strings, &tps, 0) {
+                context_receiver_types.push(ty);
+            }
+        }
+    }
     Some(DecodedKotlinFunction {
         name,
         jvm_name,
@@ -901,6 +967,8 @@ fn parse_function_proto(
         return_type: ret_type,
         param_count,
         params,
+        context_receiver_types,
+        context_params,
         is_suspend,
         is_inline,
         type_params: tp_names,
@@ -1035,6 +1103,9 @@ fn parse_property_proto(
     let mut name_idx: Option<usize> = None;
     let mut ret_type: Option<String> = None;
     let mut recv_type: Option<String> = None;
+    let mut context_receiver_types: Vec<String> = Vec::new();
+    let mut context_receiver_type_ids: Vec<usize> = Vec::new();
+    let mut context_params: Vec<DecodedKotlinParam> = Vec::new();
     let mut is_deprecated = false;
 
     while pos < bytes.len() {
@@ -1070,6 +1141,19 @@ fn parse_property_proto(
                     recv_type = type_table.resolve(tid, strings, &tps, 0);
                 }
             }
+            (12, 2) => {
+                let tb = read_len_delim(bytes, &mut pos)?;
+                if let Some(ty) = parse_type_proto(tb, strings, type_table, &tps, 0) {
+                    context_receiver_types.push(ty);
+                }
+            }
+            (13, 0) => context_receiver_type_ids.push(read_varint(bytes, &mut pos)? as usize),
+            (17, 2) => {
+                let pb = read_len_delim(bytes, &mut pos)?;
+                if let Some(vp) = parse_value_parameter_proto(pb, strings, type_table, &tps) {
+                    context_params.push(vp);
+                }
+            }
             _ => skip_field(bytes, &mut pos, wire)?,
         }
     }
@@ -1092,10 +1176,19 @@ fn parse_property_proto(
             }
         }
     }
+    if context_receiver_types.is_empty() {
+        for id in context_receiver_type_ids {
+            if let Some(ty) = type_table.resolve(id, strings, &tps, 0) {
+                context_receiver_types.push(ty);
+            }
+        }
+    }
     Some(DecodedKotlinProperty {
         name,
         receiver_type: recv_type,
         return_type: ret_type,
+        context_receiver_types,
+        context_params,
         is_var,
         is_public,
         is_protected,
@@ -2217,6 +2310,74 @@ mod tests {
             Some(&payload[..])
         );
     }
+    #[test]
+    fn decodes_context_receivers_and_context_parameters() {
+        // ProtoBuf.Function fields 10/11 = context_receiver_type(_id), field 13 = context_parameter;
+        // Property fields 12/13/17 and Class fields 20/21 use the same shapes (#463).
+        let strings = vec![
+            "foo".to_string(),
+            "ctx".to_string(),
+            "p".to_string(),
+            "kotlin/String".to_string(),
+            "kotlin/Int".to_string(),
+            "kotlin/Double".to_string(),
+        ];
+        let ty = |idx: u64| {
+            let mut t = Vec::new();
+            push_tag(&mut t, 6, 0);
+            push_varint(&mut t, idx);
+            t
+        };
+        let vp = |name: u64, type_idx: u64| {
+            let mut v = Vec::new();
+            push_tag(&mut v, 2, 0);
+            push_varint(&mut v, name);
+            push_len_delim(&mut v, 3, &ty(type_idx));
+            v
+        };
+
+        let mut fun = Vec::new();
+        push_tag(&mut fun, 2, 0);
+        push_varint(&mut fun, 0); // foo
+        push_len_delim(&mut fun, 10, &ty(3)); // context receiver kotlin.String
+        push_len_delim(&mut fun, 13, &vp(1, 4)); // context parameter ctx: kotlin.Int
+        push_len_delim(&mut fun, 6, &vp(2, 5)); // regular p: kotlin.Double
+        let f = parse_function_proto(
+            &fun,
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+        )
+        .expect("decoded function");
+        assert_eq!(f.context_receiver_types, vec!["kotlin.String"]);
+        assert_eq!(f.context_params.len(), 1);
+        assert_eq!(f.context_params[0].name, "ctx");
+        assert_eq!(f.context_params[0].ty.as_deref(), Some("kotlin.Int"));
+        assert_eq!(f.context_arity(), 1); // the receiver/parameter views mirror one element
+        assert_eq!(f.param_count, 1);
+
+        let mut prop = Vec::new();
+        push_tag(&mut prop, 2, 0);
+        push_varint(&mut prop, 0); // foo
+        push_len_delim(&mut prop, 12, &ty(3));
+        push_len_delim(&mut prop, 17, &vp(1, 4));
+        let p = parse_property_proto(
+            &prop,
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+        )
+        .expect("decoded property");
+        assert_eq!(p.context_receiver_types, vec!["kotlin.String"]);
+        assert_eq!(p.context_arity(), 1);
+
+        let mut class_proto = Vec::new();
+        push_len_delim(&mut class_proto, 20, &ty(3));
+        let mut meta = DecodedKotlinClassMeta::default();
+        parse_class_proto(&class_proto, &strings, &mut meta);
+        assert_eq!(meta.context_receiver_types, vec!["kotlin.String"]);
+    }
+
     #[test]
     fn normalizes_plain_suspend_function_types() {
         // Every suspend function type is desugared to `FunctionN<..., Continuation<T>, Any?>`

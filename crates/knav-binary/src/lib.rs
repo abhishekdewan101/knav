@@ -2491,6 +2491,12 @@ fn finalize_classes_recording(
                     params.truncate(comp_idx);
                 }
             }
+            // Context receivers/parameters are implicit at Kotlin call sites; the JVM
+            // passes them first, so drop them before receiver/parameter alignment.
+            let context_arity = kt_info.map_or(0, |k| k.context_arity());
+            for _ in 0..context_arity.min(params.len()) {
+                params.remove(0);
+            }
             // When Kotlin metadata marks an extension function (static OR member), params[0] in JVM bytecode IS the receiver
             let jvm_first_param = params.first().cloned();
             if receiver_type.is_some() && !params.is_empty() {
@@ -2656,7 +2662,9 @@ fn finalize_classes_recording(
                     continue;
                 }
                 let jvm_name = kf.jvm_name.as_deref().unwrap_or(&kf.name);
-                let expected_arity = kf.param_count + usize::from(kf.receiver_type.is_some());
+                let expected_arity = kf.param_count
+                    + usize::from(kf.receiver_type.is_some())
+                    + kf.context_arity();
                 let jvm_method = parsed.methods.iter().find(|m| {
                     if m.name != jvm_name && strip_kotlin_mangle(&m.name) != kf.name {
                         return false;
@@ -3187,9 +3195,10 @@ fn kotlin_overload_score_with(
     };
 
     let has_recv = f.receiver_type.is_some();
-    let expected_jvm = f.param_count + usize::from(has_recv);
+    let context_arity = f.context_arity();
+    let expected_jvm = f.param_count + usize::from(has_recv) + context_arity;
     let arity_diff = expected_jvm.abs_diff(user_jvm_params);
-    let recv_rank: u8 = match (&f.receiver_type, jvm_params.first()) {
+    let recv_rank: u8 = match (&f.receiver_type, jvm_params.get(context_arity)) {
         (Some(rt), Some(fp)) => {
             if kotlin_recv_matches_jvm_param(rt, fp, value_classes, looked_up) {
                 0
@@ -3202,7 +3211,7 @@ fn kotlin_overload_score_with(
         (None, _) => 2,
         _ => 4,
     };
-    let offset = usize::from(has_recv);
+    let offset = context_arity + usize::from(has_recv);
     let jvm_val_params = &jvm_params[offset.min(user_jvm_params)..user_jvm_params];
     let param_mismatches: usize = f
         .params
@@ -4874,6 +4883,8 @@ mod tests {
                     is_vararg: false,
                 })
                 .collect(),
+            context_receiver_types: Vec::new(),
+            context_params: Vec::new(),
             is_suspend: false,
             is_inline: false,
             type_params: Vec::new(),
@@ -6716,6 +6727,20 @@ mod tests {
                 .as_deref()
                 .map_or(false, |r| r.contains("Iterable"))),
             "expected Iterable.forEach in kotlin-stdlib FileFacade"
+        );
+
+        // #463: `contextOf()` has a context receiver, so its JVM arity is 1 while its metadata
+        // parameter count is 0. It must not be dropped by the materialization arity check.
+        let context_of = idx.lookup_facade_member("kotlin", "contextOf");
+        assert!(
+            context_of
+                .iter()
+                .any(|(_, m)| !m.return_type.is_empty() && m.param_types().is_empty()),
+            "expected contextOf from kotlin-stdlib @Metadata, got {:?}",
+            context_of
+                .iter()
+                .map(|(_, m)| (&m.return_type, m.param_types()))
+                .collect::<Vec<_>>()
         );
 
         // Public *synthetic* generic methods (inline/reified) must not be dropped: the facade
