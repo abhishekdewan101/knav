@@ -768,6 +768,17 @@ fn resolve_named_arg_target(
     None
 }
 
+fn is_interface_target(idx: &WorkspaceIndex, target: &ResolvedTarget) -> bool {
+    match target {
+        ResolvedTarget::WorkspaceDecl(d) => idx.decl(*d).kind == DeclKind::Interface,
+        ResolvedTarget::BinarySymbol { fqn, .. } => idx
+            .binary
+            .lookup_fqn(fqn)
+            .is_some_and(|c| c.kind == knav_binary::BinaryClassKind::Interface),
+        _ => false,
+    }
+}
+
 /// #372: `: super(name = ...)` always delegates to the superclass constructor, never to an
 /// interface, even when the supertype list puts an interface first (so the extractor's
 /// `callee_hint` names the interface). Retry every non-interface supertype of the enclosing
@@ -1735,6 +1746,25 @@ fn bound_type_components(src: &str, start: usize, limit: usize) -> Vec<String> {
     out
 }
 
+fn workspace_type_decl_by_fqn(
+    idx: &WorkspaceIndex,
+    from_file: FileId,
+    from_enclosing: Option<u32>,
+    fqn: &str,
+) -> Option<DeclId> {
+    let decls = idx.fqn_to_decls.get(fqn)?;
+    let visible: Vec<DeclId> = decls
+        .iter()
+        .copied()
+        .filter(|&d| {
+            idx.decl(d).kind.is_type()
+                && is_decl_visible_from(idx, from_file, from_enclosing, d)
+                && enclosing_containers_visible_from(idx, from_file, from_enclosing, d)
+        })
+        .collect();
+    pick_best_decl(idx, from_file, &visible, None, &[])
+}
+
 fn resolve_fqn_target(
     idx: &WorkspaceIndex,
     from_file: FileId,
@@ -1770,6 +1800,29 @@ fn resolve_fqn_target(
     // rather than a declaration (#163).
     if let Some(fid) = facade_file_by_fqn(idx, from_file, fqn) {
         return Some(ResolvedTarget::FileFacade { file: fid });
+    }
+    // A workspace owner named through its class name: `import pkg.Cls.cmember` for a companion
+    // member, or `pkg.Cls.Helper` for a companion-nested type (the indexed FQN is
+    // `pkg.Cls.Companion.*`). The binary fallback below only descends into binary owners (#459).
+    if let Some((owner_or_pkg, member)) = fqn.rsplit_once('.') {
+        if let Some(owner) = workspace_type_decl_by_fqn(idx, from_file, from_enclosing, owner_or_pkg)
+        {
+            if let Some(target) = lookup_member_in_workspace_type_ex(
+                idx,
+                from_file,
+                from_enclosing,
+                owner,
+                member,
+                arg_count,
+                arg_hints,
+                None,
+                ResolveMode::Strict,
+                true,
+                true,
+            ) {
+                return Some(ResolvedTarget::WorkspaceDecl(target));
+            }
+        }
     }
     if types_only {
         return None;
@@ -2565,6 +2618,25 @@ fn resolve_unqualified_expr_inner(
         if let Some(td) = enclosing_labeled_type_decl(idx, file_id, occ.enclosing_decl, label) {
             return Some(ResolvedTarget::WorkspaceDecl(td));
         }
+        // Bare `this@parZip` inside `parZip { ... }`: the label is the lambda's implicit label
+        // (its callee name), so resolve to that lambda's receiver type (#459).
+        if let Some(recv) = enclosing_labeled_lambda_receiver_types(
+            idx,
+            file_id,
+            occ.enclosing_decl,
+            occ.span.start_byte,
+            mode,
+            label,
+        )
+        .into_iter()
+        .next()
+        {
+            if let Some(target) =
+                resolve_type_target_with_mode(idx, file_id, &recv.base, occ.enclosing_decl, mode)
+            {
+                return Some(target);
+            }
+        }
     }
 
     // `this(...)` / `super(...)` constructor delegation (#114).
@@ -2574,12 +2646,18 @@ fn resolve_unqualified_expr_inner(
                 return Some(ResolvedTarget::WorkspaceDecl(enc));
             }
             let d = idx.decl(enc);
-            if let Some(sup) = d.supertypes.first() {
-                if let Some(t) =
+            // `super(...)` always delegates to the superclass constructor: skip interface
+            // supertypes even when one is listed first (#459).
+            for sup in &d.supertypes {
+                let Some(t) =
                     resolve_type_target_with_mode(idx, file_id, sup, d.parent_idx, mode)
-                {
-                    return Some(t);
+                else {
+                    continue;
+                };
+                if is_interface_target(idx, &t) {
+                    continue;
                 }
+                return Some(t);
             }
         }
     }
@@ -4670,8 +4748,20 @@ fn infer_root_segment_type(
                 ));
             }
         }
-        let sup = enc_d.supertypes.first()?;
-        return Some((TypeExpr::parse(sup), false));
+        // Skip interface supertypes: `super` never names an interface (#459).
+        let mut fallback = None;
+        for sup in &enc_d.supertypes {
+            let ty = TypeExpr::parse(sup);
+            if fallback.is_none() {
+                fallback = Some(ty.clone());
+            }
+            match resolve_type_target_with_mode(idx, file_id, &ty.base, enc_d.parent_idx, mode) {
+                Some(t) if is_interface_target(idx, &t) => continue,
+                Some(_) => return Some((ty, false)),
+                None => return Some((ty, false)),
+            }
+        }
+        return fallback.map(|ty| (ty, false));
     }
     if let Some(inner) = seg.strip_prefix("super<").and_then(|s| s.strip_suffix('>')) {
         return Some((TypeExpr::parse(inner), false));

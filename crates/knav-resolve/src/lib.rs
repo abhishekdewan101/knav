@@ -6384,6 +6384,177 @@ fun String.ext() { println(this@ext) }
         }
     }
 
+    /// #459 (1): a bare `this@<lambdaLabel>` resolves to the lambda receiver type, like the
+    /// qualified `this@parZip.member` form already does.
+    #[test]
+    fn bare_this_at_lambda_label_resolves_to_receiver_type() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Scope { fun launch() {} }
+
+fun parZip(block: Scope.() -> Unit) { block(Scope()) }
+
+fun use() {
+    parZip {
+        this@parZip.launch()
+        val s = this@parZip
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "this@parZip",
+            Some(knav_syntax::OccKind::SimpleRef),
+            None,
+            1,
+            ResolveMode::Strict,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Scope")
+            }
+            other => panic!("bare this@parZip unresolved: {other:?}"),
+        }
+    }
+
+    /// #459 (2): `super` skips interface supertypes (both the constructor delegation and the
+    /// receiver-inference path).
+    #[test]
+    fn super_skips_interface_supertypes() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+interface Marker
+
+open class Base(val n: Int)
+
+class Sub : Marker, Base(1) {
+    constructor() : super(2)
+    fun get(): Int = super.n
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "super",
+            Some(knav_syntax::OccKind::Call),
+            None,
+            0,
+            ResolveMode::Strict,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Base")
+            }
+            other => panic!("super delegation unresolved: {other:?}"),
+        }
+        match resolve_occ(
+            &idx,
+            fid,
+            "n",
+            Some(knav_syntax::OccKind::MemberAccess),
+            Some("super"),
+            0,
+            ResolveMode::Strict,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Base.n")
+            }
+            other => panic!("super.n unresolved: {other:?}"),
+        }
+    }
+
+    /// #459 (3): an import naming a companion member or a companion-nested type through the
+    /// class name (`import pkg.Cls.member`) resolves for workspace owners.
+    #[test]
+    fn import_through_workspace_class_name_resolves_companion_members() {
+        let (_tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/probe/Cls.kt",
+                r#"package probe
+
+class Cls {
+    companion object {
+        const val cmember = 1
+        class Helper
+    }
+}
+"#,
+            ),
+            (
+                "app/src/main/kotlin/use/Use.kt",
+                r#"package use
+
+import probe.Cls
+import probe.Cls.cmember
+import probe.Cls.Helper
+
+fun f(): Int = cmember
+
+fun g(h: Cls.Helper) {}
+"#,
+            ),
+        ]);
+        let fid = idx
+            .path_to_file
+            .iter()
+            .find(|(p, _)| p.to_string_lossy().ends_with("Use.kt"))
+            .map(|(_, id)| *id)
+            .unwrap();
+        match resolve_occ(
+            &idx,
+            fid,
+            "cmember",
+            Some(knav_syntax::OccKind::ImportRef),
+            None,
+            0,
+            ResolveMode::Strict,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "probe.Cls.Companion.cmember")
+            }
+            other => panic!("companion member import unresolved: {other:?}"),
+        }
+        match resolve_occ(
+            &idx,
+            fid,
+            "Helper",
+            Some(knav_syntax::OccKind::ImportRef),
+            None,
+            0,
+            ResolveMode::Strict,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "probe.Cls.Companion.Helper")
+            }
+            other => panic!("companion nested type import unresolved: {other:?}"),
+        }
+        match resolve_occ(
+            &idx,
+            fid,
+            "Helper",
+            Some(knav_syntax::OccKind::TypeRef),
+            Some("Cls"),
+            0,
+            ResolveMode::Strict,
+        ) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "probe.Cls.Companion.Helper")
+            }
+            other => panic!("companion nested type in type position unresolved: {other:?}"),
+        }
+    }
+
     /// #165: `this@Label` occurrences belong to the references of the labeled type/extension,
     /// and rename rewrites ONLY the label suffix (never the `this@` prefix).
     #[test]
