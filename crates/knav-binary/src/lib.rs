@@ -3907,6 +3907,27 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         ),
     ];
 
+    let char_sequence_members = vec![
+        mk_mem("length", false, "Int"),
+        mk_mem_params("get", "Char", &[("index", "Int")]),
+        mk_mem_params(
+            "subSequence",
+            "CharSequence",
+            &[("startIndex", "Int"), ("endIndex", "Int")],
+        ),
+    ];
+
+    let range_members = |elem: &str| {
+        vec![
+            mk_mem("first", false, elem),
+            mk_mem("last", false, elem),
+            mk_mem("step", false, "Int"),
+            mk_mem_params("contains", "Boolean", &[("value", elem)]),
+            mk_mem("isEmpty", true, "Boolean"),
+            mk_mem("iterator", true, &format!("Iterator<{elem}")),
+        ]
+    };
+
     let mk_static_mem = |name: &str, is_method: bool, ret: &str| {
         BinaryMember::new(
             name,
@@ -4006,9 +4027,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         let range = match ty {
             "Long" => Some("LongRange"),
             "ULong" => Some("ULongRange"),
-            "UByte" => Some("UByteRange"),
-            "UShort" => Some("UShortRange"),
-            "UInt" => Some("UIntRange"),
+            "UByte" | "UShort" | "UInt" => Some("UIntRange"),
             "Byte" | "Short" | "Int" => Some("IntRange"),
             _ => None,
         };
@@ -4133,7 +4152,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             "kotlin",
             "CharSequence",
             BinaryClassKind::Interface,
-            string_members.clone(),
+            char_sequence_members,
         ),
         mk_class_ext(
             "kotlin",
@@ -4142,6 +4161,36 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             None,
             &["kotlin.CharSequence", "kotlin.Comparable"],
             string_members,
+        ),
+        mk_class(
+            "kotlin.ranges",
+            "IntRange",
+            BinaryClassKind::Class,
+            range_members("Int"),
+        ),
+        mk_class(
+            "kotlin.ranges",
+            "LongRange",
+            BinaryClassKind::Class,
+            range_members("Long"),
+        ),
+        mk_class(
+            "kotlin.ranges",
+            "CharRange",
+            BinaryClassKind::Class,
+            range_members("Char"),
+        ),
+        mk_class(
+            "kotlin.ranges",
+            "UIntRange",
+            BinaryClassKind::Class,
+            range_members("UInt"),
+        ),
+        mk_class(
+            "kotlin.ranges",
+            "ULongRange",
+            BinaryClassKind::Class,
+            range_members("ULong"),
         ),
         mk_class(
             "kotlin",
@@ -5157,6 +5206,84 @@ mod tests {
         assert_eq!(compare.param_types().len(), 1);
         assert_eq!(&*compare.param_types()[0], "T");
         assert_eq!(comparable.type_params, vec!["T".to_string()]);
+    }
+
+    #[test]
+    fn numeric_range_types_are_declared() {
+        // #436: `rangeTo` must not return classes that the builtin table never declares.
+        let idx = BinaryIndex::build(&[], None, None);
+        for (ty, range) in [
+            ("Int", "IntRange"),
+            ("Long", "LongRange"),
+            ("Char", "CharRange"),
+            ("UInt", "UIntRange"),
+            ("ULong", "ULongRange"),
+            ("UByte", "UIntRange"),
+            ("UShort", "UIntRange"),
+        ] {
+            let member = idx
+                .lookup_fqn(&format!("kotlin.{ty}"))
+                .unwrap()
+                .members
+                .iter()
+                .find(|m| &*m.name == "rangeTo")
+                .unwrap_or_else(|| panic!("kotlin.{ty}.rangeTo missing"));
+            assert_eq!(member.return_type.as_ref(), range, "kotlin.{ty}.rangeTo");
+        }
+        for (range, elem) in [
+            ("IntRange", "Int"),
+            ("LongRange", "Long"),
+            ("CharRange", "Char"),
+            ("UIntRange", "UInt"),
+            ("ULongRange", "ULong"),
+        ] {
+            let cls = idx
+                .lookup_fqn(&format!("kotlin.ranges.{range}"))
+                .unwrap_or_else(|| panic!("kotlin.ranges.{range} missing"));
+            for name in ["first", "last", "step", "contains", "iterator"] {
+                assert!(
+                    cls.members.iter().any(|m| &*m.name == name),
+                    "kotlin.ranges.{range}.{name} missing"
+                );
+            }
+            assert_eq!(
+                cls.members
+                    .iter()
+                    .find(|m| &*m.name == "first")
+                    .unwrap()
+                    .return_type
+                    .as_ref(),
+                elem
+            );
+        }
+        assert!(idx.lookup_fqn("kotlin.ranges.UByteRange").is_none());
+        assert!(idx.lookup_fqn("kotlin.ranges.UShortRange").is_none());
+    }
+
+    #[test]
+    fn char_sequence_declares_only_its_own_members() {
+        // #436: CharSequence is not String; it has no plus/compareTo/format.
+        let idx = BinaryIndex::build(&[], None, None);
+        let cs = idx.lookup_fqn("kotlin.CharSequence").unwrap();
+        for name in ["length", "get", "subSequence"] {
+            assert!(
+                cs.members.iter().any(|m| &*m.name == name),
+                "kotlin.CharSequence.{name} missing"
+            );
+        }
+        for name in ["plus", "compareTo", "format"] {
+            assert!(
+                !cs.members.iter().any(|m| &*m.name == name),
+                "kotlin.CharSequence must not declare {name}"
+            );
+        }
+        let string = idx.lookup_fqn("kotlin.String").unwrap();
+        for name in ["plus", "compareTo", "format"] {
+            assert!(
+                string.members.iter().any(|m| &*m.name == name),
+                "kotlin.String.{name} missing"
+            );
+        }
     }
 
     #[test]
