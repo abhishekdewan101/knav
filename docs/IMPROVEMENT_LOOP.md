@@ -451,3 +451,20 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   corpus repo improved (metro +0.50, arrow +0.44, coil +0.42, circuit +0.41, NIA +0.12 -> 87.83).
   Gate + 12/12 corpus green. Baselines not yet re-recorded (the monotone re-record was aborted);
   the ratchet passes on the old baselines anyway.
+
+- 2026-12-11 (iteration 53 DONE, improvements-v53): fresh 4-area sweep (references/rename,
+  Gradle/Bazel discovery, binary metadata, Android resources) filed #373-#380. Wave 1 merged
+  #373-#378: constructor parameter identity (named args bound to the primary ctor; ctor params
+  unified with the owner type's), implicit `return@label` ownership, Android XML rename spans
+  from the open-buffer overlay + `getIdentifier` UTF-8 panic, interpolated Gradle includes +
+  catalog alias/rich-version parsing, Bazel test-dir pruning + filegroup `srcs`, metadata JAR
+  name filter + one `@Metadata` decode + cross-JAR value classes + JVM `@Deprecated` + JAR cache
+  validity + sources refresh. The gate then exposed a PRE-EXISTING 35x resolution regression
+  (#381, bisected to 35d73c6 / #369: `trailing_lambda_hint` re-read the caller file on every
+  pick) and a warm-start regression from the value-class first pass (783 ms vs 187 ms; the
+  per-JAR hash reconciliation loop was O(n^2) - 20 rounds / 459 ms). Both fixed: NIA stats
+  2 s, warm index 187 ms. Wave 2 also merged #380 (cross-module XML namespaces), #379 (resource
+  watchers, Android res cache version, ViewBinding qualifier order), #382 (Tier-1 BuildConfig
+  types, streamed import scan). Gate + 12/12 corpus green; NIA 87.83, every corpus repo up or
+  flat (metro 86.01, arrow 84.91, coil 94.75, ddg 88.59, thunderbird 89.00, ...). Baselines
+  re-recorded.
