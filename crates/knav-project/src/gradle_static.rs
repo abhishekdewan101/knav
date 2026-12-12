@@ -2784,13 +2784,53 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
         };
 
         // Pass 1: collect all `[versions]` first so section order never breaks `version.ref`!
+        // Entries may be simple strings, rich inline tables (`foo = { strictly = "1.0" }`), or
+        // multi-line tables, so accumulate until braces balance just like `[libraries]`.
+        let toml_lines: Vec<&str> = text.lines().collect();
+        let flush_version = |entry: &str,
+                                 line_no: usize,
+                                 entries: &mut Vec<(Section, String, u32, u32, u32)>,
+                                 cat: &mut VersionCatalog| {
+            let Some((lhs, rhs)) = entry.split_once('=') else {
+                return;
+            };
+            let alias = lhs.trim();
+            let rhs = rhs.trim();
+            let value = if let Some(cap) = re_kv.captures(entry) {
+                Some(cap[2].to_string())
+            } else {
+                re_inline_pref
+                    .captures(rhs)
+                    .map(|c| c[1].to_string())
+                    .or_else(|| re_inline_ver.captures(rhs).map(|c| c[1].to_string()))
+                    .or_else(|| re_req_ver.captures(rhs).map(|c| c[1].to_string()))
+            };
+            if let Some(value) = value {
+                record_key(
+                    entries,
+                    Section::Versions,
+                    alias,
+                    line_no,
+                    toml_lines.get(line_no).copied().unwrap_or(""),
+                    &line_offsets,
+                );
+                cat.versions.insert(alias.to_string(), value);
+            }
+        };
         let mut section = Section::None;
+        let mut v_accum = String::new();
+        let mut v_accum_line = 0usize;
+        let mut v_open_braces = 0i32;
         for (line_no, line) in text.lines().enumerate() {
             let trimmed = strip_toml_comment(line).trim();
             if trimmed.is_empty() {
                 continue;
             }
-            if trimmed.starts_with('[') {
+            if v_open_braces == 0 && trimmed.starts_with('[') {
+                if !v_accum.is_empty() {
+                    flush_version(&v_accum, v_accum_line, &mut raw_entries, &mut cat);
+                    v_accum.clear();
+                }
                 section = match trimmed {
                     "[versions]" => Section::Versions,
                     "[libraries]" => Section::Libraries,
@@ -2822,31 +2862,22 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
                 continue;
             }
             if section == Section::Versions {
-                if let Some(cap) = re_kv.captures(trimmed) {
-                    record_key(
-                        &mut raw_entries,
-                        Section::Versions,
-                        &cap[1],
-                        line_no,
-                        line,
-                        &line_offsets,
-                    );
-                    cat.versions.insert(cap[1].to_string(), cap[2].to_string());
-                } else if let Some((lhs, rhs)) = trimmed.split_once('=') {
-                    if let Some(rc) = re_req_ver.captures(rhs) {
-                        record_key(
-                            &mut raw_entries,
-                            Section::Versions,
-                            lhs.trim(),
-                            line_no,
-                            line,
-                            &line_offsets,
-                        );
-                        cat.versions
-                            .insert(lhs.trim().to_string(), rc[1].to_string());
-                    }
+                if v_accum.is_empty() {
+                    v_accum_line = line_no;
+                } else {
+                    v_accum.push(' ');
+                }
+                v_accum.push_str(trimmed);
+                v_open_braces += brace_delta(trimmed);
+                if v_open_braces <= 0 {
+                    v_open_braces = 0;
+                    flush_version(&v_accum, v_accum_line, &mut raw_entries, &mut cat);
+                    v_accum.clear();
                 }
             }
+        }
+        if !v_accum.is_empty() {
+            flush_version(&v_accum, v_accum_line, &mut raw_entries, &mut cat);
         }
 
         // Pass 2: collect `[libraries]` and `[bundles]` (handling multi-line arrays/tables)
@@ -3108,6 +3139,42 @@ fn strip_toml_comment(line: &str) -> &str {
         }
     }
     line
+}
+
+/// Net `{`/`}` count of a TOML line, ignoring braces inside quoted strings.
+fn brace_delta(line: &str) -> i32 {
+    let mut delta = 0i32;
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for ch in line.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '{' => delta += 1,
+            '}' => delta -= 1,
+            _ => {}
+        }
+    }
+    delta
 }
 
 fn normalize_gradle_path(s: &str) -> String {
@@ -4293,6 +4360,49 @@ feature = { id = 'com.ex.feature' }
             cat.plugins.get("feature").map(|s| s.as_str()),
             Some("com.ex.feature")
         );
+    }
+
+    #[test]
+    fn version_catalog_versions_support_inline_and_multiline_tables() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::write(
+            root.join("gradle/libs.versions.toml"),
+            r#"[versions]
+foo = { strictly = "1.0" }
+bar = {
+    prefer = "2.0"
+}
+baz = { require = "3.0" }
+
+[libraries]
+libfoo = { module = "com.ex:foo", version.ref = "foo" }
+libbar = { module = "com.ex:bar", version.ref = "bar" }
+"#,
+        )
+        .unwrap();
+
+        let cat = parse_version_catalogs(root);
+        assert_eq!(cat.versions.get("foo").map(String::as_str), Some("1.0"));
+        assert_eq!(cat.versions.get("bar").map(String::as_str), Some("2.0"));
+        assert_eq!(cat.versions.get("baz").map(String::as_str), Some("3.0"));
+        assert!(!cat.versions.contains_key("strictly"));
+        assert!(!cat.versions.contains_key("prefer"));
+        assert_eq!(cat.libraries.get("libfoo").unwrap().2.as_deref(), Some("1.0"));
+        assert_eq!(cat.libraries.get("libbar").unwrap().2.as_deref(), Some("2.0"));
+
+        let model = cat.models.iter().find(|m| m.name == "libs").unwrap();
+        let has_path = |path: &[&str]| {
+            model
+                .entries
+                .iter()
+                .any(|e| e.path == path.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
+        assert!(has_path(&["versions", "foo"]));
+        assert!(has_path(&["versions", "bar"]));
+        assert!(!has_path(&["versions", "strictly"]));
+        assert!(!has_path(&["versions", "prefer"]));
     }
 
     #[test]
