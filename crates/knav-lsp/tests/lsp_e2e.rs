@@ -502,3 +502,47 @@ fn e2e_document_symbol_shape_follows_client_hierarchy_capability() {
         "hierarchical response must nest fetchFeed under FeedRepo: {repo:?}"
     );
 }
+
+/// #383: resolving a request against a file the client never opened must not leave a text
+/// overlay behind, or the watched-file handler would ignore every later change.
+#[test]
+fn e2e_unopened_file_request_does_not_block_watched_changes() {
+    let (tmp, mut engine) = setup_e2e_workspace();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let path = root.join("feature/feed/src/main/kotlin/com/app/feed/Watched.kt");
+    let old = "package com.app.feed\nclass Watched { val first = 1 }\n";
+    std::fs::write(&path, old).unwrap();
+    let uri = path_to_uri(&path).unwrap();
+
+    // A request for a file that was not indexed at startup materializes it on demand.
+    engine.handle_definition(GotoDefinitionParams {
+        text_document_position_params: TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            position: Position::new(1, 6),
+        },
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    });
+    let fid = engine.index.file_id_for_path(&path).expect("indexed on demand");
+    assert_eq!(engine.index.file_text(fid).unwrap().as_ref(), old);
+    assert!(
+        !engine.index.text_overlays.contains_key(&fid),
+        "a document the client never opened must not keep a text overlay"
+    );
+
+    let new = "package com.app.feed\nclass Watched { val second = 2 }\n";
+    std::fs::write(&path, new).unwrap();
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri,
+            typ: FileChangeType::CHANGED,
+        }],
+    });
+
+    let fid = engine.index.file_id_for_path(&path).unwrap();
+    assert_eq!(
+        engine.index.file_text(fid).unwrap().as_ref(),
+        new,
+        "a watched CHANGED event must re-index the file"
+    );
+}

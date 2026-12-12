@@ -1743,7 +1743,13 @@ impl WorkspaceIndex {
         retain_summary_symbols(&new_summary);
         let is_external = self.is_external_path(&canon);
 
-        let (file_id, tables_already_current) = if let Some(&fid) = self.path_to_file.get(&canon) {
+        // Startup discovery inserts the walked (possibly symlinked) path while edits arrive
+        // canonicalized: accept the raw key too so one file never gets two FileIds.
+        let (file_id, tables_already_current) = if let Some(&fid) = self
+            .path_to_file
+            .get(&canon)
+            .or_else(|| self.path_to_file.get(path))
+        {
             let old = &self.files[fid.0 as usize];
             let reusable = !old.is_external
                 && !is_external
@@ -2222,7 +2228,11 @@ impl WorkspaceIndex {
         // range alone fills the limit and its worst score still beats that bound, the
         // answer is exactly the prefix range and the rest of the workspace can be skipped.
         if !q_bytes.is_empty() {
-            let max_fuzzy = 200 + 5 * q_bytes.len() as i32;
+            // A substring match at offset 1 scores `500 - 2 - candidate_len`, i.e. at most
+            // `497 - query_len` (offset 1 forces at least one extra candidate byte). The
+            // subsequence-only bound is `200 + 5 * query_len`; the fast path may only skip
+            // the full scan when the prefix range's worst score beats both.
+            let max_fuzzy = (497 - q_bytes.len() as i32).max(200 + 5 * q_bytes.len() as i32);
             let mut prefix_heap = SymbolHeap::new();
             let mut prefix_count = 0usize;
             let mut prefix_min = i32::MAX;
@@ -3046,11 +3056,11 @@ fn parse_all_files(
         }
         misses.push((idx, stamp));
     }
-    // Entries that were never reused (changed or deleted files) were deserialized, so they
-    // own interned symbols just like a parsed summary: release them before dropping (#223).
-    for (_, leftover) in cached {
-        release_summary_symbols(&leftover.summary);
-    }
+    // Entries that were never reused (changed or deleted files) were deserialized but never
+    // retained in an index. Interning does not take a reference, so releasing them would
+    // decrement counts owned by live summaries that share a name (and recycle their slots).
+    // Dropping is safe: unowned interned names stay valid for the process lifetime (#223).
+    drop(cached);
 
     // 3. Parse only cache misses in parallel.
     let parsed_misses: Vec<(usize, Option<ParsedWorkItem>)> = misses
@@ -3255,10 +3265,9 @@ fn load_file_cache(cache_dir: &Path) -> Vec<CachedFileEntry> {
         return Vec::new();
     };
     if !rest.is_empty() {
-        // Decoded but unusable: release the interned symbols before dropping the summaries.
-        for entry in &entries {
-            release_summary_symbols(&entry.summary);
-        }
+        // Decoded but unusable. These summaries were never retained, so releasing them would
+        // steal references from live summaries sharing a name; just drop them (#223).
+        drop(entries);
         return Vec::new();
     }
     entries
@@ -3943,6 +3952,83 @@ mod tests {
         assert_summary_eq(&incremental, &fresh, fid);
     }
 
+    /// #383: a >300-char prefix match scores below the substring bound, so the prefix fast
+    /// path must not return early and hide a short name containing the query.
+    #[test]
+    fn workspace_symbol_search_prefix_fast_path_keeps_substring_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let query = "zq383";
+        let long = format!("{query}{}", "A".repeat(320));
+        let short = format!("X{query}");
+        fs::write(
+            src.join("A.kt"),
+            format!("package com.example\nclass {long}\nclass {short}\n"),
+        )
+        .unwrap();
+
+        let index = WorkspaceIndex::build_from_model(
+            single_module_model(&root, &src),
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let best = index.search_symbols(query, 1);
+        assert_eq!(best.len(), 1);
+        assert_eq!(
+            index.decl(best[0].0).name,
+            short,
+            "the substring match outranks the long prefix match"
+        );
+    }
+
+    /// #383: startup discovery keeps the walked (symlinked) path while edits arrive
+    /// canonicalized; both must map to one FileId instead of duplicating postings.
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_source_dir_update_reuses_the_existing_file_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let real = root.join("real/main/kotlin");
+        fs::create_dir_all(&real).unwrap();
+        let file = real.join("A.kt");
+        fs::write(&file, "package com.example\nclass A\n").unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(root.join("real"), &link).unwrap();
+        let src = link.join("main/kotlin");
+
+        let mut index = WorkspaceIndex::build_from_model(
+            single_module_model(&root, &src),
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(index.files.len(), 1);
+
+        index
+            .update_file(&src.join("A.kt"), "package com.example\nclass A { fun f() {} }\n")
+            .unwrap();
+        assert_eq!(
+            index.files.len(),
+            1,
+            "a symlinked source path must not create a second FileId"
+        );
+        assert_eq!(
+            index.name_to_decls["A"].len(),
+            1,
+            "postings must not double"
+        );
+    }
+
     #[test]
     fn workspace_symbol_search_survives_incremental_updates() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4467,23 +4553,45 @@ mod tests {
         assert_symbols_reclaimed(prefix);
     }
 
-    /// #223: summaries decoded before a later rejection (trailing bytes) must release their
-    /// interned symbols instead of leaking them for the rest of the session.
+    /// #383: a discarded cache payload was never retained in an index, so releasing it must
+    /// not steal the symbol references owned by a live index that shares a name.
     #[test]
-    fn workspace_cache_releases_decoded_then_discarded_summaries() {
+    fn workspace_cache_discard_keeps_live_owners_symbols() {
         let tmp = tempfile::tempdir().unwrap();
-        let cache_dir = tmp.path().join(".knav/cache");
-        fs::create_dir_all(&cache_dir).unwrap();
-        let src = tmp.path().join("B.kt");
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
         let prefix = "zq223tail";
-        let content = format!("package com.example\nclass {prefix}Gamma(val {prefix}Delta: Int)\n");
-        fs::write(&src, &content).unwrap();
-        let summary = parse_file(&src, &content).unwrap();
+        fs::write(
+            src.join("Live.kt"),
+            format!("package com.example\nclass {prefix}Gamma\n"),
+        )
+        .unwrap();
 
+        let model = single_module_model(&root, &src);
+        let live = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(knav_syntax::file_owned_symbol_count_with_prefix(prefix), 1);
+
+        // A cache entry sharing that name, followed by trailing bytes so it is discarded.
+        let cache_dir = root.join(".knav/cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let cached_path = root.join("Deleted.kt");
+        let content = format!("package com.example\nclass {prefix}Gamma\n");
+        fs::write(&cached_path, &content).unwrap();
+        let summary = parse_file(&cached_path, &content).unwrap();
+        // Never release `summary`: it was never retained and shares the live name.
         let current = WorkspaceFileCacheRef {
             format_version: WORKSPACE_CACHE_VERSION,
             entries: vec![CachedFileEntryRef {
-                path: &src,
+                path: &cached_path,
                 size: content.len() as u64,
                 mtime_secs: 0,
                 mtime_nanos: 0,
@@ -4497,17 +4605,22 @@ mod tests {
         let mut bytes = postcard::to_allocvec(&current).unwrap();
         bytes.extend_from_slice(&[0xde, 0xad]);
         drop(current);
-        release_summary_symbols(&summary);
         drop(summary);
-        assert_symbols_reclaimed(prefix);
-
         fs::write(cache_dir.join("workspace_files.bin"), bytes).unwrap();
+
         assert!(load_file_cache(&cache_dir).is_empty());
+        assert_eq!(
+            knav_syntax::file_owned_symbol_count_with_prefix(prefix),
+            1,
+            "discarding a never-retained summary must leave the live owner intact"
+        );
+        drop(live);
         assert_symbols_reclaimed(prefix);
     }
 
     /// #223: cached entries for files that no longer exist are decoded and then dropped by
-    /// `parse_all_files`; they must release their symbols too.
+    /// `parse_all_files`. They were never retained, so dropping them must not release the
+    /// symbols a live index still owns.
     #[test]
     fn workspace_cache_releases_unused_entries() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4530,16 +4643,22 @@ mod tests {
         };
         let first = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
         assert_eq!(first.last_stats.parsed_fresh, 1);
-        drop(first);
-        assert_symbols_reclaimed(prefix);
+        let owned = knav_syntax::file_owned_symbol_count_with_prefix(prefix);
+        assert!(owned > 0);
 
         // Remove the cached file and add another one so the cache is loaded but the entry
-        // for `Gone.kt` is never used.
+        // for `Gone.kt` is never used while `first` still owns the shared names.
         fs::remove_file(&gone).unwrap();
         fs::write(src.join("Kept.kt"), "package com.example\nclass Kept\n").unwrap();
         let second = WorkspaceIndex::build_from_model(model, opts).unwrap();
         assert_eq!(second.last_stats.parsed_fresh, 1);
+        assert_eq!(
+            knav_syntax::file_owned_symbol_count_with_prefix(prefix),
+            owned,
+            "discarding a never-retained cache entry must not release a live index's symbols"
+        );
         drop(second);
+        drop(first);
         assert_symbols_reclaimed(prefix);
     }
 

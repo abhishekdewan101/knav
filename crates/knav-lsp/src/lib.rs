@@ -583,7 +583,14 @@ impl LspEngine {
         }
         if path.is_file() {
             if let Ok(content) = std::fs::read_to_string(&path) {
-                return self.index.update_file(&path, &content);
+                let fid = self.index.update_file(&path, &content);
+                // The client never opened this document, so it has no authoritative buffer:
+                // keep no text overlay or later watched-file changes would be ignored and
+                // `file_text` would serve this first snapshot forever (#383).
+                if let Some(fid) = fid {
+                    self.index.clear_text_overlay(fid);
+                }
+                return fid;
             }
         }
         None
