@@ -6343,6 +6343,8 @@ fun demo(items: List<String>) {
     )
     .unwrap();
 
+    engine.set_client_capabilities(snippet_completion_capabilities());
+
     // 1. Verify signatureHelpProvider capability
     let caps = LspEngine::server_capabilities_json();
     assert!(caps.get("signatureHelpProvider").is_some());
@@ -6741,6 +6743,8 @@ fun demo(title: String) {
     )
     .unwrap();
 
+    engine.set_client_capabilities(literal_code_action_capabilities());
+
     // 1. Verify codeActionProvider capability advertises quickfix AND organize-imports (#209).
     let caps = LspEngine::server_capabilities_json();
     let code_action_caps = caps
@@ -7035,6 +7039,8 @@ public class JavaHints {
         },
     )
     .unwrap();
+
+    engine.set_client_capabilities(literal_code_action_capabilities());
 
     // Inject binary `java.lang.Runnable` for #20 binary-supertype override rename guard
     engine.index.binary.classes.push(BinaryClass {
@@ -8000,6 +8006,8 @@ fn batch5_code_action_comment_string_guard_file_annotation_anchor_and_context_on
         },
     )
     .unwrap();
+
+    engine.set_client_capabilities(literal_code_action_capabilities());
 
     let actions_at = |engine: &mut LspEngine,
                       path: &std::path::Path,
@@ -9364,6 +9372,8 @@ class MyThread : Thread(), Runnable
         },
     )
     .unwrap();
+
+    engine.set_client_capabilities(literal_code_action_capabilities());
 
     let default_fn = |name: &str, params: Vec<&str>, ret: &str| {
         let mut m = BinaryMember::new(
@@ -11508,6 +11518,7 @@ fn issue_249_safe_delete_code_action() {
     .unwrap();
 
     let caps = LspEngine::server_capabilities_json();
+    engine.set_client_capabilities(literal_code_action_capabilities());
     let kinds = caps["codeActionProvider"]["codeActionKinds"]
         .as_array()
         .unwrap_or_else(|| panic!("codeActionKinds missing: {caps:?}"));
@@ -12426,6 +12437,44 @@ fn rename_failure_uses_request_failed_error_code() {
     );
 }
 
+
+fn snippet_completion_capabilities() -> ClientCapabilities {
+    ClientCapabilities {
+        text_document: Some(TextDocumentClientCapabilities {
+            completion: Some(CompletionClientCapabilities {
+                completion_item: Some(CompletionItemCapability {
+                    snippet_support: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn literal_code_action_capabilities() -> ClientCapabilities {
+    ClientCapabilities {
+        text_document: Some(TextDocumentClientCapabilities {
+            code_action: Some(CodeActionClientCapabilities {
+                code_action_literal_support: Some(CodeActionLiteralSupport {
+                    code_action_kind: CodeActionKindLiteralSupport {
+                        value_set: vec![
+                            "quickfix".to_string(),
+                            "refactor".to_string(),
+                            "source.organizeImports".to_string(),
+                        ],
+                    },
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 fn markup_capabilities(format: MarkupKind) -> ClientCapabilities {
     let formats = Some(vec![format]);
     ClientCapabilities {
@@ -12901,5 +12950,61 @@ fn completion_and_code_actions_respect_unadvertised_client_capabilities() {
     assert!(
         actions.iter().any(|a| matches!(a, CodeActionOrCommand::CodeAction(c) if c.title.contains("SpecialRepo"))),
         "expected a literal CodeAction with literal support: {actions:?}"
+    );
+}
+
+/// #420: every workspace folder is indexed, and `workspace/didChangeWorkspaceFolders`
+/// adds/removes roots instead of silently ignoring the notification.
+#[test]
+fn multi_root_workspace_indexes_every_folder_and_handles_folder_changes() {
+    let tmp = tempdir().unwrap();
+    let setup = |name: &str, package: &str, class: &str| {
+        let root = tmp.path().join(name);
+        std::fs::create_dir_all(root.join("app/src/main/kotlin").join(package.replace('.', "/")))
+            .unwrap();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        std::fs::write(
+            root.join("app/src/main/kotlin")
+                .join(package.replace('.', "/"))
+                .join(format!("{class}.kt")),
+            format!("package {package}\nclass {class}\n"),
+        )
+        .unwrap();
+        root
+    };
+    let folder_a = setup("folder_a", "p.a", "Alpha");
+    let folder_b = setup("folder_b", "p.b", "Beta");
+    let opts = BuildOptions {
+        use_disk_cache: false,
+        index_binaries: false,
+        static_project_only: true,
+    };
+
+    let engine = LspEngine::open_workspaces(&[folder_a.clone(), folder_b.clone()], opts).unwrap();
+    assert!(
+        workspace_symbol_names(&engine, "Alpha").contains(&"Alpha".to_string()),
+        "first workspace folder was not indexed"
+    );
+    assert!(
+        workspace_symbol_names(&engine, "Beta").contains(&"Beta".to_string()),
+        "second workspace folder was silently dropped"
+    );
+
+    // A folder added after initialize must be indexed too.
+    let mut engine = LspEngine::open_workspaces(&[folder_a], opts).unwrap();
+    assert!(workspace_symbol_names(&engine, "Beta").is_empty());
+    engine.handle_did_change_workspace_folders(DidChangeWorkspaceFoldersParams {
+        event: WorkspaceFoldersChangeEvent {
+            added: vec![WorkspaceFolder {
+                uri: path_to_uri(&folder_b).unwrap(),
+                name: "folder_b".to_string(),
+            }],
+            removed: Vec::new(),
+        },
+    });
+    assert!(
+        workspace_symbol_names(&engine, "Beta").contains(&"Beta".to_string()),
+        "workspace/didChangeWorkspaceFolders must index the added folder"
     );
 }

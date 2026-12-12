@@ -4,6 +4,7 @@ pub mod utf16;
 
 use anyhow::Result;
 use knav_index::{BuildOptions, DeclId, FileId, WorkspaceIndex};
+use knav_project::{ModuleId, WorkspaceModel};
 use knav_resolve::{
     android_resource_at_xml, android_xml_rename_span, call_hierarchy_incoming,
     completion::complete_android_xml_at,
@@ -105,6 +106,10 @@ pub struct LspEngine {
     non_file_documents: HashMap<Uri, NonFileDocument>,
     client_capabilities: ClientCapabilities,
     resource_roots: Option<ResourceRootsCache>,
+    /// All workspace folders this session serves (#420). A single-folder workspace has one.
+    workspace_roots: Vec<PathBuf>,
+    /// Options used to (re)build the index when workspace folders change (#420).
+    build_options: BuildOptions,
 }
 
 impl LspEngine {
@@ -115,15 +120,100 @@ impl LspEngine {
             non_file_documents: HashMap::new(),
             client_capabilities: ClientCapabilities::default(),
             resource_roots: None,
+            workspace_roots: vec![knav_index::canonicalize_best_effort(root)],
+            build_options: opts,
+        })
+    }
+
+    /// Open a multi-root workspace (#420): discover every folder and merge the project
+    /// models into one index rooted at their common ancestor.
+    pub fn open_workspaces(roots: &[PathBuf], opts: BuildOptions) -> Result<Self> {
+        if roots.len() <= 1 {
+            let root = roots.first().cloned().unwrap_or_else(|| PathBuf::from("."));
+            return Self::open_workspace(&root, opts);
+        }
+        let index = build_multi_root_index(roots, opts)?;
+        Ok(Self {
+            index,
+            non_file_documents: HashMap::new(),
+            client_capabilities: ClientCapabilities::default(),
+            resource_roots: None,
+            workspace_roots: roots
+                .iter()
+                .map(|r| knav_index::canonicalize_best_effort(r))
+                .collect(),
+            build_options: opts,
         })
     }
 
     pub fn from_index(index: WorkspaceIndex) -> Self {
+        let root = knav_index::canonicalize_best_effort(&index.project.root);
         Self {
             index,
             non_file_documents: HashMap::new(),
             client_capabilities: ClientCapabilities::default(),
             resource_roots: None,
+            workspace_roots: vec![root],
+            build_options: BuildOptions::default(),
+        }
+    }
+
+    /// Apply `workspace/didChangeWorkspaceFolders` (#420): update the root set and rebuild
+    /// the index, preserving open buffer overlays.
+    pub fn handle_did_change_workspace_folders(
+        &mut self,
+        params: DidChangeWorkspaceFoldersParams,
+    ) {
+        let mut roots = self.workspace_roots.clone();
+        for folder in params.event.removed {
+            if let Some(path) = uri_to_path(&folder.uri) {
+                let path = knav_index::canonicalize_best_effort(&path);
+                roots.retain(|r| r != &path);
+            }
+        }
+        for folder in params.event.added {
+            if let Some(path) = uri_to_path(&folder.uri) {
+                let path = knav_index::canonicalize_best_effort(&path);
+                if !roots.contains(&path) {
+                    roots.push(path);
+                }
+            }
+        }
+        if roots.is_empty() || roots == self.workspace_roots {
+            return;
+        }
+        // Keep unsaved buffers alive across the rebuild (FileIds change with the index).
+        let overlays: Vec<(PathBuf, String)> = self
+            .index
+            .text_overlays
+            .iter()
+            .filter_map(|(fid, text)| {
+                self.index
+                    .get_file(*fid)
+                    .map(|f| (f.path.clone(), text.clone()))
+            })
+            .collect();
+        let path_overlays: Vec<(PathBuf, String)> = self
+            .index
+            .path_text_overlays
+            .iter()
+            .map(|(path, text)| (path.clone(), text.clone()))
+            .collect();
+        match build_multi_root_index(&roots, self.build_options) {
+            Ok(mut index) => {
+                for (path, text) in overlays {
+                    if let Some(fid) = index.update_file(&path, &text) {
+                        index.set_text_overlay(fid, text);
+                    }
+                }
+                for (path, text) in path_overlays {
+                    index.set_path_text_overlay(&path, text);
+                }
+                self.index = index;
+                self.workspace_roots = roots;
+                self.resource_roots = None;
+            }
+            Err(err) => eprintln!("[knav] failed to rebuild workspace after folder change: {err}"),
         }
     }
 
@@ -278,6 +368,13 @@ impl LspEngine {
                 work_done_progress_options: Default::default(),
             }),
             folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
+            workspace: Some(WorkspaceServerCapabilities {
+                workspace_folders: Some(WorkspaceFoldersServerCapabilities {
+                    supported: Some(true),
+                    change_notifications: Some(OneOf::Left(true)),
+                }),
+                file_operations: None,
+            }),
             code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
                 code_action_kinds: Some(vec![
                     CodeActionKind::QUICKFIX,
@@ -1752,11 +1849,11 @@ pub fn register_watched_files(
 /// Build the workspace index once and record the `initialize` capabilities on the engine
 /// that actually serves the session (#366).
 fn open_engine(
-    root: &Path,
+    roots: &[PathBuf],
     opts: BuildOptions,
     capabilities: ClientCapabilities,
 ) -> Result<LspEngine> {
-    let mut engine = LspEngine::open_workspace(root, opts)?;
+    let mut engine = LspEngine::open_workspaces(roots, opts)?;
     engine.set_client_capabilities(capabilities);
     Ok(engine)
 }
@@ -1773,12 +1870,20 @@ pub fn run_stdio_server(opts: BuildOptions) -> Result<()> {
     // so disk changes outside the editor actually reach the index (#216).
     register_watched_files(&connection, &init_params.capabilities)?;
 
-    let root = extract_root_path(&init_params)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let mut roots = extract_root_paths(&init_params);
+    if roots.is_empty() {
+        roots.push(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    }
 
-    eprintln!("[knav] indexing workspace {}...", root.display());
+    eprintln!(
+        "[knav] indexing workspace{}...",
+        roots
+            .iter()
+            .map(|r| format!(" {}", r.display()))
+            .collect::<String>()
+    );
     let t0 = std::time::Instant::now();
-    let mut engine = open_engine(&root, opts, init_params.capabilities.clone())?;
+    let mut engine = open_engine(&roots, opts, init_params.capabilities.clone())?;
     eprintln!(
         "[knav] ready in {:.0}ms ({} modules, {} files, {} decls, {} bin classes, {} xml resources)",
         t0.elapsed().as_secs_f64() * 1000.0,
@@ -1845,6 +1950,11 @@ fn dispatch_notification(engine: &mut LspEngine, not: Notification) {
         "workspace/didChangeWatchedFiles" => {
             if let Ok(p) = serde_json::from_value(not.params) {
                 engine.handle_watched_files(p);
+            }
+        }
+        "workspace/didChangeWorkspaceFolders" => {
+            if let Ok(p) = serde_json::from_value(not.params) {
+                engine.handle_did_change_workspace_folders(p);
             }
         }
         _ => {}
@@ -1994,24 +2104,110 @@ fn preferred_markup_kind(formats: Option<&Vec<MarkupKind>>) -> MarkupKind {
     }
 }
 
+/// All workspace roots advertised by the client, in order (#420). Never silently keeps
+/// only the first folder.
 #[allow(deprecated)]
-fn extract_root_path(params: &InitializeParams) -> Option<PathBuf> {
+fn extract_root_paths(params: &InitializeParams) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
     if let Some(ref folders) = params.workspace_folders {
-        if let Some(first) = folders.first() {
-            if let Some(p) = uri_to_path(&first.uri) {
-                return Some(p);
+        for folder in folders {
+            if let Some(p) = uri_to_path(&folder.uri) {
+                if !roots.contains(&p) {
+                    roots.push(p);
+                }
             }
         }
     }
-    if let Some(ref uri) = params.root_uri {
-        if let Some(p) = uri_to_path(uri) {
-            return Some(p);
+    if roots.is_empty() {
+        if let Some(ref uri) = params.root_uri {
+            if let Some(p) = uri_to_path(uri) {
+                roots.push(p);
+            }
         }
     }
-    if let Some(ref rp) = params.root_path {
-        return Some(PathBuf::from(rp));
+    if roots.is_empty() {
+        if let Some(ref rp) = params.root_path {
+            roots.push(PathBuf::from(rp));
+        }
     }
-    None
+    roots
+}
+
+/// Deepest directory containing every workspace root (#420).
+fn common_ancestor(roots: &[PathBuf]) -> PathBuf {
+    let mut acc = knav_index::canonicalize_best_effort(&roots[0]);
+    for root in &roots[1..] {
+        let root = knav_index::canonicalize_best_effort(root);
+        while !root.starts_with(&acc) {
+            if !acc.pop() {
+                return PathBuf::from("/");
+            }
+        }
+    }
+    acc
+}
+
+/// Merge per-folder project models into one workspace model rooted at their common
+/// ancestor. Module ids are renumbered so dependency edges from each folder stay intact.
+fn merge_workspace_models(roots: &[PathBuf], mut models: Vec<WorkspaceModel>) -> WorkspaceModel {
+    let mut merged = models.remove(0);
+    merged.root = common_ancestor(roots);
+    for (i, mut model) in models.into_iter().enumerate() {
+        let offset = merged.modules.len() as u32;
+        let prefix = format!(":ws{}", i + 2);
+        for mut module in model.modules.drain(..) {
+            module.id = ModuleId(module.id.0 + offset);
+            for dep in &mut module.deps {
+                dep.target = ModuleId(dep.target.0 + offset);
+            }
+            // Gradle paths are per-build; namespace them so two `:app` modules coexist.
+            module.gradle_path = format!("{prefix}{}", module.gradle_path);
+            module.accessor_key = format!("ws{}.{}", i + 2, module.accessor_key);
+            merged.modules.push(module);
+        }
+        for mut script in model.build_scripts.drain(..) {
+            script.module_id = ModuleId(script.module_id.0 + offset);
+            merged.build_scripts.push(script);
+        }
+        merged.version_catalogs.append(&mut model.version_catalogs);
+        for library in model.global_libraries.drain(..) {
+            if !merged
+                .global_libraries
+                .iter()
+                .any(|l| l.jar_path == library.jar_path)
+            {
+                merged.global_libraries.push(library);
+            }
+        }
+        if merged.android_jar.is_none() {
+            merged.android_jar = model.android_jar.take();
+        }
+        if merged.android_sources_dir.is_none() {
+            merged.android_sources_dir = model.android_sources_dir.take();
+        }
+        if merged.jdk_home.is_none() {
+            merged.jdk_home = model.jdk_home.take();
+        }
+    }
+    merged.finalize_graphs();
+    merged
+}
+
+fn build_multi_root_index(roots: &[PathBuf], opts: BuildOptions) -> Result<WorkspaceIndex> {
+    if roots.len() <= 1 {
+        let root = roots.first().cloned().unwrap_or_else(|| PathBuf::from("."));
+        return WorkspaceIndex::build(&root, opts);
+    }
+    let mut models = Vec::with_capacity(roots.len());
+    for root in roots {
+        let model = if opts.static_project_only {
+            WorkspaceModel::discover_static_only(root)?
+        } else {
+            WorkspaceModel::discover(root)?
+        };
+        models.push(model);
+    }
+    WorkspaceIndex::build_from_model(merge_workspace_models(roots, models), opts)
 }
 
 /// Apply one LSP content change to `text`. Range positions are UTF-16 code units; a change
@@ -2407,7 +2603,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let mut engine = open_engine(tmp.path(), test_opts(), capabilities).unwrap();
+        let mut engine = open_engine(&[tmp.path().to_path_buf()], test_opts(), capabilities).unwrap();
         let path = std::fs::canonicalize(
             tmp.path().join("app/src/main/kotlin/com/ex/Repo.kt"),
         )
@@ -2484,7 +2680,7 @@ mod tests {
     fn exit_without_shutdown_is_an_error() {
         let tmp = test_workspace();
         let mut engine =
-            open_engine(tmp.path(), test_opts(), ClientCapabilities::default()).unwrap();
+            open_engine(&[tmp.path().to_path_buf()], test_opts(), ClientCapabilities::default()).unwrap();
         let (server, client) = Connection::memory();
         let handle = std::thread::spawn(move || main_loop(&server, &mut engine));
         client
@@ -2513,7 +2709,7 @@ mod tests {
             "<resources/>",
         )
         .unwrap();
-        let mut engine = open_engine(root, test_opts(), ClientCapabilities::default()).unwrap();
+        let mut engine = open_engine(&[root.to_path_buf()], test_opts(), ClientCapabilities::default()).unwrap();
         let path = std::fs::canonicalize(root.join("app/src/main/kotlin/com/ex/Repo.kt")).unwrap();
         let uri = path_to_uri(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -2580,7 +2776,7 @@ class Caller {
 "#;
         let path = root.join("app/src/main/kotlin/com/ex/Repo.kt");
         std::fs::write(&path, src).unwrap();
-        let mut engine = open_engine(root, test_opts(), ClientCapabilities::default()).unwrap();
+        let mut engine = open_engine(&[root.to_path_buf()], test_opts(), ClientCapabilities::default()).unwrap();
         let uri = path_to_uri(&std::fs::canonicalize(&path).unwrap()).unwrap();
 
         // Implementation: the `Impl` declaration sits after a non-ASCII comment.
