@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -25,6 +26,10 @@ const SYNTHESIZED_JAR_ID: u32 = u32::MAX - 1;
 std::thread_local! {
     /// Number of `update_file` calls whose table postings were reused instead of rebuilt.
     static INCREMENTAL_TABLE_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Number of layout files actually parsed by synthesis (cache misses, #384).
+    static LAYOUT_BINDING_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Number of refreshes that had to rebuild every binary map (#384).
+    static SYNTHESIS_MAP_REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -387,6 +392,35 @@ impl SymbolSearchIndex {
     }
 }
 
+/// One layout's parsed ViewBinding shape, keyed by canonical path (#384).
+struct CachedLayoutBinding {
+    key: LayoutSourceKey,
+    info: knav_android::LayoutBindingInfo,
+}
+
+/// What a cached layout shape is valid for: the on-disk stat stamp, or the hash of the
+/// unsaved buffer text when an overlay is authoritative (#344).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LayoutSourceKey {
+    Disk(FileStamp),
+    Overlay([u8; 32]),
+}
+
+/// The classes one module synthesized last time, reused while its inputs are unchanged.
+struct CachedModuleSynthesis {
+    input_signature: u64,
+    classes: Vec<knav_binary::BinaryClass>,
+}
+
+/// In-memory synthesis state carried across Android/Compose refreshes (#384).
+#[derive(Default)]
+struct SynthesisCache {
+    layouts: FxHashMap<PathBuf, CachedLayoutBinding>,
+    modules: FxHashMap<ModuleId, CachedModuleSynthesis>,
+    /// Signature of the last synthesized class set; binary maps are only rebuilt on change.
+    classes_signature: Option<u64>,
+}
+
 pub struct WorkspaceIndex {
     pub project: WorkspaceModel,
     pub android_res: AndroidResourceIndex,
@@ -421,6 +455,9 @@ pub struct WorkspaceIndex {
     symbol_index: SymbolSearchIndex,
     /// Sorted/auxiliary indexes used by completion to avoid linear scans over the maps above.
     pub completion_index: CompletionIndex,
+
+    /// Per-layout / per-module synthesis cache so an XML keystroke only re-parses what changed.
+    synthesis: SynthesisCache,
 
     pub last_stats: IndexStats,
 }
@@ -700,6 +737,129 @@ impl Default for BuildOptions {
     }
 }
 
+/// Parse or reuse one layout's ViewBinding shape (#384).
+///
+/// The cache key is the canonical path plus either the on-disk stat stamp or the hash of the
+/// unsaved buffer text, so an unrelated XML keystroke never re-parses every layout and an
+/// overlay edit still wins over stale disk text (#344).
+fn cached_layout_binding(
+    cache: &mut FxHashMap<PathBuf, CachedLayoutBinding>,
+    path: &Path,
+    overlay: Option<&str>,
+) -> knav_android::LayoutBindingInfo {
+    let canon = canonicalize_best_effort(path);
+    let key = match overlay {
+        Some(text) => Some(LayoutSourceKey::Overlay(hash_bytes(text.as_bytes()))),
+        None => file_stamp(&canon).map(LayoutSourceKey::Disk),
+    };
+    if let Some(key) = key {
+        if let Some(cached) = cache.get(&canon) {
+            if cached.key == key {
+                return cached.info.clone();
+            }
+        }
+    }
+    #[cfg(test)]
+    LAYOUT_BINDING_PARSES.with(|count| count.set(count.get() + 1));
+    let info = match overlay {
+        Some(text) => knav_android::parse_layout_binding_text(text).unwrap_or_default(),
+        None => knav_android::parse_layout_binding(&canon).unwrap_or_default(),
+    };
+    if let Some(key) = key {
+        cache.insert(
+            canon,
+            CachedLayoutBinding {
+                key,
+                info: info.clone(),
+            },
+        );
+    }
+    info
+}
+
+/// Hash every layout-binding field that can change the synthesized binding surface.
+fn hash_layout_binding(info: &knav_android::LayoutBindingInfo, h: &mut impl Hasher) {
+    info.root_type.hash(h);
+    info.ignored.hash(h);
+    info.fields.len().hash(h);
+    for field in &info.fields {
+        field.id.hash(h);
+        field.view_type.hash(h);
+    }
+}
+
+/// Hash every `BinaryClass` field `BinaryIndex::rebuild_maps` derives a map from, so an
+/// unchanged signature proves the existing maps still describe the class set (#384).
+fn hash_binary_class(class: &knav_binary::BinaryClass, h: &mut impl Hasher) {
+    class.fqn.hash(h);
+    class.simple_name.hash(h);
+    class.package.hash(h);
+    (class.kind as u8).hash(h);
+    class.super_fqn.hash(h);
+    class.interfaces.hash(h);
+    class.members.len().hash(h);
+    for member in &class.members {
+        member.name.hash(h);
+        member.return_type.hash(h);
+        member.receiver_type.hash(h);
+        match &member.params {
+            Some(params) => {
+                true.hash(h);
+                params.types.hash(h);
+                params.names.hash(h);
+            }
+            None => false.hash(h),
+        }
+        member.param_defaults_mask.hash(h);
+        member.vararg_mask.hash(h);
+        member.type_params.hash(h);
+        member.flags.hash(h);
+    }
+    class.ctor_params.len().hash(h);
+    for params in &class.ctor_params {
+        for param in params {
+            param.name.hash(h);
+            param.ty.hash(h);
+            param.has_default.hash(h);
+            param.is_vararg.hash(h);
+        }
+    }
+    class.type_params.hash(h);
+    class.typealiases.len().hash(h);
+    for alias in &class.typealiases {
+        alias.name.hash(h);
+        alias.target.hash(h);
+        alias.type_params.hash(h);
+    }
+    class.value_class_underlying.as_deref().hash(h);
+}
+
+/// Reuse a module's synthesized classes when its inputs are unchanged, otherwise cache the
+/// freshly built ones. Returns whether the cached output was reused (#384).
+fn reuse_or_store_module(
+    synthesis: &mut SynthesisCache,
+    binary: &mut BinaryIndex,
+    module_id: ModuleId,
+    input_signature: u64,
+    classes: Vec<knav_binary::BinaryClass>,
+) -> bool {
+    if let Some(cached) = synthesis.modules.get(&module_id) {
+        if cached.input_signature == input_signature {
+            binary.classes.extend(cached.classes.iter().cloned());
+            return true;
+        }
+    }
+    synthesis.modules.insert(
+        module_id,
+        CachedModuleSynthesis {
+            input_signature,
+            classes: classes.clone(),
+        },
+    );
+    binary.classes.extend(classes);
+    false
+}
+
 impl WorkspaceIndex {
     pub fn build(root: &Path, opts: BuildOptions) -> Result<Self> {
         let project = if opts.static_project_only {
@@ -885,6 +1045,7 @@ impl WorkspaceIndex {
             path_text_overlays: FxHashMap::default(),
             symbol_index: SymbolSearchIndex::default(),
             completion_index: CompletionIndex::default(),
+            synthesis: SynthesisCache::default(),
             last_stats: IndexStats {
                 module_count: 0,
                 file_count: 0,
@@ -899,6 +1060,7 @@ impl WorkspaceIndex {
         if index.synthesize_android_binaries() {
             index.binary.rebuild_maps();
         }
+        index.synthesis.classes_signature = Some(index.synthesized_classes_signature());
         index.rebuild_tables();
         index.last_stats.cache_hits = cache_hits;
         index.last_stats.parsed_fresh = parsed_fresh;
@@ -999,6 +1161,9 @@ impl WorkspaceIndex {
     ///
     /// Returns whether any class was added, so the caller can decide to rebuild maps.
     fn synthesize_android_binaries(&mut self) -> bool {
+        // Take the cache out of `self` so the loop can borrow the other fields immutably
+        // while recording per-layout / per-module results (#384).
+        let mut synthesis = std::mem::take(&mut self.synthesis);
         let files = &self.files;
         let android_res = &self.android_res;
         let project = &self.project;
@@ -1009,6 +1174,8 @@ impl WorkspaceIndex {
         // when `build/generated/` does not exist yet.
         let mut synthesized = false;
         for m in &project.modules {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            let mut module_classes: Vec<knav_binary::BinaryClass> = Vec::new();
             // Compose Multiplatform resources (#152): synthesize the generated `Res` object tree
             // and its top-level extension accessors from `composeResources/**`. KMP modules have
             // no Android namespace, so this must run before the namespace-gated Android synthesis.
@@ -1022,7 +1189,11 @@ impl WorkspaceIndex {
                         && f.path.file_name().map_or(false, |n| n == "Res.kt")
                 });
                 let res_fqn = format!("{pkg}.Res");
-                if !real_res && !binary.classes.iter().any(|c| c.fqn == res_fqn) {
+                let already_present = binary.classes.iter().any(|c| c.fqn == res_fqn);
+                pkg.hash(&mut hasher);
+                real_res.hash(&mut hasher);
+                already_present.hash(&mut hasher);
+                if !real_res && !already_present {
                     let entries = knav_android::scan_compose_resources_with(
                         &m.compose_resources_dirs,
                         &|path: &Path| {
@@ -1033,18 +1204,37 @@ impl WorkspaceIndex {
                                 .or_else(|| std::fs::read_to_string(&canon).ok())
                         },
                     );
+                    for entry in &entries {
+                        entry.kind.hash(&mut hasher);
+                        entry.name.hash(&mut hasher);
+                    }
                     if !entries.is_empty() {
-                        synthesize_compose_res(&mut *binary, pkg, &entries);
-                        synthesized = true;
+                        synthesize_compose_res(&mut module_classes, pkg, &entries);
                     }
                 }
             }
             let Some(ns) = m.namespace.as_deref() else {
+                // KMP modules have no Android namespace but still synthesize Compose resources.
+                if !reuse_or_store_module(
+                    &mut synthesis,
+                    binary,
+                    m.id,
+                    hasher.finish(),
+                    module_classes,
+                ) {
+                    synthesized = true;
+                }
                 continue;
             };
             // AGP always generates `BuildConfig` for Android modules, with built-in fields in
             // addition to any custom `buildConfigField(...)` entries.
             let config_members = m.build_config_members();
+            ns.hash(&mut hasher);
+            m.view_binding.hash(&mut hasher);
+            for (field, ty) in &config_members {
+                field.hash(&mut hasher);
+                ty.hash(&mut hasher);
+            }
             if !config_members.is_empty() {
                 let members = config_members
                     .into_iter()
@@ -1065,7 +1255,7 @@ impl WorkspaceIndex {
                         )
                     })
                     .collect();
-                binary.classes.push(knav_binary::BinaryClass {
+                module_classes.push(knav_binary::BinaryClass {
                     fqn: format!("{ns}.BuildConfig"),
                     simple_name: "BuildConfig".to_string(),
                     package: ns.to_string(),
@@ -1079,7 +1269,6 @@ impl WorkspaceIndex {
                     value_class_underlying: None,
                     jar_id: SYNTHESIZED_JAR_ID,
                 });
-                synthesized = true;
             }
             if m.view_binding {
                 // Generated binding stems for THIS module (partial AGP output must only suppress itself).
@@ -1108,24 +1297,31 @@ impl WorkspaceIndex {
                         .cmp(&layout_variant_rank(&b.file))
                         .then_with(|| a.file.cmp(&b.file))
                 });
+                let mut stems: Vec<&String> = generated_stems.iter().collect();
+                stems.sort_unstable();
+                for stem in stems {
+                    stem.hash(&mut hasher);
+                }
                 let mut bindings: BTreeMap<String, LayoutBindingDraft> = BTreeMap::new();
                 for layout_entry in layout_entries {
                     let binding = format!("{}Binding", pascal_case(&layout_entry.name));
                     if generated_stems.contains(&binding) {
                         continue;
                     }
+                    layout_entry.name.hash(&mut hasher);
+                    layout_entry.file.hash(&mut hasher);
                     // Unsaved buffer edits are authoritative: read the layout through the
                     // path overlay so the binding surface matches the `R` index built from the
-                    // same text (#344).
-                    let info = match path_text_overlays
-                        .get(&canonicalize_best_effort(&layout_entry.file))
-                    {
-                        Some(text) => {
-                            knav_android::parse_layout_binding_text(text).unwrap_or_default()
-                        }
-                        None => knav_android::parse_layout_binding(&layout_entry.file)
-                            .unwrap_or_default(),
-                    };
+                    // same text (#344). The parsed shape is cached by path + stamp/overlay so
+                    // an unrelated XML keystroke never re-parses every layout (#384).
+                    let info = cached_layout_binding(
+                        &mut synthesis.layouts,
+                        &layout_entry.file,
+                        path_text_overlays
+                            .get(&canonicalize_best_effort(&layout_entry.file))
+                            .map(String::as_str),
+                    );
+                    hash_layout_binding(&info, &mut hasher);
                     let slot = bindings.entry(binding).or_default();
                     slot.variants += 1;
                     // A variant that opts out contributes neither ids nor a root type, but
@@ -1241,7 +1437,7 @@ impl WorkspaceIndex {
                         &[],
                         binding_fqn.clone(),
                     ));
-                    binary.classes.push(knav_binary::BinaryClass {
+                    module_classes.push(knav_binary::BinaryClass {
                         fqn: binding_fqn,
                         simple_name: binding,
                         package: format!("{ns}.databinding"),
@@ -1255,10 +1451,23 @@ impl WorkspaceIndex {
                         value_class_underlying: None,
                         jar_id: SYNTHESIZED_JAR_ID,
                     });
-                    synthesized = true;
                 }
             }
+            if !reuse_or_store_module(
+                &mut synthesis,
+                binary,
+                m.id,
+                hasher.finish(),
+                module_classes,
+            ) {
+                synthesized = true;
+            }
         }
+        // Drop cache entries for modules that no longer exist.
+        synthesis
+            .modules
+            .retain(|id, _| project.modules.iter().any(|m| m.id == *id));
+        self.synthesis = synthesis;
         synthesized
     }
 
@@ -1490,14 +1699,35 @@ impl WorkspaceIndex {
         }
     }
 
+    /// Cheap content signature of the synthesized class set. Rebuilding every binary map
+    /// (dedup, JVM member merge, sort of 46k classes) is far more expensive than synthesis
+    /// itself, so it only runs when this actually changes (#384).
+    fn synthesized_classes_signature(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut count = 0usize;
+        for class in self
+            .binary
+            .classes
+            .iter()
+            .filter(|c| c.jar_id == SYNTHESIZED_JAR_ID)
+        {
+            hash_binary_class(class, &mut hasher);
+            count += 1;
+        }
+        count.hash(&mut hasher);
+        hasher.finish()
+    }
+
     fn refresh_synthesis_inner(&mut self) {
-        let before = self.binary.classes.len();
         self.binary
             .classes
             .retain(|c| c.jar_id != SYNTHESIZED_JAR_ID);
-        let removed = before - self.binary.classes.len();
-        let added = self.synthesize_android_binaries();
-        if removed > 0 || added {
+        self.synthesize_android_binaries();
+        let signature = self.synthesized_classes_signature();
+        if self.synthesis.classes_signature != Some(signature) {
+            self.synthesis.classes_signature = Some(signature);
+            #[cfg(test)]
+            SYNTHESIS_MAP_REBUILDS.with(|count| count.set(count.get() + 1));
             self.binary.rebuild_maps();
         }
     }
@@ -3188,7 +3418,7 @@ fn compose_resource_type(kind: &str) -> &'static str {
 /// existing nested-FQN member lookup, and the accessors live on a `FileFacade` so
 /// `import <pkg>.app_name` resolves like any other Kotlin top-level extension.
 fn synthesize_compose_res(
-    binary: &mut BinaryIndex,
+    classes: &mut Vec<knav_binary::BinaryClass>,
     package: &str,
     entries: &[knav_android::ComposeResourceEntry],
 ) {
@@ -3200,7 +3430,7 @@ fn synthesize_compose_res(
         }
     }
 
-    binary.classes.push(knav_binary::BinaryClass {
+    classes.push(knav_binary::BinaryClass {
         fqn: format!("{package}.Res"),
         simple_name: "Res".to_string(),
         package: package.to_string(),
@@ -3250,7 +3480,7 @@ fn synthesize_compose_res(
                 return_type,
             ));
         }
-        binary.classes.push(knav_binary::BinaryClass {
+        classes.push(knav_binary::BinaryClass {
             fqn: kind_fqn,
             simple_name: kind.to_string(),
             package: package.to_string(),
@@ -3266,7 +3496,7 @@ fn synthesize_compose_res(
         });
     }
 
-    binary.classes.push(knav_binary::BinaryClass {
+    classes.push(knav_binary::BinaryClass {
         fqn: format!("{package}.ResKt"),
         simple_name: "ResKt".to_string(),
         package: package.to_string(),
@@ -4839,6 +5069,115 @@ mod tests {
                 .collect()
         };
         assert_eq!(synthesized_fqns(&index), synthesized_fqns(&fresh));
+    }
+
+    /// #384: an XML keystroke must only re-parse the layout that changed, and the (very
+    /// expensive) binary map rebuild must only run when the synthesized class set changes.
+    #[test]
+    fn synthesis_reparses_only_changed_layouts_and_rebuilds_maps_on_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let app = root.join("app");
+        let layouts = app.join("src/main/res/layout");
+        fs::create_dir_all(app.join("src/main/kotlin")).unwrap();
+        fs::create_dir_all(&layouts).unwrap();
+        fs::write(
+            app.join("build.gradle.kts"),
+            r#"android {
+    namespace = "com.ex.app"
+    buildFeatures { viewBinding = true }
+}"#,
+        )
+        .unwrap();
+        let main = layouts.join("activity_main.xml");
+        let detail = layouts.join("fragment_detail.xml");
+        fs::write(
+            &main,
+            r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <TextView android:id="@+id/title" />
+</LinearLayout>"#,
+        )
+        .unwrap();
+        fs::write(
+            &detail,
+            r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <Button android:id="@+id/submit" />
+</FrameLayout>"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let mut index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let module_id = index.project.modules[0].id.0;
+        let parses = || LAYOUT_BINDING_PARSES.with(|count| count.get());
+        let rebuilds = || SYNTHESIS_MAP_REBUILDS.with(|count| count.get());
+
+        let parses_before = parses();
+        index.refresh_android_synthesis();
+        assert_eq!(
+            parses(),
+            parses_before,
+            "an unchanged refresh must not re-parse any layout"
+        );
+
+        // A comment-only edit re-parses that one layout, but the binding shape (and so the
+        // synthesized class set) is unchanged: maps must not be rebuilt.
+        fs::write(
+            &main,
+            r#"<!-- note --><LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <TextView android:id="@+id/title" />
+</LinearLayout>"#,
+        )
+        .unwrap();
+        index
+            .android_res
+            .update_file(module_id, Some("com.ex.app"), &main);
+        let rebuilds_before = rebuilds();
+        index.refresh_android_synthesis();
+        assert_eq!(
+            parses(),
+            parses_before + 1,
+            "only the changed layout is re-parsed"
+        );
+        assert_eq!(
+            rebuilds(),
+            rebuilds_before,
+            "an unchanged synthesized class set must not rebuild the binary maps"
+        );
+
+        // A real id change alters the synthesized surface, so the maps are rebuilt.
+        fs::write(
+            &main,
+            r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <Button android:id="@+id/confirm" />
+</LinearLayout>"#,
+        )
+        .unwrap();
+        index
+            .android_res
+            .update_file(module_id, Some("com.ex.app"), &main);
+        index.refresh_android_synthesis();
+        assert_eq!(parses(), parses_before + 2);
+        assert_eq!(rebuilds(), rebuilds_before + 1);
+        let members: Vec<String> = index
+            .binary
+            .lookup_fqn("com.ex.app.databinding.ActivityMainBinding")
+            .expect("ActivityMainBinding")
+            .members
+            .iter()
+            .map(|m| m.name.to_string())
+            .collect();
+        assert!(members.contains(&"confirm".to_string()), "{members:?}");
+        assert!(!members.contains(&"title".to_string()), "{members:?}");
     }
 
     /// #285: Compose Multiplatform `Res` is synthesized from `composeResources/**` and must
