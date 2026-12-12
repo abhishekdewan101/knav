@@ -2847,17 +2847,7 @@ fn kotlin_recv_matches_jvm_param_direct(kt_recv: &str, jvm_param: &str) -> bool 
     if is_single_type_param(rs) && matches!(fs, "Object" | "Any") {
         return true;
     }
-    matches!(
-        (rs, jvm_param),
-        ("IntArray", "Array<Int>")
-            | ("LongArray", "Array<Long>")
-            | ("ShortArray", "Array<Short>")
-            | ("ByteArray", "Array<Byte>")
-            | ("FloatArray", "Array<Float>")
-            | ("DoubleArray", "Array<Double>")
-            | ("BooleanArray", "Array<Boolean>")
-            | ("CharArray", "Array<Char>")
-    )
+    false
 }
 
 /// Match a Kotlin receiver/parameter type against its erased JVM type, unboxing value classes
@@ -4674,6 +4664,52 @@ mod tests {
         assert!(deprecated.is_deprecated());
         assert_eq!(deprecated.flags, plain.flags | MEMBER_IS_DEPRECATED);
         assert!(!plain.clone().with_deprecated(false).is_deprecated());
+    }
+
+    #[test]
+    fn int_array_param_is_not_array_of_int() {
+        // #412: `[I` decodes to `IntArray`, so a Kotlin `IntArray` parameter must not
+        // match the JVM reference array `Array<Int>` (nor the other way round). The
+        // old compensation table made `f(a: IntArray)` indistinguishable from
+        // `f(a: Array<Int>)`.
+        let values: FxHashMap<String, String> = FxHashMap::default();
+        let mut looked_up: FxHashSet<String> = FxHashSet::default();
+        assert!(kotlin_param_matches_jvm_param(
+            "IntArray",
+            "IntArray",
+            &values,
+            &mut looked_up
+        ));
+        assert!(!kotlin_param_matches_jvm_param(
+            "IntArray",
+            "Array<Int>",
+            &values,
+            &mut looked_up
+        ));
+        assert!(!kotlin_param_matches_jvm_param(
+            "Array<Int>",
+            "IntArray",
+            &values,
+            &mut looked_up
+        ));
+        assert!(kotlin_param_matches_jvm_param(
+            "Array<Int>",
+            "Array<Int>",
+            &values,
+            &mut looked_up
+        ));
+        assert!(kotlin_param_matches_jvm_param(
+            "CharArray",
+            "CharArray",
+            &values,
+            &mut looked_up
+        ));
+        assert!(kotlin_param_matches_jvm_param(
+            "Char?",
+            "Char",
+            &values,
+            &mut looked_up
+        ));
     }
 
     #[test]

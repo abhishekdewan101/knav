@@ -521,8 +521,29 @@ fn parse_type_desc(bytes: &[u8], pos: &mut usize) -> String {
         b'F' => "Float".to_string(),
         b'D' => "Double".to_string(),
         b'[' => {
-            let elem = parse_type_desc(bytes, pos);
-            format!("Array<{elem}>")
+            // JVMS 4.3.2: a one-dimensional array of a primitive element is Kotlin's
+            // dedicated primitive array (`int[]` is `IntArray`), never `Array<Int>`.
+            // Only reference (`[Ljava/lang/Integer;`) and nested (`[[I`) arrays are
+            // `Array<E>`. Decoding both to `Array<Int>` made `f(a: IntArray)`
+            // indistinguishable from `f(a: Array<Int>)`.
+            let primitive = match bytes.get(*pos) {
+                Some(b'Z') => Some("BooleanArray"),
+                Some(b'B') => Some("ByteArray"),
+                Some(b'C') => Some("CharArray"),
+                Some(b'S') => Some("ShortArray"),
+                Some(b'I') => Some("IntArray"),
+                Some(b'J') => Some("LongArray"),
+                Some(b'F') => Some("FloatArray"),
+                Some(b'D') => Some("DoubleArray"),
+                _ => None,
+            };
+            if let Some(name) = primitive {
+                *pos += 1;
+                name.to_string()
+            } else {
+                let elem = parse_type_desc(bytes, pos);
+                format!("Array<{elem}>")
+            }
         }
         b'L' => {
             let start = *pos;
@@ -549,6 +570,11 @@ pub fn map_jvm_internal_to_kotlin(internal: &str) -> String {
         "java/lang/Boolean" => "Boolean".to_string(),
         "java/lang/Float" => "Float".to_string(),
         "java/lang/Double" => "Double".to_string(),
+        // All eight boxed primitives must map: a Kotlin `fun f(c: Char?)` is JVM
+        // `(Ljava/lang/Character;)V` and mismatched its own `@Metadata` otherwise.
+        "java/lang/Character" => "Char".to_string(),
+        "java/lang/Short" => "Short".to_string(),
+        "java/lang/Byte" => "Byte".to_string(),
         "java/util/List" => "List".to_string(),
         "java/util/Set" => "Set".to_string(),
         "java/util/Map" => "Map".to_string(),
@@ -633,6 +659,45 @@ mod tests {
         b.extend_from_slice(&ann);
         b.extend_from_slice(&0u16.to_be_bytes()); // class attributes
         b
+    }
+
+    #[test]
+    fn primitive_arrays_decode_by_element_descriptor() {
+        // #412: `[I` is Kotlin `IntArray`; `[Ljava/lang/Integer;` is `Array<Int>`.
+        assert_eq!(jvm_descriptor_to_kotlin("[I"), "IntArray");
+        assert_eq!(jvm_descriptor_to_kotlin("[Ljava/lang/Integer;"), "Array<Int>");
+        assert_eq!(jvm_descriptor_to_kotlin("[J"), "LongArray");
+        assert_eq!(jvm_descriptor_to_kotlin("[C"), "CharArray");
+        assert_eq!(jvm_descriptor_to_kotlin("[Z"), "BooleanArray");
+        assert_eq!(jvm_descriptor_to_kotlin("[B"), "ByteArray");
+        assert_eq!(jvm_descriptor_to_kotlin("[S"), "ShortArray");
+        assert_eq!(jvm_descriptor_to_kotlin("[F"), "FloatArray");
+        assert_eq!(jvm_descriptor_to_kotlin("[D"), "DoubleArray");
+        // Nested arrays keep their element type: `[[I` is `Array<IntArray>`.
+        assert_eq!(jvm_descriptor_to_kotlin("[[I"), "Array<IntArray>");
+        assert_eq!(
+            jvm_descriptor_to_kotlin("[Ljava/lang/String;"),
+            "Array<String>"
+        );
+        // The two are not interchangeable in a parameter list.
+        assert_eq!(
+            parse_method_descriptor("([I[Ljava/lang/Integer;)V").0,
+            vec!["IntArray".to_string(), "Array<Int>".to_string()]
+        );
+    }
+
+    #[test]
+    fn all_eight_boxed_primitives_map_to_kotlin_types() {
+        // #412: Character/Short/Byte were missing, so `f(c: Char?)` (JVM `Character`)
+        // mismatched its own Kotlin metadata.
+        assert_eq!(jvm_descriptor_to_kotlin("Ljava/lang/Character;"), "Char");
+        assert_eq!(jvm_descriptor_to_kotlin("Ljava/lang/Short;"), "Short");
+        assert_eq!(jvm_descriptor_to_kotlin("Ljava/lang/Byte;"), "Byte");
+        assert_eq!(jvm_descriptor_to_kotlin("Ljava/lang/Integer;"), "Int");
+        assert_eq!(jvm_descriptor_to_kotlin("Ljava/lang/Long;"), "Long");
+        assert_eq!(jvm_descriptor_to_kotlin("Ljava/lang/Boolean;"), "Boolean");
+        assert_eq!(jvm_descriptor_to_kotlin("Ljava/lang/Float;"), "Float");
+        assert_eq!(jvm_descriptor_to_kotlin("Ljava/lang/Double;"), "Double");
     }
 
     #[test]
