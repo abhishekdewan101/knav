@@ -74,6 +74,7 @@ enum ResourceRootKind {
 thread_local! {
     static ROOT_CANONICALIZATIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static SPAN_FILE_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static DID_CHANGE_BASE_FETCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -87,9 +88,15 @@ fn span_file_reads() -> u32 {
 }
 
 #[cfg(test)]
+fn did_change_base_fetches() -> u32 {
+    DID_CHANGE_BASE_FETCHES.with(|c| c.get())
+}
+
+#[cfg(test)]
 fn reset_test_counters() {
     ROOT_CANONICALIZATIONS.with(|c| c.set(0));
     SPAN_FILE_READS.with(|c| c.set(0));
+    DID_CHANGE_BASE_FETCHES.with(|c| c.set(0));
 }
 
 fn canonicalize_root(path: &Path) -> PathBuf {
@@ -109,6 +116,9 @@ type SpanRangeCache = FxHashMap<SpanRangeKey, Option<utf16::LineIndex>>;
 pub struct LspEngine {
     pub index: WorkspaceIndex,
     non_file_documents: HashMap<Uri, NonFileDocument>,
+    /// Last applied `textDocument/didChange` version per open document. A duplicate or
+    /// out-of-order notification is dropped instead of being applied to a newer buffer (#424).
+    document_versions: HashMap<Uri, i32>,
     client_capabilities: ClientCapabilities,
     resource_roots: Option<ResourceRootsCache>,
     /// All workspace folders this session serves (#420). A single-folder workspace has one.
@@ -123,6 +133,7 @@ impl LspEngine {
         Ok(Self {
             index,
             non_file_documents: HashMap::new(),
+            document_versions: HashMap::new(),
             client_capabilities: ClientCapabilities::default(),
             resource_roots: None,
             workspace_roots: vec![knav_index::canonicalize_best_effort(root)],
@@ -141,6 +152,7 @@ impl LspEngine {
         Ok(Self {
             index,
             non_file_documents: HashMap::new(),
+            document_versions: HashMap::new(),
             client_capabilities: ClientCapabilities::default(),
             resource_roots: None,
             workspace_roots: roots
@@ -156,6 +168,7 @@ impl LspEngine {
         Self {
             index,
             non_file_documents: HashMap::new(),
+            document_versions: HashMap::new(),
             client_capabilities: ClientCapabilities::default(),
             resource_roots: None,
             workspace_roots: vec![root],
@@ -524,6 +537,8 @@ impl LspEngine {
     }
 
     pub fn handle_did_open(&mut self, params: DidOpenTextDocumentParams) {
+        self.document_versions
+            .insert(params.text_document.uri.clone(), params.text_document.version);
         if let Some(path) = uri_to_path(&params.text_document.uri) {
             let text = params.text_document.text;
             if self.try_sync_android_resource(&path, false, Some(&text)) {
@@ -555,40 +570,74 @@ impl LspEngine {
         if params.content_changes.is_empty() {
             return;
         }
-        let Some(path) = uri_to_path(&params.text_document.uri) else {
-            let Some(doc) = self.non_file_documents.get_mut(&params.text_document.uri) else {
+        let uri = &params.text_document.uri;
+        let version = params.text_document.version;
+        // A duplicate or out-of-order didChange describes an older buffer. Applying it
+        // would corrupt the overlay (an old, longer-version range clamps to EOF and
+        // appends), so drop it instead (#424).
+        if self
+            .document_versions
+            .get(uri)
+            .is_some_and(|last| version <= *last)
+        {
+            return;
+        }
+        if let Some(path) = uri_to_path(uri) {
+            self.apply_file_content_changes(&path, &params.content_changes);
+        } else {
+            let Some(doc) = self.non_file_documents.get_mut(uri) else {
                 return;
             };
             for change in &params.content_changes {
                 apply_content_change(&mut doc.text, change);
             }
-            return;
-        };
+        }
+        self.document_versions.insert(uri.clone(), version);
+    }
+
+    /// Apply incremental changes to one file-backed buffer.
+    fn apply_file_content_changes(
+        &mut self,
+        path: &Path,
+        changes: &[TextDocumentContentChangeEvent],
+    ) {
         // Incremental sync: apply each change in order to the current buffer text. A change
         // without a range is a FULL replacement and resets the buffer (FULL remains supported
         // for clients that still send whole documents).
-        let mut text = if let Some(overlay) = self.index.path_text_overlay(&path) {
-            overlay.to_owned()
-        } else if let Some(fid) = self.index.file_id_for_path(&path) {
-            self.index
-                .file_text(fid)
-                .map(|t| t.into_owned())
-                .unwrap_or_default()
+        let full_replacement = changes.first().is_some_and(|c| c.range.is_none());
+        let mut text = if full_replacement {
+            // The base text is discarded immediately, so do not clone or read it.
+            String::new()
         } else {
-            std::fs::read_to_string(&path).unwrap_or_default()
+            #[cfg(test)]
+            DID_CHANGE_BASE_FETCHES.with(|c| c.set(c.get() + 1));
+            let Some(base) = (|| {
+                if let Some(overlay) = self.index.path_text_overlay(path) {
+                    return Some(overlay.to_owned());
+                }
+                if let Some(fid) = self.index.file_id_for_path(path) {
+                    return self.index.file_text(fid).map(|t| t.into_owned());
+                }
+                std::fs::read_to_string(path).ok()
+            })() else {
+                // Never treat a failed read as an empty buffer: a range edit would clamp to
+                // 0 and append its text, storing garbage as the document overlay (#424).
+                return;
+            };
+            base
         };
-        for change in &params.content_changes {
+        for change in changes {
             apply_content_change(&mut text, change);
         }
-        if self.try_sync_android_resource(&path, false, Some(&text)) {
-            self.index.set_path_text_overlay(&path, text);
+        if self.try_sync_android_resource(path, false, Some(&text)) {
+            self.index.set_path_text_overlay(path, text);
             return;
         }
         // `update_file` stores the new text as the overlay, so do not copy the buffer again.
-        if self.index.update_file(&path, &text).is_none() {
+        if self.index.update_file(path, &text).is_none() {
             // Non-parseable documents (XML outside a resource root, JSON, ...) still need
             // their buffer text served by `path_text` (#390).
-            self.index.set_path_text_overlay(&path, text);
+            self.index.set_path_text_overlay(path, text);
         }
     }
 
@@ -611,6 +660,7 @@ impl LspEngine {
                 }
                 return;
             }
+            let from_client = params.text.is_some();
             let text = params
                 .text
                 .or_else(|| std::fs::read_to_string(&path).ok());
@@ -627,6 +677,13 @@ impl LspEngine {
                     } else {
                         self.index.clear_text_overlay(fid);
                     }
+                } else if was_open_path {
+                    // The document is still open: keep its overlay authoritative. Clearing
+                    // it here makes the next range didChange apply to stale disk text
+                    // (a buffer revert when the write has not landed yet) (#424).
+                    if from_client {
+                        self.index.set_path_text_overlay(&path, t);
+                    }
                 } else {
                     // Saved non-source document: disk is now authoritative again (#390).
                     self.index.clear_path_text_overlay(&path);
@@ -637,6 +694,7 @@ impl LspEngine {
 
     /// On `didClose`, discard unsaved buffer edits by re-indexing the on-disk file (or removing if deleted).
     pub fn handle_did_close(&mut self, params: DidCloseTextDocumentParams) {
+        self.document_versions.remove(&params.text_document.uri);
         if let Some(path) = uri_to_path(&params.text_document.uri) {
             if self.try_sync_android_resource(&path, !path.is_file(), None) {
                 self.index.clear_path_text_overlay(&path);
@@ -2329,9 +2387,11 @@ fn apply_content_change(text: &mut String, change: &TextDocumentContentChangeEve
     };
     let start = utf16::position_to_byte_offset(text, range.start.line, range.start.character);
     let end = utf16::position_to_byte_offset(text, range.end.line, range.end.character);
-    if start <= end {
-        text.replace_range(start..end, &change.text);
-    }
+    // LSP ranges are ordered, but a client can send an inverted one (and positions from an
+    // older, longer version clamp to EOF). Swapping the endpoints keeps the edit inside the
+    // intended region instead of silently dropping it (#424).
+    let (start, end) = if start <= end { (start, end) } else { (end, start) };
+    text.replace_range(start..end, &change.text);
 }
 
 /// Delta-encode sorted, non-overlapping semantic token spans (LSP 3.17 §semanticTokens).
@@ -3026,6 +3086,140 @@ mod tests {
                 partial_result_params: Default::default(),
             })
         );
+    }
+
+    /// #424: didSave of an open non-source document must keep its overlay; only didClose
+    /// makes disk authoritative again.
+    #[test]
+    fn did_save_keeps_an_open_non_source_overlay() {
+        let tmp = test_workspace();
+        let root = tmp.path();
+        let json = root.join("app/src/main/kotlin/com/ex/data.json");
+        std::fs::write(&json, "{\"a\":1}").unwrap();
+        let mut engine =
+            open_engine(&[root.to_path_buf()], test_opts(), ClientCapabilities::default()).unwrap();
+        let path = std::fs::canonicalize(&json).unwrap();
+        let uri = path_to_uri(&path).unwrap();
+        engine.handle_did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: "json".to_string(),
+                version: 1,
+                text: "{\"a\":2}".to_string(),
+            },
+        });
+        assert_eq!(engine.index.path_text_overlay(&path), Some("{\"a\":2}"));
+
+        engine.handle_did_save(DidSaveTextDocumentParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            text: None,
+        });
+        assert_eq!(
+            engine.index.path_text_overlay(&path),
+            Some("{\"a\":2}"),
+            "an open document's overlay must survive didSave"
+        );
+
+        engine.handle_did_close(DidCloseTextDocumentParams {
+            text_document: TextDocumentIdentifier { uri },
+        });
+        assert!(engine.index.path_text_overlay(&path).is_none());
+    }
+
+    /// #424: stale didChange versions are dropped, and an inverted range is swapped instead
+    /// of silently discarded.
+    #[test]
+    fn did_change_tracks_versions_and_swaps_inverted_ranges() {
+        let tmp = test_workspace();
+        let mut engine =
+            open_engine(&[tmp.path().to_path_buf()], test_opts(), ClientCapabilities::default())
+                .unwrap();
+        let uri: Uri = "untitled:Untitled-424".parse().unwrap();
+        engine.handle_did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: "kotlin".to_string(),
+                version: 5,
+                text: "abcdef".to_string(),
+            },
+        });
+        let current = |engine: &LspEngine| {
+            engine
+                .non_file_documents
+                .get(&uri)
+                .map(|d| d.text.clone())
+                .unwrap()
+        };
+        let change = |range: Range, text: &str| DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier {
+                uri: uri.clone(),
+                version: 0,
+            },
+            content_changes: vec![TextDocumentContentChangeEvent {
+                range: Some(range),
+                range_length: None,
+                text: text.to_string(),
+            }],
+        };
+
+        // An older, longer version would replace 0..6 on the current buffer.
+        let mut stale = change(Range::new(Position::new(0, 0), Position::new(0, 6)), "old");
+        stale.text_document.version = 4;
+        engine.handle_did_change(stale);
+        assert_eq!(current(&engine), "abcdef", "a stale version must not be applied");
+
+        let mut inverted = change(Range::new(Position::new(0, 4), Position::new(0, 2)), "X");
+        inverted.text_document.version = 6;
+        engine.handle_did_change(inverted);
+        assert_eq!(current(&engine), "abXef", "an inverted range must be swapped");
+    }
+
+    /// #424: a range edit with no readable base text must be ignored (never applied to an
+    /// invented empty buffer), and a leading full replacement must not fetch the base at all.
+    #[test]
+    fn did_change_never_invents_an_empty_base_and_skips_it_on_full_replacement() {
+        let tmp = test_workspace();
+        let root = tmp.path();
+        let missing = root.join("app/src/main/kotlin/com/ex/Missing.kt");
+        let uri = path_to_uri(&missing).unwrap();
+        let mut engine =
+            open_engine(&[root.to_path_buf()], test_opts(), ClientCapabilities::default()).unwrap();
+
+        engine.handle_did_change(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier {
+                uri: uri.clone(),
+                version: 1,
+            },
+            content_changes: vec![TextDocumentContentChangeEvent {
+                range: Some(Range::new(Position::new(0, 5), Position::new(0, 5))),
+                range_length: None,
+                text: "class Garbage".to_string(),
+            }],
+        });
+        assert!(
+            engine.index.file_id_for_path(&missing).is_none()
+                && engine.index.path_text_overlay(&missing).is_none(),
+            "a failed base read must not be treated as an empty buffer"
+        );
+
+        reset_test_counters();
+        engine.handle_did_change(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier {
+                uri,
+                version: 2,
+            },
+            content_changes: vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text: "package com.ex\nclass Fresh\n".to_string(),
+            }],
+        });
+        assert_eq!(
+            did_change_base_fetches(),
+            0,
+            "a full replacement must not fetch or clone the base text"
+        );
+        assert!(engine.index.file_id_for_path(&missing).is_some());
     }
 
     /// #370: `exit` without a preceding `shutdown` must fail (the CLI then exits with code 1).
