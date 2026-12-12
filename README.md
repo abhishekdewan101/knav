@@ -109,7 +109,7 @@ Sorted by gap to target.
 
 ![knav progress: NowInAndroid KNAV Score over improvement-loop iterations](docs/assets/knav-progress.svg)
 
-**NowInAndroid KNAV Score: 86.56 -> 87.92** (+1.36) over 18 recorded points across 59 loop iterations (start 2026-12-10, latest 2026-12-12). synth250 holds at **100.00**.
+**NowInAndroid KNAV Score: 86.56 -> 87.95** (+1.39) over 19 recorded points across 62 loop iterations (start 2026-12-10, latest 2026-12-12). synth250 holds at **100.00**.
 
 <details>
 <summary>Recorded milestones</summary>
@@ -134,6 +134,7 @@ Sorted by gap to target.
 | 52 | 2026-12-11 | **87.83** | +0.12 | organize-imports safety, inlay/hover, LSP round 2, named args |
 | 54 | 2026-12-12 | **87.89** | +0.06 | gap-analysis wave: binary generic substitution, named-arg completion, local chain hints (stdlib step table reverted) |
 | 59 | 2026-12-12 | **87.92** | +0.03 | sweep wave: member lookup ranking, SDK resolution, Android XML, LSP sync |
+| 62 | 2026-12-12 | **87.95** | +0.03 | sweep wave: gradle/binary/references/kotlin fixes |
 
 </details>
 <!-- progress:end -->
