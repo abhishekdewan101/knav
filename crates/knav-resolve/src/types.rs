@@ -869,6 +869,25 @@ fn strip_param_label(p: &str) -> &str {
         .unwrap_or_else(|| p.trim())
 }
 
+/// Element type produced by iterating `recv`: a `Map` yields `Map.Entry<K, V>`, every other
+/// container yields its first type argument.
+fn collection_element(recv: &TypeExpr) -> Option<TypeExpr> {
+    match recv.simple_base() {
+        "Map" | "MutableMap" => {
+            let key = recv.args.first()?;
+            let value = recv.args.get(1)?;
+            Some(TypeExpr {
+                base: "Map.Entry".to_string(),
+                args: vec![key.clone(), value.clone()],
+                nullable: false,
+                is_array: false,
+                outer_args: Vec::new(),
+            })
+        }
+        _ => recv.unwrap_element_type(),
+    }
+}
+
 /// Apply standard Kotlin / Coroutines / Compose stdlib member type rules when transforming
 /// a receiver type through a well-known method/property name.
 pub fn infer_stdlib_step(recv: &TypeExpr, member: &str) -> Option<TypeExpr> {
@@ -876,9 +895,18 @@ pub fn infer_stdlib_step(recv: &TypeExpr, member: &str) -> Option<TypeExpr> {
         match member {
             "length" | "size" | "count" => return Some(TypeExpr::parse("Int")),
             "get" | "first" | "last" | "single" => return recv.unwrap_element_type(),
-            "iterator" | "asList" | "toList" | "filter" | "map" | "forEach" => {
-                return Some(recv.clone());
+            // `Array<T>.asList()/toList()/filter()/map()` all produce a `List`, not an array.
+            "asList" | "toList" | "filter" | "map" => {
+                let elem = recv.unwrap_element_type()?;
+                return Some(TypeExpr {
+                    base: "List".to_string(),
+                    args: vec![elem.format()],
+                    nullable: false,
+                    is_array: false,
+                    outer_args: Vec::new(),
+                });
             }
+            "iterator" | "forEach" => return Some(recv.clone()),
             "isEmpty" | "isNotEmpty" | "contains" => return Some(TypeExpr::parse("Boolean")),
             "toString" => return Some(TypeExpr::parse("String")),
             "hashCode" => return Some(TypeExpr::parse("Int")),
@@ -925,11 +953,26 @@ pub fn infer_stdlib_step(recv: &TypeExpr, member: &str) -> Option<TypeExpr> {
             _ => recv.unwrap_element_type(),
         },
         "filter" | "filterNotNull" | "distinct" | "sortedBy" | "sortedByDescending" | "take"
-        | "drop" | "reversed" | "toList" | "toMutableList" | "toSet" | "onEach" | "apply"
-        | "also"
+        | "drop" | "reversed" | "onEach" | "apply" | "also"
         // `map` is a stopgap pass-through: the element type is preserved instead of
         // collapsing to the unbound lambda result parameter `R` (#442).
         | "map" => Some(recv.clone()),
+        // Container-changing transforms must change the container, not keep the receiver:
+        // `Sequence<T>.toList()` is a `List<T>` and `List<T>.toSet()` is a `Set<T>` (#436).
+        "toList" | "toMutableList" => Some(TypeExpr {
+            base: "List".to_string(),
+            args: vec![collection_element(recv)?.format()],
+            nullable: false,
+            is_array: false,
+            outer_args: Vec::new(),
+        }),
+        "toSet" | "toMutableSet" => Some(TypeExpr {
+            base: "Set".to_string(),
+            args: vec![collection_element(recv)?.format()],
+            nullable: false,
+            is_array: false,
+            outer_args: Vec::new(),
+        }),
         "toString" => Some(TypeExpr::parse("String")),
         "size" | "length" | "count" | "hashCode" => Some(TypeExpr::parse("Int")),
         "isEmpty" | "isNotEmpty" | "contains" | "any" | "all" | "none" | "equals" => {
@@ -1155,6 +1198,35 @@ mod inference_regression_tests {
                 .unwrap()
                 .format(),
             "String"
+        );
+    }
+
+    /// #436.1: container-changing transforms must change the container type.
+    #[test]
+    fn container_transforms_change_the_container() {
+        assert_eq!(
+            infer_stdlib_step(&TypeExpr::parse("List<String>"), "toSet")
+                .unwrap()
+                .format(),
+            "Set<String>"
+        );
+        assert_eq!(
+            infer_stdlib_step(&TypeExpr::parse("Sequence<Int>"), "toList")
+                .unwrap()
+                .format(),
+            "List<Int>"
+        );
+        assert_eq!(
+            infer_stdlib_step(&TypeExpr::parse("String[]"), "toList")
+                .unwrap()
+                .format(),
+            "List<String>"
+        );
+        assert_eq!(
+            infer_stdlib_step(&TypeExpr::parse("String[]"), "map")
+                .unwrap()
+                .format(),
+            "List<String>"
         );
     }
 
