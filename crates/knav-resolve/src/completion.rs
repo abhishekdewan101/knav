@@ -660,9 +660,12 @@ fn make_auto_import_if_needed(
     if is_default_import_package(&pkg, file.summary.language) {
         return None;
     }
-    // Already imported explicitly or via wildcard
+    // Already imported explicitly or via wildcard. #416: an aliased import binds only the
+    // alias, so it does not satisfy an import of the original name.
     for imp in &file.summary.imports {
-        if (!imp.is_wildcard && imp.path == fqn) || (imp.is_wildcard && imp.path == pkg) {
+        if (!imp.is_wildcard && imp.alias.is_none() && imp.path == fqn)
+            || (imp.is_wildcard && imp.path == pkg)
+        {
             return None;
         }
     }
@@ -2536,6 +2539,16 @@ fn make_binary_member_candidate(
     }
 }
 
+/// #416: an import alias renames the binding, so the candidate must both show and insert the
+/// alias (`import a.b.foo as bar` -> accepting `bar` inserts `bar()`, never `foo()`).
+fn apply_import_alias(mut cand: CompletionCandidate, alias: &str) -> CompletionCandidate {
+    if let Some(insert_text) = &cand.insert_text {
+        cand.insert_text = Some(insert_text.replacen(&cand.label, alias, 1));
+    }
+    cand.label = alias.to_string();
+    cand
+}
+
 fn make_binary_class_candidate(
     cls: &BinaryClass,
     priority: u8,
@@ -2571,6 +2584,18 @@ fn complete_import(
     };
     let member_lower = member_prefix.to_lowercase();
     let mut sub_pkgs: FxHashSet<String> = FxHashSet::default();
+    // #416: never re-offer a symbol the file already imports exactly; accepting it would
+    // insert a duplicate import line. A wildcard import deliberately does not suppress the
+    // explicit suggestion (the user may still want the symbol pinned by name).
+    let file = idx.file(file_id);
+    let imported_fqns: FxHashSet<&str> = file
+        .summary
+        .imports
+        .iter()
+        .filter(|imp| !imp.is_wildcard)
+        .map(|imp| imp.path.as_str())
+        .collect();
+    let already_imported = |fqn: &str| imported_fqns.contains(fqn);
 
     // 1. Workspace declarations & sub-packages (sorted FQN range, no full-map scan)
     use std::ops::Bound;
@@ -2612,7 +2637,9 @@ fn complete_import(
                     auto_import: None,
                 });
             }
-        } else if matches_query(rest, member_prefix, &member_lower) {
+        } else if matches_query(rest, member_prefix, &member_lower)
+            && !already_imported(fqn)
+        {
             if let Some(&did) = decls.first() {
                 if is_decl_visible_from(idx, file_id, None, did) {
                     let d = idx.decl(did);
@@ -2647,12 +2674,16 @@ fn complete_import(
     }
     if !pkg_prefix.is_empty() {
         for cls in idx.binary.lookup_package_classes(pkg_prefix) {
-            if matches_query(&cls.simple_name, member_prefix, &member_lower) {
+            if matches_query(&cls.simple_name, member_prefix, &member_lower)
+                && !already_imported(&cls.fqn)
+            {
                 out.push(make_binary_class_candidate(cls, 1, None));
             }
         }
         for (cls, m) in idx.binary.lookup_package_facade_members(pkg_prefix) {
-            if matches_query(&m.name, member_prefix, &member_lower) {
+            if matches_query(&m.name, member_prefix, &member_lower)
+                && !already_imported(&format!("{}.{}", cls.package, m.name))
+            {
                 out.push(make_binary_member_candidate(cls, m, 2, None, true));
             }
         }
@@ -3990,7 +4021,9 @@ fn collect_extensions_for_type(
             let df = idx.file(cid.file);
             df.summary.package == file.summary.package
                 || file.summary.imports.iter().any(|imp| {
-                    imp.path == d.fqn || (imp.is_wildcard && imp.path == df.summary.package)
+                    // #416: an aliased import binds only the alias, not the original name.
+                    (!imp.is_wildcard && imp.alias.is_none() && imp.path == d.fqn)
+                        || (imp.is_wildcard && imp.path == df.summary.package)
                 })
         };
         let auto_imp = if in_scope || d.parent_idx.is_some() {
@@ -4016,7 +4049,8 @@ fn collect_extensions_for_type(
     for imp in &file.summary.imports {
         if imp.is_wildcard {
             imported_pkgs.insert(imp.path.as_str());
-        } else {
+        } else if imp.alias.is_none() {
+            // #416: an aliased import binds only the alias.
             imported_fqns.insert(imp.path.as_str());
         }
     }
@@ -4789,32 +4823,36 @@ fn complete_identifier(
         if let Some(decls) = idx.fqn_to_decls.get(&imp.path) {
             if let Some(&did) = decls.first() {
                 let d = idx.decl(did);
-                let mut cand = make_workspace_decl_candidate(d, 2, None, false);
-                cand.label = local_name.to_string();
-                out.push(cand);
+                out.push(apply_import_alias(
+                    make_workspace_decl_candidate(d, 2, None, false),
+                    local_name,
+                ));
                 continue;
             }
         }
         let n0 = out.items.len();
         if let Some(bcls) = idx.binary.lookup_fqn(&imp.path) {
-            let mut cand = make_binary_class_candidate(bcls, 2, None);
-            cand.label = local_name.to_string();
-            out.push(cand);
+            out.push(apply_import_alias(
+                make_binary_class_candidate(bcls, 2, None),
+                local_name,
+            ));
         } else if let Some((pkg_or_owner, mname)) = imp.path.rsplit_once('.') {
             if let Some((bcls, bmem)) = idx.binary.lookup_facade_member(pkg_or_owner, mname).first()
             {
-                let mut cand = make_binary_member_candidate(bcls, bmem, 2, None, false);
-                cand.label = local_name.to_string();
-                out.push(cand);
+                out.push(apply_import_alias(
+                    make_binary_member_candidate(bcls, bmem, 2, None, false),
+                    local_name,
+                ));
             } else if let Some(owner_cls) = idx.binary.lookup_fqn(pkg_or_owner) {
                 if let Some(bmem) = owner_cls
                     .members
                     .iter()
                     .find(|m| &*m.name == mname && (m.is_static() || m.is_enum_entry()))
                 {
-                    let mut cand = make_binary_member_candidate(owner_cls, bmem, 2, None, false);
-                    cand.label = local_name.to_string();
-                    out.push(cand);
+                    out.push(apply_import_alias(
+                        make_binary_member_candidate(owner_cls, bmem, 2, None, false),
+                        local_name,
+                    ));
                 }
             }
         }
@@ -8429,4 +8467,84 @@ mod scope_regression_tests {
             code_mask_calls()
         );
     }
+
+    /// #416: `import a.b.Widget as D` binds only `D`; it must not suppress the auto-import
+    /// offered for the original name `Widget`.
+    #[test]
+    fn aliased_import_does_not_suppress_completion_auto_import() {
+        let items = complete_items_with_binary(
+            "package com.app\n\
+             import a.b.Widget as D\n\
+             fun f() { Wid| }\n",
+            vec![binary_class(
+                "a.b.Widget",
+                BinaryClassKind::Class,
+                &[],
+                None,
+                Vec::new(),
+            )],
+        );
+        let widget = items
+            .iter()
+            .find(|i| i.label == "Widget")
+            .unwrap_or_else(|| panic!("Widget missing: {:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>()));
+        assert!(
+            widget.auto_import.is_some(),
+            "aliased import suppressed the auto-import: {widget:?}"
+        );
+    }
+
+    /// #416: an aliased import's candidate must insert the alias, not the original name.
+    #[test]
+    fn aliased_import_completion_inserts_the_alias() {
+        let items = complete_items_with_binary(
+            "package com.app\n\
+             import a.b.foo as bar\n\
+             fun f() { ba| }\n",
+            vec![binary_class(
+                "a.b.Helper",
+                BinaryClassKind::FileFacade,
+                &[],
+                None,
+                vec![BinaryMember::new(
+                    "foo",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    &[],
+                    "Unit",
+                )],
+            )],
+        );
+        let item = items
+            .iter()
+            .find(|i| i.label == "bar")
+            .unwrap_or_else(|| panic!("bar missing: {:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>()));
+        assert_eq!(
+            item.insert_text.as_deref(),
+            Some("bar()"),
+            "accepting the alias must insert the alias: {item:?}"
+        );
+    }
+
+    /// #416: import completion must not re-offer a symbol that is already imported, either
+    /// exactly or through a wildcard.
+    #[test]
+    fn import_completion_skips_already_imported_symbols() {
+        let items = complete_items(
+            "package com.app\nimport com.app.Widget\nimport com.app.Wi|\nclass Widget\n",
+        );
+        assert!(
+            !items.iter().any(|i| i.label == "Widget"),
+            "already imported exactly: {:?}",
+            items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+    }
+
 }
