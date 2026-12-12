@@ -6121,7 +6121,7 @@ fn recover_supertype_args(flat: &[String], expected: usize) -> Vec<String> {
 
 /// Per-request source text cache for supertype walks (#345). Each file is read from the index
 /// (live overlay first) at most once, however many supertype hops revisit it.
-type SupertypeTextCache = rustc_hash::FxHashMap<FileId, Option<String>>;
+pub(crate) type SupertypeTextCache = rustc_hash::FxHashMap<FileId, Option<String>>;
 
 fn supertype_source_text<'a>(
     idx: &WorkspaceIndex,
@@ -6140,7 +6140,7 @@ fn supertype_source_text<'a>(
 
 /// Direct supertypes of `decl` (workspace or binary) together with their recovered top-level
 /// type arguments, in declaration order.
-fn resolved_supertype_bindings(
+pub(crate) fn resolved_supertype_bindings(
     idx: &WorkspaceIndex,
     decl: DeclId,
     mode: ResolveMode,

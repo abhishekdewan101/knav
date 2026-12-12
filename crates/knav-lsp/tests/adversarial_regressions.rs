@@ -10077,6 +10077,24 @@ fn completion_override_substitutes_generic_supertype_arguments() {
         "\n}\n",
     );
     std::fs::write(jv.join("Main.java"), jsrc).unwrap();
+    // Two-level generic supertype chain: `Mid<T> : Base<T>` must not lose `T` at the hop.
+    let k2src = concat!(
+        "package com.ex\n",
+        "interface ZqMid<T> : ZqI<T>\n",
+        "class ZqImpl2 : ZqMid<String> {\n",
+        "    override fun zqM",
+        "\n}\n",
+    );
+    std::fs::write(kt.join("Two.kt"), k2src).unwrap();
+    // Binary generic supertype: `ArrayList<String>` -> `AbstractList<E>` must carry `String`.
+    let k3src = concat!(
+        "package com.ex\n",
+        "import java.util.ArrayList\n",
+        "class ZqList : ArrayList<String> {\n",
+        "    override fun zqGet",
+        "\n}\n",
+    );
+    std::fs::write(kt.join("Three.kt"), k3src).unwrap();
 
     let mut engine = LspEngine::open_workspace(
         root,
@@ -10114,6 +10132,47 @@ fn completion_override_substitutes_generic_supertype_arguments() {
         value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
     });
+    engine.index.binary.classes.push(BinaryClass {
+        fqn: "java.util.ArrayList".to_string(),
+        simple_name: "ArrayList".to_string(),
+        package: "java.util".to_string(),
+        kind: BinaryClassKind::Class,
+        super_fqn: Some("java.util.AbstractList".to_string()),
+        interfaces: Vec::new(),
+        members: Vec::new(),
+        ctor_params: Vec::new(),
+        type_params: vec!["E".to_string()],
+        typealiases: Vec::new(),
+        value_class_underlying: None,
+        jar_id: knav_binary::BUILTIN_JAR_ID,
+    });
+    engine.index.binary.classes.push(BinaryClass {
+        fqn: "java.util.AbstractList".to_string(),
+        simple_name: "AbstractList".to_string(),
+        package: "java.util".to_string(),
+        kind: BinaryClassKind::Class,
+        super_fqn: None,
+        interfaces: Vec::new(),
+        members: vec![BinaryMember::new(
+            "zqGet",
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            vec![],
+            vec![],
+            &[],
+            "E",
+        )],
+        ctor_params: Vec::new(),
+        type_params: vec!["E".to_string()],
+        typealiases: Vec::new(),
+        value_class_underlying: None,
+        jar_id: knav_binary::BUILTIN_JAR_ID,
+    });
     engine.index.binary.rebuild_maps();
 
     let kuri = path_to_uri(&kt.join("Main.kt")).unwrap();
@@ -10141,6 +10200,32 @@ fn completion_override_substitutes_generic_supertype_arguments() {
     assert!(
         ins.contains("String a") && ins.contains("String b"),
         "binary override stub did not substitute Comparator<String>: {ins:?}"
+    );
+
+    let k2uri = path_to_uri(&kt.join("Two.kt")).unwrap();
+    let (l, c) = cursor_after(k2src, "override fun zqM", "override fun zqM");
+    let items = complete_at_uri(&mut engine, &k2uri, l, c);
+    let item = items
+        .iter()
+        .find(|i| i.label == "zqM")
+        .unwrap_or_else(|| panic!("zqM missing: {:?}", labels(&items)));
+    let ins = item.insert_text.as_deref().unwrap_or("");
+    assert!(
+        ins.contains(": String") && !ins.contains(": T"),
+        "two-level generic supertype not substituted: {ins:?}"
+    );
+
+    let k3uri = path_to_uri(&kt.join("Three.kt")).unwrap();
+    let (l, c) = cursor_after(k3src, "override fun zqGet", "override fun zqGet");
+    let items = complete_at_uri(&mut engine, &k3uri, l, c);
+    let item = items
+        .iter()
+        .find(|i| i.label == "zqGet")
+        .unwrap_or_else(|| panic!("zqGet missing: {:?}", labels(&items)));
+    let ins = item.insert_text.as_deref().unwrap_or("");
+    assert!(
+        ins.contains(": String"),
+        "binary supertype argument not carried through AbstractList<E>: {ins:?}"
     );
 }
 

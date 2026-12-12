@@ -9,6 +9,7 @@ use crate::resolve::{
     infer_chain_type_ex, infer_local_binding_type, is_decl_visible_from, is_subtype_of,
     local_allowed_at, resolve_member_on_type_with_mode, resolve_occurrence_with_mode,
     resolve_qualifier_as_binary_fqn, resolve_qualifier_as_type_decl, resolve_type_target_with_mode,
+    resolved_supertype_bindings, SupertypeTextCache,
 };
 use crate::types::TypeExpr;
 use knav_android::ResourceKind;
@@ -72,14 +73,13 @@ impl CompletionCandidate {
         let tier = self.sort_priority % 10;
         let named_group = u8::from(!self.is_named_arg());
         format!(
-            "{:02}{}{:02}{}{}{:05}{:05}{}{}",
+            "{:02}{}{:02}{}{}{:05}{}{}",
             rank,
             named_group,
             tier,
             u8::from(self.auto_import.is_some()),
             u8::from(self.is_deprecated),
             self.label.len(),
-            lower.len(),
             lower,
             self.label
         )
@@ -4626,7 +4626,16 @@ fn complete_identifier(
     );
     let expected_simple = expected_type.as_ref().map(|t| t.simple_base().to_string());
     if let Some(ref exp_ty) = expected_type {
-        complete_expected_type_values(idx, file_id, enclosing, exp_ty, prefix, &prefix_lower, out);
+        complete_expected_type_values(
+            idx,
+            file_id,
+            enclosing,
+            exp_ty,
+            prefix,
+            &prefix_lower,
+            import_anchor,
+            out,
+        );
     }
 
     // 1. Locals & parameters in scope (rank 0 when matching expected type or no expected type, rank 1 otherwise)
@@ -5455,6 +5464,8 @@ fn complete_override(
         std::collections::VecDeque::new();
     let mut bin_queue: std::collections::VecDeque<(String, TypeExpr)> =
         std::collections::VecDeque::new();
+    // Per-request source cache for the supertype walk: each file is read at most once.
+    let mut supertype_text: SupertypeTextCache = SupertypeTextCache::default();
     let prefix_lower = prefix.to_lowercase();
 
     let mut supertype_names: Vec<String> = Vec::new();
@@ -5590,23 +5601,49 @@ fn complete_override(
         return;
     }
 
-    for sup in &supertype_names {
-        let ty = TypeExpr::parse(sup);
-        // Prefer the raw header form carrying generic arguments (`ZqI<String>`).
-        let ty = header_supertypes
-            .iter()
-            .map(|h| TypeExpr::parse(h))
-            .find(|h| h.base == ty.base)
-            .unwrap_or(ty);
-        match resolve_type_target_with_mode(
-            idx,
-            file_id,
-            &ty.base,
-            supertype_scope,
-            ResolveMode::Lenient,
-        ) {
-            Some(ResolvedTarget::WorkspaceDecl(sdid)) => ws_queue.push_back((sdid, ty.clone())),
-            Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back((fqn, ty.clone())),
+    // Seed the walk with the enclosing type's direct supertypes. Recovering the raw header
+    // form (with generic arguments) from the declaration text is shared with the resolver, so
+    // `Mid<String>` keeps its `String` argument; the header scan below remains the fallback
+    // for a class tree-sitter dropped into an ERROR node.
+    let mut seed: Vec<(ResolvedTarget, Vec<String>)> = Vec::new();
+    if let Some(edid) = enc_did {
+        seed = resolved_supertype_bindings(idx, edid, ResolveMode::Lenient, &mut supertype_text);
+    }
+    if seed.is_empty() {
+        for sup in &supertype_names {
+            let ty = TypeExpr::parse(sup);
+            // Prefer the raw header form carrying generic arguments (`ZqI<String>`).
+            let ty = header_supertypes
+                .iter()
+                .map(|h| TypeExpr::parse(h))
+                .find(|h| h.base == ty.base)
+                .unwrap_or(ty);
+            if let Some(target) = resolve_type_target_with_mode(
+                idx,
+                file_id,
+                &ty.base,
+                supertype_scope,
+                ResolveMode::Lenient,
+            ) {
+                seed.push((target, ty.args.clone()));
+            }
+        }
+    }
+    for (target, sup_args) in seed {
+        let ty = TypeExpr {
+            base: match &target {
+                ResolvedTarget::WorkspaceDecl(did) => idx.decl(*did).name.clone(),
+                ResolvedTarget::BinarySymbol { fqn, .. } => fqn.clone(),
+                _ => continue,
+            },
+            args: sup_args,
+            nullable: false,
+            is_array: false,
+            outer_args: Vec::new(),
+        };
+        match target {
+            ResolvedTarget::WorkspaceDecl(sdid) => ws_queue.push_back((sdid, ty)),
+            ResolvedTarget::BinarySymbol { fqn, .. } => bin_queue.push_back((fqn, ty)),
             _ => {}
         }
     }
@@ -5785,18 +5822,30 @@ fn complete_override(
                 auto_import: None,
             });
         }
-        for sup in &cd.supertypes {
-            let ty = TypeExpr::parse(sup).substitute(&type_mapping);
-            match resolve_type_target_with_mode(
-                idx,
-                curr.file,
-                &ty.base,
-                cd.parent_idx,
-                ResolveMode::Lenient,
-            ) {
-                Some(ResolvedTarget::WorkspaceDecl(sdid)) => ws_queue.push_back((sdid, ty)),
-                Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back((fqn, ty)),
-                _ => {}
+        // Recover the parent's raw supertype header form (with generic arguments) from its
+        // declaration text: `DeclSummary.supertypes` keeps only the base name, so a transitive
+        // `Mid<T> : Base<T>` hop would otherwise lose the `T -> String` mapping (#388).
+        for (target, sup_args) in
+            resolved_supertype_bindings(idx, curr, ResolveMode::Lenient, &mut supertype_text)
+        {
+            let (base, ty_target) = match target {
+                ResolvedTarget::WorkspaceDecl(sdid) => (idx.decl(sdid).name.clone(), Some(sdid)),
+                ResolvedTarget::BinarySymbol { fqn, .. } => (fqn, None),
+                _ => continue,
+            };
+            let ty = TypeExpr {
+                base: base.clone(),
+                args: sup_args
+                    .iter()
+                    .map(|a| TypeExpr::parse(a).substitute(&type_mapping).format())
+                    .collect(),
+                nullable: false,
+                is_array: false,
+                outer_args: Vec::new(),
+            };
+            match ty_target {
+                Some(sdid) => ws_queue.push_back((sdid, ty)),
+                None => bin_queue.push_back((base, ty)),
             }
         }
     }
@@ -5992,12 +6041,53 @@ fn complete_override(
             });
         }
         if let Some(ref sup) = cls.super_fqn {
-            bin_queue.push_back((sup.clone(), TypeExpr::parse(sup)));
+            let ty = binary_supertype_type(idx, sup, &curr_ty.args, &type_mapping);
+            bin_queue.push_back((sup.clone(), ty));
         }
         for iface in &cls.interfaces {
-            bin_queue.push_back((iface.clone(), TypeExpr::parse(iface)));
+            let ty = binary_supertype_type(idx, iface, &curr_ty.args, &type_mapping);
+            bin_queue.push_back((iface.clone(), ty));
         }
     }
+}
+
+/// Type expression for a binary supertype edge. The JVMS records only the erased supertype
+/// name, so the generic arguments are recovered from the current class's parameter mapping
+/// (by matching parameter names) or, when the class records no parameters at all (a Java
+/// class or typealias stub), from the instantiation arguments positionally (#388).
+fn binary_supertype_type(
+    idx: &WorkspaceIndex,
+    sup: &str,
+    curr_args: &[String],
+    type_mapping: &[(String, String)],
+) -> TypeExpr {
+    let mut ty = TypeExpr::parse(sup).substitute(type_mapping);
+    if !ty.args.is_empty() {
+        return ty;
+    }
+    let parent_params: &[String] = idx
+        .binary
+        .lookup_fqn(sup)
+        .map(|c| c.type_params.as_slice())
+        .unwrap_or(&[]);
+    if parent_params.is_empty() {
+        return ty;
+    }
+    if !type_mapping.is_empty() {
+        ty.args = parent_params
+            .iter()
+            .map(|tp| {
+                type_mapping
+                    .iter()
+                    .find(|(k, _)| k == tp)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_else(|| tp.clone())
+            })
+            .collect();
+    } else if curr_args.len() == parent_params.len() {
+        ty.args = curr_args.to_vec();
+    }
+    ty
 }
 
 fn find_top_level_colon(s: &str) -> Option<usize> {
@@ -7180,6 +7270,7 @@ fn infer_expected_call_arg_type(
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn complete_expected_type_values(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -7187,6 +7278,7 @@ fn complete_expected_type_values(
     expected_type: &TypeExpr,
     prefix: &str,
     prefix_lower: &str,
+    import_anchor: &ImportAnchor,
     out: &mut CandidateCollector,
 ) {
     let expanded = expand_typealias(
@@ -7272,6 +7364,11 @@ fn complete_expected_type_values(
                         } else {
                             (Some(format!("{qual}($0)")), true)
                         };
+                        let auto_imp = if sd.parent_idx == Some(tdid.idx) && sub_did.file == tdid.file {
+                            make_auto_import_if_needed(idx, file_id, &td.fqn, import_anchor)
+                        } else {
+                            make_auto_import_if_needed(idx, file_id, &sd.fqn, import_anchor)
+                        };
                         out.push(CompletionCandidate {
                             label: qual,
                             kind: if sd.kind == DeclKind::Object {
@@ -7285,7 +7382,7 @@ fn complete_expected_type_values(
                             insert_text,
                             is_snippet,
                             is_deprecated: sd.modifiers.is_deprecated,
-                            auto_import: None,
+                            auto_import: auto_imp,
                         });
                     }
                 }
@@ -7476,6 +7573,21 @@ mod ranking_tests {
         let labels: Vec<String> = items.iter().map(|i| i.label.clone()).collect();
         assert_eq!(labels, ["size", "single", "sizing", "sizzle"]);
 
+        let mut by_key = items;
+        by_key.sort_by_cached_key(|i| i.sort_key());
+        let key_labels: Vec<String> = by_key.iter().map(|i| i.label.clone()).collect();
+        assert_eq!(labels, key_labels);
+    }
+
+    #[test]
+    fn lsp_sort_key_matches_finish_order_for_non_ascii_labels() {
+        // `İa`.to_lowercase() is `i` + combining dot + `a` (4 bytes) while both labels are
+        // 3 bytes: a byte length in the key would invert the comparator's lowercase order.
+        let mut c = CandidateCollector::new(100, String::new(), None);
+        c.push(cand("İa", 1, false, false));
+        c.push(cand("Zab", 1, false, false));
+        let items = c.finish().items;
+        let labels: Vec<String> = items.iter().map(|i| i.label.clone()).collect();
         let mut by_key = items;
         by_key.sort_by_cached_key(|i| i.sort_key());
         let key_labels: Vec<String> = by_key.iter().map(|i| i.label.clone()).collect();
@@ -7770,6 +7882,179 @@ mod scope_regression_tests {
         inserts.sort();
         inserts.dedup();
         assert_eq!(inserts.len(), 2, "{inserts:?}");
+    }
+
+    /// Build a one-file project from `marked` (caret written as `|`) with extra binary
+    /// classes pushed into the index, and return the completion candidates at the caret.
+    fn complete_items_with_binary(
+        marked: &str,
+        classes: Vec<BinaryClass>,
+    ) -> Vec<CompletionCandidate> {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let caret = marked.find('|').expect("caret marker");
+        let src = marked.replacen('|', "", 1);
+        let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &src).unwrap();
+        let mut idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        idx.binary.classes.extend(classes);
+        idx.binary.rebuild_maps();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let before = &src[..caret];
+        let line = before.matches('\n').count() as u32;
+        let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let col = (caret - line_start) as u32;
+        complete_at(&idx, fid, &src, line, col).items
+    }
+
+    fn binary_class(
+        fqn: &str,
+        kind: BinaryClassKind,
+        type_params: &[&str],
+        super_fqn: Option<&str>,
+        members: Vec<BinaryMember>,
+    ) -> BinaryClass {
+        let simple_name = fqn.rsplit('.').next().unwrap().to_string();
+        let package = fqn.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default();
+        BinaryClass {
+            fqn: fqn.to_string(),
+            simple_name,
+            package,
+            kind,
+            super_fqn: super_fqn.map(str::to_string),
+            interfaces: Vec::new(),
+            members,
+            ctor_params: Vec::new(),
+            type_params: type_params.iter().map(|s| s.to_string()).collect(),
+            typealiases: Vec::new(),
+            value_class_underlying: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
+        }
+    }
+
+    #[test]
+    fn override_stub_substitutes_transitive_generic_supertypes() {
+        let items = complete_items(
+            "package com.app\n\
+             interface Base<T> { fun value(): T }\n\
+             interface Mid<T> : Base<T>\n\
+             class Impl : Mid<String> {\n\
+                 override |\n\
+             }\n",
+        );
+        let item = items
+            .iter()
+            .find(|i| i.label == "value")
+            .unwrap_or_else(|| panic!("value missing: {:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>()));
+        let ins = item.insert_text.as_deref().unwrap_or("");
+        assert!(ins.contains(": String"), "transitive generic not substituted: {ins:?}");
+    }
+
+    #[test]
+    fn override_stub_substitutes_binary_supertype_arguments() {
+        let items = complete_items_with_binary(
+            "package com.app\n\
+             import java.util.ArrayList\n\
+             class Impl : ArrayList<String> {\n\
+                 override |\n\
+             }\n",
+            vec![
+                binary_class(
+                    "java.util.ArrayList",
+                    BinaryClassKind::Class,
+                    &["E"],
+                    Some("java.util.AbstractList"),
+                    Vec::new(),
+                ),
+                binary_class(
+                    "java.util.AbstractList",
+                    BinaryClassKind::Class,
+                    &["E"],
+                    None,
+                    vec![BinaryMember::new(
+                        "zqGet",
+                        true,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        None,
+                        vec![],
+                        vec![],
+                        &[],
+                        "E",
+                    )],
+                ),
+            ],
+        );
+        let item = items
+            .iter()
+            .find(|i| i.label == "zqGet")
+            .unwrap_or_else(|| panic!("zqGet missing: {:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>()));
+        let ins = item.insert_text.as_deref().unwrap_or("");
+        assert!(ins.contains(": String"), "binary generic not substituted: {ins:?}");
+    }
+
+    #[test]
+    fn sealed_subtype_expected_type_value_carries_auto_import() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let model = root.join("app/src/main/kotlin/com/model");
+        let app = root.join("app/src/main/kotlin/com/app");
+        std::fs::create_dir_all(&model).unwrap();
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(
+            model.join("UiState.kt"),
+            "package com.model\nsealed interface UiState\n",
+        )
+        .unwrap();
+        std::fs::write(
+            model.join("Loading.kt"),
+            "package com.model\ndata object Loading : UiState\n",
+        )
+        .unwrap();
+        let src = "package com.app\n\nimport com.model.UiState\n\nfun render(): UiState {\n    val x: UiState = \n}\n";
+        let path = app.join("Demo.kt");
+        std::fs::write(&path, src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let line = 5u32;
+        let line_text = src.lines().nth(5).unwrap();
+        let col = line_text.find('=').unwrap() as u32 + 2;
+        let items = complete_at(&idx, fid, src, line, col).items;
+        let item = items
+            .iter()
+            .find(|i| i.label == "Loading")
+            .unwrap_or_else(|| panic!("Loading missing: {:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>()));
+        let ai = item
+            .auto_import
+            .as_ref()
+            .unwrap_or_else(|| panic!("Loading has no auto-import: {item:?}"));
+        assert_eq!(ai.fqn, "com.model.Loading");
     }
 
     #[test]
