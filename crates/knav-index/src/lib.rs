@@ -275,7 +275,8 @@ impl SlotChars {
 /// bitsets yields a superset of all matches without scanning unrelated declarations.
 #[derive(Default)]
 struct SymbolSearchIndex {
-    /// Lowercased declaration name -> declarations, kept sorted for prefix queries.
+    /// Lowercased declaration name -> declarations. The value order is not significant:
+    /// prefix queries only iterate the `BTreeMap` key range and score every posting.
     by_name: std::collections::BTreeMap<Box<str>, Vec<DeclId>>,
     slots: Vec<DeclId>,
     slot_of: FxHashMap<DeclId, u32>,
@@ -462,6 +463,13 @@ pub struct WorkspaceIndex {
     pub last_stats: IndexStats,
 }
 
+/// Insert `item` into an already-sorted posting list, preserving order and uniqueness.
+fn push_sorted<T: Ord>(v: &mut Vec<T>, item: T) {
+    if let Err(pos) = v.binary_search(&item) {
+        v.insert(pos, item);
+    }
+}
+
 /// Completion-oriented secondary indexes over workspace declarations.
 ///
 /// `names` is sorted by lowercased simple name so callers can do an O(log N + K)
@@ -483,12 +491,6 @@ pub struct CompletionIndex {
 }
 
 impl CompletionIndex {
-    fn push_sorted(v: &mut Vec<DeclId>, did: DeclId) {
-        if let Err(pos) = v.binary_search(&did) {
-            v.insert(pos, did);
-        }
-    }
-
     fn unique_bigrams(lower: &str) -> FxHashSet<[u8; 2]> {
         let bytes = lower.as_bytes();
         if bytes.len() < 2 {
@@ -504,12 +506,12 @@ impl CompletionIndex {
     fn add_name(&mut self, name: &str, did: DeclId) {
         let lower = name.to_lowercase();
         // Every posting removed via binary search must stay sorted on insert.
-        Self::push_sorted(self.names.entry(lower.as_str().into()).or_default(), did);
+        push_sorted(self.names.entry(lower.as_str().into()).or_default(), did);
         for bg in Self::unique_bigrams(&lower) {
-            Self::push_sorted(self.name_bigrams.entry(bg).or_default(), did);
+            push_sorted(self.name_bigrams.entry(bg).or_default(), did);
         }
         for ch in Self::unique_chars(&lower) {
-            Self::push_sorted(self.name_chars.entry(ch).or_default(), did);
+            push_sorted(self.name_chars.entry(ch).or_default(), did);
         }
     }
 
@@ -553,6 +555,7 @@ impl CompletionIndex {
         pkg_to_decls: &FxHashMap<(String, String), Vec<DeclId>>,
         extension_by_name: &FxHashMap<String, Vec<DeclId>>,
         fqn_to_decls: &FxHashMap<String, Vec<DeclId>>,
+        files: &[IndexedFile],
     ) {
         self.names.clear();
         self.name_bigrams.clear();
@@ -640,42 +643,78 @@ impl CompletionIndex {
         // same sorted+deduplicated invariant after a bulk rebuild (the partial maps append
         // in hash-map iteration order, which is not sorted by DeclId).
         self.names.values_mut().par_bridge().for_each(sort_posting);
+        // These postings are read through `.first()` / BTreeMap ranges, so they must be
+        // sorted+deduplicated exactly like the name postings after every rebuild (#409).
+        self.pkg_names.values_mut().par_bridge().for_each(|inner| {
+            inner.values_mut().for_each(sort_posting);
+        });
+        self.extensions
+            .values_mut()
+            .par_bridge()
+            .for_each(sort_posting);
         let mut fqn_entries: Vec<(Box<str>, Vec<DeclId>)> = fqn_to_decls
             .par_iter()
             .map(|(fqn, decls)| (fqn.as_str().into(), decls.clone()))
             .collect();
+        fqn_entries
+            .par_iter_mut()
+            .for_each(|(_, decls)| sort_posting(decls));
         fqn_entries.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
         self.fqns = fqn_entries.into_iter().collect();
+
+        // Annotation/type lists live here too, so a caller that rebuilds this index can never
+        // leave them empty (they used to be filled by a second loop in `rebuild_tables`).
+        for f in files {
+            if f.is_deleted || f.is_external {
+                continue;
+            }
+            for (idx, decl) in f.summary.decls.iter().enumerate() {
+                let did = DeclId {
+                    file: f.id,
+                    idx: idx as u32,
+                };
+                if decl.kind == DeclKind::AnnotationClass {
+                    push_sorted(&mut self.annotations, did);
+                }
+                if decl.kind.is_type() {
+                    push_sorted(&mut self.types, did);
+                }
+            }
+        }
     }
 
     /// Incrementally add one declaration after a file edit.
     pub fn insert_decl(&mut self, pkg: &str, decl: &DeclSummary, did: DeclId) {
         self.add_name(&decl.name, did);
         if decl.parent_idx.is_none() {
-            self.pkg_names
-                .entry(pkg.into())
-                .or_default()
-                .entry(decl.name.to_lowercase().into_boxed_str())
-                .or_default()
-                .push(did);
+            push_sorted(
+                self.pkg_names
+                    .entry(pkg.into())
+                    .or_default()
+                    .entry(decl.name.to_lowercase().into_boxed_str())
+                    .or_default(),
+                did,
+            );
         }
         if decl.modifiers.is_extension {
-            self.extensions
-                .entry(decl.name.to_lowercase().into_boxed_str())
-                .or_default()
-                .push(did);
+            push_sorted(
+                self.extensions
+                    .entry(decl.name.to_lowercase().into_boxed_str())
+                    .or_default(),
+                did,
+            );
         }
-        self.fqns
-            .entry(decl.fqn.as_str().into())
-            .or_default()
-            .push(did);
+        push_sorted(
+            self.fqns.entry(decl.fqn.as_str().into()).or_default(),
+            did,
+        );
         // Consumers stable-sort then truncate these lists, so insertion order must not
         // depend on edit history: keep them sorted exactly like a bulk rebuild (#385).
         if decl.kind == DeclKind::AnnotationClass {
-            Self::push_sorted(&mut self.annotations, did);
+            push_sorted(&mut self.annotations, did);
         }
         if decl.kind.is_type() {
-            Self::push_sorted(&mut self.types, did);
+            push_sorted(&mut self.types, did);
         }
     }
 
@@ -1635,24 +1674,8 @@ impl WorkspaceIndex {
             &self.pkg_to_decls,
             &self.extension_by_name,
             &self.fqn_to_decls,
+            &self.files,
         );
-        for f in &self.files {
-            if f.is_deleted || f.is_external {
-                continue;
-            }
-            for (idx, decl) in f.summary.decls.iter().enumerate() {
-                let did = DeclId {
-                    file: f.id,
-                    idx: idx as u32,
-                };
-                if decl.kind == DeclKind::AnnotationClass {
-                    self.completion_index.annotations.push(did);
-                }
-                if decl.kind.is_type() {
-                    self.completion_index.types.push(did);
-                }
-            }
-        }
 
         self.last_stats = IndexStats {
             module_count: self.project.modules.len(),
@@ -2001,33 +2024,33 @@ impl WorkspaceIndex {
             };
             self.completion_index
                 .insert_decl(&f.summary.package, decl, did);
-            self.fqn_to_decls
-                .entry(decl.fqn.clone())
-                .or_default()
-                .push(did);
-            self.name_to_decls
-                .entry(decl.name.clone())
-                .or_default()
-                .push(did);
+            push_sorted(self.fqn_to_decls.entry(decl.fqn.clone()).or_default(), did);
+            push_sorted(self.name_to_decls.entry(decl.name.clone()).or_default(), did);
             if decl.parent_idx.is_none() {
-                self.pkg_to_decls
-                    .entry((f.summary.package.clone(), decl.name.clone()))
-                    .or_default()
-                    .push(did);
+                push_sorted(
+                    self.pkg_to_decls
+                        .entry((f.summary.package.clone(), decl.name.clone()))
+                        .or_default(),
+                    did,
+                );
             } else if let Some(pidx) = decl.parent_idx {
-                self.members_by_parent
-                    .entry(DeclId {
-                        file: fid,
-                        idx: pidx,
-                    })
-                    .or_default()
-                    .push(did);
+                push_sorted(
+                    self.members_by_parent
+                        .entry(DeclId {
+                            file: fid,
+                            idx: pidx,
+                        })
+                        .or_default(),
+                    did,
+                );
             }
             if decl.modifiers.is_extension {
-                self.extension_by_name
-                    .entry(decl.name.clone())
-                    .or_default()
-                    .push(did);
+                push_sorted(
+                    self.extension_by_name
+                        .entry(decl.name.clone())
+                        .or_default(),
+                    did,
+                );
             }
             if decl.kind.is_type() {
                 if decl.kind == DeclKind::TypeAlias {
@@ -2040,19 +2063,23 @@ impl WorkspaceIndex {
                             .trim_end_matches('?');
                         let rhs_simple = rhs_base.rsplit('.').next().unwrap_or(rhs_base);
                         if !rhs_simple.is_empty() {
-                            self.subtypes_by_super
-                                .entry(rhs_simple.to_string())
-                                .or_default()
-                                .push(did);
+                            push_sorted(
+                                self.subtypes_by_super
+                                    .entry(rhs_simple.to_string())
+                                    .or_default(),
+                                did,
+                            );
                             for imp in &f.summary.imports {
                                 if imp.alias.as_deref() == Some(rhs_simple) {
                                     let target_simple =
                                         imp.path.rsplit('.').next().unwrap_or(&imp.path);
                                     if target_simple != rhs_simple {
-                                        self.subtypes_by_super
-                                            .entry(target_simple.to_string())
-                                            .or_default()
-                                            .push(did);
+                                        push_sorted(
+                                            self.subtypes_by_super
+                                                .entry(target_simple.to_string())
+                                                .or_default(),
+                                            did,
+                                        );
                                     }
                                 }
                             }
@@ -2061,18 +2088,22 @@ impl WorkspaceIndex {
                 }
                 for sup in &decl.supertypes {
                     let simple = sup.rsplit('.').next().unwrap_or(sup);
-                    self.subtypes_by_super
-                        .entry(simple.to_string())
-                        .or_default()
-                        .push(did);
+                    push_sorted(
+                        self.subtypes_by_super
+                            .entry(simple.to_string())
+                            .or_default(),
+                        did,
+                    );
                     for imp in &f.summary.imports {
                         if imp.alias.as_deref() == Some(simple) {
                             let target_simple = imp.path.rsplit('.').next().unwrap_or(&imp.path);
                             if target_simple != simple {
-                                self.subtypes_by_super
-                                    .entry(target_simple.to_string())
-                                    .or_default()
-                                    .push(did);
+                                push_sorted(
+                                    self.subtypes_by_super
+                                        .entry(target_simple.to_string())
+                                        .or_default(),
+                                    did,
+                                );
                             }
                         }
                     }
@@ -2106,7 +2137,7 @@ impl WorkspaceIndex {
             }
         }
         if let Some(fqn) = file_facade_fqn(f) {
-            self.facade_to_files.entry(fqn).or_default().push(fid);
+            push_sorted(self.facade_to_files.entry(fqn).or_default(), fid);
         }
     }
 
@@ -3912,6 +3943,42 @@ mod tests {
         let fresh = WorkspaceIndex::build_from_model(single_module_model(&root, &src), opts).unwrap();
         assert_table_state_eq(&incremental, &fresh);
         assert_summary_eq(&incremental, &fresh, fid);
+    }
+
+    /// #409: incremental edits remove + re-insert one file's declarations, so every posting
+    /// list must stay DeclId-ascending exactly like a bulk rebuild. Consumers take
+    /// `.first()` on these lists, which made the winner depend on edit history.
+    #[test]
+    fn incremental_edit_keeps_posting_order_equal_to_fresh_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        // Two files share a package, a FQN, an extension name and a package-level name, so
+        // every posting list for file 0 also contains file 1.
+        let shared = "package com.example\nfun dup() {}\nfun String.ext() {}\n";
+        let file = src.join("A.kt");
+        fs::write(&file, shared).unwrap();
+        fs::write(src.join("B.kt"), shared).unwrap();
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut incremental =
+            WorkspaceIndex::build_from_model(single_module_model(&root, &src), opts).unwrap();
+
+        // A structural edit forces the full remove/insert posting path.
+        let after = format!("{shared}fun added() {{}}\n");
+        incremental.update_file(&file, &after).unwrap();
+
+        fs::write(&file, &after).unwrap();
+        let fresh = WorkspaceIndex::build_from_model(single_module_model(&root, &src), opts).unwrap();
+        assert_eq!(
+            incremental.fqn_to_decls, fresh.fqn_to_decls,
+            "fqn postings must stay DeclId-ascending"
+        );
+        assert_table_state_eq(&incremental, &fresh);
     }
 
     /// #385: `subtypes_by_super` is keyed by the import alias name as well as the target
