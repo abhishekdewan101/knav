@@ -10,7 +10,7 @@
         "members": 90.0,
         "named_args": 94.0
       },
-      "completion_top1": 75.0,
+      "completion_top1": 94.0,
       "completion_top5": 92.0
     },
     "synth250": {
@@ -22,11 +22,11 @@
         "members": 100.0,
         "named_args": 100.0
       },
-      "completion_top1": 90.0,
+      "completion_top1": 100.0,
       "completion_top5": 100.0
     },
     "arrow": {
-      "score": 83.55,
+      "score": 89.47,
       "bottleneck": 75.21,
       "buckets": {
         "types": 87.72,
@@ -34,8 +34,8 @@
         "members": 75.21,
         "named_args": 89.45
       },
-      "completion_top1": 42.75,
-      "completion_top5": 63.0
+      "completion_top1": 78.25,
+      "completion_top5": 83.5
     },
     "catchup": {
       "score": 90.87,
@@ -46,8 +46,8 @@
         "members": 86.26,
         "named_args": 89.65
       },
-      "completion_top1": 59.75,
-      "completion_top5": 83.5
+      "completion_top1": 94.5,
+      "completion_top5": 97.5
     },
     "circuit": {
       "score": 88.58,
@@ -58,8 +58,8 @@
         "members": 78.79,
         "named_args": 97.69
       },
-      "completion_top1": 65.5,
-      "completion_top5": 86.75
+      "completion_top1": 94.75,
+      "completion_top5": 97.0
     },
     "coil": {
       "score": 95.0,
@@ -70,11 +70,11 @@
         "members": 91.56,
         "named_args": 98.0
       },
-      "completion_top1": 72.0,
+      "completion_top1": 98.5,
       "completion_top5": 92.0
     },
     "detekt": {
-      "score": 74.61,
+      "score": 80.03,
       "bottleneck": 49.39,
       "buckets": {
         "types": 49.39,
@@ -82,7 +82,7 @@
         "members": 73.21,
         "named_args": 93.1
       },
-      "completion_top1": 63.5,
+      "completion_top1": 89.0,
       "completion_top5": 81.0
     },
     "duckduckgo": {
@@ -94,11 +94,11 @@
         "members": 89.14,
         "named_args": 98.0
       },
-      "completion_top1": 68.25,
-      "completion_top5": 85.75
+      "completion_top1": 97.75,
+      "completion_top5": 99.5
     },
     "metro": {
-      "score": 83.91,
+      "score": 91.01,
       "bottleneck": 76.15,
       "buckets": {
         "types": 76.15,
@@ -106,8 +106,8 @@
         "members": 80.42,
         "named_args": 97.28
       },
-      "completion_top1": 58.75,
-      "completion_top5": 74.25
+      "completion_top1": 90.0,
+      "completion_top5": 91.0
     },
     "newpipe": {
       "score": 85.09,
@@ -118,8 +118,8 @@
         "members": 79.97,
         "named_args": 91.2
       },
-      "completion_top1": 61.75,
-      "completion_top5": 81.75
+      "completion_top1": 97.75,
+      "completion_top5": 98.25
     },
     "okhttp": {
       "score": 88.38,
@@ -130,8 +130,8 @@
         "members": 88.04,
         "named_args": 98.0
       },
-      "completion_top1": 73.25,
-      "completion_top5": 88.25
+      "completion_top1": 98.5,
+      "completion_top5": 99.25
     },
     "sqldelight": {
       "score": 74.1,
@@ -142,8 +142,8 @@
         "members": 70.28,
         "named_args": 75.06
       },
-      "completion_top1": 60.0,
-      "completion_top5": 75.75
+      "completion_top1": 85.5,
+      "completion_top5": 86.5
     },
     "thunderbird": {
       "score": 92.52,
@@ -154,7 +154,7 @@
         "members": 87.87,
         "named_args": 98.0
       },
-      "completion_top1": 72.25,
+      "completion_top1": 94.5,
       "completion_top5": 88.0
     }
   }
