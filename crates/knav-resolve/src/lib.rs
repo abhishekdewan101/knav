@@ -10814,4 +10814,70 @@ class Sub : Marker, Base(name = "x") {
             }
         }
     }
+
+    /// I1 regression (Thunderbird `QrCodePayloadValidatorTest.kt:256`): a synthesized
+    /// `data class` `.copy(...)` occurrence Strict-resolves to the data class itself, so
+    /// `find_references` for that class MUST round-trip and contain the `copy` occurrence.
+    /// Before the fix the reference scan only matched the class name and silently dropped it.
+    #[test]
+    fn data_class_copy_call_roundtrips_through_strict_definition() {
+        let src = r#"package p
+
+data class Outer(val x: Int) {
+    data class Inner(val authenticationType: Int, val host: String)
+}
+
+fun use(server: Outer.Inner) {
+    server.copy(authenticationType = 3)
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let copy = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "copy")
+            .cloned()
+            .expect("copy occurrence");
+        let target = resolve_occurrence_with_mode(&idx, fid, &copy, ResolveMode::Strict)
+            .expect("Strict must resolve the synthesized copy");
+        let ResolvedTarget::WorkspaceDecl(did) = target else {
+            panic!("expected a workspace declaration, got {target:?}");
+        };
+        assert_eq!(idx.decl(did).fqn, "p.Outer.Inner");
+        let refs = find_references_for_decl(&idx, did, false);
+        assert!(
+            refs.iter().any(|r| r.file_id == Some(fid) && r.span == copy.span),
+            "find_references({}) must contain the `copy` occurrence at {:?}: {refs:?}",
+            idx.decl(did).fqn,
+            copy.span
+        );
+
+        // The `copy` call site is a reference for navigation, but renaming the class must never
+        // rewrite the `copy` name (it is not the class name).
+        let decl = idx.decl(did);
+        let edits = plan_rename(
+            &idx,
+            did.file,
+            decl.name_span.start_line,
+            decl.name_span.start_col,
+            "Inner2",
+        )
+        .expect("data class rename should be planned");
+        let path = idx.file(fid).path.clone();
+        assert!(
+            !edits.iter().any(|e| e.path == path && e.span == copy.span),
+            "rename must not rewrite the `copy` occurrence: {edits:?}"
+        );
+        assert!(
+            edits
+                .iter()
+                .any(|e| e.span == decl.name_span && e.new_text == "Inner2"),
+            "rename must rewrite the class declaration: {edits:?}"
+        );
+    }
 }

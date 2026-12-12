@@ -1226,6 +1226,18 @@ fn reference_search(
             }
         }
     }
+    // A synthesized `data class` `.copy(...)` occurrence Strict-resolves to the data class itself
+    // (so `copy(field = ...)` named arguments unify with the class's properties). The class's
+    // reference set must therefore include those call sites, otherwise Strict definition
+    // round-trips (`I1`) and find-references from a `copy` call disagree. Strict verification in
+    // `classify_reference_occurrence` keeps `copy` calls on unrelated types out, and rename never
+    // rewrites the `copy` name itself (its occurrence name differs from the target's).
+    if decl.kind.is_type()
+        && decl.modifiers.is_data
+        && !search_names.iter().any(|s| s == "copy")
+    {
+        search_names.push("copy".to_string());
+    }
     let mut candidate_set: FxHashSet<FileId> = FxHashSet::default();
     for name in &search_names {
         if let Some(files) = idx.ident_to_files.get(name.as_str()) {
