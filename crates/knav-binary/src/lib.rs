@@ -1196,7 +1196,9 @@ impl BinaryIndex {
                 continue;
             };
             for mem in &cls.members {
-                if mem.receiver_type.is_some() {
+                // `<init>` sentinels exist only for named-argument resolution (#283); they are
+                // not callable extensions and must never surface as completion candidates (#407).
+                if mem.receiver_type.is_some() && &*mem.name != HIDDEN_CTOR_MEMBER {
                     out.push((cls, mem));
                 }
             }
@@ -6806,6 +6808,25 @@ mod source_and_stub_tests {
         );
         assert_eq!(hidden[0].receiver_type.as_deref(), Some("com.example.Foo"));
         assert!(hidden[0].is_method());
+
+        // #407: the `<init>` sentinel is resolution-only and must never reach completion.
+        let mut cls = facade("com.example.Foo", hidden);
+        cls.kind = BinaryClassKind::Class;
+        let mut idx = BinaryIndex::default();
+        idx.classes.push(cls);
+        idx.by_fqn.insert("com.example.Foo".to_string(), 0);
+        assert!(
+            idx.lookup_all_member_extensions_on("com.example.Foo")
+                .iter()
+                .all(|(_, m)| &*m.name != HIDDEN_CTOR_MEMBER),
+            "hidden constructor sentinels must not be completion candidates"
+        );
+        assert_eq!(
+            idx.lookup_member_extensions_on("com.example.Foo", HIDDEN_CTOR_MEMBER)
+                .len(),
+            1,
+            "named-argument resolution still needs the hidden constructor"
+        );
     }
 
     #[test]

@@ -268,6 +268,25 @@ struct StringRecord {
     replace_chars: Vec<u32>,
 }
 
+/// Convert a UTF-16 code-unit index (Kotlin `String` index) into a UTF-8 byte offset.
+/// Returns `None` when the index falls inside a surrogate pair or past the end.
+fn utf16_index_to_byte_offset(text: &str, utf16_idx: usize) -> Option<usize> {
+    if utf16_idx == 0 {
+        return Some(0);
+    }
+    let mut units = 0usize;
+    for (byte_idx, ch) in text.char_indices() {
+        if units == utf16_idx {
+            return Some(byte_idx);
+        }
+        units += ch.len_utf16();
+        if units > utf16_idx {
+            return None;
+        }
+    }
+    (units == utf16_idx).then_some(text.len())
+}
+
 /// Build the resolved string table following Kotlin's `JvmNameResolverBase`:
 /// expands `Record`s by `range`, falling back to `d2[idx]` whenever neither `string`
 /// nor `predefined_index` is set, then applies `substring_index`, `replace_char`, and `operation`.
@@ -318,10 +337,17 @@ fn build_string_table(st_bytes: &[u8], d2: &[String]) -> Vec<String> {
             };
 
             if rec.substring_indices.len() >= 2 {
+                // Kotlin's `JvmNameResolverBase.getString` applies `String.substring(II)`, whose
+                // indices are UTF-16 code units, not UTF-8 bytes (#407).
                 let start = rec.substring_indices[0];
                 let end = rec.substring_indices[1];
-                if start <= end && end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end) {
-                    text = text[start..end].to_string();
+                if start <= end {
+                    if let (Some(sb), Some(eb)) = (
+                        utf16_index_to_byte_offset(&text, start),
+                        utf16_index_to_byte_offset(&text, end),
+                    ) {
+                        text = text[sb..eb].to_string();
+                    }
                 }
             }
             if rec.replace_chars.len() >= 2 {
@@ -2084,5 +2110,20 @@ mod tests {
             Some(&payload[..])
         );
     }
+    #[test]
+    fn substring_indices_are_utf16_code_units() {
+        // #407: `JvmNameResolverBase.getString` uses `String.substring(II)` (UTF-16 indices),
+        // so byte offsets would either mis-slice or silently keep the whole string.
+        let mut rec = Vec::new();
+        push_tag(&mut rec, 4, 0);
+        push_varint(&mut rec, 1); // substring start (UTF-16)
+        push_tag(&mut rec, 4, 0);
+        push_varint(&mut rec, 3); // substring end (UTF-16) -> the emoji's surrogate pair
+        let mut st = Vec::new();
+        push_len_delim(&mut st, 1, &rec);
+        let table = build_string_table(&st, &["a😀b".to_string()]);
+        assert_eq!(table, vec!["😀".to_string()]);
+    }
+
 }
 
