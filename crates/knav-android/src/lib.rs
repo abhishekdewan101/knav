@@ -1158,6 +1158,26 @@ fn parse_xml_references(
         return;
     }
     let line_starts = compute_line_starts(text);
+    // Value ranges of attributes in the `tools:` namespace. Parsing once is both cheaper than
+    // resolving prefixes per token and correct for inherited `xmlns:` bindings on ancestors.
+    let mut tools_ranges: Vec<(usize, usize)> = roxmltree::Document::parse(text)
+        .map(|doc| {
+            doc.descendants()
+                .filter(|n| n.is_element())
+                .flat_map(|n| n.attributes())
+                .filter(|a| a.namespace() == Some(TOOLS_NS))
+                .map(|a| {
+                    let r = a.range_value();
+                    (r.start, r.end)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    tools_ranges.sort_unstable();
+    let in_tools_attr = |pos: usize| -> bool {
+        let next = tools_ranges.partition_point(|&(start, _)| start <= pos);
+        next > 0 && pos < tools_ranges[next - 1].1
+    };
     let bytes = text.as_bytes();
     let mut i = 0usize;
     let mut in_comment = false;
@@ -1204,8 +1224,13 @@ fn parse_xml_references(
             let escaped = i > 0 && bytes[i - 1] == b'\\';
             if prev_ok && !escaped {
                 if let Some((end, kind, name, is_decl)) = scan_reference_token(text, i, namespace) {
-                    // `tools:` design-time attributes are not real resource references.
-                    if enclosing_attribute_name(text, i).is_some_and(|n| n.starts_with("tools:")) {
+                    // Design-time attributes in the `tools:` namespace are not real resource
+                    // references. When the document is malformed, fall back to resolving the
+                    // attribute's prefix through the bindings on its own start tag.
+                    if in_tools_attr(i)
+                        || (tools_ranges.is_empty()
+                            && enclosing_attribute_namespace(text, i).as_deref() == Some(TOOLS_NS))
+                    {
                         i = end;
                         continue;
                     }
@@ -1229,6 +1254,35 @@ fn parse_xml_references(
         }
         i += 1;
     }
+}
+
+/// Namespace URI bound to the prefix of the XML attribute whose quoted value contains `pos`.
+/// Returns `None` for an unprefixed attribute or an undeclared prefix.
+fn enclosing_attribute_namespace(text: &str, pos: usize) -> Option<String> {
+    let name = enclosing_attribute_name(text, pos)?;
+    let (prefix, _) = name.split_once(':')?;
+    // Attribute values cannot contain a raw `<`, so the nearest one starts this element.
+    let tag_start = text[..pos].rfind('<')?;
+    let tag_end = pos + text[pos..].find('>')?;
+    let tag = &text[tag_start..tag_end];
+    let decl = format!("xmlns:{prefix}");
+    let mut search = 0usize;
+    while let Some(rel) = tag[search..].find(&decl) {
+        let i = search + rel;
+        // Require an exact attribute name (`xmlns:tl`, not `xmlns:tlx`).
+        let after = tag[i + decl.len()..].trim_start();
+        if let Some(rest) = after.strip_prefix('=') {
+            let rest = rest.trim_start();
+            if let Some(q) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') {
+                let value = &rest[1..];
+                if let Some(end) = value.find(q) {
+                    return Some(value[..end].to_string());
+                }
+            }
+        }
+        search = i + decl.len();
+    }
+    None
 }
 
 /// Name of the XML attribute whose quoted value contains `pos`, if any.
@@ -1759,6 +1813,44 @@ mod tests {
             idx.lookup(None, ResourceKind::Id, "bare_id", &[0])
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn tools_attribute_filter_uses_namespace_not_prefix() {
+        // #379: prefixes are arbitrary aliases, so `tl:` bound to the tools namespace is
+        // design-time-only while a `tools:` prefix bound elsewhere is a real reference.
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        std::fs::create_dir_all(res.join("layout")).unwrap();
+        std::fs::write(
+            res.join("layout/main.xml"),
+            r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tl="http://schemas.android.com/tools"
+    xmlns:tools="http://example.com/not-tools"
+    tl:text="@string/aliased_tools"
+    tools:text="@string/real_reference"
+    tl:id="@+id/tools_only_id"
+    android:id="@+id/real_id"/>"#,
+        )
+        .unwrap();
+
+        let idx = AndroidResourceIndex::build(&[(0, Some("com.example".to_string()), vec![res])]);
+        assert!(
+            idx.references_to(None, ResourceKind::String, "aliased_tools", false)
+                .is_empty(),
+            "`tl:` is bound to the tools namespace"
+        );
+        assert_eq!(
+            idx.references_to(None, ResourceKind::String, "real_reference", false)
+                .len(),
+            1,
+            "`tools:` here is not the tools namespace"
+        );
+        assert!(
+            idx.lookup(None, ResourceKind::Id, "tools_only_id", &[0])
+                .is_empty()
+        );
+        assert_eq!(idx.lookup(None, ResourceKind::Id, "real_id", &[0]).len(), 1);
     }
 
     #[test]
