@@ -362,7 +362,12 @@ impl LspEngine {
             }
             // `update_file` already stores `text` as the document overlay; setting it again
             // would keep a second full copy of the buffer alive (#347).
-            let _ = self.index.update_file(&path, &text);
+            if self.index.update_file(&path, &text).is_none() {
+                // XML/JSON and other non-source documents are not parseable, but they are
+                // still open buffers: keep the text as a path overlay so every handler that
+                // reads through `path_text` sees the buffer instead of stale disk text (#390).
+                self.index.set_path_text_overlay(&path, text);
+            }
         } else {
             // No filesystem path (`untitled:`, unnamed buffers): keep the buffer so text-only
             // features can serve it instead of silently dropping the document (#320).
@@ -410,7 +415,11 @@ impl LspEngine {
             return;
         }
         // `update_file` stores the new text as the overlay, so do not copy the buffer again.
-        let _ = self.index.update_file(&path, &text);
+        if self.index.update_file(&path, &text).is_none() {
+            // Non-parseable documents (XML outside a resource root, JSON, ...) still need
+            // their buffer text served by `path_text` (#390).
+            self.index.set_path_text_overlay(&path, text);
+        }
     }
 
     pub fn handle_did_save(&mut self, params: DidSaveTextDocumentParams) {
@@ -448,6 +457,9 @@ impl LspEngine {
                     } else {
                         self.index.clear_text_overlay(fid);
                     }
+                } else {
+                    // Saved non-source document: disk is now authoritative again (#390).
+                    self.index.clear_path_text_overlay(&path);
                 }
             }
         }
@@ -460,6 +472,9 @@ impl LspEngine {
                 self.index.clear_path_text_overlay(&path);
                 return;
             }
+            // Closed non-source document: drop the buffer overlay so disk is authoritative
+            // again (#390).
+            self.index.clear_path_text_overlay(&path);
             if let Some(fid) = self.index.file_id_for_path(&path) {
                 self.index.clear_text_overlay(fid);
             }

@@ -12175,3 +12175,125 @@ fn gradle_build_script_navigation_reaches_catalog_and_dsl() {
         loc.uri.as_str()
     );
 }
+
+/// #390: XML buffers outside a resource root are not parseable source files, but they are
+/// still open documents: didOpen/didChange text must be kept as a path overlay so XML
+/// handlers compute cursor offsets from the buffer instead of stale disk text.
+#[test]
+fn non_resource_xml_buffer_overlay_drives_definition_and_hover() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/assets")).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex.app" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/src/main/res/values/strings.xml"),
+        r#"<resources><string name="app_name">App</string></resources>"#,
+    )
+    .unwrap();
+    let xml = root.join("app/src/main/assets/config.xml");
+    // The on-disk file is a single line with no non-ASCII prefix, so any cursor on buffer
+    // line 1 is out of bounds if the stale disk text is used.
+    let disk = r#"<root xmlns:android="http://schemas.android.com/apk/res/android" android:text="@string/app_name" />"#;
+    std::fs::write(&xml, disk).unwrap();
+    let opened = format!(
+        "<!-- 日本語 -->\n{}",
+        disk.replace("app_name", "old_name")
+    );
+    let edited = format!("<!-- 日本語 -->\n{disk}");
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let canon = std::fs::canonicalize(&xml).unwrap();
+    let uri = path_to_uri(&canon).unwrap();
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "xml".to_string(),
+            version: 1,
+            text: opened,
+        },
+    });
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: uri.clone(),
+            version: 2,
+        },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: edited.clone(),
+        }],
+    });
+    // Simulate the Android resource index of an XML document (references are parsed from
+    // the buffer, exactly as `try_sync_android_resource` does for `res/**` files). The
+    // regression is that the cursor offset must come from the same buffer text.
+    let module_id = engine.index.project.modules[0].id.0;
+    engine.index.android_res.update_file_with_text(
+        module_id,
+        Some("com.ex.app"),
+        &canon,
+        Some(&edited),
+    );
+
+    let line_text = edited.lines().nth(1).unwrap();
+    let position = Position::new(1, line_text.find("app_name").unwrap() as u32);
+
+    let definition = engine
+        .handle_definition(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("definition from the edited XML buffer");
+    let GotoDefinitionResponse::Scalar(loc) = definition else {
+        panic!("expected one resource definition, got {definition:?}")
+    };
+    assert!(
+        loc.uri.as_str().ends_with("values/strings.xml"),
+        "definition must resolve the buffered @string/app_name, got {}",
+        loc.uri.as_str()
+    );
+
+    let hover = engine
+        .handle_hover(HoverParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position,
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .expect("hover from the edited XML buffer");
+    let HoverContents::Markup(markup) = hover.contents else {
+        panic!("expected markup hover")
+    };
+    assert!(
+        markup.value.contains("string/app_name"),
+        "hover must reflect the buffer, not disk: {}",
+        markup.value
+    );
+
+    engine.handle_did_close(DidCloseTextDocumentParams {
+        text_document: TextDocumentIdentifier { uri },
+    });
+    let after_close = engine.index.path_text(&xml).expect("disk text after close");
+    assert_eq!(
+        after_close.as_ref(), disk,
+        "didClose must drop the overlay and expose disk text again"
+    );
+}
