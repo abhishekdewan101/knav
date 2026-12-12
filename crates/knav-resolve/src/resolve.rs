@@ -10612,7 +10612,7 @@ fn enclosing_decl_chain_contains(
 ///
 /// Enforced on both the FQN and the unqualified member path. It removes wrong cross-file
 /// bindings into invisible containers; on Metro that is 615 occurrences and the members
-/// ratchet cannot absorb it (documented in #429). Strict-mode correctness wins over the
+/// ratchet cannot absorb it (documented in #430). Strict-mode correctness wins over the
 /// metric, and no baseline is lowered.
 fn enclosing_containers_visible_from(
     idx: &WorkspaceIndex,
