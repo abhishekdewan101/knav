@@ -2109,6 +2109,8 @@ impl<'a> JavaCtx<'a> {
             }
             "lambda_expression" => ArgTypeHint::Lambda {
                 arity: self.java_lambda_arity(node),
+                // Java lambdas are always arguments inside `(...)`: never trailing.
+                trailing: false,
             },
             _ => ArgTypeHint::Unknown,
         }

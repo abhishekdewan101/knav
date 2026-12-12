@@ -8,7 +8,8 @@ use crate::types::TypeExpr;
 use knav_android::{ResourceEntry, ResourceKind, ResourceReference};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
 use knav_syntax::{
-    DeclKind, IdentOccurrence, OccKind, ParamSummary, SourceLanguage, TextSpan, Visibility,
+    DeclKind, IdentOccurrence, InitExprHint, OccKind, ParamSummary, SourceLanguage, TextSpan,
+    Visibility,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -775,47 +776,60 @@ fn xml_reference_location(r: &ResourceReference) -> ReferenceLocation {
 
 /// Best-effort span of the `name="..."` (values) or `@+id/...` (layout) token that declares
 /// `entry`, so the declaration location lands on the resource name rather than the tag start.
-fn resource_entry_span(entry: &ResourceEntry) -> Option<TextSpan> {
-    let text = std::fs::read_to_string(&entry.file).ok()?;
-    let starts = line_starts(&text);
+fn resource_entry_span(idx: &WorkspaceIndex, entry: &ResourceEntry) -> Option<TextSpan> {
+    // The Android resource index is built from the open-buffer overlay when one exists, so the
+    // entry's byte offsets must be interpreted against that same text, never stale disk text
+    // (#375).
+    let text = idx.path_text(&entry.file)?;
+    let text = text.as_ref();
+    let starts = line_starts(text);
+    // Clamp any offset to a char boundary: offsets from an index built against different text
+    // (or a UTF-16 column) can land inside a multi-byte character and panic on slicing.
+    let clamp = |i: usize| -> usize {
+        let mut i = i.min(text.len());
+        while i > 0 && !text.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    };
     if let Some(ns) = entry.name_span {
-        if ns.end_byte <= text.len() && ns.start_byte <= ns.end_byte {
-            let mut start = ns.start_byte;
+        let end = clamp(ns.end_byte as usize);
+        let mut start = clamp(ns.start_byte as usize);
+        if start <= end {
             // `@+id/foo` declarations are also recorded as references spanning the whole
             // token; keep the entry location identical so references dedup instead of
             // reporting the same declaration twice.
             if entry.kind == ResourceKind::Id {
                 let prefix = "@+id/";
-                if start >= prefix.len() && &text[start - prefix.len()..start] == prefix {
+                if start >= prefix.len()
+                    && text.get(start - prefix.len()..start) == Some(prefix)
+                {
                     start -= prefix.len();
                 }
             }
-            return Some(span_from_bytes(&text, &starts, start, ns.end_byte));
+            return Some(span_from_bytes(text, &starts, start, end));
         }
     }
     let line_start = *starts.get(entry.line as usize)?;
-    let offset = line_start + entry.col as usize;
-    if offset > text.len() {
-        return None;
-    }
-    let window_end = text[offset..]
-        .find('>')
-        .map(|p| offset + p + 1)
-        .unwrap_or_else(|| (offset + 512).min(text.len()));
-    let window = &text[offset..window_end];
+    let offset = clamp(line_start + entry.col as usize);
+    let window_end = text
+        .get(offset..)
+        .and_then(|rest| rest.find('>').map(|p| offset + p + 1))
+        .unwrap_or_else(|| clamp(offset + 512));
+    let window = text.get(offset..window_end)?;
 
     if entry.kind == ResourceKind::Id {
         let needle = format!("@+id/{}", entry.name);
         if let Some(rel) = window.find(&needle) {
             let start = offset + rel;
-            return Some(span_from_bytes(&text, &starts, start, start + needle.len()));
+            return Some(span_from_bytes(text, &starts, start, start + needle.len()));
         }
     }
 
     let mut search = 0usize;
-    while let Some(rel) = window[search..].find("name=") {
+    while let Some(rel) = window.get(search..).and_then(|w| w.find("name=")) {
         let attr = search + rel;
-        let mut value_start = offset + attr + "name=".len();
+        let mut value_start = clamp(offset + attr + "name=".len());
         while text
             .as_bytes()
             .get(value_start)
@@ -828,11 +842,12 @@ fn resource_entry_span(entry: &ResourceEntry) -> Option<TextSpan> {
         };
         if quote == b'"' || quote == b'\'' {
             let value_start = value_start + 1;
-            if let Some(vend) = text[value_start..].find(quote as char) {
+            if let Some(vend) = text.get(value_start..).and_then(|v| v.find(quote as char)) {
                 let value_end = value_start + vend;
-                let value = &text[value_start..value_end];
-                if value.replace('.', "_") == entry.name {
-                    return Some(span_from_bytes(&text, &starts, value_start, value_end));
+                if let Some(value) = text.get(value_start..value_end) {
+                    if value.replace('.', "_") == entry.name {
+                        return Some(span_from_bytes(text, &starts, value_start, value_end));
+                    }
                 }
             }
         }
@@ -841,19 +856,15 @@ fn resource_entry_span(entry: &ResourceEntry) -> Option<TextSpan> {
 
     // Fallback: the element tag name (`<string`, `<item`, ...).
     let tag_start = offset + window.find(|c: char| c.is_ascii_alphabetic())?;
-    let tag_len = text[tag_start..]
-        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+    let tag_len = text
+        .get(tag_start..)
+        .and_then(|t| t.find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-'))
         .unwrap_or(1);
-    Some(span_from_bytes(
-        &text,
-        &starts,
-        tag_start,
-        tag_start + tag_len,
-    ))
+    Some(span_from_bytes(text, &starts, tag_start, tag_start + tag_len))
 }
 
-fn resource_entry_location(entry: &ResourceEntry) -> ReferenceLocation {
-    let span = resource_entry_span(entry).unwrap_or(TextSpan {
+fn resource_entry_location(idx: &WorkspaceIndex, entry: &ResourceEntry) -> ReferenceLocation {
+    let span = resource_entry_span(idx, entry).unwrap_or(TextSpan {
         start_byte: 0,
         end_byte: 0,
         start_line: entry.line,
@@ -1029,6 +1040,13 @@ fn find_references_for_local(
                     continue;
                 }
                 let fd = idx.decl(fam_did);
+                // A constructor and its owning type are one symbol for class rename, but their
+                // parameters are NOT the same symbol: a secondary-constructor parameter must
+                // never unify with the primary-constructor parameter of the same name/index
+                // (#373).
+                if fd.kind.is_type() != owner_decl.kind.is_type() {
+                    continue;
+                }
                 let matching_param = param_idx
                     .and_then(|pi| fd.params.get(pi))
                     .filter(|p| p.name == name);
@@ -1745,6 +1763,14 @@ fn find_references_for_decl_cached(
                 }) {
                     continue;
                 }
+                // The label belongs to one specific callable: the nearest enclosing
+                // trailing-lambda call (or the enclosing function of that name). Only
+                // attribute it when that callable is in the target's family (#374).
+                if !implicit_label_owner(idx, fid, label)
+                    .is_some_and(|owner| scope.equivalent_decls.contains(&owner))
+                {
+                    continue;
+                }
                 out.push(ReferenceLocation {
                     file_id: Some(fid),
                     path: f.path.clone(),
@@ -1762,6 +1788,72 @@ fn find_references_for_decl_cached(
     });
     out.dedup_by(|a, b| a.file_id == b.file_id && a.span == b.span);
     out
+}
+
+/// The callable that owns an implicit lambda label (`return@foo`): the innermost enclosing
+/// lambda's callee, resolved in Strict mode, or the nearest enclosing declaration named like
+/// the label (#374).
+fn implicit_label_owner(
+    idx: &WorkspaceIndex,
+    fid: FileId,
+    label: &knav_syntax::LabelSummary,
+) -> Option<DeclId> {
+    let f = idx.file(fid);
+    let at = label.span.start_byte;
+    if let Some((_, chain)) = f
+        .summary
+        .locals
+        .iter()
+        .filter_map(|lb| match &lb.init_hint {
+            Some(InitExprHint::LambdaParam { callee_chain, .. })
+                if lb.scope_span.contains_byte(at) =>
+            {
+                Some((lb.scope_span.len(), callee_chain))
+            }
+            _ => None,
+        })
+        .min_by_key(|(len, _)| *len)
+    {
+        if let Some((name, quals)) = chain.split_last() {
+            let enclosing_decl = f
+                .summary
+                .decls
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.full_span.contains_byte(at))
+                .min_by_key(|(_, d)| d.full_span.len())
+                .map(|(i, _)| i as u32);
+            let synth = IdentOccurrence {
+                name: (name.clone()).into(),
+                span: label.span,
+                kind: if quals.is_empty() {
+                    OccKind::Call
+                } else {
+                    OccKind::MemberCall
+                },
+                qualifier_chain: (quals.to_vec()).into(),
+                enclosing_decl,
+                arg_count: None,
+                callee_hint: None,
+                qualifier_segment: false,
+            };
+            if let Some(ResolvedTarget::WorkspaceDecl(did)) =
+                resolve_occurrence_with_mode(idx, fid, &synth, ResolveMode::Strict)
+            {
+                return Some(did);
+            }
+        }
+    }
+    f.summary
+        .decls
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.name == label.name && d.full_span.contains_byte(at))
+        .min_by_key(|(_, d)| d.full_span.len())
+        .map(|(i, _)| DeclId {
+            file: fid,
+            idx: i as u32,
+        })
 }
 
 /// Find all concrete implementations of an interface/abstract/sealed class or overridden method across modules.
@@ -3737,7 +3829,10 @@ fn collect_android_rename_references<'a>(
             }
             Ok(candidates
                 .into_iter()
-                .filter(|r| r.namespace.as_deref() == Some(ns))
+                .filter(|r| {
+                    r.namespace.as_deref() == Some(ns)
+                        || xml_reference_targets_namespace(idx, r, kind, name, ns)
+                })
                 .collect())
         }
         None => {
@@ -3752,6 +3847,43 @@ fn collect_android_rename_references<'a>(
             Ok(candidates)
         }
     }
+}
+
+/// Whether an XML reference ultimately targets the resource namespace `namespace`.
+/// Explicit `@pkg:...` references are authoritative. Implicit ones link through the merged
+/// resource table: the caller's namespace is tried first, then the rest of the workspace.
+fn xml_reference_targets_namespace(
+    idx: &WorkspaceIndex,
+    r: &ResourceReference,
+    kind: ResourceKind,
+    name: &str,
+    namespace: &str,
+) -> bool {
+    let caller_ns = idx
+        .project
+        .module(knav_project::ModuleId(r.module_id))
+        .and_then(|m| m.namespace.as_deref());
+    if r.namespace.as_deref() != caller_ns {
+        // Explicit package (or a reference whose owner is unknown): trust what was written.
+        return r.namespace.as_deref() == Some(namespace);
+    }
+    let preferred: Vec<u32> = idx
+        .project
+        .module_search_order(knav_project::ModuleId(r.module_id))
+        .into_iter()
+        .map(|m| m.0)
+        .collect();
+    idx.android_res
+        .lookup_with_mode(
+            caller_ns,
+            kind,
+            &normalize_android_name(name),
+            &preferred,
+            false,
+        )
+        .first()
+        .and_then(|e| e.namespace.as_deref())
+        == Some(namespace)
 }
 
 /// `getIdentifier("foo", ...)` cannot be updated by rename: find a file that mentions both
@@ -3774,8 +3906,16 @@ fn android_dynamic_name_usage(idx: &WorkspaceIndex, name: &str) -> Option<PathBu
             let end = text[start..]
                 .find(')')
                 .map(|p| start + p)
-                .unwrap_or_else(|| (start + 300).min(text.len()));
-            if text[start..end].contains(name) {
+                .unwrap_or_else(|| {
+                    // Clamp the fallback window to a char boundary: a long CJK line with no
+                    // closing `)` used to slice mid-UTF-8 and panic (#375).
+                    let mut end = (start + 300).min(text.len());
+                    while end > start && !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    end
+                });
+            if text.get(start..end).is_some_and(|w| w.contains(name)) {
                 return Some(f.path.clone());
             }
             search = start + "getIdentifier".len();
@@ -3935,7 +4075,7 @@ pub fn plan_android_resource_rename(
 
     let mut raw_edits: Vec<RenameEdit> = Vec::new();
     for entry in entries {
-        let Some(span) = resource_entry_span(entry) else {
+        let Some(span) = resource_entry_span(idx, entry) else {
             return Err(format!(
                 "Cannot rename Android resource `{}.{name}`: declaration span is unavailable in {}",
                 kind.as_r_class_name(),
@@ -4104,7 +4244,7 @@ fn find_references_for_android_resource(
                     .entries
                     .iter()
                     .filter(|e| e.kind == kind && e.name == name)
-                    .map(resource_entry_location),
+                    .map(|e| resource_entry_location(idx, e)),
             );
         }
     }
@@ -4137,11 +4277,17 @@ pub fn resolve_android_xml_at(
             })?;
             (e.kind, e.name.clone(), e.namespace.clone(), e.module_id)
         };
-    // Mirror R.* resolution: stay strict only when the namespace owns indexed resources,
-    // otherwise module namespaces may be statically unknown and entries carry `None`.
-    let strict = namespace
-        .as_deref()
-        .is_some_and(|ns| idx.android_res.has_namespace(ns));
+    // XML references link through the merged resource table, not the generated R classes:
+    // try the caller's namespace first, then the global table. Stay strict only when the
+    // reference wrote an explicit package (`@pkg:type/name`), which is authoritative. An
+    // implicit reference carries its calling module's namespace, so strict lookup there
+    // would hide cross-module resources (#380).
+    let caller_ns = idx
+        .project
+        .module(knav_project::ModuleId(module_id))
+        .and_then(|m| m.namespace.as_deref());
+    let explicit_ns = namespace.as_deref().filter(|ns| Some(*ns) != caller_ns);
+    let strict = explicit_ns.is_some_and(|ns| idx.android_res.has_namespace(ns));
     let preferred: Vec<u32> = idx
         .project
         .module_search_order(knav_project::ModuleId(module_id))
@@ -4204,19 +4350,18 @@ pub fn android_resource_at_xml(
     path: &std::path::Path,
     byte: usize,
 ) -> Option<(ResourceKind, String, Option<String>)> {
-    let canon = knav_index::canonicalize_best_effort(path);
-    if let Some(r) = idx.android_res.reference_at(&canon, byte) {
-        return Some((r.kind, r.name.clone(), r.namespace.clone()));
+    // Resolve through the merged resource table so rename started from a cross-module XML
+    // reference names the declaring resource (its namespace), not the caller (#380).
+    match resolve_android_xml_at(idx, path, byte)? {
+        ResolvedTarget::AndroidResource {
+            namespace,
+            kind,
+            name,
+            is_kind: false,
+            ..
+        } => Some((kind, name, namespace)),
+        _ => None,
     }
-    idx.android_res
-        .entries
-        .iter()
-        .filter(|e| e.file == canon || e.file == path)
-        .find_map(|e| {
-            let ns = e.name_span?;
-            (ns.start_byte <= byte && byte <= ns.end_byte)
-                .then(|| (e.kind, e.name.clone(), e.namespace.clone()))
-        })
 }
 
 /// The LSP rename range + placeholder for an Android resource at `byte` in XML: the name
@@ -4230,6 +4375,14 @@ pub fn android_xml_rename_span(
     let canon = knav_index::canonicalize_best_effort(path);
     let text = idx.path_text(&canon)?;
     let starts = line_starts(&text);
+    // Keep `prepareRename` in lockstep with `rename`: both refuse a cursor that does not
+    // resolve to a concrete resource in the merged table.
+    if !matches!(
+        resolve_android_xml_at(idx, path, byte),
+        Some(ResolvedTarget::AndroidResource { is_kind: false, .. })
+    ) {
+        return None;
+    }
     if let Some(r) = idx.android_res.reference_at(&canon, byte) {
         // Keep `prepareRename` in lockstep with `plan_android_resource_rename`: never offer
         // a rename that the planner categorically rejects (file-backed kinds, ids, ...).
@@ -5295,7 +5448,10 @@ fn check_param_overload_collision(
     param_name: &str,
 ) -> Result<(), String> {
     let od = idx.decl(owner_did);
-    if od.kind != DeclKind::Function && !od.kind.is_type() {
+    if od.kind != DeclKind::Function
+        && od.kind != DeclKind::Constructor
+        && !od.kind.is_type()
+    {
         return Ok(());
     }
     let mut conflicting_siblings = Vec::new();
@@ -5307,6 +5463,32 @@ fn check_param_overload_collision(
                 && sd.params.iter().any(|p| p.name == param_name)
             {
                 conflicting_siblings.push(sib);
+            }
+        }
+    }
+    // A secondary constructor's parameter can collide with the primary constructor's
+    // same-named parameter (stored on the owning type) and with sibling constructors (#373).
+    if od.kind == DeclKind::Constructor {
+        if let Some(pidx) = od.parent_idx {
+            let owner = DeclId {
+                file: owner_did.file,
+                idx: pidx,
+            };
+            let od_arity = arity_range(&od.params);
+            if arity_ranges_overlap(od_arity, arity_range(&idx.decl(owner).params))
+                && idx.decl(owner).params.iter().any(|p| p.name == param_name)
+            {
+                conflicting_siblings.push(owner);
+            }
+            for &m in idx.members_of(owner) {
+                if m == owner_did || idx.decl(m).kind != DeclKind::Constructor {
+                    continue;
+                }
+                if arity_ranges_overlap(od_arity, arity_range(&idx.decl(m).params))
+                    && idx.decl(m).params.iter().any(|p| p.name == param_name)
+                {
+                    conflicting_siblings.push(m);
+                }
             }
         }
     }
@@ -5848,6 +6030,45 @@ fun use(cb: Callback) {
         );
     }
 
+    /// #374: `return@foo` belongs to the nearest enclosing lambda call, not to every
+    /// same-named callable in the file.
+    #[test]
+    fn implicit_label_return_does_not_leak_to_same_named_callable() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            "package p\nfun foo() {}\nclass Holder { fun foo(block: () -> Unit) { block() } }\nfun use(h: Holder) { foo(); h.foo { return@foo } }\n",
+        )]);
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/A.kt");
+        let label_span = idx
+            .file(fid)
+            .summary
+            .labels
+            .iter()
+            .find(|l| !l.is_declaration && l.name == "foo")
+            .map(|l| l.span)
+            .expect("return@foo label");
+        let (line, col) = occ_pos(&idx, fid, "foo", Some(OccKind::DeclName), 0);
+        let refs = find_references(&idx, fid, line, col, true);
+        assert!(
+            !refs
+                .iter()
+                .any(|r| !r.is_declaration && r.span == label_span),
+            "return@foo owned by Holder.foo leaked into top-level foo references: {refs:?}"
+        );
+        let edits = plan_rename(&idx, fid, line, col, "bar").expect("rename top-level foo");
+        assert!(
+            !edits.iter().any(|e| e.span == label_span),
+            "rename rewrote a return@foo owned by Holder.foo: {edits:?}"
+        );
+        // The label must still be a reference of the callable that actually owns it.
+        let (hline, hcol) = occ_pos(&idx, fid, "foo", Some(OccKind::DeclName), 1);
+        let hrefs = find_references(&idx, fid, hline, hcol, true);
+        assert!(
+            hrefs.iter().any(|r| !r.is_declaration && r.span == label_span),
+            "return@foo missing from Holder.foo references: {hrefs:?}"
+        );
+    }
+
     /// #276: renaming `foo` to `bar` must be refused when a `bar` label already exists in a
     /// referencing file, otherwise `return@bar` would be silently retargeted.
     #[test]
@@ -6172,8 +6393,182 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
         );
     }
 
+    /// #375: the `getIdentifier` argument window must clamp to a char boundary. A long CJK
+    /// line with no closing `)` used to slice mid-UTF-8 and panic.
+    #[test]
+    fn get_identifier_window_clamps_to_char_boundary() {
+        let cjk = "漢".repeat(200);
+        let src = format!("package p\nfun probe() {{ getIdentifier(xy{cjk}\n");
+        let (_tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src.as_str())]);
+        assert!(
+            idx.ident_to_files.get("getIdentifier").is_some(),
+            "getIdentifier occurrence missing"
+        );
+        assert_eq!(android_dynamic_name_usage(&idx, "app_name"), None);
+    }
+
+    /// #380: XML references link through the merged resource table, not the caller's R
+    /// class. A layout in `:app` must reach a string/attr declared only in `:lib` for
+    /// definition, references, prepareRename and rename.
+    #[test]
+    fn android_xml_reference_reaches_dependency_module_resource() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app", ":lib")"#).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/layout")).unwrap();
+        std::fs::create_dir_all(root.join("lib/src/main/res/values")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            "android { namespace = \"com.ex.app\" }\ndependencies { implementation(project(\":lib\")) }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("lib/build.gradle.kts"),
+            "android { namespace = \"com.ex.lib\" }\n",
+        )
+        .unwrap();
+        let strings = root.join("lib/src/main/res/values/strings.xml");
+        std::fs::write(
+            &strings,
+            r#"<resources><string name="lib_only">Lib</string><string name="lib_explicit">Explicit</string><attr name="lib_attr" format="color"/></resources>"#,
+        )
+        .unwrap();
+        let layout = root.join("app/src/main/res/layout/main.xml");
+        let layout_text = r#"<TextView xmlns:android="http://schemas.android.com/apk/res/android" android:text="@string/lib_only" android:hint="@com.ex.lib:string/lib_explicit" android:tag="@com.foreign:string/foreign_only" android:background="?attr/lib_attr" />"#;
+        std::fs::write(&layout, layout_text).unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let string_byte = layout_text.find("lib_only").unwrap();
+        match resolve_android_xml_at(&idx, &layout, string_byte) {
+            Some(ResolvedTarget::AndroidResource {
+                namespace,
+                kind,
+                name,
+                entries,
+                ..
+            }) => {
+                assert_eq!(namespace.as_deref(), Some("com.ex.lib"));
+                assert_eq!(kind, ResourceKind::String);
+                assert_eq!(name, "lib_only");
+                assert_eq!(entries.len(), 1);
+                assert!(entries[0].file.ends_with("lib/src/main/res/values/strings.xml"));
+            }
+            other => panic!("cross-module string reference must resolve: {other:?}"),
+        }
+        let attr_byte = layout_text.find("lib_attr").unwrap();
+        match resolve_android_xml_at(&idx, &layout, attr_byte) {
+            Some(ResolvedTarget::AndroidResource {
+                namespace, kind, ..
+            }) => {
+                assert_eq!(namespace.as_deref(), Some("com.ex.lib"));
+                assert_eq!(kind, ResourceKind::Attr);
+            }
+            other => panic!("cross-module attr reference must resolve: {other:?}"),
+        }
+        // An explicit `@pkg:type/name` naming a workspace namespace is kept and resolves.
+        let explicit_byte = layout_text.find("lib_explicit").unwrap();
+        assert!(matches!(
+            resolve_android_xml_at(&idx, &layout, explicit_byte),
+            Some(ResolvedTarget::AndroidResource { namespace: Some(ref ns), .. }) if ns == "com.ex.lib"
+        ));
+        // A foreign package cannot resolve to this workspace and is not recorded.
+        assert!(
+            idx.android_res
+                .references_to(None, ResourceKind::String, "foreign_only", false)
+                .is_empty()
+        );
+
+        let refs = find_android_xml_references(&idx, &layout, string_byte, true);
+        assert!(
+            refs.iter()
+                .any(|r| r.path.ends_with("values/strings.xml") && r.is_declaration),
+            "declaration missing from references: {refs:?}"
+        );
+        assert!(
+            refs.iter()
+                .any(|r| r.path.ends_with("layout/main.xml") && !r.is_declaration),
+            "layout usage missing from references: {refs:?}"
+        );
+
+        // prepareRename and rename must agree on the resolved cross-module identity.
+        let (span, placeholder) =
+            android_xml_rename_span(&idx, &layout, string_byte).expect("prepareRename");
+        assert_eq!(placeholder, "lib_only");
+        assert_eq!(
+            &layout_text[span.start_byte as usize..span.end_byte as usize],
+            "lib_only"
+        );
+        let (kind, name, ns) =
+            android_resource_at_xml(&idx, &layout, string_byte).expect("rename target");
+        assert_eq!(kind, ResourceKind::String);
+        assert_eq!(name, "lib_only");
+        assert_eq!(ns.as_deref(), Some("com.ex.lib"));
+        let edits = plan_android_resource_rename(&idx, kind, &name, ns.as_deref(), "lib_renamed")
+            .expect("cross-module rename");
+        assert!(
+            edits
+                .iter()
+                .any(|e| e.path.ends_with("values/strings.xml") && e.new_text == "lib_renamed"),
+            "declaration not renamed: {edits:?}"
+        );
+        assert!(
+            edits
+                .iter()
+                .any(|e| e.path.ends_with("layout/main.xml") && e.new_text == "lib_renamed"),
+            "cross-module layout reference not renamed: {edits:?}"
+        );
+    }
+
     fn sifid_path(idx: &WorkspaceIndex, fid: FileId) -> PathBuf {
         idx.file(fid).path.clone()
+    }
+
+    /// #373: a secondary-constructor parameter, the primary-constructor property and another
+    /// constructor's parameter are distinct symbols. Renaming the secondary parameter must
+    /// never rewrite a named argument bound to the primary property.
+    #[test]
+    fn secondary_ctor_param_rename_does_not_touch_primary_ctor_named_arg() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            "package p\nclass Person(name: String) {\n    constructor(name: Int) : this(name.toString())\n}\nfun probe() { Person(name = \"x\") }\n",
+        )]);
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/A.kt");
+        let file = idx.file(fid);
+        let ctor_param = file
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| {
+                o.name == "name"
+                    && o.kind == OccKind::DeclName
+                    && o.enclosing_decl.is_some_and(|d| {
+                        file.summary.decls[d as usize].kind == DeclKind::Constructor
+                    })
+            })
+            .expect("secondary constructor parameter");
+        let (line, col) = (ctor_param.span.start_line, ctor_param.span.start_col);
+        let probe_line = 4;
+        let refs = find_references(&idx, fid, line, col, true);
+        assert!(
+            !refs.iter().any(|r| r.span.start_line == probe_line),
+            "secondary ctor param references must not include the primary-property named arg: {refs:?}"
+        );
+        match plan_rename(&idx, fid, line, col, "renamed") {
+            Err(_) => {}
+            Ok(edits) => assert!(
+                !edits.iter().any(|e| e.span.start_line == probe_line),
+                "rename rewrote the primary-property named arg: {edits:?}"
+            ),
+        }
     }
 
 }

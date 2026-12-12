@@ -18,6 +18,8 @@ pub struct ClassField {
     pub descriptor: String,
     pub signature: Option<String>,
     pub access_flags: u16,
+    /// `@Deprecated` / `Deprecated` attribute (JVM-only classes carry no Kotlin metadata).
+    pub is_deprecated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -26,6 +28,8 @@ pub struct ClassMethod {
     pub descriptor: String,
     pub signature: Option<String>,
     pub access_flags: u16,
+    /// `@Deprecated` / `Deprecated` attribute (JVM-only classes carry no Kotlin metadata).
+    pub is_deprecated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -186,12 +190,20 @@ pub fn parse_class_file(data: &[u8]) -> Option<ParsedClassFile> {
         let desc_idx = r.u2()?;
         let attr_count = r.u2()? as usize;
         let mut sig = None;
+        let mut deprecated = false;
         for _ in 0..attr_count {
             let aname_idx = r.u2()?;
             let alen = r.u4()? as usize;
-            if cp_utf8(&cp, aname_idx) == Some("Signature") && alen == 2 {
+            let aname = cp_utf8(&cp, aname_idx);
+            if aname == Some("Signature") && alen == 2 {
                 let sidx = r.u2()?;
                 sig = cp_utf8(&cp, sidx).map(|s| s.to_string());
+            } else if aname == Some("RuntimeVisibleAnnotations") {
+                let raw = r.bytes(alen)?;
+                deprecated |= annotations_contain(raw, &cp, "Ljava/lang/Deprecated;");
+            } else if aname == Some("Deprecated") {
+                deprecated = true;
+                r.skip(alen)?;
             } else {
                 r.skip(alen)?;
             }
@@ -203,6 +215,7 @@ pub fn parse_class_file(data: &[u8]) -> Option<ParsedClassFile> {
                     descriptor: desc.to_string(),
                     signature: sig,
                     access_flags: flags,
+                    is_deprecated: deprecated,
                 });
             }
         }
@@ -217,12 +230,20 @@ pub fn parse_class_file(data: &[u8]) -> Option<ParsedClassFile> {
         let desc_idx = r.u2()?;
         let attr_count = r.u2()? as usize;
         let mut sig = None;
+        let mut deprecated = false;
         for _ in 0..attr_count {
             let aname_idx = r.u2()?;
             let alen = r.u4()? as usize;
-            if cp_utf8(&cp, aname_idx) == Some("Signature") && alen == 2 {
+            let aname = cp_utf8(&cp, aname_idx);
+            if aname == Some("Signature") && alen == 2 {
                 let sidx = r.u2()?;
                 sig = cp_utf8(&cp, sidx).map(|s| s.to_string());
+            } else if aname == Some("RuntimeVisibleAnnotations") {
+                let raw = r.bytes(alen)?;
+                deprecated |= annotations_contain(raw, &cp, "Ljava/lang/Deprecated;");
+            } else if aname == Some("Deprecated") {
+                deprecated = true;
+                r.skip(alen)?;
             } else {
                 r.skip(alen)?;
             }
@@ -237,6 +258,7 @@ pub fn parse_class_file(data: &[u8]) -> Option<ParsedClassFile> {
                     descriptor: desc.to_string(),
                     signature: sig,
                     access_flags: flags,
+                    is_deprecated: deprecated,
                 });
             }
         }
@@ -288,6 +310,32 @@ fn cp_class_name(cp: &[CpEntry], idx: u16) -> Option<&str> {
         Some(CpEntry::Class(name_idx)) => cp_utf8(cp, *name_idx),
         _ => None,
     }
+}
+
+/// Walk a `RuntimeVisibleAnnotations` attribute and return whether any annotation
+/// has the given JVM descriptor (e.g. `Ljava/lang/Deprecated;`).
+fn annotations_contain(raw: &[u8], cp: &[CpEntry], target: &str) -> bool {
+    let mut r = Reader::new(raw);
+    let Some(num_annotations) = r.u2() else {
+        return false;
+    };
+    for _ in 0..num_annotations {
+        let Some(type_idx) = r.u2() else {
+            return false;
+        };
+        let Some(num_pairs) = r.u2() else {
+            return false;
+        };
+        if cp_utf8(cp, type_idx) == Some(target) {
+            return true;
+        }
+        for _ in 0..num_pairs {
+            if r.u2().is_none() || skip_element_value(&mut r).is_none() {
+                return false;
+            }
+        }
+    }
+    false
 }
 
 fn parse_kotlin_metadata_attr(raw: &[u8], cp: &[CpEntry]) -> Option<RawKotlinMetadata> {
@@ -516,4 +564,83 @@ pub fn map_jvm_internal_to_kotlin(internal: &str) -> String {
 /// `BinaryIndex::by_fqn` (e.g. `java/util/List` -> `java.util.List`, never bare `List`).
 pub fn map_jvm_internal_to_binary_fqn(internal: &str) -> String {
     internal.replace('/', ".").replace('$', ".")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn deprecated_member_class() -> Vec<u8> {
+        // public class Legacy {
+        //     @Deprecated public int old;
+        //     @Deprecated public int oldMethod();
+        // }
+        let utf8 = |s: &str| {
+            let mut v = vec![1u8];
+            v.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            v.extend_from_slice(s.as_bytes());
+            v
+        };
+        let class = |idx: u16| {
+            let mut v = vec![7u8];
+            v.extend_from_slice(&idx.to_be_bytes());
+            v
+        };
+        let entries = vec![
+            utf8("com/example/Legacy"),  // 1
+            class(1),                   // 2
+            utf8("java/lang/Object"),   // 3
+            class(3),                   // 4
+            utf8("old"),                // 5
+            utf8("I"),                  // 6
+            utf8("oldMethod"),          // 7
+            utf8("()I"),                // 8
+            utf8("RuntimeVisibleAnnotations"), // 9
+            utf8("Ljava/lang/Deprecated;"), // 10
+        ];
+        let mut ann = Vec::new();
+        ann.extend_from_slice(&1u16.to_be_bytes());
+        ann.extend_from_slice(&10u16.to_be_bytes());
+        ann.extend_from_slice(&0u16.to_be_bytes());
+
+        let mut b = Vec::new();
+        b.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+        b.extend_from_slice(&0u16.to_be_bytes());
+        b.extend_from_slice(&52u16.to_be_bytes());
+        b.extend_from_slice(&((entries.len() + 1) as u16).to_be_bytes());
+        for e in &entries {
+            b.extend_from_slice(e);
+        }
+        b.extend_from_slice(&0x0021u16.to_be_bytes()); // public | super
+        b.extend_from_slice(&2u16.to_be_bytes()); // this
+        b.extend_from_slice(&4u16.to_be_bytes()); // super
+        b.extend_from_slice(&[0; 2]); // interfaces
+        b.extend_from_slice(&1u16.to_be_bytes()); // fields
+        b.extend_from_slice(&0x0001u16.to_be_bytes()); // public
+        b.extend_from_slice(&5u16.to_be_bytes()); // name
+        b.extend_from_slice(&6u16.to_be_bytes()); // descriptor
+        b.extend_from_slice(&1u16.to_be_bytes()); // attributes
+        b.extend_from_slice(&9u16.to_be_bytes());
+        b.extend_from_slice(&(ann.len() as u32).to_be_bytes());
+        b.extend_from_slice(&ann);
+        b.extend_from_slice(&1u16.to_be_bytes()); // methods
+        b.extend_from_slice(&0x0001u16.to_be_bytes());
+        b.extend_from_slice(&7u16.to_be_bytes());
+        b.extend_from_slice(&8u16.to_be_bytes());
+        b.extend_from_slice(&1u16.to_be_bytes());
+        b.extend_from_slice(&9u16.to_be_bytes());
+        b.extend_from_slice(&(ann.len() as u32).to_be_bytes());
+        b.extend_from_slice(&ann);
+        b.extend_from_slice(&0u16.to_be_bytes()); // class attributes
+        b
+    }
+
+    #[test]
+    fn retains_deprecated_annotation_for_jvm_fields_and_methods() {
+        // #378 / #296 follow-up: JVM-only classes have no Kotlin metadata, so
+        // `RuntimeVisibleAnnotations` is the only source of the deprecated flag.
+        let parsed = parse_class_file(&deprecated_member_class()).expect("valid class");
+        assert!(parsed.fields[0].is_deprecated);
+        assert!(parsed.methods[0].is_deprecated);
+    }
 }

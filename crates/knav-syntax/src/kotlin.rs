@@ -3990,6 +3990,8 @@ impl<'a> KtCtx<'a> {
                 "value_arguments" => out.extend(self.infer_value_arguments_hints(ch)),
                 "lambda_literal" | "annotated_lambda" => out.push(ArgTypeHint::Lambda {
                     arity: self.lambda_arity(ch),
+                    // A direct child of the call suffix is by definition the trailing lambda.
+                    trailing: true,
                 }),
                 _ => {}
             }
@@ -4076,6 +4078,8 @@ impl<'a> KtCtx<'a> {
             "null" => ArgTypeHint::Null,
             "lambda_literal" | "annotated_lambda" => ArgTypeHint::Lambda {
                 arity: self.lambda_arity(node),
+                // An expression-level lambda (e.g. inside `f({ ... })`) is never trailing.
+                trailing: false,
             },
             "simple_identifier" => self.local_type_hint(node),
             "parenthesized_expression" | "unary_expression" => {
@@ -4454,13 +4458,13 @@ fun probe() {
             .collect();
         let zero_arity = hints
             .iter()
-            .filter(|h| matches!(h.value(), ArgTypeHint::Lambda { arity: None }))
+            .filter(|h| matches!(h.value(), ArgTypeHint::Lambda { arity: None, .. }))
             .count();
         assert_eq!(zero_arity, 2, "both `run` lambda forms must yield a Lambda hint: {hints:?}");
         assert!(
             hints
                 .iter()
-                .any(|h| matches!(h.value(), ArgTypeHint::Lambda { arity: Some(1) })),
+                .any(|h| matches!(h.value(), ArgTypeHint::Lambda { arity: Some(1), .. })),
             "`pick({{ x -> }})` must carry the explicit lambda arity: {hints:?}"
         );
     }

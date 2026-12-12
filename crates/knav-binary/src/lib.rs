@@ -503,8 +503,10 @@ pub struct BinaryClass {
 #[derive(Debug, Deserialize)]
 struct CachedJarData {
     format_version: u32,
-    size: u64,
-    mtime_secs: u64,
+    stamp: JarStamp,
+    /// SHA-256 of the archive, only stored/consulted when `stamp` is not trustworthy
+    /// (non-Unix or coarse timestamps), following the `knav-index` #221 pattern.
+    content_hash: Option<[u8; 32]>,
     sources_jar: Option<PathBuf>,
     classes: Vec<BinaryClass>,
 }
@@ -513,13 +515,83 @@ struct CachedJarData {
 #[derive(Serialize)]
 struct CachedJarDataRef<'a> {
     format_version: u32,
-    size: u64,
-    mtime_secs: u64,
+    stamp: JarStamp,
+    content_hash: Option<[u8; 32]>,
     sources_jar: Option<&'a PathBuf>,
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 28;
+/// Stat stamp for a JAR/AAR. `ctime` cannot be set back by userspace, so a same-size
+/// rewrite inside one `mtime` tick is still detected without hashing the archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct JarStamp {
+    size: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    ctime_secs: u64,
+    ctime_nanos: u32,
+    inode: u64,
+}
+
+impl JarStamp {
+    fn is_trusted(&self) -> bool {
+        self.ctime_secs != 0
+            && self.inode != 0
+            && self.mtime_nanos != 0
+            && self.ctime_nanos != 0
+    }
+}
+
+fn jar_stamp(path: &Path) -> Option<JarStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let (mtime_secs, mtime_nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+        .unwrap_or((0, 0));
+    let (ctime_secs, ctime_nanos, inode) = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            (
+                meta.ctime().max(0) as u64,
+                meta.ctime_nsec().max(0) as u32,
+                meta.ino(),
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = &meta;
+            (0, 0, 0)
+        }
+    };
+    Some(JarStamp {
+        size: meta.len(),
+        mtime_secs,
+        mtime_nanos,
+        ctime_secs,
+        ctime_nanos,
+        inode,
+    })
+}
+
+fn hash_file(path: &Path) -> Option<[u8; 32]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(hasher.finalize().into())
+}
+
+const CACHE_FORMAT_VERSION: u32 = 31;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -585,12 +657,32 @@ impl BinaryIndex {
             let _ = std::fs::create_dir_all(d);
         }
 
-        let per_jar: Vec<(u32, Vec<BinaryClass>)> = jars
+        // First pass: prepare every archive exactly once. A warm per-JAR cache is
+        // deserialized here and the resulting classes are carried into the indexing pass
+        // below; a cold archive is parsed into intermediate class entries here and only
+        // finalized after the workspace-wide value-class map is known. This keeps the
+        // cross-JAR value-class sharing from #378 without reading or parsing each JAR
+        // twice (#381).
+        let prepared: Vec<PreparedJar> = jars
             .par_iter()
+            .map(|(jar_path, sources_jar)| {
+                prepare_jar(jar_path, sources_jar.as_ref(), jar_cache_dir.as_deref())
+            })
+            .collect();
+
+        let value_classes = collect_prepared_underlyings(&prepared);
+
+        let per_jar: Vec<(u32, Vec<BinaryClass>)> = prepared
+            .into_par_iter()
             .enumerate()
-            .map(|(jid, (jar_path, sources_jar))| {
-                let classes =
-                    load_or_index_jar(jar_path, sources_jar.as_ref(), jar_cache_dir.as_deref());
+            .map(|(jid, prepared)| {
+                let (jar_path, sources_jar) = &jars[jid];
+                let classes = finish_prepared_jar(
+                    prepared,
+                    jar_path,
+                    sources_jar.as_ref(),
+                    &value_classes,
+                );
                 (jid as u32, classes)
             })
             .collect();
@@ -1340,75 +1432,226 @@ fn is_jvm_mutator_member(name: &str) -> bool {
     )
 }
 
-fn load_or_index_jar(
-    jar_path: &Path,
-    sources_jar: Option<&PathBuf>,
-    jar_cache_dir: Option<&Path>,
-) -> Vec<BinaryClass> {
-    let Ok(meta) = std::fs::metadata(jar_path) else {
-        return Vec::new();
-    };
-    let size = meta.len();
-    let mtime_secs = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-
-    let cache_file = jar_cache_dir.map(|d| {
+fn jar_cache_path(jar_path: &Path, jar_cache_dir: Option<&Path>) -> Option<PathBuf> {
+    jar_cache_dir.map(|d| {
         let mut h = Sha256::new();
         h.update(jar_path.to_string_lossy().as_bytes());
         let hex = format!("{:x}", h.finalize());
         d.join(format!("{}.bin", &hex[..16]))
-    });
-
-    if let Some(ref cf) = cache_file {
-        if let Ok(raw) = std::fs::read(cf) {
-            if let Ok(cached) = postcard::from_bytes::<CachedJarData>(&raw) {
-                if cached.format_version == CACHE_FORMAT_VERSION
-                    && cached.size == size
-                    && cached.mtime_secs == mtime_secs
-                    && cached.sources_jar.as_ref() == sources_jar
-                {
-                    return cached.classes;
-                }
-            }
-        }
-    }
-
-    let classes = index_jar_or_aar(jar_path);
-
-    if let Some(ref cf) = cache_file {
-        let data = CachedJarDataRef {
-            format_version: CACHE_FORMAT_VERSION,
-            size,
-            mtime_secs,
-            sources_jar,
-            classes: &classes,
-        };
-        if let Ok(encoded) = postcard::to_allocvec(&data) {
-            let tmp = cf.with_extension("bin.tmp");
-            if std::fs::write(&tmp, encoded).is_ok() {
-                let _ = std::fs::rename(&tmp, cf);
-            }
-        }
-    }
-
-    classes
+    })
 }
 
-fn index_jar_or_aar(path: &Path) -> Vec<BinaryClass> {
-    let Ok(file) = std::fs::File::open(path) else {
-        return Vec::new();
+fn read_cached_jar(
+    cf: &Path,
+    jar_path: &Path,
+    sources_jar: Option<&PathBuf>,
+    stamp: JarStamp,
+) -> Option<Vec<BinaryClass>> {
+    let raw = std::fs::read(cf).ok()?;
+    let cached: CachedJarData = postcard::from_bytes(&raw).ok()?;
+    #[cfg(test)]
+    record_cache_read(cf);
+    if cached.format_version != CACHE_FORMAT_VERSION
+        || cached.stamp != stamp
+        || cached.sources_jar.as_ref() != sources_jar
+    {
+        return None;
+    }
+    if !stamp.is_trusted()
+        && (cached.content_hash.is_none() || cached.content_hash != hash_file(jar_path))
+    {
+        return None;
+    }
+    // An empty index is never authoritative: it is indistinguishable from a previously
+    // failed archive read, so re-index instead of trusting it.
+    if cached.classes.is_empty() {
+        return None;
+    }
+    Some(cached.classes)
+}
+
+/// Test-only counter of per-cache-file deserializations, so a regression that reads the
+/// same JAR cache twice in one build is caught without timing assertions (#381).
+#[cfg(test)]
+static CACHE_READ_COUNTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, usize>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+fn record_cache_read(cf: &Path) {
+    *CACHE_READ_COUNTS
+        .lock()
+        .unwrap()
+        .entry(cf.to_path_buf())
+        .or_insert(0) += 1;
+}
+
+#[cfg(test)]
+fn take_cache_read_count(cf: &Path) -> usize {
+    CACHE_READ_COUNTS.lock().unwrap().remove(cf).unwrap_or(0)
+}
+
+#[cfg(test)]
+fn clear_cache_read_counts() {
+    CACHE_READ_COUNTS.lock().unwrap().clear();
+}
+
+#[cfg(test)]
+fn load_or_index_jar(
+    jar_path: &Path,
+    sources_jar: Option<&PathBuf>,
+    jar_cache_dir: Option<&Path>,
+    value_classes: &FxHashMap<String, String>,
+) -> Vec<BinaryClass> {
+    let prepared = prepare_jar(jar_path, sources_jar, jar_cache_dir);
+    finish_prepared_jar(prepared, jar_path, sources_jar, value_classes)
+}
+
+/// A JAR/AAR after its single cache read or single archive parse.
+enum PreparedJar {
+    /// Missing/unreadable archive.
+    Empty,
+    /// Warm per-JAR cache: the deserialized classes, validated by format version, stamp
+    /// and (when the stamp is untrusted) content hash.
+    Cached { classes: Vec<BinaryClass> },
+    /// Cold archive: every class was parsed exactly once; finalization (member decoding)
+    /// happens after the workspace-wide value-class map is known.
+    Parsed {
+        stamp: JarStamp,
+        cache_file: Option<PathBuf>,
+        underlyings: FxHashMap<String, String>,
+        entries: Vec<ParsedClassEntry>,
+    },
+}
+
+fn prepare_jar(
+    jar_path: &Path,
+    sources_jar: Option<&PathBuf>,
+    jar_cache_dir: Option<&Path>,
+) -> PreparedJar {
+    let Some(stamp) = jar_stamp(jar_path) else {
+        return PreparedJar::Empty;
     };
-    let Ok(mut archive) = ZipArchive::new(file) else {
-        return Vec::new();
+    let cache_file = jar_cache_path(jar_path, jar_cache_dir);
+    if let Some(ref cf) = cache_file {
+        if let Some(classes) = read_cached_jar(cf, jar_path, sources_jar, stamp) {
+            return PreparedJar::Cached { classes };
+        }
+    }
+    match parse_jar_or_aar(jar_path) {
+        Some((underlyings, entries)) => PreparedJar::Parsed {
+            stamp,
+            cache_file,
+            underlyings,
+            entries,
+        },
+        None => PreparedJar::Empty,
+    }
+}
+
+/// Value-class underlyings contributed by the cached/parsed state of every archive.
+fn collect_prepared_underlyings(prepared: &[PreparedJar]) -> FxHashMap<String, String> {
+    let mut map = FxHashMap::default();
+    for p in prepared {
+        match p {
+            PreparedJar::Empty => {}
+            PreparedJar::Cached { classes, .. } => {
+                for cls in classes {
+                    if let Some(underlying) = &cls.value_class_underlying {
+                        map.insert(cls.fqn.clone(), underlying.to_string());
+                    }
+                }
+            }
+            PreparedJar::Parsed { underlyings, .. } => {
+                map.extend(underlyings.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+        }
+    }
+    map
+}
+
+fn finish_prepared_jar(
+    prepared: PreparedJar,
+    jar_path: &Path,
+    sources_jar: Option<&PathBuf>,
+    value_classes: &FxHashMap<String, String>,
+) -> Vec<BinaryClass> {
+    match prepared {
+        PreparedJar::Empty => Vec::new(),
+        PreparedJar::Cached { classes, .. } => classes,
+        PreparedJar::Parsed {
+            stamp,
+            cache_file,
+            underlyings,
+            entries,
+        } => {
+            let classes = finalize_classes(entries, &underlyings, Some(value_classes));
+            if let Some(ref cf) = cache_file {
+                write_cached_jar(cf, jar_path, stamp, sources_jar, &classes);
+            }
+            classes
+        }
+    }
+}
+
+fn write_cached_jar(
+    cache_file: &Path,
+    jar_path: &Path,
+    stamp: JarStamp,
+    sources_jar: Option<&PathBuf>,
+    classes: &[BinaryClass],
+) {
+    // A failed or empty archive read must never be cached as an authoritative index.
+    if classes.is_empty() {
+        return;
+    }
+    let content_hash = if stamp.is_trusted() {
+        None
+    } else {
+        hash_file(jar_path)
     };
+    let data = CachedJarDataRef {
+        format_version: CACHE_FORMAT_VERSION,
+        stamp,
+        content_hash,
+        sources_jar,
+        classes,
+    };
+    if let Ok(encoded) = postcard::to_allocvec(&data) {
+        // Unique per process so two concurrent knav instances cannot clobber
+        // each other's partially written cache entry.
+        let tmp = cache_file.with_extension(format!("bin.{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, encoded).is_ok() {
+            let _ = std::fs::rename(&tmp, cache_file);
+        }
+    }
+}
+
+fn is_indexable_class_entry(name: &str) -> bool {
+    // Multi-release JARs carry JDK-version-specific copies under `META-INF/versions/<N>/`.
+    // Their class files declare the same internal name as the base class, so indexing them
+    // would let ZIP order (META-INF comes first) evict the base class (#315). Android's D8
+    // and a JDK 8 runtime ignore these entries too: always prefer the base class.
+    !name.starts_with("META-INF/versions/")
+        && name.ends_with(".class")
+        && !name.ends_with("module-info.class")
+        && !name.contains("$$")
+        && !is_anonymous_class_name(name)
+}
+
+/// Parse every indexable class in a JAR/AAR exactly once, returning the value-class
+/// underlyings declared by the archive and the intermediate parsed class entries.
+fn parse_jar_or_aar(
+    path: &Path,
+) -> Option<(FxHashMap<String, String>, Vec<ParsedClassEntry>)> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut archive = ZipArchive::new(file).ok()?;
+
+    let mut underlyings: FxHashMap<String, String> = FxHashMap::default();
+    let mut entries: Vec<ParsedClassEntry> = Vec::new();
 
     if path.extension().and_then(|e| e.to_str()) == Some("aar") {
         // AAR wraps `classes.jar` (and occasionally bundled `libs/*.jar`) inside the zip archive
-        let mut all = Vec::new();
         let jar_names: Vec<String> = (0..archive.len())
             .filter_map(|i| {
                 let n = archive.by_index(i).ok()?.name().to_string();
@@ -1424,39 +1667,56 @@ fn index_jar_or_aar(path: &Path) -> Vec<BinaryClass> {
             if let Ok(mut entry) = archive.by_name(&jname) {
                 if entry.read_to_end(&mut inner_bytes).is_ok() {
                     if let Ok(mut inner) = ZipArchive::new(Cursor::new(inner_bytes)) {
-                        all.extend(read_classes_from_zip(&mut inner));
+                        let (mut u, mut e) = parse_archive_entries(&mut inner);
+                        underlyings.extend(u.drain());
+                        entries.append(&mut e);
                     }
                 }
             }
         }
-        return all;
+        return Some((underlyings, entries));
     }
 
-    read_classes_from_zip(&mut archive)
+    let (mut u, mut e) = parse_archive_entries(&mut archive);
+    underlyings.extend(u.drain());
+    entries.append(&mut e);
+    Some((underlyings, entries))
 }
 
+#[cfg(test)]
 fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> Vec<BinaryClass> {
-    // Single pass over the archive: parse each class once, collect value-class underlyings
-    // (needed by overload scoring) and retain the parsed class for the indexing loop below.
-    // A separate pre-pass used to decompress + parse every class twice (#284 startup cost).
+    read_classes_from_zip_with_values(archive, None)
+}
+
+type ParsedClassEntry = (ParsedClassFile, Option<kotlin_meta::DecodedKotlinClassMeta>);
+
+#[cfg(test)]
+fn read_classes_from_zip_with_values<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    shared_value_classes: Option<&FxHashMap<String, String>>,
+) -> Vec<BinaryClass> {
+    let (value_class_underlyings, parsed_classes) = parse_archive_entries(archive);
+    finalize_classes(
+        parsed_classes,
+        &value_class_underlyings,
+        shared_value_classes,
+    )
+}
+
+/// Parse every indexable class in the archive exactly once, decoding its Kotlin
+/// `@Metadata` once and keeping the intermediate entries for finalization.
+fn parse_archive_entries<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+) -> (FxHashMap<String, String>, Vec<ParsedClassEntry>) {
     let mut value_class_underlyings: FxHashMap<String, String> = FxHashMap::default();
-    let mut parsed_classes: Vec<ParsedClassFile> = Vec::new();
+    let mut parsed_classes: Vec<ParsedClassEntry> = Vec::new();
     let mut buf = Vec::with_capacity(4096);
     for i in 0..archive.len() {
         let Ok(mut entry) = archive.by_index(i) else {
             continue;
         };
         let name = entry.name().to_string();
-        // Multi-release JARs carry JDK-version-specific copies under `META-INF/versions/<N>/`.
-        // Their class files declare the same internal name as the base class, so indexing them
-        // would let ZIP order (META-INF comes first) evict the base class (#315). Android's D8
-        // and a JDK 8 runtime ignore these entries too: always prefer the base class.
-        if name.starts_with("META-INF/versions/")
-            || !name.ends_with(".class")
-            || name.ends_with("module-info.class")
-            || name.contains("$$")
-            || is_anonymous_class_name(&name)
-        {
+        if !is_indexable_class_entry(&name) {
             continue;
         }
         buf.clear();
@@ -1466,28 +1726,52 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
         let Some(parsed) = parse_class_file(&buf) else {
             continue;
         };
-        // Map value-class FQNs to their unboxed underlying Kotlin type so a parameter typed
-        // as `Duration` matches its erased JVM `long`/`J` slot during overload scoring.
-        if let Some(raw) = parsed.kotlin_metadata.as_ref() {
-            if let Some(underlying) = kotlin_meta::decode_value_class_underlying(raw) {
-                let fqn = parsed.internal_name.replace('/', ".").replace('$', ".");
-                value_class_underlyings.insert(fqn, underlying);
-            }
-        }
         // Keep public types AND Kotlin multi-file class parts (k=2, 4, 5) which are often package-private
         let is_kotlin_facade_part = parsed
             .kotlin_metadata
             .as_ref()
             .map_or(false, |m| matches!(m.kind, 2 | 4 | 5));
-        if (parsed.access_flags & ACC_PUBLIC) == 0 && !is_kotlin_facade_part {
+        let retained = (parsed.access_flags & ACC_PUBLIC) != 0 || is_kotlin_facade_part;
+        if !retained {
+            // Still collect value-class underlyings from package-private helpers, but do not
+            // pay for a full member decode of a class we are about to discard.
+            if let Some(raw) = parsed.kotlin_metadata.as_ref() {
+                if let Some(underlying) = kotlin_meta::decode_value_class_underlying(raw) {
+                    let fqn = parsed.internal_name.replace('/', ".").replace('$', ".");
+                    value_class_underlyings.insert(fqn, underlying);
+                }
+            }
             continue;
         }
-        parsed_classes.push(parsed);
+        // Decode exactly once: the unboxed underlying type needed by overload scoring is
+        // part of the same decoded metadata that the member loop consumes.
+        let kt_meta = parsed
+            .kotlin_metadata
+            .as_ref()
+            .map(kotlin_meta::decode_metadata);
+        // Map value-class FQNs to their unboxed underlying Kotlin type so a parameter typed
+        // as `Duration` matches its erased JVM `long`/`J` slot during overload scoring.
+        if let Some(underlying) = kt_meta.as_ref().and_then(|m| m.value_class_underlying.as_ref()) {
+            let fqn = parsed.internal_name.replace('/', ".").replace('$', ".");
+            value_class_underlyings.insert(fqn, underlying.clone());
+        }
+        parsed_classes.push((parsed, kt_meta));
     }
+    (value_class_underlyings, parsed_classes)
+}
 
+/// Build the public `BinaryClass` index entries from parsed classes. Overload scoring uses
+/// the workspace-wide value-class map when supplied (another JAR may declare the value
+/// class), falling back to the archive-local map for direct `read_classes_from_zip` callers.
+fn finalize_classes(
+    parsed_classes: Vec<ParsedClassEntry>,
+    value_class_underlyings: &FxHashMap<String, String>,
+    shared_value_classes: Option<&FxHashMap<String, String>>,
+) -> Vec<BinaryClass> {
     let mut out = Vec::new();
+    let value_classes = shared_value_classes.unwrap_or(value_class_underlyings);
 
-    for parsed in parsed_classes {
+    for (parsed, kt_meta) in parsed_classes {
         // Split package BEFORE converting `$` nested-class separators into `.`
         // so `androidx/compose/ui/Modifier$Companion` keeps package `androidx.compose.ui`!
         let (package, class_part) = match parsed.internal_name.rsplit_once('/') {
@@ -1505,10 +1789,6 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
             format!("{package}.{}", class_part.replace('$', "."))
         };
 
-        let kt_meta = parsed
-            .kotlin_metadata
-            .as_ref()
-            .map(kotlin_meta::decode_metadata);
 
         // Multi-file facade classes (k=4, e.g. `FlowKt`) only contain synthetic JVM forwarders without
         // Kotlin protobuf metadata; keep them as regular `Class` (for explicit Java `FlowKt.foo` calls)
@@ -1654,7 +1934,7 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                             &params,
                             user_jvm_params,
                             used_kt_funcs.contains(&fi),
-                            &value_class_underlyings,
+                            value_classes,
                         );
                         (a, b, c, d, e, fi)
                     })
@@ -1747,7 +2027,7 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
             )
             .with_vararg_mask(vararg_mask)
             .with_type_params(kt_info.map_or(&[][..], |k| &k.type_params))
-            .with_deprecated(kt_info.map_or(false, |k| k.is_deprecated));
+            .with_deprecated(kt_info.map_or(m.is_deprecated, |k| k.is_deprecated || m.is_deprecated));
             // Record concrete implementations (Java 8+ interface `default` methods and
             // non-abstract class methods) so `Implement missing members` never stubs them (#80).
             if (m.access_flags & classfile::ACC_ABSTRACT) == 0 && !is_static {
@@ -1949,9 +2229,10 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                     jvm_descriptor_to_kotlin(&f.descriptor),
                 )
                 .with_deprecated(
-                    kt_prop_map
-                        .get(&f.name)
-                        .map_or(false, |ps| ps.iter().any(|p| p.is_deprecated)),
+                    f.is_deprecated
+                        || kt_prop_map
+                            .get(&f.name)
+                            .map_or(false, |ps| ps.iter().any(|p| p.is_deprecated)),
                 ),
             );
         }
@@ -2570,11 +2851,26 @@ fn extract_from_sources_jar(
         .read_to_string(&mut content)
         .ok()?;
 
-    // Namespace extracted source files by a hash of `sjar` so dependency upgrades never collide
+    // Namespace extracted source files by a hash of `sjar` plus its current stamp, so a
+    // sources JAR replaced in place (mavenLocal/SNAPSHOT) refreshes instead of staying stale.
     let mut h = Sha256::new();
     h.update(sjar.to_string_lossy().as_bytes());
     let jar_hash = format!("{:x}", h.finalize());
-    let out_dir = cache_dir.join("sources").join(&jar_hash[..12]);
+    let (len, mtime_nanos) = std::fs::metadata(sjar)
+        .ok()
+        .map(|m| {
+            let nanos = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0);
+            (m.len(), nanos)
+        })
+        .unwrap_or((0, 0));
+    let out_dir = cache_dir
+        .join("sources")
+        .join(format!("{}-{len:x}-{mtime_nanos:x}", &jar_hash[..12]));
     let out_path = out_dir.join(&safe_rel);
     if let Some(parent) = out_path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -4435,6 +4731,166 @@ mod tests {
     }
 
     #[test]
+    fn jar_cache_invalidates_same_size_rewrite_with_restored_mtime() {
+        // #378: second-granularity mtime + size used to accept a stale cache entry.
+        use std::io::{Cursor, Write};
+        let tmp = tempfile::tempdir().unwrap();
+        let jar = tmp.path().join("lib.jar");
+        let cache = tmp.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let simple_class = |internal_name: &str| {
+            let mut class_bytes = Vec::new();
+            class_bytes.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+            class_bytes.extend_from_slice(&0u16.to_be_bytes());
+            class_bytes.extend_from_slice(&52u16.to_be_bytes());
+            class_bytes.extend_from_slice(&5u16.to_be_bytes()); // constant pool count
+            for (class_idx, utf8) in [(1u16, internal_name), (3, "java/lang/Object")] {
+                class_bytes.push(1); // Utf8
+                class_bytes.extend_from_slice(&(utf8.len() as u16).to_be_bytes());
+                class_bytes.extend_from_slice(utf8.as_bytes());
+                class_bytes.push(7); // Class
+                class_bytes.extend_from_slice(&class_idx.to_be_bytes());
+            }
+            class_bytes.extend_from_slice(&0x0021u16.to_be_bytes()); // public | super
+            class_bytes.extend_from_slice(&2u16.to_be_bytes()); // this_class
+            class_bytes.extend_from_slice(&4u16.to_be_bytes()); // super_class
+            class_bytes.extend_from_slice(&[0; 8]); // interfaces, fields, methods, attributes
+            class_bytes
+        };
+        let write_jar = |internal_name: &str| {
+            let class = simple_class(internal_name);
+            let mut zip_bytes = Vec::new();
+            {
+                let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+                let opts = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored);
+                zip.start_file(format!("{internal_name}.class"), opts)
+                    .unwrap();
+                zip.write_all(&class).unwrap();
+                zip.finish().unwrap();
+            }
+            std::fs::write(&jar, zip_bytes).unwrap();
+        };
+
+        write_jar("com/example/A");
+        let original_len = std::fs::metadata(&jar).unwrap().len();
+        let original_mtime = std::fs::metadata(&jar).unwrap().modified().unwrap();
+        assert_eq!(
+            load_or_index_jar(&jar, None, Some(&cache), &FxHashMap::default())[0].fqn,
+            "com.example.A"
+        );
+
+        write_jar("com/example/B");
+        assert_eq!(std::fs::metadata(&jar).unwrap().len(), original_len);
+        std::fs::File::options()
+            .write(true)
+            .open(&jar)
+            .unwrap()
+            .set_modified(original_mtime)
+            .unwrap();
+        assert_eq!(
+            load_or_index_jar(&jar, None, Some(&cache), &FxHashMap::default())[0].fqn,
+            "com.example.B",
+            "same size + restored second-granularity mtime must still invalidate"
+        );
+    }
+
+    #[test]
+    fn failed_jar_read_is_never_cached_as_authoritative_empty() {
+        // #378: caching the empty result of a failed archive read made the failure sticky.
+        let tmp = tempfile::tempdir().unwrap();
+        let jar = tmp.path().join("bad.jar");
+        let cache = tmp.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(&jar, b"not a zip archive").unwrap();
+        assert!(load_or_index_jar(&jar, None, Some(&cache), &FxHashMap::default()).is_empty());
+        assert_eq!(
+            std::fs::read_dir(&cache).unwrap().count(),
+            0,
+            "a failed index must not be persisted"
+        );
+    }
+
+    #[test]
+    fn jvm_deprecated_annotation_marks_binary_member() {
+        use std::io::{Cursor, Write};
+
+        let utf8 = |s: &str| {
+            let mut v = vec![1u8];
+            v.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            v.extend_from_slice(s.as_bytes());
+            v
+        };
+        let class = |idx: u16| {
+            let mut v = vec![7u8];
+            v.extend_from_slice(&idx.to_be_bytes());
+            v
+        };
+        let entries = vec![
+            utf8("com/example/Legacy"),
+            class(1),
+            utf8("java/lang/Object"),
+            class(3),
+            utf8("oldMethod"),
+            utf8("()I"),
+            utf8("RuntimeVisibleAnnotations"),
+            utf8("Ljava/lang/Deprecated;"),
+        ];
+        let mut ann = Vec::new();
+        ann.extend_from_slice(&1u16.to_be_bytes());
+        ann.extend_from_slice(&8u16.to_be_bytes());
+        ann.extend_from_slice(&0u16.to_be_bytes());
+
+        let mut class_bytes = Vec::new();
+        class_bytes.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+        class_bytes.extend_from_slice(&0u16.to_be_bytes());
+        class_bytes.extend_from_slice(&52u16.to_be_bytes());
+        class_bytes.extend_from_slice(&((entries.len() + 1) as u16).to_be_bytes());
+        for entry in &entries {
+            class_bytes.extend_from_slice(entry);
+        }
+        class_bytes.extend_from_slice(&0x0021u16.to_be_bytes());
+        class_bytes.extend_from_slice(&2u16.to_be_bytes());
+        class_bytes.extend_from_slice(&4u16.to_be_bytes());
+        class_bytes.extend_from_slice(&[0; 6]); // interfaces, fields, methods placeholder
+        // The six zero bytes above cover interfaces + fields + methods; rewrite methods below.
+        class_bytes.truncate(class_bytes.len() - 2);
+        class_bytes.extend_from_slice(&1u16.to_be_bytes()); // methods
+        class_bytes.extend_from_slice(&0x0001u16.to_be_bytes());
+        class_bytes.extend_from_slice(&5u16.to_be_bytes());
+        class_bytes.extend_from_slice(&6u16.to_be_bytes());
+        class_bytes.extend_from_slice(&1u16.to_be_bytes());
+        class_bytes.extend_from_slice(&7u16.to_be_bytes());
+        class_bytes.extend_from_slice(&(ann.len() as u32).to_be_bytes());
+        class_bytes.extend_from_slice(&ann);
+        class_bytes.extend_from_slice(&0u16.to_be_bytes()); // class attributes
+
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            zip.start_file(
+                "com/example/Legacy.class",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&class_bytes).unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let classes = read_classes_from_zip(&mut archive);
+        let legacy = classes
+            .iter()
+            .find(|c| c.fqn == "com.example.Legacy")
+            .expect("Legacy indexed");
+        let method = legacy
+            .members
+            .iter()
+            .find(|m| &*m.name == "oldMethod")
+            .expect("oldMethod indexed");
+        assert!(method.is_deprecated(), "JVM @Deprecated must reach BinaryMember");
+    }
+
+    #[test]
     fn multi_release_versioned_class_never_evicts_base_class() {
         use std::io::{Cursor, Write};
 
@@ -5423,6 +5879,300 @@ mod source_and_stub_tests {
     }
 
     #[test]
+    fn replaced_sources_jar_refreshes_extracted_source() {
+        // #378: the extraction directory was keyed only on the JAR path and an existing
+        // file was never rewritten, so an in-place sources JAR replacement stayed stale.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let sjar = root.join("foo-sources.jar");
+        let cache = root.join("cache");
+        let cls = facade("com.ex.Foo", Vec::new());
+
+        write_zip(&sjar, &[("com/ex/Foo.kt", "fun foo() = 1\n")]);
+        let (first, _) = extract_from_sources_jar(&sjar, &cls, Some("foo"), &cache).unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "fun foo() = 1\n");
+
+        write_zip(
+            &sjar,
+            &[("com/ex/Foo.kt", "fun foo() = 2 // refreshed\n")],
+        );
+        let (second, _) = extract_from_sources_jar(&sjar, &cls, Some("foo"), &cache).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&second).unwrap(),
+            "fun foo() = 2 // refreshed\n",
+            "a replaced sources JAR must refresh the extracted file"
+        );
+    }
+
+    #[test]
+    fn warm_build_deserializes_each_jar_cache_once() {
+        // #381: the value-class pre-pass used to deserialize every JAR cache and the
+        // indexing pass then deserialized the same entries again.
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        let jars_dir = cache.join("jars");
+        std::fs::create_dir_all(&jars_dir).unwrap();
+        let mut jars = Vec::new();
+        for (i, name) in ["a.jar", "b.jar"].iter().enumerate() {
+            let jar = tmp.path().join(name);
+            // Warm caches must be used without ever opening the archive.
+            std::fs::write(&jar, b"not a zip").unwrap();
+            let stamp = jar_stamp(&jar).unwrap();
+            let cf = jar_cache_path(&jar, Some(&jars_dir)).unwrap();
+            let classes = vec![facade(&format!("com.ex.C{i}"), Vec::new())];
+            let data = CachedJarDataRef {
+                format_version: CACHE_FORMAT_VERSION,
+                stamp,
+                content_hash: if stamp.is_trusted() {
+                    None
+                } else {
+                    hash_file(&jar)
+                },
+                sources_jar: None,
+                classes: &classes,
+            };
+            std::fs::write(&cf, postcard::to_allocvec(&data).unwrap()).unwrap();
+            jars.push((jar, None));
+        }
+
+        clear_cache_read_counts();
+        let idx = BinaryIndex::build(&jars, Some(&cache), None);
+        assert!(idx.lookup_fqn("com.ex.C0").is_some());
+        assert!(idx.lookup_fqn("com.ex.C1").is_some());
+        for (jar, _) in &jars {
+            let cf = jar_cache_path(jar, Some(&jars_dir)).unwrap();
+            assert_eq!(
+                take_cache_read_count(&cf),
+                1,
+                "cache {} must be deserialized exactly once per build",
+                cf.display()
+            );
+        }
+    }
+
+    #[test]
+    fn value_class_underlyings_are_shared_across_jars() {
+        // #378: the underlying map used to be per-archive, so `Dp` declared in another JAR
+        // could not unbox the `Dp` parameter while scoring `pad(Float)`.
+        use std::io::Write;
+
+        fn utf8(s: &str) -> Vec<u8> {
+            let mut v = vec![1u8];
+            v.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            v.extend_from_slice(s.as_bytes());
+            v
+        }
+        fn class_ref(idx: u16) -> Vec<u8> {
+            let mut v = vec![7u8];
+            v.extend_from_slice(&idx.to_be_bytes());
+            v
+        }
+        fn int(v: i32) -> Vec<u8> {
+            let mut out = vec![3u8];
+            out.extend_from_slice(&v.to_be_bytes());
+            out
+        }
+        fn type_proto(string_idx: u64) -> Vec<u8> {
+            let mut ty = Vec::new();
+            push_tag(&mut ty, 6, 0);
+            push_varint(&mut ty, string_idx);
+            ty
+        }
+
+        let build_class = |internal_name: &str,
+                           meta: &classfile::RawKotlinMetadata,
+                           methods: &[(&str, &str)]|
+         -> Vec<u8> {
+            let mut entries: Vec<Vec<u8>> = Vec::new();
+            let mut add = |e: Vec<u8>| -> u16 {
+                entries.push(e);
+                entries.len() as u16
+            };
+            let this_name = add(utf8(internal_name));
+            let this_class = add(class_ref(this_name));
+            let super_name = add(utf8("java/lang/Object"));
+            let super_class = add(class_ref(super_name));
+            let rva_name = add(utf8("RuntimeVisibleAnnotations"));
+            let meta_type = add(utf8("Lkotlin/Metadata;"));
+            let k_name = add(utf8("k"));
+            let k_value = add(int(meta.kind));
+            let d1_name = add(utf8("d1"));
+            let d1_values: Vec<u16> = meta.d1.iter().map(|s| add(utf8(s))).collect();
+            let d2_name = add(utf8("d2"));
+            let d2_values: Vec<u16> = meta.d2.iter().map(|s| add(utf8(s))).collect();
+            let mut method_cp = Vec::new();
+            for (name, desc) in methods {
+                let ni = add(utf8(name));
+                let di = add(utf8(desc));
+                method_cp.push((ni, di));
+            }
+
+            let mut ann = Vec::new();
+            ann.extend_from_slice(&1u16.to_be_bytes());
+            ann.extend_from_slice(&meta_type.to_be_bytes());
+            ann.extend_from_slice(&3u16.to_be_bytes());
+            ann.extend_from_slice(&k_name.to_be_bytes());
+            ann.push(b'I');
+            ann.extend_from_slice(&k_value.to_be_bytes());
+            for (name, values) in [(d1_name, &d1_values), (d2_name, &d2_values)] {
+                ann.extend_from_slice(&name.to_be_bytes());
+                ann.push(b'[');
+                ann.extend_from_slice(&(values.len() as u16).to_be_bytes());
+                for idx in values {
+                    ann.push(b's');
+                    ann.extend_from_slice(&idx.to_be_bytes());
+                }
+            }
+
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+            bytes.extend_from_slice(&0u16.to_be_bytes());
+            bytes.extend_from_slice(&52u16.to_be_bytes());
+            bytes.extend_from_slice(&((entries.len() + 1) as u16).to_be_bytes());
+            for entry in &entries {
+                bytes.extend_from_slice(entry);
+            }
+            bytes.extend_from_slice(&0x0021u16.to_be_bytes());
+            bytes.extend_from_slice(&this_class.to_be_bytes());
+            bytes.extend_from_slice(&super_class.to_be_bytes());
+            bytes.extend_from_slice(&[0; 2]); // interfaces
+            bytes.extend_from_slice(&0u16.to_be_bytes()); // fields
+            bytes.extend_from_slice(&(method_cp.len() as u16).to_be_bytes());
+            for (name_idx, desc_idx) in method_cp {
+                bytes.extend_from_slice(&0x0009u16.to_be_bytes()); // public static
+                bytes.extend_from_slice(&name_idx.to_be_bytes());
+                bytes.extend_from_slice(&desc_idx.to_be_bytes());
+                bytes.extend_from_slice(&0u16.to_be_bytes()); // attributes
+            }
+            bytes.extend_from_slice(&1u16.to_be_bytes()); // class attributes
+            bytes.extend_from_slice(&rva_name.to_be_bytes());
+            bytes.extend_from_slice(&(ann.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(&ann);
+            bytes
+        };
+
+        let write_jar = |path: &Path, entries: &[(&str, Vec<u8>)]| {
+            let file = std::fs::File::create(path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, bytes) in entries {
+                zip.start_file(*name, opts).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.finish().unwrap();
+        };
+
+        // `value class Dp(val value: Float)` in its own JAR.
+        let mut dp_payload = Vec::new();
+        push_tag(&mut dp_payload, 1, 0);
+        push_varint(&mut dp_payload, 1 << 13); // IS_VALUE_CLASS
+        let underlying = type_proto(0);
+        push_len_delim(&mut dp_payload, 18, &underlying);
+        let dp_meta = raw_metadata(1, &dp_payload, &["kotlin/Float"]);
+
+        // `fun pad(x: Foo)` FIRST, then `fun pad(x: Dp)`: without the shared map the
+        // `pad(Float)` JVM method ties and picks the earlier Foo overload (#378).
+        let strings = ["pad", "dp", "foo", "com/example/Dp", "com/example/Foo"];
+        let mut foo_fn = Vec::new();
+        push_tag(&mut foo_fn, 2, 0);
+        push_varint(&mut foo_fn, 0); // name = pad
+        let mut foo_vp = Vec::new();
+        push_tag(&mut foo_vp, 2, 0);
+        push_varint(&mut foo_vp, 2); // name = foo
+        let foo_ty = type_proto(4);
+        push_len_delim(&mut foo_vp, 3, &foo_ty);
+        push_len_delim(&mut foo_fn, 6, &foo_vp);
+
+        let mut dp_fn = Vec::new();
+        push_tag(&mut dp_fn, 2, 0);
+        push_varint(&mut dp_fn, 0); // name = pad
+        let mut dp_vp = Vec::new();
+        push_tag(&mut dp_vp, 2, 0);
+        push_varint(&mut dp_vp, 1); // name = dp
+        let dp_ty = type_proto(3);
+        push_len_delim(&mut dp_vp, 3, &dp_ty);
+        push_len_delim(&mut dp_fn, 6, &dp_vp);
+
+        let mut pkg = Vec::new();
+        push_len_delim(&mut pkg, 3, &foo_fn);
+        push_len_delim(&mut pkg, 3, &dp_fn);
+        let pad_meta = raw_metadata(2, &pkg, &strings);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dp_jar = tmp.path().join("ui-unit.jar");
+        let pad_jar = tmp.path().join("foundation-layout.jar");
+        write_jar(
+            &dp_jar,
+            &[(
+                "com/example/Dp.class",
+                build_class("com/example/Dp", &dp_meta, &[]),
+            )],
+        );
+        write_jar(
+            &pad_jar,
+            &[(
+                "com/example/PadKt.class",
+                build_class(
+                    "com/example/PadKt",
+                    &pad_meta,
+                    &[("pad", "(F)V"), ("pad", "(Lcom/example/Foo;)V")],
+                ),
+            )],
+        );
+
+        let cache = tmp.path().join("cache");
+        let idx = BinaryIndex::build(
+            &[(dp_jar.clone(), None), (pad_jar.clone(), None)],
+            Some(&cache),
+            None,
+        );
+        let pad_kt = idx.lookup_fqn("com.example.PadKt").expect("PadKt indexed");
+        let first_pad = pad_kt
+            .members
+            .iter()
+            .find(|m| &*m.name == "pad")
+            .expect("pad indexed");
+        let params = first_pad.params.as_ref().expect("pad params");
+        assert_eq!(&*params.names[0], "dp");
+        assert_eq!(&*params.types[0], "com.example.Dp");
+
+        // A warm rebuild reuses the per-JAR caches and still shares the cross-JAR map.
+        let idx = BinaryIndex::build(
+            &[(dp_jar.clone(), None), (pad_jar.clone(), None)],
+            Some(&cache),
+            None,
+        );
+        let pad_kt = idx.lookup_fqn("com.example.PadKt").expect("PadKt indexed");
+        let first_pad = pad_kt
+            .members
+            .iter()
+            .find(|m| &*m.name == "pad")
+            .expect("pad indexed");
+        let params = first_pad.params.as_ref().expect("pad params");
+        assert_eq!(&*params.names[0], "dp");
+        assert_eq!(&*params.types[0], "com.example.Dp");
+
+        // A rewritten archive is caught by the normal stamp/content-hash validation.
+        let dp_bytes = std::fs::read(&dp_jar).unwrap();
+        std::fs::remove_file(&dp_jar).unwrap();
+        std::fs::write(&dp_jar, dp_bytes).unwrap();
+        let idx = BinaryIndex::build(
+            &[(dp_jar, None), (pad_jar, None)],
+            Some(&cache),
+            None,
+        );
+        let pad_kt = idx.lookup_fqn("com.example.PadKt").expect("PadKt indexed");
+        let first_pad = pad_kt
+            .members
+            .iter()
+            .find(|m| &*m.name == "pad")
+            .expect("pad indexed");
+        let params = first_pad.params.as_ref().expect("pad params");
+        assert_eq!(&*params.names[0], "dp");
+        assert_eq!(&*params.types[0], "com.example.Dp");
+    }
+
+    #[test]
     fn k5_multifile_part_finds_its_source_file() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -5756,6 +6506,107 @@ mod source_and_stub_tests {
             d1: vec![d1],
             d2: strings.iter().map(|s| s.to_string()).collect(),
         }
+    }
+
+    /// Minimal public class file carrying a `@kotlin.Metadata` annotation with `meta`'s
+    /// `k`/`d1`/`d2` values, used to exercise the production class reader end-to-end.
+    fn class_with_metadata(internal_name: &str, meta: &classfile::RawKotlinMetadata) -> Vec<u8> {
+        fn utf8(s: &str) -> Vec<u8> {
+            let mut v = vec![1u8];
+            v.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            v.extend_from_slice(s.as_bytes());
+            v
+        }
+        fn class(name_idx: u16) -> Vec<u8> {
+            let mut v = vec![7u8];
+            v.extend_from_slice(&name_idx.to_be_bytes());
+            v
+        }
+        fn int(v: i32) -> Vec<u8> {
+            let mut out = vec![3u8];
+            out.extend_from_slice(&v.to_be_bytes());
+            out
+        }
+
+        let mut entries: Vec<Vec<u8>> = Vec::new();
+        let mut add = |e: Vec<u8>| -> u16 {
+            entries.push(e);
+            entries.len() as u16
+        };
+        let this_name = add(utf8(internal_name));
+        let this_class = add(class(this_name));
+        let super_name = add(utf8("java/lang/Object"));
+        let super_class = add(class(super_name));
+        let rva_name = add(utf8("RuntimeVisibleAnnotations"));
+        let meta_type = add(utf8("Lkotlin/Metadata;"));
+        let k_name = add(utf8("k"));
+        let k_value = add(int(meta.kind));
+        let d1_name = add(utf8("d1"));
+        let d1_values: Vec<u16> = meta.d1.iter().map(|s| add(utf8(s))).collect();
+        let d2_name = add(utf8("d2"));
+        let d2_values: Vec<u16> = meta.d2.iter().map(|s| add(utf8(s))).collect();
+
+        let mut ann = Vec::new();
+        ann.extend_from_slice(&1u16.to_be_bytes()); // num_annotations
+        ann.extend_from_slice(&meta_type.to_be_bytes());
+        ann.extend_from_slice(&3u16.to_be_bytes()); // num_element_value_pairs
+        ann.extend_from_slice(&k_name.to_be_bytes());
+        ann.push(b'I');
+        ann.extend_from_slice(&k_value.to_be_bytes());
+        for (name, values) in [(d1_name, &d1_values), (d2_name, &d2_values)] {
+            ann.extend_from_slice(&name.to_be_bytes());
+            ann.push(b'[');
+            ann.extend_from_slice(&(values.len() as u16).to_be_bytes());
+            for idx in values {
+                ann.push(b's');
+                ann.extend_from_slice(&idx.to_be_bytes());
+            }
+        }
+
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+        bytes.extend_from_slice(&0u16.to_be_bytes()); // minor
+        bytes.extend_from_slice(&52u16.to_be_bytes()); // major
+        bytes.extend_from_slice(&((entries.len() + 1) as u16).to_be_bytes());
+        for entry in &entries {
+            bytes.extend_from_slice(entry);
+        }
+        bytes.extend_from_slice(&0x0021u16.to_be_bytes()); // public | super
+        bytes.extend_from_slice(&this_class.to_be_bytes());
+        bytes.extend_from_slice(&super_class.to_be_bytes());
+        bytes.extend_from_slice(&[0; 6]); // interfaces, fields, methods
+        bytes.extend_from_slice(&1u16.to_be_bytes()); // attributes
+        bytes.extend_from_slice(&rva_name.to_be_bytes());
+        bytes.extend_from_slice(&(ann.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&ann);
+        bytes
+    }
+
+    #[test]
+    fn kotlin_metadata_is_decoded_once_per_class() {
+        // #378: `read_classes_from_zip` used to decode the same `@Metadata` twice
+        // (a cheap value-class pass, then a full member pass).
+        use std::io::{Cursor, Write};
+        let raw = raw_metadata(1, &[], &[]);
+        let class_bytes = class_with_metadata("com/example/Meta", &raw);
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            zip.start_file(
+                "com/example/Meta.class",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&class_bytes).unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        kotlin_meta::DECODE_METADATA_CALLS.with(|c| c.set(0));
+        let classes = read_classes_from_zip(&mut archive);
+        assert_eq!(classes.len(), 1);
+        kotlin_meta::DECODE_METADATA_CALLS.with(|c| {
+            assert_eq!(c.get(), 1, "@Metadata must be decoded exactly once")
+        });
     }
 
     fn type_with_class_name(class_name_idx: u64) -> Vec<u8> {

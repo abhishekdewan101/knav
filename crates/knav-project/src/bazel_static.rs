@@ -70,7 +70,9 @@ pub fn discover_bazel(root: &Path) -> Result<WorkspaceModel> {
 
     // A test target's roots are never handed to a main target. This is what keeps
     // `src/test/...` out of main-source visibility even when a main target uses
-    // `glob(["**/*.kt"])`.
+    // `glob(["**/*.kt"])`. Only strictly nested test roots are pruned: a test target in the
+    // same Bazel package shares the package directory with its library, and dropping that
+    // directory would empty the library entirely (#377).
     let mut test_dirs: FxHashMap<String, Vec<PathBuf>> = FxHashMap::default();
     for t in &targets {
         if t.is_test_rule {
@@ -84,7 +86,7 @@ pub fn discover_bazel(root: &Path) -> Result<WorkspaceModel> {
         if !t.is_test_like() {
             if let Some(dirs) = test_dirs.get(&t.pkg) {
                 t.source_dirs
-                    .retain(|d| !dirs.iter().any(|test| d == test || d.starts_with(test)));
+                    .retain(|d| !dirs.iter().any(|test| d != test && d.starts_with(test)));
             }
         }
         t.source_dirs.sort();
@@ -302,7 +304,59 @@ fn parse_build_file(root: &Path, pkg: &str, path: &Path) -> Vec<RawTarget> {
     let pkg_dir = root.join(pkg);
     let mut scanner = Scanner::new(&stripped, &pkg_dir, pkg);
     scanner.parse_build();
-    scanner.targets
+    let filegroups = std::mem::take(&mut scanner.filegroups);
+    let mut targets = scanner.targets;
+    for t in &mut targets {
+        t.srcs = expand_label_srcs(&t.pkg, &t.srcs, &filegroups);
+    }
+    targets
+}
+
+/// Expand package-local label `srcs` (`:filegroup` / `//pkg:filegroup`) recursively.
+///
+/// Only `filegroup` targets are recorded: generated labels (a `genrule` output, for example)
+/// stay opaque because their files do not exist until Bazel runs.
+fn expand_label_srcs(
+    pkg: &str,
+    srcs: &[String],
+    filegroups: &FxHashMap<String, Vec<String>>,
+) -> Vec<String> {
+    fn walk(
+        pkg: &str,
+        src: &str,
+        filegroups: &FxHashMap<String, Vec<String>>,
+        visiting: &mut FxHashSet<String>,
+        out: &mut Vec<String>,
+    ) {
+        if let Some(name) = package_local_label(pkg, src) {
+            if let Some(inner) = filegroups.get(name) {
+                if !visiting.insert(name.to_string()) {
+                    return;
+                }
+                for s in inner {
+                    walk(pkg, s, filegroups, visiting, out);
+                }
+                visiting.remove(name);
+                return;
+            }
+        }
+        out.push(src.to_string());
+    }
+    let mut out = Vec::new();
+    let mut visiting = FxHashSet::default();
+    for src in srcs {
+        walk(pkg, src, filegroups, &mut visiting, &mut out);
+    }
+    out
+}
+
+/// The target name when `label` refers to a target in `pkg` (`:x`, `//pkg:x`).
+fn package_local_label<'a>(pkg: &str, label: &'a str) -> Option<&'a str> {
+    if let Some(name) = label.strip_prefix(':') {
+        return Some(name);
+    }
+    let (p, name) = label.strip_prefix("//")?.split_once(':')?;
+    (p == pkg).then_some(name)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -374,6 +428,7 @@ struct Scanner<'a> {
     pkg: &'a str,
     vars: FxHashMap<String, Value>,
     aliases: FxHashMap<String, String>,
+    filegroups: FxHashMap<String, Vec<String>>,
     targets: Vec<RawTarget>,
 }
 
@@ -386,6 +441,7 @@ impl<'a> Scanner<'a> {
             pkg,
             vars: FxHashMap::default(),
             aliases: FxHashMap::default(),
+            filegroups: FxHashMap::default(),
             targets: Vec::new(),
         }
     }
@@ -468,6 +524,13 @@ impl<'a> Scanner<'a> {
             return;
         }
         if base == "maven_install" || resolved == "maven.install" {
+            return;
+        }
+        if base == "filegroup" {
+            if let Some(name) = arg_string(&args, "name") {
+                self.filegroups
+                    .insert(name, arg_string_list(&args, "srcs"));
+            }
             return;
         }
         let has_srcs = arg_value(&args, "srcs").is_some();
@@ -2132,5 +2195,73 @@ kt_jvm_library(
         write(dir.path(), "pkg/A.kt", "class A");
         let model = discover_bazel(dir.path()).unwrap();
         target(&model, "//pkg:lib");
+    }
+
+    #[test]
+    fn sibling_test_target_does_not_prune_main_source_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "examples/plugin/src/noarg/BUILD.bazel",
+            r#"
+kt_jvm_library(
+    name = "noarg",
+    srcs = ["NoArg.kt"],
+)
+
+kt_jvm_test(
+    name = "noarg_test",
+    srcs = ["NoArgTest.kt"],
+    deps = [":noarg"],
+)
+"#,
+        );
+        write(dir.path(), "examples/plugin/src/noarg/NoArg.kt", "class NoArg");
+        write(
+            dir.path(),
+            "examples/plugin/src/noarg/NoArgTest.kt",
+            "class NoArgTest",
+        );
+        let model = discover_bazel(dir.path()).unwrap();
+        let lib = target(&model, "//examples/plugin/src/noarg:noarg");
+        assert!(
+            lib.source_sets[0]
+                .source_dirs
+                .contains(&dir.path().join("examples/plugin/src/noarg")),
+            "main target lost its source dir: {:?}",
+            lib.source_sets[0].source_dirs
+        );
+    }
+
+    #[test]
+    fn filegroup_srcs_are_expanded_with_cycle_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "pkg/BUILD.bazel",
+            r#"
+filegroup(
+    name = "sources",
+    srcs = [":loop", "A.kt"],
+)
+
+filegroup(name = "loop", srcs = [":sources"])
+
+kt_jvm_library(
+    name = "lib",
+    srcs = [":sources"],
+)
+"#,
+        );
+        write(dir.path(), "pkg/A.kt", "class A");
+        let model = discover_bazel(dir.path()).unwrap();
+        let lib = target(&model, "//pkg:lib");
+        assert!(
+            lib.source_sets[0]
+                .source_dirs
+                .contains(&dir.path().join("pkg")),
+            "filegroup source was dropped: {:?}",
+            lib.source_sets[0].source_dirs
+        );
     }
 }

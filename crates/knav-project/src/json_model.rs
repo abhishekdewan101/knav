@@ -205,9 +205,12 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
             .collect();
 
         // Fields not exported by older Tier-1 JSON are re-derived statically so behavior matches
-        // the zero-Gradle path (`resValue`, `buildConfigField`, `viewBinding`), independently per field.
-        let needs_static = jm.res_values.is_empty()
-            || jm.build_config_fields.is_empty()
+        // the zero-Gradle path (`resValue`, `buildConfigField`, `viewBinding`), independently per
+        // field. `buildConfigFields` in the JSON only carries names, so the static parse is also
+        // required whenever names were exported: it is the only source of the declared types
+        // (`Int`, `Boolean`, ...). Without it every exported field became `untyped`/`String` (#382).
+        let needs_static = !jm.build_config_fields.is_empty()
+            || jm.res_values.is_empty()
             || jm.view_binding.is_none();
         let parsed = if needs_static {
             crate::gradle_static::parse_generated_artifacts_in(root, &dir)
@@ -696,6 +699,61 @@ mod tests {
                 .iter()
                 .any(|d| d.target == shared && !d.is_test)
         );
+    }
+
+    /// #382: when the exporter sends `resValues`, `buildConfigFields` AND `viewBinding`, the
+    /// static parse used to be skipped entirely - so every `buildConfigField` lost its declared
+    /// type and was normalized to `String`. The types must be recovered from the Gradle script.
+    #[test]
+    fn exported_build_config_fields_recover_declared_types() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        write_fake_android_sdk(root, false);
+        write(
+            root,
+            "app/build.gradle.kts",
+            r#"
+            android {
+                buildConfigField("Int", "VERSION_CODE", "1")
+                buildConfigField("Boolean", "DEBUG_FLAG", "true")
+                resValue("string", "app_name", "My App")
+                viewBinding = true
+            }
+            "#,
+        );
+        write(
+            root,
+            ".knav/project.json",
+            &r#"{
+              "version": 1,
+              "jdk": { "home": "__JDK__" },
+              "modules": [{
+                "path": ":app",
+                "directory": "app",
+                "isAndroid": true,
+                "sourceSets": [{
+                  "name": "main",
+                  "sourceDirectories": ["app/src/main/kotlin"]
+                }],
+                "resValues": [{ "kind": "string", "name": "app_name", "line": 1 }],
+                "buildConfigFields": ["VERSION_CODE", "DEBUG_FLAG"],
+                "viewBinding": true
+              }]
+            }"#
+            .replace("__JDK__", &root.join("empty-jdk").to_string_lossy()),
+        );
+
+        let model = load_model_json(root, &root.join(".knav/project.json")).unwrap();
+        let app = &model.modules[0];
+        let ty = |name: &str| {
+            app.build_config_fields
+                .iter()
+                .find(|f| f.name == name)
+                .and_then(|f| f.ty.as_deref())
+        };
+        assert_eq!(ty("VERSION_CODE"), Some("Int"));
+        assert_eq!(ty("DEBUG_FLAG"), Some("Boolean"));
     }
 
     /// Existing `.knav/project.json` files (and `.kotlin-analyzer/project.json`) omit newer

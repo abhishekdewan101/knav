@@ -127,7 +127,9 @@ struct WorkspaceFileCacheRef<'a> {
 // v35: anonymous object literals keep their own type and `if`/`when`/`try` initializers infer
 //      the agreed branch type (#312, #313, #314).
 // v37: Gradle `.kts` build scripts are admitted as workspace files (#135).
-const WORKSPACE_CACHE_VERSION: u32 = 42;
+// v43: `ArgTypeHint::Lambda` also records whether the lambda is the call's syntactically
+//      trailing lambda, so overload scoring never re-reads the caller source (#381).
+const WORKSPACE_CACHE_VERSION: u32 = 43;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.
@@ -137,7 +139,10 @@ const WORKSPACE_CACHE_VERSION: u32 = 42;
 /// v4: the manifest stores a content hash for files whose stat stamp cannot be trusted
 ///     (coarse timestamps / no ctime), so a same-size rewrite inside one tick is detected
 ///     (#221).
-const ANDROID_RES_CACHE_VERSION: u32 = 5;
+/// v5: bare and implicit style parents are indexed (#308).
+/// v6: every non-framework `<attr>` child of a `<declare-styleable>` is indexed as an
+///     `R.attr` entry (#309), so a v5 cache would silently lack those entries (#379).
+const ANDROID_RES_CACHE_VERSION: u32 = 6;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -1079,11 +1084,23 @@ impl WorkspaceIndex {
                     })
                     .collect();
                 // Merge ids/root types across qualifier variants of the same layout
-                // (`layout/`, `layout-land/`). BTreeMap keeps synthesis deterministic.
+                // (`layout/`, `layout-land/`). BTreeMap keeps synthesis deterministic, and
+                // the variants are merged in AGP's preference order (default configuration
+                // first, then sorted by path) so the result never depends on walk order.
+                let mut layout_entries: Vec<_> = android_res
+                    .entries
+                    .iter()
+                    .filter(|e| {
+                        e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Layout
+                    })
+                    .collect();
+                layout_entries.sort_by(|a, b| {
+                    layout_variant_rank(&a.file)
+                        .cmp(&layout_variant_rank(&b.file))
+                        .then_with(|| a.file.cmp(&b.file))
+                });
                 let mut bindings: BTreeMap<String, LayoutBindingDraft> = BTreeMap::new();
-                for layout_entry in android_res.entries.iter().filter(|e| {
-                    e.module_id == m.id.0 && e.kind == knav_android::ResourceKind::Layout
-                }) {
+                for layout_entry in layout_entries {
                     let binding = format!("{}Binding", pascal_case(&layout_entry.name));
                     if generated_stems.contains(&binding) {
                         continue;
@@ -3110,6 +3127,17 @@ fn camel_case(name: &str) -> String {
     }
 }
 
+/// AGP prefers the default (unqualified) resource configuration, so `layout/` must be
+/// merged before `layout-land/`, `layout-v21/`, ... regardless of directory walk order.
+fn layout_variant_rank(path: &Path) -> u8 {
+    let dir = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    u8::from(dir.contains('-'))
+}
+
 /// Merged ViewBinding layout shape across qualifier variants.
 #[derive(Default)]
 struct LayoutBindingDraft {
@@ -4020,6 +4048,29 @@ mod tests {
         ));
     }
 
+    /// #379: #309 changed the indexed resource set (styleable `<attr>` children become
+    /// `R.attr` entries) without bumping the cache format. A cache written by an older
+    /// version must be rejected outright instead of being reused with entries missing.
+    #[test]
+    fn android_res_cache_rejects_an_older_format_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_dir = tmp.path().join(".knav/cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let stale = (
+            ANDROID_RES_CACHE_VERSION - 1,
+            (Vec::<ResFileStamp>::new(), AndroidResourceIndex::default()),
+        );
+        fs::write(
+            cache_dir.join("android_res.bin"),
+            postcard::to_allocvec(&stale).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            load_android_res_cache(&cache_dir, &[]).is_none(),
+            "an older cache format must never be reused"
+        );
+    }
+
     /// #142: the Android resource index is persisted and reused while every input file
     /// is unchanged; touching one XML file forces a rebuild from disk.
     #[test]
@@ -4462,6 +4513,88 @@ mod tests {
         assert!(
             !names.contains(&"portraitOnly"),
             "an ignored variant must not contribute ids: {names:?}"
+        );
+    }
+
+    /// #379: qualifier variants merge in AGP preference order (default configuration
+    /// first), not directory-walk order. Reversing `android_res.entries` must not change
+    /// the synthesized binding's root or field types.
+    #[test]
+    fn view_binding_qualifier_merge_is_independent_of_entry_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        let app = root.join("app");
+        fs::create_dir_all(app.join("src/main/kotlin")).unwrap();
+        let layout = app.join("src/main/res/layout");
+        let land = app.join("src/main/res/layout-land");
+        fs::create_dir_all(&layout).unwrap();
+        fs::create_dir_all(&land).unwrap();
+        fs::write(
+            app.join("build.gradle.kts"),
+            r#"android {
+    namespace = "com.ex.app"
+    buildFeatures { viewBinding = true }
+}"#,
+        )
+        .unwrap();
+        fs::write(
+            layout.join("activity_main.xml"),
+            r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <TextView android:id="@+id/title" />
+</LinearLayout>"#,
+        )
+        .unwrap();
+        fs::write(
+            land.join("activity_main.xml"),
+            r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <Button android:id="@+id/title" />
+</FrameLayout>"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let mut index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let merged_types = |index: &WorkspaceIndex| -> Vec<(String, String)> {
+            index
+                .binary
+                .lookup_fqn("com.ex.app.databinding.ActivityMainBinding")
+                .expect("ActivityMainBinding")
+                .members
+                .iter()
+                .filter(|m| matches!(&*m.name, "root" | "title"))
+                .map(|m| (m.name.to_string(), m.return_type.to_string()))
+                .collect()
+        };
+
+        let forward = merged_types(&index);
+        assert!(
+            forward
+                .iter()
+                .any(|(n, t)| n == "root" && t == "android.widget.LinearLayout"),
+            "the default configuration must win the root type: {forward:?}"
+        );
+        assert!(
+            forward
+                .iter()
+                .any(|(n, t)| n == "title" && t == "android.widget.TextView"),
+            "the default configuration must win a field type: {forward:?}"
+        );
+
+        index.android_res.entries.reverse();
+        index.refresh_android_synthesis();
+        assert_eq!(
+            merged_types(&index),
+            forward,
+            "qualifier merge must not depend on resource entry order"
         );
     }
 

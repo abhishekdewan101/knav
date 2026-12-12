@@ -207,6 +207,12 @@ fn normalize_resource_name(name: &str) -> String {
 
 impl AndroidResourceIndex {
     pub fn build(inputs: &[(u32, Option<String>, Vec<PathBuf>)]) -> Self {
+        // Every workspace namespace, used to drop explicit `@pkg:...` references to libraries
+        // that cannot resolve to this workspace's merged resource table.
+        let workspace_namespaces: FxHashSet<&str> = inputs
+            .iter()
+            .filter_map(|(_, ns, _)| ns.as_deref())
+            .collect();
         let collected: Vec<(Vec<ResourceEntry>, Vec<ResourceReference>)> = inputs
             .par_iter()
             .map(|(mod_id, ns, res_dirs)| {
@@ -240,6 +246,11 @@ impl AndroidResourceIndex {
         });
         references.dedup_by(|a, b| {
             a.file == b.file && a.start_byte == b.start_byte && a.kind == b.kind && a.name == b.name
+        });
+        references.retain(|r| {
+            r.namespace
+                .as_deref()
+                .is_none_or(|ns| workspace_namespaces.contains(ns))
         });
 
         let mut idx = Self {
@@ -438,6 +449,12 @@ impl AndroidResourceIndex {
         text_override: Option<&str>,
     ) {
         let canon = canon_best_effort(path);
+        // Namespaces a reference may target: known resource namespaces plus this module's
+        // (a module with no resources yet still owns its manifest references).
+        let mut allowed: FxHashSet<String> = self.namespaces.clone();
+        if let Some(ns) = namespace {
+            allowed.insert(ns.to_string());
+        }
         self.entries.retain(|e| e.file != path && e.file != canon);
         self.references
             .retain(|r| r.file != path && r.file != canon);
@@ -451,6 +468,11 @@ impl AndroidResourceIndex {
                 &mut self.entries,
                 &mut new_refs,
             );
+            new_refs.retain(|r| {
+                r.namespace
+                    .as_deref()
+                    .is_none_or(|ns| allowed.contains(ns))
+            });
             self.references.extend(new_refs);
         }
         self.rebuild_maps();
@@ -1158,6 +1180,26 @@ fn parse_xml_references(
         return;
     }
     let line_starts = compute_line_starts(text);
+    // Value ranges of attributes in the `tools:` namespace. Parsing once is both cheaper than
+    // resolving prefixes per token and correct for inherited `xmlns:` bindings on ancestors.
+    let mut tools_ranges: Vec<(usize, usize)> = roxmltree::Document::parse(text)
+        .map(|doc| {
+            doc.descendants()
+                .filter(|n| n.is_element())
+                .flat_map(|n| n.attributes())
+                .filter(|a| a.namespace() == Some(TOOLS_NS))
+                .map(|a| {
+                    let r = a.range_value();
+                    (r.start, r.end)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    tools_ranges.sort_unstable();
+    let in_tools_attr = |pos: usize| -> bool {
+        let next = tools_ranges.partition_point(|&(start, _)| start <= pos);
+        next > 0 && pos < tools_ranges[next - 1].1
+    };
     let bytes = text.as_bytes();
     let mut i = 0usize;
     let mut in_comment = false;
@@ -1203,16 +1245,25 @@ fn parse_xml_references(
             // `\@string/foo` is an escaped literal, not a resource reference.
             let escaped = i > 0 && bytes[i - 1] == b'\\';
             if prev_ok && !escaped {
-                if let Some((end, kind, name, is_decl)) = scan_reference_token(text, i, namespace) {
-                    // `tools:` design-time attributes are not real resource references.
-                    if enclosing_attribute_name(text, i).is_some_and(|n| n.starts_with("tools:")) {
+                if let Some((end, kind, name, is_decl, explicit_ns)) =
+                    scan_reference_token(text, i)
+                {
+                    // Design-time attributes in the `tools:` namespace are not real resource
+                    // references. When the document is malformed, fall back to resolving the
+                    // attribute's prefix through the bindings on its own start tag.
+                    if in_tools_attr(i)
+                        || (tools_ranges.is_empty()
+                            && enclosing_attribute_namespace(text, i).as_deref() == Some(TOOLS_NS))
+                    {
                         i = end;
                         continue;
                     }
                     let (line, col) = offset_to_line_col(&line_starts, i);
                     out.push(ResourceReference {
                         module_id,
-                        namespace: namespace.map(|s| s.to_string()),
+                        // An explicit `@pkg:type/name` package is the reference's real
+                        // namespace; otherwise it belongs to the calling module.
+                        namespace: explicit_ns.or(namespace).map(|s| s.to_string()),
                         kind,
                         name,
                         file: path.to_path_buf(),
@@ -1229,6 +1280,35 @@ fn parse_xml_references(
         }
         i += 1;
     }
+}
+
+/// Namespace URI bound to the prefix of the XML attribute whose quoted value contains `pos`.
+/// Returns `None` for an unprefixed attribute or an undeclared prefix.
+fn enclosing_attribute_namespace(text: &str, pos: usize) -> Option<String> {
+    let name = enclosing_attribute_name(text, pos)?;
+    let (prefix, _) = name.split_once(':')?;
+    // Attribute values cannot contain a raw `<`, so the nearest one starts this element.
+    let tag_start = text[..pos].rfind('<')?;
+    let tag_end = pos + text[pos..].find('>')?;
+    let tag = &text[tag_start..tag_end];
+    let decl = format!("xmlns:{prefix}");
+    let mut search = 0usize;
+    while let Some(rel) = tag[search..].find(&decl) {
+        let i = search + rel;
+        // Require an exact attribute name (`xmlns:tl`, not `xmlns:tlx`).
+        let after = tag[i + decl.len()..].trim_start();
+        if let Some(rest) = after.strip_prefix('=') {
+            let rest = rest.trim_start();
+            if let Some(q) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') {
+                let value = &rest[1..];
+                if let Some(end) = value.find(q) {
+                    return Some(value[..end].to_string());
+                }
+            }
+        }
+        search = i + decl.len();
+    }
+    None
 }
 
 /// Name of the XML attribute whose quoted value contains `pos`, if any.
@@ -1267,12 +1347,13 @@ fn enclosing_attribute_name(text: &str, pos: usize) -> Option<&str> {
 }
 
 /// Parse one `@...` / `?...` token starting at `start`.
-/// Returns `(end_byte, kind, name, is_declaration)` for references that target this workspace.
-fn scan_reference_token(
-    text: &str,
+/// Returns `(end_byte, kind, name, is_declaration, explicit_package)`; framework references
+/// (`@android:...`) are rejected, while other explicit packages are returned so the caller
+/// can keep those that belong to a workspace namespace.
+fn scan_reference_token<'a>(
+    text: &'a str,
     start: usize,
-    namespace: Option<&str>,
-) -> Option<(usize, ResourceKind, String, bool)> {
+) -> Option<(usize, ResourceKind, String, bool, Option<&'a str>)> {
     let bytes = text.as_bytes();
     let mut j = start + 1;
     let mut is_decl = false;
@@ -1313,15 +1394,12 @@ fn scan_reference_token(
             if pkg == "android" || pkg == "*android" {
                 return None;
             }
-            if namespace != Some(pkg) {
-                return None;
-            }
         }
         if name.is_empty() {
             return None;
         }
         let kind = ResourceKind::from_r_class_name(type_name)?;
-        return Some((j, kind, name.to_string(), is_decl));
+        return Some((j, kind, name.to_string(), is_decl, package));
     }
 
     // `?attr/foo`, `?foo`, `?android:attr/foo`, `?com.example:attr/foo`
@@ -1333,15 +1411,12 @@ fn scan_reference_token(
         if pkg == "android" || pkg == "*android" {
             return None;
         }
-        if namespace != Some(pkg) {
-            return None;
-        }
     }
     let name = rest.strip_prefix("attr/").unwrap_or(rest);
     if name.is_empty() {
         return None;
     }
-    Some((j, ResourceKind::Attr, name.to_string(), false))
+    Some((j, ResourceKind::Attr, name.to_string(), false, package))
 }
 
 fn compute_line_starts(text: &str) -> Vec<usize> {
@@ -1759,6 +1834,44 @@ mod tests {
             idx.lookup(None, ResourceKind::Id, "bare_id", &[0])
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn tools_attribute_filter_uses_namespace_not_prefix() {
+        // #379: prefixes are arbitrary aliases, so `tl:` bound to the tools namespace is
+        // design-time-only while a `tools:` prefix bound elsewhere is a real reference.
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        std::fs::create_dir_all(res.join("layout")).unwrap();
+        std::fs::write(
+            res.join("layout/main.xml"),
+            r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tl="http://schemas.android.com/tools"
+    xmlns:tools="http://example.com/not-tools"
+    tl:text="@string/aliased_tools"
+    tools:text="@string/real_reference"
+    tl:id="@+id/tools_only_id"
+    android:id="@+id/real_id"/>"#,
+        )
+        .unwrap();
+
+        let idx = AndroidResourceIndex::build(&[(0, Some("com.example".to_string()), vec![res])]);
+        assert!(
+            idx.references_to(None, ResourceKind::String, "aliased_tools", false)
+                .is_empty(),
+            "`tl:` is bound to the tools namespace"
+        );
+        assert_eq!(
+            idx.references_to(None, ResourceKind::String, "real_reference", false)
+                .len(),
+            1,
+            "`tools:` here is not the tools namespace"
+        );
+        assert!(
+            idx.lookup(None, ResourceKind::Id, "tools_only_id", &[0])
+                .is_empty()
+        );
+        assert_eq!(idx.lookup(None, ResourceKind::Id, "real_id", &[0]).len(), 1);
     }
 
     #[test]
