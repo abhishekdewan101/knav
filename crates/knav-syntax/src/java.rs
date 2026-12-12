@@ -1410,7 +1410,21 @@ impl<'a> JavaCtx<'a> {
                 let name_id = ch.child_by_field_name("name").map(|n| n.id());
                 let mut pc = ch.walk();
                 for sub in ch.children(&mut pc) {
-                    if Some(sub.id()) != name_id {
+                    if Some(sub.id()) == name_id {
+                        continue;
+                    }
+                    if sub.kind() == "variable_declarator" {
+                        // `spread_parameter` (`String... args`) has no `name` field: the name
+                        // lives inside a `variable_declarator`, so skip it there instead of
+                        // emitting a duplicate `SimpleRef` next to the parameter's `DeclName`.
+                        let inner_name = sub.child_by_field_name("name").map(|n| n.id());
+                        let mut vc = sub.walk();
+                        for vsub in sub.children(&mut vc) {
+                            if Some(vsub.id()) != inner_name {
+                                self.walk_node(vsub, enclosing);
+                            }
+                        }
+                    } else {
                         self.walk_node(sub, enclosing);
                     }
                 }
@@ -1894,6 +1908,10 @@ impl<'a> JavaCtx<'a> {
         for ch in node.children(&mut c) {
             if ch.kind() == "::" {
                 seen_colons = true;
+            } else if ch.kind() == "type_arguments" {
+                // Explicit method type arguments (`Foo::<Bar>baz`) are not the receiver or
+                // the member name, so they must be visited separately.
+                self.walk_node(ch, enclosing);
             } else if !seen_colons && ch.is_named() {
                 lhs = Some(ch);
             } else if seen_colons && ch.kind() == "new" {
@@ -1974,6 +1992,11 @@ impl<'a> JavaCtx<'a> {
 
         if let Some(o) = obj {
             self.walk_node(o, enclosing);
+        }
+        if let Some(ta) = node.child_by_field_name("type_arguments") {
+            // `Collections.<Foo>emptyList()`: explicit method type arguments are a field of
+            // `method_invocation` and were previously never walked.
+            self.walk_node(ta, enclosing);
         }
         if let Some(nn) = name_node {
             let span = self.span(nn);

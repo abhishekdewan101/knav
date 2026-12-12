@@ -2747,6 +2747,10 @@ impl<'a> KtCtx<'a> {
             type_args: Vec<Node<'a>>,
         }
         let mut suffixes: Vec<NavSuffix> = Vec::new();
+        // Children that are neither the receiver nor a navigation suffix (e.g. the
+        // `indexing_suffix` of `a.b[i] = v`) must still be visited: this function is also used
+        // for `directly_assignable_expression`, which flattens a whole assignment LHS here.
+        let mut other_children: Vec<Node> = Vec::new();
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             if ch.kind() == "navigation_suffix" {
@@ -2780,6 +2784,8 @@ impl<'a> KtCtx<'a> {
                 self.walk_node(ch, enclosing);
             } else if lhs.is_none() && is_code_node(ch) {
                 lhs = Some(ch);
+            } else if is_code_node(ch) {
+                other_children.push(ch);
             }
         }
 
@@ -2846,6 +2852,10 @@ impl<'a> KtCtx<'a> {
                 self.record_call_arg_hints(span, call_arg_hints);
             }
             qual_chain.push(name);
+        }
+
+        for ch in other_children {
+            self.walk_node(ch, enclosing);
         }
     }
 
