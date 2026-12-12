@@ -138,7 +138,8 @@ impl<'a> JavaCtx<'a> {
                 for ch in node.children(&mut c) {
                     if ch.kind() == "scoped_identifier" || ch.kind() == "identifier" {
                         self.package = self.text(ch).replace(|c: char| c.is_whitespace(), "");
-                        break;
+                    } else if matches!(ch.kind(), "annotation" | "marker_annotation") {
+                        self.walk_node(ch, enclosing);
                     }
                 }
             }
@@ -255,6 +256,7 @@ impl<'a> JavaCtx<'a> {
                     }
                 }
             }
+            "annotation" | "marker_annotation" => self.handle_annotation(node, enclosing),
             "identifier" => {
                 let name = self.text(node);
                 if !name.is_empty() && name != "this" && name != "super" {
@@ -406,6 +408,49 @@ impl<'a> JavaCtx<'a> {
             }
             "identifier" => out.push(node),
             _ => {}
+        }
+    }
+
+    /// `@Foo.Bar` / `@Nullable`: the annotation type is a type reference, not a bare
+    /// `SimpleRef` (which would let a same-named local or member capture it). Only the final
+    /// segment is `AnnotationRef`; qualifiers stay `TypeRef`, mirroring Kotlin (#438).
+    fn handle_annotation(&mut self, node: Node, enclosing: Option<u32>) {
+        let mut name_node = None;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "annotation_argument_list" {
+                self.walk_node(ch, enclosing);
+            } else if name_node.is_none() && ch.is_named() {
+                name_node = Some(ch);
+            }
+        }
+        let Some(name_node) = name_node else {
+            return;
+        };
+        let mut segs = Vec::new();
+        self.collect_scoped_ident_segments(name_node, &mut segs);
+        let last_idx = segs.len().saturating_sub(1);
+        let mut prefix: Vec<String> = Vec::with_capacity(segs.len());
+        for (i, seg) in segs.into_iter().enumerate() {
+            let name = self.text(seg).to_string();
+            if name.is_empty() {
+                continue;
+            }
+            self.occurrences.push(IdentOccurrence {
+                name: (name.clone()).into(),
+                span: self.span(seg),
+                kind: if i < last_idx {
+                    OccKind::TypeRef
+                } else {
+                    OccKind::AnnotationRef
+                },
+                qualifier_chain: (prefix.clone()).into(),
+                enclosing_decl: enclosing,
+                arg_count: None,
+                callee_hint: None,
+                qualifier_segment: false,
+            });
+            prefix.push(name);
         }
     }
 
@@ -625,6 +670,15 @@ impl<'a> JavaCtx<'a> {
         for (cname, fp) in record_components {
             if let Some(ty_node) = fp.child_by_field_name("type") {
                 self.walk_node(ty_node, Some(decl_idx));
+            }
+            // Annotations / modifiers on a record component (`record R(@JsonProperty("x") int a)`)
+            // are not part of the component type, and the header's `formal_parameters` node is
+            // skipped after this loop, so walk them here (#438).
+            let mut fc = fp.walk();
+            for sub in fp.children(&mut fc) {
+                if sub.kind() == "modifiers" {
+                    self.walk_node(sub, Some(decl_idx));
+                }
             }
             let Some(nn) = fp.child_by_field_name("name") else {
                 continue;

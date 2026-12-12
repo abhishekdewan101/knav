@@ -1447,6 +1447,167 @@ class Sub extends Base {
         );
     }
 
+    /// #438: annotations are type references with a qualifier chain, not bare `SimpleRef`s,
+    /// and annotations on record components / the package declaration are walked too.
+    #[test]
+    fn java_annotations_are_annotation_refs_and_record_package_annotations_are_walked() {
+        let src = r#"@ParametersAreNonnullByDefault
+package com.example;
+
+class A {
+    int Nullable = 0;
+    @Foo.Bar @Nullable String field;
+}
+
+record R(@JsonProperty("x") int a) {}
+"#;
+        let p = parse_java(src);
+        assert_eq!(p.package, "com.example");
+        let ann = |name: &str| {
+            p.occurrences
+                .iter()
+                .find(|o| o.name == name && o.kind == OccKind::AnnotationRef)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing AnnotationRef {name}: {:?}",
+                        p.occurrences
+                            .iter()
+                            .map(|o| (o.name.as_str(), o.kind))
+                            .collect::<Vec<_>>()
+                    )
+                })
+        };
+        assert_eq!(
+            ann("Bar").qualifier_chain.as_slice(),
+            ["Foo"],
+            "@Foo.Bar must keep its qualifier"
+        );
+        ann("Nullable");
+        ann("ParametersAreNonnullByDefault");
+        ann("JsonProperty");
+        assert!(
+            !p.occurrences
+                .iter()
+                .any(|o| o.name == "Nullable" && o.kind == OccKind::SimpleRef),
+            "annotation names must not stay plain SimpleRefs"
+        );
+    }
+
+    /// #439: a pattern variable is in scope in the right operand of `&&`, not only in the
+    /// `if` consequence.
+    #[test]
+    fn java_instanceof_pattern_is_in_scope_in_the_rest_of_the_condition() {
+        let src = r#"class A {
+    void f(Object o) {
+        if (o instanceof Foo foo && foo.bar()) { foo.baz(); }
+    }
+}
+"#;
+        let p = parse_java(src);
+        let use_byte = src.find("foo.bar()").unwrap() as u32;
+        let foo = p
+            .locals
+            .iter()
+            .find(|l| l.name == "foo")
+            .expect("pattern binding foo");
+        assert!(
+            foo.scope_span.contains_byte(use_byte),
+            "pattern variable must be in scope in the && right operand: {:?}",
+            foo.scope_span
+        );
+    }
+
+    /// #439: Java labels are recorded and their identifiers are not plain `SimpleRef`s (a
+    /// same-named local must never capture `break outer;` during rename).
+    #[test]
+    fn java_labels_are_recorded_and_not_simple_refs() {
+        let src = r#"class A {
+    void f() {
+        int outer = 0;
+        outer: for (;;) { break outer; }
+    }
+}
+"#;
+        let p = parse_java(src);
+        let decl_byte = src.find("outer:").unwrap() as u32;
+        let use_byte = (src.find("break outer").unwrap() + "break ".len()) as u32;
+        assert!(
+            p.labels
+                .iter()
+                .any(|l| l.name == "outer" && l.is_declaration && l.span.start_byte == decl_byte),
+            "missing label declaration: {:?}",
+            p.labels
+        );
+        assert!(
+            p.labels
+                .iter()
+                .any(|l| l.name == "outer" && !l.is_declaration && l.span.start_byte == use_byte),
+            "missing label use: {:?}",
+            p.labels
+        );
+        let decl = p
+            .labels
+            .iter()
+            .find(|l| l.name == "outer" && l.is_declaration)
+            .unwrap();
+        assert!(
+            decl.scope_span.contains_byte(use_byte),
+            "label scope must contain break: {:?}",
+            decl.scope_span
+        );
+        assert!(
+            !p.occurrences
+                .iter()
+                .any(|o| o.name == "outer" && o.kind == OccKind::SimpleRef),
+            "label identifiers must not be plain SimpleRefs"
+        );
+    }
+
+    /// #440: integer literals with an `L` suffix are `long`, and hex floats keep their
+    /// Float/Double distinction.
+    #[test]
+    fn java_numeric_argument_hints_respect_suffixes() {
+        let src = r#"class A {
+    void f(long x) {}
+    void g() { f(10L); f(10); f(0x1.0p1); f(0x1.0p1f); }
+}
+"#;
+        let p = parse_java(src);
+        let hints: Vec<&ArgTypeHint> = p
+            .call_arg_type_hints
+            .iter()
+            .flat_map(|(_, hs)| hs.iter())
+            .collect();
+        assert!(hints.contains(&&ArgTypeHint::Type("Long".to_string())), "{hints:?}");
+        assert!(hints.contains(&&ArgTypeHint::Type("Int".to_string())), "{hints:?}");
+        assert!(hints.contains(&&ArgTypeHint::Type("Double".to_string())), "{hints:?}");
+        assert!(hints.contains(&&ArgTypeHint::Type("Float".to_string())), "{hints:?}");
+    }
+
+    /// #440: the local type hint must still pick the innermost shadowing declaration once
+    /// locals are bucketized by name.
+    #[test]
+    fn java_local_argument_hint_picks_the_innermost_shadowing_local() {
+        let src = r#"class A {
+    void f() {
+        String s = "";
+        { int s = 0; g(s); }
+        g(s);
+    }
+    void g(String x) {}
+    void g(int x) {}
+}
+"#;
+        let p = parse_java(src);
+        let hints: Vec<&ArgTypeHint> = p
+            .call_arg_type_hints
+            .iter()
+            .flat_map(|(_, hs)| hs.iter())
+            .collect();
+        assert!(hints.contains(&&ArgTypeHint::Type("Int".to_string())), "{hints:?}");
+        assert!(hints.contains(&&ArgTypeHint::Type("String".to_string())), "{hints:?}");
+    }
+
     /// #394: nested records and member classes of interfaces are implicitly static (JLS), but
     /// they were marked `is_inner`, leaking outer type parameters into their scope. A local
     /// class declared in an instance method must stay inner.
