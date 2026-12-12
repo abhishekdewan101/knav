@@ -2429,7 +2429,7 @@ fn make_binary_member_candidate(
         sort_priority: priority,
         insert_text,
         is_snippet,
-        is_deprecated: false,
+        is_deprecated: m.is_deprecated(),
         auto_import,
     }
 }
@@ -7213,7 +7213,7 @@ fn complete_expected_type_values(
                                 sort_priority: 0,
                                 insert_text: None,
                                 is_snippet: false,
-                                is_deprecated: false,
+                                is_deprecated: m.is_deprecated(),
                                 auto_import: None,
                             });
                         }
@@ -7357,6 +7357,52 @@ mod ranking_tests {
         by_key.sort_by_cached_key(|i| i.sort_key());
         let key_labels: Vec<String> = by_key.iter().map(|i| i.label.clone()).collect();
         assert_eq!(labels, key_labels);
+    }
+
+    #[test]
+    fn deprecated_binary_member_is_flagged_and_sorts_after_replacement() {
+        let cls = BinaryClass {
+            fqn: "kotlin.collections.List".to_string(),
+            simple_name: "List".to_string(),
+            package: "kotlin.collections".to_string(),
+            kind: BinaryClassKind::Interface,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            value_class_underlying: None,
+            jar_id: 0,
+        };
+        let mk = |name: &str, deprecated: bool| {
+            knav_binary::BinaryMember::new(
+                name,
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "Any",
+            )
+            .with_deprecated(deprecated)
+        };
+        let min = mk("min", true);
+        let min_or_null = mk("minOrNull", false);
+        assert!(
+            make_binary_member_candidate(&cls, &min, 0, None, false).is_deprecated,
+            "binary @Deprecated must reach the completion candidate"
+        );
+        let mut c = CandidateCollector::new(100, "m".to_string(), None);
+        c.push(make_binary_member_candidate(&cls, &min, 0, None, false));
+        c.push(make_binary_member_candidate(&cls, &min_or_null, 0, None, false));
+        let labels: Vec<String> = c.finish().items.into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["minOrNull", "min"]);
     }
 
     #[test]

@@ -270,6 +270,9 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
                             if m.is_static() {
                                 mods |= MOD_STATIC;
                             }
+                            if m.is_deprecated() {
+                                mods |= MOD_DEPRECATED;
+                            }
                             if !m.is_method() {
                                 if m.is_mutable() {
                                     mods |= MOD_MUTABLE;

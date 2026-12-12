@@ -4895,6 +4895,81 @@ fun LayoutDemo() {
     }
 }
 
+/// #386: a binary `@Deprecated` member must surface as `MOD_DEPRECATED` (`List.min`).
+#[test]
+fn deprecated_binary_member_emits_deprecated_semantic_modifier() {
+    use knav_resolve::semantic_tokens::*;
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        kt.join("Deprecated.kt"),
+        r#"package com.ex
+
+fun f(xs: List<Int>) {
+    xs.min()
+}
+"#,
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let list_idx = *engine
+        .index
+        .binary
+        .by_fqn
+        .get("kotlin.collections.List")
+        .expect("builtin kotlin.collections.List");
+    engine.index.binary.classes[list_idx as usize].members.push(
+        knav_binary::BinaryMember::new(
+            "min",
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            Vec::new(),
+            Vec::new(),
+            &[],
+            "Any",
+        )
+        .with_deprecated(true),
+    );
+
+    let p = std::fs::canonicalize(kt.join("Deprecated.kt")).unwrap();
+    let fid = engine.index.file_id_for_path(&p).unwrap();
+    assert!(matches!(
+        knav_resolve::resolve_at(&engine.index, fid, 3, 7),
+        Some(knav_resolve::ResolvedTarget::BinarySymbol { ref member_name, .. })
+            if member_name.as_deref() == Some("min")
+    ));
+
+    let toks = collect_semantic_tokens(&engine.index, fid);
+    let tok = toks
+        .iter()
+        .find(|t| t.span.start_line == 3 && t.span.start_col == 7)
+        .unwrap_or_else(|| panic!("missing `min` token: {toks:?}"));
+    assert_ne!(
+        tok.modifiers & MOD_DEPRECATED,
+        0,
+        "List.min must carry MOD_DEPRECATED: {tok:?}"
+    );
+    assert_ne!(tok.modifiers & MOD_DEFAULT_LIBRARY, 0);
+}
+
 /// Corpus regressions:
 /// 1. Nested `x.apply { a.b() }` / `foo.bar { a.b() }` must NEVER stack-overflow in `enclosing_binary_dispatch_scopes`.
 /// 2. Static binary member imports (`import android.os.Build.VERSION.SDK_INT`) resolve via `resolve_fqn_target`.
