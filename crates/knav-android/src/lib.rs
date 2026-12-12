@@ -341,8 +341,19 @@ impl AndroidResourceIndex {
     /// Look up Android XML resources. When `strict_namespace` is true and `namespace` is Some,
     /// only resources belonging to that exact namespace are returned (enforcing AGP 8+ non-transitive R).
     /// Whether any indexed resource belongs to `namespace` (used for root/aliased `R`).
+    ///
+    /// A module can own a namespace without any indexed resource of its own (its resources
+    /// come from an AAR), so the project allow-list counts too: otherwise strict lookup
+    /// silently falls back to the whole workspace table (#460).
     pub fn has_namespace(&self, namespace: &str) -> bool {
-        self.namespaces.contains(namespace)
+        self.namespaces.contains(namespace) || self.workspace_namespaces.contains(namespace)
+    }
+
+    /// Replace the project namespace allow-list (e.g. after loading the disk cache, whose
+    /// manifest only stamps files and would otherwise keep a stale set when an AAR-only
+    /// module is added).
+    pub fn set_workspace_namespaces(&mut self, namespaces: impl IntoIterator<Item = String>) {
+        self.workspace_namespaces = namespaces.into_iter().collect();
     }
 
     pub fn lookup(
@@ -872,7 +883,7 @@ fn index_single_res_file(
     // `findReferences` on `R.string.app_name` sees `android:label="@string/app_name"`.
     if file_name == "AndroidManifest.xml" {
         if let Some(text) = read_text(&canon, text_override) {
-            parse_xml_references(module_id, namespace, &canon, &text, refs);
+            parse_xml_references(module_id, namespace, &canon, &text, refs, false);
         }
         return;
     }
@@ -887,7 +898,10 @@ fn index_single_res_file(
         if is_xml {
             if let Some(text) = read_text(&canon, text_override) {
                 parse_values_xml(module_id, namespace, &canon, &text, out, refs);
-                parse_xml_references(module_id, namespace, &canon, &text, refs);
+                // `@+id/...` is legal in values XML (`<item name="android:id">`), and
+                // aapt2 declares every compiled id in `R.id` (#460).
+                parse_xml_ids(module_id, namespace, &canon, &text, out);
+                parse_xml_references(module_id, namespace, &canon, &text, refs, true);
             }
         }
         return;
@@ -923,7 +937,7 @@ fn index_single_res_file(
     if is_xml && base_folder != "raw" {
         if let Some(text) = read_text(&canon, text_override) {
             parse_xml_ids(module_id, namespace, &canon, &text, out);
-            parse_xml_references(module_id, namespace, &canon, &text, refs);
+            parse_xml_references(module_id, namespace, &canon, &text, refs, false);
         }
     }
 }
@@ -1104,6 +1118,10 @@ fn parse_values_xml(
             }
         }
     }
+    // `@+id/...` also appears as element text (`<item name="android:id">@+id/foo</item>`,
+    // `<item name="foo" type="id">@+id/foo</item>`): aapt2 declares every compiled id.
+    // Runs after the element pass so an id already declared by `type="id"` is not doubled.
+    parse_values_text_ids(module_id, namespace, path, text, &doc, &line_starts, out);
 }
 
 /// Index the style a `<style>` element inherits from: the explicit `parent="..."` value
@@ -1230,6 +1248,7 @@ fn parse_xml_references(
     path: &Path,
     text: &str,
     out: &mut Vec<ResourceReference>,
+    text_node_values: bool,
 ) {
     if !text.contains('@') && !text.contains('?') {
         return;
@@ -1296,13 +1315,30 @@ fn parse_xml_references(
                     | b','
                     | b'='
                     | b'['
+                    | b'\\'
             );
-            // `\@string/foo` is an escaped literal, not a resource reference.
-            let escaped = i > 0 && bytes[i - 1] == b'\\';
+            // `\@string/foo` is an escaped literal, not a resource reference. Count the
+            // whole backslash run: `\\@string/foo` is an escaped backslash plus a real
+            // reference.
+            let escaped = i > 0
+                && bytes[..i]
+                    .iter()
+                    .rev()
+                    .take_while(|b| **b == b'\\')
+                    .count()
+                    % 2
+                    == 1;
             if prev_ok && !escaped {
                 if let Some((end, kind, name, is_decl, explicit_ns)) =
                     scan_reference_token(text, i)
                 {
+                    // aapt only treats a value as a reference when the WHOLE trimmed value
+                    // is one: `Hello @string/name` and text-node prose are literal text
+                    // that a rename must never rewrite (#460).
+                    if !token_spans_whole_value(text, i, end, text_node_values) {
+                        i = end;
+                        continue;
+                    }
                     // Design-time attributes in the `tools:` namespace are not real resource
                     // references. When the document is malformed, fall back to resolving the
                     // attribute's prefix through the bindings on its own start tag.
@@ -1401,6 +1437,68 @@ fn enclosing_attribute_name(text: &str, pos: usize) -> Option<&str> {
     None
 }
 
+/// Byte range of the XML attribute value or text node containing `pos`, and whether it is
+/// an attribute value (quoted) rather than element text.
+fn enclosing_value_bounds(text: &str, pos: usize) -> (usize, usize, bool) {
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    let mut is_attr = false;
+    let mut i = pos;
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b'"' | b'\'' => {
+                start = i + 1;
+                is_attr = true;
+                break;
+            }
+            b'>' | b'<' => {
+                start = i + 1;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let mut end = bytes.len();
+    let mut j = pos;
+    while j < bytes.len() {
+        match bytes[j] {
+            b'"' | b'\'' | b'<' => {
+                end = j;
+                break;
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    (start, end, is_attr)
+}
+
+/// Whether the token `start..end` is the whole trimmed value (allowing an even run of
+/// escaped backslashes before it, e.g. `\\\\@string/foo`). Element text is only a value in
+/// values XML: layout text nodes are literal prose, never references.
+fn token_spans_whole_value(text: &str, start: usize, end: usize, text_node_values: bool) -> bool {
+    let (vs, ve, is_attr) = enclosing_value_bounds(text, start);
+    if !is_attr && !text_node_values {
+        return false;
+    }
+    let value = &text[vs..ve];
+    let token = &text[start..end];
+    let trimmed = value.trim();
+    if trimmed == token {
+        return true;
+    }
+    let trimmed_start = vs + (value.len() - value.trim_start().len());
+    if start < trimmed_start {
+        return false;
+    }
+    let prefix = &text[trimmed_start..start];
+    !prefix.is_empty()
+        && prefix.bytes().all(|b| b == b'\\')
+        && prefix.len() % 2 == 0
+        && trimmed.get(prefix.len()..) == Some(token)
+}
+
 /// Parse one `@...` / `?...` token starting at `start`.
 /// Returns `(end_byte, kind, name, is_declaration, explicit_package)`; framework references
 /// (`@android:...`) are rejected, while other explicit packages are returned so the caller
@@ -1472,6 +1570,59 @@ fn scan_reference_token<'a>(
         return None;
     }
     Some((j, ResourceKind::Attr, name.to_string(), false, package))
+}
+
+/// Declare the `@+id/...` tokens found in values XML text nodes.
+fn parse_values_text_ids(
+    module_id: u32,
+    namespace: Option<&str>,
+    path: &Path,
+    text: &str,
+    doc: &roxmltree::Document<'_>,
+    line_starts: &[usize],
+    out: &mut Vec<ResourceEntry>,
+) {
+    if !text.contains("@+id/") {
+        return;
+    }
+    let mut seen: FxHashSet<String> = out
+        .iter()
+        .filter(|e| e.kind == ResourceKind::Id && e.file == path)
+        .map(|e| e.name.clone())
+        .collect();
+    for node in doc.descendants().filter(|n| n.is_text()) {
+        let Some(value) = node.text() else { continue };
+        let base = node.range().start;
+        let mut search = 0usize;
+        while let Some(rel) = value[search..].find("@+id/") {
+            let at = base + search + rel;
+            search += rel + "@+id/".len();
+            let Some((_, ResourceKind::Id, name, is_decl, _)) = scan_reference_token(text, at)
+            else {
+                continue;
+            };
+            if !is_decl || name.is_empty() || !seen.insert(name.clone()) {
+                continue;
+            }
+            let (line, col) = offset_to_line_col(line_starts, at);
+            let name_start = at + "@+id/".len();
+            let name_end = name_start + name.len();
+            out.push(ResourceEntry {
+                module_id,
+                namespace: namespace.map(|s| s.to_string()),
+                kind: ResourceKind::Id,
+                name,
+                file: path.to_path_buf(),
+                line,
+                col,
+                value_preview: None,
+                name_span: Some(ResourceNameSpan {
+                    start_byte: name_start,
+                    end_byte: name_end,
+                }),
+            });
+        }
+    }
 }
 
 fn compute_line_starts(text: &str) -> Vec<usize> {
@@ -2264,6 +2415,98 @@ mod tests {
             idx.lookup(None, ResourceKind::Id, "opaque_id", &[0])
                 .is_empty(),
             "opaque raw assets must not declare ids"
+        );
+    }
+
+    /// #460: a module whose resources come from an AAR owns a namespace but has no indexed
+    /// entries. It must still count as a known namespace so strict lookup never falls back
+    /// to another module's resource.
+    #[test]
+    fn has_namespace_includes_aar_backed_modules_without_entries() {
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("app/res");
+        std::fs::create_dir_all(res.join("values")).unwrap();
+        std::fs::write(
+            res.join("values/strings.xml"),
+            "<resources><string name=\"app_name\">App</string></resources>",
+        )
+        .unwrap();
+        let lib_res = tmp.path().join("lib/res");
+        let idx = AndroidResourceIndex::build(&[
+            (0, Some("com.app".to_string()), vec![res]),
+            (1, Some("com.lib".to_string()), vec![lib_res]),
+        ]);
+        assert!(idx.has_namespace("com.lib"));
+        assert!(idx.has_namespace("com.app"));
+        assert!(!idx.has_namespace("com.other"));
+        assert!(
+            idx.lookup_with_mode(Some("com.lib"), ResourceKind::String, "app_name", &[0], true)
+                .is_empty(),
+            "strict lookup must never cross into another module's namespace"
+        );
+    }
+
+    /// #460: only a value that is entirely a reference is one. Compound attribute values and
+    /// text-node prose are literal text that rename must not rewrite; an escaped backslash
+    /// before a reference does not make it literal.
+    #[test]
+    fn only_whole_values_are_indexed_as_references() {
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        std::fs::create_dir_all(res.join("values")).unwrap();
+        std::fs::create_dir_all(res.join("layout")).unwrap();
+        std::fs::write(
+            res.join("values/values.xml"),
+            r#"<resources>
+    <string name="compound">Hello @string/name</string>
+    <string name="whole">@string/real</string>
+    <string name="escaped">\@string/escaped</string>
+    <string name="double_escaped">\\@string/real2</string>
+</resources>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("layout/main.xml"),
+            r#"<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:text="Prefix @string/name"
+    android:tag="\\@string/real2">@string/text_prose</TextView>"#,
+        )
+        .unwrap();
+        let idx = AndroidResourceIndex::build(&[(0, Some("com.example".to_string()), vec![res])]);
+        let names = |idx: &AndroidResourceIndex| -> Vec<String> {
+            ["name", "real", "real2", "escaped", "text_prose"]
+                .into_iter()
+                .filter(|n| {
+                    !idx.references_to(None, ResourceKind::String, n, false)
+                        .is_empty()
+                })
+                .map(str::to_string)
+                .collect()
+        };
+        assert_eq!(names(&idx), vec!["real", "real2"]);
+    }
+
+    /// #460: `@+id/...` in values XML text declares `R.id`, not just a reference.
+    #[test]
+    fn values_xml_text_declares_ids() {
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        std::fs::create_dir_all(res.join("values")).unwrap();
+        std::fs::write(
+            res.join("values/ids.xml"),
+            r#"<resources>
+    <item name="foo" type="id">@+id/foo</item>
+    <style name="S"><item name="android:id">@+id/bar</item></style>
+</resources>"#,
+        )
+        .unwrap();
+        let idx = AndroidResourceIndex::build(&[(0, Some("com.example".to_string()), vec![res])]);
+        assert_eq!(idx.lookup(None, ResourceKind::Id, "foo", &[0]).len(), 1);
+        assert_eq!(idx.lookup(None, ResourceKind::Id, "bar", &[0]).len(), 1);
+        assert!(
+            idx.references_to(None, ResourceKind::Id, "foo", false)
+                .iter()
+                .any(|r| r.is_declaration)
         );
     }
 }

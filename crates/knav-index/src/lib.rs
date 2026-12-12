@@ -155,7 +155,7 @@ const WORKSPACE_CACHE_VERSION: u32 = 44;
 /// v8: `AndroidManifest.xml` files are indexed as first-class project inputs (not only as a
 ///     side effect of an adjacent `res/` directory), and the stamp manifest records them
 ///     explicitly, so a v7 cache can silently lack manifest-only references (#431).
-const ANDROID_RES_CACHE_VERSION: u32 = 8;
+const ANDROID_RES_CACHE_VERSION: u32 = 9;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -3417,7 +3417,16 @@ fn android_resource_index(
         return AndroidResourceIndex::build_with_manifests(inputs, manifests);
     };
     let manifest = collect_res_manifest(inputs, manifests);
-    if let Some(index) = load_android_res_cache(cache_dir, &manifest) {
+    if let Some(mut index) = load_android_res_cache(cache_dir, &manifest) {
+        // The cache manifest stamps files only, so an AAR-only module (namespace but no
+        // res file) added since the cache was written would keep a stale allow-list and
+        // lose namespace strictness (#460).
+        index.set_workspace_namespaces(
+            inputs
+                .iter()
+                .filter_map(|(_, ns, _)| ns.clone())
+                .chain(manifests.iter().filter_map(|(_, ns, _)| ns.clone())),
+        );
         return index;
     }
     let index = AndroidResourceIndex::build_with_manifests(inputs, manifests);
@@ -5028,6 +5037,34 @@ mod tests {
             load_android_res_cache(&cache_dir, &[]).is_none(),
             "a v6 cache predates the tools-URI and merged-table reference changes"
         );
+    }
+
+    /// #460: the cache manifest stamps files only, so an AAR-only module (namespace, no res
+    /// files) added after the cache was written must still refresh the namespace allow-list.
+    #[test]
+    fn android_res_cache_refreshes_workspace_namespaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let res = root.join("app/res");
+        fs::create_dir_all(res.join("values")).unwrap();
+        fs::write(
+            res.join("values/strings.xml"),
+            "<resources><string name=\"app_name\">App</string></resources>",
+        )
+        .unwrap();
+        let cache = root.join(".knav/cache");
+        fs::create_dir_all(&cache).unwrap();
+        let app = vec![(0u32, Some("com.app".to_string()), vec![res])];
+        let first = android_resource_index(Some(&cache), &app, &[]);
+        assert!(first.has_namespace("com.app"));
+        assert!(!first.has_namespace("com.lib"));
+
+        // `:lib` has a namespace but its resources come from an AAR: no file changes, so
+        // the cached index is reused and its namespace set must be refreshed from inputs.
+        let mut with_lib = app;
+        with_lib.push((1, Some("com.lib".to_string()), Vec::new()));
+        let second = android_resource_index(Some(&cache), &with_lib, &[]);
+        assert!(second.has_namespace("com.lib"));
     }
 
     /// #142: the Android resource index is persisted and reused while every input file
