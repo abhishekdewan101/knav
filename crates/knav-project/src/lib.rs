@@ -320,6 +320,38 @@ pub struct WorkspaceModel {
     pub artifact_resolution: sdk::ArtifactResolution,
 }
 
+/// Diagnostic for a `.knav/project.json` that exists but cannot be loaded: the path and the
+/// underlying error are surfaced instead of silently pretending the workspace is static (#455).
+fn project_json_fallback_warning(json_path: &Path, err: &anyhow::Error) -> String {
+    format!(
+        "warning: could not load workspace model {}: {err:#}; falling back to static discovery",
+        json_path.display()
+    )
+}
+
+/// `discover` plus the optional project.json diagnostic, returned instead of printed so the
+/// fallback is testable without capturing the process stderr.
+fn discover_with_diagnostics(root: &Path) -> Result<(WorkspaceModel, Option<String>)> {
+    // Drop any report from an earlier resolution on this thread: only this discovery's
+    // artifact availability may be persisted.
+    let _ = sdk::take_last_artifact_resolution();
+    let mut warning = None;
+    let mut model = if let Some(json_path) = json_model::find_model_json(root) {
+        match json_model::load_model_json(root, &json_path) {
+            Ok(m) => m,
+            Err(err) => {
+                warning = Some(project_json_fallback_warning(&json_path, &err));
+                discover_tier0(root)?
+            }
+        }
+    } else {
+        discover_tier0(root)?
+    };
+    model.artifact_resolution = sdk::take_last_artifact_resolution().unwrap_or_default();
+    model.finalize_graphs();
+    Ok((model, warning))
+}
+
 /// True when the workspace has a Gradle settings file at its root.
 fn has_gradle_settings(root: &Path) -> bool {
     root.join("settings.gradle").is_file() || root.join("settings.gradle.kts").is_file()
@@ -343,20 +375,10 @@ impl WorkspaceModel {
     /// Tier-0 precedence is Gradle settings -> Bazel root -> Gradle walk fallback.
     pub fn discover(root: &Path) -> Result<Self> {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        // Drop any report from an earlier resolution on this thread: only this discovery's
-        // artifact availability may be persisted.
-        let _ = sdk::take_last_artifact_resolution();
-        let mut model = if let Some(json_path) = json_model::find_model_json(&root) {
-            match json_model::load_model_json(&root, &json_path) {
-                Ok(m) => m,
-                Err(_) => discover_tier0(&root)?,
-            }
-        } else {
-            discover_tier0(&root)?
-        };
-        model.artifact_resolution =
-            sdk::take_last_artifact_resolution().unwrap_or_default();
-        model.finalize_graphs();
+        let (model, warning) = discover_with_diagnostics(&root)?;
+        if let Some(warning) = warning {
+            eprintln!("{warning}");
+        }
         Ok(model)
     }
 
@@ -538,6 +560,27 @@ mod tests {
             compose_resources_package: None,
             compose_resources_dirs: Vec::new(),
         }
+    }
+
+    /// #455: a broken `.knav/project.json` must not be indistinguishable from no JSON at all:
+    /// discovery falls back to Tier 0 but reports the JSON path and the load error.
+    #[test]
+    fn broken_project_json_reports_path_and_error_before_falling_back() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".knav")).unwrap();
+        let json = dir.path().join(".knav/project.json");
+        std::fs::write(&json, "{ this is not json").unwrap();
+
+        let (model, warning) = discover_with_diagnostics(dir.path()).unwrap();
+        assert_eq!(model.tier, ModelTier::StaticZeroGradle);
+        let warning = warning.expect("a broken project.json must produce a diagnostic");
+        assert!(warning.contains(".knav/project.json"), "{warning}");
+        assert!(warning.contains("falling back"), "{warning}");
+
+        // No JSON at all stays quiet: static discovery is the normal path, not a warning.
+        let plain = tempfile::tempdir().unwrap();
+        let (_model, warning) = discover_with_diagnostics(plain.path()).unwrap();
+        assert!(warning.is_none(), "{warning:?}");
     }
 
     /// The artifact report is persisted but optional: an old model without it still loads,

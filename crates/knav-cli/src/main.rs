@@ -5,8 +5,22 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use knav_index::{BuildOptions, WorkspaceIndex};
 use knav_project::WorkspaceModel;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+/// A workspace root must be an existing directory. Without this check a nonexistent path (or a
+/// regular file) is silently accepted: static discovery inserts the root module anyway and the
+/// machine's global libraries are reported as if a real workspace had been discovered (#455).
+fn validate_workspace_root(root: &Path) -> Result<()> {
+    if root.is_dir() {
+        Ok(())
+    } else {
+        anyhow::bail!(
+            "workspace root `{}` does not exist or is not a directory (pass an existing project directory)",
+            root.display()
+        )
+    }
+}
 
 /// Never render an unavailable RSS measurement as `0.0 MB`.
 fn rss_label(rss_mb: Option<f64>) -> String {
@@ -141,6 +155,18 @@ fn main() -> Result<()> {
             static_only: false,
         },
     };
+    // Validate before dispatch: `inspect`, `index`, `stats`, `bench` and `verify` all take a
+    // workspace root, and none of them may report a phantom workspace for a bad path.
+    if let Some(root) = match &command {
+        Commands::Inspect { root, .. }
+        | Commands::Index { root, .. }
+        | Commands::Stats { root, .. }
+        | Commands::Bench { root, .. }
+        | Commands::Verify { root, .. } => Some(root.as_path()),
+        _ => None,
+    } {
+        validate_workspace_root(root)?;
+    }
     match command {
         Commands::Serve {
             no_cache,
@@ -560,6 +586,24 @@ mod tests {
         assert_eq!(virtual_file_count(2, 3, 2), 0);
         let (files, cached, fresh) = (351, 0, 349);
         assert_eq!(cached + fresh + virtual_file_count(files, cached, fresh), files);
+    }
+
+    /// #455: a workspace root must be an existing directory; a nonexistent path or a file is
+    /// rejected instead of being reported as a phantom workspace.
+    #[test]
+    fn workspace_root_must_be_an_existing_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(validate_workspace_root(dir.path()).is_ok());
+
+        let file = dir.path().join("Cargo.toml");
+        std::fs::write(&file, "").unwrap();
+        let err = validate_workspace_root(&file).unwrap_err().to_string();
+        assert!(err.contains("not a directory"), "{err}");
+
+        let missing = dir.path().join("nonexistent-path-xyz");
+        let err = validate_workspace_root(&missing).unwrap_err().to_string();
+        assert!(err.contains("does not exist"), "{err}");
+        assert!(err.contains("nonexistent-path-xyz"), "{err}");
     }
 
     /// Regression for #74: `--stdio` must be accepted before AND after the subcommand,
