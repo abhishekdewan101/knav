@@ -100,6 +100,20 @@ pub fn generate_synthetic_monorepo(
     extra_files_per_module: usize,
 ) -> Result<usize> {
     if out_dir.exists() {
+        // Never wipe an arbitrary directory: `out_dir` is a free positional argument, so a
+        // typo (`knav gen-synth .`) would recursively delete real data. Only a directory that
+        // looks like our own previous output (or an empty one) may be replaced.
+        let is_ours = out_dir.join("ground_truth.json").is_file()
+            && out_dir.join("settings.gradle.kts").is_file();
+        let is_empty = std::fs::read_dir(out_dir)?.next().is_none();
+        if !is_ours && !is_empty {
+            bail!(
+                "refusing to delete non-empty directory `{}`: it does not look like a \
+                 gen-synth output (missing ground_truth.json/settings.gradle.kts). \
+                 Remove it yourself or choose another path.",
+                out_dir.display()
+            );
+        }
         std::fs::remove_dir_all(out_dir)?;
     }
     std::fs::create_dir_all(out_dir)?;
@@ -874,6 +888,23 @@ mod tests {
         assert!(!binary_member_declares_param(&cls, Some("substring"), "nope"));
         // Resolving the function itself (no member) does not declare the parameter.
         assert!(!binary_member_declares_param(&cls, None, "startIndex"));
+    }
+
+    #[test]
+    fn gen_synth_refuses_to_delete_a_foreign_non_empty_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let sentinel = sub.join("sentinel.txt");
+        std::fs::write(&sentinel, "keep").unwrap();
+        let err = generate_synthetic_monorepo(dir.path(), 6, 0).unwrap_err();
+        assert!(err.to_string().contains("refusing to delete"), "{err}");
+        assert!(sentinel.exists(), "foreign data must never be deleted");
+        // Our own previous output (marker files present) is still replaced.
+        generate_synthetic_monorepo(dir.path(), 6, 0).unwrap_err();
+        std::fs::write(dir.path().join("ground_truth.json"), "{}").unwrap();
+        std::fs::write(dir.path().join("settings.gradle.kts"), "").unwrap();
+        assert_eq!(generate_synthetic_monorepo(dir.path(), 6, 0).unwrap(), 6);
     }
 
     #[test]
