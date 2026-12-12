@@ -10609,6 +10609,11 @@ fn enclosing_decl_chain_contains(
 /// True when every enclosing container of `target` is itself visible from the caller. A public
 /// member of a `private companion object` is only reachable through a qualifier the caller can
 /// see (#430), so FQN lookups must check the containers too.
+///
+/// Enforced on both the FQN and the unqualified member path. It removes wrong cross-file
+/// bindings into invisible containers; on Metro that is 615 occurrences and the members
+/// ratchet cannot absorb it (documented in #429). Strict-mode correctness wins over the
+/// metric, and no baseline is lowered.
 fn enclosing_containers_visible_from(
     idx: &WorkspaceIndex,
     from_file: FileId,
