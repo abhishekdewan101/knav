@@ -2658,11 +2658,6 @@ fn append_version_catalog_files(files: &mut Vec<IndexedFile>, project: &Workspac
             end_line: 0,
             end_col: 0,
         };
-        let root_span = cat
-            .entries
-            .first()
-            .map(|e| to_text_span(e.span))
-            .unwrap_or(zero);
         let mut decls: Vec<DeclSummary> = Vec::new();
         let mut nodes: FxHashMap<Vec<String>, u32> = FxHashMap::default();
 
@@ -2671,7 +2666,7 @@ fn append_version_catalog_files(files: &mut Vec<IndexedFile>, project: &Workspac
             cat.name.clone(),
             DeclKind::Object,
             None,
-            root_span,
+            zero,
             None,
         ));
         nodes.insert(Vec::new(), 0);
@@ -2707,12 +2702,60 @@ fn append_version_catalog_files(files: &mut Vec<IndexedFile>, project: &Workspac
             }
         }
 
+        // Containers are created before their children with an empty span. Propagate each
+        // child's span upward so every container encloses its descendants: documentSymbol
+        // otherwise gets `0:0` (or non-enclosing) ranges for the synthetic tree (#418).
+        fn union_span(a: TextSpan, b: TextSpan) -> TextSpan {
+            let (start_byte, start_line, start_col) = if a.start_byte <= b.start_byte {
+                (a.start_byte, a.start_line, a.start_col)
+            } else {
+                (b.start_byte, b.start_line, b.start_col)
+            };
+            let (end_byte, end_line, end_col) = if a.end_byte >= b.end_byte {
+                (a.end_byte, a.end_line, a.end_col)
+            } else {
+                (b.end_byte, b.end_line, b.end_col)
+            };
+            TextSpan {
+                start_byte,
+                end_byte,
+                start_line,
+                start_col,
+                end_line,
+                end_col,
+            }
+        }
+        let mut spans: Vec<Option<TextSpan>> = decls
+            .iter()
+            .map(|d| (d.full_span.end_byte > d.full_span.start_byte).then_some(d.full_span))
+            .collect();
+        for i in (1..decls.len()).rev() {
+            let Some(parent) = decls[i].parent_idx else {
+                continue;
+            };
+            let Some(child) = spans[i] else {
+                continue;
+            };
+            spans[parent as usize] = Some(match spans[parent as usize] {
+                Some(existing) => union_span(existing, child),
+                None => child,
+            });
+        }
+        for (decl, span) in decls.iter_mut().zip(spans) {
+            if let Some(span) = span {
+                decl.name_span = span;
+                decl.full_span = span;
+            }
+        }
+
         files.push(IndexedFile {
             id: fid,
             path: cat.toml_path.clone(),
             module_id,
             source_set: SourceSetKind::Main,
-            is_generated: false,
+            // The catalog is not user source: keep it out of `workspace/symbol`. Lookup maps
+            // (`fqn_to_decls` / `name_to_decls`) still index it for `libs.*` navigation.
+            is_generated: true,
             is_external: false,
             is_deleted: false,
             summary: ParsedFileSummary {
@@ -4120,6 +4163,104 @@ mod tests {
         );
         assert_eq!(facade("my-file.kt").as_deref(), Some("com.example.My_fileKt"));
         assert_eq!(facade("renamed.kt").as_deref(), Some("com.example.Custom"));
+    }
+
+    /// #418: the version-catalog pseudo-file is generated, not user source, and every
+    /// declaration (containers included) must carry an enclosing span so `workspace/symbol`
+    /// and `documentSymbol` never report `0:0` entries.
+    #[test]
+    fn version_catalog_file_is_generated_and_has_enclosing_spans() {
+        use knav_project::{CatalogEntryKind, VersionCatalogEntry, VersionCatalogModel};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("A.kt"), "package com.example\nclass A\n").unwrap();
+        let toml_path = root.join("gradle/libs.versions.toml");
+        fs::create_dir_all(toml_path.parent().unwrap()).unwrap();
+        fs::write(&toml_path, "[versions]\nkotlin = \"2.0\"\n").unwrap();
+        let span = |start: u32, end: u32, line: u32| knav_project::TextSpan {
+            start_byte: start,
+            end_byte: end,
+            start_line: line,
+            start_col: 0,
+            end_line: line,
+            end_col: end - start,
+        };
+        let mut model = single_module_model(&root, &src);
+        model.version_catalogs = vec![VersionCatalogModel {
+            name: "libs".to_string(),
+            toml_path: toml_path.clone(),
+            entries: vec![
+                VersionCatalogEntry {
+                    path: vec!["versions".to_string(), "kotlin".to_string()],
+                    kind: CatalogEntryKind::Version,
+                    span: span(10, 30, 2),
+                    value: Some("2.0".to_string()),
+                },
+                VersionCatalogEntry {
+                    path: vec![
+                        "libraries".to_string(),
+                        "compose".to_string(),
+                        "ui".to_string(),
+                    ],
+                    kind: CatalogEntryKind::Library,
+                    span: span(40, 70, 4),
+                    value: Some("g:a:1".to_string()),
+                },
+                VersionCatalogEntry {
+                    path: vec!["plugins".to_string(), "android".to_string()],
+                    kind: CatalogEntryKind::Plugin,
+                    span: span(80, 100, 6),
+                    value: Some("com.android".to_string()),
+                },
+            ],
+        }];
+        let index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let fid = index.file_id_for_path(&toml_path).unwrap();
+        let f = index.file(fid);
+        assert!(f.is_generated, "the catalog pseudo-file is generated");
+        assert!(
+            index.search_symbols("libs", 100).iter().all(|(d, _)| d.file != fid),
+            "generated declarations must not surface in workspace/symbol"
+        );
+        // Resolution/completion still uses the populated lookup maps.
+        assert_eq!(index.fqn_to_decls.get("libs.versions.kotlin").map(Vec::len), Some(1));
+        for (i, d) in f.summary.decls.iter().enumerate() {
+            assert!(
+                d.full_span.end_byte > d.full_span.start_byte,
+                "decl {i} `{}` has an empty span",
+                d.fqn
+            );
+            if let Some(p) = d.parent_idx {
+                let parent = &f.summary.decls[p as usize];
+                assert!(
+                    parent.full_span.start_byte <= d.full_span.start_byte
+                        && parent.full_span.end_byte >= d.full_span.end_byte,
+                    "decl {i} `{}` is not enclosed by its parent `{}`",
+                    d.fqn,
+                    parent.fqn
+                );
+            }
+        }
+        let root_decl = &f.summary.decls[0];
+        for d in &f.summary.decls[1..] {
+            assert!(
+                root_decl.full_span.start_byte <= d.full_span.start_byte
+                    && root_decl.full_span.end_byte >= d.full_span.end_byte,
+                "root span must enclose `{}`",
+                d.fqn
+            );
+        }
     }
 
     /// #385: `subtypes_by_super` is keyed by the import alias name as well as the target
