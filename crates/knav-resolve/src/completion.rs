@@ -350,6 +350,9 @@ struct CandidateCollector {
     full_query: Option<String>,
     is_incomplete: bool,
     seen: FxHashMap<String, usize>,
+    /// `label|kind` of candidates already in scope (no auto-import), so an auto-import
+    /// duplicate of an in-scope symbol is not emitted.
+    in_scope: FxHashSet<String>,
     items: Vec<CompletionCandidate>,
 }
 
@@ -363,6 +366,7 @@ impl CandidateCollector {
             full_query,
             is_incomplete: false,
             seen: FxHashMap::default(),
+            in_scope: FxHashSet::default(),
             items: Vec::new(),
         }
     }
@@ -374,14 +378,18 @@ impl CandidateCollector {
     }
 
     fn push(&mut self, item: CompletionCandidate) {
+        // `insert_text` is part of the identity: overloads share label+kind+auto-import but
+        // insert different stubs (`render(s)` vs `render(s, force)`), so collapsing them would
+        // drop a real candidate (#386).
         let dedup_key = format!(
-            "{}|{:?}|{}",
+            "{}|{:?}|{}|{}",
             item.label,
             item.kind,
             item.auto_import
                 .as_ref()
                 .map(|a| a.fqn.as_str())
-                .unwrap_or("")
+                .unwrap_or(""),
+            item.insert_text.as_deref().unwrap_or("")
         );
         if let Some(&existing_idx) = self.seen.get(&dedup_key) {
             if item.sort_priority < self.items[existing_idx].sort_priority {
@@ -391,17 +399,18 @@ impl CandidateCollector {
         }
         // Also avoid emitting an auto-import duplicate when an already-in-scope item with the same
         // label+kind already exists!
-        if item.auto_import.is_some() {
-            let in_scope_key = format!("{}|{:?}|", item.label, item.kind);
-            if self.seen.contains_key(&in_scope_key) {
-                return;
-            }
+        let in_scope_key = format!("{}|{:?}", item.label, item.kind);
+        if item.auto_import.is_some() && self.in_scope.contains(&in_scope_key) {
+            return;
         }
         if self.is_full() {
             self.is_incomplete = true;
             return;
         }
         let idx = self.items.len();
+        if item.auto_import.is_none() {
+            self.in_scope.insert(in_scope_key);
+        }
         self.seen.insert(dedup_key, idx);
         self.items.push(item);
     }
@@ -7577,6 +7586,26 @@ mod scope_regression_tests {
         let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
         let col = (caret - line_start) as u32;
         complete_at(&idx, fid, &src, line, col).items
+    }
+
+    #[test]
+    fn override_stub_keeps_both_undeclared_overloads() {
+        let items = complete_items(
+            "package com.app\n\
+             class State\n\
+             interface Renderer { fun render(s: State); fun render(s: State, force: Boolean) }\n\
+             class R : Renderer {\n\
+                 override |\n\
+             }\n",
+        );
+        let mut inserts: Vec<String> = items
+            .iter()
+            .filter(|i| i.label == "render")
+            .filter_map(|i| i.insert_text.clone())
+            .collect();
+        inserts.sort();
+        inserts.dedup();
+        assert_eq!(inserts.len(), 2, "{inserts:?}");
     }
 
     #[test]
