@@ -8,15 +8,15 @@
     "decls": 6588,
     "binary_classes": 49482,
     "android_resources": 101,
-    "cold_index_ms": 2512.4,
-    "warm_index_ms": 279.82,
-    "rss_mb": 450.34,
+    "cold_index_ms": 2552.36,
+    "warm_index_ms": 282.55,
+    "rss_mb": 436.84,
     "resolution": {
-      "total_occurrences": 68006,
-      "resolved_total": 59778,
+      "total_occurrences": 68005,
+      "resolved_total": 59777,
       "resolution_pct": 87.9,
       "workspace_hits": 27332,
-      "local_hits": 11240,
+      "local_hits": 11239,
       "binary_hits": 21130,
       "android_res_hits": 76,
       "type_refs_total": 11818,
@@ -451,90 +451,91 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 353,
-      "top5_hits": 355,
-      "any_hits": 355,
-      "top1_pct": 88.25,
-      "top5_pct": 88.75,
-      "any_pct": 88.75,
-      "mrr": 0.885,
+      "top1_hits": 346,
+      "top5_hits": 349,
+      "any_hits": 349,
+      "top1_pct": 86.5,
+      "top5_pct": 87.25,
+      "any_pct": 87.25,
+      "mrr": 0.869,
       "latency": {
         "count": 400,
-        "p50_ms": 0.367,
-        "p95_ms": 0.852,
-        "p99_ms": 1.434,
-        "max_ms": 2.234
+        "p50_ms": 0.369,
+        "p95_ms": 0.899,
+        "p99_ms": 1.309,
+        "max_ms": 2.274
       },
       "sample_misses": [
-        "MemberAccess:screen (prefix=scr)",
-        "MemberCall:isEqualTo (prefix=isE)",
-        "MemberAccess:name (prefix=na)",
-        "MemberCall:getShortName (prefix=get)",
-        "MemberAccess:simpleName (prefix=sim)",
-        "MemberCall:assertTextEquals (prefix=ass)",
+        "MemberCall:asString (prefix=asS)",
+        "MemberCall:classBuilder (prefix=cla)",
+        "MemberCall:build (prefix=bu)",
+        "MemberCall:getClassDeclarationByName (prefix=get)",
         "MemberCall:performClick (prefix=per)",
+        "MemberCall:doesNotContain (prefix=doe)",
+        "MemberAccess:activityRule (prefix=act)",
         "MemberCall:assertTextEquals (prefix=ass)",
         "MemberCall:assertTextEquals (prefix=ass)",
-        "MemberCall:transform (prefix=tra)",
-        "SimpleRef:current (prefix=cur)",
-        "MemberAccess:Zero (prefix=Ze)",
-        "Call:waitForIdle (prefix=wai)",
-        "MemberAccess:events (prefix=eve)",
-        "MemberCall:build (prefix=bu)"
+        "MemberCall:emulateSaveAndRestore (prefix=emu)",
+        "MemberCall:assertTextEquals (prefix=ass)",
+        "MemberCall:assertTextEquals (prefix=ass)",
+        "MemberCall:assertTextEquals (prefix=ass)",
+        "Call:any (prefix=a)",
+        "SimpleRef:mainClock (prefix=mai)"
       ],
       "rank_histogram": [
-        353,
-        2,
+        346,
+        3,
         0,
         0,
         0
       ],
       "sample_rank_misses": [
-        "Call:addAll (prefix=add, rank=2)",
+        "TypeRef:InterceptedGoToResult (prefix=Int, rank=2)",
+        "Call:runTest (prefix=run, rank=2)",
         "Call:runTest (prefix=run, rank=2)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.076,
-      "p95_ms": 1.839,
-      "p99_ms": 2.362,
-      "max_ms": 2.42
+      "p50_ms": 0.059,
+      "p95_ms": 2.064,
+      "p99_ms": 2.877,
+      "max_ms": 3.02
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.21,
-      "p95_ms": 2.321,
-      "p99_ms": 6.212,
-      "max_ms": 6.938
+      "p50_ms": 0.225,
+      "p95_ms": 2.103,
+      "p99_ms": 6.184,
+      "max_ms": 7.688
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.017,
-      "p95_ms": 0.274,
-      "p99_ms": 0.978,
-      "max_ms": 2.052
+      "p50_ms": 0.024,
+      "p95_ms": 0.286,
+      "p99_ms": 0.748,
+      "max_ms": 2.458
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.317,
-      "p95_ms": 0.57,
-      "p99_ms": 0.615,
-      "max_ms": 0.661
+      "p50_ms": 0.301,
+      "p95_ms": 0.596,
+      "p99_ms": 0.666,
+      "max_ms": 0.714
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.019,
-      "p95_ms": 0.07,
-      "p99_ms": 0.088,
-      "max_ms": 0.089
+      "p95_ms": 0.074,
+      "p99_ms": 0.111,
+      "max_ms": 0.121
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.729,
-      "p95_ms": 2.794,
-      "p99_ms": 4.507,
-      "max_ms": 5.523
+      "p50_ms": 0.711,
+      "p95_ms": 2.859,
+      "p99_ms": 4.396,
+      "max_ms": 5.978
     },
     "invariants": {
       "invariants": [
@@ -553,10 +554,10 @@
           "covered": 60,
           "failures": [],
           "notes": [
-            "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneNavigationTest.kt: hit cap reached (500) while checking `navigator`",
-            "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedTest.kt: hit cap reached (500) while checking `composeTestRule`",
-            "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt: hit cap reached (500) while checking `TestScreen`",
-            "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/RecordLifeCycleTest.kt: hit cap reached (500) while checking `TestScreen`"
+            "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt: hit cap reached (500) while checking `composeTestRule`",
+            "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/GestureNavigationCrashTest.kt: hit cap reached (500) while checking `TestScreen`",
+            "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/FirstPartyRetainRecordLifecycleTest.kt: hit cap reached (500) while checking `TestScreen`",
+            "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt: hit cap reached (500) while checking `composeTestRule`"
           ]
         },
         {
@@ -569,17 +570,17 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 31,
-          "total": 31,
-          "covered": 31,
+          "passed": 35,
+          "total": 35,
+          "covered": 35,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 29,
-          "total": 29,
-          "covered": 29,
+          "passed": 26,
+          "total": 26,
+          "covered": 26,
           "failures": [],
           "notes": []
         }
@@ -587,9 +588,9 @@
       "lenient_strict_divergence": 0
     },
     "seed": 0,
-    "sample_fingerprint": "a948842d85c809cf",
-    "completion_fingerprint": "86c3b910f1e89274",
-    "correctness_fingerprint": "1a9e812da774b406",
+    "sample_fingerprint": "9529128ed5424077",
+    "completion_fingerprint": "1ea424d49b4b03dd",
+    "correctness_fingerprint": "73be67fd9a1ee0fc",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }
