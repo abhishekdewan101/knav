@@ -1548,7 +1548,10 @@ impl<'a> JavaCtx<'a> {
                         supertypes: Vec::new(),
                         doc: None,
                         name_span,
-                        full_span: self.span(node),
+                        // One field declaration can declare several variables
+                        // (`int W = 2000, H = 400;`); each declarator owns its own span
+                        // (name through initializer) so document symbols never overlap (#421).
+                        full_span: self.span(ch),
                     });
                     self.occurrences.push(IdentOccurrence {
                         name: name.into(),
@@ -2463,6 +2466,19 @@ mod tests {
         assert_eq!(decl(&s, "Helper").visibility, Visibility::Internal);
         assert_eq!(decl(&s, "secret").visibility, Visibility::Internal);
         assert_eq!(decl(&s, "field").visibility, Visibility::Internal);
+    }
+
+    /// #421: each `variable_declarator` owns its own span, not the whole field declaration.
+    #[test]
+    fn java_multi_declarator_fields_have_distinct_spans() {
+        let s = parse_java("class A { private static final int W = 2000, H = 400; }\n");
+        let w = decl(&s, "W");
+        let h = decl(&s, "H");
+        assert_ne!(w.full_span, h.full_span, "W and H must not share the field span");
+        assert_eq!(w.full_span.start_byte, w.name_span.start_byte);
+        assert_eq!(h.full_span.start_byte, h.name_span.start_byte);
+        assert!(w.full_span.end_byte <= h.name_span.start_byte, "W's span must end before H");
+        assert!(h.full_span.end_byte > h.name_span.end_byte, "H's span must include its initializer");
     }
 
     /// #342: explicit `public` and implicitly-public interface / annotation members stay public.
