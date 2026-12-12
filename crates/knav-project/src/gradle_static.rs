@@ -111,7 +111,9 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         catalog.versions.get("kotlin").cloned(),
     ));
 
-    let (android_jar, android_sources_dir) = crate::sdk::discover_android_sdk(root, preferred_sdk);
+    let has_android_module = modules.iter().any(|m| m.is_android);
+    let (android_jar, android_sources_dir) =
+        crate::sdk::discover_android_sdk_for(root, preferred_sdk, has_android_module);
     let jdk_home = crate::sdk::discover_jdk_home();
     // Cached IDE/compiler/test-tooling JARs are only part of the semantic model when the
     // workspace imports their packages; otherwise indexing them would double the binary index

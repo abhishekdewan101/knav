@@ -18,7 +18,10 @@ pub fn discover_android_sdk(
     };
 
     let platforms_dir = sdk_root.join("platforms");
-    let mut candidates: Vec<(u32, PathBuf)> = Vec::new();
+    // Keep the platform entry's real directory name (`android-37.0`) alongside the numeric
+    // API level used for `android.jar` selection: the sources directory mirrors the platform
+    // name, and reconstructing it from the truncated level misses `sources/android-37.0`.
+    let mut candidates: Vec<(u32, String, PathBuf)> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&platforms_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
@@ -30,17 +33,17 @@ pub fn discover_android_sdk(
                     .unwrap_or(0);
                 let jar = entry.path().join("android.jar");
                 if jar.is_file() {
-                    candidates.push((ver_num, jar));
+                    candidates.push((ver_num, name, jar));
                 }
             }
         }
     }
-    candidates.sort_by_key(|(v, _)| *v);
+    candidates.sort_by_key(|(v, _, _)| *v);
 
     let selected = if let Some(pref) = preferred_compile_sdk {
         candidates
             .iter()
-            .find(|(v, _)| *v == pref)
+            .find(|(v, _, _)| *v == pref)
             .or_else(|| candidates.last())
             .cloned()
     } else {
@@ -48,15 +51,35 @@ pub fn discover_android_sdk(
     };
 
     let (android_jar, sources_dir) = match selected {
-        Some((ver, jar)) => {
-            let src = sdk_root.join("sources").join(format!("android-{ver}"));
-            let src_opt = if src.is_dir() { Some(src) } else { None };
-            (Some(jar), src_opt)
+        Some((ver, platform_name, jar)) => {
+            let sources = sdk_root.join("sources");
+            // Prefer the platform's exact directory name; keep the numeric name as a
+            // fallback for SDKs whose `sources/` uses the truncated API level.
+            let src = [platform_name.as_str(), &format!("android-{ver}")]
+                .into_iter()
+                .map(|name| sources.join(name))
+                .find(|p| p.is_dir());
+            (Some(jar), src)
         }
         None => (None, None),
     };
 
     (android_jar, sources_dir)
+}
+
+/// Android SDK discovery for a workspace, gated on whether it actually has an Android module.
+///
+/// A pure-JVM workspace must resolve `java.*` against the JDK, never against `android.jar`
+/// stubs, even on a machine with an Android SDK installed (#426).
+pub fn discover_android_sdk_for(
+    workspace_root: &Path,
+    preferred_compile_sdk: Option<u32>,
+    has_android_module: bool,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    if !has_android_module {
+        return (None, None);
+    }
+    discover_android_sdk(workspace_root, preferred_compile_sdk)
 }
 
 fn find_sdk_root(workspace_root: &Path) -> Option<PathBuf> {
@@ -2321,6 +2344,50 @@ mod tests {
             zip.write_all(data).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    fn write_fake_android_sdk(workspace: &Path, platform: &str, sources: &[&str]) -> PathBuf {
+        let sdk = workspace.join("android-sdk");
+        std::fs::create_dir_all(sdk.join("platforms").join(platform)).unwrap();
+        std::fs::write(sdk.join("platforms").join(platform).join("android.jar"), b"jar")
+            .unwrap();
+        for src in sources {
+            std::fs::create_dir_all(sdk.join("sources").join(src)).unwrap();
+        }
+        std::fs::create_dir_all(workspace).unwrap();
+        std::fs::write(
+            workspace.join("local.properties"),
+            format!("sdk.dir={}\n", sdk.display()),
+        )
+        .unwrap();
+        sdk
+    }
+
+    /// #426: `platforms/android-37.0` pairs with `sources/android-37.0`; reconstructing the
+    /// sources path from the truncated API level (`android-37`) misses it.
+    #[test]
+    fn android_sources_dir_uses_the_real_platform_directory_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("ws");
+        let sdk = write_fake_android_sdk(&workspace, "android-37.0", &["android-37.0"]);
+
+        let (jar, sources) = discover_android_sdk(&workspace, Some(37));
+        assert!(jar.is_some_and(|j| j.ends_with("platforms/android-37.0/android.jar")));
+        assert_eq!(sources, Some(sdk.join("sources/android-37.0")));
+    }
+
+    /// #426: a pure-JVM workspace must not index `android.jar` just because the machine has an
+    /// Android SDK installed - that would resolve `java.*` against Android stubs.
+    #[test]
+    fn android_sdk_is_only_discovered_for_android_workspaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("ws");
+        write_fake_android_sdk(&workspace, "android-34", &["android-34"]);
+
+        assert_eq!(discover_android_sdk_for(&workspace, None, false), (None, None));
+        let (jar, sources) = discover_android_sdk_for(&workspace, None, true);
+        assert!(jar.is_some());
+        assert!(sources.is_some());
     }
 
     /// #382: startup must not read every source file in full just to see its imports. The scan

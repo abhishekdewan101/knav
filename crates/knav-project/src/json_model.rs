@@ -276,7 +276,9 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
         });
     }
 
-    let (android_jar, android_sources_dir) = crate::sdk::discover_android_sdk(root, None);
+    let has_android_module = modules.iter().any(|m| m.is_android);
+    let (android_jar, android_sources_dir) =
+        crate::sdk::discover_android_sdk_for(root, None, has_android_module);
     if let Some(ref ajar) = android_jar {
         if seen_jars.insert(ajar.clone()) {
             global_libraries.insert(

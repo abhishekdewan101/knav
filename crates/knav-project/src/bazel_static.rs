@@ -219,7 +219,9 @@ pub fn discover_bazel(root: &Path) -> Result<WorkspaceModel> {
         });
     }
 
-    let (android_jar, android_sources_dir) = crate::sdk::discover_android_sdk(root, None);
+    let has_android_module = modules.iter().any(|m| m.is_android);
+    let (android_jar, android_sources_dir) =
+        crate::sdk::discover_android_sdk_for(root, None, has_android_module);
     let jdk_home = crate::sdk::discover_jdk_home();
     let mut global_libraries = crate::sdk::resolve_cached_libraries(&all_coords);
     if let Some(ref ajar) = android_jar {
