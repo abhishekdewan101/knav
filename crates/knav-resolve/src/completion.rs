@@ -7679,6 +7679,7 @@ mod ranking_tests {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: 0,
+            is_deprecated: false,
         };
         let mk = |name: &str, deprecated: bool| {
             knav_binary::BinaryMember::new(
@@ -7755,6 +7756,7 @@ mod ranking_tests {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: 0,
+            is_deprecated: false,
         };
         let mut out = CandidateCollector::new(1, String::new(), None);
         for i in 0..3 {
@@ -7996,6 +7998,7 @@ mod scope_regression_tests {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         }
     }
 

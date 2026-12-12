@@ -2883,6 +2883,7 @@ mod tests {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         }
     }
 

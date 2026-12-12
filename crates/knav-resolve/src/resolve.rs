@@ -11579,6 +11579,7 @@ mod tests {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
+            is_deprecated: false,
         }
     }
 

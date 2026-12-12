@@ -10,6 +10,11 @@ pub struct ParsedClassFile {
     pub fields: Vec<ClassField>,
     pub methods: Vec<ClassMethod>,
     pub kotlin_metadata: Option<RawKotlinMetadata>,
+    /// Type parameter names declared by the class-level generic `Signature` attribute
+    /// (JVMS 4.7.9.1). `@Metadata` is authoritative when present.
+    pub type_params: Vec<String>,
+    /// `@Deprecated` / `Deprecated` attribute on the class itself.
+    pub is_deprecated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -264,19 +269,35 @@ pub fn parse_class_file(data: &[u8]) -> Option<ParsedClassFile> {
         }
     }
 
-    // Class attributes — look for RuntimeVisibleAnnotations -> Lkotlin/Metadata;
+    // Class attributes: `RuntimeVisibleAnnotations` carries `Lkotlin/Metadata;` and
+    // `@Deprecated`, `Signature` carries the generic supertype/type-parameter signature
+    // (JVMS 4.7.9.1), and `Deprecated` is the pre-annotation form.
     let attr_count = r.u2()? as usize;
     let mut kotlin_metadata = None;
+    let mut type_params = Vec::new();
+    let mut is_deprecated = false;
     for _ in 0..attr_count {
         let aname_idx = r.u2()?;
         let alen = r.u4()? as usize;
-        if cp_utf8(&cp, aname_idx) == Some("RuntimeVisibleAnnotations") {
-            let raw = r.bytes(alen)?;
-            if let Some(meta) = parse_kotlin_metadata_attr(raw, &cp) {
-                kotlin_metadata = Some(meta);
+        match cp_utf8(&cp, aname_idx) {
+            Some("RuntimeVisibleAnnotations") => {
+                let raw = r.bytes(alen)?;
+                if let Some(meta) = parse_kotlin_metadata_attr(raw, &cp) {
+                    kotlin_metadata = Some(meta);
+                }
+                is_deprecated |= annotations_contain(raw, &cp, "Ljava/lang/Deprecated;");
             }
-        } else {
-            r.skip(alen)?;
+            Some("Signature") if alen == 2 => {
+                let sidx = r.u2()?;
+                if let Some(sig) = cp_utf8(&cp, sidx) {
+                    type_params = class_signature_type_params(sig);
+                }
+            }
+            Some("Deprecated") => {
+                is_deprecated = true;
+                r.skip(alen)?;
+            }
+            _ => r.skip(alen)?,
         }
     }
 
@@ -288,6 +309,8 @@ pub fn parse_class_file(data: &[u8]) -> Option<ParsedClassFile> {
         fields,
         methods,
         kotlin_metadata,
+        type_params,
+        is_deprecated,
     })
 }
 
@@ -592,6 +615,317 @@ pub fn map_jvm_internal_to_binary_fqn(internal: &str) -> String {
     internal.replace('/', ".").replace('$', ".")
 }
 
+/// Parse a JVM generic `Signature` (JVMS 4.7.9.1) for a field or return type into Kotlin
+/// type syntax (`Ljava/util/List<Ljava/lang/String;>;` -> `List<String>`). Returns `None`
+/// for a malformed or unsupported signature so callers fall back to the erased descriptor.
+pub fn signature_to_kotlin(sig: &str) -> Option<String> {
+    let mut p = SigParser::new(sig);
+    let ty = p.parse_type()?;
+    (p.pos == p.bytes.len()).then_some(ty)
+}
+
+/// Like [`signature_to_kotlin`], but rejects signatures mentioning a type variable that is
+/// not declared in `scope` (class type parameters): an unbound `TT;` is worse than the
+/// erased descriptor.
+pub fn signature_to_kotlin_in_scope(sig: &str, scope: &[String]) -> Option<String> {
+    let mut p = SigParser::new(sig);
+    let ty = p.parse_type()?;
+    if p.pos != p.bytes.len() || !p.type_vars.iter().all(|v| scope.contains(v)) {
+        return None;
+    }
+    Some(ty)
+}
+
+/// Parse a method `Signature` into `(parameter types, return type)`.
+pub fn method_signature_to_kotlin(sig: &str) -> Option<(Vec<String>, String)> {
+    let mut p = SigParser::new(sig);
+    p.parse_type_params();
+    p.eat(b'(')?;
+    let mut params = Vec::new();
+    while p.peek() != Some(b')') {
+        params.push(p.parse_type()?);
+    }
+    p.eat(b')')?;
+    let ret = p.parse_type()?;
+    Some((params, ret))
+}
+
+/// Like [`method_signature_to_kotlin`], but rejects signatures mentioning a type variable
+/// outside `scope` (e.g. a method-level `<T>` the member does not declare).
+pub fn method_signature_to_kotlin_in_scope(
+    sig: &str,
+    scope: &[String],
+) -> Option<(Vec<String>, String)> {
+    let mut p = SigParser::new(sig);
+    p.parse_type_params();
+    p.eat(b'(')?;
+    let mut params = Vec::new();
+    while p.peek() != Some(b')') {
+        params.push(p.parse_type()?);
+    }
+    p.eat(b')')?;
+    let ret = p.parse_type()?;
+    if !p.type_vars.iter().all(|v| scope.contains(v)) {
+        return None;
+    }
+    Some((params, ret))
+}
+
+/// Declared type parameter names of a class `Signature`
+/// (`<T:Ljava/lang/Object;U:Ljava/lang/Number;>Ljava/lang/Object;` -> `["T", "U"]`).
+pub fn class_signature_type_params(sig: &str) -> Vec<String> {
+    let mut p = SigParser::new(sig);
+    p.parse_type_params()
+}
+
+struct SigParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    /// Every `TT;` type variable the parsed signature references.
+    type_vars: Vec<String>,
+}
+
+impl<'a> SigParser<'a> {
+    fn new(sig: &'a str) -> Self {
+        Self {
+            bytes: sig.as_bytes(),
+            pos: 0,
+            type_vars: Vec::new(),
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn eat(&mut self, b: u8) -> Option<()> {
+        if self.peek() == Some(b) {
+            self.pos += 1;
+            Some(())
+        } else {
+            None
+        }
+    }
+
+    /// Read an identifier, stopping at signature punctuation.
+    fn ident(&mut self) -> Option<&'a str> {
+        let start = self.pos;
+        while let Some(b) = self.peek() {
+            if matches!(b, b'.' | b'<' | b'>' | b';' | b':') {
+                break;
+            }
+            self.pos += 1;
+        }
+        if self.pos == start {
+            return None;
+        }
+        std::str::from_utf8(&self.bytes[start..self.pos]).ok()
+    }
+
+    fn parse_type(&mut self) -> Option<String> {
+        let ty = match self.peek()? {
+            b'Z' => {
+                self.pos += 1;
+                "Boolean".to_string()
+            }
+            b'B' => {
+                self.pos += 1;
+                "Byte".to_string()
+            }
+            b'C' => {
+                self.pos += 1;
+                "Char".to_string()
+            }
+            b'S' => {
+                self.pos += 1;
+                "Short".to_string()
+            }
+            b'I' => {
+                self.pos += 1;
+                "Int".to_string()
+            }
+            b'J' => {
+                self.pos += 1;
+                "Long".to_string()
+            }
+            b'F' => {
+                self.pos += 1;
+                "Float".to_string()
+            }
+            b'D' => {
+                self.pos += 1;
+                "Double".to_string()
+            }
+            b'V' => {
+                self.pos += 1;
+                "Unit".to_string()
+            }
+            b'[' => {
+                self.pos += 1;
+                let primitive = match self.peek() {
+                    Some(b'Z') => Some("BooleanArray"),
+                    Some(b'B') => Some("ByteArray"),
+                    Some(b'C') => Some("CharArray"),
+                    Some(b'S') => Some("ShortArray"),
+                    Some(b'I') => Some("IntArray"),
+                    Some(b'J') => Some("LongArray"),
+                    Some(b'F') => Some("FloatArray"),
+                    Some(b'D') => Some("DoubleArray"),
+                    _ => None,
+                };
+                if let Some(name) = primitive {
+                    self.pos += 1;
+                    name.to_string()
+                } else {
+                    format!("Array<{}>", self.parse_type()?)
+                }
+            }
+            b'T' => {
+                self.pos += 1;
+                let name = self.ident()?.to_string();
+                self.eat(b';')?;
+                if !self.type_vars.contains(&name) {
+                    self.type_vars.push(name.clone());
+                }
+                name
+            }
+            b'L' => self.parse_class_type()?,
+            _ => return None,
+        };
+        Some(ty)
+    }
+
+    fn parse_class_type(&mut self) -> Option<String> {
+        self.eat(b'L')?;
+        let mut out = map_jvm_internal_to_kotlin(self.ident()?);
+        out.push_str(&self.parse_type_args()?);
+        while self.eat(b'.').is_some() {
+            out.push('.');
+            out.push_str(&map_jvm_internal_to_kotlin(self.ident()?));
+            out.push_str(&self.parse_type_args()?);
+        }
+        self.eat(b';')?;
+        Some(out)
+    }
+
+    fn parse_type_args(&mut self) -> Option<String> {
+        if self.eat(b'<').is_none() {
+            return Some(String::new());
+        }
+        let mut args = Vec::new();
+        while self.peek() != Some(b'>') {
+            let prefix = match self.peek()? {
+                b'+' => {
+                    self.pos += 1;
+                    "out "
+                }
+                b'-' => {
+                    self.pos += 1;
+                    "in "
+                }
+                b'*' => {
+                    self.pos += 1;
+                    args.push("*".to_string());
+                    continue;
+                }
+                _ => "",
+            };
+            let ty = self.parse_type()?;
+            args.push(format!("{prefix}{ty}"));
+        }
+        self.eat(b'>')?;
+        Some(format!("<{}>", args.join(", ")))
+    }
+
+    fn parse_type_params(&mut self) -> Vec<String> {
+        let mut names = Vec::new();
+        if self.eat(b'<').is_none() {
+            return names;
+        }
+        while self.peek() != Some(b'>') {
+            let Some(name) = self.ident() else { break };
+            names.push(name.to_string());
+            let _ = self.eat(b':');
+            // Optional class bound, then zero or more interface bounds.
+            if self.peek() != Some(b':') {
+                let _ = self.parse_type();
+            }
+            while self.eat(b':').is_some() {
+                let _ = self.parse_type();
+            }
+        }
+        let _ = self.eat(b'>');
+        names
+    }
+}
+
+/// Class-file fixtures shared with the `lib.rs` tests.
+#[cfg(test)]
+pub(crate) mod test_support {
+    /// `public class Signed<T> { public List<String> items; }`, carrying a class-level
+    /// generic `Signature`, a field `Signature`, and a class-level `@Deprecated`.
+    pub fn signed_deprecated_class() -> Vec<u8> {
+        let utf8 = |s: &str| {
+            let mut v = vec![1u8];
+            v.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            v.extend_from_slice(s.as_bytes());
+            v
+        };
+        let class = |idx: u16| {
+            let mut v = vec![7u8];
+            v.extend_from_slice(&idx.to_be_bytes());
+            v
+        };
+        let entries = vec![
+            utf8("com/example/Signed"),                              // 1
+            class(1),                                               // 2
+            utf8("java/lang/Object"),                               // 3
+            class(3),                                               // 4
+            utf8("items"),                                          // 5
+            utf8("Ljava/util/List;"),                               // 6
+            utf8("Signature"),                                      // 7
+            utf8("Ljava/util/List<Ljava/lang/String;>;"),           // 8
+            utf8("RuntimeVisibleAnnotations"),                      // 9
+            utf8("Ljava/lang/Deprecated;"),                         // 10
+            utf8("<T:Ljava/lang/Object;>Ljava/lang/Object;"),        // 11
+        ];
+        let mut ann = Vec::new();
+        ann.extend_from_slice(&1u16.to_be_bytes());
+        ann.extend_from_slice(&10u16.to_be_bytes());
+        ann.extend_from_slice(&0u16.to_be_bytes());
+
+        let mut b = Vec::new();
+        b.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+        b.extend_from_slice(&0u16.to_be_bytes());
+        b.extend_from_slice(&52u16.to_be_bytes());
+        b.extend_from_slice(&((entries.len() + 1) as u16).to_be_bytes());
+        for e in &entries {
+            b.extend_from_slice(e);
+        }
+        b.extend_from_slice(&0x0021u16.to_be_bytes()); // public | super
+        b.extend_from_slice(&2u16.to_be_bytes()); // this
+        b.extend_from_slice(&4u16.to_be_bytes()); // super
+        b.extend_from_slice(&[0; 2]); // interfaces
+        b.extend_from_slice(&1u16.to_be_bytes()); // fields
+        b.extend_from_slice(&0x0001u16.to_be_bytes()); // public
+        b.extend_from_slice(&5u16.to_be_bytes()); // name
+        b.extend_from_slice(&6u16.to_be_bytes()); // descriptor
+        b.extend_from_slice(&1u16.to_be_bytes()); // attributes
+        b.extend_from_slice(&7u16.to_be_bytes()); // Signature
+        b.extend_from_slice(&2u32.to_be_bytes());
+        b.extend_from_slice(&8u16.to_be_bytes());
+        b.extend_from_slice(&0u16.to_be_bytes()); // methods
+        b.extend_from_slice(&2u16.to_be_bytes()); // class attributes
+        b.extend_from_slice(&9u16.to_be_bytes());
+        b.extend_from_slice(&(ann.len() as u32).to_be_bytes());
+        b.extend_from_slice(&ann);
+        b.extend_from_slice(&7u16.to_be_bytes()); // Signature
+        b.extend_from_slice(&2u32.to_be_bytes());
+        b.extend_from_slice(&11u16.to_be_bytes());
+        b
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -707,5 +1041,83 @@ mod tests {
         let parsed = parse_class_file(&deprecated_member_class()).expect("valid class");
         assert!(parsed.fields[0].is_deprecated);
         assert!(parsed.methods[0].is_deprecated);
+    }
+
+    #[test]
+    fn generic_signatures_decode_to_kotlin_types() {
+        // #414: the `Signature` attribute (JVMS 4.7.9.1) carries the generic type the
+        // erased descriptor lost.
+        assert_eq!(
+            signature_to_kotlin("Ljava/util/List<Ljava/lang/String;>;").as_deref(),
+            Some("List<String>")
+        );
+        assert_eq!(
+            signature_to_kotlin(
+                "Ljava/util/Map<Ljava/lang/String;Ljava/util/List<Ljava/lang/Integer;>;>;"
+            )
+            .as_deref(),
+            Some("Map<String, List<Int>>")
+        );
+        assert_eq!(signature_to_kotlin("[I").as_deref(), Some("IntArray"));
+        assert_eq!(
+            signature_to_kotlin("[Ljava/lang/String;").as_deref(),
+            Some("Array<String>")
+        );
+        assert_eq!(signature_to_kotlin("TT;").as_deref(), Some("T"));
+        assert_eq!(
+            signature_to_kotlin("Ljava/util/Map.Entry<Ljava/lang/String;Ljava/lang/Integer;>;")
+                .as_deref(),
+            Some("Map.Entry<String, Int>")
+        );
+        assert_eq!(
+            signature_to_kotlin("Ljava/util/List<+Ljava/lang/Integer;>;").as_deref(),
+            Some("List<out Int>")
+        );
+        assert_eq!(signature_to_kotlin("not a signature"), None);
+        assert_eq!(signature_to_kotlin("Ljava/util/List<"), None);
+    }
+
+    #[test]
+    fn method_signatures_decode_params_and_return() {
+        let (params, ret) = method_signature_to_kotlin(
+            "(Ljava/util/List<Ljava/lang/String;>;I)Ljava/util/Map<Ljava/lang/String;Ljava/lang/Integer;>;",
+        )
+        .expect("valid method signature");
+        assert_eq!(params, vec!["List<String>", "Int"]);
+        assert_eq!(ret, "Map<String, Int>");
+        // A method-level `<T>` is not a type parameter of the member, so it is out of scope.
+        assert_eq!(method_signature_to_kotlin_in_scope("(TT;)TT;", &[]), None);
+        assert!(
+            method_signature_to_kotlin_in_scope("(TT;)TT;", &["T".to_string()]).is_some()
+        );
+    }
+
+    #[test]
+    fn class_signature_exposes_type_params() {
+        assert_eq!(
+            class_signature_type_params(
+                "<T:Ljava/lang/Object;U::Ljava/lang/Comparable<TT;>;>Ljava/lang/Object;"
+            ),
+            vec!["T".to_string(), "U".to_string()]
+        );
+        assert!(class_signature_type_params("Ljava/lang/Object;").is_empty());
+    }
+
+    #[test]
+    fn class_level_signature_and_deprecated_are_consumed() {
+        // #414: the class-level `Signature` and `@Deprecated` annotation used to be
+        // skipped entirely, and the field `Signature` was parsed into a dead field.
+        let parsed =
+            parse_class_file(&test_support::signed_deprecated_class()).expect("valid class");
+        assert!(parsed.is_deprecated);
+        assert_eq!(parsed.type_params, vec!["T".to_string()]);
+        assert_eq!(
+            parsed.fields[0].signature.as_deref(),
+            Some("Ljava/util/List<Ljava/lang/String;>;")
+        );
+        assert_eq!(
+            signature_to_kotlin(parsed.fields[0].signature.as_deref().unwrap()).as_deref(),
+            Some("List<String>")
+        );
     }
 }

@@ -4787,6 +4787,7 @@ fun LayoutDemo() {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.RowScope".to_string(),
@@ -4814,6 +4815,7 @@ fun LayoutDemo() {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.BoxScope".to_string(),
@@ -4841,6 +4843,7 @@ fun LayoutDemo() {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
     ]);
     for (ci, cls) in engine.index.binary.classes.iter().enumerate() {
@@ -5044,6 +5047,7 @@ fun test(h: Holder, raw: ByteArray, s: String?) {
         typealiases: Vec::new(),
         value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
+        is_deprecated: false,
     });
     let idx_last = engine.index.binary.classes.len() - 1;
     engine
@@ -5548,6 +5552,7 @@ fun probe() {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.RowScope".to_string(),
@@ -5591,6 +5596,7 @@ fun probe() {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.BoxScope".to_string(),
@@ -5618,6 +5624,7 @@ fun probe() {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
     ]);
     for (ci, cls) in engine.index.binary.classes.iter().enumerate() {
@@ -5768,6 +5775,7 @@ import com.other.Spec
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.RowScope".to_string(),
@@ -5795,6 +5803,7 @@ import com.other.Spec
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
     ]);
     engine.index.binary.rebuild_maps();
@@ -6131,6 +6140,7 @@ fun demo() {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.PaddingKt".to_string(),
@@ -6161,6 +6171,7 @@ fun demo() {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "androidx.compose.ui.unit.DpOffset".to_string(),
@@ -6188,6 +6199,7 @@ fun demo() {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "org.robolectric.annotation.Config".to_string(),
@@ -6215,6 +6227,7 @@ fun demo() {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
     ]);
     engine.index.binary.rebuild_maps();
@@ -6364,6 +6377,7 @@ fun demo(items: List<String>) {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.PaddingKt".to_string(),
@@ -6394,6 +6408,7 @@ fun demo(items: List<String>) {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "androidx.compose.ui.draw.ClipKt".to_string(),
@@ -6421,6 +6436,7 @@ fun demo(items: List<String>) {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
     ]);
     engine.index.binary.rebuild_maps();
@@ -6775,6 +6791,7 @@ fun demo(title: String) {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "androidx.compose.foundation.layout.PaddingKt".to_string(),
@@ -6805,6 +6822,7 @@ fun demo(title: String) {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "androidx.compose.ui.draw.ClipKt".to_string(),
@@ -6832,6 +6850,7 @@ fun demo(title: String) {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
     ]);
     engine.index.binary.rebuild_maps();
@@ -7069,6 +7088,7 @@ public class JavaHints {
         typealiases: Vec::new(),
         value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
+        is_deprecated: false,
     });
     engine.index.binary.rebuild_maps();
 
@@ -7323,6 +7343,7 @@ class Validator {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "android.app.AlertDialog".to_string(),
@@ -7337,6 +7358,7 @@ class Validator {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "android.app.AlertDialog.Builder".to_string(),
@@ -7351,6 +7373,7 @@ class Validator {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "android.app.admin.DevicePolicyManager".to_string(),
@@ -7365,6 +7388,7 @@ class Validator {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
     ]);
     let before = engine.index.binary.classes.len();
@@ -7496,6 +7520,7 @@ fun demo(a: Int) {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "com.custom.CustomScope".to_string(),
@@ -7523,6 +7548,7 @@ fun demo(a: Int) {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "com.custom.CustomDslKt".to_string(),
@@ -7550,6 +7576,7 @@ fun demo(a: Int) {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "android.content.Intent".to_string(),
@@ -7572,6 +7599,7 @@ fun demo(a: Int) {
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
     ]);
     engine.index.binary.rebuild_maps();
@@ -7756,6 +7784,7 @@ fun useSub() { Sub.make() }
         typealiases: Vec::new(),
         value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
+        is_deprecated: false,
     };
 
     engine.index.binary.classes.extend([
@@ -8144,6 +8173,7 @@ fun f() {
         typealiases: Vec::new(),
         value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
+        is_deprecated: false,
     };
     let mut classes = vec![
         mk("java.lang.InterruptedException", BinaryClassKind::Class),
@@ -8283,6 +8313,7 @@ fun f() {
         typealiases: Vec::new(),
         value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
+        is_deprecated: false,
     };
     let mut companion = mk(
         "androidx.compose.ui.Modifier.Companion",
@@ -9427,6 +9458,7 @@ class MyThread : Thread(), Runnable
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "java.lang.Thread".to_string(),
@@ -9441,6 +9473,7 @@ class MyThread : Thread(), Runnable
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
         BinaryClass {
             fqn: "java.lang.Runnable".to_string(),
@@ -9455,6 +9488,7 @@ class MyThread : Thread(), Runnable
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: knav_binary::BUILTIN_JAR_ID,
+            is_deprecated: false,
         },
     ]);
     engine.index.binary.rebuild_maps();
@@ -9603,6 +9637,7 @@ fun demo() {
         typealiases: Vec::new(),
         value_class_underlying: None,
         jar_id: BUILTIN_JAR_ID,
+        is_deprecated: false,
     });
     engine.index.binary.rebuild_maps();
 
@@ -10141,6 +10176,7 @@ fn completion_override_substitutes_generic_supertype_arguments() {
         typealiases: Vec::new(),
         value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
+        is_deprecated: false,
     });
     engine.index.binary.classes.push(BinaryClass {
         fqn: "java.util.ArrayList".to_string(),
@@ -10155,6 +10191,7 @@ fn completion_override_substitutes_generic_supertype_arguments() {
         typealiases: Vec::new(),
         value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
+        is_deprecated: false,
     });
     engine.index.binary.classes.push(BinaryClass {
         fqn: "java.util.AbstractList".to_string(),
@@ -10182,6 +10219,7 @@ fn completion_override_substitutes_generic_supertype_arguments() {
         typealiases: Vec::new(),
         value_class_underlying: None,
         jar_id: knav_binary::BUILTIN_JAR_ID,
+        is_deprecated: false,
     });
     engine.index.binary.rebuild_maps();
 

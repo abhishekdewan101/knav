@@ -1324,6 +1324,7 @@ impl WorkspaceIndex {
                     typealiases: Vec::new(),
                     value_class_underlying: None,
                     jar_id: SYNTHESIZED_JAR_ID,
+                    is_deprecated: false,
                 });
             }
             if m.view_binding {
@@ -1506,6 +1507,7 @@ impl WorkspaceIndex {
                         typealiases: Vec::new(),
                         value_class_underlying: None,
                         jar_id: SYNTHESIZED_JAR_ID,
+                        is_deprecated: false,
                     });
                 }
             }
@@ -3554,6 +3556,7 @@ fn synthesize_compose_res(
         typealiases: Vec::new(),
         value_class_underlying: None,
         jar_id: SYNTHESIZED_JAR_ID,
+        is_deprecated: false,
     });
 
     let mut accessors = Vec::new();
@@ -3604,6 +3607,7 @@ fn synthesize_compose_res(
             typealiases: Vec::new(),
             value_class_underlying: None,
             jar_id: SYNTHESIZED_JAR_ID,
+            is_deprecated: false,
         });
     }
 
@@ -3620,6 +3624,7 @@ fn synthesize_compose_res(
         typealiases: Vec::new(),
         value_class_underlying: None,
         jar_id: SYNTHESIZED_JAR_ID,
+        is_deprecated: false,
     });
 }
 

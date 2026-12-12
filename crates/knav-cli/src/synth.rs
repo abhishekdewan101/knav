@@ -867,6 +867,7 @@ mod tests {
             typealiases: vec![],
             value_class_underlying: None,
             jar_id: 0,
+            is_deprecated: false,
         };
         assert!(binary_member_declares_param(&cls, Some("substring"), "startIndex"));
         assert!(binary_member_declares_param(&cls, Some("substring"), "endIndex"));

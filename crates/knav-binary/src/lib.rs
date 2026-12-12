@@ -494,6 +494,9 @@ pub struct BinaryClass {
     /// Unboxed underlying Kotlin type when this class is a value (inline) class.
     #[serde(default)]
     pub value_class_underlying: Option<Arc<str>>,
+    /// `@Deprecated` / `Deprecated` on the class itself (JVM-only classes carry no metadata).
+    #[serde(default)]
+    pub is_deprecated: bool,
     /// Index into `BinaryIndex.jars`, or `BUILTIN_JAR_ID` for synthetic Kotlin stdlib builtins.
     #[serde(skip)]
     pub jar_id: u32,
@@ -601,7 +604,7 @@ fn hash_file(path: &Path) -> Option<[u8; 32]> {
     Some(hasher.finalize().into())
 }
 
-const CACHE_FORMAT_VERSION: u32 = 33;
+const CACHE_FORMAT_VERSION: u32 = 34;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -966,6 +969,7 @@ impl BinaryIndex {
                     ctor_params: Vec::new(),
                     type_params: Vec::new(),
                     typealiases: Vec::new(),
+                    is_deprecated: false,
                     jar_id,
                 });
                 new_ci
@@ -1992,6 +1996,7 @@ fn is_indexable_class_entry(name: &str) -> bool {
         && !name.ends_with("module-info.class")
         && !name.contains("$$")
         && !is_anonymous_class_name(name)
+        && !is_default_impls_class_name(name)
 }
 
 /// Parse every indexable class in a JAR/AAR exactly once, returning the value-class
@@ -2202,6 +2207,13 @@ fn finalize_classes_recording(
             .map(|s| map_jvm_internal_to_binary_fqn(s))
             .collect();
 
+        // `@Metadata` is authoritative for generic parameters; the class-level generic
+        // `Signature` attribute (JVMS 4.7.9.1) is the only source for JVM-only classes.
+        let type_params = match kt_meta.as_ref() {
+            Some(km) => km.type_params.clone(),
+            None => parsed.type_params.clone(),
+        };
+
         let mut members = Vec::new();
 
         // Build overload-preserving lookup from Kotlin metadata to enrich receiver types, return types & suspend flags.
@@ -2266,8 +2278,32 @@ fn finalize_classes_recording(
                 continue;
             }
             let clean_name = strip_kotlin_mangle(&m.name);
-            let (mut params, ret) = parse_method_descriptor(&m.descriptor);
+            let (mut params, mut ret) = parse_method_descriptor(&m.descriptor);
             let is_static = (m.access_flags & ACC_STATIC) != 0;
+            // Without Kotlin metadata the generic `Signature` attribute (JVMS 4.7.9.1) is
+            // the only place generic parameter/return types survive. Trust it only when
+            // every type variable is a class type parameter and the erased descriptor has
+            // no synthetic Compose/continuation parameters, whose trimming keys off the
+            // erased spelling.
+            if kt_meta.is_none()
+                && !m
+                    .descriptor
+                    .contains("Landroidx/compose/runtime/Composer;")
+                && !params
+                    .iter()
+                    .any(|p| p.ends_with("kotlin.coroutines.Continuation"))
+            {
+                if let Some((sig_params, sig_ret)) = m
+                    .signature
+                    .as_deref()
+                    .and_then(|s| classfile::method_signature_to_kotlin_in_scope(s, &type_params))
+                {
+                    if sig_params.len() == params.len() {
+                        params = sig_params;
+                        ret = sig_ret;
+                    }
+                }
+            }
 
             let has_continuation = params
                 .last()
@@ -2594,6 +2630,12 @@ fn finalize_classes_recording(
             if (f.access_flags & ACC_PUBLIC) == 0 || f.name.contains('$') {
                 continue;
             }
+            let field_ty = jvm_member_type(
+                &f.descriptor,
+                f.signature.as_deref(),
+                kt_meta.is_none(),
+                &type_params,
+            );
             members.push(
                 BinaryMember::new(
                     f.name.clone(),
@@ -2607,7 +2649,7 @@ fn finalize_classes_recording(
                     Vec::new(),
                     Vec::new(),
                     &[],
-                    jvm_descriptor_to_kotlin(&f.descriptor),
+                    field_ty,
                 )
                 .with_deprecated(
                     f.is_deprecated
@@ -2662,10 +2704,6 @@ fn finalize_classes_recording(
 
         let ctor_params = select_ktor_params(kt_meta.as_ref(), jvm_ctors);
 
-        let type_params = kt_meta
-            .as_ref()
-            .map(|km| km.type_params.clone())
-            .unwrap_or_default();
         let typealiases = kt_meta
             .as_ref()
             .map(|km| {
@@ -2709,6 +2747,7 @@ fn finalize_classes_recording(
                 .as_ref()
                 .and_then(|m| m.value_class_underlying.as_deref())
                 .map(Arc::from),
+            is_deprecated: parsed.is_deprecated,
             jar_id: BUILTIN_JAR_ID,
         });
     }
@@ -2871,6 +2910,25 @@ fn is_single_type_param(s: &str) -> bool {
 fn erased_full_name(ty: &str) -> &str {
     let no_generic = ty.split('<').next().unwrap_or(ty);
     no_generic.trim().trim_end_matches('?')
+}
+
+/// Generic `Signature` when trustworthy, else the erased descriptor (JVMS 4.7.9.1).
+/// `metadata_absent` is the only case where the signature adds information, and
+/// `type_param_scope` keeps an unbound type variable from leaking into a member type.
+fn jvm_member_type(
+    descriptor: &str,
+    signature: Option<&str>,
+    metadata_absent: bool,
+    type_param_scope: &[String],
+) -> String {
+    if metadata_absent {
+        if let Some(ty) = signature
+            .and_then(|s| classfile::signature_to_kotlin_in_scope(s, type_param_scope))
+        {
+            return ty;
+        }
+    }
+    jvm_descriptor_to_kotlin(descriptor)
 }
 
 fn kotlin_recv_matches_jvm_param_direct(kt_recv: &str, jvm_param: &str) -> bool {
@@ -3092,6 +3150,15 @@ fn is_anonymous_class_name(name: &str) -> bool {
         }
     }
     false
+}
+
+/// Kotlin's `Foo$DefaultImpls` companion holds interface default-method bridges and is
+/// never a user-visible nested type (17 of them in kotlin-stdlib alone).
+fn is_default_impls_class_name(name: &str) -> bool {
+    name.trim_end_matches(".class")
+        .split('$')
+        .skip(1)
+        .any(|part| part == "DefaultImpls")
 }
 
 fn strip_kotlin_mangle(name: &str) -> &str {
@@ -3596,6 +3663,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
         type_params: Vec::new(),
         typealiases: Vec::new(),
         jar_id: BUILTIN_JAR_ID,
+        is_deprecated: false,
     };
     let mk_class =
         |pkg: &str, simple: &str, kind: BinaryClassKind, members: Vec<BinaryMember>| {
@@ -4338,6 +4406,7 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
                 type_params: Vec::new(),
                 typealiases: Vec::new(),
                 jar_id: BUILTIN_JAR_ID,
+                is_deprecated: false,
             }
         };
     let entry_members = vec![
@@ -4965,6 +5034,7 @@ mod tests {
             type_params: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 0,
+            is_deprecated: false,
         });
         classes.push(BinaryClass {
             fqn: "java.lang.CharSequence".to_string(),
@@ -4992,6 +5062,7 @@ mod tests {
             type_params: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 0,
+            is_deprecated: false,
         });
         let mut idx = BinaryIndex {
             classes,
@@ -5074,6 +5145,7 @@ mod tests {
             type_params: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 0,
+            is_deprecated: false,
         });
         let mut idx = BinaryIndex {
             classes,
@@ -5150,6 +5222,7 @@ mod tests {
                 type_params: Vec::new(),
                 typealiases: Vec::new(),
                 jar_id: 0,
+                is_deprecated: false,
             });
             merge_mapped_jvm_members(&mut classes);
             let list = classes
@@ -5502,6 +5575,7 @@ mod tests {
             type_params: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 0,
+            is_deprecated: false,
         });
         classes.push(BinaryClass {
             fqn: "java.util.List".to_string(),
@@ -5516,6 +5590,7 @@ mod tests {
             type_params: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 0,
+            is_deprecated: false,
         });
         classes.push(BinaryClass {
             fqn: "com.example.MyList".to_string(),
@@ -5530,6 +5605,7 @@ mod tests {
             type_params: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 0,
+            is_deprecated: false,
         });
         let mut idx = BinaryIndex {
             classes,
@@ -5720,6 +5796,7 @@ mod tests {
             type_params: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 0,
+            is_deprecated: false,
         });
         let mut idx = BinaryIndex {
             classes,
@@ -5770,6 +5847,7 @@ mod tests {
             type_params: Vec::new(),
             typealiases: Vec::new(),
             jar_id: BUILTIN_JAR_ID,
+            is_deprecated: false,
         };
         let mut idx = BinaryIndex {
             classes: vec![
@@ -5829,6 +5907,7 @@ mod tests {
             type_params: Vec::new(),
             typealiases: Vec::new(),
             jar_id: BUILTIN_JAR_ID,
+            is_deprecated: false,
         };
         let mut idx = BinaryIndex {
             classes: vec![cls],
@@ -6248,6 +6327,7 @@ mod tests {
             type_params: Vec::new(),
             typealiases: Vec::new(),
             jar_id: 1,
+            is_deprecated: false,
         };
 
         let mut classes = builtin_kotlin_classes();
@@ -6288,6 +6368,7 @@ mod tests {
                 typealiases: aliases,
                 value_class_underlying: None,
                 jar_id: BUILTIN_JAR_ID,
+                is_deprecated: false,
             }
         }
         let row = BinaryTypeAlias {
@@ -6452,6 +6533,7 @@ mod source_and_stub_tests {
             type_params: Vec::new(),
             typealiases: Vec::new(),
             jar_id: BUILTIN_JAR_ID,
+            is_deprecated: false,
         }
     }
 
@@ -7117,6 +7199,7 @@ mod source_and_stub_tests {
             typealiases: Vec::new(),
             value_class_underlying: Some(Arc::from("kotlin.Long")),
             jar_id: BUILTIN_JAR_ID,
+            is_deprecated: false,
         };
         let (path, _) = generate_kotlin_stub(&cls, "test.jar", None, None, tmp.path()).unwrap();
         let text = std::fs::read_to_string(path).unwrap();
@@ -7515,5 +7598,106 @@ mod source_and_stub_tests {
         let selected = select_ktor_params(Some(&meta), jvm_fallback);
         assert_eq!(selected.len(), 1);
         assert_eq!(&*selected[0][0].ty, "String");
+    }
+
+    #[test]
+    fn default_impls_classes_are_not_indexed() {
+        use std::io::{Cursor, Write};
+
+        // #414: `Foo$DefaultImpls` holds interface default-method bridges, not a nested type.
+        assert!(!is_indexable_class_entry(
+            "kotlin/collections/List$DefaultImpls.class"
+        ));
+        assert!(!is_indexable_class_entry("p/Foo$DefaultImpls.class"));
+        assert!(is_indexable_class_entry("kotlin/collections/List.class"));
+        assert!(is_indexable_class_entry("p/Foo$Bar.class"));
+
+        // End-to-end: the nested helper must never reach the index.
+        fn class_bytes(internal_name: &str) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+            bytes.extend_from_slice(&0u16.to_be_bytes());
+            bytes.extend_from_slice(&52u16.to_be_bytes());
+            bytes.extend_from_slice(&5u16.to_be_bytes());
+            for (class_idx, utf8) in [(1u16, internal_name), (3, "java/lang/Object")] {
+                bytes.push(1);
+                bytes.extend_from_slice(&(utf8.len() as u16).to_be_bytes());
+                bytes.extend_from_slice(utf8.as_bytes());
+                bytes.push(7);
+                bytes.extend_from_slice(&class_idx.to_be_bytes());
+            }
+            bytes.extend_from_slice(&0x0021u16.to_be_bytes());
+            bytes.extend_from_slice(&2u16.to_be_bytes());
+            bytes.extend_from_slice(&4u16.to_be_bytes());
+            bytes.extend_from_slice(&[0; 8]);
+            bytes
+        }
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            let opts = zip::write::SimpleFileOptions::default();
+            for name in ["p/Foo", "p/Foo$DefaultImpls"] {
+                zip.start_file(format!("{name}.class"), opts).unwrap();
+                zip.write_all(&class_bytes(name)).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let classes = read_classes_from_zip(&mut archive);
+        assert!(
+            classes.iter().any(|c| c.fqn == "p.Foo"),
+            "the real class must still be indexed"
+        );
+        assert!(
+            classes.iter().all(|c| !c.fqn.contains("DefaultImpls")),
+            "DefaultImpls must not be indexed as a nested type, got {:?}",
+            classes.iter().map(|c| &c.fqn).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn generic_signatures_are_consumed_when_kotlin_metadata_is_absent() {
+        use std::io::{Cursor, Write};
+
+        // #414: JVM-only classes have no `@Metadata`, so the generic `Signature`
+        // attribute (JVMS 4.7.9.1) is the only source of type parameters and generic
+        // field types, and the class-level `@Deprecated` must reach `BinaryClass`.
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            zip.start_file(
+                "com/example/Signed.class",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&crate::classfile::test_support::signed_deprecated_class())
+                .unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let classes = read_classes_from_zip(&mut archive);
+        let signed = classes
+            .iter()
+            .find(|c| c.fqn == "com.example.Signed")
+            .expect("Signed indexed");
+        assert_eq!(
+            signed.type_params,
+            vec!["T".to_string()],
+            "class-level Signature must supply type params when @Metadata is absent"
+        );
+        assert!(
+            signed.is_deprecated,
+            "class-level @Deprecated must reach BinaryClass"
+        );
+        let items = signed
+            .members
+            .iter()
+            .find(|m| &*m.name == "items")
+            .expect("items field indexed");
+        assert_eq!(
+            items.return_type.as_ref(),
+            "List<String>",
+            "field Signature must beat the erased descriptor"
+        );
     }
 }
