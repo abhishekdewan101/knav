@@ -70,7 +70,9 @@ pub fn discover_bazel(root: &Path) -> Result<WorkspaceModel> {
 
     // A test target's roots are never handed to a main target. This is what keeps
     // `src/test/...` out of main-source visibility even when a main target uses
-    // `glob(["**/*.kt"])`.
+    // `glob(["**/*.kt"])`. Only strictly nested test roots are pruned: a test target in the
+    // same Bazel package shares the package directory with its library, and dropping that
+    // directory would empty the library entirely (#377).
     let mut test_dirs: FxHashMap<String, Vec<PathBuf>> = FxHashMap::default();
     for t in &targets {
         if t.is_test_rule {
@@ -84,7 +86,7 @@ pub fn discover_bazel(root: &Path) -> Result<WorkspaceModel> {
         if !t.is_test_like() {
             if let Some(dirs) = test_dirs.get(&t.pkg) {
                 t.source_dirs
-                    .retain(|d| !dirs.iter().any(|test| d == test || d.starts_with(test)));
+                    .retain(|d| !dirs.iter().any(|test| d != test && d.starts_with(test)));
             }
         }
         t.source_dirs.sort();
@@ -2132,5 +2134,73 @@ kt_jvm_library(
         write(dir.path(), "pkg/A.kt", "class A");
         let model = discover_bazel(dir.path()).unwrap();
         target(&model, "//pkg:lib");
+    }
+
+    #[test]
+    fn sibling_test_target_does_not_prune_main_source_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "examples/plugin/src/noarg/BUILD.bazel",
+            r#"
+kt_jvm_library(
+    name = "noarg",
+    srcs = ["NoArg.kt"],
+)
+
+kt_jvm_test(
+    name = "noarg_test",
+    srcs = ["NoArgTest.kt"],
+    deps = [":noarg"],
+)
+"#,
+        );
+        write(dir.path(), "examples/plugin/src/noarg/NoArg.kt", "class NoArg");
+        write(
+            dir.path(),
+            "examples/plugin/src/noarg/NoArgTest.kt",
+            "class NoArgTest",
+        );
+        let model = discover_bazel(dir.path()).unwrap();
+        let lib = target(&model, "//examples/plugin/src/noarg:noarg");
+        assert!(
+            lib.source_sets[0]
+                .source_dirs
+                .contains(&dir.path().join("examples/plugin/src/noarg")),
+            "main target lost its source dir: {:?}",
+            lib.source_sets[0].source_dirs
+        );
+    }
+
+    #[test]
+    fn filegroup_srcs_are_expanded_with_cycle_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "pkg/BUILD.bazel",
+            r#"
+filegroup(
+    name = "sources",
+    srcs = [":loop", "A.kt"],
+)
+
+filegroup(name = "loop", srcs = [":sources"])
+
+kt_jvm_library(
+    name = "lib",
+    srcs = [":sources"],
+)
+"#,
+        );
+        write(dir.path(), "pkg/A.kt", "class A");
+        let model = discover_bazel(dir.path()).unwrap();
+        let lib = target(&model, "//pkg:lib");
+        assert!(
+            lib.source_sets[0]
+                .source_dirs
+                .contains(&dir.path().join("pkg")),
+            "filegroup source was dropped: {:?}",
+            lib.source_sets[0].source_dirs
+        );
     }
 }
