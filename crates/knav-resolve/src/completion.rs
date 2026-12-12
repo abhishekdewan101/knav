@@ -243,6 +243,7 @@ pub fn complete_at(
     // complete word is an extra ranking signal so the word itself sorts first (#181).
     let full_query = identifier_around(source_text, cursor_byte);
     let mut collector = CandidateCollector::new(MAX_COMPLETION_ITEMS, active_query, full_query);
+    collector.set_named_arg_slot(in_named_arg_name_slot(source_text, cursor_byte));
 
     match ctx {
         CursorContext::Import { typed_path } => {
@@ -370,6 +371,10 @@ struct CandidateCollector {
     /// `label|kind` of candidates already in scope (no auto-import), so an auto-import
     /// duplicate of an in-scope symbol is not emitted.
     in_scope: FxHashSet<String>,
+    /// True when the caret is in an argument-name slot (`callee(na|me = ...)`): only then do
+    /// named-argument parameters outrank everything else in their match bucket. In an
+    /// expression position (`callee(session)`) a same-named local must stay first.
+    named_arg_slot: bool,
     items: Vec<CompletionCandidate>,
 }
 
@@ -384,8 +389,13 @@ impl CandidateCollector {
             is_incomplete: false,
             seen: FxHashMap::default(),
             in_scope: FxHashSet::default(),
+            named_arg_slot: false,
             items: Vec::new(),
         }
+    }
+
+    fn set_named_arg_slot(&mut self, in_slot: bool) {
+        self.named_arg_slot = in_slot;
     }
 
     /// True once the raw candidate cap is reached; callers that would have to format a
@@ -448,6 +458,12 @@ impl CandidateCollector {
             // < 3 (camelCase) < 4 (substring). Encoding as `rank * 10 + tier` keeps the
             // composite in the `u8` `sort_priority` (max 45) so the LSP `sortText` mirrors
             // the in-process order exactly.
+            // A named-argument parameter is only "the obvious next token" in an argument-name
+            // slot. In an expression position (`callee(session)`) it must not outrank the
+            // same-named local, so sink it one match bucket there.
+            if item.is_named_arg() && !self.named_arg_slot {
+                match_rank = match_rank.saturating_add(1);
+            }
             item.sort_priority = match_rank
                 .saturating_mul(10)
                 .saturating_add(item.sort_priority.min(9));
@@ -1640,6 +1656,31 @@ fn find_matching_open_backward_masked(
 #[cfg(test)]
 fn detect_call_arg_context(before: &str, prefix_start: usize) -> Option<CallArgContext> {
     detect_call_arg_context_masked(before, prefix_start, None)
+}
+
+/// True when the identifier under the caret is an argument name (`callee(na|me = ...)`):
+/// after the rest of the identifier and any whitespace comes a single `=`.
+fn in_named_arg_name_slot(text: &str, cursor_byte: u32) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = (cursor_byte as usize).min(bytes.len());
+    while i < bytes.len() && is_ident_byte(bytes[i]) {
+        i += 1;
+    }
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'=') {
+        return false;
+    }
+    // Exclude `==`, `=>` and compound assignments (`+=`, `-=`, ...), which can follow an
+    // identifier in an expression but never name an argument.
+    if matches!(bytes.get(i + 1), Some(b'=') | Some(b'>')) {
+        return false;
+    }
+    !matches!(
+        i.checked_sub(1).map(|p| bytes[p]),
+        Some(b'+' | b'-' | b'*' | b'/' | b'%' | b'!' | b'<' | b'>' | b'&' | b'|' | b'^')
+    )
 }
 
 /// [`detect_call_arg_context`] reusing a code mask aligned with `before` (#346).
@@ -7597,7 +7638,7 @@ mod ranking_tests {
         std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
         std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
         std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
-        let src = "package com.app\n\nfun configure(alpha: Int, alpine: Int, zulu: Int) {}\nfun call() {\n    val alpha = 1\n    configure(alpha)\n}\n";
+        let src = "package com.app\n\nfun configure(alpha: Int, alpine: Int, zulu: Int) {}\nfun call() {\n    val alpha = 1\n    configure(alpha = )\n}\n";
         let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
         std::fs::write(&path, src).unwrap();
         let idx = WorkspaceIndex::build(
@@ -7621,6 +7662,41 @@ mod ranking_tests {
             .map(|i| i.label)
             .collect();
         assert_eq!(labels, ["alpha =", "alpha"]);
+    }
+
+    #[test]
+    fn named_arg_does_not_outrank_a_same_named_local_in_expression_position() {
+        use knav_index::BuildOptions;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let src = "package com.app\n\nfun configure(alpha: Int, alpine: Int, zulu: Int) {}\nfun call() {\n    val alpha = 1\n    configure(alpha)\n}\n";
+        let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+        std::fs::write(&path, src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let line = 5u32;
+        let line_text = src.lines().nth(5).unwrap();
+        let col = (line_text.find("configure(").unwrap() + "configure(alpha".len()) as u32;
+        // Positional argument: the in-scope local is the expression the user is typing, so the
+        // `alpha =` named-argument suggestion must not be promoted above it.
+        let labels: Vec<String> = complete_at(&idx, fid, src, line, col)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(labels, ["alpha", "alpha ="]);
     }
 }
 
