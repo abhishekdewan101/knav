@@ -836,6 +836,36 @@ fn sample_decls(idx: &WorkspaceIndex, order: &[usize], k: usize, seed: u64) -> V
         .collect()
 }
 
+/// Reservoir-sample up to `k` qualifying items from `pool` with the seeded RNG.
+///
+/// The correctness sample used to take the first `k` qualifying occurrences in path order,
+/// which confined it to the alphabetically first files. Reservoir sampling is uniform over
+/// the whole pool while staying deterministic for a seed.
+fn reservoir_sample_qualifying<T: Copy>(
+    pool: impl IntoIterator<Item = T>,
+    k: usize,
+    rng: &mut SplitMix64,
+    qualify: impl Fn(&T) -> bool,
+) -> Vec<T> {
+    let mut out: Vec<T> = Vec::with_capacity(k);
+    let mut seen = 0usize;
+    for item in pool {
+        if !qualify(&item) {
+            continue;
+        }
+        seen += 1;
+        if out.len() < k {
+            out.push(item);
+        } else {
+            let j = rng.below(seen);
+            if j < k {
+                out[j] = item;
+            }
+        }
+    }
+    out
+}
+
 fn sample_ids(idx: &WorkspaceIndex, root: &Path, points: &[SamplePoint]) -> Vec<SampleId> {
     points
         .iter()
@@ -1004,26 +1034,19 @@ pub fn run_benchmark(
         completion_sampleable,
     );
     let decl_points = sample_decls(&warm_idx, &order, queries.min(200), seed ^ 0xDEC1);
-    let mut correctness_points = Vec::new();
-    {
+    let correctness_points = {
         let mut rng = SplitMix64::new(seed ^ 0x5EED);
         let pool =
             sample_occurrences(&warm_idx, &order, 600, seed ^ 0x5EED0, accuracy_sampleable);
-        for p in pool {
+        reservoir_sample_qualifying(pool, 60, &mut rng, |p| {
             let f = &warm_idx.files[p.file];
             let occ = &f.summary.occurrences[p.occ];
-            if matches!(
+            matches!(
                 resolve_occurrence_with_mode(&warm_idx, f.id, occ, ResolveMode::Strict),
                 Some(ResolvedTarget::WorkspaceDecl(_))
-            ) {
-                correctness_points.push(p);
-                if correctness_points.len() >= 60 {
-                    break;
-                }
-            }
-            let _ = rng.next_u64();
-        }
-    }
+            )
+        })
+    };
 
     let sample_fp = sample_fingerprint(&sample_ids(&warm_idx, root, &accuracy_points));
     let completion_fp = sample_fingerprint(&sample_ids(&warm_idx, root, &completion_points));
@@ -2612,6 +2635,36 @@ mod tests {
         assert_eq!(set.len(), 50);
         assert!(a.iter().all(|&i| i < 1000));
         assert_eq!(sample_indices(3, 10, &mut SplitMix64::new(1)).len(), 3);
+    }
+
+    #[test]
+    fn correctness_sample_spans_files_instead_of_taking_the_first_k() {
+        // 600 candidates across 6 files (100 each): the old "first 60 qualifying" took
+        // only file 0. Reservoir sampling must span the pool.
+        let file_of = |i: usize| i / 100;
+        let mut rng = SplitMix64::new(7);
+        let picked = reservoir_sample_qualifying(0..600usize, 60, &mut rng, |_| true);
+        assert_eq!(picked.len(), 60);
+        let files: std::collections::BTreeSet<usize> =
+            picked.iter().map(|&i| file_of(i)).collect();
+        assert!(files.len() >= 3, "selection stayed in the first files: {files:?}");
+        assert!(picked.iter().any(|&i| i >= 300), "{picked:?}");
+
+        // Deterministic for a seed, different for another.
+        let sample = |seed| {
+            let mut rng = SplitMix64::new(seed);
+            reservoir_sample_qualifying(0..600usize, 60, &mut rng, |_| true)
+        };
+        assert_eq!(sample(7), sample(7));
+        assert_ne!(sample(7), sample(8));
+
+        // Non-qualifying items are skipped and never occupy a slot; fewer than k
+        // qualifying items yields exactly those, without duplicates.
+        let mut rng = SplitMix64::new(1);
+        let evens = reservoir_sample_qualifying(0..10usize, 60, &mut rng, |i| i % 2 == 0);
+        assert_eq!(evens.len(), 5);
+        let unique: std::collections::BTreeSet<_> = evens.iter().collect();
+        assert_eq!(unique.len(), 5);
     }
 
     #[test]
