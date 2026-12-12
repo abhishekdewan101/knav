@@ -2198,6 +2198,25 @@ pub fn check_ratchet(
     })
 }
 
+/// Render the ratchet narrative (gap table + improvement lines).
+///
+/// `--json` owns stdout: printing the human-readable table after the JSON report makes it
+/// unparseable, so in JSON mode the narrative goes to stderr instead. The writers are
+/// separate parameters so the routing is testable without capturing the process streams.
+pub fn render_ratchet(
+    outcome: &RatchetOutcome,
+    json: bool,
+    stdout: &mut impl std::io::Write,
+    stderr: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    let out: &mut dyn std::io::Write = if json { stderr } else { stdout };
+    write!(out, "{}", outcome.gap_table)?;
+    for imp in &outcome.improvements {
+        writeln!(out, "  IMPROVEMENT: {imp}")?;
+    }
+    Ok(())
+}
+
 pub fn update_baseline(path: &Path, report: &BenchmarkReport, force: bool) -> Result<Vec<String>> {
     if report.rss_mb.is_none() {
         bail!(
@@ -2709,6 +2728,37 @@ mod tests {
         };
         let (fail, _) = compare_ratchet(&missing, &base);
         assert!(fail.iter().any(|f| f.contains("missing")), "{fail:?}");
+    }
+
+    #[test]
+    fn ratchet_rendering_keeps_json_stdout_parseable() {
+        let outcome = RatchetOutcome {
+            failures: vec![],
+            improvements: vec!["calls 82.00 > baseline 80.00".to_string()],
+            gap_table: "KNAV Score 70.00 (baseline 68.00)\n  calls 82.00 (+2.00)\n".to_string(),
+        };
+        let report = report_with(70.0, 50.0, 9);
+
+        // `--json`: the JSON report is written first, then the ratchet narrative.
+        let mut stdout = Vec::new();
+        serde_json::to_writer_pretty(&mut stdout, &report).unwrap();
+        let mut stderr = Vec::new();
+        render_ratchet(&outcome, true, &mut stdout, &mut stderr).unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&stdout).expect("stdout must stay valid JSON");
+        assert!(parsed.get("resolution").is_some());
+        let err = String::from_utf8(stderr).unwrap();
+        assert!(err.contains("KNAV Score"), "{err}");
+        assert!(err.contains("IMPROVEMENT: calls"), "{err}");
+
+        // Human mode: the same narrative belongs on stdout.
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        render_ratchet(&outcome, false, &mut stdout, &mut stderr).unwrap();
+        let out = String::from_utf8(stdout).unwrap();
+        assert!(out.contains("KNAV Score"), "{out}");
+        assert!(out.contains("IMPROVEMENT: calls"), "{out}");
+        assert!(stderr.is_empty());
     }
 
     #[test]

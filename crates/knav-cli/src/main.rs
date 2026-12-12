@@ -101,7 +101,7 @@ enum Commands {
         /// With --ratchet: compare against a baseline recorded on another machine
         #[arg(long)]
         allow_machine_mismatch: bool,
-        /// With --ratchet: also fail on index/memory/p50/p95/max regressions (noisy; off by default)
+        /// With --ratchet: also fail on index/memory/p50/p95 regressions (noisy; off by default)
         #[arg(long)]
         perf_ratchet: bool,
         /// Path to the per-repo target ladder JSON
@@ -497,10 +497,9 @@ fn main() -> Result<()> {
                         },
                         repo_targets,
                     )?;
-                    print!("{}", outcome.gap_table);
-                    for imp in &outcome.improvements {
-                        println!("  IMPROVEMENT: {imp}");
-                    }
+                    let mut stdout = std::io::stdout().lock();
+                    let mut stderr = std::io::stderr().lock();
+                    bench::render_ratchet(&outcome, json, &mut stdout, &mut stderr)?;
                     if !outcome.failures.is_empty() {
                         anyhow::bail!(
                             "Ratchet FAILED ({}):\n  - {}",
