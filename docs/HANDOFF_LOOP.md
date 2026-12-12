@@ -3,18 +3,37 @@
 Read this first, then `AGENTS.md`, `benchmarks/README.md` and `docs/IMPROVEMENT_LOOP.md`
 (the running memory: decisions, progress log, lessons).
 
-## State at handoff (2026-12-11)
+## State at handoff (2026-12-12, after iteration 61)
 
-- `main` = `14a4bf4`, **pushed to origin** (no local-only work).
-- 52 loop iterations recorded by the end of the session; every merged wave passed
-  `./scripts/run-regression.sh` AND `./scripts/bench-corpus.sh` before merging.
-- Live scores: NowInAndroid **87.83**, synth250 **100.00**, every corpus repo improved in the
-  last measurement (metro 86.01, arrow 84.91, coil 94.75, circuit 85.47, ddg 88.59, ...).
-  The stored baselines are slightly behind (NIA 87.71) because the last monotone re-record was
-  aborted: nothing is broken (the ratchet passes on the old baselines), the recent gains are
-  just not locked in. Re-record when you want them locked.
-- Open issues: **#250** (tracking) only. Queue drained.
-- Startup: NIA cold ~1.5 s, warm ~0.16-0.18 s (warm was ~253 ms before this session's work).
+- `main` = `e50b680`, **pushed to origin** (no local-only work).
+- 61 loop iterations recorded. Live scores: NowInAndroid **87.92**, synth250 **100.00**.
+  Last full `./scripts/run-regression.sh` PASSED (ground truth NIA 9/9, synth 19/19).
+- **The 12-repo corpus is blocked at Metro** by a documented correctness-vs-ratchet conflict (#430):
+  enforcing container visibility removes 615 wrong cross-file bindings, dropping Metro members
+  81.33 -> 80.61 (tol 0.25). The baseline was deliberately NOT re-anchored (never lower a
+  baseline) and the fix was NOT reverted (never weaken Strict-mode resolution).
+- Open issues: **#250** (tracking), **#408** (sampler stability; the stable-sampler migration was
+  measured then reverted because Coil redrew lower - `fix/v57-sampler` has the code), **#430**.
+- Cache versions: `WORKSPACE_CACHE_VERSION` 43, `CACHE_FORMAT_VERSION` 31,
+  `ANDROID_RES_CACHE_VERSION` 7.
+- Startup: NIA cold ~1.55-1.65 s, warm ~0.17-0.19 s; Circuit cold peak ~369 MB.
+- VS Code extension lives in `editors/vscode-extension` (verified against real VS Code 1.150:
+  multi-root integration test 4 passing, VSIX packaged and installed).
+
+## Traps added this session (in addition to the list below)
+
+- Subagents launched WITHOUT `isolation: "worktree"` share this checkout and switch branches
+  under each other. Always pass isolation for write agents, or steer them to never touch git
+  branch state and to stage only their own files by explicit path.
+- A capped background run leaves the real `knav` child alive if you kill only the bash wrapper:
+  check `ps aux | grep knav` (load average 73 was two stray `stats` processes) before trusting
+  any latency/RSS number.
+- The completion sampler is occurrence-weighted: adding one correct occurrence redraws the
+  whole 400-query sample and can look like a completion regression. Replay the old query
+  positions before believing it (#408).
+- `knav bench` deletes `.knav/cache`, so every bench is cold; a first warm run after cold can
+  still pay a one-time cache migration - measure the second warm run.
+
 
 ## Loop protocol
 
