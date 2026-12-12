@@ -53,7 +53,7 @@ Read this first, then `AGENTS.md`, `benchmarks/README.md` and `docs/IMPROVEMENT_
   `IdentOccurrence`) breaks struct literals in OTHER crates' tests. `cargo test --workspace`
   before the gate; fix the literals (`field: None` / `Default::default()`).
 - **Cache bumps are mandatory** for serialized-struct or extractor changes:
-  `WORKSPACE_CACHE_VERSION` (now 42), `CACHE_FORMAT_VERSION` (now 28),
+  `WORKSPACE_CACHE_VERSION` (now 42), `CACHE_FORMAT_VERSION` (now 30),
   `ANDROID_RES_CACHE_VERSION` (now 5).
 - **Over-broad fixes are common**: merge -> ratchet fails -> revert with evidence -> narrow redo
   next wave (recent: #277/#279, #314, #283 filtering, #338 perf).
