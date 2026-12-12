@@ -10,7 +10,7 @@ use lsp_types::*;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -686,92 +686,29 @@ impl SplitMix64 {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     }
-}
 
-/// Mix one separator-terminated field into an FNV-1a state.
-fn hash_field(h: &mut u64, bytes: &[u8]) {
-    for &b in bytes {
-        *h ^= b as u64;
-        *h = h.wrapping_mul(0x100_0000_01b3);
-    }
-    // Separator so ("ab", "c") and ("a", "bc") never collide.
-    *h ^= 0xff;
-    *h = h.wrapping_mul(0x100_0000_01b3);
-}
-
-/// SplitMix64's finalizer: avalanches the FNV state into a well-distributed key.
-fn avalanche(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-fn occ_kind_tag(kind: OccKind) -> u8 {
-    match kind {
-        OccKind::DeclName => 0,
-        OccKind::TypeRef => 1,
-        OccKind::SupertypeRef => 2,
-        OccKind::AnnotationRef => 3,
-        OccKind::ImportRef => 4,
-        OccKind::Call => 5,
-        OccKind::MemberCall => 6,
-        OccKind::MemberAccess => 7,
-        OccKind::CallableRef => 8,
-        OccKind::SimpleRef => 9,
-        OccKind::NamedArg => 10,
+    pub fn below(&mut self, n: usize) -> usize {
+        if n <= 1 {
+            return 0;
+        }
+        (self.next_u64() % n as u64) as usize
     }
 }
 
-/// Stable identity of a sampled item: the hash depends only on the item itself and the
-/// seed, never on how many other items exist or where it sits in the flattened order.
-fn stable_key(seed: u64, path: &str, start_byte: u32, tag: u8, name: &str) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    hash_field(&mut h, &seed.to_le_bytes());
-    hash_field(&mut h, path.as_bytes());
-    hash_field(&mut h, &start_byte.to_le_bytes());
-    hash_field(&mut h, &[tag]);
-    hash_field(&mut h, name.as_bytes());
-    avalanche(h)
-}
-
-fn stable_occurrence_key(
-    seed: u64,
-    path: &str,
-    start_byte: u32,
-    kind: OccKind,
-    name: &str,
-) -> u64 {
-    stable_key(seed, path, start_byte, occ_kind_tag(kind), name)
-}
-
-fn stable_decl_key(seed: u64, path: &str, start_byte: u32, name: &str) -> u64 {
-    stable_key(seed, path, start_byte, u8::MAX, name)
-}
-
-/// Bottom-k (min-hash) selection: keep the `k` items with the smallest key.
-///
-/// This is the stability property the sampler needs: adding one item can only displace the
-/// current worst pick, so an unchanged occurrence set yields an unchanged sample and one
-/// added occurrence changes at most one pick (instead of redrawing all of them).
-fn stable_bottom_k<T: Ord>(
-    items: impl IntoIterator<Item = (u64, T)>,
-    k: usize,
-) -> Vec<T> {
+/// Floyd's algorithm: k distinct uniform indices from 0..total, deterministic for a seed.
+pub fn sample_indices(total: usize, k: usize, rng: &mut SplitMix64) -> Vec<usize> {
+    let k = k.min(total);
     if k == 0 {
         return Vec::new();
     }
-    let mut heap: BinaryHeap<(u64, T)> = BinaryHeap::with_capacity(k + 1);
-    for (key, item) in items {
-        if heap.len() < k {
-            heap.push((key, item));
-        } else if heap.peek().is_some_and(|(worst, _)| key < *worst) {
-            heap.pop();
-            heap.push((key, item));
+    let mut chosen = std::collections::BTreeSet::new();
+    for j in (total - k)..total {
+        let t = rng.below(j + 1);
+        if !chosen.insert(t) {
+            chosen.insert(j);
         }
     }
-    let mut picked: Vec<(u64, T)> = heap.into_vec();
-    picked.sort();
-    picked.into_iter().map(|(_, item)| item).collect()
+    chosen.into_iter().collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -801,7 +738,7 @@ pub fn sample_fingerprint(ids: &[SampleId]) -> String {
     format!("{h:016x}")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy)]
 struct SamplePoint {
     file: usize,
     occ: usize,
@@ -814,83 +751,119 @@ fn sorted_file_order(idx: &WorkspaceIndex) -> Vec<usize> {
 }
 
 /// Uniform sample (occurrence-weighted) over every occurrence matching `pred`.
-///
-/// Selection is by the occurrence's own stable identity hash (bottom-k), not by its index
-/// in a flattened list, so inserting one occurrence cannot redraw the whole sample (#408).
 fn sample_occurrences(
     idx: &WorkspaceIndex,
-    root: &Path,
     order: &[usize],
     k: usize,
     seed: u64,
-    pred: impl Fn(FileId, &knav_syntax::IdentOccurrence) -> bool,
+    pred: impl Fn(&knav_syntax::IdentOccurrence) -> bool,
 ) -> Vec<SamplePoint> {
-    // Mix the seed once so adjacent seeds select unrelated samples.
-    let salt = SplitMix64::new(seed).next_u64();
-    let paths: Vec<String> = order
-        .iter()
-        .map(|&fi| rel_path(root, &idx.files[fi].path))
-        .collect();
-    let candidates = order.iter().enumerate().flat_map(|(pos, &fi)| {
-        let f = &idx.files[fi];
-        let path = paths[pos].as_str();
+    let mut counts = Vec::with_capacity(order.len());
+    let mut total = 0usize;
+    for &fi in order {
         // Build scripts are excluded from every sampler so admitting them cannot move a
         // sample fingerprint or dilute the `.kt` measurement (#135, #136).
-        let eligible = !idx.is_build_script(f.id);
-        let pred = &pred;
-        f.summary
+        let c = if idx.is_build_script(idx.files[fi].id) {
+            0
+        } else {
+            idx.files[fi]
+                .summary
+                .occurrences
+                .iter()
+                .filter(|o| pred(o))
+                .count()
+        };
+        counts.push(c);
+        total += c;
+    }
+    if total == 0 {
+        return Vec::new();
+    }
+    let mut prefix = Vec::with_capacity(order.len() + 1);
+    prefix.push(0usize);
+    for c in &counts {
+        prefix.push(prefix.last().unwrap() + c);
+    }
+    let mut rng = SplitMix64::new(seed);
+    let picks = sample_indices(total, k, &mut rng);
+    let mut out = Vec::with_capacity(picks.len());
+    for t in picks {
+        let fi = prefix.partition_point(|&p| p <= t) - 1;
+        let nth = t - prefix[fi];
+        let file = order[fi];
+        if let Some((oi, _)) = idx.files[file]
+            .summary
             .occurrences
             .iter()
             .enumerate()
-            .filter_map(move |(oi, o)| {
-                (eligible && pred(f.id, o)).then(|| {
-                    (
-                        stable_occurrence_key(
-                            salt,
-                            path,
-                            o.span.start_byte,
-                            o.kind,
-                            o.name.as_str(),
-                        ),
-                        SamplePoint { file: fi, occ: oi },
-                    )
-                })
-            })
-    });
-    stable_bottom_k(candidates, k)
+            .filter(|(_, o)| pred(o))
+            .nth(nth)
+        {
+            out.push(SamplePoint { file, occ: oi });
+        }
+    }
+    out
 }
 
 /// Uniform sample over declarations (name spans), for reference/rename queries.
-fn sample_decls(
-    idx: &WorkspaceIndex,
-    root: &Path,
-    order: &[usize],
-    k: usize,
-    seed: u64,
-) -> Vec<(usize, usize)> {
-    let salt = SplitMix64::new(seed).next_u64();
-    let paths: Vec<String> = order
+fn sample_decls(idx: &WorkspaceIndex, order: &[usize], k: usize, seed: u64) -> Vec<(usize, usize)> {
+    let counts: Vec<usize> = order
         .iter()
-        .map(|&fi| rel_path(root, &idx.files[fi].path))
+        .map(|&fi| {
+            if idx.is_build_script(idx.files[fi].id) {
+                0
+            } else {
+                idx.files[fi].summary.decls.len()
+            }
+        })
         .collect();
-    let candidates = order.iter().enumerate().flat_map(|(pos, &fi)| {
-        let f = &idx.files[fi];
-        let path = paths[pos].as_str();
-        let eligible = !idx.is_build_script(f.id);
-        f.summary
-            .decls
-            .iter()
-            .enumerate()
-            .filter_map(move |(di, d)| {
-                eligible.then(|| {
-                    (
-                        stable_decl_key(salt, path, d.name_span.start_byte, &d.name),
-                        (fi, di),
-                    )
-                })
-            })
-    });
-    stable_bottom_k(candidates, k)
+    let total: usize = counts.iter().sum();
+    if total == 0 {
+        return Vec::new();
+    }
+    let mut prefix = Vec::with_capacity(order.len() + 1);
+    prefix.push(0usize);
+    for c in &counts {
+        prefix.push(prefix.last().unwrap() + c);
+    }
+    let mut rng = SplitMix64::new(seed);
+    sample_indices(total, k, &mut rng)
+        .into_iter()
+        .map(|t| {
+            let fi = prefix.partition_point(|&p| p <= t) - 1;
+            (order[fi], t - prefix[fi])
+        })
+        .collect()
+}
+
+/// Reservoir-sample up to `k` qualifying items from `pool` with the seeded RNG.
+///
+/// The correctness sample used to take the first `k` qualifying occurrences in path order,
+/// which confined it to the alphabetically first files. Reservoir sampling is uniform over
+/// the whole pool while staying deterministic for a seed.
+fn reservoir_sample_qualifying<T: Copy>(
+    pool: impl IntoIterator<Item = T>,
+    k: usize,
+    rng: &mut SplitMix64,
+    qualify: impl Fn(&T) -> bool,
+) -> Vec<T> {
+    let mut out: Vec<T> = Vec::with_capacity(k);
+    let mut seen = 0usize;
+    for item in pool {
+        if !qualify(&item) {
+            continue;
+        }
+        seen += 1;
+        if out.len() < k {
+            out.push(item);
+        } else {
+            let j = rng.below(seen);
+            if j < k {
+                out[j] = item;
+            }
+        }
+    }
+    out
 }
 
 fn sample_ids(idx: &WorkspaceIndex, root: &Path, points: &[SamplePoint]) -> Vec<SampleId> {
@@ -1052,32 +1025,28 @@ pub fn run_benchmark(
     // ---- sampling (before the index moves into the engine) ----
     let order = sorted_file_order(&warm_idx);
     let accuracy_points =
-        sample_occurrences(&warm_idx, root, &order, queries, seed ^ 0xA11CE, |_, o| {
-            accuracy_sampleable(o)
-        });
+        sample_occurrences(&warm_idx, &order, queries, seed ^ 0xA11CE, accuracy_sampleable);
     let completion_points = sample_occurrences(
         &warm_idx,
-        root,
         &order,
         (queries * 2).clamp(50, 400),
         seed ^ 0xC0B1E7,
-        |_, o| completion_sampleable(o),
+        completion_sampleable,
     );
-    let decl_points = sample_decls(&warm_idx, root, &order, queries.min(200), seed ^ 0xDEC1);
-    let correctness_points = sample_occurrences(
-        &warm_idx,
-        root,
-        &order,
-        60,
-        seed ^ 0x5EED,
-        |fid, occ| {
-            accuracy_sampleable(occ)
-                && matches!(
-                    resolve_occurrence_with_mode(&warm_idx, fid, occ, ResolveMode::Strict),
-                    Some(ResolvedTarget::WorkspaceDecl(_))
-                )
-        },
-    );
+    let decl_points = sample_decls(&warm_idx, &order, queries.min(200), seed ^ 0xDEC1);
+    let correctness_points = {
+        let mut rng = SplitMix64::new(seed ^ 0x5EED);
+        let pool =
+            sample_occurrences(&warm_idx, &order, 600, seed ^ 0x5EED0, accuracy_sampleable);
+        reservoir_sample_qualifying(pool, 60, &mut rng, |p| {
+            let f = &warm_idx.files[p.file];
+            let occ = &f.summary.occurrences[p.occ];
+            matches!(
+                resolve_occurrence_with_mode(&warm_idx, f.id, occ, ResolveMode::Strict),
+                Some(ResolvedTarget::WorkspaceDecl(_))
+            )
+        })
+    };
 
     let sample_fp = sample_fingerprint(&sample_ids(&warm_idx, root, &accuracy_points));
     let completion_fp = sample_fingerprint(&sample_ids(&warm_idx, root, &completion_points));
@@ -2655,110 +2624,47 @@ mod tests {
     }
 
     #[test]
-    fn stable_bottom_k_changes_at_most_one_pick_when_an_item_is_added() {
-        let key = |i: usize| avalanche((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let items: Vec<usize> = (0..500).collect();
-        let sample = |pool: &[usize]| {
-            stable_bottom_k(pool.iter().map(|&i| (key(i), i)), 40)
-        };
-        let before = sample(&items);
-        assert_eq!(before.len(), 40);
-        assert_eq!(before, sample(&items), "same pool and seed must be deterministic");
-
-        let mut with_new = items.clone();
-        with_new.push(500);
-        let after = sample(&with_new);
-        assert_eq!(after.len(), 40);
-        let changed = before.iter().filter(|i| !after.contains(i)).count();
-        assert!(changed <= 1, "{changed} picks changed: {before:?} -> {after:?}");
+    fn floyd_sampling_is_uniform_sized_deterministic_and_distinct() {
+        let mut r = SplitMix64::new(42);
+        let a = sample_indices(1000, 50, &mut r);
+        let mut r = SplitMix64::new(42);
+        let b = sample_indices(1000, 50, &mut r);
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 50);
+        let set: std::collections::BTreeSet<_> = a.iter().collect();
+        assert_eq!(set.len(), 50);
+        assert!(a.iter().all(|&i| i < 1000));
+        assert_eq!(sample_indices(3, 10, &mut SplitMix64::new(1)).len(), 3);
     }
 
     #[test]
-    fn occurrence_sample_is_stable_when_one_occurrence_is_added() {
-        // Fixture occurrence identities: (file, span start, name, kind).
-        let fixture = |extra: bool| {
-            let mut v: Vec<(&str, u32, String, OccKind)> = (0..300)
-                .map(|i| {
-                    (
-                        "src/main/kotlin/com/example/A.kt",
-                        i * 7,
-                        format!("sym{i}"),
-                        OccKind::Call,
-                    )
-                })
-                .collect();
-            if extra {
-                v.push((
-                    "src/main/kotlin/com/example/A.kt",
-                    10_000,
-                    "added".to_string(),
-                    OccKind::SimpleRef,
-                ));
-            }
-            v
-        };
-        let keys = |items: &[(&str, u32, String, OccKind)]| {
-            items
-                .iter()
-                .map(|(p, s, n, k)| (stable_occurrence_key(42, p, *s, *k, n), (*s, n.clone())))
-                .collect::<Vec<_>>()
-        };
-        let picks = |items: &[(&str, u32, String, OccKind)]| {
-            stable_bottom_k(keys(items).into_iter(), 25)
-        };
-
-        let base = fixture(false);
-        let before = picks(&base);
-        assert_eq!(before.len(), 25);
-        let after = picks(&fixture(true));
-        assert_eq!(after.len(), 25);
-        let changed = before.iter().filter(|p| !after.contains(p)).count();
-        assert!(changed <= 1, "{changed} picks changed: {before:?} -> {after:?}");
-
-        // An added occurrence outside the cutoff does not move a single pick.
-        let worst = keys(&base).iter().map(|(h, _)| *h).max().unwrap();
-        let mut start = 1_000_000u32;
-        while stable_occurrence_key(42, base[0].0, start, OccKind::SimpleRef, "late") < worst {
-            start += 1;
-        }
-        let mut base_plus_late = base.clone();
-        base_plus_late.push((
-            base[0].0,
-            start,
-            "late".to_string(),
-            OccKind::SimpleRef,
-        ));
-        assert_eq!(before, picks(&base_plus_late));
-
-        // Seed semantics: deterministic for one seed, different for another.
-        let seeded = |seed: u64| {
-            stable_bottom_k(
-                base.iter().map(|(p, s, n, k)| (stable_occurrence_key(seed, p, *s, *k, n), *s)),
-                25,
-            )
-        };
-        assert_eq!(seeded(42), seeded(42));
-        assert_ne!(seeded(42), seeded(43));
-    }
-
-    #[test]
-    fn occurrence_sample_spans_files_instead_of_taking_the_first_k() {
-        // 600 candidates across 6 files (100 each): a hash sample must span the pool, not
-        // stay confined to the alphabetically first files.
-        let items: Vec<(String, u32)> = (0..600)
-            .map(|i| (format!("src/F{}.kt", i / 100), i as u32 * 3))
-            .collect();
-        let picked = stable_bottom_k(
-            items
-                .iter()
-                .map(|(p, s)| (stable_occurrence_key(7, p, *s, OccKind::SimpleRef, "name"), (p.clone(), *s))),
-            60,
-        );
+    fn correctness_sample_spans_files_instead_of_taking_the_first_k() {
+        // 600 candidates across 6 files (100 each): the old "first 60 qualifying" took
+        // only file 0. Reservoir sampling must span the pool.
+        let file_of = |i: usize| i / 100;
+        let mut rng = SplitMix64::new(7);
+        let picked = reservoir_sample_qualifying(0..600usize, 60, &mut rng, |_| true);
         assert_eq!(picked.len(), 60);
-        let files: std::collections::BTreeSet<&str> =
-            picked.iter().map(|(p, _)| p.as_str()).collect();
+        let files: std::collections::BTreeSet<usize> =
+            picked.iter().map(|&i| file_of(i)).collect();
         assert!(files.len() >= 3, "selection stayed in the first files: {files:?}");
-        assert!(picked.iter().any(|(p, _)| p.as_str() == "src/F5.kt"), "{picked:?}");
+        assert!(picked.iter().any(|&i| i >= 300), "{picked:?}");
+
+        // Deterministic for a seed, different for another.
+        let sample = |seed| {
+            let mut rng = SplitMix64::new(seed);
+            reservoir_sample_qualifying(0..600usize, 60, &mut rng, |_| true)
+        };
+        assert_eq!(sample(7), sample(7));
+        assert_ne!(sample(7), sample(8));
+
+        // Non-qualifying items are skipped and never occupy a slot; fewer than k
+        // qualifying items yields exactly those, without duplicates.
+        let mut rng = SplitMix64::new(1);
+        let evens = reservoir_sample_qualifying(0..10usize, 60, &mut rng, |i| i % 2 == 0);
+        assert_eq!(evens.len(), 5);
+        let unique: std::collections::BTreeSet<_> = evens.iter().collect();
+        assert_eq!(unique.len(), 5);
     }
 
     #[test]
@@ -3722,11 +3628,10 @@ mod tests {
         let order = sorted_file_order(&with_scripts);
         let points = sample_occurrences(
             &with_scripts,
-            root,
             &order,
             10_000,
             7,
-            |_, o| accuracy_sampleable(o),
+            accuracy_sampleable,
         );
         assert!(!points.is_empty());
         assert!(
@@ -3735,7 +3640,7 @@ mod tests {
                 .all(|p| !with_scripts.is_build_script(with_scripts.files[p.file].id)),
             "a build script entered the occurrence sample"
         );
-        let decls = sample_decls(&with_scripts, root, &order, 10_000, 7);
+        let decls = sample_decls(&with_scripts, &order, 10_000, 7);
         assert!(!decls.is_empty());
         assert!(
             decls
@@ -3748,11 +3653,10 @@ mod tests {
         let without_order = sorted_file_order(&without);
         let without_points = sample_occurrences(
             &without,
-            root,
             &without_order,
             10_000,
             7,
-            |_, o| accuracy_sampleable(o),
+            accuracy_sampleable,
         );
         assert_eq!(
             sample_fingerprint(&sample_ids(&with_scripts, root, &points)),
@@ -3772,7 +3676,7 @@ mod tests {
         };
         assert_eq!(
             decl_names(&with_scripts, &decls),
-            decl_names(&without, &sample_decls(&without, root, &without_order, 10_000, 7)),
+            decl_names(&without, &sample_decls(&without, &without_order, 10_000, 7)),
             "admitting build scripts must not change the declaration sample"
         );
     }
