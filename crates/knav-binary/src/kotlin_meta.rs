@@ -16,6 +16,8 @@ pub struct DecodedKotlinClassMeta {
     /// Unboxed underlying type of a value class (`kotlin.time.Duration` -> `kotlin.Long`).
     pub value_class_underlying: Option<String>,
     pub type_params: Vec<String>,
+    /// Source-like declarations for `type_params` (`out E : Comparable<in E>`).
+    pub type_param_decls: Vec<String>,
     /// `Class.context_receiver_type(_id)` (fields 20/21), resolved to type strings.
     pub context_receiver_types: Vec<String>,
     /// `Class.annotation` (field 25) contains `kotlin.Deprecated` / `java.lang.Deprecated`.
@@ -73,6 +75,8 @@ pub struct DecodedKotlinFunction {
     pub is_inline: bool,
     /// Function-level type parameters (needed to tell reified inline generics from helpers).
     pub type_params: Vec<String>,
+    /// Source-like declarations for `type_params` (`reified out T : Box<Int>`).
+    pub type_param_decls: Vec<String>,
     pub is_public: bool,
     pub is_protected: bool,
     /// `Function.annotation` (field 12) contains `kotlin.Deprecated` / `java.lang.Deprecated`.
@@ -532,24 +536,87 @@ fn parse_raw_type_table<'a>(bytes: &'a [u8]) -> RawTypeTable<'a> {
     }
 }
 
-/// Parse `ProtoBuf.TypeParameter` (field 1: id, field 2: name).
-fn parse_type_parameter_proto(bytes: &[u8], strings: &[String]) -> Option<(u32, String)> {
+/// Fully decoded `ProtoBuf.TypeParameter`.
+#[derive(Debug, Clone, Default)]
+pub struct DecodedTypeParam {
+    pub id: u32,
+    pub name: String,
+    /// `TypeParameter.reified` (field 3).
+    pub reified: bool,
+    /// `TypeParameter.variance` (field 4): 0 = IN, 1 = OUT, 2 = INV.
+    pub variance: u64,
+    /// `TypeParameter.upper_bound(_id)` (fields 5/6).
+    pub upper_bound: Option<String>,
+}
+
+impl DecodedTypeParam {
+    /// Source-like declaration (`reified out T : Box<Int>`), omitting the implicit
+    /// `Any?` upper bound.
+    pub fn declaration(&self) -> String {
+        let mut out = String::new();
+        if self.reified {
+            out.push_str("reified ");
+        }
+        match self.variance {
+            0 => out.push_str("in "),
+            1 => out.push_str("out "),
+            _ => {}
+        }
+        out.push_str(&self.name);
+        if let Some(ub) = &self.upper_bound {
+            if !matches!(ub.as_str(), "kotlin.Any?" | "Any?" | "kotlin.Any" | "Any") {
+                out.push_str(" : ");
+                out.push_str(ub);
+            }
+        }
+        out
+    }
+}
+
+/// Parse `ProtoBuf.TypeParameter` (fields 1 id, 2 name, 3 reified, 4 variance,
+/// 5 upper_bound / 6 upper_bound_id).
+fn parse_type_parameter_proto(
+    bytes: &[u8],
+    strings: &[String],
+    type_table: &RawTypeTable<'_>,
+) -> Option<DecodedTypeParam> {
     let mut pos = 0;
-    let mut id: Option<u32> = None;
-    let mut name_idx: Option<usize> = None;
+    let mut tp = DecodedTypeParam::default();
+    let mut has_id = false;
+    let mut upper_bound_id: Option<usize> = None;
     while pos < bytes.len() {
         let (field, wire) = read_tag(bytes, &mut pos)?;
         match (field, wire) {
-            (1, 0) => id = Some(read_varint(bytes, &mut pos)? as u32),
-            (2, 0) => name_idx = Some(read_varint(bytes, &mut pos)? as usize),
+            (1, 0) => {
+                tp.id = read_varint(bytes, &mut pos)? as u32;
+                has_id = true;
+            }
+            (2, 0) => {
+                tp.name = strings
+                    .get(read_varint(bytes, &mut pos)? as usize)
+                    .cloned()
+                    .unwrap_or_default()
+            }
+            (3, 0) => tp.reified = read_varint(bytes, &mut pos)? != 0,
+            (4, 0) => tp.variance = read_varint(bytes, &mut pos)?,
+            (5, 2) => {
+                let tb = read_len_delim(bytes, &mut pos)?;
+                tp.upper_bound = parse_type_proto(tb, strings, type_table, &FxHashMap::default(), 0);
+            }
+            (6, 0) => upper_bound_id = Some(read_varint(bytes, &mut pos)? as usize),
             _ => skip_field(bytes, &mut pos, wire)?,
         }
     }
-    let name = name_idx.and_then(|i| strings.get(i)).cloned()?;
-    if name.is_empty() {
+    if !has_id || tp.name.is_empty() {
         return None;
     }
-    Some((id?, name))
+    if tp.upper_bound.is_none() {
+        if let Some(id) = upper_bound_id {
+            tp.upper_bound =
+                type_table.resolve(id, strings, &FxHashMap::default(), 0);
+        }
+    }
+    Some(tp)
 }
 
 /// Collect `repeated TypeParameter` at field `tp_field` from a protobuf message before parsing its types.
@@ -558,9 +625,11 @@ fn collect_type_params(
     tp_field: u32,
     strings: &[String],
     base: &FxHashMap<u32, String>,
-) -> (FxHashMap<u32, String>, Vec<String>) {
+    type_table: &RawTypeTable<'_>,
+) -> (FxHashMap<u32, String>, Vec<String>, Vec<String>) {
     let mut map = base.clone();
     let mut names = Vec::new();
+    let mut decls = Vec::new();
     let mut pos = 0;
     while pos < bytes.len() {
         let Some((field, wire)) = read_tag(bytes, &mut pos) else {
@@ -568,9 +637,10 @@ fn collect_type_params(
         };
         if field == tp_field && wire == 2 {
             if let Some(tpb) = read_len_delim(bytes, &mut pos) {
-                if let Some((id, name)) = parse_type_parameter_proto(tpb, strings) {
-                    map.insert(id, name.clone());
-                    names.push(name);
+                if let Some(tp) = parse_type_parameter_proto(tpb, strings, type_table) {
+                    map.insert(tp.id, tp.name.clone());
+                    decls.push(tp.declaration());
+                    names.push(tp.name);
                 }
             } else {
                 break;
@@ -579,7 +649,7 @@ fn collect_type_params(
             break;
         }
     }
-    (map, names)
+    (map, names, decls)
 }
 
 /// Parse `JvmProtoBuf.JvmMethodSignature` (field 1: name, field 2: desc).
@@ -642,6 +712,7 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
     // metadata.proto: `Class.companion_object_name = 4`, `Class.type_parameter = 5`.
     let mut type_table = RawTypeTable::empty();
     let mut class_tps: FxHashMap<u32, String> = FxHashMap::default();
+    let mut tp_slices: Vec<&[u8]> = Vec::new();
     let mut pos = 0;
     while pos < bytes.len() {
         let Some((field, wire)) = read_tag(bytes, &mut pos) else {
@@ -653,13 +724,19 @@ fn parse_class_proto(bytes: &[u8], strings: &[String], meta: &mut DecodedKotlinC
             }
         } else if field == 5 && wire == 2 {
             if let Some(tpb) = read_len_delim(bytes, &mut pos) {
-                if let Some((id, name)) = parse_type_parameter_proto(tpb, strings) {
-                    class_tps.insert(id, name.clone());
-                    meta.type_params.push(name);
-                }
+                tp_slices.push(tpb);
             }
         } else if skip_field(bytes, &mut pos, wire).is_none() {
             break;
+        }
+    }
+    // TypeParameter upper bounds may reference the TypeTable, so decode them only after it.
+    for tpb in tp_slices {
+        if let Some(tp) = parse_type_parameter_proto(tpb, strings, &type_table) {
+            let decl = tp.declaration();
+            class_tps.insert(tp.id, tp.name.clone());
+            meta.type_params.push(tp.name);
+            meta.type_param_decls.push(decl);
         }
     }
 
@@ -857,7 +934,7 @@ fn parse_function_proto(
     type_table: &RawTypeTable<'_>,
     outer_tps: &FxHashMap<u32, String>,
 ) -> Option<DecodedKotlinFunction> {
-    let (tps, tp_names) = collect_type_params(bytes, 4, strings, outer_tps);
+    let (tps, tp_names, tp_decls) = collect_type_params(bytes, 4, strings, outer_tps, type_table);
     let mut pos = 0;
     let mut flags: Option<u64> = None;
     let mut name_idx: Option<usize> = None;
@@ -972,6 +1049,7 @@ fn parse_function_proto(
         is_suspend,
         is_inline,
         type_params: tp_names,
+        type_param_decls: tp_decls,
         is_public,
         is_protected,
         is_deprecated,
@@ -1096,7 +1174,7 @@ fn parse_property_proto(
     type_table: &RawTypeTable<'_>,
     outer_tps: &FxHashMap<u32, String>,
 ) -> Option<DecodedKotlinProperty> {
-    let (tps, _) = collect_type_params(bytes, 4, strings, outer_tps);
+    let (tps, _, _) = collect_type_params(bytes, 4, strings, outer_tps, type_table);
     let mut pos = 0;
     let mut flags: Option<u64> = None;
     let mut setter_flags: Option<u64> = None;
@@ -1208,7 +1286,7 @@ fn parse_type_alias_proto(
     type_table: &RawTypeTable<'_>,
     outer_tps: &FxHashMap<u32, String>,
 ) -> Option<DecodedKotlinTypeAlias> {
-    let (tps, type_params) = collect_type_params(bytes, 3, strings, outer_tps);
+    let (tps, type_params, _) = collect_type_params(bytes, 3, strings, outer_tps, type_table);
     let mut pos = 0;
     let mut flags: Option<u64> = None;
     let mut name_idx: Option<usize> = None;
@@ -2310,6 +2388,77 @@ mod tests {
             Some(&payload[..])
         );
     }
+    #[test]
+    fn type_parameter_metadata_keeps_reified_variance_and_upper_bound() {
+        // ProtoBuf.TypeParameter: 3 = reified, 4 = variance (OUT = 1), 5/6 = upper_bound(_id).
+        let strings = vec![
+            "T".to_string(),
+            "kotlin/Box".to_string(),
+            "kotlin/Int".to_string(),
+        ];
+        let mut int_ty = Vec::new();
+        push_tag(&mut int_ty, 6, 0);
+        push_varint(&mut int_ty, 2);
+        let mut int_arg = Vec::new();
+        push_len_delim(&mut int_arg, 2, &int_ty);
+        let mut box_ty = Vec::new();
+        push_tag(&mut box_ty, 6, 0);
+        push_varint(&mut box_ty, 1);
+        push_len_delim(&mut box_ty, 2, &int_arg);
+
+        let mut tp = Vec::new();
+        push_tag(&mut tp, 1, 0);
+        push_varint(&mut tp, 0); // id
+        push_tag(&mut tp, 2, 0);
+        push_varint(&mut tp, 0); // T
+        push_tag(&mut tp, 3, 0);
+        push_varint(&mut tp, 1); // reified
+        push_tag(&mut tp, 4, 0);
+        push_varint(&mut tp, 1); // OUT
+        push_tag(&mut tp, 6, 0);
+        push_varint(&mut tp, 0); // upper_bound_id -> TypeTable[0]
+
+        let mut tt = Vec::new();
+        push_len_delim(&mut tt, 1, &box_ty);
+        let mut class_proto = Vec::new();
+        push_len_delim(&mut class_proto, 5, &tp);
+        push_len_delim(&mut class_proto, 30, &tt);
+
+        let mut meta = DecodedKotlinClassMeta::default();
+        parse_class_proto(&class_proto, &strings, &mut meta);
+        assert_eq!(meta.type_params, vec!["T".to_string()]);
+        assert_eq!(
+            meta.type_param_decls,
+            vec!["reified out T : kotlin.Box<kotlin.Int>".to_string()]
+        );
+
+        // The same TypeParameter inside a function (direct upper_bound field 5).
+        let mut tp = Vec::new();
+        push_tag(&mut tp, 1, 0);
+        push_varint(&mut tp, 0);
+        push_tag(&mut tp, 2, 0);
+        push_varint(&mut tp, 0);
+        push_tag(&mut tp, 4, 0);
+        push_varint(&mut tp, 0); // IN
+        push_len_delim(&mut tp, 5, &box_ty);
+        let mut fun = Vec::new();
+        push_tag(&mut fun, 2, 0);
+        push_varint(&mut fun, 0);
+        push_len_delim(&mut fun, 4, &tp);
+        let f = parse_function_proto(
+            &fun,
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+        )
+        .expect("decoded function");
+        assert_eq!(f.type_params, vec!["T".to_string()]);
+        assert_eq!(
+            f.type_param_decls,
+            vec!["in T : kotlin.Box<kotlin.Int>".to_string()]
+        );
+    }
+
     #[test]
     fn decodes_context_receivers_and_context_parameters() {
         // ProtoBuf.Function fields 10/11 = context_receiver_type(_id), field 13 = context_parameter;

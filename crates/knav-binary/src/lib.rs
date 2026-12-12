@@ -53,6 +53,10 @@ pub const MEMBER_IS_DEPRECATED: u8 = 1 << 7;
 
 pub const BUILTIN_JAR_ID: u32 = u32::MAX;
 
+/// Separates bare type-parameter names from their source-like declarations inside
+/// [`BinaryMember::type_params`]. Never a valid Kotlin identifier.
+const TYPE_PARAM_DECL_SEPARATOR: &str = "\u{0}knav-type-param-decls";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BinaryMemberParams {
     pub types: Box<[Arc<str>]>,
@@ -195,9 +199,49 @@ impl BinaryMember {
     }
 
     /// Type parameters declared by this member's Kotlin `@Metadata`, in declaration order.
+    ///
+    /// Source-like declarations are stored after an internal separator in the same boxed
+    /// slice (keeping `BinaryMember` within its 96-byte budget); only the bare names are
+    /// returned here so generic substitution keeps working unchanged.
     #[inline]
     pub fn type_params(&self) -> &[Arc<str>] {
-        self.type_params.as_deref().unwrap_or(&[])
+        let all = self.type_params.as_deref().unwrap_or(&[]);
+        match all.iter().position(|t| &**t == TYPE_PARAM_DECL_SEPARATOR) {
+            Some(i) => &all[..i],
+            None => all,
+        }
+    }
+
+    /// Attach source-like type-parameter declarations (variance/reified/upper bounds).
+    pub fn with_type_param_decls(mut self, decls: &[String]) -> Self {
+        let mut all: Vec<Arc<str>> = self
+            .type_params
+            .take()
+            .map(|b| b.into_vec())
+            .unwrap_or_default();
+        if let Some(i) = all.iter().position(|t| &**t == TYPE_PARAM_DECL_SEPARATOR) {
+            all.truncate(i);
+        }
+        if !decls.is_empty() {
+            all.push(Arc::<str>::from(TYPE_PARAM_DECL_SEPARATOR));
+            all.extend(decls.iter().map(|t| Arc::<str>::from(t.as_str())));
+        }
+        self.type_params = if all.is_empty() {
+            None
+        } else {
+            Some(all.into_boxed_slice())
+        };
+        self
+    }
+
+    /// Source-like type-parameter declarations, empty when metadata had no modifiers.
+    #[inline]
+    pub fn type_param_decls(&self) -> &[Arc<str>] {
+        let all = self.type_params.as_deref().unwrap_or(&[]);
+        match all.iter().position(|t| &**t == TYPE_PARAM_DECL_SEPARATOR) {
+            Some(i) => &all[i + 1..],
+            None => &[],
+        }
     }
 
     #[inline]
@@ -705,7 +749,7 @@ impl JarCacheHeader {
     }
 }
 
-const CACHE_FORMAT_VERSION: u32 = 35;
+const CACHE_FORMAT_VERSION: u32 = 36;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -2569,6 +2613,7 @@ fn finalize_classes_recording(
             )
             .with_vararg_mask(vararg_mask)
             .with_type_params(kt_info.map_or(&[][..], |k| &k.type_params))
+            .with_type_param_decls(kt_info.map_or(&[][..], |k| &k.type_param_decls))
             .with_protected(is_protected || kt_info.map_or(false, |k| k.is_protected))
             .with_deprecated(kt_info.map_or(m.is_deprecated, |k| k.is_deprecated || m.is_deprecated));
             // Record concrete implementations (Java 8+ interface `default` methods and
@@ -2749,6 +2794,7 @@ fn finalize_classes_recording(
                     kf.return_type.clone().unwrap_or_else(|| "Any".to_string()),
                 )
                 .with_type_params(&kf.type_params)
+                .with_type_param_decls(&kf.type_param_decls)
                 .with_deprecated(kf.is_deprecated));
             }
         }
@@ -3659,13 +3705,24 @@ fn generate_kotlin_stub(
             sig_parts.extend(m.param_types().iter().map(|t| &**t));
             sig_parts.push(&m.return_type);
             let mut fn_tps: Vec<String> = m
-                .type_params()
+                .type_param_decls()
                 .iter()
-                .filter(|t| !cls.type_params.iter().any(|c| c.as_str() == &***t))
                 .map(|t| t.to_string())
+                .filter(|t| {
+                    let bare = type_param_bare_name(t);
+                    !cls.type_params.iter().any(|c| c == bare)
+                })
                 .collect();
+            if fn_tps.is_empty() {
+                fn_tps = m
+                    .type_params()
+                    .iter()
+                    .filter(|t| !cls.type_params.iter().any(|c| c.as_str() == &***t))
+                    .map(|t| t.to_string())
+                    .collect();
+            }
             for tp in collect_stub_type_params(&sig_parts, &cls.type_params) {
-                if !fn_tps.contains(&tp) {
+                if !fn_tps.iter().any(|d| type_param_bare_name(d) == tp) {
                     fn_tps.push(tp);
                 }
             }
@@ -3715,6 +3772,17 @@ fn format_type_params(tps: &[String]) -> String {
     } else {
         format!("<{}>", tps.join(", "))
     }
+}
+
+/// Bare type-variable name of a declaration (`reified out T : Box<Int>` -> `T`).
+fn type_param_bare_name(decl: &str) -> &str {
+    let mut rest = decl.trim();
+    for prefix in ["reified ", "in ", "out "] {
+        if let Some(r) = rest.strip_prefix(prefix) {
+            rest = r;
+        }
+    }
+    rest.split(':').next().unwrap_or(rest).trim()
 }
 
 /// Type-variable heuristic for stub rendering: a single uppercase letter (`T`, `R`, `K`)
@@ -4888,6 +4956,7 @@ mod tests {
             is_suspend: false,
             is_inline: false,
             type_params: Vec::new(),
+            type_param_decls: Vec::new(),
             is_public: true,
             is_protected: false,
             is_deprecated: false,
@@ -7868,6 +7937,45 @@ mod source_and_stub_tests {
         let text = std::fs::read_to_string(path).unwrap();
         assert!(text.contains("fun <R> kotlin.CharSequence.map("), "{text}");
         assert!(text.contains("): kotlin.collections.List<R>"), "{text}");
+    }
+
+    #[test]
+    fn stub_renders_reified_variance_and_upper_bound() {
+        // #463: TypeParameter metadata (reified/variance/upper bound) must survive into the
+        // generated stub while `type_params()` keeps returning the bare names.
+        let tmp = tempfile::tempdir().unwrap();
+        let member = BinaryMember::new(
+            "boxed",
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            vec!["T".to_string()],
+            vec!["value".to_string()],
+            &[],
+            "kotlin.collections.List<T>",
+        )
+        .with_type_params(&["T".to_string()])
+        .with_type_param_decls(&["reified out T : kotlin.Box<kotlin.Int>".to_string()]);
+        assert_eq!(member.type_params().iter().map(|t| &**t).collect::<Vec<_>>(), vec!["T"]);
+        assert_eq!(
+            member
+                .type_param_decls()
+                .iter()
+                .map(|t| &**t)
+                .collect::<Vec<_>>(),
+            vec!["reified out T : kotlin.Box<kotlin.Int>"]
+        );
+        let cls = facade("kotlin.collections.BoxesKt", vec![member]);
+        let (path, _) = generate_kotlin_stub(&cls, "test.jar", Some("boxed"), None, tmp.path()).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(
+            text.contains("fun <reified out T : kotlin.Box<kotlin.Int>> boxed("),
+            "{text}"
+        );
     }
 
     #[test]
