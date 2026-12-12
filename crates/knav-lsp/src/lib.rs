@@ -695,6 +695,11 @@ impl LspEngine {
             }
             match change.typ {
                 FileChangeType::DELETED => {
+                    // The event may name a whole directory (`rm -rf`, `git checkout`), not
+                    // just a file: remove every indexed file below it before the exact-path
+                    // handling below (#422).
+                    self.index.remove_tree(&path);
+                    self.remove_android_res_tree(&path);
                     if self.try_sync_android_resource(&path, true, None) {
                         continue;
                     }
@@ -711,29 +716,86 @@ impl LspEngine {
                     self.index.remove_file(&path);
                 }
                 FileChangeType::CREATED | FileChangeType::CHANGED => {
-                    if self.try_sync_android_resource(&path, false, None) {
-                        continue;
-                    }
-                    if let Some(fid) = self.index.file_id_for_path(&path) {
-                        if self.index.text_overlays.contains_key(&fid) {
-                            continue;
-                        }
-                    }
-                    // Mirror startup discovery: only `.kt`/`.java` files under a declared
-                    // source or generated source dir enter the index. This keeps `.kts`
-                    // Gradle scripts and stray `build/` outputs out of the workspace.
-                    if self.index.classify_source_path(&path).is_none() {
-                        continue;
-                    }
-                    if let Ok(text) = std::fs::read_to_string(&path) {
-                        if let Some(fid) = self.index.update_file(&path, &text) {
-                            // Not an open document: do not keep an overlay that would hide
-                            // subsequent watched-file changes.
-                            self.index.clear_text_overlay(fid);
-                        }
+                    if path.is_dir() {
+                        // A recursively created tree is only reported once for its root by
+                        // some clients, so walk it instead of waiting for per-file events.
+                        self.sync_watched_tree(&path);
+                    } else {
+                        self.sync_watched_file(&path);
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// Remove every Android resource entry/reference coming from a file under `prefix`.
+    /// `AndroidResourceIndex::remove_file` is exact-path only, so a deleted directory needs
+    /// the owning files removed one by one (#422). Open buffers are left alone.
+    fn remove_android_res_tree(&mut self, prefix: &Path) {
+        let canon = knav_index::canonicalize_best_effort(prefix);
+        let mut files: Vec<PathBuf> = self
+            .index
+            .android_res
+            .entries
+            .iter()
+            .map(|e| e.file.clone())
+            .chain(self.index.android_res.references.iter().map(|r| r.file.clone()))
+            .filter(|f| {
+                (f.starts_with(&canon) || f.starts_with(prefix))
+                    && !self.index.has_path_text_overlay(f)
+            })
+            .collect();
+        files.sort();
+        files.dedup();
+        for file in files {
+            self.index.android_res.remove_file(&file);
+        }
+    }
+
+    /// Sync one watched file, mirroring startup discovery (only `.kt`/`.java` under a
+    /// declared source dir enter the workspace index; resource files go to `android_res`).
+    fn sync_watched_file(&mut self, path: &Path) {
+        if !path.is_file() || self.index.has_path_text_overlay(path) {
+            return;
+        }
+        if self.try_sync_android_resource(path, false, None) {
+            return;
+        }
+        if let Some(fid) = self.index.file_id_for_path(path) {
+            if self.index.text_overlays.contains_key(&fid) {
+                return;
+            }
+        }
+        // Mirror startup discovery: only `.kt`/`.java` files under a declared
+        // source or generated source dir enter the index. This keeps `.kts`
+        // Gradle scripts and stray `build/` outputs out of the workspace.
+        if self.index.classify_source_path(path).is_none() {
+            return;
+        }
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if let Some(fid) = self.index.update_file(path, &text) {
+                // Not an open document: do not keep an overlay that would hide
+                // subsequent watched-file changes.
+                self.index.clear_text_overlay(fid);
+            }
+        }
+    }
+
+    /// Recursively sync a watched directory tree (CREATED events may name only the root).
+    fn sync_watched_tree(&mut self, root: &Path) {
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.is_file() {
+                    self.sync_watched_file(&path);
+                }
             }
         }
     }
@@ -2673,6 +2735,81 @@ mod tests {
                 "source watchers must stay registered: {patterns:?}"
             );
         }
+    }
+
+    /// #422: a watched-file DELETED event can name a directory. Every source file and
+    /// Android resource below it must leave the index instead of staying resolvable until
+    /// restart.
+    #[test]
+    fn deleted_directory_watched_event_removes_the_whole_subtree() {
+        let tmp = test_workspace();
+        let root = tmp.path();
+        let values = root.join("app/src/main/res/values");
+        std::fs::create_dir_all(&values).unwrap();
+        std::fs::write(
+            values.join("strings.xml"),
+            "<resources><string name=\"hello\">Hi</string></resources>",
+        )
+        .unwrap();
+        let mut engine =
+            open_engine(&[root.to_path_buf()], test_opts(), ClientCapabilities::default()).unwrap();
+        let kt = std::fs::canonicalize(root.join("app/src/main/kotlin/com/ex/Repo.kt")).unwrap();
+        let res = std::fs::canonicalize(values.join("strings.xml")).unwrap();
+        assert!(engine.index.file_id_for_path(&kt).is_some());
+        assert!(engine
+            .index
+            .android_res
+            .entries
+            .iter()
+            .any(|e| e.file == res && e.name == "hello"));
+
+        let kt_dir = std::fs::canonicalize(root.join("app/src/main/kotlin/com/ex")).unwrap();
+        let res_dir = std::fs::canonicalize(&values).unwrap();
+        std::fs::remove_dir_all(&kt_dir).unwrap();
+        std::fs::remove_dir_all(&res_dir).unwrap();
+        engine.handle_watched_files(DidChangeWatchedFilesParams {
+            changes: vec![
+                FileEvent {
+                    uri: path_to_uri(&kt_dir).unwrap(),
+                    typ: FileChangeType::DELETED,
+                },
+                FileEvent {
+                    uri: path_to_uri(&res_dir).unwrap(),
+                    typ: FileChangeType::DELETED,
+                },
+            ],
+        });
+
+        assert_eq!(engine.index.file_id_for_path(&kt), None);
+        assert!(!engine.index.android_res.entries.iter().any(|e| e.file == res));
+    }
+
+    /// #422: a watched-file CREATED event for a directory must pick up the files inside it.
+    #[test]
+    fn created_directory_watched_event_indexes_the_whole_subtree() {
+        let tmp = test_workspace();
+        let root = tmp.path();
+        let mut engine =
+            open_engine(&[root.to_path_buf()], test_opts(), ClientCapabilities::default()).unwrap();
+        let new_dir = root.join("app/src/main/kotlin/com/ex/newpkg");
+        std::fs::create_dir_all(new_dir.join("nested")).unwrap();
+        let file = new_dir.join("nested/Created.kt");
+        std::fs::write(&file, "package com.ex.newpkg\nclass Created\n").unwrap();
+        let created = std::fs::canonicalize(&new_dir).unwrap();
+
+        engine.handle_watched_files(DidChangeWatchedFilesParams {
+            changes: vec![FileEvent {
+                uri: path_to_uri(&created).unwrap(),
+                typ: FileChangeType::CREATED,
+            }],
+        });
+
+        let fid = engine
+            .index
+            .file_id_for_path(&std::fs::canonicalize(&file).unwrap())
+            .expect("a recursively created file must be indexed");
+        assert!(engine.index.name_to_decls.contains_key("Created"));
+        assert!(!engine.index.text_overlays.contains_key(&fid));
     }
 
     /// #370: `exit` without a preceding `shutdown` must fail (the CLI then exits with code 1).

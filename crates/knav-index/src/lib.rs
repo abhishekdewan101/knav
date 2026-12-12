@@ -1910,12 +1910,36 @@ impl WorkspaceIndex {
             call_arg_type_hints: Vec::new(),
             where_bound_spans: Vec::new(),
         };
-        let stored = self.files[fid.0 as usize].path.clone();
-        let stored_canon = canonicalize_best_effort(&stored);
-        self.path_to_file.remove(&canon);
-        self.path_to_file.remove(path);
-        self.path_to_file.remove(&stored);
-        self.path_to_file.remove(&stored_canon);
+        // A file can be indexed under several spellings (canonical path plus the caller's
+        // raw path, e.g. a symlinked root or a `..` segment). Drop every key that still
+        // points at the tombstone, otherwise `file_id_for_path(alias)` hands out a dead id
+        // and every query on it silently returns None (#422).
+        self.path_to_file.retain(|_, v| *v != fid);
+    }
+
+    /// Remove every indexed file under `prefix` (inclusive when `prefix` is a file).
+    ///
+    /// Watched-file notifications name a directory when a whole tree is deleted, but
+    /// `remove_file` only matches the exact path, so a subtree would stay resolvable until
+    /// restart (#422). Open buffers are deliberately kept: the client still owns the
+    /// document and `didClose` removes it once it is gone from disk.
+    pub fn remove_tree(&mut self, prefix: &Path) {
+        let canon = canonicalize_best_effort(prefix);
+        let mut victims: Vec<FileId> = self
+            .path_to_file
+            .iter()
+            .filter(|(p, _)| p.starts_with(&canon) || p.starts_with(prefix))
+            .map(|(_, fid)| *fid)
+            .collect();
+        victims.sort_unstable_by_key(|f| f.0);
+        victims.dedup();
+        for fid in victims {
+            if self.text_overlays.contains_key(&fid) {
+                continue;
+            }
+            let path = self.files[fid.0 as usize].path.clone();
+            self.remove_file(&path);
+        }
     }
 
     fn remove_file_from_tables(&mut self, fid: FileId) {
@@ -4019,6 +4043,78 @@ mod tests {
         let fresh = WorkspaceIndex::build_from_model(single_module_model(&root, &src), opts).unwrap();
         assert_table_state_eq(&incremental, &fresh);
         assert_summary_eq(&incremental, &fresh, fid);
+    }
+
+    fn test_build_opts() -> BuildOptions {
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        }
+    }
+
+    /// #422: a file indexed under an alias spelling must not leave that key pointing at the
+    /// tombstone after `remove_file`, or `file_id_for_path(alias)` returns a dead id.
+    #[test]
+    fn remove_file_drops_every_alias_path_spelling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let mut index =
+            WorkspaceIndex::build_from_model(single_module_model(&root, &src), test_build_opts())
+                .unwrap();
+
+        let file = src.join("A.kt");
+        let alias = src.join("..").join("kotlin").join("A.kt");
+        fs::write(&file, "package com.example\nclass Alias\n").unwrap();
+        let fid = index
+            .update_file(&alias, "package com.example\nclass Alias\n")
+            .unwrap();
+        assert_eq!(index.file_id_for_path(&alias), Some(fid));
+        assert_eq!(index.file_id_for_path(&file), Some(fid));
+
+        index.remove_file(&file);
+        assert_eq!(
+            index.file_id_for_path(&alias),
+            None,
+            "an alternate spelling must not resolve to the removed file's tombstone"
+        );
+        assert_eq!(index.file_id_for_path(&file), None);
+    }
+
+    /// #422: a watched-file DELETED event names a directory, so the whole subtree must leave
+    /// the index (and a file-level prefix must remove exactly that file).
+    #[test]
+    fn remove_tree_drops_every_file_under_a_deleted_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(src.join("pkg/sub")).unwrap();
+        fs::create_dir_all(src.join("keep")).unwrap();
+        let a = src.join("pkg/A.kt");
+        let b = src.join("pkg/sub/B.kt");
+        let keep = src.join("keep/C.kt");
+        for (path, name) in [(&a, "A"), (&b, "B"), (&keep, "C")] {
+            fs::write(path, format!("package com.example\nclass {name}\n")).unwrap();
+        }
+        let mut index =
+            WorkspaceIndex::build_from_model(single_module_model(&root, &src), test_build_opts())
+                .unwrap();
+        assert!(index.file_id_for_path(&a).is_some());
+        assert!(index.file_id_for_path(&b).is_some());
+        assert!(index.file_id_for_path(&keep).is_some());
+
+        index.remove_tree(&src.join("pkg"));
+        assert_eq!(index.file_id_for_path(&a), None);
+        assert_eq!(index.file_id_for_path(&b), None);
+        assert!(
+            index.file_id_for_path(&keep).is_some(),
+            "a sibling directory must survive"
+        );
+
+        index.remove_tree(&keep);
+        assert_eq!(index.file_id_for_path(&keep), None);
     }
 
     /// #409: incremental edits remove + re-insert one file's declarations, so every posting
