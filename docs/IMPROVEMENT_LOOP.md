@@ -442,3 +442,10 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
 - 2026-12-11 (iteration 50 DONE, improvements-v51): merged #357 (KMP hierarchical source sets
   preserved with depends_on + distance ranking; WORKSPACE_CACHE_VERSION 40 -> 41) and #358
   (typealias chains expand fully, cycles broken). Gate + 12/12 corpus green.
+
+- 2026-12-11 (iteration 52 DONE, improvements-v52): merged #359-#372 (organize-imports safety,
+  inlay/hover, LSP protocol round 2, named-arg resolution) and fixed an infinite loop in the
+  trailing-lambda scan (`skip_trivia` returned the same position on non-trivia tokens). Every
+  corpus repo improved (metro +0.50, arrow +0.44, coil +0.42, circuit +0.41, NIA +0.12 -> 87.83).
+  Gate + 12/12 corpus green. Baselines not yet re-recorded (the monotone re-record was aborted);
+  the ratchet passes on the old baselines anyway.
