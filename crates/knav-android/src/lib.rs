@@ -207,6 +207,12 @@ fn normalize_resource_name(name: &str) -> String {
 
 impl AndroidResourceIndex {
     pub fn build(inputs: &[(u32, Option<String>, Vec<PathBuf>)]) -> Self {
+        // Every workspace namespace, used to drop explicit `@pkg:...` references to libraries
+        // that cannot resolve to this workspace's merged resource table.
+        let workspace_namespaces: FxHashSet<&str> = inputs
+            .iter()
+            .filter_map(|(_, ns, _)| ns.as_deref())
+            .collect();
         let collected: Vec<(Vec<ResourceEntry>, Vec<ResourceReference>)> = inputs
             .par_iter()
             .map(|(mod_id, ns, res_dirs)| {
@@ -240,6 +246,11 @@ impl AndroidResourceIndex {
         });
         references.dedup_by(|a, b| {
             a.file == b.file && a.start_byte == b.start_byte && a.kind == b.kind && a.name == b.name
+        });
+        references.retain(|r| {
+            r.namespace
+                .as_deref()
+                .is_none_or(|ns| workspace_namespaces.contains(ns))
         });
 
         let mut idx = Self {
@@ -438,6 +449,12 @@ impl AndroidResourceIndex {
         text_override: Option<&str>,
     ) {
         let canon = canon_best_effort(path);
+        // Namespaces a reference may target: known resource namespaces plus this module's
+        // (a module with no resources yet still owns its manifest references).
+        let mut allowed: FxHashSet<String> = self.namespaces.clone();
+        if let Some(ns) = namespace {
+            allowed.insert(ns.to_string());
+        }
         self.entries.retain(|e| e.file != path && e.file != canon);
         self.references
             .retain(|r| r.file != path && r.file != canon);
@@ -451,6 +468,11 @@ impl AndroidResourceIndex {
                 &mut self.entries,
                 &mut new_refs,
             );
+            new_refs.retain(|r| {
+                r.namespace
+                    .as_deref()
+                    .is_none_or(|ns| allowed.contains(ns))
+            });
             self.references.extend(new_refs);
         }
         self.rebuild_maps();
@@ -1223,7 +1245,9 @@ fn parse_xml_references(
             // `\@string/foo` is an escaped literal, not a resource reference.
             let escaped = i > 0 && bytes[i - 1] == b'\\';
             if prev_ok && !escaped {
-                if let Some((end, kind, name, is_decl)) = scan_reference_token(text, i, namespace) {
+                if let Some((end, kind, name, is_decl, explicit_ns)) =
+                    scan_reference_token(text, i)
+                {
                     // Design-time attributes in the `tools:` namespace are not real resource
                     // references. When the document is malformed, fall back to resolving the
                     // attribute's prefix through the bindings on its own start tag.
@@ -1237,7 +1261,9 @@ fn parse_xml_references(
                     let (line, col) = offset_to_line_col(&line_starts, i);
                     out.push(ResourceReference {
                         module_id,
-                        namespace: namespace.map(|s| s.to_string()),
+                        // An explicit `@pkg:type/name` package is the reference's real
+                        // namespace; otherwise it belongs to the calling module.
+                        namespace: explicit_ns.or(namespace).map(|s| s.to_string()),
                         kind,
                         name,
                         file: path.to_path_buf(),
@@ -1321,12 +1347,13 @@ fn enclosing_attribute_name(text: &str, pos: usize) -> Option<&str> {
 }
 
 /// Parse one `@...` / `?...` token starting at `start`.
-/// Returns `(end_byte, kind, name, is_declaration)` for references that target this workspace.
-fn scan_reference_token(
-    text: &str,
+/// Returns `(end_byte, kind, name, is_declaration, explicit_package)`; framework references
+/// (`@android:...`) are rejected, while other explicit packages are returned so the caller
+/// can keep those that belong to a workspace namespace.
+fn scan_reference_token<'a>(
+    text: &'a str,
     start: usize,
-    namespace: Option<&str>,
-) -> Option<(usize, ResourceKind, String, bool)> {
+) -> Option<(usize, ResourceKind, String, bool, Option<&'a str>)> {
     let bytes = text.as_bytes();
     let mut j = start + 1;
     let mut is_decl = false;
@@ -1367,15 +1394,12 @@ fn scan_reference_token(
             if pkg == "android" || pkg == "*android" {
                 return None;
             }
-            if namespace != Some(pkg) {
-                return None;
-            }
         }
         if name.is_empty() {
             return None;
         }
         let kind = ResourceKind::from_r_class_name(type_name)?;
-        return Some((j, kind, name.to_string(), is_decl));
+        return Some((j, kind, name.to_string(), is_decl, package));
     }
 
     // `?attr/foo`, `?foo`, `?android:attr/foo`, `?com.example:attr/foo`
@@ -1387,15 +1411,12 @@ fn scan_reference_token(
         if pkg == "android" || pkg == "*android" {
             return None;
         }
-        if namespace != Some(pkg) {
-            return None;
-        }
     }
     let name = rest.strip_prefix("attr/").unwrap_or(rest);
     if name.is_empty() {
         return None;
     }
-    Some((j, ResourceKind::Attr, name.to_string(), false))
+    Some((j, ResourceKind::Attr, name.to_string(), false, package))
 }
 
 fn compute_line_starts(text: &str) -> Vec<usize> {

@@ -3829,7 +3829,10 @@ fn collect_android_rename_references<'a>(
             }
             Ok(candidates
                 .into_iter()
-                .filter(|r| r.namespace.as_deref() == Some(ns))
+                .filter(|r| {
+                    r.namespace.as_deref() == Some(ns)
+                        || xml_reference_targets_namespace(idx, r, kind, name, ns)
+                })
                 .collect())
         }
         None => {
@@ -3844,6 +3847,43 @@ fn collect_android_rename_references<'a>(
             Ok(candidates)
         }
     }
+}
+
+/// Whether an XML reference ultimately targets the resource namespace `namespace`.
+/// Explicit `@pkg:...` references are authoritative. Implicit ones link through the merged
+/// resource table: the caller's namespace is tried first, then the rest of the workspace.
+fn xml_reference_targets_namespace(
+    idx: &WorkspaceIndex,
+    r: &ResourceReference,
+    kind: ResourceKind,
+    name: &str,
+    namespace: &str,
+) -> bool {
+    let caller_ns = idx
+        .project
+        .module(knav_project::ModuleId(r.module_id))
+        .and_then(|m| m.namespace.as_deref());
+    if r.namespace.as_deref() != caller_ns {
+        // Explicit package (or a reference whose owner is unknown): trust what was written.
+        return r.namespace.as_deref() == Some(namespace);
+    }
+    let preferred: Vec<u32> = idx
+        .project
+        .module_search_order(knav_project::ModuleId(r.module_id))
+        .into_iter()
+        .map(|m| m.0)
+        .collect();
+    idx.android_res
+        .lookup_with_mode(
+            caller_ns,
+            kind,
+            &normalize_android_name(name),
+            &preferred,
+            false,
+        )
+        .first()
+        .and_then(|e| e.namespace.as_deref())
+        == Some(namespace)
 }
 
 /// `getIdentifier("foo", ...)` cannot be updated by rename: find a file that mentions both
@@ -4237,11 +4277,17 @@ pub fn resolve_android_xml_at(
             })?;
             (e.kind, e.name.clone(), e.namespace.clone(), e.module_id)
         };
-    // Mirror R.* resolution: stay strict only when the namespace owns indexed resources,
-    // otherwise module namespaces may be statically unknown and entries carry `None`.
-    let strict = namespace
-        .as_deref()
-        .is_some_and(|ns| idx.android_res.has_namespace(ns));
+    // XML references link through the merged resource table, not the generated R classes:
+    // try the caller's namespace first, then the global table. Stay strict only when the
+    // reference wrote an explicit package (`@pkg:type/name`), which is authoritative. An
+    // implicit reference carries its calling module's namespace, so strict lookup there
+    // would hide cross-module resources (#380).
+    let caller_ns = idx
+        .project
+        .module(knav_project::ModuleId(module_id))
+        .and_then(|m| m.namespace.as_deref());
+    let explicit_ns = namespace.as_deref().filter(|ns| Some(*ns) != caller_ns);
+    let strict = explicit_ns.is_some_and(|ns| idx.android_res.has_namespace(ns));
     let preferred: Vec<u32> = idx
         .project
         .module_search_order(knav_project::ModuleId(module_id))
@@ -4304,19 +4350,18 @@ pub fn android_resource_at_xml(
     path: &std::path::Path,
     byte: usize,
 ) -> Option<(ResourceKind, String, Option<String>)> {
-    let canon = knav_index::canonicalize_best_effort(path);
-    if let Some(r) = idx.android_res.reference_at(&canon, byte) {
-        return Some((r.kind, r.name.clone(), r.namespace.clone()));
+    // Resolve through the merged resource table so rename started from a cross-module XML
+    // reference names the declaring resource (its namespace), not the caller (#380).
+    match resolve_android_xml_at(idx, path, byte)? {
+        ResolvedTarget::AndroidResource {
+            namespace,
+            kind,
+            name,
+            is_kind: false,
+            ..
+        } => Some((kind, name, namespace)),
+        _ => None,
     }
-    idx.android_res
-        .entries
-        .iter()
-        .filter(|e| e.file == canon || e.file == path)
-        .find_map(|e| {
-            let ns = e.name_span?;
-            (ns.start_byte <= byte && byte <= ns.end_byte)
-                .then(|| (e.kind, e.name.clone(), e.namespace.clone()))
-        })
 }
 
 /// The LSP rename range + placeholder for an Android resource at `byte` in XML: the name
@@ -4330,6 +4375,14 @@ pub fn android_xml_rename_span(
     let canon = knav_index::canonicalize_best_effort(path);
     let text = idx.path_text(&canon)?;
     let starts = line_starts(&text);
+    // Keep `prepareRename` in lockstep with `rename`: both refuse a cursor that does not
+    // resolve to a concrete resource in the merged table.
+    if !matches!(
+        resolve_android_xml_at(idx, path, byte),
+        Some(ResolvedTarget::AndroidResource { is_kind: false, .. })
+    ) {
+        return None;
+    }
     if let Some(r) = idx.android_res.reference_at(&canon, byte) {
         // Keep `prepareRename` in lockstep with `plan_android_resource_rename`: never offer
         // a rename that the planner categorically rejects (file-backed kinds, ids, ...).
@@ -6352,6 +6405,127 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
             "getIdentifier occurrence missing"
         );
         assert_eq!(android_dynamic_name_usage(&idx, "app_name"), None);
+    }
+
+    /// #380: XML references link through the merged resource table, not the caller's R
+    /// class. A layout in `:app` must reach a string/attr declared only in `:lib` for
+    /// definition, references, prepareRename and rename.
+    #[test]
+    fn android_xml_reference_reaches_dependency_module_resource() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app", ":lib")"#).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/layout")).unwrap();
+        std::fs::create_dir_all(root.join("lib/src/main/res/values")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            "android { namespace = \"com.ex.app\" }\ndependencies { implementation(project(\":lib\")) }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("lib/build.gradle.kts"),
+            "android { namespace = \"com.ex.lib\" }\n",
+        )
+        .unwrap();
+        let strings = root.join("lib/src/main/res/values/strings.xml");
+        std::fs::write(
+            &strings,
+            r#"<resources><string name="lib_only">Lib</string><string name="lib_explicit">Explicit</string><attr name="lib_attr" format="color"/></resources>"#,
+        )
+        .unwrap();
+        let layout = root.join("app/src/main/res/layout/main.xml");
+        let layout_text = r#"<TextView xmlns:android="http://schemas.android.com/apk/res/android" android:text="@string/lib_only" android:hint="@com.ex.lib:string/lib_explicit" android:tag="@com.foreign:string/foreign_only" android:background="?attr/lib_attr" />"#;
+        std::fs::write(&layout, layout_text).unwrap();
+
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let string_byte = layout_text.find("lib_only").unwrap();
+        match resolve_android_xml_at(&idx, &layout, string_byte) {
+            Some(ResolvedTarget::AndroidResource {
+                namespace,
+                kind,
+                name,
+                entries,
+                ..
+            }) => {
+                assert_eq!(namespace.as_deref(), Some("com.ex.lib"));
+                assert_eq!(kind, ResourceKind::String);
+                assert_eq!(name, "lib_only");
+                assert_eq!(entries.len(), 1);
+                assert!(entries[0].file.ends_with("lib/src/main/res/values/strings.xml"));
+            }
+            other => panic!("cross-module string reference must resolve: {other:?}"),
+        }
+        let attr_byte = layout_text.find("lib_attr").unwrap();
+        match resolve_android_xml_at(&idx, &layout, attr_byte) {
+            Some(ResolvedTarget::AndroidResource {
+                namespace, kind, ..
+            }) => {
+                assert_eq!(namespace.as_deref(), Some("com.ex.lib"));
+                assert_eq!(kind, ResourceKind::Attr);
+            }
+            other => panic!("cross-module attr reference must resolve: {other:?}"),
+        }
+        // An explicit `@pkg:type/name` naming a workspace namespace is kept and resolves.
+        let explicit_byte = layout_text.find("lib_explicit").unwrap();
+        assert!(matches!(
+            resolve_android_xml_at(&idx, &layout, explicit_byte),
+            Some(ResolvedTarget::AndroidResource { namespace: Some(ref ns), .. }) if ns == "com.ex.lib"
+        ));
+        // A foreign package cannot resolve to this workspace and is not recorded.
+        assert!(
+            idx.android_res
+                .references_to(None, ResourceKind::String, "foreign_only", false)
+                .is_empty()
+        );
+
+        let refs = find_android_xml_references(&idx, &layout, string_byte, true);
+        assert!(
+            refs.iter()
+                .any(|r| r.path.ends_with("values/strings.xml") && r.is_declaration),
+            "declaration missing from references: {refs:?}"
+        );
+        assert!(
+            refs.iter()
+                .any(|r| r.path.ends_with("layout/main.xml") && !r.is_declaration),
+            "layout usage missing from references: {refs:?}"
+        );
+
+        // prepareRename and rename must agree on the resolved cross-module identity.
+        let (span, placeholder) =
+            android_xml_rename_span(&idx, &layout, string_byte).expect("prepareRename");
+        assert_eq!(placeholder, "lib_only");
+        assert_eq!(
+            &layout_text[span.start_byte as usize..span.end_byte as usize],
+            "lib_only"
+        );
+        let (kind, name, ns) =
+            android_resource_at_xml(&idx, &layout, string_byte).expect("rename target");
+        assert_eq!(kind, ResourceKind::String);
+        assert_eq!(name, "lib_only");
+        assert_eq!(ns.as_deref(), Some("com.ex.lib"));
+        let edits = plan_android_resource_rename(&idx, kind, &name, ns.as_deref(), "lib_renamed")
+            .expect("cross-module rename");
+        assert!(
+            edits
+                .iter()
+                .any(|e| e.path.ends_with("values/strings.xml") && e.new_text == "lib_renamed"),
+            "declaration not renamed: {edits:?}"
+        );
+        assert!(
+            edits
+                .iter()
+                .any(|e| e.path.ends_with("layout/main.xml") && e.new_text == "lib_renamed"),
+            "cross-module layout reference not renamed: {edits:?}"
+        );
     }
 
     fn sifid_path(idx: &WorkspaceIndex, fid: FileId) -> PathBuf {
