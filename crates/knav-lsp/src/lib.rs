@@ -831,9 +831,8 @@ impl LspEngine {
             .collect();
         files.sort();
         files.dedup();
-        for file in files {
-            self.index.android_res.remove_file(&file);
-        }
+        // One filter + one map rebuild for the whole tree, not one per file (#462).
+        self.index.android_res.remove_files(&files);
     }
 
     /// Sync one watched file, mirroring startup discovery (only `.kt`/`.java` under a

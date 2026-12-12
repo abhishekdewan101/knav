@@ -298,6 +298,8 @@ impl AndroidResourceIndex {
     }
 
     pub fn rebuild_maps(&mut self) {
+        #[cfg(test)]
+        REBUILD_MAPS_CALLS.with(|count| count.set(count.get() + 1));
         self.by_kind_name.clear();
         self.by_ns_kind_name.clear();
         self.namespaces.clear();
@@ -464,12 +466,25 @@ impl AndroidResourceIndex {
 
     /// Incrementally remove all resource entries coming from `path` (e.g. deleted XML/drawable).
     pub fn remove_file(&mut self, path: &Path) {
-        let canon = canon_best_effort(path);
+        self.remove_files(std::slice::from_ref(&path.to_path_buf()));
+    }
+
+    /// Remove every entry/reference coming from any of `paths`, filtering and rebuilding the
+    /// lookup maps once instead of once per file (deleting a resource directory used to be
+    /// O(files * entries), #462).
+    pub fn remove_files(&mut self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut targets: FxHashSet<PathBuf> = FxHashSet::default();
+        for path in paths {
+            targets.insert(path.clone());
+            targets.insert(canon_best_effort(path));
+        }
         let before = self.entries.len();
         let before_refs = self.references.len();
-        self.entries.retain(|e| e.file != path && e.file != canon);
-        self.references
-            .retain(|r| r.file != path && r.file != canon);
+        self.entries.retain(|e| !targets.contains(&e.file));
+        self.references.retain(|r| !targets.contains(&r.file));
         if self.entries.len() != before || self.references.len() != before_refs {
             self.rebuild_maps();
         }
@@ -501,10 +516,13 @@ impl AndroidResourceIndex {
         if let Some(ns) = namespace {
             allowed.insert(ns.to_string());
         }
+        let before_entries = self.entries.len();
+        let before_refs = self.references.len();
         self.entries.retain(|e| e.file != path && e.file != canon);
         self.references
             .retain(|r| r.file != path && r.file != canon);
-        if text_override.is_some() || canon.is_file() {
+        let reindexed = text_override.is_some() || canon.is_file();
+        if reindexed {
             let mut new_refs = Vec::new();
             index_single_res_file(
                 module_id,
@@ -521,8 +539,21 @@ impl AndroidResourceIndex {
             });
             self.references.extend(new_refs);
         }
-        self.rebuild_maps();
+        // A deletion of a file that was never indexed changes nothing: rebuilding every
+        // map for it is pure waste (#462).
+        if reindexed
+            || self.entries.len() != before_entries
+            || self.references.len() != before_refs
+        {
+            self.rebuild_maps();
+        }
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Number of full map rebuilds, so batch-removal tests can prove one rebuild (#462).
+    static REBUILD_MAPS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Prefix used by [`parse_layout_binding`] for `<include layout="@layout/x">` fields: the
@@ -2507,6 +2538,39 @@ mod tests {
                 .is_empty(),
             "opaque raw assets must not declare ids"
         );
+    }
+
+    /// #462: deleting a resource tree must filter and rebuild the maps once, not per file.
+    #[test]
+    fn batch_remove_rebuilds_maps_once() {
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        std::fs::create_dir_all(res.join("values")).unwrap();
+        std::fs::create_dir_all(res.join("layout")).unwrap();
+        std::fs::write(
+            res.join("values/strings.xml"),
+            "<resources><string name=\"a\">@string/b</string></resources>",
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("layout/main.xml"),
+            r#"<View xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/x"/>"#,
+        )
+        .unwrap();
+        let mut idx = AndroidResourceIndex::build(&[(0, Some("com.example".to_string()), vec![res.clone()])]);
+        assert!(!idx.is_empty());
+        REBUILD_MAPS_CALLS.with(|count| count.set(0));
+        idx.remove_files(&[
+            res.join("values/strings.xml"),
+            res.join("layout/main.xml"),
+        ]);
+        assert_eq!(
+            REBUILD_MAPS_CALLS.with(|count| count.get()),
+            1,
+            "the whole batch must rebuild once"
+        );
+        assert!(idx.is_empty());
+        assert!(idx.references.is_empty());
     }
 
     /// #460: a module whose resources come from an AAR owns a namespace but has no indexed

@@ -30,6 +30,8 @@ std::thread_local! {
     static LAYOUT_BINDING_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Number of refreshes that had to rebuild every binary map (#384).
     static SYNTHESIS_MAP_REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Number of Compose resource directories actually walked/read by synthesis (#462).
+    static COMPOSE_RESOURCE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -438,11 +440,18 @@ struct CachedModuleSynthesis {
     classes: Vec<knav_binary::BinaryClass>,
 }
 
+/// One module's scanned Compose resources, keyed by the dirs + per-file stat/overlay stamp.
+struct CachedComposeScan {
+    input_signature: u64,
+    entries: Vec<knav_android::ComposeResourceEntry>,
+}
+
 /// In-memory synthesis state carried across Android/Compose refreshes (#384).
 #[derive(Default)]
 struct SynthesisCache {
     layouts: FxHashMap<PathBuf, CachedLayoutBinding>,
     modules: FxHashMap<ModuleId, CachedModuleSynthesis>,
+    compose: FxHashMap<ModuleId, CachedComposeScan>,
     /// Signature of the last synthesized class set; binary maps are only rebuilt on change.
     classes_signature: Option<u64>,
 }
@@ -903,6 +912,54 @@ fn hash_binary_class(class: &knav_binary::BinaryClass, h: &mut impl Hasher) {
     class.value_class_underlying.as_deref().hash(h);
 }
 
+/// Cheap identity of a module's Compose resource inputs: the dirs plus every file's stat
+/// stamp (or unsaved-overlay hash). Walking/stamping is far cheaper than reading and parsing
+/// every values XML on each resource keystroke (#462).
+fn compose_resources_key(
+    dirs: &[PathBuf],
+    overlays: &FxHashMap<PathBuf, String>,
+) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    dirs.hash(&mut hasher);
+    let mut files: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in WalkDir::new(dir)
+            .follow_links(true)
+            .min_depth(1)
+            .max_depth(8)
+            .into_iter()
+            .flatten()
+        {
+            if entry.file_type().is_file() {
+                files.push(entry.path().to_path_buf());
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    for path in files {
+        path.hash(&mut hasher);
+        let canon = canonicalize_best_effort(&path);
+        match overlays.get(&canon) {
+            Some(text) => {
+                1u8.hash(&mut hasher);
+                hash_bytes(text.as_bytes()).hash(&mut hasher);
+            }
+            None => match file_stamp(&canon) {
+                Some(stamp) => {
+                    2u8.hash(&mut hasher);
+                    stamp.hash(&mut hasher);
+                }
+                None => 0u8.hash(&mut hasher),
+            },
+        }
+    }
+    hasher.finish()
+}
+
 /// Reuse a module's synthesized classes when its inputs are unchanged, otherwise cache the
 /// freshly built ones. Returns whether the cached output was reused (#384).
 fn reuse_or_store_module(
@@ -1278,30 +1335,54 @@ impl WorkspaceIndex {
                 real_res.hash(&mut hasher);
                 already_present.hash(&mut hasher);
                 if !real_res && !already_present {
-                    let integer_arrays = std::cell::RefCell::new(FxHashSet::default());
-                    let mut entries = knav_android::scan_compose_resources_with(
-                        &m.compose_resources_dirs,
-                        &|path: &Path| {
-                            let canon = canonicalize_best_effort(path);
-                            let text = path_text_overlays
-                                .get(&canon)
-                                .cloned()
-                                .or_else(|| std::fs::read_to_string(&canon).ok());
-                            if let Some(t) = &text {
-                                collect_integer_array_names(
-                                    t,
-                                    &mut integer_arrays.borrow_mut(),
-                                );
-                            }
-                            text
-                        },
-                    );
-                    // The scanner collapses integer arrays into `array`; keep them out of
-                    // the synthesized string-array surface (#433).
-                    let integer_arrays = integer_arrays.into_inner();
-                    entries.retain(|e| {
-                        !(e.kind == "array" && integer_arrays.contains(&e.name))
-                    });
+                    // Re-walking + re-reading + re-parsing every values XML on every
+                    // resource keystroke is the hot path: reuse the last scan while the
+                    // dirs and per-file stat/overlay stamps are unchanged (#462).
+                    let key = compose_resources_key(&m.compose_resources_dirs, path_text_overlays);
+                    let cached = synthesis
+                        .compose
+                        .get(&m.id)
+                        .filter(|c| c.input_signature == key)
+                        .map(|c| c.entries.clone());
+                    let entries = match cached {
+                        Some(entries) => entries,
+                        None => {
+                            #[cfg(test)]
+                            COMPOSE_RESOURCE_SCANS.with(|count| count.set(count.get() + 1));
+                            let integer_arrays = std::cell::RefCell::new(FxHashSet::default());
+                            let mut entries = knav_android::scan_compose_resources_with(
+                                &m.compose_resources_dirs,
+                                &|path: &Path| {
+                                    let canon = canonicalize_best_effort(path);
+                                    let text = path_text_overlays
+                                        .get(&canon)
+                                        .cloned()
+                                        .or_else(|| std::fs::read_to_string(&canon).ok());
+                                    if let Some(t) = &text {
+                                        collect_integer_array_names(
+                                            t,
+                                            &mut integer_arrays.borrow_mut(),
+                                        );
+                                    }
+                                    text
+                                },
+                            );
+                            // The scanner collapses integer arrays into `array`; keep them
+                            // out of the synthesized string-array surface (#433).
+                            let integer_arrays = integer_arrays.into_inner();
+                            entries.retain(|e| {
+                                !(e.kind == "array" && integer_arrays.contains(&e.name))
+                            });
+                            synthesis.compose.insert(
+                                m.id,
+                                CachedComposeScan {
+                                    input_signature: key,
+                                    entries: entries.clone(),
+                                },
+                            );
+                            entries
+                        }
+                    };
                     for entry in &entries {
                         entry.kind.hash(&mut hasher);
                         entry.name.hash(&mut hasher);
@@ -1602,6 +1683,9 @@ impl WorkspaceIndex {
         // Drop cache entries for modules that no longer exist.
         synthesis
             .modules
+            .retain(|id, _| project.modules.iter().any(|m| m.id == *id));
+        synthesis
+            .compose
             .retain(|id, _| project.modules.iter().any(|m| m.id == *id));
         self.synthesis = synthesis;
         synthesized
@@ -3096,7 +3180,7 @@ fn catalog_decl(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 struct FileStamp {
     size: u64,
     mtime_secs: u64,
@@ -3729,8 +3813,10 @@ fn synthesize_compose_res(
 ) {
     let mut by_kind: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for entry in entries {
+        // `entries` is already sorted+deduped by (kind, name), so an O(1) last-element
+        // check is enough; the old linear `contains` was O(n^2) and never fired (#462).
         let names = by_kind.entry(entry.kind.as_str()).or_default();
-        if !names.contains(&entry.name.as_str()) {
+        if names.last().is_none_or(|last| *last != entry.name.as_str()) {
             names.push(entry.name.as_str());
         }
     }
@@ -6320,6 +6406,61 @@ mod tests {
                 .collect()
         };
         assert_eq!(synthesized_fqns(&index), synthesized_fqns(&fresh));
+    }
+
+    /// #462: an unchanged refresh must reuse the scanned Compose entries instead of
+    /// re-walking/re-reading every values XML; a real edit re-scans exactly once.
+    #[test]
+    fn compose_res_scan_is_cached_until_an_input_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::write(root.join("settings.gradle.kts"), r#"include(":shared")"#).unwrap();
+        let module = root.join("shared");
+        let compose = module.join("src/commonMain/composeResources");
+        fs::create_dir_all(compose.join("values")).unwrap();
+        fs::write(
+            module.join("build.gradle.kts"),
+            r#"compose.resources { packageOfResClass = "com.example.shared.resources" }"#,
+        )
+        .unwrap();
+        let strings = compose.join("values/strings.xml");
+        fs::write(
+            &strings,
+            r#"<resources><string name="app_name">App</string></resources>"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let mut index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let scans = || COMPOSE_RESOURCE_SCANS.with(|count| count.get());
+        let after_build = scans();
+        assert!(after_build >= 1);
+        index.refresh_android_synthesis();
+        assert_eq!(
+            scans(),
+            after_build,
+            "an unchanged refresh must not re-scan Compose resources"
+        );
+
+        fs::write(
+            &strings,
+            r#"<resources><string name="app_name">App</string><string name="other_name">Other</string></resources>"#,
+        )
+        .unwrap();
+        index.refresh_android_synthesis();
+        assert_eq!(
+            scans(),
+            after_build + 1,
+            "a changed Compose file re-scans exactly once"
+        );
     }
 
     /// #344: an unsaved layout buffer feeds BOTH `android_res` and ViewBinding synthesis, so
