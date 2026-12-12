@@ -1969,6 +1969,49 @@ public class NotSub {
         );
     }
 
+    /// #429: `@JvmName` attribution is built once per file per request, not once per property
+    /// per BFS node. The counter would be 21 (one per property) without the memo.
+    #[test]
+    fn property_jvm_names_are_memoized_per_file() {
+        let mut props = String::new();
+        for i in 0..20 {
+            props.push_str(&format!("    val p{i} = {i}\n"));
+        }
+        let src = format!(
+            r#"package p
+
+class Host {{
+    @get:JvmName("alphaName")
+    val alpha = 1
+{props}}}
+
+fun probe(h: Host) = h.missingMember()
+"#
+        );
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", &src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        crate::resolve::reset_jvm_name_scan_count();
+        let target = crate::resolve::resolve_member_on_type_with_mode(
+            &idx,
+            fid,
+            &TypeExpr::parse("p.Host"),
+            "missingMember",
+            Some(0),
+            None,
+            ResolveMode::Lenient,
+            true,
+            true,
+        );
+        assert!(target.is_none(), "no member is named missingMember");
+        assert_eq!(
+            crate::resolve::jvm_name_scan_count(),
+            1,
+            "the per-file @JvmName map must be built once, not once per property"
+        );
+    }
+
     /// #129: named args on binary members/facades bind to the parameter's real overload, and the
     /// lenient fallback never jumps to an unrelated same-named member.
     #[test]

@@ -7284,6 +7284,38 @@ fn lookup_member_in_workspace_type_ex(
     include_companion: bool,
     static_only: bool,
 ) -> Option<DeclId> {
+    let mut jvm_names = JvmNameCache::default();
+    lookup_member_in_workspace_type_ex_cached(
+        idx,
+        from_file,
+        from_enclosing,
+        type_decl,
+        member_name,
+        arg_count,
+        arg_hints,
+        recv,
+        mode,
+        include_companion,
+        static_only,
+        &mut jvm_names,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lookup_member_in_workspace_type_ex_cached(
+    idx: &WorkspaceIndex,
+    from_file: FileId,
+    from_enclosing: Option<u32>,
+    type_decl: DeclId,
+    member_name: &str,
+    arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
+    recv: Option<&TypeExpr>,
+    mode: ResolveMode,
+    include_companion: bool,
+    static_only: bool,
+    jvm_names: &mut JvmNameCache,
+) -> Option<DeclId> {
     // On a type qualifier whose ROOT is an `object`/`companion object` (`Singleton.hello()`,
     // `Host.Companion.hello()`), instance members inherited from supertypes stay accessible.
     // Derive this from the root qualifier, NOT from each BFS node (a plain `class Base0` node
@@ -7382,13 +7414,13 @@ fn lookup_member_in_workspace_type_ex(
                     if let Some(rank) = accessor_props.iter().position(|p| p == &md.name) {
                         getter_matches.push(m);
                         accessor_rank.insert(m, rank as u8);
-                    } else if property_jvm_names(idx, m).iter().any(|n| n == member_name) {
+                    } else if jvm_names.names(idx, m).iter().any(|n| n == member_name) {
                         getter_matches.push(m);
                     }
                 }
             } else if is_property
                 && arg_count.map_or(true, |a| a <= 1)
-                && property_jvm_names(idx, m).iter().any(|n| n == member_name)
+                && jvm_names.names(idx, m).iter().any(|n| n == member_name)
             {
                 getter_matches.push(m);
             }
@@ -7529,7 +7561,7 @@ fn lookup_member_in_workspace_type_ex(
                 // `Host.hello()` reaches inherited instance members of `Host`'s companion
                 // (`companion object : Base0()`), just like `Host.Companion.hello()`.
                 if static_only && curr == type_decl {
-                    if let Some(best) = lookup_member_in_workspace_type_ex(
+                    if let Some(best) = lookup_member_in_workspace_type_ex_cached(
                         idx,
                         from_file,
                         from_enclosing,
@@ -7541,6 +7573,7 @@ fn lookup_member_in_workspace_type_ex(
                         mode,
                         false,
                         false,
+                        jvm_names,
                     ) {
                         // #430: fold into `best_exact` instead of returning - an exact member
                         // of the outer class (or of the companion itself) must not be
@@ -11541,6 +11574,97 @@ pub(crate) fn java_accessor_property_names(name: &str) -> Vec<String> {
         if !rest.is_empty() {
             out.push(decap(rest));
             out.push(name.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Number of per-file `@JvmName` maps built on this thread (#429).
+    static JVM_NAME_FILE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_jvm_name_scan_count() {
+    JVM_NAME_FILE_SCANS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn jvm_name_scan_count() -> usize {
+    JVM_NAME_FILE_SCANS.with(|c| c.get())
+}
+
+/// Per-request memo of `@JvmName` accessor names. Member lookup asks for the names of every
+/// property of a class once per BFS node; building the file's `DeclId -> names` map once turns
+/// that from O(properties * occurrences) into O(occurrences + properties) (#429).
+#[derive(Default)]
+struct JvmNameCache {
+    by_file: FxHashMap<FileId, FxHashMap<DeclId, Vec<String>>>,
+}
+
+impl JvmNameCache {
+    fn names(&mut self, idx: &WorkspaceIndex, decl: DeclId) -> &[String] {
+        if !self.by_file.contains_key(&decl.file) {
+            let map = file_jvm_names(idx, decl.file);
+            self.by_file.insert(decl.file, map);
+        }
+        self.by_file
+            .get(&decl.file)
+            .and_then(|m| m.get(&decl))
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+}
+
+/// Attribute every `@JvmName` annotation of `file` to its owning declaration(s) in one pass.
+/// An annotation on a primary-constructor parameter is owned by the class, so it also belongs
+/// to the property it immediately precedes.
+fn file_jvm_names(idx: &WorkspaceIndex, file: FileId) -> FxHashMap<DeclId, Vec<String>> {
+    #[cfg(test)]
+    JVM_NAME_FILE_SCANS.with(|c| c.set(c.get() + 1));
+    let f = idx.file(file);
+    let mut out: FxHashMap<DeclId, Vec<String>> = FxHashMap::default();
+    let anns = &f.summary.jvm_name_annotations;
+    if anns.is_empty() {
+        return out;
+    }
+    // DeclName occurrences sorted by position, so a constructor-owned annotation finds the
+    // declaration it precedes with a binary search instead of a full occurrence scan.
+    let mut decl_names: Vec<&knav_syntax::IdentOccurrence> = f
+        .summary
+        .occurrences
+        .iter()
+        .filter(|n| n.kind == OccKind::DeclName)
+        .collect();
+    decl_names.sort_by_key(|n| n.span.start_byte);
+    for (span, name, owner) in anns {
+        let Some(owner_idx) = *owner else { continue };
+        let owner_id = DeclId {
+            file,
+            idx: owner_idx,
+        };
+        let push = |target: DeclId, out: &mut FxHashMap<DeclId, Vec<String>>| {
+            let names = out.entry(target).or_default();
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        };
+        push(owner_id, &mut out);
+        // Constructor-owned annotation: the nearest following DeclName is the property.
+        let pos = decl_names.partition_point(|n| n.span.start_byte < span.end_byte);
+        if let Some(n) = decl_names.get(pos) {
+            if let Some(d) = f.summary.decls.iter().position(|d| d.name_span == n.span) {
+                if f.summary.decls[d].parent_idx == Some(owner_idx) {
+                    push(
+                        DeclId {
+                            file,
+                            idx: d as u32,
+                        },
+                        &mut out,
+                    );
+                }
+            }
         }
     }
     out
