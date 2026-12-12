@@ -65,9 +65,16 @@ impl CompletionCandidate {
     /// by `sortText` cannot reorder what knav already ranked.
     pub fn sort_key(&self) -> String {
         let lower = self.label.to_lowercase();
+        // Decompose the composite `match_rank * 10 + tier` so the named-argument tie-break
+        // (see `CandidateCollector::finish`) is mirrored exactly.
+        let rank = self.sort_priority / 10;
+        let tier = self.sort_priority % 10;
+        let named_group = u8::from(!self.is_named_arg());
         format!(
-            "{:03}{}{}{:05}{:05}{}{}",
-            self.sort_priority,
+            "{:02}{}{:02}{}{}{:05}{:05}{}{}",
+            rank,
+            named_group,
+            tier,
             u8::from(self.auto_import.is_some()),
             u8::from(self.is_deprecated),
             self.label.len(),
@@ -75,6 +82,12 @@ impl CompletionCandidate {
             lower,
             self.label
         )
+    }
+
+    /// A parameter offered in an argument-name slot (`callee(alpha = ...)`). Its label carries
+    /// the ` =` suffix that `finish` strips for match scoring.
+    fn is_named_arg(&self) -> bool {
+        self.kind == CompletionKind::Parameter && self.label.ends_with(" =")
     }
 }
 
@@ -414,8 +427,15 @@ impl CandidateCollector {
                 .saturating_add(item.sort_priority.min(9));
         }
         self.items.sort_by(|a, b| {
-            a.sort_priority
-                .cmp(&b.sort_priority)
+            let (a_rank, a_tier) = (a.sort_priority / 10, a.sort_priority % 10);
+            let (b_rank, b_tier) = (b.sort_priority / 10, b.sort_priority % 10);
+            a_rank
+                .cmp(&b_rank)
+                // Inside a match bucket a named-argument parameter beats everything else,
+                // including an in-scope local with the very same name (`onClick =` over the
+                // enclosing function's own `onClick`), then declaration order is preserved.
+                .then_with(|| b.is_named_arg().cmp(&a.is_named_arg()))
+                .then_with(|| a_tier.cmp(&b_tier))
                 // A candidate already in scope is closer than one that needs an import.
                 .then_with(|| a.auto_import.is_some().cmp(&b.auto_import.is_some()))
                 // Deprecated variants lose to their replacement when they match equally.
@@ -7427,6 +7447,41 @@ mod ranking_tests {
             .map(|i| i.label)
             .collect();
         assert_eq!(params, ["alpha =", "zulu =", "mid ="]);
+    }
+
+    #[test]
+    fn named_args_outrank_a_same_named_local() {
+        use knav_index::BuildOptions;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let src = "package com.app\n\nfun configure(alpha: Int, alpine: Int, zulu: Int) {}\nfun call() {\n    val alpha = 1\n    configure(alpha)\n}\n";
+        let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+        std::fs::write(&path, src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let line = 5u32;
+        let line_text = src.lines().nth(5).unwrap();
+        let col = (line_text.find("configure(").unwrap() + "configure(alpha".len()) as u32;
+        // The full ordered list: the matching named parameter first, then the in-scope local
+        // that shares `alpha`'s name (it may not outrank `alpha =`).
+        let labels: Vec<String> = complete_at(&idx, fid, src, line, col)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(labels, ["alpha =", "alpha"]);
     }
 }
 
