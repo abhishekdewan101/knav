@@ -4,27 +4,27 @@
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/newpipe",
     "modules": 4,
-    "files": 669,
-    "decls": 10124,
+    "files": 677,
+    "decls": 10162,
     "binary_classes": 17435,
     "android_resources": 59060,
-    "cold_index_ms": 1230.22,
-    "warm_index_ms": 186.89,
-    "rss_mb": 235.67,
+    "cold_index_ms": 1244.45,
+    "warm_index_ms": 175.36,
+    "rss_mb": 277.73,
     "resolution": {
       "total_occurrences": 118809,
-      "resolved_total": 100840,
-      "resolution_pct": 84.88,
-      "workspace_hits": 38426,
-      "local_hits": 20941,
-      "binary_hits": 35813,
+      "resolved_total": 100926,
+      "resolution_pct": 84.95,
+      "workspace_hits": 38465,
+      "local_hits": 20958,
+      "binary_hits": 35843,
       "android_res_hits": 5660,
       "type_refs_total": 16330,
-      "type_refs_resolved": 13533,
+      "type_refs_resolved": 13527,
       "calls_total": 9747,
-      "calls_resolved": 7670,
+      "calls_resolved": 7677,
       "member_refs_total": 33093,
-      "member_refs_resolved": 25795,
+      "member_refs_resolved": 25864,
       "top_unresolved": [
         [
           "Res",
@@ -84,7 +84,7 @@
         ],
         [
           "name",
-          120
+          117
         ],
         [
           "StreamInfo",
@@ -109,29 +109,29 @@
       ],
       "buckets": {
         "types": {
-          "total": 16186,
-          "resolved": 13389,
-          "pct": 82.72
+          "total": 16099,
+          "resolved": 13348,
+          "pct": 82.91
         },
         "calls": {
-          "total": 9687,
+          "total": 9680,
           "resolved": 7610,
-          "pct": 78.56
+          "pct": 78.62
         },
         "members": {
           "total": 33093,
-          "resolved": 25795,
-          "pct": 77.95
+          "resolved": 25864,
+          "pct": 78.16
         },
         "named_args": {
-          "total": 2388,
-          "resolved": 2076,
-          "pct": 86.93
+          "total": 2394,
+          "resolved": 2082,
+          "pct": 86.97
         },
         "refs": {
-          "total": 26343,
+          "total": 26327,
           "resolved": 23649,
-          "pct": 89.77
+          "pct": 89.83
         },
         "imports": {
           "total": 10171,
@@ -141,8 +141,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 81.54,
-        "bottleneck": 77.95,
+        "knav_score": 81.66,
+        "bottleneck": 78.16,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -243,24 +243,217 @@
         ]
       }
     },
+    "artifact_resolution": {
+      "declared": 96,
+      "resolved": 16,
+      "unresolved": [
+        "com.android.tools:desugar_jdk_libs_nio:2.1.5",
+        "com.github.TeamNewPipe:nanojson:e9d656ddb49a412a5a0a5d5ef20ca7ef09549996",
+        "com.github.TeamNewPipe:NewPipeExtractor:v0.27.1",
+        "com.github.TeamNewPipe:NoNonsense-FilePicker:5.0.0",
+        "com.puppycrawl.tools:checkstyle:13.8.0",
+        "com.android.tools.studio.leakcanary:leakcanary:1.1.0",
+        "com.pinterest.ktlint:ktlint-cli:1.8.0",
+        "androidx.cardview:cardview:1.0.0",
+        "androidx.constraintlayout:constraintlayout:2.2.2",
+        "androidx.documentfile:documentfile:1.1.0",
+        "androidx.fragment:fragment-ktx:1.9.1",
+        "androidx.lifecycle:lifecycle-livedata-ktx:2.11.0",
+        "androidx.localbroadcastmanager:localbroadcastmanager:1.1.0",
+        "androidx.media:media:1.7.1",
+        "androidx.preference:preference:1.2.1",
+        "androidx.recyclerview:recyclerview:1.4.0",
+        "androidx.room3:room3-runtime:3.0.3",
+        "androidx.room3:room3-rxjava3:3.0.3",
+        "androidx.sqlite:sqlite-bundled:2.7.1",
+        "androidx.room3:room3-compiler:3.0.3",
+        "androidx.swiperefreshlayout:swiperefreshlayout:1.2.0",
+        "androidx.viewpager2:viewpager2:1.1.0",
+        "androidx.work:work-runtime:2.11.2",
+        "androidx.work:work-rxjava3:2.11.2",
+        "com.google.android.material:material:1.11.0",
+        "androidx.webkit:webkit:1.15.0",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-rx3:1.11.0",
+        "com.github.livefront:bridge:v2.0.2",
+        "com.evernote:android-state:1.4.1",
+        "com.evernote:android-state-processor:1.4.1",
+        "com.squareup.okhttp3:okhttp-brotli:5.5.1",
+        "com.google.android.exoplayer:exoplayer-core:2.19.1",
+        "com.google.android.exoplayer:exoplayer-dash:2.19.1",
+        "com.google.android.exoplayer:exoplayer-database:2.19.1",
+        "com.google.android.exoplayer:exoplayer-datasource:2.19.1",
+        "com.google.android.exoplayer:exoplayer-hls:2.19.1",
+        "com.google.android.exoplayer:extension-mediasession:2.19.1",
+        "com.google.android.exoplayer:exoplayer-smoothstreaming:2.19.1",
+        "com.google.android.exoplayer:exoplayer-ui:2.19.1",
+        "com.github.lisawray.groupie:groupie:2.10.1",
+        "com.github.lisawray.groupie:groupie-viewbinding:2.10.1",
+        "io.coil-kt.coil3:coil-network-okhttp:3.6.3",
+        "io.noties.markwon:core:4.6.2",
+        "io.noties.markwon:linkify:4.6.2",
+        "ch.acra:acra-core:5.14.2",
+        "com.google.auto.service:auto-service-annotations:1.1.1",
+        "dev.zacsweers.autoservice:auto-service-ksp:1.2.0",
+        "com.jakewharton:process-phoenix:3.0.0",
+        "io.reactivex.rxjava3:rxjava:3.1.12",
+        "io.reactivex.rxjava3:rxandroid:3.0.2",
+        "com.jakewharton.rxbinding4:rxbinding:4.0.0",
+        "org.ocpsoft.prettytime:prettytime:5.0.8.Final",
+        "com.squareup.leakcanary:leakcanary-object-watcher-android:2.14",
+        "com.squareup.leakcanary:plumber-android:2.14",
+        "com.squareup.leakcanary:leakcanary-android-core:2.14",
+        "com.facebook.stetho:stetho:1.6.0",
+        "com.facebook.stetho:stetho-okhttp3:1.6.0",
+        "org.mockito:mockito-core:5.24.0",
+        "androidx.test.ext:junit:1.3.0",
+        "androidx.test:runner:1.7.0",
+        "androidx.room3:room3-testing:3.0.3",
+        "org.assertj:assertj-core:3.27.7",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0",
+        "org.jetbrains.compose.ui:ui-tooling-preview:1.12.2",
+        "org.jetbrains.compose.material3:material3:1.11.0-alpha07",
+        "org.jetbrains.compose.components:components-resources:1.12.2",
+        "org.jetbrains.androidx.navigation3:navigation3-ui:1.1.2",
+        "org.jetbrains.androidx.lifecycle:lifecycle-viewmodel-navigation3:2.11.0",
+        "io.insert-koin:koin-compose-navigation3:4.2.2",
+        "io.insert-koin:koin-compose-viewmodel:4.2.2",
+        "io.insert-koin:koin-annotations:4.2.2",
+        "com.russhwolf:multiplatform-settings:1.3.0",
+        "co.touchlab:kermit:2.2.0",
+        "org.jetbrains.compose.ui:ui-test:1.12.2",
+        "com.russhwolf:multiplatform-settings-test:1.3.0",
+        "androidx.browser:browser:1.10.0",
+        "androidx.compose.ui:ui-test-manifest:1.13.0",
+        "androidx.compose.ui:ui-test-junit4-android:1.13.0",
+        "androidx.test.espresso:espresso-core:3.7.0",
+        "org.jetbrains.compose.ui:ui-tooling:1.12.2"
+      ],
+      "roots": [
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1",
+          "declared": 96,
+          "resolved": 16,
+          "unresolved": [
+            "com.android.tools:desugar_jdk_libs_nio:2.1.5",
+            "com.github.TeamNewPipe:nanojson:e9d656ddb49a412a5a0a5d5ef20ca7ef09549996",
+            "com.github.TeamNewPipe:NewPipeExtractor:v0.27.1",
+            "com.github.TeamNewPipe:NoNonsense-FilePicker:5.0.0",
+            "com.puppycrawl.tools:checkstyle:13.8.0",
+            "com.android.tools.studio.leakcanary:leakcanary:1.1.0",
+            "com.pinterest.ktlint:ktlint-cli:1.8.0",
+            "androidx.cardview:cardview:1.0.0",
+            "androidx.constraintlayout:constraintlayout:2.2.2",
+            "androidx.documentfile:documentfile:1.1.0",
+            "androidx.fragment:fragment-ktx:1.9.1",
+            "androidx.lifecycle:lifecycle-livedata-ktx:2.11.0",
+            "androidx.localbroadcastmanager:localbroadcastmanager:1.1.0",
+            "androidx.media:media:1.7.1",
+            "androidx.preference:preference:1.2.1",
+            "androidx.recyclerview:recyclerview:1.4.0",
+            "androidx.room3:room3-runtime:3.0.3",
+            "androidx.room3:room3-rxjava3:3.0.3",
+            "androidx.sqlite:sqlite-bundled:2.7.1",
+            "androidx.room3:room3-compiler:3.0.3",
+            "androidx.swiperefreshlayout:swiperefreshlayout:1.2.0",
+            "androidx.viewpager2:viewpager2:1.1.0",
+            "androidx.work:work-runtime:2.11.2",
+            "androidx.work:work-rxjava3:2.11.2",
+            "com.google.android.material:material:1.11.0",
+            "androidx.webkit:webkit:1.15.0",
+            "org.jetbrains.kotlinx:kotlinx-coroutines-rx3:1.11.0",
+            "com.github.livefront:bridge:v2.0.2",
+            "com.evernote:android-state:1.4.1",
+            "com.evernote:android-state-processor:1.4.1",
+            "com.squareup.okhttp3:okhttp-brotli:5.5.1",
+            "com.google.android.exoplayer:exoplayer-core:2.19.1",
+            "com.google.android.exoplayer:exoplayer-dash:2.19.1",
+            "com.google.android.exoplayer:exoplayer-database:2.19.1",
+            "com.google.android.exoplayer:exoplayer-datasource:2.19.1",
+            "com.google.android.exoplayer:exoplayer-hls:2.19.1",
+            "com.google.android.exoplayer:extension-mediasession:2.19.1",
+            "com.google.android.exoplayer:exoplayer-smoothstreaming:2.19.1",
+            "com.google.android.exoplayer:exoplayer-ui:2.19.1",
+            "com.github.lisawray.groupie:groupie:2.10.1",
+            "com.github.lisawray.groupie:groupie-viewbinding:2.10.1",
+            "io.coil-kt.coil3:coil-network-okhttp:3.6.3",
+            "io.noties.markwon:core:4.6.2",
+            "io.noties.markwon:linkify:4.6.2",
+            "ch.acra:acra-core:5.14.2",
+            "com.google.auto.service:auto-service-annotations:1.1.1",
+            "dev.zacsweers.autoservice:auto-service-ksp:1.2.0",
+            "com.jakewharton:process-phoenix:3.0.0",
+            "io.reactivex.rxjava3:rxjava:3.1.12",
+            "io.reactivex.rxjava3:rxandroid:3.0.2",
+            "com.jakewharton.rxbinding4:rxbinding:4.0.0",
+            "org.ocpsoft.prettytime:prettytime:5.0.8.Final",
+            "com.squareup.leakcanary:leakcanary-object-watcher-android:2.14",
+            "com.squareup.leakcanary:plumber-android:2.14",
+            "com.squareup.leakcanary:leakcanary-android-core:2.14",
+            "com.facebook.stetho:stetho:1.6.0",
+            "com.facebook.stetho:stetho-okhttp3:1.6.0",
+            "org.mockito:mockito-core:5.24.0",
+            "androidx.test.ext:junit:1.3.0",
+            "androidx.test:runner:1.7.0",
+            "androidx.room3:room3-testing:3.0.3",
+            "org.assertj:assertj-core:3.27.7",
+            "org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0",
+            "org.jetbrains.compose.ui:ui-tooling-preview:1.12.2",
+            "org.jetbrains.compose.material3:material3:1.11.0-alpha07",
+            "org.jetbrains.compose.components:components-resources:1.12.2",
+            "org.jetbrains.androidx.navigation3:navigation3-ui:1.1.2",
+            "org.jetbrains.androidx.lifecycle:lifecycle-viewmodel-navigation3:2.11.0",
+            "io.insert-koin:koin-compose-navigation3:4.2.2",
+            "io.insert-koin:koin-compose-viewmodel:4.2.2",
+            "io.insert-koin:koin-annotations:4.2.2",
+            "com.russhwolf:multiplatform-settings:1.3.0",
+            "co.touchlab:kermit:2.2.0",
+            "org.jetbrains.compose.ui:ui-test:1.12.2",
+            "com.russhwolf:multiplatform-settings-test:1.3.0",
+            "androidx.browser:browser:1.10.0",
+            "androidx.compose.ui:ui-test-manifest:1.13.0",
+            "androidx.compose.ui:ui-test-junit4-android:1.13.0",
+            "androidx.test.espresso:espresso-core:3.7.0",
+            "org.jetbrains.compose.ui:ui-tooling:1.12.2"
+          ]
+        }
+      ],
+      "scanned_roots": [
+        {
+          "name": "android_sdk",
+          "path": "/Users/adewan/Library/Android/sdk"
+        },
+        {
+          "name": "jdk",
+          "path": "/opt/homebrew/Cellar/openjdk@17/17.0.21.1/libexec/openjdk.jdk/Contents/Home"
+        },
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1"
+        },
+        {
+          "name": "gradle_home",
+          "path": "/Users/adewan/.gradle"
+        }
+      ]
+    },
     "completion": {
       "queries": 400,
-      "top1_hits": 351,
-      "top5_hits": 353,
-      "any_hits": 353,
-      "top1_pct": 87.75,
-      "top5_pct": 88.25,
-      "any_pct": 88.25,
-      "mrr": 0.88,
+      "top1_hits": 355,
+      "top5_hits": 355,
+      "any_hits": 355,
+      "top1_pct": 88.75,
+      "top5_pct": 88.75,
+      "any_pct": 88.75,
+      "mrr": 0.888,
       "latency": {
         "count": 400,
-        "p50_ms": 0.261,
-        "p95_ms": 0.665,
-        "p99_ms": 1.159,
-        "max_ms": 5.755
+        "p50_ms": 0.276,
+        "p95_ms": 0.734,
+        "p99_ms": 1.506,
+        "max_ms": 5.838
       },
       "sample_misses": [
-        "SimpleRef:smallestScreenWidthDp (prefix=sma)",
         "MemberAccess:text (prefix=te)",
         "MemberAccess:name (prefix=na)",
         "MemberCall:getVideoStreams (prefix=get)",
@@ -269,55 +462,64 @@
         "MemberCall:getDislikeCount (prefix=get)",
         "Call:requireActivity (prefix=req)",
         "MemberCall:isHeartedByUploader (prefix=isH)",
-        "MemberCall:getItemsList (prefix=get)",
         "MemberCall:getInstance (prefix=get)",
         "MemberCall:getApplicationContext (prefix=get)",
         "SimpleRef:itemView (prefix=ite)",
         "Call:listenerAction (prefix=lis)",
-        "MemberCall:getDefaultSharedPreferences (prefix=get)"
-      ]
+        "MemberCall:getDefaultSharedPreferences (prefix=get)",
+        "MemberCall:takeIf (prefix=tak)",
+        "MemberCall:inflate (prefix=inf)"
+      ],
+      "rank_histogram": [
+        355,
+        0,
+        0,
+        0,
+        0
+      ],
+      "sample_rank_misses": []
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.062,
-      "p95_ms": 0.741,
-      "p99_ms": 1.544,
-      "max_ms": 17.023
+      "p50_ms": 0.059,
+      "p95_ms": 0.923,
+      "p99_ms": 1.91,
+      "max_ms": 18.203
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.319,
-      "p95_ms": 5.45,
-      "p99_ms": 94.714,
-      "max_ms": 488.912
+      "p50_ms": 0.317,
+      "p95_ms": 5.992,
+      "p99_ms": 97.792,
+      "max_ms": 515.166
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.014,
-      "p95_ms": 0.209,
-      "p99_ms": 0.727,
-      "max_ms": 17.135
+      "p50_ms": 0.022,
+      "p95_ms": 0.246,
+      "p99_ms": 0.882,
+      "max_ms": 18.146
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.414,
-      "p95_ms": 0.645,
-      "p99_ms": 0.76,
-      "max_ms": 1.043
+      "p50_ms": 0.425,
+      "p95_ms": 0.697,
+      "p99_ms": 0.87,
+      "max_ms": 0.926
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.016,
-      "p95_ms": 0.084,
-      "p99_ms": 0.151,
-      "max_ms": 0.165
+      "p50_ms": 0.018,
+      "p95_ms": 0.101,
+      "p99_ms": 0.172,
+      "max_ms": 0.178
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.787,
-      "p95_ms": 4.395,
-      "p99_ms": 7.458,
-      "max_ms": 15.85
+      "p50_ms": 0.466,
+      "p95_ms": 2.93,
+      "p99_ms": 5.116,
+      "max_ms": 10.791
     },
     "invariants": {
       "invariants": [
@@ -343,15 +545,15 @@
         },
         {
           "id": "I3_rename_contract",
-          "passed": 20,
-          "total": 20,
+          "passed": 19,
+          "total": 19,
           "failures": [],
           "notes": []
         },
         {
           "id": "I4_negative_control",
-          "passed": 48,
-          "total": 48,
+          "passed": 47,
+          "total": 47,
           "failures": [],
           "notes": []
         },
