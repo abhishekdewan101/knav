@@ -1177,7 +1177,7 @@ fn find_scoped_artifact(
                 let fname = f.file_name().to_string_lossy().to_string();
                 if fname.ends_with("-sources.jar") && !fname.contains("-samples-sources.jar") {
                     sources = Some(f.path());
-                } else if fname.ends_with(".jar") && !is_auxiliary_jar(&fname) {
+                } else if fname.ends_with(".jar") && !is_auxiliary_jar(&fname, &f.path()) {
                     let exact = fname == format!("{artifact}-{ver}.jar");
                     let replace = match &bin {
                         None => true,
@@ -1930,16 +1930,24 @@ fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-fn is_auxiliary_jar(fname: &str) -> bool {
-    fname.ends_with("-sources.jar")
+fn is_auxiliary_jar(fname: &str, path: &Path) -> bool {
+    if fname.ends_with("-sources.jar")
         || fname.ends_with("-samples-sources.jar")
         || fname.ends_with("-javadoc.jar")
         || fname.ends_with("-lint.jar")
         || fname.ends_with("-api.jar")
         || fname.contains("-kotlin-tooling-metadata")
-        || fname.ends_with("-metadata.jar")
-        || fname.contains("-metadata-")
         || fname.ends_with("-all.jar")
+    {
+        return true;
+    }
+    // KMP publishes metadata-only `<artifact>-metadata-<version>.jar`, but real bytecode JARs
+    // carry the same marker (`tensorflow-lite-metadata-0.2.0.jar`, `kotlinx-metadata-jvm-0.9.0.jar`).
+    // Only classify an ambiguous name as auxiliary when the archive really has no bytecode.
+    if fname.ends_with("-metadata.jar") || fname.contains("-metadata-") {
+        return !archive_has_bytecode(path);
+    }
+    false
 }
 
 /// Lightweight ZIP central-directory check (zero decompression) ensuring an `.aar`
@@ -2095,7 +2103,7 @@ fn find_maven_artifact_files(
             }
             continue;
         }
-        if is_auxiliary_jar(&fname) || !archive_has_bytecode(&path) {
+        if is_auxiliary_jar(&fname, &path) || !archive_has_bytecode(&path) {
             continue;
         }
         let is_aar = fname.ends_with(".aar");
@@ -2153,7 +2161,7 @@ fn find_artifact_files(
                 let path = f.path();
                 if fname.ends_with("-sources.jar") && !fname.contains("-samples-sources.jar") {
                     sources = Some(path);
-                } else if is_auxiliary_jar(&fname) {
+                } else if is_auxiliary_jar(&fname, &path) {
                     continue;
                 } else if fname.ends_with(".aar") {
                     if archive_has_bytecode(&path) {
@@ -2400,6 +2408,37 @@ mod tests {
             libs.iter()
                 .any(|l| l.coordinates.as_deref() == Some("io.ktor:ktor-client-core-jvm:3.6.1"))
         );
+    }
+
+    #[test]
+    fn metadata_named_jar_with_bytecode_is_not_auxiliary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_zip(
+            &root.join(
+                "org.tensorflow/tensorflow-lite-metadata/0.2.0/h1/tensorflow-lite-metadata-0.2.0.jar",
+            ),
+            &[(
+                "org/tensorflow/lite/metadata/Metadata.class",
+                b"\xCA\xFE\xBA\xBE",
+            )],
+        );
+        let mut by_ga = FxHashMap::default();
+        by_ga.insert(
+            (
+                "org.tensorflow".to_string(),
+                "tensorflow-lite-metadata".to_string(),
+            ),
+            (Some("0.2.0".to_string()), false),
+        );
+        let mut seen = FxHashSet::default();
+        let libs =
+            resolve_cached_libraries_in(&by_ga, root, None, &mut seen, &mut FxHashMap::default());
+        assert_eq!(libs.len(), 1, "{libs:?}");
+        assert!(libs[0]
+            .jar_path
+            .to_string_lossy()
+            .ends_with("tensorflow-lite-metadata-0.2.0.jar"));
     }
 
     #[test]
