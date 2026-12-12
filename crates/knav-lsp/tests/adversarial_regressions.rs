@@ -12611,3 +12611,295 @@ fn untitled_document_serves_folding_ranges_and_inlay_hints() {
         "expected an inferred Int hint for `val n = x`: {hints:?}"
     );
 }
+
+/// #419(a): `@Deprecated` declarations must carry `SymbolTag::DEPRECATED` (and the legacy
+/// `deprecated` flag) on every symbol surface, not just semantic tokens.
+#[test]
+#[allow(deprecated)]
+fn deprecated_declarations_emit_symbol_tags_in_every_symbol_surface() {
+    fn nested_tags(syms: &[DocumentSymbol], name: &str) -> Option<(Option<Vec<SymbolTag>>, Option<bool>)> {
+        for s in syms {
+            if s.name == name {
+                return Some((s.tags.clone(), s.deprecated));
+            }
+            if let Some(children) = &s.children {
+                if let Some(found) = nested_tags(children, name) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/p");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = "package p\n\n@Deprecated(\"old\")\nfun oldFun() {}\n\n@Deprecated(\"old\")\nclass OldType\n\nfun use() { oldFun() }\n";
+    let path = kt.join("Dep.kt");
+    std::fs::write(&path, src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&std::fs::canonicalize(&path).unwrap()).unwrap();
+
+    // documentSymbol (hierarchical)
+    engine.set_client_capabilities(ClientCapabilities {
+        text_document: Some(TextDocumentClientCapabilities {
+            document_symbol: Some(DocumentSymbolClientCapabilities {
+                hierarchical_document_symbol_support: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let doc_syms = match engine
+        .handle_document_symbol(DocumentSymbolParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("document symbols")
+    {
+        DocumentSymbolResponse::Nested(syms) => syms,
+        other => panic!("expected nested document symbols, got {other:?}"),
+    };
+    let (tags, deprecated) = nested_tags(&doc_syms, "oldFun").expect("oldFun document symbol");
+    assert_eq!(tags, Some(vec![SymbolTag::DEPRECATED]), "documentSymbol tags");
+    assert_eq!(deprecated, Some(true), "documentSymbol legacy deprecated flag");
+
+    // workspace/symbol
+    let ws = match engine
+        .handle_workspace_symbol(WorkspaceSymbolParams {
+            query: "oldFun".to_string(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("workspace symbols")
+    {
+        WorkspaceSymbolResponse::Flat(list) => list,
+        other => panic!("expected flat workspace symbols, got {other:?}"),
+    };
+    let ws_old = ws.iter().find(|s| s.name == "oldFun").expect("oldFun workspace symbol");
+    assert_eq!(ws_old.tags, Some(vec![SymbolTag::DEPRECATED]), "workspace/symbol tags");
+    assert_eq!(ws_old.deprecated, Some(true), "workspace/symbol legacy flag");
+
+    // call hierarchy
+    let (line, col) = pos_in(src, "fun oldFun", "oldFun");
+    let call_item = engine
+        .handle_prepare_call_hierarchy(CallHierarchyPrepareParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(line, col),
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .expect("call hierarchy")
+        .remove(0);
+    assert_eq!(call_item.tags, Some(vec![SymbolTag::DEPRECATED]), "call hierarchy tags");
+
+    // type hierarchy
+    let (line, col) = pos_in(src, "class OldType", "OldType");
+    let type_item = engine
+        .handle_prepare_type_hierarchy(TypeHierarchyPrepareParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position: Position::new(line, col),
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .expect("type hierarchy")
+        .remove(0);
+    assert_eq!(type_item.tags, Some(SymbolTag::DEPRECATED), "type hierarchy tags");
+}
+
+/// #419(b): untitled buffers must serve document symbols and semantic tokens too.
+#[test]
+fn untitled_document_serves_document_symbols_and_semantic_tokens() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/p")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri: Uri = "untitled:Untitled-419".parse().unwrap();
+    let text = "package p\n\nclass Box {\n    fun f(x: Int): Int = x\n}\n";
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "kotlin".to_string(),
+            version: 1,
+            text: text.to_string(),
+        },
+    });
+
+    let syms = engine
+        .handle_document_symbol(DocumentSymbolParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("document symbols for an untitled buffer");
+    let names: Vec<String> = match syms {
+        DocumentSymbolResponse::Nested(s) => s.into_iter().map(|s| s.name).collect(),
+        DocumentSymbolResponse::Flat(s) => s.into_iter().map(|s| s.name).collect(),
+    };
+    assert!(names.contains(&"Box".to_string()), "missing Box: {names:?}");
+
+    let tokens = engine
+        .handle_semantic_tokens_full(SemanticTokensParams {
+            text_document: TextDocumentIdentifier { uri },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("semantic tokens for an untitled buffer");
+    let SemanticTokensResult::Tokens(tokens) = tokens else {
+        panic!("expected full semantic tokens")
+    };
+    assert!(!tokens.data.is_empty(), "untitled buffer produced no semantic tokens");
+}
+
+/// #419(c): snippet placeholders must be stripped when the client does not advertise
+/// `snippetSupport`, and code actions must fall back to `Command` without literal support.
+#[test]
+fn completion_and_code_actions_respect_unadvertised_client_capabilities() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/p");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = "package p\nfun greet(name: String) {}\nfun call() { gre }\n";
+    let path = kt.join("Main.kt");
+    std::fs::write(&path, src).unwrap();
+    let other = kt.join("Other.kt");
+    std::fs::write(&other, "package other\nclass SpecialRepo\n").unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&std::fs::canonicalize(&path).unwrap()).unwrap();
+    let (line, col) = pos_in(src, "fun call() { gre }", "gre");
+    let completion_at = |engine: &mut LspEngine| {
+        let CompletionResponse::List(list) = engine
+            .handle_completion(CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(line, col + 3),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .expect("completion")
+        else {
+            panic!("expected a completion list")
+        };
+        list.items
+            .into_iter()
+            .find(|i| i.label == "greet")
+            .expect("greet completion")
+    };
+
+    // No snippetSupport advertised: plain text with the `$0` placeholder removed.
+    let item = completion_at(&mut engine);
+    assert_eq!(item.insert_text_format, Some(InsertTextFormat::PLAIN_TEXT));
+    assert_eq!(item.insert_text.as_deref(), Some("greet()"));
+
+    // snippetSupport advertised: keep the snippet.
+    engine.set_client_capabilities(ClientCapabilities {
+        text_document: Some(TextDocumentClientCapabilities {
+            completion: Some(CompletionClientCapabilities {
+                completion_item: Some(CompletionItemCapability {
+                    snippet_support: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let item = completion_at(&mut engine);
+    assert_eq!(item.insert_text_format, Some(InsertTextFormat::SNIPPET));
+    assert_eq!(item.insert_text.as_deref(), Some("greet($0)"));
+
+    // Code action: without literal support the response must be `Command`, not `CodeAction`.
+    let ca_src = "package p\nfun demo() { val r: SpecialRepo? = null }\n";
+    std::fs::write(&path, ca_src).unwrap();
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier { uri: uri.clone(), version: 2 },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: ca_src.to_string(),
+        }],
+    });
+    let (line, col) = pos_in(ca_src, "SpecialRepo", "SpecialRepo");
+    let actions = engine
+        .handle_code_action(CodeActionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(Position::new(line, col), Position::new(line, col)),
+            context: CodeActionContext::default(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("code actions");
+    assert!(
+        actions.iter().any(|a| matches!(a, CodeActionOrCommand::Command(c) if c.title.contains("SpecialRepo"))),
+        "expected a Command fallback without codeActionLiteralSupport: {actions:?}"
+    );
+
+    // With literal support the same suggestion is a structured CodeAction.
+    engine.set_client_capabilities(ClientCapabilities {
+        text_document: Some(TextDocumentClientCapabilities {
+            code_action: Some(CodeActionClientCapabilities {
+                code_action_literal_support: Some(CodeActionLiteralSupport {
+                    code_action_kind: CodeActionKindLiteralSupport {
+                        value_set: vec!["quickfix".to_string()],
+                    },
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let actions = engine
+        .handle_code_action(CodeActionParams {
+            text_document: TextDocumentIdentifier { uri },
+            range: Range::new(Position::new(line, col), Position::new(line, col)),
+            context: CodeActionContext::default(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("code actions");
+    assert!(
+        actions.iter().any(|a| matches!(a, CodeActionOrCommand::CodeAction(c) if c.title.contains("SpecialRepo"))),
+        "expected a literal CodeAction with literal support: {actions:?}"
+    );
+}

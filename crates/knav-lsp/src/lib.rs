@@ -167,6 +167,27 @@ impl LspEngine {
         )
     }
 
+    /// Whether the client accepts snippet completion items (#419).
+    fn snippet_support(&self) -> bool {
+        self.client_capabilities
+            .text_document
+            .as_ref()
+            .and_then(|t| t.completion.as_ref())
+            .and_then(|c| c.completion_item.as_ref())
+            .and_then(|c| c.snippet_support)
+            .unwrap_or(false)
+    }
+
+    /// Whether the client can deserialize structured `CodeAction` literals (#419).
+    fn code_action_literal_support(&self) -> bool {
+        self.client_capabilities
+            .text_document
+            .as_ref()
+            .and_then(|t| t.code_action.as_ref())
+            .and_then(|c| c.code_action_literal_support.as_ref())
+            .is_some()
+    }
+
     /// Build the `client/registerCapability` request for watched-file notifications.
     ///
     /// `workspace/didChangeWatchedFiles` has no static server capability in LSP: a client
@@ -901,7 +922,9 @@ impl LspEngine {
         &mut self,
         params: DocumentSymbolParams,
     ) -> Option<DocumentSymbolResponse> {
-        let fid = self.resolve_file_id(&params.text_document.uri)?;
+        let fid = self
+            .resolve_file_id(&params.text_document.uri)
+            .or_else(|| self.sync_non_file_document(&params.text_document.uri))?;
         let f = self.index.get_file(fid)?;
         let syms = build_doc_symbols_linear(self, fid, &f.summary.decls);
         // LSP 3.17 only permits `DocumentSymbol[]` when the client advertises
@@ -949,8 +972,8 @@ impl LspEngine {
                 Some(SymbolInformation {
                     name: d.name.clone(),
                     kind: decl_kind_to_lsp(d.kind),
-                    tags: None,
-                    deprecated: None,
+                    tags: deprecated_tags(d.modifiers.is_deprecated),
+                    deprecated: deprecated_flag(d.modifiers.is_deprecated),
                     location: Location {
                         uri: path_to_uri(&f.path)?,
                         range: self.span_to_lsp_range_cached(did.file, d.name_span, &mut cache),
@@ -1223,7 +1246,11 @@ impl LspEngine {
 
         Some(CompletionResponse::List(CompletionList {
             is_incomplete: result.is_incomplete,
-            items: completion_items(result, self.completion_documentation_kind()),
+            items: completion_items(
+                result,
+                self.completion_documentation_kind(),
+                self.snippet_support(),
+            ),
         }))
     }
 
@@ -1335,6 +1362,7 @@ impl LspEngine {
             SuggestionKind::SourceOrganizeImports => CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
         };
 
+        let literal_support = self.code_action_literal_support();
         let actions: Vec<CodeActionOrCommand> = suggestions
             .into_iter()
             .filter(|sug| {
@@ -1366,16 +1394,27 @@ impl LspEngine {
                     .collect();
                 let mut changes = HashMap::new();
                 changes.insert(uri.clone(), edits);
-                CodeActionOrCommand::CodeAction(CodeAction {
-                    title: sug.title,
-                    kind: Some(kind_of(sug.kind)),
-                    edit: Some(WorkspaceEdit {
-                        changes: Some(changes),
-                        ..Default::default()
-                    }),
-                    is_preferred: Some(sug.is_preferred),
+                let edit = WorkspaceEdit {
+                    changes: Some(changes),
                     ..Default::default()
-                })
+                };
+                if literal_support {
+                    CodeActionOrCommand::CodeAction(CodeAction {
+                        title: sug.title,
+                        kind: Some(kind_of(sug.kind)),
+                        edit: Some(edit),
+                        is_preferred: Some(sug.is_preferred),
+                        ..Default::default()
+                    })
+                } else {
+                    // Clients without `codeActionLiteralSupport` cannot deserialize a
+                    // structured CodeAction; send the equivalent Command (#419).
+                    CodeActionOrCommand::Command(Command {
+                        title: sug.title,
+                        command: "knav.applyWorkspaceEdit".to_string(),
+                        arguments: Some(vec![serde_json::to_value(edit).unwrap_or_default()]),
+                    })
+                }
             })
             .collect();
 
@@ -1402,7 +1441,9 @@ impl LspEngine {
         &mut self,
         params: SemanticTokensParams,
     ) -> Option<SemanticTokensResult> {
-        let fid = self.resolve_file_id(&params.text_document.uri)?;
+        let fid = self
+            .resolve_file_id(&params.text_document.uri)
+            .or_else(|| self.sync_non_file_document(&params.text_document.uri))?;
         let spans = collect_semantic_tokens(&self.index, fid);
         let line_idx = self.line_index_for(fid);
         Some(SemanticTokensResult::Tokens(SemanticTokens {
@@ -1418,7 +1459,9 @@ impl LspEngine {
         &mut self,
         params: SemanticTokensRangeParams,
     ) -> Option<SemanticTokensRangeResult> {
-        let fid = self.resolve_file_id(&params.text_document.uri)?;
+        let fid = self
+            .resolve_file_id(&params.text_document.uri)
+            .or_else(|| self.sync_non_file_document(&params.text_document.uri))?;
         let spans = collect_semantic_tokens(&self.index, fid);
         let line_idx = self.line_index_for(fid);
         let (start_line, start_col) = range_pos_to_utf8(line_idx.as_ref(), params.range.start);
@@ -1655,7 +1698,7 @@ impl LspEngine {
         Some(CallHierarchyItem {
             name: d.name.clone(),
             kind: decl_kind_to_lsp(d.kind),
-            tags: None,
+            tags: deprecated_tags(d.modifiers.is_deprecated),
             detail: mod_path,
             uri: path_to_uri(&f.path)?,
             range: self.span_to_lsp_range_cached(did.file, d.full_span, cache),
@@ -1679,7 +1722,7 @@ impl LspEngine {
         Some(TypeHierarchyItem {
             name: d.name.clone(),
             kind: decl_kind_to_lsp(d.kind),
-            tags: None,
+            tags: d.modifiers.is_deprecated.then_some(SymbolTag::DEPRECATED),
             detail: Some(d.fqn.clone()),
             uri: path_to_uri(&f.path)?,
             range: self.span_to_lsp_range_cached(did.file, d.full_span, cache),
@@ -2047,7 +2090,11 @@ fn span_to_raw_range(span: TextSpan) -> Range {
 
 /// Map engine completion candidates to LSP items. Shared by Kotlin/Java sources and
 /// Android XML so both surfaces emit identical kind/sort/documentation fields.
-fn completion_items(result: knav_resolve::CompletionResult, doc_kind: MarkupKind) -> Vec<CompletionItem> {
+fn completion_items(
+    result: knav_resolve::CompletionResult,
+    doc_kind: MarkupKind,
+    snippet_support: bool,
+) -> Vec<CompletionItem> {
     result
         .items
         .into_iter()
@@ -2070,10 +2117,15 @@ fn completion_items(result: knav_resolve::CompletionResult, doc_kind: MarkupKind
             };
             let sort_text = Some(c.sort_key());
             let filter_text = Some(c.label.clone());
-            let insert_text_format = if c.is_snippet {
-                Some(InsertTextFormat::SNIPPET)
+            let (insert_text, insert_text_format) = if c.is_snippet && snippet_support {
+                (c.insert_text, Some(InsertTextFormat::SNIPPET))
+            } else if c.is_snippet {
+                (
+                    c.insert_text.as_deref().map(strip_snippet_placeholders),
+                    Some(InsertTextFormat::PLAIN_TEXT),
+                )
             } else {
-                Some(InsertTextFormat::PLAIN_TEXT)
+                (c.insert_text, Some(InsertTextFormat::PLAIN_TEXT))
             };
             let documentation = c.documentation.map(|doc| {
                 Documentation::MarkupContent(MarkupContent {
@@ -2103,7 +2155,7 @@ fn completion_items(result: knav_resolve::CompletionResult, doc_kind: MarkupKind
                 tags,
                 sort_text,
                 filter_text,
-                insert_text: c.insert_text,
+                insert_text,
                 insert_text_format,
                 additional_text_edits,
                 ..Default::default()
@@ -2136,6 +2188,74 @@ fn span_to_range_with_text(text: &str, span: TextSpan) -> Range {
         Position::new(span.start_line, start_col),
         Position::new(span.end_line, end_col),
     )
+}
+
+/// LSP `SymbolTag::DEPRECATED` list for a deprecated declaration (#419).
+fn deprecated_tags(is_deprecated: bool) -> Option<Vec<SymbolTag>> {
+    is_deprecated.then(|| vec![SymbolTag::DEPRECATED])
+}
+
+/// Legacy (pre-3.16) `deprecated` flag emitted alongside `tags` for older clients (#419).
+fn deprecated_flag(is_deprecated: bool) -> Option<bool> {
+    is_deprecated.then_some(true)
+}
+
+/// Strip VS Code-style snippet placeholders (`$0`, `$1`, `${1:name}`) so a client without
+/// `snippetSupport` receives plain text instead of literal `${...}` markers (#419).
+fn strip_snippet_placeholders(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.peek() {
+                Some('$' | '}' | '\\') => out.push(chars.next().unwrap()),
+                _ => out.push('\\'),
+            },
+            '$' => match chars.peek() {
+                Some('$') => {
+                    chars.next();
+                    out.push('$');
+                }
+                Some('{') => {
+                    chars.next();
+                    let mut depth = 1usize;
+                    let mut in_default = false;
+                    let mut default = String::new();
+                    for ch in chars.by_ref() {
+                        match ch {
+                            '{' => {
+                                depth += 1;
+                                if in_default {
+                                    default.push(ch);
+                                }
+                            }
+                            '}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                                if in_default {
+                                    default.push(ch);
+                                }
+                            }
+                            ':' if depth == 1 && !in_default => in_default = true,
+                            _ if in_default => default.push(ch),
+                            _ => {}
+                        }
+                    }
+                    out.push_str(&default);
+                }
+                Some(d) if d.is_ascii_digit() => {
+                    while matches!(chars.peek(), Some(d) if d.is_ascii_digit()) {
+                        chars.next();
+                    }
+                }
+                _ => out.push('$'),
+            },
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// O(D) DocumentSymbol builder using pre-grouped children by parent_idx and cached LineIndex.
@@ -2180,8 +2300,8 @@ fn build_doc_symbols_linear(
                 name: d.name.clone(),
                 detail: Some(format_decl_signature(d)),
                 kind: decl_kind_to_lsp(d.kind),
-                tags: None,
-                deprecated: None,
+                tags: deprecated_tags(d.modifiers.is_deprecated),
+                deprecated: deprecated_flag(d.modifiers.is_deprecated),
                 range,
                 selection_range: sel,
                 children: if children.is_empty() {
