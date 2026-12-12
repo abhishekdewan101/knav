@@ -5705,7 +5705,15 @@ fn infer_init_hint_type(
                     "map" | "mapNotNull" | "flatMap" | "filter" | "filterNot" | "forEach"
                     | "forEachIndexed" | "any" | "all" | "none" | "find" | "first"
                     | "firstOrNull" | "sortedBy" | "sortedByDescending" | "groupBy"
-                    | "associateBy" | "collect" | "collectLatest" | "onEach" | "items" => {
+                    | "associateBy" | "collect" | "collectLatest" | "onEach" | "items"
+                    | "mapIndexed" | "mapIndexedNotNull" | "filterIndexed" | "onEachIndexed"
+                    | "itemsIndexed" => {
+                        // `*Indexed` lambdas receive the element index as their first parameter,
+                        // so `forEachIndexed { index, value -> }` must type `index` as `Int`, not
+                        // as the element type (#441).
+                        if callee.ends_with("Indexed") && *param_index == 0 {
+                            return Some(TypeExpr::parse("Int"));
+                        }
                         if matches!(recv_ty.simple_base(), "Map" | "MutableMap") {
                             // A `Map` lambda receives `Map.Entry<K, V>`, never `K`/`V` by
                             // positional index (#235).
@@ -9068,6 +9076,7 @@ fn enclosing_lambda_receiver_types_matching(
                 qualifier_segment: false,
             };
             let mut workspace_callee = false;
+            let mut binary_pushed_receiver = false;
             match resolve_occurrence_with_mode(idx, file_id, &synth, mode) {
                 Some(ResolvedTarget::WorkspaceDecl(did)) => {
                     workspace_callee = true;
@@ -9165,6 +9174,7 @@ fn enclosing_lambda_receiver_types_matching(
                                             mode,
                                         ),
                                     );
+                                    binary_pushed_receiver = true;
                                 }
                             }
                         }
@@ -9172,7 +9182,7 @@ fn enclosing_lambda_receiver_types_matching(
                 }
                 _ => {}
             }
-            if workspace_callee {
+            if workspace_callee || binary_pushed_receiver {
                 continue;
             }
             // 1c. Well-known Jetpack Compose layout / lazy / animation binary scope builders
@@ -9204,7 +9214,9 @@ fn enclosing_lambda_receiver_types_matching(
                 "stickyHeader" => Some("androidx.compose.foundation.lazy.LazyItemScope"),
                 "AnimatedVisibility" => Some("androidx.compose.animation.AnimatedVisibilityScope"),
                 "AnimatedContent" => Some("androidx.compose.animation.AnimatedContentScope"),
-                "TabRow" | "ScrollableTabRow" | "NavigationBar" | "BottomAppBar" => {
+                // Only `NavigationBar`/`BottomAppBar` take a `RowScope` content lambda;
+                // `TabRow`/`ScrollableTabRow` do not (#441).
+                "NavigationBar" | "BottomAppBar" => {
                     Some("androidx.compose.foundation.layout.RowScope")
                 }
                 _ => None,
@@ -13726,4 +13738,123 @@ fun use(i: Impl) {
             "one request over one file must read it once, got {reads}"
         );
     }
+    fn infer_local(idx: &WorkspaceIndex, fid: FileId, name: &str) -> TypeExpr {
+        let lb = idx
+            .file(fid)
+            .summary
+            .locals
+            .iter()
+            .find(|lb| lb.name == name)
+            .unwrap_or_else(|| panic!("local `{name}` binding"))
+            .clone();
+        infer_local_binding_type(idx, fid, &lb, None, 0)
+            .unwrap_or_else(|| panic!("inferred type of `{name}`"))
+    }
+
+    /// #441.1: `TabRow`/`ScrollableTabRow` do not take a `RowScope` content lambda.
+    #[test]
+    fn tabrow_does_not_introduce_row_scope() {
+        let src = r#"package p
+
+fun probe() {
+    TabRow(selectedTabIndex = 0) {
+        val inside = 1
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let byte = src.find("val inside").unwrap() as u32;
+        let receivers =
+            enclosing_implicit_receiver_types(&idx, fid, None, Some(byte), ResolveMode::Lenient);
+        assert!(
+            !receivers.iter().any(|t| t.simple_base() == "RowScope"),
+            "TabRow must not enter RowScope, got {receivers:?}"
+        );
+    }
+
+    /// #441.1: once the binary `@ExtensionFunctionType` inspection pushes a receiver, the
+    /// hardcoded Compose table must not add a second, wrong scope.
+    #[test]
+    fn binary_lambda_receiver_wins_over_static_compose_table() {
+        let src = r#"package p
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.ColumnScope
+
+fun probe() {
+    AnimatedVisibility {
+        val inside = 1
+    }
+}
+"#;
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "androidx.compose.animation.AnimatedVisibilityKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "AnimatedVisibility",
+                        true,
+                        None,
+                        &[(
+                            "content",
+                            "androidx.compose.foundation.layout.ColumnScope.() -> Unit",
+                        )],
+                        &[],
+                        "Unit",
+                    )],
+                ),
+                mk_binary_class(
+                    "androidx.compose.foundation.layout.ColumnScope",
+                    BinaryClassKind::Interface,
+                    Vec::new(),
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let byte = src.find("val inside").unwrap() as u32;
+        let receivers =
+            enclosing_implicit_receiver_types(&idx, fid, None, Some(byte), ResolveMode::Lenient);
+        assert!(
+            receivers
+                .iter()
+                .any(|t| t.simple_base() == "ColumnScope"),
+            "the binary lambda receiver must be in scope, got {receivers:?}"
+        );
+        assert!(
+            !receivers
+                .iter()
+                .any(|t| t.simple_base() == "AnimatedVisibilityScope"),
+            "the static table must not add AnimatedVisibilityScope after the binary path, got {receivers:?}"
+        );
+    }
+
+    /// #441.2: `forEachIndexed`'s first lambda parameter is the element index (`Int`), not
+    /// the element type.
+    #[test]
+    fn for_each_indexed_first_parameter_is_int() {
+        let src = r#"package p
+
+fun probe(xs: List<String>) {
+    xs.forEachIndexed { index, value ->
+        val a = index
+        val b = value
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        assert_eq!(infer_local(&idx, fid, "a").format(), "Int");
+        assert_eq!(infer_local(&idx, fid, "b").format(), "String");
+    }
+
 }
