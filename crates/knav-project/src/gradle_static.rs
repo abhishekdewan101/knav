@@ -279,6 +279,10 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
     // Includes whose project name is only known at Gradle configuration time
     // (`include ":${child.name}"`, `include(line)`); resolved by basename after discovery.
     let mut dynamic_includes = false;
+    // Static prefixes of interpolated includes (`:compiler-compat:${it.name}` ->
+    // `:compiler-compat`). Unclaimed directories below such a prefix keep it instead of
+    // collapsing to a flat `:<basename>` that no build script references.
+    let mut dynamic_prefixes: Vec<String> = Vec::new();
 
     let settings_file = ["settings.gradle.kts", "settings.gradle"]
         .iter()
@@ -319,6 +323,14 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                 for s in re_str.captures_iter(args) {
                     if s[1].contains('$') {
                         dynamic_includes = true;
+                        let literal = s[1].split('$').next().unwrap_or("");
+                        let prefix = literal
+                            .trim_end_matches(':')
+                            .trim_start_matches(':')
+                            .to_string();
+                        if !dynamic_prefixes.contains(&prefix) {
+                            dynamic_prefixes.push(prefix);
+                        }
                         continue;
                     }
                     let gpath = normalize_gradle_path(&s[1]);
@@ -344,6 +356,14 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                 for s in re_str.captures_iter(args) {
                     if s[1].contains('$') {
                         dynamic_includes = true;
+                        let literal = s[1].split('$').next().unwrap_or("");
+                        let prefix = literal
+                            .trim_end_matches(':')
+                            .trim_start_matches(':')
+                            .to_string();
+                        if !dynamic_prefixes.contains(&prefix) {
+                            dynamic_prefixes.push(prefix);
+                        }
                         continue;
                     }
                     let gpath = normalize_gradle_path(&s[1]);
@@ -383,6 +403,14 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
         .into_iter()
         .filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
+            if e.depth() > 0
+                && (e.path().join("settings.gradle.kts").is_file()
+                    || e.path().join("settings.gradle").is_file())
+            {
+                // A nested build root owns its own project tree; its modules are discovered
+                // through `includeBuild`, never as phantom projects of the main build.
+                return false;
+            }
             !matches!(
                 name.as_ref(),
                 ".git"
@@ -457,7 +485,21 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
             let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            let gpath = format!(":{name}");
+            let rel = dir
+                .strip_prefix(root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            // Keep the literal prefix of the include template when the directory lives under
+            // it; only a template with no static prefix maps to a flat `:<basename>`.
+            let gpath = dynamic_prefixes
+                .iter()
+                .filter(|p| !p.is_empty())
+                .find(|p| {
+                    let p = p.replace(':', "/");
+                    rel == p || rel.starts_with(&format!("{p}/"))
+                })
+                .map(|p| format!(":{}:{name}", p.replace(':', ":")))
+                .unwrap_or_else(|| format!(":{name}"));
             if modules.contains_key(&gpath) {
                 continue;
             }
@@ -5335,6 +5377,75 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
                 .any(|d| d.target == alpha),
             "project(\":alpha\") dependency must resolve: {:?}",
             model.module(app).unwrap().deps
+        );
+    }
+
+    #[test]
+    fn interpolated_includes_keep_the_static_prefix() {
+        // Metro shape: `include(":compiler-compat:${it.name}")` while build scripts address
+        // `project(":compiler-compat:k2420")`.
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"
+            include(":app", ":compiler-compat:latest")
+            rootProject.projectDir.resolve("compiler-compat").listFiles()!!.forEach {
+                if (it.isDirectory) { include(":compiler-compat:${it.name}") }
+            }
+            "#,
+        )
+        .unwrap();
+        for p in ["app", "compiler-compat/latest", "compiler-compat/k2420"] {
+            let d = root.join(p);
+            std::fs::create_dir_all(d.join("src/main/kotlin")).unwrap();
+            std::fs::write(d.join("build.gradle.kts"), "").unwrap();
+        }
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            "dependencies { implementation(project(\":compiler-compat:k2420\")) }\n",
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let k2420 = *model.path_to_id.get(":compiler-compat:k2420").unwrap_or_else(|| {
+            panic!(
+                "static include prefix must be preserved, got {:?}",
+                model.path_to_id.keys().collect::<Vec<_>>()
+            )
+        });
+        assert!(!model.path_to_id.contains_key(":k2420"));
+        let app = model.path_to_id[":app"];
+        assert!(
+            model.module(app).unwrap().deps.iter().any(|d| d.target == k2420),
+            "prefixed project dependency must resolve: {:?}",
+            model.module(app).unwrap().deps
+        );
+    }
+
+    #[test]
+    fn nested_build_directories_are_not_phantom_modules() {
+        // Metro shape: `samples/` is its own build with its own settings file.
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let samples = root.join("samples");
+        std::fs::create_dir_all(&samples).unwrap();
+        std::fs::write(samples.join("settings.gradle.kts"), r#"include(":screen-home")"#)
+            .unwrap();
+        std::fs::create_dir_all(samples.join("screen-home/src/main/kotlin")).unwrap();
+        std::fs::write(samples.join("screen-home/build.gradle.kts"), "").unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        assert!(
+            model
+                .path_to_id
+                .keys()
+                .all(|p| !p.ends_with(":screen-home") && p != ":screen-home"),
+            "nested build leaked phantom modules: {:?}",
+            model.path_to_id.keys().collect::<Vec<_>>()
         );
     }
 
