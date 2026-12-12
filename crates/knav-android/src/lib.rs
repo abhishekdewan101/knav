@@ -611,6 +611,7 @@ fn framework_view_type(tag: &str) -> Option<&'static str> {
         "FrameLayout" => "android.widget.FrameLayout",
         "LinearLayout" => "android.widget.LinearLayout",
         "RelativeLayout" => "android.widget.RelativeLayout",
+        "AbsoluteLayout" => "android.widget.AbsoluteLayout",
         "GridLayout" => "android.widget.GridLayout",
         "TableLayout" => "android.widget.TableLayout",
         "TableRow" => "android.widget.TableRow",
@@ -620,9 +621,12 @@ fn framework_view_type(tag: &str) -> Option<&'static str> {
         "NestedScrollView" => "androidx.core.widget.NestedScrollView",
         "TextView" => "android.widget.TextView",
         "EditText" => "android.widget.EditText",
+        "AutoCompleteTextView" => "android.widget.AutoCompleteTextView",
+        "MultiAutoCompleteTextView" => "android.widget.MultiAutoCompleteTextView",
         "Button" => "android.widget.Button",
         "ImageButton" => "android.widget.ImageButton",
         "ImageView" => "android.widget.ImageView",
+        "QuickContactBadge" => "android.widget.QuickContactBadge",
         "CheckBox" => "android.widget.CheckBox",
         "RadioButton" => "android.widget.RadioButton",
         "RadioGroup" => "android.widget.RadioGroup",
@@ -636,6 +640,13 @@ fn framework_view_type(tag: &str) -> Option<&'static str> {
         "ListView" => "android.widget.ListView",
         "GridView" => "android.widget.GridView",
         "ExpandableListView" => "android.widget.ExpandableListView",
+        "AdapterView" => "android.widget.AdapterView",
+        "AbsListView" => "android.widget.AbsListView",
+        "AbsSpinner" => "android.widget.AbsSpinner",
+        "AdapterViewFlipper" => "android.widget.AdapterViewFlipper",
+        "Gallery" => "android.widget.Gallery",
+        "TwoLineListItem" => "android.widget.TwoLineListItem",
+        "DialerFilter" => "android.widget.DialerFilter",
         "WebView" => "android.webkit.WebView",
         "Toolbar" => "android.widget.Toolbar",
         "VideoView" => "android.widget.VideoView",
@@ -651,9 +662,16 @@ fn framework_view_type(tag: &str) -> Option<&'static str> {
         "TextSwitcher" => "android.widget.TextSwitcher",
         "ImageSwitcher" => "android.widget.ImageSwitcher",
         "ViewAnimator" => "android.widget.ViewAnimator",
+        "StackView" => "android.widget.StackView",
+        "MediaController" => "android.widget.MediaController",
+        "ZoomButton" => "android.widget.ZoomButton",
+        "ZoomControls" => "android.widget.ZoomControls",
+        "SlidingDrawer" => "android.widget.SlidingDrawer",
+        "GestureOverlayView" => "android.gesture.GestureOverlayView",
         "Chronometer" => "android.widget.Chronometer",
         "AnalogClock" => "android.widget.AnalogClock",
         "DigitalClock" => "android.widget.DigitalClock",
+        "TextClock" => "android.widget.TextClock",
         _ => return None,
     })
 }
@@ -2080,5 +2098,31 @@ mod tests {
             idx.lookup_with_mode(Some("com.other"), ResourceKind::String, "x", &[0], true)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn framework_short_tags_map_to_concrete_widget_types() {
+        // #433: the short-tag table must mirror AGP's framework package probe, otherwise
+        // standard widgets type their ViewBinding field as `android.view.View`.
+        assert_eq!(
+            framework_view_type("AutoCompleteTextView"),
+            Some("android.widget.AutoCompleteTextView")
+        );
+        assert_eq!(
+            framework_view_type("TextClock"),
+            Some("android.widget.TextClock")
+        );
+        assert_eq!(
+            framework_view_type("StackView"),
+            Some("android.widget.StackView")
+        );
+        let info = parse_layout_binding_text(
+            r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+    <AutoCompleteTextView android:id="@+id/city"/>
+</LinearLayout>"#,
+        )
+        .unwrap();
+        assert_eq!(info.fields[0].id, "city");
+        assert_eq!(info.fields[0].view_type, "android.widget.AutoCompleteTextView");
     }
 }
