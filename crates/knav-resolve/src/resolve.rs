@@ -9,13 +9,6 @@ use knav_syntax::{
 };
 use rustc_hash::FxHashSet;
 
-// Test-only count of caller-file reads performed by `trailing_lambda_hint` on this thread.
-// Thread-local so parallel unit tests never observe each other's reads (#298).
-#[cfg(test)]
-thread_local! {
-    static TRAILING_LAMBDA_FILE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 // Test-only count of source-file reads performed while resolving supertype bindings on this
 // thread. Thread-local so parallel unit tests never observe each other's reads (#345).
 #[cfg(test)]
@@ -10223,8 +10216,8 @@ fn pick_best_decl_with_mapping(
     let from = idx.file(from_file);
     let from_mod = from.module_id;
     // The trailing-lambda flag depends only on the call occurrence, not on the candidate:
-    // compute it once so overload scoring never re-reads the caller file per candidate (#298).
-    let trailing_lambda = trailing_lambda_hint(idx, from_file, arg_hints);
+    // compute it once per pick from the recorded hint (#298, #381).
+    let trailing_lambda = trailing_lambda_hint(arg_hints);
     cands.iter().copied().min_by_key(|&did| {
         let f = idx.file(did.file);
         let d = idx.decl(did);
@@ -10480,7 +10473,7 @@ fn hint_param_penalty(
             }
         }
         ArgTypeHint::Type(h) => hint_type_penalty(ctx, h, param, type_params),
-        ArgTypeHint::Lambda { arity } => lambda_param_penalty(param, *arity, type_params),
+        ArgTypeHint::Lambda { arity, .. } => lambda_param_penalty(param, *arity, type_params),
         ArgTypeHint::Chain { segments, at_byte } => {
             // Navigation (`h.name`) and call results (`nameOf()`) need the index-aware chain
             // inference; `Unknown` (no context / unresolved) stays neutral (#232).
@@ -10637,147 +10630,20 @@ fn is_function_type_param(t: &str) -> bool {
 }
 
 /// Whether the call these hints belong to has a syntactically trailing lambda. `None` when the
-/// last hint is not an unnamed lambda or the call site cannot be located in the source, so the
-/// caller keeps the historical "last hint" heuristic.
-fn trailing_lambda_hint(
-    idx: &WorkspaceIndex,
-    from_file: FileId,
-    hints: &[ArgTypeHint],
-) -> Option<bool> {
+/// last hint is not an unnamed lambda.
+///
+/// The flag is recorded by the syntax extractor on the lambda hint itself, so scoring is O(1)
+/// and never re-reads (or rescans) the caller's source text. Doing that per occurrence made
+/// named-argument-heavy Compose files effectively hang (#381).
+fn trailing_lambda_hint(hints: &[ArgTypeHint]) -> Option<bool> {
     let last = hints.last()?;
-    if last.name().is_some() || !matches!(last.value(), ArgTypeHint::Lambda { .. }) {
+    if last.name().is_some() {
         return None;
     }
-    let file = idx.file(from_file);
-    let span = file
-        .summary
-        .call_arg_type_hints
-        .iter()
-        .find(|(_, hs)| std::ptr::eq(hs.as_slice(), hints))
-        .map(|(s, _)| *s)?;
-    let text = idx.file_text(from_file)?;
-    #[cfg(test)]
-    TRAILING_LAMBDA_FILE_READS.with(|c| c.set(c.get() + 1));
-    trailing_lambda_after(&text, span.end_byte as usize)
-}
-
-/// Is there a trailing lambda after the call suffix that starts at `from`? The call's
-/// parenthesized arguments are skipped (including nested lambdas, strings and comments); a
-/// lambda that sits *inside* those parentheses (`f({ ... })`) is positional, not trailing.
-fn trailing_lambda_after(src: &str, from: usize) -> Option<bool> {
-    let b = src.as_bytes();
-    let mut i = from.min(b.len());
-    while i < b.len() {
-        match b[i] {
-            b'(' => {
-                let close = matching_paren(b, i)?;
-                return Some(starts_lambda(b, close + 1));
-            }
-            b'{' => return Some(true),
-            b'<' => match find_matching_angle(src, i) {
-                Some(gt) => i = gt + 1,
-                None => i += 1,
-            },
-            _ => i = skip_trivia(b, i),
-        }
+    match last.value() {
+        ArgTypeHint::Lambda { trailing, .. } => Some(*trailing),
+        _ => None,
     }
-    None
-}
-
-/// Skip whitespace, line comments and block comments.
-fn skip_trivia(b: &[u8], mut i: usize) -> usize {
-    loop {
-        while i < b.len() && b[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if b.get(i) == Some(&b'/') && b.get(i + 1) == Some(&b'/') {
-            while i < b.len() && b[i] != b'\n' {
-                i += 1;
-            }
-        } else if b.get(i) == Some(&b'/') && b.get(i + 1) == Some(&b'*') {
-            i += 2;
-            while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
-                i += 1;
-            }
-            i = (i + 2).min(b.len());
-        } else {
-            return i;
-        }
-    }
-}
-
-/// Index just past a string literal starting at `i` (raw `"""` strings included).
-fn skip_string(b: &[u8], mut i: usize) -> usize {
-    if b.get(i + 1) == Some(&b'"') && b.get(i + 2) == Some(&b'"') {
-        i += 3;
-        while i + 2 < b.len() && !(b[i] == b'"' && b[i + 1] == b'"' && b[i + 2] == b'"') {
-            i += 1;
-        }
-        return (i + 3).min(b.len());
-    }
-    i += 1;
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 2,
-            b'"' => return i + 1,
-            _ => i += 1,
-        }
-    }
-    b.len()
-}
-
-/// Index just past a char literal starting at `i`.
-fn skip_char(b: &[u8], mut i: usize) -> usize {
-    i += 1;
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 2,
-            b'\'' => return i + 1,
-            _ => i += 1,
-        }
-    }
-    b.len()
-}
-
-/// Index of the `)` matching the `(` at `open`.
-fn matching_paren(b: &[u8], open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut i = open;
-    while i < b.len() {
-        match b[i] {
-            b'(' => {
-                depth += 1;
-                i += 1;
-            }
-            b')' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(i);
-                }
-                i += 1;
-            }
-            b'"' => i = skip_string(b, i),
-            b'\'' => i = skip_char(b, i),
-            _ => i = skip_trivia(b, i).max(i + 1),
-        }
-    }
-    None
-}
-
-/// Does a lambda literal (possibly annotated or labelled) start at `i`?
-fn starts_lambda(b: &[u8], i: usize) -> bool {
-    let i = skip_trivia(b, i);
-    match b.get(i) {
-        Some(b'{') | Some(b'@') => return true,
-        Some(c) if c.is_ascii_alphabetic() || *c == b'_' => {}
-        _ => return false,
-    }
-    let mut j = i;
-    while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
-        j += 1;
-    }
-    let at = skip_trivia(b, j);
-    b.get(at) == Some(&b'@') && b.get(skip_trivia(b, at + 1)) == Some(&b'{')
 }
 
 /// Parameter a trailing lambda (`f(a) { }`) binds to. Kotlin's trailing lambda is the LAST
@@ -10808,7 +10674,7 @@ fn arg_type_penalty_with_mapping(
     hints: &[ArgTypeHint],
     class_mapping: &[(String, String)],
 ) -> u32 {
-    let trailing_lambda = trailing_lambda_hint(idx, from_file, hints);
+    let trailing_lambda = trailing_lambda_hint(hints);
     arg_type_penalty_with_mapping_and_trailing(
         idx,
         from_file,
@@ -11590,10 +11456,11 @@ fun probe() {
         }
     }
 
-    /// #298: overload scoring must read the caller file once per pick, not once per
-    /// candidate, and must still choose the same overload.
+    /// #298/#381: overload scoring takes the trailing-lambda flag from the recorded hint
+    /// (once per pick, and with no caller-file read at all) and still chooses the same
+    /// overload.
     #[test]
-    fn overload_scoring_reads_caller_file_once_for_trailing_lambda() {
+    fn overload_scoring_uses_recorded_trailing_lambda() {
         let src = r#"package p
 
 fun run(callback: () -> Unit) {}
@@ -11626,28 +11493,112 @@ fun probe() {
         assert!(
             matches!(
                 hints.last().map(|h| h.value()),
-                Some(ArgTypeHint::Lambda { .. })
+                Some(ArgTypeHint::Lambda {
+                    trailing: true,
+                    ..
+                })
             ),
-            "the call must end in an unnamed lambda hint: {hints:?}"
+            "the call must end in a trailing lambda hint: {hints:?}"
         );
         let cands = idx.name_to_decls.get("run").cloned().expect("overloads");
         assert!(cands.len() > 1, "need more than one overload candidate");
 
-        TRAILING_LAMBDA_FILE_READS.with(|c| c.set(0));
         let best = pick_best_decl(&idx, fid, &cands, occ.arg_count, hints)
             .expect("an overload must be chosen");
-        let reads = TRAILING_LAMBDA_FILE_READS.with(|c| c.get());
 
         assert_eq!(
             idx.decl(best).params.last().and_then(|p| p.type_ref.as_deref()),
             Some("() -> Unit"),
             "the trailing lambda must still bind the lambda overload"
         );
-        assert_eq!(
-            reads, 1,
-            "the caller file must be read once per pick, not once per candidate ({} candidates)",
-            cands.len()
+    }
+
+    /// #381: resolving named-argument calls must never re-read the caller's source text to
+    /// decide whether a lambda is trailing. That per-occurrence file read made `knav stats`
+    /// hang on Compose-heavy projects.
+    ///
+    /// The source file is removed after indexing, so the trailing-vs-positional distinction
+    /// can only come from the parsed summary. A resolver that re-reads the source loses it
+    /// and treats every lambda as trailing, which is observed on the parenthesized calls
+    /// below (`render(title = "t", { })` must fill the first positional slot, not the last
+    /// function parameter). No timing is involved, and the fixture has hundreds of calls.
+    #[test]
+    fn named_arg_lambda_scoring_never_rereads_caller_source() {
+        const CALLS: usize = 100;
+        let mut src = String::from(
+            "package p\n\n\
+             fun render(prefix: Int = 0, title: String = \"\", content: () -> Unit) {}\n\
+             fun render(content: () -> Unit, prefix: Int = 0, title: String = \"\") {}\n\n\
+             fun probe() {\n",
         );
+        for i in 0..CALLS {
+            src.push_str(&format!("    render(title = \"t{i}\") {{ }}\n"));
+        }
+        for i in 0..CALLS {
+            src.push_str(&format!("    render(title = \"p{i}\", {{ }})\n"));
+        }
+        src.push_str("}\n");
+
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", &src)]);
+        let path = tmp.path().join("app/src/main/kotlin/p/A.kt");
+        let fid = idx.file_id_for_path(&path).unwrap();
+        // No source text is available from here on: every lambda decision must come from the
+        // parsed summary.
+        std::fs::remove_file(&path).unwrap();
+
+        let file = idx.file(fid);
+        let calls: Vec<_> = file
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "render" && o.kind == OccKind::Call)
+            .collect();
+        let named: Vec<_> = file
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "title" && o.kind == OccKind::NamedArg)
+            .collect();
+        assert_eq!(calls.len(), 2 * CALLS, "one call occurrence per call");
+        assert_eq!(named.len(), 2 * CALLS, "one named-argument occurrence per call");
+
+        // `render(title = ...) { }`: the trailing lambda binds the last function parameter,
+        // so the overload whose first parameter is `Int` (title/prefix/content) wins.
+        for occ in &calls[..CALLS] {
+            match resolve_occurrence_with_mode(&idx, fid, occ, ResolveMode::Strict) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                    idx.decl(did).params.first().and_then(|p| p.type_ref.as_deref()),
+                    Some("Int"),
+                    "the trailing lambda must bind the last function parameter"
+                ),
+                other => panic!("expected the trailing-lambda overload, got {other:?}"),
+            }
+        }
+        // `render(title = ..., { })`: the lambda is inside the parentheses, so it is the first
+        // positional argument and the overload whose first parameter is the function type
+        // (content/prefix/title) wins.
+        for occ in &calls[CALLS..] {
+            match resolve_occurrence_with_mode(&idx, fid, occ, ResolveMode::Strict) {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                    idx.decl(did).params.first().and_then(|p| p.type_ref.as_deref()),
+                    Some("() -> Unit"),
+                    "a parenthesized lambda is positional, not trailing"
+                ),
+                other => panic!("expected the positional-lambda overload, got {other:?}"),
+            }
+        }
+        for (i, occ) in named.iter().enumerate() {
+            let expected = if i < CALLS { "Int" } else { "() -> Unit" };
+            match resolve_occurrence_with_mode(&idx, fid, occ, ResolveMode::Strict) {
+                Some(ResolvedTarget::NamedParam { decl, .. }) => assert_eq!(
+                    idx.decl(decl).params.first().and_then(|p| p.type_ref.as_deref()),
+                    Some(expected),
+                    "named argument {} must bind the same overload as its call",
+                    i
+                ),
+                other => panic!("expected a named parameter, got {other:?}"),
+            }
+        }
     }
 
     /// #264: an arity-mismatched workspace member must not suppress an exact-arity binary

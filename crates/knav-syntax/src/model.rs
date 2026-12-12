@@ -1062,8 +1062,13 @@ pub enum ArgTypeHint {
     /// Unrecognized expression (arbitrary call, receiver chain, ...).
     Unknown,
     /// Lambda literal (`{ ... }` / `x -> ...`): applicable only to function-typed parameters.
-    /// `arity` is the explicit parameter count when the syntax declares one.
-    Lambda { arity: Option<usize> },
+    /// `arity` is the explicit parameter count when the syntax declares one. `trailing` is
+    /// true only for the call's syntactically trailing lambda (a direct child of the call
+    /// suffix), so overload scoring never has to re-read the caller's source text (#381).
+    Lambda {
+        arity: Option<usize>,
+        trailing: bool,
+    },
     /// Named argument `name = expr`: the hint belongs to the parameter called `name`,
     /// never to the next positional slot.
     Named(String, Box<ArgTypeHint>),
