@@ -137,7 +137,10 @@ const WORKSPACE_CACHE_VERSION: u32 = 42;
 /// v4: the manifest stores a content hash for files whose stat stamp cannot be trusted
 ///     (coarse timestamps / no ctime), so a same-size rewrite inside one tick is detected
 ///     (#221).
-const ANDROID_RES_CACHE_VERSION: u32 = 5;
+/// v5: bare and implicit style parents are indexed (#308).
+/// v6: every non-framework `<attr>` child of a `<declare-styleable>` is indexed as an
+///     `R.attr` entry (#309), so a v5 cache would silently lack those entries (#379).
+const ANDROID_RES_CACHE_VERSION: u32 = 6;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -4018,6 +4021,29 @@ mod tests {
             &entry(trusted, [1; 32]),
             &entry(other, [1; 32])
         ));
+    }
+
+    /// #379: #309 changed the indexed resource set (styleable `<attr>` children become
+    /// `R.attr` entries) without bumping the cache format. A cache written by an older
+    /// version must be rejected outright instead of being reused with entries missing.
+    #[test]
+    fn android_res_cache_rejects_an_older_format_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_dir = tmp.path().join(".knav/cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let stale = (
+            ANDROID_RES_CACHE_VERSION - 1,
+            (Vec::<ResFileStamp>::new(), AndroidResourceIndex::default()),
+        );
+        fs::write(
+            cache_dir.join("android_res.bin"),
+            postcard::to_allocvec(&stale).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            load_android_res_cache(&cache_dir, &[]).is_none(),
+            "an older cache format must never be reused"
+        );
     }
 
     /// #142: the Android resource index is persisted and reused while every input file
