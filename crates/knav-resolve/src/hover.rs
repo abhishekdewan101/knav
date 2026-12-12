@@ -1,12 +1,13 @@
 use crate::resolve::{
-    active_smart_cast, binary_arg_type_penalty, infer_decl_type, infer_local_binding_type,
-    is_decl_visible_from, resolve_at, resolve_member_on_type, resolve_occurrence_with_mode,
-    ResolveMode, ResolvedTarget,
+    ResolveMode, ResolvedTarget, active_smart_cast, binary_arg_type_penalty, infer_decl_type,
+    infer_local_binding_type, is_decl_visible_from, resolve_at, resolve_member_on_type,
+    resolve_occurrence_with_mode,
 };
-use knav_binary::BinaryClassKind;
+use knav_binary::{BinaryClass, BinaryClassKind};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
 use knav_syntax::{
-    ArgTypeHint, DeclKind, DeclSummary, OccKind, ParamSummary, SourceLanguage, TextSpan,
+    ArgTypeHint, DeclKind, DeclSummary, InitExprHint, OccKind, ParamSummary, SourceLanguage,
+    TextSpan, Visibility,
 };
 
 use crate::types::TypeExpr;
@@ -137,19 +138,19 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
             }
             sb
         }
-        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
+        ResolvedTarget::BinarySymbol {
+            fqn, member_name, ..
+        } => {
             if let Some(cls) = idx.binary.lookup_fqn(fqn) {
                 if let Some(mname) = member_name {
-                    let want_call = occ_opt.map(|o| matches!(o.kind, OccKind::Call | OccKind::MemberCall));
+                    let want_call =
+                        occ_opt.map(|o| matches!(o.kind, OccKind::Call | OccKind::MemberCall));
                     let arg_count = occ_opt.and_then(|o| o.arg_count);
                     let arg_hints: &[knav_syntax::ArgTypeHint] = occ_opt
                         .map(|o| file.summary.call_arg_hints(o.span))
                         .unwrap_or(&[]);
-                    let mut cands: Vec<&knav_binary::BinaryMember> = cls
-                        .members
-                        .iter()
-                        .filter(|m| &*m.name == mname)
-                        .collect();
+                    let mut cands: Vec<&knav_binary::BinaryMember> =
+                        cls.members.iter().filter(|m| &*m.name == mname).collect();
                     if cls.kind == BinaryClassKind::FileFacade {
                         for (fcls, fmem) in idx.binary.lookup_facade_member(&cls.package, mname) {
                             if fcls.fqn != cls.fqn {
@@ -168,9 +169,7 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                                 let ac = ac as usize;
                                 let plen = m.param_types().len();
                                 if m.accepts_arg_count(ac) {
-                                    usize::from(
-                                        m.vararg_index().is_some() && ac <= plen,
-                                    )
+                                    usize::from(m.vararg_index().is_some() && ac <= plen)
                                 } else {
                                     plen.abs_diff(ac) + 1
                                 }
@@ -191,7 +190,11 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                         )
                     });
                     if let Some(m) = picked {
-                        let comp = if m.is_composable() { "@Composable " } else { "" };
+                        let comp = if m.is_composable() {
+                            "@Composable "
+                        } else {
+                            ""
+                        };
                         let susp = if m.is_suspend() { "suspend " } else { "" };
                         let recv = m
                             .receiver_type
@@ -222,22 +225,12 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                         format!("```kotlin\n{fqn}.{mname}\n```")
                     }
                 } else {
-                    let mut supers = Vec::new();
-                    if let Some(ref s) = cls.super_fqn {
-                        supers.push(s.as_str());
-                    }
-                    for i in &cls.interfaces {
-                        supers.push(i.as_str());
-                    }
-                    let sup_str = if supers.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" : {}", supers.join(", "))
-                    };
+                    let sup_str = binary_class_supertypes(cls)
+                        .map(|s| format!(" : {s}"))
+                        .unwrap_or_default();
                     format!(
-                        "```kotlin\n{:?} {}{sup_str}\n```\nLibrary: `{}`",
-                        cls.kind,
-                        cls.fqn,
+                        "```kotlin\n{}{sup_str}\n```\nLibrary: `{}`",
+                        binary_class_decl(cls),
                         idx.binary.jar_display_name(cls)
                     )
                 }
@@ -250,7 +243,60 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
     Some(HoverInfo { markdown, span })
 }
 
+/// Kotlin keyword for a binary class kind. `BinaryClassKind` is a Rust enum: its `Debug` name
+/// must never leak into hover (#400).
+fn binary_class_keyword(kind: BinaryClassKind) -> &'static str {
+    match kind {
+        BinaryClassKind::Class => "class",
+        BinaryClassKind::Interface => "interface",
+        BinaryClassKind::Enum => "enum class",
+        BinaryClassKind::Annotation => "annotation class",
+        BinaryClassKind::Object => "object",
+        BinaryClassKind::FileFacade => "object",
+    }
+}
+
+/// Render a binary class as a Kotlin declaration. A JVM file facade is not a user-visible
+/// class: it is the synthetic object holding a Kotlin file's top-level declarations.
+fn binary_class_decl(cls: &BinaryClass) -> String {
+    if cls.kind == BinaryClassKind::FileFacade {
+        return format!("object {}", cls.simple_name);
+    }
+    format!("{} {}", binary_class_keyword(cls.kind), cls.fqn)
+}
+
+/// Supertypes in Kotlin syntax: a superclass is a constructor call (`Base()`), interfaces are
+/// not. File facades have no user-visible supertypes.
+fn binary_class_supertypes(cls: &BinaryClass) -> Option<String> {
+    if cls.kind == BinaryClassKind::FileFacade {
+        return None;
+    }
+    let mut supers = Vec::new();
+    if let Some(ref s) = cls.super_fqn {
+        if cls.kind == BinaryClassKind::Class {
+            supers.push(format!("{s}()"));
+        } else {
+            supers.push(s.clone());
+        }
+    }
+    supers.extend(cls.interfaces.iter().cloned());
+    if supers.is_empty() {
+        None
+    } else {
+        Some(supers.join(", "))
+    }
+}
+
 pub fn format_decl_signature(d: &DeclSummary) -> String {
+    format_decl_signature_for_lang(d, SourceLanguage::Kotlin)
+}
+
+/// Language-aware declaration signature used by hover (#400): Java declarations must never be
+/// rendered with Kotlin keywords (`fun`, `field`, `val`, `: ReturnType`).
+pub fn format_decl_signature_for_lang(d: &DeclSummary, lang: SourceLanguage) -> String {
+    if lang == SourceLanguage::Java {
+        return format_java_decl_signature(d);
+    }
     let mut prefix = Vec::new();
     if d.modifiers.is_composable {
         prefix.push("@Composable");
@@ -372,6 +418,57 @@ pub fn format_decl_signature(d: &DeclSummary) -> String {
     }
 }
 
+/// Java declaration syntax: `Type name` for fields, `Type name(params)` for methods and
+/// `Name(params)` for constructors. Kotlin's `fun`/`field`/`: Type` never appear here.
+fn format_java_decl_signature(d: &DeclSummary) -> String {
+    let vis = match d.visibility {
+        Visibility::Public => "public ",
+        Visibility::Protected => "protected ",
+        Visibility::Private => "private ",
+        Visibility::Internal => "",
+    };
+    let tparams = if d.type_params.is_empty() {
+        String::new()
+    } else {
+        format!("<{}> ", d.type_params.join(", "))
+    };
+    let params = d
+        .params
+        .iter()
+        .map(format_java_param)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match d.kind {
+        DeclKind::Function => {
+            let ret = d.return_type.as_deref().unwrap_or("void");
+            format!("{vis}{tparams}{ret} {}({params})", d.name)
+        }
+        DeclKind::Constructor => format!("{vis}{}({params})", d.name),
+        DeclKind::Field | DeclKind::Property => {
+            let ty = d.return_type.as_deref().unwrap_or("var");
+            format!("{vis}{ty} {}", d.name)
+        }
+        DeclKind::Class => format!("{vis}class {}{tparams}", d.name),
+        DeclKind::Interface => format!("{vis}interface {}{tparams}", d.name),
+        DeclKind::EnumClass => format!("{vis}enum {}{tparams}", d.name),
+        DeclKind::EnumEntry => d.name.clone(),
+        DeclKind::AnnotationClass => format!("{vis}@interface {}{tparams}", d.name),
+        DeclKind::Object | DeclKind::CompanionObject => {
+            format!("{vis}class {}{tparams}", d.name)
+        }
+        DeclKind::TypeAlias => format!("{vis}{}", d.name),
+    }
+}
+
+fn format_java_param(p: &ParamSummary) -> String {
+    let ty = p.type_ref.as_deref().unwrap_or("var");
+    if p.is_vararg && !ty.trim_end().ends_with("...") {
+        format!("{ty}... {}", p.name)
+    } else {
+        format!("{ty} {}", p.name)
+    }
+}
+
 /// Renders a parameter list body (`name: Type, ...`) shared by functions, constructors and
 /// class primary constructors.
 fn format_params(params: &[ParamSummary]) -> String {
@@ -399,13 +496,18 @@ fn format_decl_hover(idx: &WorkspaceIndex, did: DeclId) -> String {
         .module(f.module_id)
         .map(|m| m.gradle_path.as_str())
         .unwrap_or(":");
-    let mut sig = format_decl_signature(d);
+    let lang = f.summary.language;
+    let mut sig = format_decl_signature_for_lang(d, lang);
     if matches!(d.kind, DeclKind::Property | DeclKind::Field) && d.return_type.is_none() {
         if let Some(inferred) = infer_decl_type(idx, did, 0) {
             sig.push_str(&format!(": {}", inferred.format()));
         }
     }
-    let mut sb = format!("```kotlin\n{sig}\n```\n");
+    let fence = match lang {
+        SourceLanguage::Kotlin => "kotlin",
+        SourceLanguage::Java => "java",
+    };
+    let mut sb = format!("```{fence}\n{sig}\n```\n");
     sb.push_str(&format!("`{}` • module `{mod_path}`", d.fqn));
     if let Some(ref doc) = d.doc {
         let rendered = format_kdoc_markdown(doc);
@@ -666,6 +768,14 @@ pub fn inlay_hints(
         if lb.is_param || lb.declared_type.is_some() {
             continue;
         }
+        // #400: destructuring components are ordinary locals, but `val (a: Int, b: String)`
+        // is illegal Kotlin, so never paint a type hint inside a destructuring pattern.
+        if matches!(
+            lb.init_hint,
+            Some(InitExprHint::DestructuredComponent { .. })
+        ) {
+            continue;
+        }
         if lb.decl_span.start_line < start_line || lb.decl_span.start_line > end_line {
             continue;
         }
@@ -810,7 +920,7 @@ pub fn inlay_hints_with_source(
         if param_meta.is_empty() {
             continue;
         }
-        let arg_to_param = map_args_to_params(&param_meta, args.len());
+        let arg_to_param = map_args_to_params(&param_meta, &args);
         // A `vararg` accepts many arguments but has one name: hint only its first argument so a
         // call like `join(prefix, "x", "y")` does not repeat `items =` on every element.
         let mut hinted_vararg: Option<usize> = None;
@@ -895,9 +1005,7 @@ fn has_unresolved_type_param(ty: &TypeExpr) -> bool {
 fn is_type_variable_name(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
-        Some(first) if first.is_ascii_uppercase() => {
-            chars.all(|c| c.is_ascii_digit())
-        }
+        Some(first) if first.is_ascii_uppercase() => chars.all(|c| c.is_ascii_digit()),
         _ => false,
     }
 }
@@ -930,7 +1038,12 @@ fn workspace_call_params(
                 param_type_penalty(c, hints),
             )
         })
-        .map(|c| c.params.iter().map(|p| (p.name.clone(), p.is_vararg)).collect())
+        .map(|c| {
+            c.params
+                .iter()
+                .map(|p| (p.name.clone(), p.is_vararg))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -1001,33 +1114,73 @@ fn param_list_penalty(params: &[knav_syntax::ParamSummary], arg_count: usize) ->
     params.len().abs_diff(arg_count)
 }
 
-/// Map each positional argument index to the parameter it binds.
+/// Map every argument index to the parameter it binds.
+///
+/// Named arguments bind their parameter by name and mark that slot as consumed, so the
+/// following positional arguments fill the next *unfilled* parameters (`f(c = 3, 1, 2)` binds
+/// `1` to `a` and `2` to `b`, not `b`/`c`) (#400).
 ///
 /// A `vararg` parameter absorbs every argument that is not needed by the parameters around it:
 /// the leading parameters take the first arguments and the trailing ones take the last, so
 /// `greet("a", "b")` with `greet(vararg names: String, punctuation: String = "!")` binds `"a"`
 /// to `names` and `"b"` to `punctuation` (#289). A trailing parameter only receives an argument
 /// once the leading parameters and at least one vararg slot are covered.
-fn map_args_to_params(param_meta: &[(String, bool)], arg_count: usize) -> Vec<usize> {
+fn map_args_to_params(param_meta: &[(String, bool)], args: &[(usize, &str, bool)]) -> Vec<usize> {
+    let mut out = vec![usize::MAX; args.len()];
+    let mut filled = vec![false; param_meta.len()];
+    for (i, (_, text, is_named)) in args.iter().enumerate() {
+        if !*is_named {
+            continue;
+        }
+        let name = text.split_once('=').map(|(l, _)| l.trim()).unwrap_or("");
+        if let Some(pi) = param_meta.iter().position(|(pn, _)| pn == name) {
+            out[i] = pi;
+            filled[pi] = true;
+        }
+    }
+    let positional: Vec<usize> = args
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| !a.2)
+        .map(|(i, _)| i)
+        .collect();
+    let n = positional.len();
     let Some(vararg) = param_meta.iter().position(|(_, is_vararg)| *is_vararg) else {
-        return (0..arg_count).collect();
-    };
-    let trailing = param_meta.len() - vararg - 1;
-    let trailing_filled = trailing.min(arg_count.saturating_sub(vararg + 1));
-    let vararg_count = arg_count
-        .saturating_sub(vararg)
-        .saturating_sub(trailing_filled);
-    (0..arg_count)
-        .map(|i| {
-            if i < vararg {
-                i
-            } else if i < vararg + vararg_count {
-                vararg
-            } else {
-                vararg + 1 + (i - vararg - vararg_count)
+        let mut next = 0;
+        for i in positional {
+            while next < param_meta.len() && filled[next] {
+                next += 1;
             }
-        })
-        .collect()
+            out[i] = next;
+            if next < param_meta.len() {
+                next += 1;
+            }
+        }
+        return out;
+    };
+    let leading: Vec<usize> = (0..vararg).filter(|&p| !filled[p]).collect();
+    let trailing: Vec<usize> = (vararg + 1..param_meta.len())
+        .filter(|&p| !filled[p])
+        .collect();
+    let vararg_filled = filled[vararg];
+    let trailing_fill = if vararg_filled {
+        trailing.len().min(n.saturating_sub(leading.len()))
+    } else {
+        trailing.len().min(n.saturating_sub(leading.len() + 1))
+    };
+    let vararg_count = if vararg_filled {
+        0
+    } else {
+        n.saturating_sub(leading.len())
+            .saturating_sub(trailing_fill)
+    };
+    let mut slots = leading;
+    slots.extend(std::iter::repeat(vararg).take(vararg_count));
+    slots.extend(trailing.into_iter().take(trailing_fill));
+    for (k, i) in positional.into_iter().enumerate() {
+        out[i] = slots.get(k).copied().unwrap_or(param_meta.len());
+    }
+    out
 }
 
 /// Parameter metadata for a call to a workspace or binary method/constructor, keeping the
@@ -1138,9 +1291,7 @@ fn looks_like_type_args(bytes: &[u8], open: usize) -> bool {
         return false;
     }
     let prev = bytes[j - 1];
-    if !(prev.is_ascii_alphanumeric()
-        || matches!(prev, b'_' | b'>' | b']' | b')' | b'?'))
-    {
+    if !(prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'>' | b']' | b')' | b'?')) {
         return false;
     }
     let mut k = open + 1;
@@ -1573,6 +1724,173 @@ fun make() {
         );
     }
 
+    /// #400: destructuring components are locals too, but `val (a: Int, b: String) = ...`
+    /// is not legal Kotlin, so no type hint may be painted inside a destructuring pattern.
+    #[test]
+    fn destructured_bindings_get_no_type_hints() {
+        let src = r#"package p
+
+data class Point(val x: Int, val y: String)
+
+fun use() {
+    val (a, b) = Point(1, "x")
+    val plain = Point(2, "y")
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/D.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/D.kt"))
+            .unwrap();
+        let hints = inlay_hints_with_source(&idx, fid, src, 0, 20);
+        let destructured_line = line_of(src, "val (a, b)");
+        assert!(
+            !hints
+                .iter()
+                .any(|h| !h.is_param_hint && h.line == destructured_line),
+            "destructured components must not get type hints: {hints:?}"
+        );
+        assert!(
+            hints
+                .iter()
+                .any(|h| !h.is_param_hint && h.line == line_of(src, "val plain")),
+            "ordinary locals must keep their type hint: {hints:?}"
+        );
+    }
+
+    /// #400: a Java field is not a Kotlin `field`, a Java method has no `fun`/`: Return`, and
+    /// the hover fence must say `java`.
+    #[test]
+    fn java_declarations_hover_with_java_syntax() {
+        let src = "package p;\n\nclass Foo {\n    int count;\n    String getName(int id) { return \"\"; }\n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/java/p/Foo.java", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/Foo.java"))
+            .unwrap();
+
+        let field_line = line_of(src, "int count");
+        let field_col = src
+            .lines()
+            .nth(field_line as usize)
+            .unwrap()
+            .find("count")
+            .unwrap() as u32;
+        let field = hover_at(&idx, fid, field_line, field_col).unwrap();
+        assert!(field.markdown.contains("```java"), "{}", field.markdown);
+        assert!(field.markdown.contains("int count"), "{}", field.markdown);
+        assert!(
+            !field.markdown.contains("field count"),
+            "{}",
+            field.markdown
+        );
+
+        let method_line = line_of(src, "String getName");
+        let method_col = src
+            .lines()
+            .nth(method_line as usize)
+            .unwrap()
+            .find("getName")
+            .unwrap() as u32;
+        let method = hover_at(&idx, fid, method_line, method_col).unwrap();
+        assert!(method.markdown.contains("```java"), "{}", method.markdown);
+        assert!(
+            method.markdown.contains("String getName(int id)"),
+            "{}",
+            method.markdown
+        );
+        assert!(
+            !method.markdown.contains("fun getName"),
+            "{}",
+            method.markdown
+        );
+    }
+
+    /// #400: binary classes must hover as Kotlin declarations, not as the Rust `Debug` name of
+    /// `BinaryClassKind`; a superclass is a constructor call, interfaces are not.
+    #[test]
+    fn binary_class_hover_uses_kotlin_keywords() {
+        let src = "package p\n\nfun use(w: Widget) {}\n";
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let mut cls = mk_binary_class("lib.Widget", BinaryClassKind::Class);
+        cls.super_fqn = Some("lib.Base".to_string());
+        cls.interfaces = vec!["lib.I".to_string()];
+        idx.binary.classes.push(cls);
+        idx.binary.rebuild_maps();
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let line = line_of(src, "Widget");
+        let col = src
+            .lines()
+            .nth(line as usize)
+            .unwrap()
+            .find("Widget")
+            .unwrap() as u32;
+        let hover = hover_at(&idx, fid, line, col).unwrap();
+        assert!(
+            hover.markdown.contains("class lib.Widget"),
+            "{}",
+            hover.markdown
+        );
+        assert!(hover.markdown.contains("lib.Base()"), "{}", hover.markdown);
+        assert!(hover.markdown.contains("lib.I"), "{}", hover.markdown);
+        assert!(
+            !hover.markdown.contains("Class lib.Widget"),
+            "{}",
+            hover.markdown
+        );
+    }
+
+    /// #400: a file facade is not a class; it renders as the Kotlin file facade object.
+    #[test]
+    fn binary_file_facade_hover_is_not_a_class() {
+        let cls = mk_binary_class("lib.HelperKt", BinaryClassKind::FileFacade);
+        assert_eq!(binary_class_decl(&cls), "object HelperKt");
+    }
+
+    /// #400: a named argument fills its parameter slot, so the following positional arguments
+    /// bind the next unfilled parameters instead of being shifted right.
+    #[test]
+    fn named_argument_does_not_shift_positional_hints() {
+        let src = r#"package p
+
+fun f(alpha: Int, beta: Int, gamma: Int) {}
+
+fun use() {
+    f(gamma = 3, 1, 2)
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/N.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/N.kt"))
+            .unwrap();
+        let hints = inlay_hints_with_source(&idx, fid, src, 0, 20);
+        let call_line = line_of(src, "f(gamma = 3");
+        let labels: Vec<String> = hints
+            .iter()
+            .filter(|h| h.is_param_hint && h.line == call_line)
+            .map(|h| h.label.clone())
+            .collect();
+        assert_eq!(labels, vec!["alpha =", "beta ="], "{labels:?}");
+    }
+
+    fn mk_binary_class(fqn: &str, kind: BinaryClassKind) -> knav_binary::BinaryClass {
+        let (package, simple) = fqn.rsplit_once('.').unwrap_or(("", fqn));
+        knav_binary::BinaryClass {
+            fqn: fqn.to_string(),
+            simple_name: simple.to_string(),
+            package: package.to_string(),
+            kind,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            typealiases: Vec::new(),
+            value_class_underlying: None,
+            jar_id: knav_binary::BUILTIN_JAR_ID,
+        }
+    }
+
     /// #364: KDoc bullet lists and Markdown tables keep their line structure.
     #[test]
     fn kdoc_preserves_lists_and_tables() {
@@ -1591,5 +1909,4 @@ fun make() {
             "block preamble must keep its line break: {rendered:?}"
         );
     }
-
 }
