@@ -1252,16 +1252,30 @@ impl WorkspaceIndex {
                 real_res.hash(&mut hasher);
                 already_present.hash(&mut hasher);
                 if !real_res && !already_present {
-                    let entries = knav_android::scan_compose_resources_with(
+                    let integer_arrays = std::cell::RefCell::new(FxHashSet::default());
+                    let mut entries = knav_android::scan_compose_resources_with(
                         &m.compose_resources_dirs,
                         &|path: &Path| {
                             let canon = canonicalize_best_effort(path);
-                            path_text_overlays
+                            let text = path_text_overlays
                                 .get(&canon)
                                 .cloned()
-                                .or_else(|| std::fs::read_to_string(&canon).ok())
+                                .or_else(|| std::fs::read_to_string(&canon).ok());
+                            if let Some(t) = &text {
+                                collect_integer_array_names(
+                                    t,
+                                    &mut integer_arrays.borrow_mut(),
+                                );
+                            }
+                            text
                         },
                     );
+                    // The scanner collapses integer arrays into `array`; keep them out of
+                    // the synthesized string-array surface (#433).
+                    let integer_arrays = integer_arrays.into_inner();
+                    entries.retain(|e| {
+                        !(e.kind == "array" && integer_arrays.contains(&e.name))
+                    });
                     for entry in &entries {
                         entry.kind.hash(&mut hasher);
                         entry.name.hash(&mut hasher);
@@ -3538,12 +3552,55 @@ fn compose_resource_type(kind: &str) -> &'static str {
     match kind {
         "string" => "org.jetbrains.compose.resources.StringResource",
         "plurals" => "org.jetbrains.compose.resources.PluralStringResource",
-        "array" => "org.jetbrains.compose.resources.StringArrayResource",
+        "string-array" | "array" => "org.jetbrains.compose.resources.StringArrayResource",
+        // Compose has no integer-array accessor type: never type it as a string array.
+        "integer-array" => "org.jetbrains.compose.resources.RawResource",
         "drawable" | "image" => "org.jetbrains.compose.resources.DrawableResource",
         "font" => "org.jetbrains.compose.resources.FontResource",
         "color" => "org.jetbrains.compose.resources.ColorResource",
+        "dimen" => "org.jetbrains.compose.resources.DimenResource",
+        "bool" => "org.jetbrains.compose.resources.BoolResource",
+        "integer" => "org.jetbrains.compose.resources.IntegerResource",
         _ => "org.jetbrains.compose.resources.RawResource",
     }
+}
+
+/// Names declared by `<integer-array name="...">` in a values XML. `knav-android` collapses
+/// `string-array`/`integer-array`/`array` into one `array` kind, so this is the only place the
+/// integer-array half can be separated without changing the scanner (#433).
+fn collect_integer_array_names(text: &str, out: &mut FxHashSet<String>) {
+    for chunk in text.split("<integer-array").skip(1) {
+        let tag = &chunk[..chunk.find('>').unwrap_or(chunk.len())];
+        if let Some(name) = xml_attribute_value(tag, "name") {
+            // Same normalization the scanner applies to Compose resource names.
+            out.insert(name.replace(['-', '.'], "_"));
+        }
+    }
+}
+
+/// Value of `attr="..."` inside a single XML start tag, or None.
+fn xml_attribute_value(tag: &str, attr: &str) -> Option<String> {
+    let mut search = tag;
+    while let Some(pos) = search.find(attr) {
+        let after = &search[pos + attr.len()..];
+        let at_boundary = search[..pos]
+            .chars()
+            .next_back()
+            .is_none_or(char::is_whitespace);
+        if at_boundary {
+            if let Some(rest) = after.trim_start().strip_prefix('=') {
+                let rest = rest.trim_start();
+                let quote = rest.chars().next()?;
+                if quote == '"' || quote == '\'' {
+                    if let Some(end) = rest[1..].find(quote) {
+                        return Some(rest[1..1 + end].to_string());
+                    }
+                }
+            }
+        }
+        search = after;
+    }
+    None
 }
 
 /// Synthesize the Compose Multiplatform resources API for one module:
@@ -5310,6 +5367,78 @@ mod tests {
         assert!(accessors.iter().any(|(_, m)| {
             m.receiver_type.as_deref() == Some("com.example.shared.resources.Res.string")
         }));
+    }
+
+    /// #433: Compose values kinds must map to their real resource types, and an
+    /// `integer-array` must not be synthesized as a `StringArrayResource`.
+    #[test]
+    fn compose_res_synthesizes_dimen_bool_integer_and_drops_integer_arrays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::write(root.join("settings.gradle.kts"), r#"include(":shared")"#).unwrap();
+        let module = root.join("shared");
+        let compose = module.join("src/commonMain/composeResources");
+        fs::create_dir_all(compose.join("values")).unwrap();
+        fs::write(
+            module.join("build.gradle.kts"),
+            r#"compose.resources { packageOfResClass = "com.example.shared.resources" }"#,
+        )
+        .unwrap();
+        fs::write(
+            compose.join("values/values.xml"),
+            r#"<resources>
+  <dimen name="gap">8dp</dimen>
+  <bool name="enabled">true</bool>
+  <integer name="count">3</integer>
+  <string-array name="tabs"><item>A</item></string-array>
+  <integer-array name="nums"><item>1</item></integer-array>
+</resources>"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let pkg = "com.example.shared.resources";
+        let member_type = |kind: &str, name: &str| {
+            index
+                .binary
+                .lookup_fqn(&format!("{pkg}.Res.{kind}"))
+                .and_then(|c| {
+                    c.members
+                        .iter()
+                        .find(|m| &*m.name == name)
+                        .map(|m| m.return_type.to_string())
+                })
+        };
+        assert_eq!(
+            member_type("dimen", "gap").as_deref(),
+            Some("org.jetbrains.compose.resources.DimenResource")
+        );
+        assert_eq!(
+            member_type("bool", "enabled").as_deref(),
+            Some("org.jetbrains.compose.resources.BoolResource")
+        );
+        assert_eq!(
+            member_type("integer", "count").as_deref(),
+            Some("org.jetbrains.compose.resources.IntegerResource")
+        );
+        assert_eq!(
+            member_type("array", "tabs").as_deref(),
+            Some("org.jetbrains.compose.resources.StringArrayResource")
+        );
+        assert_eq!(
+            member_type("array", "nums"),
+            None,
+            "integer-array must not be typed as a string array"
+        );
     }
 
     /// #311: `tools:viewBindingIgnore="true"` on a layout root suppresses synthesis, and a
