@@ -128,9 +128,43 @@ impl LspEngine {
     }
 
     /// Record the capabilities from the `initialize` request so handlers can shape their
-    /// responses for the client (hierarchical document symbols, etc.).
+    /// responses for the client (hierarchical document symbols, markup formats, etc.).
     pub fn set_client_capabilities(&mut self, capabilities: ClientCapabilities) {
         self.client_capabilities = capabilities;
+    }
+
+    /// Markup format the client accepts for hover content. LSP defaults to plain text and
+    /// markdown is only used when the client explicitly advertises it (#391).
+    fn hover_markup_kind(&self) -> MarkupKind {
+        preferred_markup_kind(
+            self.client_capabilities
+                .text_document
+                .as_ref()
+                .and_then(|t| t.hover.as_ref())
+                .and_then(|h| h.content_format.as_ref()),
+        )
+    }
+
+    fn completion_documentation_kind(&self) -> MarkupKind {
+        preferred_markup_kind(
+            self.client_capabilities
+                .text_document
+                .as_ref()
+                .and_then(|t| t.completion.as_ref())
+                .and_then(|c| c.completion_item.as_ref())
+                .and_then(|c| c.documentation_format.as_ref()),
+        )
+    }
+
+    fn signature_documentation_kind(&self) -> MarkupKind {
+        preferred_markup_kind(
+            self.client_capabilities
+                .text_document
+                .as_ref()
+                .and_then(|t| t.signature_help.as_ref())
+                .and_then(|s| s.signature_information.as_ref())
+                .and_then(|s| s.documentation_format.as_ref()),
+        )
     }
 
     /// Build the `client/registerCapability` request for watched-file notifications.
@@ -812,12 +846,13 @@ impl LspEngine {
         let file_id = self
             .resolve_file_id(uri)
             .or_else(|| self.sync_non_file_document(uri));
+        let hover_kind = self.hover_markup_kind();
         if let Some(fid) = file_id {
             let (line, col) = self.lsp_pos_to_utf8(fid, position);
             let info = hover_at(&self.index, fid, line, col)?;
             return Some(Hover {
                 contents: HoverContents::Markup(MarkupContent {
-                    kind: MarkupKind::Markdown,
+                    kind: hover_kind,
                     value: info.markdown,
                 }),
                 range: info.span.map(|s| self.span_to_lsp_range(fid, s)),
@@ -854,7 +889,7 @@ impl LspEngine {
         }
         Some(Hover {
             contents: HoverContents::Markup(MarkupContent {
-                kind: MarkupKind::Markdown,
+                kind: hover_kind,
                 value,
             }),
             range: None,
@@ -1188,7 +1223,7 @@ impl LspEngine {
 
         Some(CompletionResponse::List(CompletionList {
             is_incomplete: result.is_incomplete,
-            items: completion_items(result),
+            items: completion_items(result, self.completion_documentation_kind()),
         }))
     }
 
@@ -1208,6 +1243,7 @@ impl LspEngine {
         let source_text = self.index.file_text(fid).map(|t| t.into_owned())?;
 
         let result = signature_help_at(&self.index, fid, &source_text, line, utf8_col)?;
+        let doc_kind = self.signature_documentation_kind();
         let signatures = result
             .signatures
             .into_iter()
@@ -1239,7 +1275,7 @@ impl LspEngine {
                     label: sig.label,
                     documentation: sig.documentation.map(|d| {
                         Documentation::MarkupContent(MarkupContent {
-                            kind: MarkupKind::Markdown,
+                            kind: doc_kind.clone(),
                             value: d,
                         })
                     }),
@@ -1892,12 +1928,23 @@ pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
 fn ok_resp<T: Serialize>(id: RequestId, val: T) -> Response {
     match serde_json::to_value(val) {
         Ok(v) => Response::new_ok(id, v),
-        Err(e) => err_resp(id, e.to_string()),
+        Err(e) => Response::new_err(id, ErrorCode::InvalidRequest as i32, e.to_string()),
     }
 }
 
+/// A well-formed request that could not be completed (e.g. an unsafe rename) is a
+/// `RequestFailed` (-32803), not an `InvalidRequest` (-32600) (#391).
 fn err_resp(id: RequestId, msg: String) -> Response {
-    Response::new_err(id, ErrorCode::InvalidRequest as i32, msg)
+    Response::new_err(id, ErrorCode::RequestFailed as i32, msg)
+}
+
+/// First advertised markup format, preferring Markdown only when the client lists it.
+/// LSP clients that advertise nothing get plain text (#391).
+fn preferred_markup_kind(formats: Option<&Vec<MarkupKind>>) -> MarkupKind {
+    match formats {
+        Some(formats) if formats.iter().any(|f| *f == MarkupKind::Markdown) => MarkupKind::Markdown,
+        _ => MarkupKind::PlainText,
+    }
 }
 
 #[allow(deprecated)]
@@ -1996,7 +2043,7 @@ fn span_to_raw_range(span: TextSpan) -> Range {
 
 /// Map engine completion candidates to LSP items. Shared by Kotlin/Java sources and
 /// Android XML so both surfaces emit identical kind/sort/documentation fields.
-fn completion_items(result: knav_resolve::CompletionResult) -> Vec<CompletionItem> {
+fn completion_items(result: knav_resolve::CompletionResult, doc_kind: MarkupKind) -> Vec<CompletionItem> {
     result
         .items
         .into_iter()
@@ -2026,7 +2073,7 @@ fn completion_items(result: knav_resolve::CompletionResult) -> Vec<CompletionIte
             };
             let documentation = c.documentation.map(|doc| {
                 Documentation::MarkupContent(MarkupContent {
-                    kind: MarkupKind::Markdown,
+                    kind: doc_kind.clone(),
                     value: doc,
                 })
             });

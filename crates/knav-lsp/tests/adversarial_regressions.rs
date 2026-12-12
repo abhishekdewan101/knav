@@ -12297,3 +12297,178 @@ fn non_resource_xml_buffer_overlay_drives_definition_and_hover() {
         "didClose must drop the overlay and expose disk text again"
     );
 }
+
+/// #391: a well-formed rename that cannot be performed is `RequestFailed` (-32803), not
+/// `InvalidRequest` (-32600).
+#[test]
+fn rename_failure_uses_request_failed_error_code() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = "package com.ex\nfun realFn() {}\n";
+    std::fs::write(kt.join("K.kt"), src).unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&std::fs::canonicalize(kt.join("K.kt")).unwrap()).unwrap();
+    let (line, col) = pos_in(src, "fun realFn", "realFn");
+    let resp = dispatch_request(
+        &mut engine,
+        Request {
+            id: RequestId::from(42),
+            method: "textDocument/rename".to_string(),
+            params: serde_json::json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": col },
+                "newName": "class"
+            }),
+        },
+    );
+    assert_eq!(resp.id, RequestId::from(42));
+    assert_eq!(
+        resp.response_result.unwrap_err().code,
+        ErrorCode::RequestFailed as i32,
+        "rename failures must not be reported as InvalidRequest"
+    );
+}
+
+fn markup_capabilities(format: MarkupKind) -> ClientCapabilities {
+    let formats = Some(vec![format]);
+    ClientCapabilities {
+        text_document: Some(TextDocumentClientCapabilities {
+            hover: Some(HoverClientCapabilities {
+                content_format: formats.clone(),
+                ..Default::default()
+            }),
+            completion: Some(CompletionClientCapabilities {
+                completion_item: Some(CompletionItemCapability {
+                    documentation_format: formats.clone(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            signature_help: Some(SignatureHelpClientCapabilities {
+                signature_information: Some(SignatureInformationSettings {
+                    documentation_format: formats,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// #391: hover/completion/signature-help documentation must follow the advertised markup
+/// formats, falling back to plain text when the client advertises nothing.
+#[test]
+fn markup_kinds_follow_client_capabilities_with_plain_text_fallback() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = "package com.ex\n/** Adds one. */\nfun add(a: Int): Int = a + 1\n\nfun caller() {\n    add(1)\n}\n";
+    std::fs::write(kt.join("K.kt"), src).unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&std::fs::canonicalize(kt.join("K.kt")).unwrap()).unwrap();
+    let hover_at_pos = |engine: &mut LspEngine| {
+        let (line, col) = pos_in(src, "fun add", "add");
+        engine.handle_hover(HoverParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(line, col),
+            },
+            work_done_progress_params: Default::default(),
+        })
+    };
+    let hover_kind = |hover: Hover| match hover.contents {
+        HoverContents::Markup(m) => m.kind,
+        other => panic!("expected markup hover, got {other:?}"),
+    };
+    let signature_doc_kind = |engine: &mut LspEngine| {
+        let (line, _) = pos_in(src, "add(1)", "add");
+        let line_text = src.lines().nth(line as usize).unwrap();
+        let col = line_text.find("add(").unwrap() as u32 + 4;
+        let help = engine
+            .handle_signature_help(SignatureHelpParams {
+                text_document_position_params: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(line, col),
+                },
+                work_done_progress_params: Default::default(),
+                context: None,
+            })
+            .expect("signature help for add");
+        help.signatures
+            .into_iter()
+            .find_map(|s| match s.documentation {
+                Some(Documentation::MarkupContent(m)) => Some(m.kind),
+                _ => None,
+            })
+            .expect("add has KDoc documentation")
+    };
+
+    let completion_doc_kind = |engine: &mut LspEngine| {
+        let (line, _) = pos_in(src, "add(1)", "add");
+        let line_text = src.lines().nth(line as usize).unwrap();
+        let col = line_text.find("ad").unwrap() as u32 + 2;
+        let completion = engine
+            .handle_completion(CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(line, col),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .expect("completion for add");
+        let CompletionResponse::List(list) = completion else {
+            panic!("expected a completion list")
+        };
+        list.items
+            .into_iter()
+            .find_map(|i| match i.documentation {
+                Some(Documentation::MarkupContent(m)) => Some(m.kind),
+                _ => None,
+            })
+            .expect("add completion has KDoc documentation")
+    };
+
+    // No advertised format: fall back to plain text.
+    assert_eq!(hover_kind(hover_at_pos(&mut engine).unwrap()), MarkupKind::PlainText);
+    assert_eq!(completion_doc_kind(&mut engine), MarkupKind::PlainText);
+    assert_eq!(signature_doc_kind(&mut engine), MarkupKind::PlainText);
+
+    // Markdown advertised: markdown is used.
+    engine.set_client_capabilities(markup_capabilities(MarkupKind::Markdown));
+    assert_eq!(hover_kind(hover_at_pos(&mut engine).unwrap()), MarkupKind::Markdown);
+    assert_eq!(completion_doc_kind(&mut engine), MarkupKind::Markdown);
+    assert_eq!(signature_doc_kind(&mut engine), MarkupKind::Markdown);
+
+    // Only plain text advertised: plain text wins over the markdown default.
+    engine.set_client_capabilities(markup_capabilities(MarkupKind::PlainText));
+    assert_eq!(hover_kind(hover_at_pos(&mut engine).unwrap()), MarkupKind::PlainText);
+    assert_eq!(completion_doc_kind(&mut engine), MarkupKind::PlainText);
+    assert_eq!(signature_doc_kind(&mut engine), MarkupKind::PlainText);
+}
