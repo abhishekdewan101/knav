@@ -189,6 +189,11 @@ pub struct AndroidResourceIndex {
     /// All indexed namespaces for O(1) `has_namespace`.
     #[serde(skip)]
     namespaces: FxHashSet<String>,
+    /// Every workspace namespace from the project inputs, kept so incremental updates use the
+    /// same allow-list as a full build (a module may own a namespace without any indexed
+    /// resources, e.g. when its resources come from an AAR).
+    #[serde(default)]
+    workspace_namespaces: FxHashSet<String>,
     /// (kind, name) -> indices into `references`
     #[serde(skip)]
     refs_by_kind_name: FxHashMap<(ResourceKind, String), Vec<usize>>,
@@ -209,9 +214,9 @@ impl AndroidResourceIndex {
     pub fn build(inputs: &[(u32, Option<String>, Vec<PathBuf>)]) -> Self {
         // Every workspace namespace, used to drop explicit `@pkg:...` references to libraries
         // that cannot resolve to this workspace's merged resource table.
-        let workspace_namespaces: FxHashSet<&str> = inputs
+        let workspace_namespaces: FxHashSet<String> = inputs
             .iter()
-            .filter_map(|(_, ns, _)| ns.as_deref())
+            .filter_map(|(_, ns, _)| ns.clone())
             .collect();
         let collected: Vec<(Vec<ResourceEntry>, Vec<ResourceReference>)> = inputs
             .par_iter()
@@ -259,6 +264,7 @@ impl AndroidResourceIndex {
             by_kind_name: FxHashMap::default(),
             by_ns_kind_name: FxHashMap::default(),
             namespaces: FxHashSet::default(),
+            workspace_namespaces,
             refs_by_kind_name: FxHashMap::default(),
             refs_by_ns_kind_name: FxHashMap::default(),
             refs_by_file: FxHashMap::default(),
@@ -449,9 +455,14 @@ impl AndroidResourceIndex {
         text_override: Option<&str>,
     ) {
         let canon = canon_best_effort(path);
-        // Namespaces a reference may target: known resource namespaces plus this module's
-        // (a module with no resources yet still owns its manifest references).
-        let mut allowed: FxHashSet<String> = self.namespaces.clone();
+        // Namespaces a reference may target: the project allow-list captured at build time
+        // (identical to the full-build filter), plus this module's namespace. Older cached
+        // indexes without the project set fall back to the namespaces seen in entries.
+        let mut allowed: FxHashSet<String> = if self.workspace_namespaces.is_empty() {
+            self.namespaces.clone()
+        } else {
+            self.workspace_namespaces.clone()
+        };
         if let Some(ns) = namespace {
             allowed.insert(ns.to_string());
         }
@@ -2124,5 +2135,37 @@ mod tests {
         .unwrap();
         assert_eq!(info.fields[0].id, "city");
         assert_eq!(info.fields[0].view_type, "android.widget.AutoCompleteTextView");
+    }
+
+    #[test]
+    fn incremental_update_keeps_project_namespace_references() {
+        // #431: a full build keeps `@com.lib:...` because `:lib` is a workspace module, even
+        // when its resources come from an AAR and it owns no indexed entries. An edit must
+        // not silently drop that reference by rebuilding the allow-list from entries.
+        let tmp = tempdir().unwrap();
+        let app_res = tmp.path().join("app/res");
+        std::fs::create_dir_all(app_res.join("layout")).unwrap();
+        let layout = app_res.join("layout/screen.xml");
+        let xml = r#"<View xmlns:android="http://schemas.android.com/apk/res/android"
+    android:background="@com.lib:drawable/bg"/>"#;
+        std::fs::write(&layout, xml).unwrap();
+        // `lib` has a namespace but no `res/` directory of its own.
+        let lib_res = tmp.path().join("lib/res");
+        let inputs = vec![
+            (0, Some("com.app".to_string()), vec![app_res]),
+            (1, Some("com.lib".to_string()), vec![lib_res]),
+        ];
+        let mut idx = AndroidResourceIndex::build(&inputs);
+        let count = |idx: &AndroidResourceIndex| {
+            idx.references_to(Some("com.lib"), ResourceKind::Drawable, "bg", false)
+                .len()
+        };
+        assert_eq!(count(&idx), 1, "full build keeps the workspace namespace ref");
+        idx.update_file_with_text(0, Some("com.app"), &layout, Some(xml));
+        assert_eq!(
+            count(&idx),
+            1,
+            "incremental update must use the same allow-list as the full build"
+        );
     }
 }
