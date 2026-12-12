@@ -3,6 +3,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -964,46 +965,85 @@ pub fn detect_scoped_imports<'a>(
 }
 
 fn scan_scoped_imports_in_file(path: &Path) -> ScopedImportRoots {
-    let mut found = ScopedImportRoots::default();
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return found;
+    let Ok(file) = std::fs::File::open(path) else {
+        return ScopedImportRoots::default();
     };
-    for line in text.lines() {
-        let Some(rest) = line.trim_start().strip_prefix("import ") else {
-            continue;
+    scan_scoped_imports_in_reader(BufReader::new(file))
+}
+
+/// Stream a source file line by line instead of loading it whole: only the import block is
+/// interesting, and generated/legacy sources can be megabytes with a tiny header. Reading stops
+/// as soon as the header ends, so a huge body after the imports is never consumed (#382).
+fn scan_scoped_imports_in_reader<R: BufRead>(reader: R) -> ScopedImportRoots {
+    // Guard pathological header-less files (e.g. a multi-megabyte comment block).
+    const MAX_HEADER_BYTES: usize = 64 * 1024;
+
+    let mut found = ScopedImportRoots::default();
+    let mut header_bytes = 0usize;
+    let mut seen_import = false;
+    for line in reader.lines() {
+        let Ok(line) = line else {
+            break;
         };
-        let fqn = rest
-            .split(|c: char| c.is_whitespace() || c == ';' || c == '*')
-            .next()
-            .unwrap_or("")
-            .trim_end_matches('.');
-        let segs: Vec<&str> = fqn.split('.').filter(|s| !s.is_empty()).collect();
-        if segs.len() >= 3 && segs[0] == "com" && segs[1] == "intellij" {
-            found.intellij.push(segs[..3].join("/"));
-            if segs
-                .last()
-                .is_some_and(|s| s.starts_with(|c: char| c.is_uppercase()))
-            {
-                found.intellij_types.push(segs.join("/"));
-            }
-        } else if segs.len() >= 4
-            && segs[0] == "org"
-            && segs[1] == "jetbrains"
-            && segs[2] == "kotlin"
-            && KOTLIN_COMPILER_IMPORT_ROOTS.contains(&segs[3])
-        {
-            found.kotlin_compiler.push(segs[..4].join("/"));
-            if segs
-                .last()
-                .is_some_and(|s| s.starts_with(|c: char| c.is_uppercase()))
-            {
-                found.kotlin_compiler_types.push(segs.join("/"));
-            }
-        } else if segs.len() >= 2 && segs[0] == "org" && segs[1] == "hamcrest" {
-            found.hamcrest = true;
+        header_bytes = header_bytes.saturating_add(line.len() + 1);
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("import ") {
+            seen_import = true;
+            record_scoped_import(rest, &mut found);
+            continue;
         }
+        // Still inside the file header: comments, the package clause, file annotations, or a
+        // shebang. Blank lines between imports are normal Kotlin/Java formatting.
+        if trimmed.is_empty()
+            || trimmed.starts_with("//")
+            || trimmed.starts_with("/*")
+            || trimmed.starts_with('*')
+            || trimmed.starts_with("package")
+            || trimmed.starts_with('@')
+            || trimmed.starts_with("#!")
+        {
+            if !seen_import && header_bytes > MAX_HEADER_BYTES {
+                break;
+            }
+            continue;
+        }
+        // A declaration (or any other statement) starts here: imports cannot follow it.
+        break;
     }
     found
+}
+
+fn record_scoped_import(rest: &str, found: &mut ScopedImportRoots) {
+    let fqn = rest
+        .split(|c: char| c.is_whitespace() || c == ';' || c == '*')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    let segs: Vec<&str> = fqn.split('.').filter(|s| !s.is_empty()).collect();
+    if segs.len() >= 3 && segs[0] == "com" && segs[1] == "intellij" {
+        found.intellij.push(segs[..3].join("/"));
+        if segs
+            .last()
+            .is_some_and(|s| s.starts_with(|c: char| c.is_uppercase()))
+        {
+            found.intellij_types.push(segs.join("/"));
+        }
+    } else if segs.len() >= 4
+        && segs[0] == "org"
+        && segs[1] == "jetbrains"
+        && segs[2] == "kotlin"
+        && KOTLIN_COMPILER_IMPORT_ROOTS.contains(&segs[3])
+    {
+        found.kotlin_compiler.push(segs[..4].join("/"));
+        if segs
+            .last()
+            .is_some_and(|s| s.starts_with(|c: char| c.is_uppercase()))
+        {
+            found.kotlin_compiler_types.push(segs.join("/"));
+        }
+    } else if segs.len() >= 2 && segs[0] == "org" && segs[1] == "hamcrest" {
+        found.hamcrest = true;
+    }
 }
 
 /// Resolve declared/default libraries plus the project-scoped subsets of cached tooling JARs.
@@ -2259,7 +2299,33 @@ fn find_artifact_files(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Cursor, Read, Write};
+
+    /// Counts only the bytes actually consumed through `BufRead::consume`, so a streaming scan
+    /// can be asserted to stop early instead of reading the whole file.
+    struct CountingReader<R> {
+        inner: R,
+        consumed: usize,
+    }
+
+    impl<R: Read> Read for CountingReader<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.consumed += n;
+            Ok(n)
+        }
+    }
+
+    impl<R: BufRead> BufRead for CountingReader<R> {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            self.inner.fill_buf()
+        }
+
+        fn consume(&mut self, amt: usize) {
+            self.consumed += amt;
+            self.inner.consume(amt);
+        }
+    }
 
     fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
         if let Some(parent) = path.parent() {
@@ -2273,6 +2339,34 @@ mod tests {
             zip.write_all(data).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    /// #382: startup must not read every source file in full just to see its imports. The scan
+    /// streams the header and stops at the first declaration, leaving a huge body untouched.
+    #[test]
+    fn scoped_import_scan_stops_after_the_import_block() {
+        let body = format!(
+            "// license\npackage com.example\n\nimport com.intellij.psi.PsiMethod\n\nclass Huge {{\n{}\n}}\n",
+            "// filler\n".repeat(200_000)
+        );
+        let total = body.len();
+        let mut reader = CountingReader {
+            inner: BufReader::with_capacity(4096, Cursor::new(body.into_bytes())),
+            consumed: 0,
+        };
+
+        let scopes = scan_scoped_imports_in_reader(&mut reader);
+        assert_eq!(scopes.intellij, vec!["com/intellij/psi".to_string()]);
+        assert_eq!(
+            scopes.intellij_types,
+            vec!["com/intellij/psi/PsiMethod".to_string()]
+        );
+        assert!(
+            reader.consumed < total / 100,
+            "read {} of {} bytes",
+            reader.consumed,
+            total
+        );
     }
 
     #[test]
