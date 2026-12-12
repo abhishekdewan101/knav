@@ -1,6 +1,6 @@
 use crate::resolve::{
-    ResolveMode, ResolvedTarget, TargetIdentity, collect_receiver_simple_names,
-    enclosing_instance_type_chain, expand_typealias, is_subtype_of, java_accessor_property_names,
+    ImplicitReceiverCacheGuard, ResolveMode, ResolvedTarget, TargetIdentity,
+    collect_receiver_simple_names, enclosing_instance_type_chain, expand_typealias, is_subtype_of, java_accessor_property_names,
     property_jvm_names, resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode,
     resolve_type_target_with_mode, to_java_getter, to_java_is_getter, to_java_setter,
 };
@@ -1688,6 +1688,8 @@ fn find_references_for_decl_cached(
         .candidate_files
         .par_iter()
         .flat_map(|&fid| {
+            // Memoize implicit receiver scopes for every occurrence scanned in this file.
+            let _implicit_scope_cache = ImplicitReceiverCacheGuard::enter();
             let f = idx.file(fid);
             let local_alias = local_alias_for(idx, fid, &idx.decl(target_decl).fqn);
             let write_ctx = accessor.map(|is_setter| AccessorWriteCtx {
@@ -6570,5 +6572,59 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
             ),
         }
     }
+
+    /// Regression: implicit receiver scopes inside one lambda region are resolved once and
+    /// reused. Every occurrence used to re-walk the file's locals and re-resolve the lambda
+    /// receiver type, which dominated `references`/`completion` p95 on large Android modules.
+    #[test]
+    fn implicit_receiver_scope_is_memoized_per_region() {
+        use crate::resolve::{
+            ImplicitReceiverCacheGuard, ResolveMode, enclosing_implicit_receiver_types,
+            implicit_scope_cache_stats, reset_implicit_scope_cache_stats,
+        };
+        let calls: String = (0..8).map(|_| "        target()\n").collect();
+        let src = format!(
+            "package p\nclass Target {{ fun target() {{}} }}\nfun run(block: Target.() -> Unit) {{}}\nfun use() {{\n    run {{\n{calls}    }}\n}}\n"
+        );
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src.as_str())]);
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/A.kt");
+        let occurrences: Vec<_> = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "target" && o.kind == OccKind::Call)
+            .collect();
+        assert!(occurrences.len() >= 2, "expected the calls inside the lambda");
+        let enclosing = occurrences[0]
+            .enclosing_decl
+            .expect("call inside a declaration");
+
+        let _guard = ImplicitReceiverCacheGuard::enter();
+        reset_implicit_scope_cache_stats();
+        let first = enclosing_implicit_receiver_types(
+            &idx,
+            fid,
+            Some(enclosing),
+            Some(occurrences[0].span.start_byte),
+            ResolveMode::Strict,
+        );
+        assert!(
+            !first.is_empty(),
+            "the `Target.() -> Unit` lambda receiver must be in scope"
+        );
+        let second = enclosing_implicit_receiver_types(
+            &idx,
+            fid,
+            Some(enclosing),
+            Some(occurrences[1].span.start_byte),
+            ResolveMode::Strict,
+        );
+        assert_eq!(first, second);
+        let (computes, hits) = implicit_scope_cache_stats();
+        assert_eq!(computes, 1, "scope recomputed instead of memoized");
+        assert_eq!(hits, 1, "second occurrence in the region must hit the memo");
+    }
+
 
 }

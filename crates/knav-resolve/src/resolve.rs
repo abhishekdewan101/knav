@@ -7,7 +7,7 @@ use knav_syntax::{
     ArgTypeHint, DeclKind, DeclSummary, IdentOccurrence, InitExprHint, LocalBinding, OccKind,
     SmartCast, TextSpan, Visibility,
 };
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 // Test-only count of source-file reads performed while resolving supertype bindings on this
 // thread. Thread-local so parallel unit tests never observe each other's reads (#345).
@@ -24,6 +24,102 @@ fn reset_supertype_source_reads() {
 #[cfg(test)]
 fn supertype_source_reads() -> usize {
     SUPERTYPE_SOURCE_READS.with(|c| c.get())
+}
+
+/// Per-request memo of implicit receiver scopes (`enclosing_implicit_receiver_types`).
+///
+/// A reference/completion request resolves the same enclosing lambda/context scope for every
+/// occurrence inside it. The scope set only changes where a local's scope begins or ends, so a
+/// region key made of the containing local spans identifies every distinct answer exactly. The
+/// cache is thread-local and only active between [`ImplicitReceiverCacheGuard::enter`] and its
+/// drop: outside a request nothing is retained (a stale entry after an edit would be a bug).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ImplicitScopeRegion {
+    file_id: FileId,
+    enclosing: Option<u32>,
+    strict: bool,
+    containing_spans: Vec<(u32, u32)>,
+}
+
+thread_local! {
+    static IMPLICIT_SCOPE_CACHE: std::cell::RefCell<
+        Option<FxHashMap<ImplicitScopeRegion, Vec<TypeExpr>>>,
+    > = const { std::cell::RefCell::new(None) };
+    static IMPLICIT_SCOPE_CACHE_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Scopes implicit-receiver memoization to one request (or one file of a parallel reference
+/// scan). Nested guards share the outermost cache; the last drop clears it.
+pub(crate) struct ImplicitReceiverCacheGuard;
+
+impl ImplicitReceiverCacheGuard {
+    pub(crate) fn enter() -> Self {
+        IMPLICIT_SCOPE_CACHE_DEPTH.with(|d| {
+            let depth = d.get();
+            if depth == 0 {
+                IMPLICIT_SCOPE_CACHE.with(|c| *c.borrow_mut() = Some(FxHashMap::default()));
+            }
+            d.set(depth + 1);
+        });
+        Self
+    }
+}
+
+impl Drop for ImplicitReceiverCacheGuard {
+    fn drop(&mut self) {
+        IMPLICIT_SCOPE_CACHE_DEPTH.with(|d| {
+            let depth = d.get().saturating_sub(1);
+            d.set(depth);
+            if depth == 0 {
+                IMPLICIT_SCOPE_CACHE.with(|c| *c.borrow_mut() = None);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static IMPLICIT_SCOPE_COMPUTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static IMPLICIT_SCOPE_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_implicit_scope_cache_stats() {
+    IMPLICIT_SCOPE_COMPUTES.with(|c| c.set(0));
+    IMPLICIT_SCOPE_HITS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn implicit_scope_cache_stats() -> (usize, usize) {
+    (
+        IMPLICIT_SCOPE_COMPUTES.with(|c| c.get()),
+        IMPLICIT_SCOPE_HITS.with(|c| c.get()),
+    )
+}
+
+fn implicit_scope_region(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    from_enclosing: Option<u32>,
+    at_byte: Option<u32>,
+    mode: ResolveMode,
+) -> ImplicitScopeRegion {
+    let mut containing_spans: Vec<(u32, u32)> = Vec::new();
+    if let Some(byte) = at_byte {
+        for lb in &idx.file(file_id).summary.locals {
+            if lb.scope_span.contains_byte(byte) {
+                containing_spans.push((lb.scope_span.start_byte, lb.scope_span.end_byte));
+            }
+        }
+        containing_spans.sort_unstable();
+        containing_spans.dedup();
+    }
+    ImplicitScopeRegion {
+        file_id,
+        enclosing: from_enclosing,
+        strict: mode == ResolveMode::Strict,
+        containing_spans,
+    }
 }
 
 /// Controls whether speculative/heuristic fallbacks are permitted.
@@ -8911,6 +9007,15 @@ pub(crate) fn enclosing_implicit_receiver_types(
     }
     let _guard = Guard;
 
+    let region = implicit_scope_region(idx, file_id, from_enclosing, at_byte, mode);
+    if let Some(hit) =
+        IMPLICIT_SCOPE_CACHE.with(|c| c.borrow().as_ref().and_then(|m| m.get(&region).cloned()))
+    {
+        #[cfg(test)]
+        IMPLICIT_SCOPE_HITS.with(|c| c.set(c.get() + 1));
+        return hit;
+    }
+
     let mut out: Vec<TypeExpr> = Vec::new();
 
     // 1. Enclosing lambda scopes covering `at_byte` (innermost first!)
@@ -8939,6 +9044,13 @@ pub(crate) fn enclosing_implicit_receiver_types(
     // 3. Context parameters (`context(c: Ctx)`) and legacy context receivers (`context(Ctx)`)
     collect_context_receiver_types(idx, file_id, from_enclosing, at_byte, mode, &mut out);
 
+    IMPLICIT_SCOPE_CACHE.with(|c| {
+        if let Some(map) = c.borrow_mut().as_mut() {
+            #[cfg(test)]
+            IMPLICIT_SCOPE_COMPUTES.with(|n| n.set(n.get() + 1));
+            map.insert(region, out.clone());
+        }
+    });
     out
 }
 

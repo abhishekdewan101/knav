@@ -1,7 +1,8 @@
 use crate::hover::format_decl_signature;
 use crate::imports::{default_import_packages, is_default_import_package};
 use crate::resolve::{
-    ResolveMode, ResolvedTarget, collect_receiver_simple_names, enclosing_binary_dispatch_scopes,
+    ImplicitReceiverCacheGuard, ResolveMode, ResolvedTarget, collect_receiver_simple_names,
+    enclosing_binary_dispatch_scopes,
     enclosing_extension_receiver, enclosing_instance_type_chain,
     enclosing_lambda_receiver_types, enclosing_type_chain, enclosing_type_decl, expand_typealias,
     ext_receiver_matches, find_smart_cast,
@@ -203,6 +204,9 @@ pub fn complete_at(
     line: u32,
     utf8_col: u32,
 ) -> CompletionResult {
+    // Memoize implicit receiver scopes for the whole completion request: candidate
+    // collection resolves the same enclosing lambda scope for many extensions.
+    let _implicit_scope_cache = ImplicitReceiverCacheGuard::enter();
     let Some(file) = idx.get_file(file_id) else {
         return CompletionResult {
             is_incomplete: false,
