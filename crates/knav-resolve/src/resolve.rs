@@ -5426,7 +5426,7 @@ fn binary_typealias_for(
 
 /// Resolve a type-position reference through a binary `@Metadata` typealias, substituting
 /// the alias's own type parameters and then resolving the expansion.
-fn resolve_binary_typealias_target(
+pub(crate) fn resolve_binary_typealias_target(
     idx: &WorkspaceIndex,
     file_id: FileId,
     enclosing: Option<u32>,

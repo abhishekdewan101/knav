@@ -2,10 +2,10 @@ use crate::completion::{
     compute_import_anchor, is_ident_byte, is_inside_comment_or_plain_string, line_col_to_byte,
 };
 use crate::imports::is_default_import_package;
-use crate::references::{can_rename_at, find_references_for_decl};
+use crate::references::{can_rename_at, find_references_for_decl, static_import_brings_member};
 use crate::resolve::{
     ResolveMode, ResolvedTarget, is_decl_visible_from, resolve_at_with_mode,
-    resolve_occurrence_with_mode, resolve_type_target_with_mode,
+    resolve_binary_typealias_target, resolve_occurrence_with_mode, resolve_type_target_with_mode,
 };
 use crate::types::TypeExpr;
 use knav_binary::{BinaryClassKind, format_binary_type_display};
@@ -2017,6 +2017,44 @@ fn insert_doc_target_idents(target: &str, out: &mut FxHashSet<String>) {
 /// An import is unused when its bound name has no occurrence in the file that resolves back to
 /// it. Wildcard, operator, unresolvable and doc-referenced imports are kept conservatively (#209,
 /// #294).
+/// #415: an import may name a binary typealias (`kotlin.test.Test` -> `org.junit.Test`) whose
+/// expansion is the resolved target, so the import path never equals the target FQN.
+fn import_path_expands_to_target(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    imp: &ImportDecl,
+    target: &ResolvedTarget,
+) -> bool {
+    if imp.is_wildcard {
+        return false;
+    }
+    let Some(expanded) = resolve_binary_typealias_target(
+        idx,
+        file_id,
+        enclosing,
+        &TypeExpr::parse(&imp.path),
+        ResolveMode::Strict,
+    ) else {
+        return false;
+    };
+    expanded.identity().is_some() && expanded.identity() == target.identity()
+}
+
+/// #415: `static_import_brings_member` (#337) only needs the occurrence and a candidate
+/// declaration; try every workspace declaration sharing the occurrence's name.
+fn static_import_brings_workspace_member(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    occ: &knav_syntax::IdentOccurrence,
+) -> bool {
+    idx.name_to_decls
+        .get(&*occ.name)
+        .is_some_and(|decls| decls.iter().any(|&did| {
+            static_import_brings_member(idx, file_id, occ, did)
+        }))
+}
+
 fn import_is_unused(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -2040,6 +2078,17 @@ fn import_is_unused(
         match resolve_occurrence_with_mode(idx, file_id, occ, ResolveMode::Strict) {
             Some(target) => {
                 if resolved_target_matches_import(idx, &target, &imp.path) {
+                    return false;
+                }
+                // #415/#337: a Java static import may reach a workspace member through a JVM
+                // owner that differs from the declaration's FQN (file facade, `@JvmStatic`
+                // companion, inherited static). The occurrence may even resolve to an unrelated
+                // stdlib member first (`run()` -> `kotlin.Any.run`), so check every workspace
+                // declaration with the imported name.
+                if static_import_brings_workspace_member(idx, file_id, occ) {
+                    return false;
+                }
+                if import_path_expands_to_target(idx, file_id, occ.enclosing_decl, imp, &target) {
                     return false;
                 }
             }
@@ -2175,6 +2224,9 @@ fn collect_import_hygiene_actions(
             kept.push(rendered);
         }
     }
+    // #415: duplicates are a real defect even when the deduped kept set equals the deduped
+    // original set; the early return below must not swallow that edit.
+    let has_duplicates = imports.len() != original.len();
     kept_regular.sort();
     kept_static.sort();
     // Java convention: regular imports, then a blank line, then the static block.
@@ -2187,10 +2239,11 @@ fn collect_import_hygiene_actions(
     }
     // A pure grouping/blank-line change is not worth an edit.
     let kept_flat: Vec<&String> = kept.iter().filter(|l| !l.is_empty()).collect();
-    if kept_flat
-        .iter()
-        .map(|l| l.as_str())
-        .eq(original.iter().map(|l| l.as_str()))
+    if !has_duplicates
+        && kept_flat
+            .iter()
+            .map(|l| l.as_str())
+            .eq(original.iter().map(|l| l.as_str()))
     {
         return;
     }
@@ -2748,7 +2801,7 @@ fn ident_under_cursor(text: &str, cursor_byte: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use knav_binary::{BinaryClass, BinaryMember};
+    use knav_binary::{BinaryClass, BinaryMember, BinaryTypeAlias};
     use knav_index::BuildOptions;
     use tempfile::tempdir;
 
@@ -2913,6 +2966,99 @@ mod tests {
         assert!(
             !applied.contains("p.unused.X"),
             "truly unused import must still be removed: {applied}"
+        );
+    }
+
+    /// #415: a duplicated import is a real problem even though sorting/deduping the kept set
+    /// leaves it unchanged; organize-imports must still emit an edit that removes the duplicate.
+    #[test]
+    fn organize_imports_removes_duplicate_import() {
+        let src = "package p\n\nimport p.A\nimport p.A\n\nclass B { val a = A() }\n";
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/p/A.kt", "package p\nclass A\n"),
+            ("app/src/main/kotlin/p/B.kt", src),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/B.kt"))
+            .unwrap();
+        let applied = organize(src, &idx, fid);
+        assert_eq!(
+            applied.matches("import p.A").count(),
+            1,
+            "duplicate import must be removed: {applied}"
+        );
+    }
+
+    /// #415: a Java static import can name a workspace member through a JVM owner that differs
+    /// from the declaration's FQN (Kotlin file facade, `@JvmStatic` companion, inherited static).
+    #[test]
+    fn organize_imports_keeps_static_import_of_workspace_member_through_jvm_owner() {
+        let src = "package com.ex;\n\nimport static com.ex.Sub.run;\nimport static com.ex.Foo.bar;\nimport static com.ex.ContextKt.navigateTo;\nimport java.util.List;\n\nclass Use { int x = bar() + navigateTo(); List<String> ys; void y() { run(); } }\n";
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/com/ex/Foo.kt",
+                "package com.ex\nclass Foo {\n    companion object {\n        @JvmStatic\n        fun bar(): Int = 1\n    }\n}\n",
+            ),
+            (
+                "app/src/main/java/com/ex/Base.java",
+                "package com.ex;\nclass Base { static void run() {} }\n",
+            ),
+            (
+                "app/src/main/java/com/ex/Sub.java",
+                "package com.ex;\nclass Sub extends Base {}\n",
+            ),
+            (
+                "app/src/main/kotlin/com/ex/Context.kt",
+                "package com.ex\nfun navigateTo(): Int = 1\n",
+            ),
+            ("app/src/main/java/com/ex/Use.java", src),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/com/ex/Use.java"))
+            .unwrap();
+        let applied = organize(src, &idx, fid);
+        for imp in [
+            "import static com.ex.ContextKt.navigateTo;",
+            "import static com.ex.Foo.bar;",
+            "import static com.ex.Sub.run;",
+        ] {
+            assert!(applied.contains(imp), "{imp} was deleted: {applied}");
+        }
+    }
+
+    /// #415: `kotlin.test.Test` is a binary typealias for `org.junit.Test`; the import names the
+    /// alias, so it must be kept even though the resolved target uses the expanded identity.
+    #[test]
+    fn organize_imports_keeps_binary_typealias_import() {
+        let src = "package p\n\nimport p.A\nimport kotlin.test.Test\n\nclass B { val a = A() }\n\n@Test\nfun t() {}\n";
+        let (tmp, mut idx) = build_single_file(&[
+            ("app/src/main/kotlin/p/A.kt", "package p\nclass A\n"),
+            ("app/src/main/kotlin/p/B.kt", src),
+        ]);
+        let mut facade = mk_binary_class(
+            "kotlin.test.AssertionsKt",
+            BinaryClassKind::FileFacade,
+            Vec::new(),
+        );
+        facade.typealiases = vec![BinaryTypeAlias {
+            name: "Test".to_string(),
+            target: "org.junit.Test".to_string(),
+            type_params: Vec::new(),
+        }];
+        idx.binary.classes.push(facade);
+        idx.binary.classes.push(mk_binary_class(
+            "org.junit.Test",
+            BinaryClassKind::Class,
+            Vec::new(),
+        ));
+        idx.binary.rebuild_maps();
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/B.kt"))
+            .unwrap();
+        let applied = organize(src, &idx, fid);
+        assert!(
+            applied.contains("import kotlin.test.Test"),
+            "binary typealias import must be kept: {applied}"
         );
     }
 

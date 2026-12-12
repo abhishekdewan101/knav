@@ -1631,7 +1631,7 @@ fn import_segment_names_member(
 /// An unqualified occurrence whose name is bound by a static import of `member` through a JVM
 /// owner that differs from the declaration's FQN. Strict resolution alone misses these because
 /// `resolve_fqn_target` only looks up the owner as a binary type.
-fn static_import_brings_member(
+pub(crate) fn static_import_brings_member(
     idx: &WorkspaceIndex,
     fid: FileId,
     occ: &IdentOccurrence,
@@ -1663,6 +1663,18 @@ fn static_import_brings_member(
         if workspace_type_decls(idx, owner_fqn)
             .iter()
             .any(|&owner| member_reachable_from_type(idx, owner, member))
+        {
+            return true;
+        }
+        // A Kotlin top-level member is imported through its JVM file facade
+        // (`import static p.ContextKt.navigateTo`), which the workspace indexes as the
+        // source file rather than a type declaration.
+        let md = idx.decl(member);
+        if md.parent_idx.is_none()
+            && idx
+                .facade_to_files
+                .get(owner_fqn)
+                .is_some_and(|files| files.contains(&member.file))
         {
             return true;
         }
