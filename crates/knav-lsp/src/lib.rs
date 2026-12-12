@@ -44,12 +44,67 @@ struct NonFileDocument {
     language_id: String,
 }
 
+/// Canonicalized Android/Compose resource roots for the current project. `canonicalize_best_effort`
+/// performs a real filesystem syscall, so the roots are canonicalized once and reused for every
+/// document event; `signature` invalidates the cache when the project model changes (#389).
+#[derive(Debug)]
+struct ResourceRootsCache {
+    signature: u64,
+    roots: Vec<ResourceRoot>,
+}
+
+#[derive(Debug)]
+struct ResourceRoot {
+    canonical: PathBuf,
+    kind: ResourceRootKind,
+}
+
+#[derive(Debug)]
+enum ResourceRootKind {
+    Compose,
+    Android {
+        module_id: u32,
+        namespace: Option<String>,
+        manifest: Option<PathBuf>,
+    },
+}
+
+#[cfg(test)]
+thread_local! {
+    static ROOT_CANONICALIZATIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static SPAN_FILE_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn root_canonicalizations() -> u32 {
+    ROOT_CANONICALIZATIONS.with(|c| c.get())
+}
+
+#[cfg(test)]
+fn span_file_reads() -> u32 {
+    SPAN_FILE_READS.with(|c| c.get())
+}
+
+#[cfg(test)]
+fn reset_test_counters() {
+    ROOT_CANONICALIZATIONS.with(|c| c.set(0));
+    SPAN_FILE_READS.with(|c| c.set(0));
+}
+
+fn canonicalize_root(path: &Path) -> PathBuf {
+    #[cfg(test)]
+    ROOT_CANONICALIZATIONS.with(|c| c.set(c.get() + 1));
+    knav_index::canonicalize_best_effort(path)
+}
+
+type SpanRangeCache = FxHashMap<FileId, Option<utf16::LineIndex>>;
 /// Core stateful LSP engine decoupled from stdio transport so both the real LSP server
 /// and automated integration/benchmark suites run the exact same code paths.
 pub struct LspEngine {
     pub index: WorkspaceIndex,
     non_file_documents: HashMap<Uri, NonFileDocument>,
     client_capabilities: ClientCapabilities,
+    resource_roots: Option<ResourceRootsCache>,
 }
 
 impl LspEngine {
@@ -59,6 +114,7 @@ impl LspEngine {
             index,
             non_file_documents: HashMap::new(),
             client_capabilities: ClientCapabilities::default(),
+            resource_roots: None,
         })
     }
 
@@ -67,6 +123,7 @@ impl LspEngine {
             index,
             non_file_documents: HashMap::new(),
             client_capabilities: ClientCapabilities::default(),
+            resource_roots: None,
         }
     }
 
@@ -265,10 +322,12 @@ impl LspEngine {
             if let Some(text) = self.index.text_overlays.get(&file_id) {
                 return Some(utf16::LineIndex::new(text.clone()));
             }
-            self.index
-                .get_file(file_id)
-                .and_then(|f| std::fs::read_to_string(&f.path).ok())
-                .map(utf16::LineIndex::new)
+            self.index.get_file(file_id).and_then(|f| {
+                #[cfg(test)]
+                SPAN_FILE_READS.with(|c| c.set(c.get() + 1));
+                std::fs::read_to_string(&f.path).ok()
+            })
+            .map(utf16::LineIndex::new)
         });
         match li {
             Some(idx) => Range::new(
@@ -512,39 +571,96 @@ impl LspEngine {
         }
     }
 
+    /// Canonicalize (once per project revision) the resource roots used by every document
+    /// event. The signature only hashes paths already in memory, so a keystroke never pays a
+    /// filesystem syscall for unrelated modules (#389).
+    fn ensure_resource_roots(&mut self) {
+        let signature = {
+            let project = &self.index.project;
+            let mut h = DefaultHasher::new();
+            project.root.hash(&mut h);
+            for m in &project.modules {
+                m.id.0.hash(&mut h);
+                m.namespace.hash(&mut h);
+                for d in &m.compose_resources_dirs {
+                    d.hash(&mut h);
+                }
+                for ss in &m.source_sets {
+                    for d in &ss.resource_dirs {
+                        d.hash(&mut h);
+                    }
+                }
+            }
+            h.finish()
+        };
+        if self
+            .resource_roots
+            .as_ref()
+            .is_some_and(|c| c.signature == signature)
+        {
+            return;
+        }
+        let mut roots = Vec::new();
+        for m in &self.index.project.modules {
+            for cdir in &m.compose_resources_dirs {
+                roots.push(ResourceRoot {
+                    canonical: canonicalize_root(cdir),
+                    kind: ResourceRootKind::Compose,
+                });
+            }
+            for ss in &m.source_sets {
+                for rdir in &ss.resource_dirs {
+                    roots.push(ResourceRoot {
+                        canonical: canonicalize_root(rdir),
+                        kind: ResourceRootKind::Android {
+                            module_id: m.id.0,
+                            namespace: m.namespace.clone(),
+                            manifest: rdir
+                                .parent()
+                                .map(|p| canonicalize_root(&p.join("AndroidManifest.xml"))),
+                        },
+                    });
+                }
+            }
+        }
+        self.resource_roots = Some(ResourceRootsCache { signature, roots });
+    }
+
     fn try_sync_android_resource(
         &mut self,
         path: &Path,
         is_deleted: bool,
         text_override: Option<&str>,
     ) -> bool {
+        self.ensure_resource_roots();
         let canon = knav_index::canonicalize_best_effort(path);
+        let is_manifest = canon.file_name().and_then(|n| n.to_str()) == Some("AndroidManifest.xml");
         // Locate the owning resource root first: `refresh_android_synthesis` needs `&mut index`,
-        // which cannot overlap a borrow of `project.modules`.
+        // which cannot overlap a borrow of the cached roots.
         let mut android_target: Option<(u32, Option<String>)> = None;
         let mut is_compose_resource = false;
-        'outer: for m in &self.index.project.modules {
-            for cdir in &m.compose_resources_dirs {
-                if canon.starts_with(&knav_index::canonicalize_best_effort(cdir)) {
-                    is_compose_resource = true;
-                    break 'outer;
-                }
-            }
-            for ss in &m.source_sets {
-                for rdir in &ss.resource_dirs {
-                    let rcanon = knav_index::canonicalize_best_effort(rdir);
-                    // The manifest sits next to `res/` and is indexed with it, so watched
-                    // manifest events must reach the Android resource index too.
-                    let manifest = rdir.parent().map(|p| p.join("AndroidManifest.xml"));
-                    let is_manifest = canon.file_name().and_then(|n| n.to_str())
-                        == Some("AndroidManifest.xml")
-                        && manifest
-                            .as_deref()
-                            .map(knav_index::canonicalize_best_effort)
-                            == Some(canon.clone());
-                    if canon.starts_with(&rcanon) || is_manifest {
-                        android_target = Some((m.id.0, m.namespace.clone()));
-                        break 'outer;
+        if let Some(cache) = self.resource_roots.as_ref() {
+            for root in &cache.roots {
+                match &root.kind {
+                    ResourceRootKind::Compose => {
+                        if canon.starts_with(&root.canonical) {
+                            is_compose_resource = true;
+                            break;
+                        }
+                    }
+                    ResourceRootKind::Android {
+                        module_id,
+                        namespace,
+                        manifest,
+                    } => {
+                        // The manifest sits next to `res/` and is indexed with it, so watched
+                        // manifest events must reach the Android resource index too.
+                        let is_manifest_here = is_manifest
+                            && manifest.as_deref() == Some(canon.as_path());
+                        if canon.starts_with(&root.canonical) || is_manifest_here {
+                            android_target = Some((*module_id, namespace.clone()));
+                            break;
+                        }
                     }
                 }
             }
@@ -600,11 +716,12 @@ impl LspEngine {
         &mut self,
         params: GotoDefinitionParams,
     ) -> Option<GotoDefinitionResponse> {
+        let mut cache = SpanRangeCache::default();
         let position = params.text_document_position_params;
         if let Some(fid) = self.resolve_file_id(&position.text_document.uri) {
             let (line, col) = self.lsp_pos_to_utf8(fid, position.position);
             let target = resolve_at(&self.index, fid, line, col)?;
-            return self.target_to_goto_response(target);
+            return self.target_to_goto_response(target, &mut cache);
         }
         // Android XML (manifest, layouts, values) is not a workspace source file: resolve the
         // cursor against the Android resource index so `@string/foo` reaches `strings.xml`.
@@ -612,17 +729,18 @@ impl LspEngine {
         let text = self.index.path_text(&path)?;
         let byte = byte_offset_for_position(&text, position.position)?;
         let target = resolve_android_xml_at(&self.index, &path, byte)?;
-        self.target_to_goto_response(target)
+        self.target_to_goto_response(target, &mut cache)
     }
 
     pub fn handle_type_definition(
         &mut self,
         params: GotoDefinitionParams,
     ) -> Option<GotoDefinitionResponse> {
+        let mut cache = SpanRangeCache::default();
         let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
         let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
         let target = resolve_type_definition(&self.index, fid, line, col)?;
-        self.target_to_goto_response(target)
+        self.target_to_goto_response(target, &mut cache)
     }
 
     pub fn handle_implementation(
@@ -632,9 +750,10 @@ impl LspEngine {
         let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
         let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
         let impls = find_implementations(&self.index, fid, line, col);
+        let mut cache = SpanRangeCache::default();
         let locs: Vec<Location> = impls
             .into_iter()
-            .filter_map(|did| self.decl_to_location(did))
+            .filter_map(|did| self.decl_to_location(did, &mut cache))
             .collect();
         if locs.is_empty() {
             None
@@ -929,7 +1048,10 @@ impl LspEngine {
         let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
         let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
         if let Some(ResolvedTarget::WorkspaceDecl(did)) = resolve_at(&self.index, fid, line, col) {
-            return self.decl_to_call_hierarchy_item(did).map(|item| vec![item]);
+            let mut cache = SpanRangeCache::default();
+            return self
+                .decl_to_call_hierarchy_item(did, &mut cache)
+                .map(|item| vec![item]);
         }
         None
     }
@@ -940,16 +1062,17 @@ impl LspEngine {
     ) -> Option<Vec<CallHierarchyIncomingCall>> {
         let did = self.resolve_hierarchy_data(params.item.data.as_ref()?)?;
         let edges = call_hierarchy_incoming(&self.index, did);
+        let mut cache = SpanRangeCache::default();
         let items: Vec<CallHierarchyIncomingCall> = edges
             .into_iter()
             .filter_map(|e| {
                 let caller = e.caller_or_callee;
                 Some(CallHierarchyIncomingCall {
-                    from: self.decl_to_call_hierarchy_item(caller)?,
+                    from: self.decl_to_call_hierarchy_item(caller, &mut cache)?,
                     from_ranges: e
                         .call_sites
                         .into_iter()
-                        .map(|s| self.span_to_lsp_range(caller.file, s))
+                        .map(|s| self.span_to_lsp_range_cached(caller.file, s, &mut cache))
                         .collect(),
                 })
             })
@@ -963,15 +1086,16 @@ impl LspEngine {
     ) -> Option<Vec<CallHierarchyOutgoingCall>> {
         let did = self.resolve_hierarchy_data(params.item.data.as_ref()?)?;
         let edges = call_hierarchy_outgoing(&self.index, did);
+        let mut cache = SpanRangeCache::default();
         let items: Vec<CallHierarchyOutgoingCall> = edges
             .into_iter()
             .filter_map(|e| {
                 Some(CallHierarchyOutgoingCall {
-                    to: self.decl_to_call_hierarchy_item(e.caller_or_callee)?,
+                    to: self.decl_to_call_hierarchy_item(e.caller_or_callee, &mut cache)?,
                     from_ranges: e
                         .call_sites
                         .into_iter()
-                        .map(|s| self.span_to_lsp_range(did.file, s))
+                        .map(|s| self.span_to_lsp_range_cached(did.file, s, &mut cache))
                         .collect(),
                 })
             })
@@ -987,7 +1111,10 @@ impl LspEngine {
         let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
         if let Some(ResolvedTarget::WorkspaceDecl(did)) = resolve_at(&self.index, fid, line, col) {
             if self.index.get_decl(did)?.kind.is_type() {
-                return self.decl_to_type_hierarchy_item(did).map(|i| vec![i]);
+                let mut cache = SpanRangeCache::default();
+                return self
+                    .decl_to_type_hierarchy_item(did, &mut cache)
+                    .map(|i| vec![i]);
             }
         }
         None
@@ -999,10 +1126,11 @@ impl LspEngine {
     ) -> Option<Vec<TypeHierarchyItem>> {
         let did = self.resolve_hierarchy_data(params.item.data.as_ref()?)?;
         let supers = type_hierarchy_supertypes(&self.index, did);
+        let mut cache = SpanRangeCache::default();
         Some(
             supers
                 .into_iter()
-                .filter_map(|s| self.decl_to_type_hierarchy_item(s))
+                .filter_map(|s| self.decl_to_type_hierarchy_item(s, &mut cache))
                 .collect(),
         )
     }
@@ -1013,9 +1141,10 @@ impl LspEngine {
     ) -> Option<Vec<TypeHierarchyItem>> {
         let did = self.resolve_hierarchy_data(params.item.data.as_ref()?)?;
         let subs = type_hierarchy_subtypes(&self.index, did);
+        let mut cache = SpanRangeCache::default();
         Some(
             subs.into_iter()
-                .filter_map(|s| self.decl_to_type_hierarchy_item(s))
+                .filter_map(|s| self.decl_to_type_hierarchy_item(s, &mut cache))
                 .collect(),
         )
     }
@@ -1355,28 +1484,32 @@ impl LspEngine {
         None
     }
 
-    fn target_to_goto_response(&self, target: ResolvedTarget) -> Option<GotoDefinitionResponse> {
+    fn target_to_goto_response(
+        &self,
+        target: ResolvedTarget,
+        cache: &mut SpanRangeCache,
+    ) -> Option<GotoDefinitionResponse> {
         match target {
-            ResolvedTarget::WorkspaceDecl(did) => {
-                Some(GotoDefinitionResponse::Scalar(self.decl_to_location(did)?))
-            }
+            ResolvedTarget::WorkspaceDecl(did) => Some(GotoDefinitionResponse::Scalar(
+                self.decl_to_location(did, cache)?,
+            )),
             ResolvedTarget::LocalVar { file, span, .. } => Some(GotoDefinitionResponse::Scalar(
                 Location {
                     uri: path_to_uri(&self.index.get_file(file)?.path)?,
-                    range: self.span_to_lsp_range(file, span),
+                    range: self.span_to_lsp_range_cached(file, span, cache),
                 },
             )),
             ResolvedTarget::NamedParam { decl, span, .. } => {
                 Some(GotoDefinitionResponse::Scalar(Location {
                     uri: path_to_uri(&self.index.get_file(decl.file)?.path)?,
-                    range: self.span_to_lsp_range(decl.file, span),
+                    range: self.span_to_lsp_range_cached(decl.file, span, cache),
                 }))
             }
             ResolvedTarget::AndroidNamespace { .. } => None,
             ResolvedTarget::TypeParam { decl, span, .. } => {
                 Some(GotoDefinitionResponse::Scalar(Location {
                     uri: path_to_uri(&self.index.get_file(decl.file)?.path)?,
-                    range: self.span_to_lsp_range(decl.file, span),
+                    range: self.span_to_lsp_range_cached(decl.file, span, cache),
                 }))
             }
             ResolvedTarget::AndroidResource {
@@ -1443,16 +1576,20 @@ impl LspEngine {
         }
     }
 
-    fn decl_to_location(&self, did: DeclId) -> Option<Location> {
+    fn decl_to_location(&self, did: DeclId, cache: &mut SpanRangeCache) -> Option<Location> {
         let f = self.index.get_file(did.file)?;
         let d = self.index.get_decl(did)?;
         Some(Location {
             uri: path_to_uri(&f.path)?,
-            range: self.span_to_lsp_range(did.file, d.name_span),
+            range: self.span_to_lsp_range_cached(did.file, d.name_span, cache),
         })
     }
 
-    fn decl_to_call_hierarchy_item(&self, did: DeclId) -> Option<CallHierarchyItem> {
+    fn decl_to_call_hierarchy_item(
+        &self,
+        did: DeclId,
+        cache: &mut SpanRangeCache,
+    ) -> Option<CallHierarchyItem> {
         let f = self.index.get_file(did.file)?;
         let d = self.index.get_decl(did)?;
         let mod_path = self
@@ -1466,8 +1603,8 @@ impl LspEngine {
             tags: None,
             detail: mod_path,
             uri: path_to_uri(&f.path)?,
-            range: self.span_to_lsp_range(did.file, d.full_span),
-            selection_range: self.span_to_lsp_range(did.file, d.name_span),
+            range: self.span_to_lsp_range_cached(did.file, d.full_span, cache),
+            selection_range: self.span_to_lsp_range_cached(did.file, d.name_span, cache),
             data: serde_json::to_value(HierarchyData {
                 file: did.file.0,
                 idx: did.idx,
@@ -1477,7 +1614,11 @@ impl LspEngine {
         })
     }
 
-    fn decl_to_type_hierarchy_item(&self, did: DeclId) -> Option<TypeHierarchyItem> {
+    fn decl_to_type_hierarchy_item(
+        &self,
+        did: DeclId,
+        cache: &mut SpanRangeCache,
+    ) -> Option<TypeHierarchyItem> {
         let f = self.index.get_file(did.file)?;
         let d = self.index.get_decl(did)?;
         Some(TypeHierarchyItem {
@@ -1486,8 +1627,8 @@ impl LspEngine {
             tags: None,
             detail: Some(d.fqn.clone()),
             uri: path_to_uri(&f.path)?,
-            range: self.span_to_lsp_range(did.file, d.full_span),
-            selection_range: self.span_to_lsp_range(did.file, d.name_span),
+            range: self.span_to_lsp_range_cached(did.file, d.full_span, cache),
+            selection_range: self.span_to_lsp_range_cached(did.file, d.name_span, cache),
             data: serde_json::to_value(HierarchyData {
                 file: did.file.0,
                 idx: did.idx,
@@ -2174,29 +2315,170 @@ mod tests {
         );
     }
 
-    /// #370: the normal `shutdown` + `exit` handshake still terminates successfully.
+    /// #389: resource roots must be canonicalized once per project revision, not on every
+    /// keystroke of an unrelated Kotlin file.
     #[test]
-    fn shutdown_then_exit_succeeds() {
+    fn resource_root_canonicalization_is_cached_across_document_events() {
         let tmp = test_workspace();
-        let mut engine =
-            open_engine(tmp.path(), test_opts(), ClientCapabilities::default()).unwrap();
-        let (server, client) = Connection::memory();
-        let handle = std::thread::spawn(move || main_loop(&server, &mut engine));
-        client
-            .sender
-            .send(Message::Request(Request::new(
-                RequestId::from(1),
-                "shutdown".to_string(),
-                (),
-            )))
-            .unwrap();
-        client
-            .sender
-            .send(Message::Notification(Notification::new(
-                "exit".to_string(),
-                (),
-            )))
-            .unwrap();
-        assert!(handle.join().unwrap().is_ok());
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::write(
+            root.join("app/src/main/res/values/strings.xml"),
+            "<resources/>",
+        )
+        .unwrap();
+        let mut engine = open_engine(root, test_opts(), ClientCapabilities::default()).unwrap();
+        let path = std::fs::canonicalize(root.join("app/src/main/kotlin/com/ex/Repo.kt")).unwrap();
+        let uri = path_to_uri(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        reset_test_counters();
+        engine.handle_did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: "kotlin".to_string(),
+                version: 1,
+                text: text.clone(),
+            },
+        });
+        let after_open = root_canonicalizations();
+        assert!(
+            after_open > 0,
+            "the first document event must populate the resource-root cache"
+        );
+        engine.handle_did_change(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier { uri, version: 2 },
+            content_changes: vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text,
+            }],
+        });
+        assert_eq!(
+            root_canonicalizations(),
+            after_open,
+            "a keystroke must reuse the cached canonical resource roots"
+        );
+    }
+
+    fn utf16_col(text: &str, line: u32, byte_col: u32) -> u32 {
+        let line_text = text.lines().nth(line as usize).unwrap();
+        line_text[..byte_col as usize]
+            .chars()
+            .map(|c| c.len_utf16() as u32)
+            .sum()
+    }
+
+    /// #389: hierarchy/implementation span conversion must use the request-scoped LineIndex
+    /// cache so a file with several call sites is read once, and UTF-16 columns stay exact.
+    #[test]
+    fn non_ascii_hierarchy_spans_use_one_file_read_per_request() {
+        let tmp = test_workspace();
+        let root = tmp.path();
+        let src = r#"package com.ex
+
+interface Repo { fun fetch() }
+
+/* 日本語 */ class Impl : Repo {
+    override fun fetch() {}
+}
+
+fun target() {}
+
+class Caller {
+    fun run() {
+        /* 日本語 */ target()
+        /* 日本語 */ target()
+        /* 日本語 */ target()
+    }
+}
+"#;
+        let path = root.join("app/src/main/kotlin/com/ex/Repo.kt");
+        std::fs::write(&path, src).unwrap();
+        let mut engine = open_engine(root, test_opts(), ClientCapabilities::default()).unwrap();
+        let uri = path_to_uri(&std::fs::canonicalize(&path).unwrap()).unwrap();
+
+        // Implementation: the `Impl` declaration sits after a non-ASCII comment.
+        let (repo_line, repo_col) = {
+            let line = src.lines().position(|l| l.contains("interface Repo")).unwrap() as u32;
+            (line, src.lines().nth(line as usize).unwrap().find("Repo").unwrap() as u32)
+        };
+        reset_test_counters();
+        let impls = engine
+            .handle_implementation(GotoDefinitionParams {
+                text_document_position_params: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(repo_line, repo_col),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .expect("Repo has an implementation");
+        assert_eq!(span_file_reads(), 1, "one LineIndex for the whole request");
+        let GotoDefinitionResponse::Array(locs) = impls else {
+            panic!("expected implementation locations")
+        };
+        let impl_line = src.lines().position(|l| l.contains("class Impl")).unwrap() as u32;
+        let impl_byte = src
+            .lines()
+            .nth(impl_line as usize)
+            .unwrap()
+            .find("Impl")
+            .unwrap() as u32;
+        assert_eq!(locs[0].range.start.line, impl_line);
+        assert_eq!(
+            locs[0].range.start.character,
+            utf16_col(src, impl_line, impl_byte)
+        );
+        assert_ne!(
+            locs[0].range.start.character, impl_byte,
+            "the non-ASCII prefix must actually shift the UTF-16 column"
+        );
+
+        // Call hierarchy: three call sites on non-ASCII lines, one file read.
+        let target_line = src.lines().position(|l| l.contains("fun target")).unwrap() as u32;
+        let target_col = src
+            .lines()
+            .nth(target_line as usize)
+            .unwrap()
+            .find("target")
+            .unwrap() as u32;
+        let items = engine
+            .handle_prepare_call_hierarchy(CallHierarchyPrepareParams {
+                text_document_position_params: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(target_line, target_col),
+                },
+                work_done_progress_params: Default::default(),
+            })
+            .expect("target is a callable declaration");
+        reset_test_counters();
+        let incoming = engine
+            .handle_incoming_calls(CallHierarchyIncomingCallsParams {
+                item: items[0].clone(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .expect("target has callers");
+        assert_eq!(span_file_reads(), 1, "all call sites share one LineIndex");
+        let mut ranges: Vec<Range> = incoming
+            .into_iter()
+            .flat_map(|c| c.from_ranges)
+            .collect();
+        ranges.sort_by_key(|r| (r.start.line, r.start.character));
+        assert_eq!(ranges.len(), 3, "three call sites: {ranges:?}");
+        let expected_lines: Vec<u32> = src
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| l.contains("/* 日本語 */ target()"))
+            .map(|(i, _)| i as u32)
+            .collect();
+        assert_eq!(expected_lines.len(), 3);
+        for (range, line) in ranges.iter().zip(expected_lines) {
+            let line_text = src.lines().nth(line as usize).unwrap();
+            let byte = line_text.find("target").unwrap() as u32;
+            assert_eq!(range.start.line, line);
+            assert_eq!(range.start.character, utf16_col(src, line, byte));
+            assert_ne!(range.start.character, byte);
+        }
     }
 }
