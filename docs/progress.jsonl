@@ -15,3 +15,4 @@
 {"iteration": 48, "date": "2026-12-11", "nia": 87.71, "note": "baseline re-record after the completion/hover/inference wave"}
 {"iteration": 52, "date": "2026-12-11", "nia": 87.83, "synth250": 100.0, "note": "organize-imports safety, inlay/hover, LSP round 2, named args"}
 {"iteration": 54, "date": "2026-12-12", "nia": 87.89, "note": "gap-analysis wave: binary generic substitution, named-arg completion, local chain hints (stdlib step table reverted)"}
+{"iteration": 59, "date": "2026-12-12", "nia": 87.92, "note": "sweep wave: member lookup ranking, SDK resolution, Android XML, LSP sync"}
