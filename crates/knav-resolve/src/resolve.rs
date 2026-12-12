@@ -1751,6 +1751,7 @@ fn resolve_fqn_target(
             .filter(|&d| {
                 (!types_only || idx.decl(d).kind.is_type())
                     && is_decl_visible_from(idx, from_file, from_enclosing, d)
+                    && enclosing_containers_visible_from(idx, from_file, from_enclosing, d)
             })
             .collect();
         if let Some(best) = pick_best_decl(idx, from_file, &visible, arg_count, arg_hints) {
@@ -2293,7 +2294,14 @@ fn resolve_qualified(
                             || decl.kind == DeclKind::EnumEntry
                             || decl.parent_idx.is_some()
                     };
-                    kind_ok && is_decl_visible_from(idx, file_id, occ.enclosing_decl, d)
+                    kind_ok
+                        && is_decl_visible_from(idx, file_id, occ.enclosing_decl, d)
+                        && enclosing_containers_visible_from(
+                            idx,
+                            file_id,
+                            occ.enclosing_decl,
+                            d,
+                        )
                 })
                 .collect();
             if let Some(best) =
@@ -2424,7 +2432,10 @@ fn resolve_qualifier_as_type_target(
                     .members_of(curr)
                     .iter()
                     .copied()
-                    .find(|&m| idx.decl(m).name == *seg)?;
+                    .find(|&m| {
+                        idx.decl(m).name == *seg
+                            && is_decl_visible_from(idx, file_id, enclosing, m)
+                    })?;
             }
             Some(QualifierTypeTarget::Workspace(curr))
         }
@@ -7316,6 +7327,14 @@ fn lookup_member_in_workspace_type_ex(
         // The root qualifier decides: `Singleton.hello()` keeps inherited instance members.
         let filter_instance_members = static_only && !root_allows_instance_members;
 
+        // #430: a companion object that is not visible from the caller (`private companion
+        // object`) hides all of its members, even public ones.
+        if cdecl.kind == DeclKind::CompanionObject
+            && !is_decl_visible_from(idx, from_file, from_enclosing, curr)
+        {
+            continue;
+        }
+
         // Java `Singleton.INSTANCE` refers to the Kotlin `object` itself (#102).
         if member_name == "INSTANCE"
             && matches!(cdecl.kind, DeclKind::Object | DeclKind::CompanionObject)
@@ -7464,6 +7483,11 @@ fn lookup_member_in_workspace_type_ex(
         // - Inside an enclosing class (`static_only == false && include_companion == true`): allowed on supertypes too.
         if include_companion && (!static_only || curr == type_decl) {
             for comp in companions {
+                // #430: the companion CONTAINER must be visible too - members of a
+                // `private companion object` are not reachable from outside its owner.
+                if !is_decl_visible_from(idx, from_file, from_enclosing, comp) {
+                    continue;
+                }
                 let mut comp_exact = Vec::new();
                 let mut comp_getter = Vec::new();
                 for &cm in idx.members_of(comp) {
@@ -7518,7 +7542,19 @@ fn lookup_member_in_workspace_type_ex(
                         false,
                         false,
                     ) {
-                        return Some(best);
+                        // #430: fold into `best_exact` instead of returning - an exact member
+                        // of the outer class (or of the companion itself) must not be
+                        // shadowed by an INHERITED companion member.
+                        let pen = arg_count_penalty(idx.decl(best), arg_count);
+                        let named_missing = named_missing_required(idx.decl(best), arg_hints);
+                        let type_pen =
+                            arg_type_penalty(idx, from_file, best.file, idx.decl(best), arg_hints);
+                        let defaults =
+                            arity_default_penalty_with_hints(idx.decl(best), arg_count, arg_hints);
+                        let cand = (pen, named_missing, type_pen, defaults, depth + 1, best);
+                        if best_exact.as_ref().is_none_or(|b| cand < *b) {
+                            best_exact = Some(cand);
+                        }
                     }
                 }
             }
@@ -10537,6 +10573,29 @@ fn enclosing_decl_chain_contains(
     false
 }
 
+/// True when every enclosing container of `target` is itself visible from the caller. A public
+/// member of a `private companion object` is only reachable through a qualifier the caller can
+/// see (#430), so FQN lookups must check the containers too.
+fn enclosing_containers_visible_from(
+    idx: &WorkspaceIndex,
+    from_file: FileId,
+    from_enclosing: Option<u32>,
+    target: DeclId,
+) -> bool {
+    let mut cur = idx.decl(target).parent_idx;
+    while let Some(pi) = cur {
+        let parent = DeclId {
+            file: target.file,
+            idx: pi,
+        };
+        if !is_decl_visible_from(idx, from_file, from_enclosing, parent) {
+            return false;
+        }
+        cur = idx.decl(parent).parent_idx;
+    }
+    true
+}
+
 pub fn is_decl_visible_from(
     idx: &WorkspaceIndex,
     from_file: FileId,
@@ -10599,11 +10658,17 @@ pub fn is_decl_visible_from(
             false
         }
         Visibility::Protected => {
-            if target.file == from_file {
-                return true;
-            }
-            if idx.file(target.file).summary.package == idx.file(from_file).summary.package {
-                return true;
+            // Java `protected` implies package access; Kotlin `protected` is subclass-only
+            // (#430).
+            let target_is_java = idx.file(target.file).summary.language
+                == knav_syntax::SourceLanguage::Java;
+            if target_is_java {
+                if target.file == from_file {
+                    return true;
+                }
+                if idx.file(target.file).summary.package == idx.file(from_file).summary.package {
+                    return true;
+                }
             }
             let Some(owner_idx) = d.parent_idx else {
                 return true;

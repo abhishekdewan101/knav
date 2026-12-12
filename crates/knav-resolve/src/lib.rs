@@ -1854,6 +1854,121 @@ fun probe(ctx: MyContext) = ctx.getString(1)
         }
     }
 
+    /// #430: an inherited companion member must not shadow an exact member declared directly
+    /// on the companion (the recursive inherited lookup must fold into `best_exact`).
+    #[test]
+    fn inherited_companion_member_does_not_shadow_exact_companion_member() {
+        let src = r#"package p
+
+open class Base {
+    fun greet() = "base"
+}
+
+class Host {
+    companion object : Base() {
+        fun greet() = "host"
+    }
+}
+
+fun probe() = Host.greet()
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(src, ".greet()", 0);
+        match resolve_at(&idx, fid, line, col + 1).expect("Host.greet()") {
+            ResolvedTarget::WorkspaceDecl(did) => {
+                assert_eq!(idx.decl(did).fqn, "p.Host.Companion.greet")
+            }
+            other => panic!("expected p.Host.Companion.greet, got {other:?}"),
+        }
+    }
+
+    /// #430: members of a `private companion object` are inaccessible from outside the owner,
+    /// both through `Host.secret()` and through the `Host.Companion` qualifier walk.
+    #[test]
+    fn private_companion_members_do_not_resolve_from_outside() {
+        let src = r#"package p
+
+class Host {
+    private companion object {
+        fun secret() = "s"
+    }
+}
+
+fun probe() = Host.secret()
+
+fun probeQualified() = Host.Companion.secret()
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (needle, nth) in [(".secret()", 0usize), (".Companion.secret", 0)] {
+            let (line, col) = line_col_of(src, needle, nth);
+            let offset = if needle.starts_with(".Companion") { 11 } else { 1 };
+            assert!(
+                resolve_at(&idx, fid, line, col + offset).is_none(),
+                "private companion member leaked for {needle}"
+            );
+        }
+    }
+
+    /// #430: Kotlin `protected` is subclass-only - same-package non-subclasses must not see it,
+    /// unlike Java where protected implies package access.
+    #[test]
+    fn kotlin_protected_is_not_visible_to_same_package_non_subclass() {
+        let kt = r#"package p
+
+open class Base {
+    protected fun guarded() = 1
+}
+
+class NotSub {
+    fun probe(b: Base) = b.guarded()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", kt)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(kt, ".guarded()", 0);
+        assert!(
+            resolve_at(&idx, fid, line, col + 1).is_none(),
+            "Kotlin protected leaked to a same-package non-subclass"
+        );
+    }
+
+    /// #430: Java `protected` still implies same-package access.
+    #[test]
+    fn java_protected_is_visible_to_same_package_non_subclass() {
+        let java_base = r#"package p;
+
+public class Base {
+    protected int guarded() { return 1; }
+}
+"#;
+        let java_use = r#"package p;
+
+public class NotSub {
+    int probe(Base b) { return b.guarded(); }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/java/p/Base.java", java_base),
+            ("app/src/main/java/p/NotSub.java", java_use),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/NotSub.java"))
+            .unwrap();
+        let (line, col) = line_col_of(java_use, ".guarded()", 0);
+        assert!(
+            resolve_at(&idx, fid, line, col + 1).is_some(),
+            "Java protected should be visible in the same package"
+        );
+    }
+
     /// #129: named args on binary members/facades bind to the parameter's real overload, and the
     /// lenient fallback never jumps to an unrelated same-named member.
     #[test]
