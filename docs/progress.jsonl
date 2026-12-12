@@ -1,0 +1,16 @@
+{"iteration": 0, "date": "2026-12-10", "nia": 86.56, "note": "loop start (pre-iteration-1 measurement)"}
+{"iteration": 1, "date": "2026-12-10", "nia": 86.97, "note": "I2 oracle file identity, members cluster, receiver-lambda scopes"}
+{"iteration": 3, "date": "2026-12-10", "nia": 86.98, "note": "@JvmName/vararg overloads, with()/lambda receivers, references prefilter"}
+{"iteration": 5, "date": "2026-12-10", "nia": 86.99, "note": "Java-Kotlin accessors, remaining member edges"}
+{"iteration": 6, "date": "2026-12-10", "nia": 87.10, "note": "override stubs, literal receivers, version-catalog accessors"}
+{"iteration": 8, "date": "2026-12-10", "nia": 87.23, "note": "convention plugins, signature help, index-owned text overlays"}
+{"iteration": 9, "date": "2026-12-10", "nia": 87.47, "note": "Gradle Kotlin DSL jars, context-parameter receivers, R.* XML references"}
+{"iteration": 13, "date": "2026-12-10", "nia": 87.46, "note": "KMP test source sets, XML resources, narrow out-of-scope-extension redo"}
+{"iteration": 15, "date": "2026-12-10", "nia": 87.50, "note": "adversarial review of the cumulative loop diff"}
+{"iteration": 16, "date": "2026-12-10", "nia": 87.50, "note": "content-addressed Gradle subsets, cache validation"}
+{"iteration": 18, "date": "2026-12-10", "nia": 87.52, "note": "function-typed results, overload ties, extension ranking"}
+{"iteration": 24, "date": "2026-12-11", "nia": 87.52, "synth250": 100.0, "note": "fresh 4-area sweep (#259-#269)"}
+{"iteration": 26, "date": "2026-12-11", "nia": 87.52, "synth250": 100.0, "note": "trailing-lambda pinning, binary extension ranking"}
+{"iteration": 40, "date": "2026-12-11", "nia": 87.54, "note": "qualifier segments unscored, String builtins, Bazel v1 discovery"}
+{"iteration": 48, "date": "2026-12-11", "nia": 87.71, "note": "baseline re-record after the completion/hover/inference wave"}
+{"iteration": 52, "date": "2026-12-11", "nia": 87.83, "synth250": 100.0, "note": "organize-imports safety, inlay/hover, LSP round 2, named args"}

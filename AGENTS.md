@@ -226,6 +226,14 @@ and named correctness invariants (`I1`-`I5`). The headline is never the legacy m
   only valid for those revisions.
 - Full reference: [`benchmarks/README.md`](benchmarks/README.md).
 
+### Progress graph (README)
+`docs/progress.jsonl` is the recorded KNAV Score history (one JSON object per measurement).
+`python3 scripts/update-progress.py` renders it into `docs/assets/knav-progress.svg` and the
+README block between the `progress:start` / `progress:end` markers. After each iteration:
+`python3 scripts/update-progress.py --append --nia <score> --note "<wave>"` (a lower score
+needs `--allow-down`), then commit the data, the SVG and the README together. Never hand-edit
+the generated block; `--check` reports when it is stale.
+
 ### Reinstalling binaries & Zed highlights locally (macOS ARM64)
 ```bash
 rm -f "$HOME/.local/bin/knav" /opt/homebrew/bin/knav

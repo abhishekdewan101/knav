@@ -32,8 +32,10 @@ Read this first, then `AGENTS.md`, `benchmarks/README.md` and `docs/IMPROVEMENT_
 7. **If a ratchet refuses**: bisect by checking out commits (remember the target-dir caveat),
    classify regression vs correctness, then fix or revert WITH an issue comment. NEVER lower a
    baseline or gate floor; `--force` needs a written reason.
-8. **Record**: append to `docs/IMPROVEMENT_LOOP.md` and comment on #250. **Push to origin
-   regularly** - the whole session once lived only on this machine.
+8. **Record**: append to `docs/IMPROVEMENT_LOOP.md`, append the measured score to
+   `docs/progress.jsonl` and run `python3 scripts/update-progress.py` (the README progress
+   graph is generated from it; never hand-edit the block), and comment on #250. **Push to
+   origin regularly** - the whole session once lived only on this machine.
 
 ## Known traps (hard-won)
 

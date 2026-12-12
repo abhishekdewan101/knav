@@ -35,8 +35,10 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
    `./scripts/record-baselines.sh` (monotone `--update`; never `--force` without a
    written reason). Close fixed issues with a one-line evidence comment; keep
    half-fixed ones open with an update.
-9. **Record**: append one line to the Progress Log, update the Work Queue, then start the
-   next iteration.
+9. **Record**: append one line to the Progress Log, append the measured score to
+   `docs/progress.jsonl`, run `python3 scripts/update-progress.py` (regenerates the README
+   progress graph; `--check` exits non-zero when stale), update the Work Queue, then start
+   the next iteration.
 
 ## Work Queue (priority order)
 
