@@ -894,7 +894,9 @@ fn index_single_res_file(
     // `@+id/` and `@type/name` references are legal in any XML resource directory
     // (`layout`, `menu`, `navigation`, `drawable`, `xml`, `animator`, `anim`, `transition`,
     // `interpolator`, `font`, ...), not just the four originally special-cased folders.
-    if is_xml {
+    // `res/raw` is the exception: aapt2 copies it verbatim, so its XML is opaque bytes and
+    // must never be indexed as references/ids (a rename would rewrite the asset) (#432).
+    if is_xml && base_folder != "raw" {
         if let Some(text) = read_text(&canon, text_override) {
             parse_xml_ids(module_id, namespace, &canon, &text, out);
             parse_xml_references(module_id, namespace, &canon, &text, refs);
@@ -2166,6 +2168,40 @@ mod tests {
             count(&idx),
             1,
             "incremental update must use the same allow-list as the full build"
+        );
+    }
+
+    #[test]
+    fn res_raw_xml_is_not_parsed_as_resource_xml() {
+        // #432: aapt2 copies `res/raw` verbatim, so `@string/foo` / `@+id/x` inside it are
+        // opaque bytes. Indexing them as references would let a rename rewrite the asset.
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        std::fs::create_dir_all(res.join("raw")).unwrap();
+        std::fs::write(
+            res.join("raw/keep.xml"),
+            r#"<resources xmlns:android="http://schemas.android.com/apk/res/android">
+    <string name="opaque">@string/app_name</string>
+    <View android:id="@+id/opaque_id"/>
+</resources>"#,
+        )
+        .unwrap();
+        let idx =
+            AndroidResourceIndex::build(&[(0, Some("com.example.app".to_string()), vec![res])]);
+        assert_eq!(
+            idx.lookup(None, ResourceKind::Raw, "keep", &[0]).len(),
+            1,
+            "the Raw entry itself must stay indexed"
+        );
+        assert!(
+            idx.references_to(None, ResourceKind::String, "app_name", false)
+                .is_empty(),
+            "opaque raw assets must not be indexed as references"
+        );
+        assert!(
+            idx.lookup(None, ResourceKind::Id, "opaque_id", &[0])
+                .is_empty(),
+            "opaque raw assets must not declare ids"
         );
     }
 }
