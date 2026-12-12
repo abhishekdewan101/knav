@@ -3909,13 +3909,14 @@ fn infer_chain_type_ex_args(
                             binary_member_for_inference(idx, &fqn, &mname, member_index)
                         {
                             let is_t_recv = bmem.receiver_type.as_deref() == Some("T");
-                            let inherited = binary_supertype_param_mapping(
+                            let inherited = binary_member_inherited_mapping(
                                 idx,
                                 file_id,
                                 enclosing,
                                 mode,
                                 &current_type,
-                                &bcls.fqn,
+                                bcls,
+                                bmem,
                                 &mut supertype_text_cache,
                             );
                             let subbed = substitute_binary_return_type_ex(
@@ -4036,6 +4037,16 @@ fn binary_receiver_type_mapping(
             mapping.push((name.to_string(), value.to_string()));
         }
     };
+    // The supertype path (#263/#404) resolved the declaring class's type parameters from
+    // concrete arguments (`class MyAdapter : Adapter<MyVH>`, `class Box<T> : Iterable<Pair<T, Int>>`),
+    // so it wins over the positional zip of the receiver's own arguments. Extension members
+    // (`Iterable<T>.firstOrNull()`) see the type parameters of their declared receiver type.
+    for (param, value) in inherited {
+        if member_tps.iter().any(|t| t.as_ref() == param.as_str()) {
+            continue;
+        }
+        insert(param, value);
+    }
     if let Some(raw_recv) = bmem.receiver_type.as_deref() {
         let declared_recv = TypeExpr::parse(raw_recv);
         for (param, arg) in declared_recv.args.iter().zip(recv.args.iter()) {
@@ -4050,15 +4061,6 @@ fn binary_receiver_type_mapping(
             }
         }
     } else {
-        // The supertype path (#263) already resolved the declaring class's type parameters
-        // from concrete arguments (`class MyAdapter : Adapter<MyVH>`), so it wins over the
-        // positional zip of the receiver's own arguments.
-        for (param, value) in inherited {
-            if member_tps.iter().any(|t| t.as_ref() == param.as_str()) {
-                continue;
-            }
-            insert(param, value);
-        }
         for (param, arg) in bcls.type_params.iter().zip(recv.args.iter()) {
             if member_tps.iter().any(|t| t.as_ref() == param.as_str()) {
                 continue;
@@ -4770,13 +4772,14 @@ fn infer_root_segment_type(
                         binary_member_for_target(idx, &fqn, Some(&mname), member_index)
                     {
                         let recv_ty = TypeExpr::parse(&idx.decl(enc_type).fqn);
-                        let inherited = binary_supertype_param_mapping(
+                        let inherited = binary_member_inherited_mapping(
                             idx,
                             file_id,
                             enclosing,
                             mode,
                             &recv_ty,
-                            &bcls.fqn,
+                            bcls,
+                            bmem,
                             &mut supertype_text_cache,
                         );
                         return Some((
@@ -5048,12 +5051,93 @@ fn find_smart_cast_any<'a>(
     let mut best: Option<&'a SmartCast> = None;
     for sc in smart_casts {
         if sc.var_name == name && sc.scope_span.contains_byte(at_byte) {
-            if best.map_or(true, |prev| sc.scope_span.len() < prev.scope_span.len()) {
+            // Prefer the innermost scope; on equal scopes prefer the later cast, so
+            // `x is Animal && x is Flyer` narrows to `Flyer` (#404).
+            if best.map_or(true, |prev| sc.scope_span.len() <= prev.scope_span.len()) {
                 best = Some(sc);
             }
         }
     }
     best
+}
+
+/// The symbol a smart cast's condition referred to: the nearest same-named occurrence before
+/// the narrowed scope (the condition/subject always precedes the branch body).
+fn smart_cast_condition_target(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    file: &knav_index::IndexedFile,
+    sc: &SmartCast,
+    name: &str,
+) -> Option<ResolvedTarget> {
+    let cond = file
+        .summary
+        .occurrences
+        .iter()
+        .filter(|o| o.name == name && o.span.end_byte <= sc.scope_span.start_byte)
+        .max_by_key(|o| o.span.start_byte)?;
+    resolve_occurrence(idx, file_id, cond)
+}
+
+/// True when `d` declares a custom getter (`val x ... get() = ...`). `DeclSummary` does not
+/// record accessors, so the declaration's own source span is inspected: a top-level `get`
+/// keyword before any top-level initializer `=`/`by` is an accessor (#404).
+fn property_has_custom_getter(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    d: &DeclSummary,
+) -> bool {
+    let text = idx
+        .text_overlays
+        .get(&file_id)
+        .cloned()
+        .or_else(|| std::fs::read_to_string(&idx.file(file_id).path).ok());
+    let Some(text) = text else {
+        // Conservative: without source we cannot prove the getter is trivial.
+        return true;
+    };
+    let start = d.full_span.start_byte as usize;
+    let end = (d.full_span.end_byte as usize).min(text.len());
+    if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        return true;
+    }
+    let snippet = &text[start..end];
+    let bytes = snippet.as_bytes();
+    let mut angle = 0i32;
+    let mut paren = 0i32;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' => angle += 1,
+            b'>' if angle > 0 && (i == 0 || bytes[i - 1] != b'-') => angle -= 1,
+            b'(' => paren += 1,
+            b')' => paren -= 1,
+            b'=' if angle == 0 && paren == 0 => return false,
+            b'g' if angle == 0
+                && paren == 0
+                && bytes[i..].starts_with(b"get")
+                && bytes
+                    .get(i + 3)
+                    .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_')) =>
+            {
+                if snippet[i + 3..].trim_start().starts_with('(') {
+                    return true;
+                }
+            }
+            b'b' if angle == 0
+                && paren == 0
+                && bytes[i..].starts_with(b"by")
+                && bytes
+                    .get(i + 2)
+                    .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_')) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Returns the active smart cast for an occurrence ONLY when it is an unqualified simple reference
@@ -5088,11 +5172,21 @@ pub fn active_smart_cast<'a>(
         }
         ResolvedTarget::WorkspaceDecl(did) => {
             let d = idx.decl(*did);
-            if matches!(d.kind, DeclKind::Property | DeclKind::Field) {
-                Some(sc)
-            } else {
-                None
+            if !matches!(d.kind, DeclKind::Property | DeclKind::Field) {
+                return None;
             }
+            // The declaration must precede the narrowed scope: a same-named property declared
+            // inside the branch (e.g. in a local class) is not the condition's subject.
+            if d.name_span.start_byte >= sc.scope_span.start_byte {
+                return None;
+            }
+            // Kotlin never smart casts a mutable property or one with a custom getter.
+            if d.modifiers.is_mutable || property_has_custom_getter(idx, did.file, d) {
+                return None;
+            }
+            // The condition must have referred to this exact symbol, not a shadowing one.
+            let cond = smart_cast_condition_target(idx, file_id, file, sc, &occ.name)?;
+            (cond.identity() == target.identity()).then_some(sc)
         }
         _ => None,
     }
@@ -6294,6 +6388,43 @@ fn binary_supertype_param_mapping(
         }
     }
     None
+}
+
+/// Map a binary member's receiver type parameters from the actual receiver by walking the
+/// workspace supertype graph to the *declared receiver* type (`Iterable<T>`), not the facade
+/// class that happens to declare the extension (#404).
+fn binary_member_inherited_mapping(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    recv: &TypeExpr,
+    bcls: &knav_binary::BinaryClass,
+    bmem: &knav_binary::BinaryMember,
+    text_cache: &mut SupertypeTextCache,
+) -> Option<Vec<(String, String)>> {
+    let target_fqn = bmem
+        .receiver_type
+        .as_deref()
+        .map(TypeExpr::parse)
+        .filter(|te| !te.args.is_empty() || !is_simple_type_param(&te.base))
+        .and_then(|te| {
+            resolve_type_target_with_mode(idx, file_id, &te.base, enclosing, mode)
+        })
+        .and_then(|target| match target {
+            ResolvedTarget::BinarySymbol { fqn, .. } => Some(fqn),
+            _ => None,
+        })
+        .unwrap_or_else(|| bcls.fqn.clone());
+    binary_supertype_param_mapping(
+        idx,
+        file_id,
+        enclosing,
+        mode,
+        recv,
+        &target_fqn,
+        text_cache,
+    )
 }
 
 /// Class type-parameter bindings for one node of a binary member-lookup BFS. Prefers the
@@ -9510,19 +9641,23 @@ fn lambda_param_type_for_target(
             let pty = select_binary_lambda_param_type(m, arg_index, arg_name)?;
             let mut mapping: Vec<(String, String)> = Vec::new();
             if let Some(recv) = recv {
-                if let Some(rt) = m.receiver_type.as_deref() {
-                    let rte = TypeExpr::parse(rt);
-                    for (tp, arg) in rte.args.iter().zip(recv.args.iter()) {
-                        let tp = tp.trim();
-                        if is_simple_type_param(tp) {
-                            mapping.push((tp.to_string(), arg.clone()));
-                        }
-                    }
-                } else {
-                    for (tp, arg) in cls.type_params.iter().zip(recv.args.iter()) {
-                        mapping.push((tp.to_string(), arg.clone()));
-                    }
-                }
+                let mut text_cache = SupertypeTextCache::default();
+                let inherited = binary_member_inherited_mapping(
+                    idx,
+                    file_id,
+                    enclosing,
+                    mode,
+                    recv,
+                    cls,
+                    m,
+                    &mut text_cache,
+                );
+                mapping = binary_receiver_type_mapping(
+                    recv,
+                    cls,
+                    m,
+                    inherited.as_deref().unwrap_or(&[]),
+                );
             }
             let type_params: Vec<String> =
                 m.type_params().iter().map(|t| t.to_string()).collect();

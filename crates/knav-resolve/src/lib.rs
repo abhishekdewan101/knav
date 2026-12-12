@@ -6784,6 +6784,160 @@ fun probe(s: Strings) {
         assert_eq!(uty.simple_base(), "String", "u must be String: {}", uty.format());
     }
 
+    /// #404: a binary extension receiver (`Iterable<T>.firstOrNull()`) must be unified
+    /// against the workspace supertype graph instead of zipping the receiver's own
+    /// arguments positionally.
+    #[test]
+    fn binary_extension_receiver_unifies_through_workspace_supertypes() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+
+class Impl : Iterable<Pair<String, Int>>
+
+class Box<T> : Iterable<Pair<T, Int>>
+
+fun probe(impl: Impl, box: Box<String>) {
+    val fromImpl = impl.secondOrNull()
+    val fromBox = box.secondOrNull()
+}
+"#,
+        )]);
+        let mut iterable = mk_binary_class(
+            "kotlin.collections.Iterable",
+            BinaryClassKind::Interface,
+            vec![],
+        );
+        iterable.type_params = vec!["T".to_string()];
+        let collections = mk_binary_class(
+            "kotlin.collections.CollectionsKt",
+            BinaryClassKind::FileFacade,
+            vec![mk_binary_member(
+                "secondOrNull",
+                true,
+                Some("Iterable<T>"),
+                &[],
+                &[],
+                "T?",
+            )],
+        );
+        add_binary_classes(&mut idx, vec![iterable, collections]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        let impl_ty = local_type(&idx, fid, "fromImpl").expect("fromImpl inferred");
+        assert_eq!(
+            impl_ty.format(),
+            "Pair<String, Int>?",
+            "Impl must bind Iterable.T through its supertype"
+        );
+        let box_ty = local_type(&idx, fid, "fromBox").expect("fromBox inferred");
+        assert_eq!(
+            box_ty.format(),
+            "Pair<String, Int>?",
+            "Box<T> must bind T through Iterable<Pair<T, Int>>, not zip"
+        );
+    }
+
+    fn active_cast_type(
+        idx: &WorkspaceIndex,
+        fid: knav_index::FileId,
+        source: &str,
+        marker: &str,
+    ) -> Option<String> {
+        let (line, col) = line_col_of(source, marker, 0);
+        let file = idx.file(fid);
+        let (_, occ) = file.summary.occurrence_at(line, col)?;
+        let target = resolve_at(idx, fid, line, col)?;
+        resolve::active_smart_cast(idx, fid, occ, &target).map(|sc| sc.cast_type.clone())
+    }
+
+    /// #404: a smart cast must not narrow a same-named property declared inside the branch,
+    /// a mutable property, or a property with a custom getter - and it must still narrow an
+    /// immutable `val` property.
+    #[test]
+    fn smart_cast_only_narrows_the_same_immutable_property() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Casts.kt",
+            r#"package p
+
+class Holder {
+    val aVal: Any = 1
+    var aVar: Any = 1
+    val aCustom: Any get() = 1
+
+    fun use() {
+        if (aVal is String) { aVal.length }
+        if (aVar is String) { aVar.length }
+        if (aCustom is String) { aCustom.length }
+    }
+}
+
+val x: Any = 1
+
+fun probe() {
+    if (x is String) {
+        class Inner {
+            val x: Any = 1
+            fun use() = x.length
+        }
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Casts.kt"))
+            .unwrap();
+        let file = idx.file(fid);
+        let src = std::fs::read_to_string(&file.path).unwrap();
+        assert_eq!(
+            active_cast_type(&idx, fid, &src, "aVal.length").as_deref(),
+            Some("String"),
+            "an immutable val property must still be narrowed"
+        );
+        assert_eq!(
+            active_cast_type(&idx, fid, &src, "aVar.length"),
+            None,
+            "a var property must never be narrowed"
+        );
+        assert_eq!(
+            active_cast_type(&idx, fid, &src, "aCustom.length"),
+            None,
+            "a property with a custom getter must never be narrowed"
+        );
+        assert_eq!(
+            active_cast_type(&idx, fid, &src, "x.length"),
+            None,
+            "Inner.x must not inherit the outer parameter's smart cast"
+        );
+    }
+
+    /// #404: `x is Animal && x is Flyer` must prefer the later cast on equal scopes.
+    #[test]
+    fn smart_cast_prefers_the_later_cast_on_equal_scopes() {
+        let src = r#"package p
+
+interface Animal { fun move() }
+interface Flyer { fun fly() }
+
+fun probe(x: Any) {
+    if (x is Animal && x is Flyer) {
+        x.fly()
+    }
+}
+"#;
+        let (tmp, idx) =
+            build_single_file(&[("app/src/main/kotlin/p/Conj.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Conj.kt"))
+            .unwrap();
+        assert_eq!(
+            active_cast_type(&idx, fid, src, "x.fly()").as_deref(),
+            Some("Flyer"),
+            "the later cast of a conjunction must win on equal scopes"
+        );
+    }
+
     /// #236: binary member return types must substitute EVERY receiver type argument,
     /// not just the single-argument heuristic (`Pair.first`, `Map.Entry.value`,
     /// `Map.getValue`, `Function2.invoke`).
