@@ -36,6 +36,45 @@ fn virtual_file_count(file_count: usize, cache_hits: usize, parsed_fresh: usize)
     file_count.saturating_sub(cache_hits + parsed_fresh)
 }
 
+/// `stats --json` must carry the artifact diagnostics too: serializing only `ResolutionStats`
+/// hid declared/resolved coordinates from JSON consumers (#457).
+fn stats_json_value(
+    stats: &bench::ResolutionStats,
+    artifacts: &knav_project::sdk::ArtifactResolution,
+) -> serde_json::Result<serde_json::Value> {
+    let mut value = serde_json::to_value(stats)?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "artifact_resolution".to_string(),
+            serde_json::to_value(artifacts)?,
+        );
+    }
+    Ok(value)
+}
+
+/// Text-mode counterpart of the JSON `dependency_unavailable` field (#457).
+fn dependency_unavailable_line(dep: &bench::DependencyGap) -> Option<String> {
+    if dep.total() == 0 {
+        return None;
+    }
+    let by_bucket: Vec<String> = dep
+        .by_bucket
+        .iter()
+        .map(|(bucket, n)| format!("{bucket}={n}"))
+        .collect();
+    let top: Vec<String> = dep
+        .top_missing_packages
+        .iter()
+        .take(5)
+        .map(|(pkg, n)| format!("{pkg} {n}"))
+        .collect();
+    Some(format!(
+        "  Dependencies unavailable (reported only, not scored): {} | top: {}",
+        by_bucket.join(", "),
+        top.join(", ")
+    ))
+}
+
 #[derive(Parser)]
 #[command(
     name = "knav",
@@ -89,6 +128,8 @@ enum Commands {
         #[arg(long)]
         no_binaries: bool,
         #[arg(long)]
+        static_only: bool,
+        #[arg(long)]
         json: bool,
     },
     /// Run full performance + accuracy + memory benchmark (with optional regression gate)
@@ -115,17 +156,17 @@ enum Commands {
         /// With --ratchet: record the current run as the new (monotone) baseline
         #[arg(long)]
         update: bool,
-        /// With --update: allow lowering the baseline
-        #[arg(long)]
+        /// With --ratchet: record the current run as the new (monotone) baseline
+        #[arg(long, requires = "update")]
         force: bool,
         /// With --ratchet: compare against a baseline recorded on another machine
-        #[arg(long)]
+        #[arg(long, requires = "ratchet")]
         allow_machine_mismatch: bool,
         /// With --ratchet: also fail on index/memory/p50/p95 regressions (noisy; off by default)
-        #[arg(long)]
+        #[arg(long, requires = "ratchet")]
         perf_ratchet: bool,
         /// Path to the per-repo target ladder JSON
-        #[arg(long)]
+        #[arg(long, requires = "ratchet", conflicts_with = "update")]
         targets: Option<PathBuf>,
     },
     /// Generate a synthetic N-module Compose + Java + Android monorepo for scale benchmarks
@@ -249,6 +290,7 @@ fn main() -> Result<()> {
             root,
             no_cache,
             no_binaries,
+            static_only,
             json,
         } => {
             let idx = WorkspaceIndex::build(
@@ -256,12 +298,13 @@ fn main() -> Result<()> {
                 BuildOptions {
                     use_disk_cache: !no_cache,
                     index_binaries: !no_binaries,
-                    static_project_only: false,
+                    static_project_only: static_only,
                 },
             )?;
             let stats = bench::compute_resolution_stats(&idx, !no_binaries);
             if json {
-                println!("{}", serde_json::to_string_pretty(&stats)?);
+                let value = stats_json_value(&stats, &idx.project.artifact_resolution)?;
+                println!("{}", serde_json::to_string_pretty(&value)?);
             } else {
                 println!(
                     "Resolution rate: {:.2}% ({}/{})",
@@ -309,6 +352,9 @@ fn main() -> Result<()> {
                         "  KNAV Score: {:.2} (bottleneck: {} {:.2})",
                         score.knav_score, score.bottleneck_bucket, score.bottleneck
                     );
+                }
+                if let Some(line) = dependency_unavailable_line(&stats.dependency_unavailable) {
+                    println!("{line}");
                 }
                 let artifacts = &idx.project.artifact_resolution;
                 if artifacts.declared > 0 {
@@ -511,7 +557,7 @@ fn main() -> Result<()> {
             }
             if let Some(ratchet_path) = ratchet {
                 if update {
-                    bench::update_baseline(&ratchet_path, &report, force)?;
+                    bench::update_baseline(&ratchet_path, &report, force, allow_machine_mismatch)?;
                     eprintln!("[knav] Baseline updated ({})", ratchet_path.display());
                 } else {
                     let baseline = bench::load_baseline(&ratchet_path)?;
@@ -624,5 +670,97 @@ mod tests {
         let plain = parse(&["knav", "serve"]);
         assert!(!plain.stdio);
         assert!(matches!(plain.command, Some(Commands::Serve { .. })));
+    }
+
+    /// #457: `stats` is an indexing command like `serve`/`index`/`bench`, so it must expose
+    /// `--static-only` instead of hardcoding `static_project_only: false`.
+    #[test]
+    fn stats_accepts_static_only() {
+        let cli = parse(&["knav", "stats", "--static-only"]);
+        match cli.command {
+            Some(Commands::Stats { static_only, .. }) => assert!(static_only),
+            _ => panic!("expected stats"),
+        }
+    }
+
+    /// #457: option files that only the ratchet branch reads must not be silently accepted
+    /// (and discarded) in other modes.
+    #[test]
+    fn bench_ratchet_options_require_their_mode() {
+        for args in [
+            vec!["knav", "bench", "--perf-ratchet"],
+            vec!["knav", "bench", "--targets", "t.json"],
+            vec!["knav", "bench", "--allow-machine-mismatch"],
+            vec!["knav", "bench", "--force"],
+        ] {
+            assert!(Cli::try_parse_from(&args).is_err(), "accepted: {args:?}");
+        }
+        // The target ladder is a check-only view: it is not discarded during --update.
+        assert!(
+            Cli::try_parse_from([
+                "knav", "bench", "--ratchet", "b.json", "--update", "--targets", "t.json"
+            ])
+            .is_err()
+        );
+        // --allow-machine-mismatch is documented to apply to --update too.
+        let cli = parse(&[
+            "knav",
+            "bench",
+            "--ratchet",
+            "b.json",
+            "--update",
+            "--allow-machine-mismatch",
+        ]);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Bench {
+                update: true,
+                allow_machine_mismatch: true,
+                ..
+            })
+        ));
+    }
+
+    /// #457: text and JSON stats must expose the same diagnostics: JSON carries the
+    /// artifact resolution and text prints the dependency gap.
+    #[test]
+    fn stats_surfaces_artifact_and_dependency_diagnostics() {
+        let stats: bench::ResolutionStats = serde_json::from_value(serde_json::json!({
+            "total_occurrences": 0,
+            "resolved_total": 0,
+            "resolution_pct": 0.0,
+            "workspace_hits": 0,
+            "local_hits": 0,
+            "binary_hits": 0,
+            "android_res_hits": 0,
+            "type_refs_total": 0,
+            "type_refs_resolved": 0,
+            "calls_total": 0,
+            "calls_resolved": 0,
+            "member_refs_total": 0,
+            "member_refs_resolved": 0,
+            "top_unresolved": []
+        }))
+        .unwrap();
+        let artifacts = knav_project::sdk::ArtifactResolution {
+            declared: 2,
+            resolved: 1,
+            unresolved: vec!["org.example:absent:1.0".to_string()],
+            ..Default::default()
+        };
+
+        let value = stats_json_value(&stats, &artifacts).unwrap();
+        assert!(value.get("dependency_unavailable").is_some());
+        assert_eq!(value["artifact_resolution"]["declared"], 2);
+        assert_eq!(value["artifact_resolution"]["resolved"], 1);
+
+        assert!(dependency_unavailable_line(&stats.dependency_unavailable).is_none());
+        let gap = bench::DependencyGap {
+            by_bucket: [("calls".to_string(), 7)].into_iter().collect(),
+            top_missing_packages: vec![("org.absent".to_string(), 7)],
+        };
+        let line = dependency_unavailable_line(&gap).expect("a non-empty gap must be printed");
+        assert!(line.contains("calls=7"), "{line}");
+        assert!(line.contains("org.absent"), "{line}");
     }
 }

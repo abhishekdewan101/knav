@@ -2324,7 +2324,12 @@ pub fn render_ratchet(
     Ok(())
 }
 
-pub fn update_baseline(path: &Path, report: &BenchmarkReport, force: bool) -> Result<Vec<String>> {
+pub fn update_baseline(
+    path: &Path,
+    report: &BenchmarkReport,
+    force: bool,
+    allow_machine_mismatch: bool,
+) -> Result<Vec<String>> {
     if report.rss_mb.is_none() {
         bail!(
             "refusing to record a baseline without a resident-memory measurement (RSS unavailable)"
@@ -2336,7 +2341,7 @@ pub fn update_baseline(path: &Path, report: &BenchmarkReport, force: bool) -> Re
         None
     };
     if let Some(base) = &existing {
-        if base.report.machine != report.machine && !force {
+        if base.report.machine != report.machine && !force && !allow_machine_mismatch {
             return Err(anyhow::anyhow!(
                 "refusing to update baseline recorded on `{}` from `{}` (pass --force to override)",
                 base.report.machine,
@@ -3308,9 +3313,28 @@ mod tests {
         };
         other.report.machine = "some/other/cpu".into();
         std::fs::write(&path, serde_json::to_string(&other).unwrap()).unwrap();
-        assert!(update_baseline(&path, &r, false).is_err());
+        assert!(update_baseline(&path, &r, false, false).is_err());
         // --force overrides.
-        update_baseline(&path, &r, true).unwrap();
+        update_baseline(&path, &r, true, false).unwrap();
+        assert_eq!(load_baseline(&path).unwrap().machine, r.machine);
+    }
+
+    /// #457: `--allow-machine-mismatch` is documented to override for `--update` too, not
+    /// only for a ratchet comparison.
+    #[test]
+    fn update_allows_cross_machine_with_allow_machine_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("baseline.json");
+        let r = report_with(70.0, 50.0, 9);
+        let mut other = BaselineFile {
+            format_version: 1,
+            machine: "some/other/cpu".into(),
+            report: r.clone(),
+        };
+        other.report.machine = "some/other/cpu".into();
+        std::fs::write(&path, serde_json::to_string(&other).unwrap()).unwrap();
+        assert!(update_baseline(&path, &r, false, false).is_err());
+        update_baseline(&path, &r, false, true).unwrap();
         assert_eq!(load_baseline(&path).unwrap().machine, r.machine);
     }
 
@@ -3319,13 +3343,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("baseline.json");
         let mut r = report_with(70.0, 50.0, 9);
-        update_baseline(&path, &r, false).unwrap();
+        update_baseline(&path, &r, false, false).unwrap();
         // A new sample fingerprint is not a license to ratchet DOWN: the monotone guard
         // still applies, so lowering needs --force.
         r.sample_fingerprint = "different".into();
         r.resolution.score.as_mut().unwrap().knav_score = 10.0;
-        assert!(update_baseline(&path, &r, false).is_err());
-        update_baseline(&path, &r, true).unwrap();
+        assert!(update_baseline(&path, &r, false, false).is_err());
+        update_baseline(&path, &r, true, false).unwrap();
         assert_eq!(
             load_baseline(&path).unwrap().report.sample_fingerprint,
             "different"
@@ -3333,7 +3357,7 @@ mod tests {
         // An improvement across a new sample set is accepted without --force.
         r.completion_fingerprint = "another".into();
         r.resolution.score.as_mut().unwrap().knav_score = 90.0;
-        update_baseline(&path, &r, false).unwrap();
+        update_baseline(&path, &r, false, false).unwrap();
         assert_eq!(
             load_baseline(&path).unwrap().report.resolution.score.unwrap().knav_score,
             90.0
@@ -3346,16 +3370,16 @@ mod tests {
         let path = dir.path().join("baseline.json");
         let mut r = report_with(70.0, 50.0, 9);
         r.definition = latency(1.0, 10.0, 20.0);
-        update_baseline(&path, &r, false).unwrap();
+        update_baseline(&path, &r, false, false).unwrap();
         // p95 blows past the 1.5x noise factor: a re-record must not lower it silently.
         let mut slow = r.clone();
         slow.definition = latency(1.0, 16.0, 20.0);
-        assert!(update_baseline(&path, &slow, false).is_err());
-        update_baseline(&path, &slow, true).unwrap();
+        assert!(update_baseline(&path, &slow, false, false).is_err());
+        update_baseline(&path, &slow, true, false).unwrap();
         // Within the generous noise factors (p50 x2, p95 x1.5, max x2) it passes.
         let mut noisy = r.clone();
         noisy.definition = latency(1.9, 14.0, 39.0);
-        update_baseline(&path, &noisy, false).unwrap();
+        update_baseline(&path, &noisy, false, false).unwrap();
     }
 
     #[test]
@@ -3379,18 +3403,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("baseline.json");
         let mut r = report_with(70.0, 50.0, 9);
-        update_baseline(&path, &r, false).unwrap();
+        update_baseline(&path, &r, false, false).unwrap();
         // Same machine, worse score -> refused.
         r.resolution.score.as_mut().unwrap().knav_score = 60.0;
-        assert!(update_baseline(&path, &r, false).is_err());
+        assert!(update_baseline(&path, &r, false, false).is_err());
         // Improvement -> accepted.
         r.resolution.score.as_mut().unwrap().knav_score = 80.0;
-        update_baseline(&path, &r, false).unwrap();
+        update_baseline(&path, &r, false, false).unwrap();
         let b = load_baseline(&path).unwrap();
         assert_eq!(b.report.resolution.score.unwrap().knav_score, 80.0);
         // --force allows lowering.
         r.resolution.score.as_mut().unwrap().knav_score = 10.0;
-        update_baseline(&path, &r, true).unwrap();
+        update_baseline(&path, &r, true, false).unwrap();
     }
 
     fn latency(p50: f64, p95: f64, max: f64) -> LatencySummary {
@@ -3553,7 +3577,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("baseline.json");
-        assert!(update_baseline(&path, &r, false).is_err());
+        assert!(update_baseline(&path, &r, false, false).is_err());
         assert!(!path.exists());
     }
 
