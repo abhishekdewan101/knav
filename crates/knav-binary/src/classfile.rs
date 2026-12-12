@@ -45,6 +45,7 @@ pub struct RawKotlinMetadata {
 }
 
 pub const ACC_PUBLIC: u16 = 0x0001;
+pub const ACC_PROTECTED: u16 = 0x0004;
 pub const ACC_STATIC: u16 = 0x0008;
 pub const ACC_VARARGS: u16 = 0x0080;
 pub const ACC_FINAL: u16 = 0x0010;

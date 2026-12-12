@@ -2,8 +2,8 @@ pub mod classfile;
 pub mod kotlin_meta;
 
 use classfile::{
-    ACC_ANNOTATION, ACC_ENUM, ACC_FINAL, ACC_INTERFACE, ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC,
-    ACC_VARARGS,
+    ACC_ANNOTATION, ACC_ENUM, ACC_FINAL, ACC_INTERFACE, ACC_PROTECTED, ACC_PUBLIC, ACC_STATIC,
+    ACC_SYNTHETIC, ACC_VARARGS,
     jvm_descriptor_to_kotlin, map_jvm_internal_to_binary_fqn, parse_class_file,
     parse_method_descriptor, ParsedClassFile,
 };
@@ -77,6 +77,10 @@ pub struct BinaryMember {
     #[serde(default)]
     pub type_params: Option<Box<[Arc<str>]>>,
     pub flags: u8,
+    /// The member is JVM `protected` (or Kotlin `protected` in `@Metadata`). Consumers must
+    /// only expose it from a subclass, matching the workspace-declaration rules (#447).
+    #[serde(default)]
+    pub is_protected: bool,
 }
 
 impl BinaryMember {
@@ -143,7 +147,21 @@ impl BinaryMember {
             vararg_mask: 0,
             type_params: None,
             flags,
+            is_protected: false,
         }
+    }
+
+    /// Mark this member `protected` so completion/resolution can gate it on a subclass
+    /// relationship instead of dropping it at index time (#447).
+    pub fn with_protected(mut self, is_protected: bool) -> Self {
+        self.is_protected = is_protected;
+        self
+    }
+
+    /// True when this member is `protected` in the JVM or Kotlin metadata.
+    #[inline]
+    pub fn is_protected(&self) -> bool {
+        self.is_protected
     }
 
     /// Record which parameters are Kotlin `vararg` parameters.
@@ -502,15 +520,11 @@ pub struct BinaryClass {
     pub jar_id: u32,
 }
 
-/// Serialized per-JAR summary cached on disk under `.knav/cache/jars/`.
+/// Serialized per-JAR summary payload cached on disk under `.knav/cache/jars/`.
+/// The version/stamp/sources-JAR/content-hash checks live in the fixed [`JarCacheHeader`]
+/// prefix so a stale entry is rejected before this payload is deserialized (#446).
 #[derive(Debug, Deserialize)]
 struct CachedJarData {
-    format_version: u32,
-    stamp: JarStamp,
-    /// SHA-256 of the archive, only stored/consulted when `stamp` is not trustworthy
-    /// (non-Unix or coarse timestamps), following the `knav-index` #221 pattern.
-    content_hash: Option<[u8; 32]>,
-    sources_jar: Option<PathBuf>,
     /// Value-class underlyings declared by this archive, exactly as the parser's pre-pass
     /// collected them. Persisting them (rather than re-deriving from `classes`) keeps the map
     /// assembled on a warm run identical to the one a cold run used: package-private helper
@@ -525,10 +539,6 @@ struct CachedJarData {
 /// Zero-copy borrowing wrapper for serializing per-JAR summaries without cloning `Vec<BinaryClass>`.
 #[derive(Serialize)]
 struct CachedJarDataRef<'a> {
-    format_version: u32,
-    stamp: JarStamp,
-    content_hash: Option<[u8; 32]>,
-    sources_jar: Option<&'a PathBuf>,
     underlyings: &'a FxHashMap<String, String>,
     value_classes_fingerprint: u64,
     classes: &'a [BinaryClass],
@@ -604,7 +614,98 @@ fn hash_file(path: &Path) -> Option<[u8; 32]> {
     Some(hasher.finalize().into())
 }
 
-const CACHE_FORMAT_VERSION: u32 = 34;
+fn path_digest(path: &Path) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(path.to_string_lossy().as_bytes());
+    hasher.finalize().into()
+}
+
+/// Fixed, self-describing prefix of a per-JAR cache file. It is validated *before* the
+/// postcard payload is deserialized, so a version bump or a changed archive never allocates
+/// every `BinaryClass`/member/`Arc<str>` just to discard them (#446).
+const JAR_CACHE_MAGIC: [u8; 8] = *b"KNAVJAR\x01";
+const JAR_CACHE_HEADER_LEN: usize = 8 + 4 + 8 + 8 + 4 + 8 + 4 + 8 + 1 + 32 + 1 + 32;
+
+struct JarCacheHeader {
+    format_version: u32,
+    stamp: JarStamp,
+    /// SHA-256 of the sources-JAR path (the path itself is not needed to validate a cache).
+    sources_jar: Option<[u8; 32]>,
+    /// SHA-256 of the archive, only stored/consulted when `stamp` is not trustworthy
+    /// (non-Unix or coarse timestamps), following the `knav-index` #221 pattern.
+    content_hash: Option<[u8; 32]>,
+}
+
+impl JarCacheHeader {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(JAR_CACHE_HEADER_LEN);
+        out.extend_from_slice(&JAR_CACHE_MAGIC);
+        out.extend_from_slice(&self.format_version.to_le_bytes());
+        out.extend_from_slice(&self.stamp.size.to_le_bytes());
+        out.extend_from_slice(&self.stamp.mtime_secs.to_le_bytes());
+        out.extend_from_slice(&self.stamp.mtime_nanos.to_le_bytes());
+        out.extend_from_slice(&self.stamp.ctime_secs.to_le_bytes());
+        out.extend_from_slice(&self.stamp.ctime_nanos.to_le_bytes());
+        out.extend_from_slice(&self.stamp.inode.to_le_bytes());
+        for digest in [self.sources_jar, self.content_hash] {
+            match digest {
+                Some(d) => {
+                    out.push(1);
+                    out.extend_from_slice(&d);
+                }
+                None => {
+                    out.push(0);
+                    out.extend_from_slice(&[0u8; 32]);
+                }
+            }
+        }
+        debug_assert_eq!(out.len(), JAR_CACHE_HEADER_LEN);
+        out
+    }
+
+    fn decode(raw: &[u8]) -> Option<(Self, &[u8])> {
+        if raw.len() < JAR_CACHE_HEADER_LEN || raw[..8] != JAR_CACHE_MAGIC {
+            return None;
+        }
+        let mut pos = 8usize;
+        let mut take = |n: usize| -> Option<&[u8]> {
+            let slice = raw.get(pos..pos + n)?;
+            pos += n;
+            Some(slice)
+        };
+        let format_version = u32::from_le_bytes(take(4)?.try_into().ok()?);
+        let stamp = JarStamp {
+            size: u64::from_le_bytes(take(8)?.try_into().ok()?),
+            mtime_secs: u64::from_le_bytes(take(8)?.try_into().ok()?),
+            mtime_nanos: u32::from_le_bytes(take(4)?.try_into().ok()?),
+            ctime_secs: u64::from_le_bytes(take(8)?.try_into().ok()?),
+            ctime_nanos: u32::from_le_bytes(take(4)?.try_into().ok()?),
+            inode: u64::from_le_bytes(take(8)?.try_into().ok()?),
+        };
+        let mut digest = || -> Option<Option<[u8; 32]>> {
+            let present = take(1)?[0];
+            let bytes: [u8; 32] = take(32)?.try_into().ok()?;
+            match present {
+                0 => Some(None),
+                1 => Some(Some(bytes)),
+                _ => None,
+            }
+        };
+        let sources_jar = digest()?;
+        let content_hash = digest()?;
+        Some((
+            JarCacheHeader {
+                format_version,
+                stamp,
+                sources_jar,
+                content_hash,
+            },
+            &raw[JAR_CACHE_HEADER_LEN..],
+        ))
+    }
+}
+
+const CACHE_FORMAT_VERSION: u32 = 35;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -1285,7 +1386,13 @@ impl BinaryIndex {
     ) -> Option<(PathBuf, u32)> {
         // 1. Try real sources JAR
         if let Some(sjar) = self.sources_jar_for(cls) {
-            if let Some(res) = extract_from_sources_jar(sjar, cls, member_name, cache_dir) {
+            if let Some(res) = extract_from_sources_jar(
+                sjar,
+                cls,
+                member_name,
+                member_index,
+                cache_dir,
+            ) {
                 return Some(res);
             }
         }
@@ -1301,8 +1408,11 @@ impl BinaryIndex {
             };
             let p = sdk_src.join(&rel_java);
             if p.is_file() {
-                let line = find_decl_line_in_file(&p, member_name.unwrap_or(&cls.simple_name));
-                return Some((p, line));
+                if let Some(line) =
+                    find_decl_line_in_file(&p, member_name.unwrap_or(&cls.simple_name))
+                {
+                    return Some((p, line));
+                }
             }
         }
 
@@ -1506,20 +1616,22 @@ fn read_cached_jar(
     stamp: JarStamp,
 ) -> Option<CachedJar> {
     let raw = std::fs::read(cf).ok()?;
-    let cached: CachedJarData = postcard::from_bytes(&raw).ok()?;
+    let (header, payload) = JarCacheHeader::decode(&raw)?;
+    if header.format_version != CACHE_FORMAT_VERSION
+        || header.stamp != stamp
+        || header.sources_jar != sources_jar.map(|p| path_digest(p))
+    {
+        return None;
+    }
+    if !stamp.is_trusted() && header.content_hash != hash_file(jar_path) {
+        return None;
+    }
+    let (cached, rest): (CachedJarData, &[u8]) = postcard::take_from_bytes(payload).ok()?;
+    if !rest.is_empty() {
+        return None;
+    }
     #[cfg(test)]
     record_cache_read(cf);
-    if cached.format_version != CACHE_FORMAT_VERSION
-        || cached.stamp != stamp
-        || cached.sources_jar.as_ref() != sources_jar
-    {
-        return None;
-    }
-    if !stamp.is_trusted()
-        && (cached.content_hash.is_none() || cached.content_hash != hash_file(jar_path))
-    {
-        return None;
-    }
     // An empty index is never authoritative: it is indistinguishable from a previously
     // failed archive read, so re-index instead of trusting it.
     if cached.classes.is_empty() {
@@ -1967,20 +2079,24 @@ fn write_cached_jar(
     } else {
         hash_file(jar_path)
     };
-    let data = CachedJarDataRef {
+    let header = JarCacheHeader {
         format_version: CACHE_FORMAT_VERSION,
         stamp,
+        sources_jar: sources_jar.map(|p| path_digest(p)),
         content_hash,
-        sources_jar,
+    };
+    let data = CachedJarDataRef {
         underlyings,
         value_classes_fingerprint,
         classes,
     };
     if let Ok(encoded) = postcard::to_allocvec(&data) {
+        let mut bytes = header.encode();
+        bytes.extend_from_slice(&encoded);
         // Unique per process so two concurrent knav instances cannot clobber
         // each other's partially written cache entry.
         let tmp = cache_file.with_extension(format!("bin.{}.tmp", std::process::id()));
-        if std::fs::write(&tmp, encoded).is_ok() {
+        if std::fs::write(&tmp, bytes).is_ok() {
             let _ = std::fs::rename(&tmp, cache_file);
         }
     }
@@ -2253,11 +2369,14 @@ fn finalize_classes_recording(
 
         // Methods
         for m in &parsed.methods {
-            if (m.access_flags & ACC_PUBLIC) == 0 || (m.access_flags & ACC_SYNTHETIC) != 0 {
+            let is_protected = (m.access_flags & ACC_PROTECTED) != 0;
+            if (m.access_flags & (ACC_PUBLIC | ACC_PROTECTED)) == 0
+                || (m.access_flags & ACC_SYNTHETIC) != 0
+            {
                 continue;
             }
             if m.name == "<init>" {
-                // Collect public JVM constructors as fallback for Java / Android SDK classes (#32)
+                // Collect visible JVM constructors as fallback for Java / Android SDK classes (#32)
                 if !m.descriptor.contains("DefaultConstructorMarker") {
                     let (cparams, _) = parse_method_descriptor(&m.descriptor);
                     jvm_ctors.push(
@@ -2444,6 +2563,7 @@ fn finalize_classes_recording(
             )
             .with_vararg_mask(vararg_mask)
             .with_type_params(kt_info.map_or(&[][..], |k| &k.type_params))
+            .with_protected(is_protected || kt_info.map_or(false, |k| k.is_protected))
             .with_deprecated(kt_info.map_or(m.is_deprecated, |k| k.is_deprecated || m.is_deprecated));
             // Record concrete implementations (Java 8+ interface `default` methods and
             // non-abstract class methods) so `Implement missing members` never stubs them (#80).
@@ -2627,7 +2747,7 @@ fn finalize_classes_recording(
 
         // Fields
         for f in &parsed.fields {
-            if (f.access_flags & ACC_PUBLIC) == 0 || f.name.contains('$') {
+            if (f.access_flags & (ACC_PUBLIC | ACC_PROTECTED)) == 0 || f.name.contains('$') {
                 continue;
             }
             let field_ty = jvm_member_type(
@@ -2651,6 +2771,7 @@ fn finalize_classes_recording(
                     &[],
                     field_ty,
                 )
+                .with_protected((f.access_flags & ACC_PROTECTED) != 0)
                 .with_deprecated(
                     f.is_deprecated
                         || kt_prop_map
@@ -2696,6 +2817,7 @@ fn finalize_classes_recording(
                             &[],
                             p.return_type.clone().unwrap_or_else(|| "Any".to_string()),
                         )
+                        .with_protected(p.is_protected)
                         .with_deprecated(p.is_deprecated),
                     );
                 }
@@ -2859,6 +2981,7 @@ fn hidden_ctor_members(
                 "Unit",
             )
             .with_vararg_mask(vararg_mask)
+            .with_protected(c.is_protected())
         })
         .collect()
 }
@@ -3227,6 +3350,7 @@ fn extract_from_sources_jar(
     sjar: &Path,
     cls: &BinaryClass,
     member_name: Option<&str>,
+    member_index: Option<usize>,
     cache_dir: &Path,
 ) -> Option<(PathBuf, u32)> {
     let file = std::fs::File::open(sjar).ok()?;
@@ -3259,16 +3383,34 @@ fn extract_from_sources_jar(
         ));
     }
 
-    let mut matched_entry: Option<String> = None;
+    let target = member_name.unwrap_or(&cls.simple_name);
+    // `member_index` identifies one overload; its ordinal among same-named members is the
+    // only source-level identity we can match textually (#448).
+    let overload_ordinal = member_index.and_then(|mi| {
+        let selected = cls.members.get(mi)?;
+        Some(
+            cls.members[..mi]
+                .iter()
+                .filter(|m| m.name == selected.name)
+                .count(),
+        )
+    });
+
+    let mut matched: Option<(String, String, u32)> = None;
     for c in &candidates {
-        if archive.by_name(c).is_ok() {
-            matched_entry = Some(c.clone());
-            break;
+        if let Ok(mut entry) = archive.by_name(c) {
+            let mut content = String::new();
+            if entry.read_to_string(&mut content).is_ok() {
+                if let Some(line) = find_decl_line_in_str(&content, target, overload_ordinal) {
+                    matched = Some((c.clone(), content, line));
+                    break;
+                }
+            }
         }
     }
 
     // Fallback scan for multi-platform prefixes like `commonMain/kotlin/pkg/Foo.kt`
-    if matched_entry.is_none() {
+    if matched.is_none() {
         let mut suffixes = vec![
             format!("/{stem}.kt"),
             format!("/{outer}.kt"),
@@ -3287,57 +3429,51 @@ fn extract_from_sources_jar(
         }
         let pkg_guard = format!("/{pkg_path}/");
         for i in 0..archive.len() {
-            if let Ok(e) = archive.by_index(i) {
-                let n = e.name();
-                let pkg_ok = pkg_path.is_empty()
-                    || n.contains(&pkg_guard)
-                    || n.starts_with(&format!("{pkg_path}/"));
-                if pkg_ok && suffixes.iter().any(|s| n.ends_with(s.as_str())) {
-                    matched_entry = Some(n.to_string());
+            let Ok(mut entry) = archive.by_index(i) else {
+                continue;
+            };
+            let name = entry.name().to_string();
+            let pkg_ok = pkg_path.is_empty()
+                || name.contains(&pkg_guard)
+                || name.starts_with(&format!("{pkg_path}/"));
+            if !pkg_ok || !suffixes.iter().any(|s| name.ends_with(s.as_str())) {
+                continue;
+            }
+            let mut content = String::new();
+            if entry.read_to_string(&mut content).is_ok() {
+                if let Some(line) = find_decl_line_in_str(&content, target, overload_ordinal) {
+                    matched = Some((name, content, line));
                     break;
                 }
             }
         }
     }
 
-    let entry_name = matched_entry?;
+    let (entry_name, content, line) = matched?;
     // Guard against Zip Slip (`..` or absolute paths inside untrusted JARs)
     let safe_rel = sanitize_zip_rel_path(&entry_name)?;
-    let mut content = String::new();
-    archive
-        .by_name(&entry_name)
-        .ok()?
-        .read_to_string(&mut content)
-        .ok()?;
 
     // Namespace extracted source files by a hash of `sjar` plus its current stamp, so a
     // sources JAR replaced in place (mavenLocal/SNAPSHOT) refreshes instead of staying stale.
     let mut h = Sha256::new();
     h.update(sjar.to_string_lossy().as_bytes());
     let jar_hash = format!("{:x}", h.finalize());
-    let (len, stamp_tag) = sources_jar_stamp_tag(sjar);
-    let out_dir = cache_dir
-        .join("sources")
-        .join(format!("{}-{len:x}-{stamp_tag:x}", &jar_hash[..12]));
+    let (len, mtime_tag, ctime_tag, inode_tag) = sources_jar_stamp_key(sjar);
+    let out_dir = cache_dir.join("sources").join(format!(
+        "{}-{len:x}-{mtime_tag:x}-{ctime_tag:x}-{inode_tag:x}",
+        &jar_hash[..12]
+    ));
     let out_path = out_dir.join(&safe_rel);
-    if let Some(parent) = out_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if !out_path.exists() {
-        let _ = std::fs::write(&out_path, &content);
-    }
-
-    let target = member_name.unwrap_or(&cls.simple_name);
-    let line = find_decl_line_in_str(&content, target);
+    write_if_changed(&out_path, &content).ok()?;
     Some((out_path, line))
 }
 
-/// Namespace tag for extracted sources: the full nanosecond mtime when the filesystem
-/// timestamp is trustworthy, otherwise a content hash. Using only `subsec_nanos` (or only
-/// the length on coarse filesystems) let same-length replacements collide (#406).
-fn sources_jar_stamp_tag(path: &Path) -> (u64, u128) {
+/// Namespace key for extracted sources: length plus mtime/ctime/inode when the filesystem
+/// timestamp is trustworthy, otherwise a content hash. Keying on mtime alone let a same-length
+/// replacement with a restored mtime reuse stale extracted source (#448).
+fn sources_jar_stamp_key(path: &Path) -> (u64, u128, u128, u64) {
     let Ok(meta) = std::fs::metadata(path) else {
-        return (0, 0);
+        return (0, 0, 0, 0);
     };
     let mtime = meta
         .modified()
@@ -3352,14 +3488,47 @@ fn sources_jar_stamp_tag(path: &Path) -> (u64, u128) {
     };
     #[cfg(not(unix))]
     let trusted = false;
-    let tag = if trusted {
-        mtime.map(|d| d.as_nanos()).unwrap_or(0)
-    } else {
+    if trusted {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let ctime = (meta.ctime().max(0) as u128) * 1_000_000_000
+                + meta.ctime_nsec().max(0) as u128;
+            return (
+                meta.len(),
+                mtime.map(|d| d.as_nanos()).unwrap_or(0),
+                ctime,
+                meta.ino(),
+            );
+        }
+    }
+    (
+        meta.len(),
         hash_file(path)
             .map(|h| u128::from_be_bytes(h[..16].try_into().unwrap()))
-            .unwrap_or(0)
-    };
-    (meta.len(), tag)
+            .unwrap_or(0),
+        0,
+        0,
+    )
+}
+
+/// Write `content` atomically, but only when it differs from the existing file. A failed
+/// write must surface as an error: callers must never hand the LSP a path to a missing or
+/// truncated file (#448).
+fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
+    if let Ok(existing) = std::fs::read_to_string(path) {
+        if existing == content {
+            return Ok(());
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, content)?;
+    std::fs::rename(&tmp, path)
 }
 
 fn sanitize_zip_rel_path(entry: &str) -> Option<PathBuf> {
@@ -3386,7 +3555,6 @@ fn generate_kotlin_stub(
     cache_dir: &Path,
 ) -> Option<(PathBuf, u32)> {
     let stub_dir = cache_dir.join("stubs").join(cls.package.replace('.', "/"));
-    let _ = std::fs::create_dir_all(&stub_dir);
     let stub_file_stem = rel_class_name(cls).replace('.', "$");
     let stub_path = stub_dir.join(format!("{stub_file_stem}.kt"));
 
@@ -3523,13 +3691,13 @@ fn generate_kotlin_stub(
         sb.push_str("}\n");
     }
 
-    let _ = std::fs::write(&stub_path, &sb);
+    write_if_changed(&stub_path, &sb).ok()?;
     let line = if target_line > 0 {
-        target_line
+        Some(target_line)
     } else {
-        find_decl_line_in_str(&sb, member_name.unwrap_or(&cls.simple_name))
+        find_decl_line_in_str(&sb, member_name.unwrap_or(&cls.simple_name), None)
     };
-    Some((stub_path, line))
+    line.map(|line| (stub_path, line))
 }
 
 fn format_type_params(tps: &[String]) -> String {
@@ -3574,37 +3742,100 @@ fn collect_stub_type_params(sig_parts: &[&str], declared: &[String]) -> Vec<Stri
     out
 }
 
-fn find_decl_line_in_file(path: &Path, symbol: &str) -> u32 {
-    std::fs::read_to_string(path)
-        .map(|s| find_decl_line_in_str(&s, symbol))
-        .unwrap_or(0)
+fn find_decl_line_in_file(path: &Path, symbol: &str) -> Option<u32> {
+    let content = std::fs::read_to_string(path).ok()?;
+    find_decl_line_in_str(&content, symbol, None)
 }
 
-fn find_decl_line_in_str(content: &str, symbol: &str) -> u32 {
-    let patterns = [
-        format!("fun {symbol}"),
-        format!(".{symbol}("),
-        format!(".{symbol}:"),
-        format!(".{symbol} "),
-        format!("class {symbol}"),
-        format!("interface {symbol}"),
-        format!("object {symbol}"),
-        format!("val {symbol}"),
-        format!("var {symbol}"),
-        format!(" {symbol}("),
-    ];
-    for (idx, line) in content.lines().enumerate() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("//") || trimmed.starts_with('*') || trimmed.starts_with("/*") {
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// Score one occurrence of `symbol` on a source line: `0` Kotlin declaration, `1` Java/JVM
+/// declaration, `2` any other occurrence (call, use, ...). `None` when the token is absent
+/// or embedded in a longer identifier (`Foo` must not match `FooBar`).
+fn symbol_match_score(line: &str, symbol: &str) -> Option<u8> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("//") || trimmed.starts_with('*') || trimmed.starts_with("/*") {
+        return None;
+    }
+    let mut best: Option<u8> = None;
+    let mut from = 0usize;
+    while let Some(rel) = line[from..].find(symbol) {
+        let pos = from + rel;
+        from = pos + symbol.len();
+        let before = &line[..pos];
+        let after = &line[pos + symbol.len()..];
+        if after.chars().next().is_some_and(is_ident_char)
+            || before.chars().next_back().is_some_and(is_ident_char)
+        {
             continue;
         }
-        for pat in &patterns {
-            if line.contains(pat) {
-                return idx as u32;
-            }
+        let words: Vec<&str> = before
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        let kotlin_decl = words.iter().any(|w| {
+            matches!(
+                *w,
+                "fun" | "class" | "interface" | "object" | "val" | "var" | "typealias"
+            )
+        });
+        let score = if kotlin_decl {
+            0
+        } else {
+            let first = trimmed.split_whitespace().next().unwrap_or("");
+            let control = matches!(
+                first,
+                "return" | "if" | "while" | "for" | "switch" | "throw" | "else" | "case"
+                    | "assert" | "new"
+            );
+            let prefix = before.trim_end();
+            let next = after.chars().next();
+            let jvm_decl = !control
+                && !prefix.is_empty()
+                && !prefix.ends_with('.')
+                && !prefix.contains('=')
+                && (matches!(next, Some('(') | Some(';') | Some('=') | Some(':'))
+                    || matches!(next, Some(c) if c.is_whitespace()));
+            if jvm_decl { 1 } else { 2 }
+        };
+        if best.map_or(true, |b| score < b) {
+            best = Some(score);
+        }
+        if best == Some(0) {
+            break;
         }
     }
-    0
+    best
+}
+
+/// Return the source line declaring `symbol`. Declarations are preferred over calls/uses,
+/// and `overload_ordinal` selects among same-named declarations (#448).
+fn find_decl_line_in_str(
+    content: &str,
+    symbol: &str,
+    overload_ordinal: Option<usize>,
+) -> Option<u32> {
+    let mut declarations = Vec::new();
+    let mut occurrences = Vec::new();
+    for (idx, line) in content.lines().enumerate() {
+        match symbol_match_score(line, symbol) {
+            Some(0) | Some(1) => declarations.push(idx as u32),
+            Some(_) => occurrences.push(idx as u32),
+            None => {}
+        }
+    }
+    if !declarations.is_empty() {
+        let ordinal = overload_ordinal.unwrap_or(0);
+        return Some(
+            declarations
+                .get(ordinal)
+                .copied()
+                .unwrap_or(declarations[0]),
+        );
+    }
+    occurrences.first().copied()
 }
 
 /// Seed Kotlin compiler built-in types & core stdlib extension/top-level functions
@@ -5714,6 +5945,150 @@ mod tests {
     }
 
     #[test]
+    fn stale_jar_cache_header_is_rejected_without_deserializing_payload() {
+        // #446: a version bump used to deserialize every cached JAR before rejecting it.
+        let tmp = tempfile::tempdir().unwrap();
+        let jar = tmp.path().join("lib.jar");
+        std::fs::write(&jar, b"not a zip").unwrap();
+        let stamp = jar_stamp(&jar).unwrap();
+        let cf = tmp.path().join("cache.bin");
+        let header = JarCacheHeader {
+            format_version: CACHE_FORMAT_VERSION - 1,
+            stamp,
+            sources_jar: None,
+            content_hash: if stamp.is_trusted() {
+                None
+            } else {
+                hash_file(&jar)
+            },
+        };
+        let underlyings = FxHashMap::default();
+        let data = CachedJarDataRef {
+            underlyings: &underlyings,
+            value_classes_fingerprint: 0,
+            classes: &[],
+        };
+        let mut bytes = header.encode();
+        bytes.extend_from_slice(&postcard::to_allocvec(&data).unwrap());
+        std::fs::write(&cf, bytes).unwrap();
+
+        clear_cache_read_counts();
+        assert!(read_cached_jar(&cf, &jar, None, stamp).is_none());
+        assert_eq!(
+            take_cache_read_count(&cf),
+            0,
+            "a stale header must be rejected before the payload is decoded"
+        );
+    }
+
+    #[test]
+    fn jar_cache_rejects_trailing_bytes_after_payload() {
+        // #446: `postcard::from_bytes` rejected trailing data, but only after decoding;
+        // `take_from_bytes` keeps that guarantee with the new header split.
+        let tmp = tempfile::tempdir().unwrap();
+        let jar = tmp.path().join("lib.jar");
+        std::fs::write(&jar, b"not a zip").unwrap();
+        let stamp = jar_stamp(&jar).unwrap();
+        let cf = tmp.path().join("cache.bin");
+        let classes = vec![builtin_kotlin_classes().into_iter().next().unwrap()];
+        write_cached_jar(
+            &cf,
+            &jar,
+            stamp,
+            None,
+            &FxHashMap::default(),
+            &classes,
+            0,
+        );
+        let mut raw = std::fs::read(&cf).unwrap();
+        raw.push(0);
+        std::fs::write(&cf, raw).unwrap();
+
+        clear_cache_read_counts();
+        assert!(read_cached_jar(&cf, &jar, None, stamp).is_none());
+        assert_eq!(take_cache_read_count(&cf), 0);
+    }
+
+    #[test]
+    fn protected_jvm_members_are_indexed_and_marked() {
+        // #447: `View.onDraw` and friends are protected, so `ACC_PUBLIC`-only indexing
+        // dropped every protected Android/Java member.
+        use std::io::{Cursor, Write};
+
+        let utf8 = |s: &str| {
+            let mut v = vec![1u8];
+            v.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            v.extend_from_slice(s.as_bytes());
+            v
+        };
+        let class_ref = |idx: u16| {
+            let mut v = vec![7u8];
+            v.extend_from_slice(&idx.to_be_bytes());
+            v
+        };
+        let entries = vec![
+            utf8("com/example/View"),
+            class_ref(1),
+            utf8("java/lang/Object"),
+            class_ref(3),
+            utf8("onDraw"),
+            utf8("(I)V"),
+            utf8("mPadding"),
+            utf8("I"),
+            utf8("secret"),
+            utf8("hidden"),
+        ];
+        let mut b = Vec::new();
+        b.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+        b.extend_from_slice(&0u16.to_be_bytes());
+        b.extend_from_slice(&52u16.to_be_bytes());
+        b.extend_from_slice(&((entries.len() + 1) as u16).to_be_bytes());
+        for e in &entries {
+            b.extend_from_slice(e);
+        }
+        b.extend_from_slice(&0x0021u16.to_be_bytes()); // public | super
+        b.extend_from_slice(&2u16.to_be_bytes()); // this
+        b.extend_from_slice(&4u16.to_be_bytes()); // super
+        b.extend_from_slice(&0u16.to_be_bytes()); // interfaces
+        b.extend_from_slice(&2u16.to_be_bytes()); // fields
+        for (flags, name, desc) in [(0x0004u16, 7u16, 8u16), (0x0002, 10, 8)] {
+            b.extend_from_slice(&flags.to_be_bytes());
+            b.extend_from_slice(&name.to_be_bytes());
+            b.extend_from_slice(&desc.to_be_bytes());
+            b.extend_from_slice(&0u16.to_be_bytes()); // attributes
+        }
+        b.extend_from_slice(&2u16.to_be_bytes()); // methods
+        for (flags, name) in [(0x0004u16, 5u16), (0x0002, 9)] {
+            b.extend_from_slice(&flags.to_be_bytes());
+            b.extend_from_slice(&name.to_be_bytes());
+            b.extend_from_slice(&6u16.to_be_bytes()); // descriptor
+            b.extend_from_slice(&0u16.to_be_bytes()); // attributes
+        }
+        b.extend_from_slice(&0u16.to_be_bytes()); // class attributes
+
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            zip.start_file(
+                "com/example/View.class",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&b).unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let classes = read_classes_from_zip(&mut archive);
+        let view = classes.iter().find(|c| c.fqn == "com.example.View").unwrap();
+        let on_draw = view.members.iter().find(|m| &*m.name == "onDraw").unwrap();
+        assert!(on_draw.is_protected());
+        let padding = view.members.iter().find(|m| &*m.name == "mPadding").unwrap();
+        assert!(padding.is_protected());
+        assert!(!view.members.iter().any(|m| &*m.name == "secret"));
+        assert!(!view.members.iter().any(|m| &*m.name == "hidden"));
+    }
+
+    #[test]
     fn failed_jar_read_is_never_cached_as_authoritative_empty() {
         // #378: caching the empty result of a failed archive read made the failure sticky.
         let tmp = tempfile::tempdir().unwrap();
@@ -6872,14 +7247,16 @@ mod source_and_stub_tests {
         let cls = facade("com.ex.Foo", Vec::new());
 
         write_zip(&sjar, &[("com/ex/Foo.kt", "fun foo() = 1\n")]);
-        let (first, _) = extract_from_sources_jar(&sjar, &cls, Some("foo"), &cache).unwrap();
+        let (first, _) =
+            extract_from_sources_jar(&sjar, &cls, Some("foo"), None, &cache).unwrap();
         assert_eq!(std::fs::read_to_string(&first).unwrap(), "fun foo() = 1\n");
 
         write_zip(
             &sjar,
             &[("com/ex/Foo.kt", "fun foo() = 2 // refreshed\n")],
         );
-        let (second, _) = extract_from_sources_jar(&sjar, &cls, Some("foo"), &cache).unwrap();
+        let (second, _) =
+            extract_from_sources_jar(&sjar, &cls, Some("foo"), None, &cache).unwrap();
         assert_eq!(
             std::fs::read_to_string(&second).unwrap(),
             "fun foo() = 2 // refreshed\n",
@@ -6890,11 +7267,138 @@ mod source_and_stub_tests {
         // key only kept `subsec_nanos` (and on coarse filesystems just the length).
         std::thread::sleep(std::time::Duration::from_millis(2));
         write_zip(&sjar, &[("com/ex/Foo.kt", "fun foo() = 9\n")]);
-        let (third, _) = extract_from_sources_jar(&sjar, &cls, Some("foo"), &cache).unwrap();
+        let (third, _) =
+            extract_from_sources_jar(&sjar, &cls, Some("foo"), None, &cache).unwrap();
         assert_eq!(
             std::fs::read_to_string(&third).unwrap(),
             "fun foo() = 9\n",
             "a same-length sources JAR replacement must refresh the extracted file"
+        );
+    }
+
+    #[test]
+    fn sources_definition_uses_member_index_for_overloads() {
+        // #448: the sources path ignored `member_index`, so every overload returned the first hit.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let sjar = root.join("foo-sources.jar");
+        let cache = root.join("cache");
+        let cls = facade(
+            "com.ex.Foo",
+            vec![
+                BinaryMember::new(
+                    "foo", true, false, false, false, false, false, None,
+                    Vec::new(), Vec::new(), &[], "Int",
+                ),
+                BinaryMember::new(
+                    "foo", true, false, false, false, false, false, None,
+                    vec!["Int".to_string()], vec!["x".to_string()], &[], "Int",
+                ),
+            ],
+        );
+        write_zip(
+            &sjar,
+            &[("com/ex/Foo.kt", "fun foo() = 1\nfun foo(x: Int) = 2\n")],
+        );
+        let (_, first) =
+            extract_from_sources_jar(&sjar, &cls, Some("foo"), Some(0), &cache).unwrap();
+        let (_, second) =
+            extract_from_sources_jar(&sjar, &cls, Some("foo"), Some(1), &cache).unwrap();
+        assert_eq!(first, 0);
+        assert_eq!(second, 1, "member_index must select the second overload");
+    }
+
+    #[test]
+    fn sources_definition_skips_candidates_that_do_not_declare_the_symbol() {
+        // #448: the first existing candidate won even when it did not contain the symbol.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let sjar = root.join("foo-sources.jar");
+        let cache = root.join("cache");
+        let cls = facade(
+            "com.ex.Foo",
+            vec![BinaryMember::new(
+                "bar", true, false, false, false, false, false, None,
+                Vec::new(), Vec::new(), &[], "Unit",
+            )],
+        );
+        write_zip(
+            &sjar,
+            &[
+                ("com/ex/Foo.kt", "class Unrelated\n"),
+                (
+                    "com/ex/Foo.java",
+                    "public class Foo {\n  protected void bar() {}\n}\n",
+                ),
+            ],
+        );
+        let (path, line) =
+            extract_from_sources_jar(&sjar, &cls, Some("bar"), None, &cache).unwrap();
+        assert!(path.ends_with("com/ex/Foo.java"), "got {}", path.display());
+        assert_eq!(line, 1);
+    }
+
+    #[test]
+    fn sources_definition_returns_none_instead_of_line_zero() {
+        // #448: a miss returned line 0 as success instead of falling back to the stub.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let sjar = root.join("foo-sources.jar");
+        let cache = root.join("cache");
+        let cls = facade(
+            "com.ex.Foo",
+            vec![BinaryMember::new(
+                "missing", true, false, false, false, false, false, None,
+                Vec::new(), Vec::new(), &[], "Unit",
+            )],
+        );
+        write_zip(&sjar, &[("com/ex/Foo.kt", "class Unrelated\n")]);
+        assert!(
+            extract_from_sources_jar(&sjar, &cls, Some("missing"), None, &cache).is_none()
+        );
+    }
+
+    #[test]
+    fn sources_cache_key_includes_ctime_not_only_mtime() {
+        // #448: a same-length rewrite with a restored mtime was invisible to the cache key.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let sjar = root.join("foo-sources.jar");
+        let cache = root.join("cache");
+        let cls = facade("com.ex.Foo", Vec::new());
+
+        write_zip(&sjar, &[("com/ex/Foo.kt", "fun foo() = 1\n")]);
+        let (first, _) =
+            extract_from_sources_jar(&sjar, &cls, Some("foo"), None, &cache).unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "fun foo() = 1\n");
+        let mtime = std::fs::metadata(&sjar).unwrap().modified().unwrap();
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        write_zip(&sjar, &[("com/ex/Foo.kt", "fun foo() = 2\n")]);
+        std::fs::File::options()
+            .write(true)
+            .open(&sjar)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        let (second, _) =
+            extract_from_sources_jar(&sjar, &cls, Some("foo"), None, &cache).unwrap();
+        assert_ne!(first, second, "ctime/inode must be part of the cache key");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "fun foo() = 2\n");
+    }
+
+    #[test]
+    fn sources_definition_returns_none_when_extraction_cannot_be_written() {
+        // #448: the write error was discarded and a path to a nonexistent file returned.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let sjar = root.join("foo-sources.jar");
+        let cache_file = root.join("cache-is-a-file");
+        std::fs::write(&cache_file, b"x").unwrap();
+        let cls = facade("com.ex.Foo", Vec::new());
+        write_zip(&sjar, &[("com/ex/Foo.kt", "fun foo() = 1\n")]);
+        assert!(
+            extract_from_sources_jar(&sjar, &cls, Some("foo"), None, &cache_file).is_none()
         );
     }
 
@@ -6914,20 +7418,15 @@ mod source_and_stub_tests {
             let stamp = jar_stamp(&jar).unwrap();
             let cf = jar_cache_path(&jar, Some(&jars_dir)).unwrap();
             let classes = vec![facade(&format!("com.ex.C{i}"), Vec::new())];
-            let data = CachedJarDataRef {
-                format_version: CACHE_FORMAT_VERSION,
+            write_cached_jar(
+                &cf,
+                &jar,
                 stamp,
-                content_hash: if stamp.is_trusted() {
-                    None
-                } else {
-                    hash_file(&jar)
-                },
-                sources_jar: None,
-                underlyings: &FxHashMap::default(),
-                value_classes_fingerprint: value_classes_fingerprint(&FxHashMap::default()),
-                classes: &classes,
-            };
-            std::fs::write(&cf, postcard::to_allocvec(&data).unwrap()).unwrap();
+                None,
+                &FxHashMap::default(),
+                &classes,
+                value_classes_fingerprint(&FxHashMap::default()),
+            );
             jars.push((jar, None));
         }
 
@@ -7268,8 +7767,9 @@ mod source_and_stub_tests {
                 "List<List<T>>",
             )],
         );
-        let (path, _line) = extract_from_sources_jar(&sjar, &cls, Some("chunked"), root)
-            .expect("k=5 multi-file part source");
+        let (path, _line) =
+            extract_from_sources_jar(&sjar, &cls, Some("chunked"), None, root)
+                .expect("k=5 multi-file part source");
         assert!(
             path.ends_with("kotlin/collections/_Collections.kt"),
             "got {}",
@@ -7308,8 +7808,9 @@ mod source_and_stub_tests {
                 "List<List<T>>",
             )],
         );
-        let (path, _line) = extract_from_sources_jar(&sjar, &cls, Some("chunked"), root)
-            .expect("KMP k=5 multi-file part source");
+        let (path, _line) =
+            extract_from_sources_jar(&sjar, &cls, Some("chunked"), None, root)
+                .expect("KMP k=5 multi-file part source");
         assert!(
             path.ends_with("commonMain/kotlin/collections/Collections.kt"),
             "got {}",
