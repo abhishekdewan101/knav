@@ -1531,7 +1531,13 @@ impl WorkspaceIndex {
             if f.is_deleted {
                 continue;
             }
+            // Keep both spellings resolvable: startup walks symlinked source dirs, while
+            // edits/deletes arrive canonicalized (and vice versa) (#410).
             self.path_to_file.insert(f.path.clone(), f.id);
+            let canon = canonicalize_best_effort(&f.path);
+            if canon != f.path {
+                self.path_to_file.insert(canon, f.id);
+            }
             if f.is_external {
                 continue;
             }
@@ -1814,7 +1820,8 @@ impl WorkspaceIndex {
                 is_deleted: false,
                 summary: new_summary,
             });
-            self.path_to_file.insert(canon, fid);
+            self.path_to_file.insert(canon.clone(), fid);
+            self.path_to_file.insert(path.to_path_buf(), fid);
             (fid, false)
         };
 
@@ -1884,8 +1891,12 @@ impl WorkspaceIndex {
             call_arg_type_hints: Vec::new(),
             where_bound_spans: Vec::new(),
         };
+        let stored = self.files[fid.0 as usize].path.clone();
+        let stored_canon = canonicalize_best_effort(&stored);
         self.path_to_file.remove(&canon);
         self.path_to_file.remove(path);
+        self.path_to_file.remove(&stored);
+        self.path_to_file.remove(&stored_canon);
     }
 
     fn remove_file_from_tables(&mut self, fid: FileId) {
@@ -3979,6 +3990,72 @@ mod tests {
             "fqn postings must stay DeclId-ascending"
         );
         assert_table_state_eq(&incremental, &fresh);
+    }
+
+    /// #410: startup discovery stores the walked (possibly symlinked) path while edits and
+    /// deletes arrive canonicalized. Both spellings must resolve to the same FileId, never
+    /// fork one file into two entries.
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_source_dir_resolves_canonical_and_walked_paths_to_one_file() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let real = root.join("real");
+        let real_src = real.join("main/kotlin");
+        fs::create_dir_all(&real_src).unwrap();
+        let real_file = real_src.join("A.kt");
+        fs::write(&real_file, "package com.example\nclass A\n").unwrap();
+        // `root/src` is a symlink to `root/real`, so the walked source dir spells the path
+        // differently from its canonical form.
+        let link = root.join("src");
+        symlink(&real, &link).unwrap();
+        let link_src = link.join("main/kotlin");
+        let walked_file = link_src.join("A.kt");
+        let canonical_file = std::fs::canonicalize(&real_file).unwrap();
+        assert_ne!(walked_file, canonical_file);
+
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut index =
+            WorkspaceIndex::build_from_model(single_module_model(&root, &link_src), opts).unwrap();
+        let fid = index
+            .file_id_for_path(&walked_file)
+            .expect("walked path is indexed");
+        assert_eq!(
+            index.file_id_for_path(&canonical_file),
+            Some(fid),
+            "canonical path must resolve to the walked file's id"
+        );
+
+        let files_before = index.files.len();
+        let updated = index
+            .update_file(&canonical_file, "package com.example\nclass A2\n")
+            .unwrap();
+        assert_eq!(updated, fid, "canonical edit must update the indexed file");
+        assert_eq!(
+            index.files.len(),
+            files_before,
+            "canonical edit must not fork a second FileId"
+        );
+
+        index.remove_file(&walked_file);
+        assert!(index.file(fid).is_deleted, "walked delete hits the same file");
+
+        // The opposite direction: startup stores the canonical path and the caller passes
+        // the symlinked one.
+        let mut index =
+            WorkspaceIndex::build_from_model(single_module_model(&root, &real_src), opts).unwrap();
+        let fid = index.file_id_for_path(&canonical_file).unwrap();
+        let updated = index
+            .update_file(&walked_file, "package com.example\nclass A3\n")
+            .unwrap();
+        assert_eq!(updated, fid);
+        index.remove_file(&walked_file);
+        assert!(index.file(fid).is_deleted);
     }
 
     /// #385: `subtypes_by_super` is keyed by the import alias name as well as the target
