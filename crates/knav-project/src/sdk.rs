@@ -1479,15 +1479,14 @@ fn resolve_cached_libraries_in(
                     });
                 }
                 if can_expand && hop < 2 && !skip_pom_expansion(&group, &artifact) {
-                    for (cga, cver) in pom_transitive_deps(&vdir) {
+                    for (cga, cver) in pom_transitive_deps(&vdir, cache_root) {
                         if skip_pom_expansion(&cga.0, &cga.1) {
                             continue;
                         }
                         let key = (cga.clone(), cver.clone());
-                        if cver.is_some()
-                            && seen.insert(key)
-                            && pom_expansions < MAX_POM_EXPANSIONS
-                        {
+                        // Keep versionless transitives queued: a BOM imported from the
+                        // dependencyManagement may fill the version during expansion.
+                        if seen.insert(key) && pom_expansions < MAX_POM_EXPANSIONS {
                             pom_expansions += 1;
                             queue.push_back((cga, cver, hop + 1, true));
                         }
@@ -1516,42 +1515,29 @@ fn skip_pom_expansion(group: &str, artifact: &str) -> bool {
         )
 }
 
-/// Read compile-scope `<dependencies>` from the cached `.pom` beside an artifact, resolving
-/// `<dependencyManagement>` BOM versions and `${property}` placeholders.
-fn pom_transitive_deps(version_dir: &Path) -> Vec<((String, String), Option<String>)> {
-    let mut pom_path: Option<PathBuf> = None;
-    if let Ok(hashes) = std::fs::read_dir(version_dir) {
-        for h in hashes.flatten() {
-            if !h.path().is_dir() {
-                continue;
-            }
-            if let Ok(files) = std::fs::read_dir(h.path()) {
-                for f in files.flatten() {
-                    if f.file_name().to_string_lossy().ends_with(".pom") {
-                        pom_path = Some(f.path());
-                    }
-                }
-            }
-        }
+fn pom_child_text(n: roxmltree::Node<'_, '_>, tag: &str) -> Option<String> {
+    n.children()
+        .find(|c| c.is_element() && c.tag_name().name() == tag)
+        .and_then(|c| c.text())
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
+fn resolve_pom_props(v: &str, props: &FxHashMap<String, String>) -> String {
+    let mut out = v.to_string();
+    for _ in 0..4 {
+        let Some(start) = out.find("${") else { break };
+        let Some(end) = out[start..].find('}') else {
+            break;
+        };
+        let name = &out[start + 2..start + end];
+        let Some(val) = props.get(name) else { break };
+        out = format!("{}{}{}", &out[..start], val, &out[start + end + 1..]);
     }
-    let Some(pom_path) = pom_path else {
-        return Vec::new();
-    };
-    let Ok(text) = std::fs::read_to_string(&pom_path) else {
-        return Vec::new();
-    };
-    let Ok(doc) = roxmltree::Document::parse(&text) else {
-        return Vec::new();
-    };
+    out
+}
 
-    let child_text = |n: roxmltree::Node, tag: &str| -> Option<String> {
-        n.children()
-            .find(|c| c.is_element() && c.tag_name().name() == tag)
-            .and_then(|c| c.text())
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
-    };
-
+fn pom_properties(doc: &roxmltree::Document<'_>) -> FxHashMap<String, String> {
     let mut props: FxHashMap<String, String> = FxHashMap::default();
     if let Some(proj) = doc
         .root_element()
@@ -1573,54 +1559,134 @@ fn pom_transitive_deps(version_dir: &Path) -> Vec<((String, String), Option<Stri
             props.insert("project.version".to_string(), t.trim().to_string());
         }
     }
-    let resolve_props = |v: &str, props: &FxHashMap<String, String>| -> String {
-        let mut out = v.to_string();
-        for _ in 0..4 {
-            let Some(start) = out.find("${") else { break };
-            let Some(end) = out[start..].find('}') else {
-                break;
-            };
-            let name = &out[start + 2..start + end];
-            let Some(val) = props.get(name) else { break };
-            out = format!("{}{}{}", &out[..start], val, &out[start + end + 1..]);
-        }
-        out
-    };
+    props
+}
 
+fn find_pom_in_version_dir(version_dir: &Path) -> Option<PathBuf> {
+    let hashes = std::fs::read_dir(version_dir).ok()?;
+    for h in hashes.flatten() {
+        if !h.path().is_dir() {
+            continue;
+        }
+        if let Ok(files) = std::fs::read_dir(h.path()) {
+            for f in files.flatten() {
+                if f.file_name().to_string_lossy().ends_with(".pom") {
+                    return Some(f.path());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_cached_pom(cache_root: &Path, group: &str, artifact: &str, version: &str) -> Option<PathBuf> {
+    let artifact_dir = cache_root.join(group).join(artifact);
+    for (v, vdir) in sorted_version_dirs(&artifact_dir, Some(version)) {
+        if v == version {
+            return find_pom_in_version_dir(&vdir);
+        }
+    }
+    None
+}
+
+/// Managed versions from a POM's `<dependencyManagement>`, recursively merging BOMs imported
+/// with `<scope>import</scope><type>pom</type>` (depth-bounded). Explicit entries in this POM
+/// always win over imported ones.
+fn pom_managed_versions(
+    pom_path: &Path,
+    cache_root: &Path,
+    depth: u8,
+) -> FxHashMap<(String, String), String> {
+    let mut managed: FxHashMap<(String, String), String> = FxHashMap::default();
+    let Ok(text) = std::fs::read_to_string(pom_path) else {
+        return managed;
+    };
+    let Ok(doc) = roxmltree::Document::parse(&text) else {
+        return managed;
+    };
+    let props = pom_properties(&doc);
     let in_dep_mgmt = |n: &roxmltree::Node| {
         n.ancestors()
             .any(|a| a.tag_name().name() == "dependencyManagement")
     };
-    let mut managed: FxHashMap<(String, String), String> = FxHashMap::default();
+    let mut imports: Vec<(String, String, String)> = Vec::new();
     for n in doc
         .descendants()
         .filter(|n| n.is_element() && n.tag_name().name() == "dependency" && in_dep_mgmt(n))
     {
-        if let (Some(g), Some(a)) = (child_text(n, "groupId"), child_text(n, "artifactId")) {
-            if let Some(v) = child_text(n, "version") {
-                managed.insert((g, a), resolve_props(&v, &props));
+        let (Some(g), Some(a)) = (
+            pom_child_text(n, "groupId"),
+            pom_child_text(n, "artifactId"),
+        ) else {
+            continue;
+        };
+        let Some(v) = pom_child_text(n, "version").map(|v| resolve_pom_props(&v, &props)) else {
+            continue;
+        };
+        let is_import = pom_child_text(n, "scope").as_deref() == Some("import")
+            && pom_child_text(n, "type").as_deref() == Some("pom");
+        if is_import {
+            imports.push((g, a, v));
+        } else {
+            managed.insert((g, a), v);
+        }
+    }
+    if depth < 4 {
+        for (g, a, v) in imports {
+            let Some(bom) = find_cached_pom(cache_root, &g, &a, &v) else {
+                continue;
+            };
+            for (key, val) in pom_managed_versions(&bom, cache_root, depth + 1) {
+                managed.entry(key).or_insert(val);
             }
         }
     }
+    managed
+}
+
+/// Read compile-scope `<dependencies>` from the cached `.pom` beside an artifact, resolving
+/// `<dependencyManagement>` BOM versions (including imported BOMs) and `${property}` placeholders.
+fn pom_transitive_deps(
+    version_dir: &Path,
+    cache_root: &Path,
+) -> Vec<((String, String), Option<String>)> {
+    let Some(pom_path) = find_pom_in_version_dir(version_dir) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(&pom_path) else {
+        return Vec::new();
+    };
+    let Ok(doc) = roxmltree::Document::parse(&text) else {
+        return Vec::new();
+    };
+    let props = pom_properties(&doc);
+    let managed = pom_managed_versions(&pom_path, cache_root, 0);
+    let in_dep_mgmt = |n: &roxmltree::Node| {
+        n.ancestors()
+            .any(|a| a.tag_name().name() == "dependencyManagement")
+    };
 
     let mut out = Vec::new();
     for n in doc
         .descendants()
         .filter(|n| n.is_element() && n.tag_name().name() == "dependency" && !in_dep_mgmt(n))
     {
-        let scope = child_text(n, "scope").unwrap_or_else(|| "compile".to_string());
+        let scope = pom_child_text(n, "scope").unwrap_or_else(|| "compile".to_string());
         if scope != "compile" {
             continue;
         }
-        if child_text(n, "optional").as_deref() == Some("true") {
+        if pom_child_text(n, "optional").as_deref() == Some("true") {
             continue;
         }
-        let (Some(g), Some(a)) = (child_text(n, "groupId"), child_text(n, "artifactId")) else {
+        let (Some(g), Some(a)) = (
+            pom_child_text(n, "groupId"),
+            pom_child_text(n, "artifactId"),
+        ) else {
             continue;
         };
-        let ver = child_text(n, "version")
+        let ver = pom_child_text(n, "version")
             .or_else(|| managed.get(&(g.clone(), a.clone())).cloned())
-            .map(|v| resolve_props(&v, &props));
+            .map(|v| resolve_pom_props(&v, &props));
         out.push(((g, a), ver));
     }
     out
@@ -1923,6 +1989,10 @@ fn regex_lite_dist_version(text: &str) -> Option<String> {
 
 /// Returns all cached version directories sorted in descending SemVer order,
 /// with an exact match to `preferred_version` prepended first if present.
+///
+/// A Maven range/soft requirement (`[1.0,2.0)`, `1.2.+`, `latest.release`) filters the
+/// candidates to its bounds first, so a transitive pin like `[1.0.0]` can never silently
+/// resolve to the newest cached version (#427).
 fn sorted_version_dirs(
     artifact_dir: &Path,
     preferred_version: Option<&str>,
@@ -1935,15 +2005,89 @@ fn sorted_version_dirs(
         .filter(|e| e.path().is_dir())
         .map(|e| (e.file_name().to_string_lossy().to_string(), e.path()))
         .collect();
+    if let Some(spec) = preferred_version.filter(|s| is_version_range(s)) {
+        versions.retain(|(v, _)| version_satisfies_range(v, spec));
+    }
     // Sort descending (newest first)
     versions.sort_by(|a, b| compare_versions(&b.0, &a.0));
-    if let Some(pref) = preferred_version {
+    if let Some(pref) = preferred_version.filter(|s| !is_version_range(s)) {
         if let Some(idx) = versions.iter().position(|(v, _)| v == pref) {
             let exact = versions.remove(idx);
             versions.insert(0, exact);
         }
     }
     versions
+}
+
+/// Whether a Maven version spec is a range or soft requirement rather than a literal version.
+fn is_version_range(spec: &str) -> bool {
+    let s = spec.trim();
+    s.starts_with('[')
+        || s.starts_with('(')
+        || s.ends_with(".+")
+        || s == "+"
+        || matches!(
+            s,
+            "latest.release" | "latest.integration" | "release" | "latest"
+        )
+}
+
+/// Does `version` satisfy a Maven version spec?
+///
+/// Supports exact (`[1.0.0]`), bounded (`[1.0,2.0)`, `(,2.0]`), soft (`1.2.+`) and
+/// `latest.*`/`+` (unbounded - the newest cached version already wins).
+fn version_satisfies_range(version: &str, spec: &str) -> bool {
+    let spec = spec.trim();
+    if let Some(prefix) = spec.strip_suffix(".+") {
+        return version == prefix || version.starts_with(&format!("{prefix}."));
+    }
+    if spec == "+"
+        || matches!(
+            spec,
+            "latest.release" | "latest.integration" | "release" | "latest"
+        )
+    {
+        return true;
+    }
+    if !(spec.starts_with('[') || spec.starts_with('('))
+        || !(spec.ends_with(']') || spec.ends_with(')'))
+    {
+        return true;
+    }
+    let lower_inclusive = spec.starts_with('[');
+    let upper_inclusive = spec.ends_with(']');
+    let inner = &spec[1..spec.len() - 1];
+    let (lower, upper) = inner.split_once(',').map_or((inner, ""), |(a, b)| (a, b));
+    let lower = lower.trim();
+    let upper = upper.trim();
+    if lower.is_empty() && upper.is_empty() {
+        return true;
+    }
+    if upper.is_empty() {
+        // `[1.0.0]` is an exact pin, not a lower bound.
+        return version == lower;
+    }
+    if !lower.is_empty() {
+        let ord = compare_versions(version, lower);
+        if lower_inclusive {
+            if ord == std::cmp::Ordering::Less {
+                return false;
+            }
+        } else if ord != std::cmp::Ordering::Greater {
+            return false;
+        }
+    }
+    if !upper.is_empty() {
+        let ord = compare_versions(version, upper);
+        if upper_inclusive {
+            if ord == std::cmp::Ordering::Greater {
+                return false;
+            }
+        } else if ord != std::cmp::Ordering::Less {
+            return false;
+        }
+    }
+    true
 }
 
 /// SemVer-aware version comparison where stable releases (`1.0.0`) sort higher than
@@ -2748,6 +2892,140 @@ mod tests {
         assert!(
             !coords.iter().any(|c| c.starts_with("com.ex:optout")),
             "optional leaked"
+        );
+    }
+
+    /// #427: a Maven range must bound the cached versions instead of silently picking newest.
+    #[test]
+    fn maven_version_ranges_bound_cached_versions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("com.ex/lib");
+        for v in ["1.0.0", "1.12.1", "1.13.0"] {
+            std::fs::create_dir_all(dir.join(v)).unwrap();
+        }
+        let versions = |spec: &str| -> Vec<String> {
+            sorted_version_dirs(&dir, Some(spec))
+                .into_iter()
+                .map(|(v, _)| v)
+                .collect()
+        };
+        assert_eq!(versions("[1.0.0]"), vec!["1.0.0"]);
+        assert_eq!(versions("[1.0,2.0)"), vec!["1.13.0", "1.12.1", "1.0.0"]);
+        assert_eq!(versions("1.12.+"), vec!["1.12.1"]);
+        assert_eq!(versions("latest.release"), vec!["1.13.0", "1.12.1", "1.0.0"]);
+        assert!(versions("[2.0,3.0)").is_empty());
+    }
+
+    /// #427: a POM pinning a transitive to `[1.0.0]` must resolve that exact cached version even
+    /// though newer versions are cached.
+    #[test]
+    fn pom_version_range_pin_selects_the_bounded_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pom_dir = root.join("com.ex/parent/1.0/h1");
+        std::fs::create_dir_all(&pom_dir).unwrap();
+        std::fs::write(
+            pom_dir.join("parent-1.0.pom"),
+            r#"<project><dependencies>
+  <dependency><groupId>com.ex</groupId><artifactId>child</artifactId><version>[1.0.0]</version></dependency>
+</dependencies></project>"#,
+        )
+        .unwrap();
+        write_zip(
+            &root.join("com.ex/parent/1.0/h2/parent-1.0.jar"),
+            &[("com/ex/Parent.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        for v in ["1.0.0", "1.13.0"] {
+            write_zip(
+                &root.join(format!("com.ex/child/{v}/h3/child-{v}.jar")),
+                &[("com/ex/Child.class", b"\xCA\xFE\xBA\xBE")],
+            );
+        }
+        let mut by_ga = FxHashMap::default();
+        by_ga.insert(
+            ("com.ex".to_string(), "parent".to_string()),
+            (Some("1.0".to_string()), true),
+        );
+        let libs = resolve_cached_libraries_in(
+            &by_ga,
+            root,
+            None,
+            &mut FxHashSet::default(),
+            &mut FxHashMap::default(),
+        );
+        let coords: Vec<_> = libs.iter().filter_map(|l| l.coordinates.clone()).collect();
+        assert!(
+            coords.iter().any(|c| c == "com.ex:child:1.0.0"),
+            "range pin ignored: {coords:?}"
+        );
+        assert!(!coords.iter().any(|c| c == "com.ex:child:1.13.0"));
+    }
+
+    /// #427: a BOM imported from a POM's `dependencyManagement` fills managed versions, and a
+    /// versionless transitive stays queued instead of being dropped.
+    #[test]
+    fn imported_bom_fills_managed_versions_for_versionless_transitives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let parent_dir = root.join("com.ex/parent/1.0/h1");
+        std::fs::create_dir_all(&parent_dir).unwrap();
+        std::fs::write(
+            parent_dir.join("parent-1.0.pom"),
+            r#"<project>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>com.ex</groupId><artifactId>bom</artifactId><version>1.0</version><type>pom</type><scope>import</scope></dependency>
+  </dependencies></dependencyManagement>
+  <dependencies>
+    <dependency><groupId>com.ex</groupId><artifactId>managed</artifactId></dependency>
+    <dependency><groupId>com.ex</groupId><artifactId>loose</artifactId></dependency>
+  </dependencies>
+</project>"#,
+        )
+        .unwrap();
+        write_zip(
+            &root.join("com.ex/parent/1.0/h2/parent-1.0.jar"),
+            &[("com/ex/Parent.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        let bom_dir = root.join("com.ex/bom/1.0/h1");
+        std::fs::create_dir_all(&bom_dir).unwrap();
+        std::fs::write(
+            bom_dir.join("bom-1.0.pom"),
+            r#"<project>
+  <properties><managed.version>3.3</managed.version></properties>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>com.ex</groupId><artifactId>managed</artifactId><version>${managed.version}</version></dependency>
+  </dependencies></dependencyManagement>
+</project>"#,
+        )
+        .unwrap();
+        write_zip(
+            &root.join("com.ex/managed/3.3/h3/managed-3.3.jar"),
+            &[("com/ex/Managed.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        write_zip(
+            &root.join("com.ex/loose/2.0/h4/loose-2.0.jar"),
+            &[("com/ex/Loose.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        let mut by_ga = FxHashMap::default();
+        by_ga.insert(
+            ("com.ex".to_string(), "parent".to_string()),
+            (Some("1.0".to_string()), true),
+        );
+        let libs = resolve_cached_libraries_in(
+            &by_ga,
+            root,
+            None,
+            &mut FxHashSet::default(),
+            &mut FxHashMap::default(),
+        );
+        let coords: Vec<_> = libs.iter().filter_map(|l| l.coordinates.clone()).collect();
+        assert!(
+            coords.iter().any(|c| c == "com.ex:managed:3.3"),
+            "imported BOM was not applied: {coords:?}"
+        );
+        assert!(
+            coords.iter().any(|c| c == "com.ex:loose:2.0"),
+            "versionless transitive was dropped: {coords:?}"
         );
     }
 
