@@ -1940,6 +1940,31 @@ class NotSub {
         );
     }
 
+    /// #430 follow-up: `protected` is `private` + subclasses, so the owning class's companion
+    /// object (and nested objects) can still access it.
+    #[test]
+    fn kotlin_protected_is_visible_from_owning_companion() {
+        let kt = r#"package p
+
+open class Base {
+    protected fun guarded() = 1
+
+    companion object {
+        fun probe(b: Base) = b.guarded()
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", kt)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = line_col_of(kt, ".guarded()", 0);
+        match resolve_at(&idx, fid, line, col + 1).expect("companion protected access") {
+            ResolvedTarget::WorkspaceDecl(did) => assert_eq!(idx.decl(did).fqn, "p.Base.guarded"),
+            other => panic!("expected p.Base.guarded, got {other:?}"),
+        }
+    }
+
     /// #430: Java `protected` still implies same-package access.
     #[test]
     fn java_protected_is_visible_to_same_package_non_subclass() {

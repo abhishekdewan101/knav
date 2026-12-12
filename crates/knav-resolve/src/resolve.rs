@@ -10710,6 +10710,11 @@ pub fn is_decl_visible_from(
                 file: target.file,
                 idx: owner_idx,
             };
+            // A protected member is also accessible from inside its owning class, including
+            // nested and companion objects (Kotlin `protected` is `private` + subclasses).
+            if enclosing_decl_chain_contains(idx, from_file, from_enclosing, owner_id) {
+                return true;
+            }
             let Some(from_type) = enclosing_type_decl(idx, from_file, from_enclosing) else {
                 return false;
             };
