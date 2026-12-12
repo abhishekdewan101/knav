@@ -4,27 +4,27 @@
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/sqldelight",
     "modules": 43,
-    "files": 654,
-    "decls": 5489,
-    "binary_classes": 29350,
+    "files": 661,
+    "decls": 5519,
+    "binary_classes": 29349,
     "android_resources": 23,
-    "cold_index_ms": 1614.65,
-    "warm_index_ms": 237.37,
-    "rss_mb": 233.61,
+    "cold_index_ms": 1611.88,
+    "warm_index_ms": 208.22,
+    "rss_mb": 324.53,
     "resolution": {
       "total_occurrences": 64585,
-      "resolved_total": 49830,
-      "resolution_pct": 77.15,
-      "workspace_hits": 20479,
+      "resolved_total": 49876,
+      "resolution_pct": 77.23,
+      "workspace_hits": 20516,
       "local_hits": 12594,
-      "binary_hits": 16704,
+      "binary_hits": 16713,
       "android_res_hits": 53,
       "type_refs_total": 10098,
       "type_refs_resolved": 8025,
       "calls_total": 6148,
       "calls_resolved": 4580,
       "member_refs_total": 20075,
-      "member_refs_resolved": 13973,
+      "member_refs_resolved": 14019,
       "top_unresolved": [
         [
           "assertThat",
@@ -44,7 +44,7 @@
         ],
         [
           "text",
-          234
+          233
         ],
         [
           "CodeBlock",
@@ -56,7 +56,7 @@
         ],
         [
           "name",
-          130
+          131
         ],
         [
           "containsExactly",
@@ -109,9 +109,9 @@
       ],
       "buckets": {
         "types": {
-          "total": 9642,
-          "resolved": 7569,
-          "pct": 78.5
+          "total": 9617,
+          "resolved": 7567,
+          "pct": 78.68
         },
         "calls": {
           "total": 6030,
@@ -120,8 +120,8 @@
         },
         "members": {
           "total": 20075,
-          "resolved": 13973,
-          "pct": 69.6
+          "resolved": 14019,
+          "pct": 69.83
         },
         "named_args": {
           "total": 1269,
@@ -141,8 +141,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 73.37,
-        "bottleneck": 69.6,
+        "knav_score": 73.47,
+        "bottleneck": 69.83,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -243,21 +243,171 @@
         ]
       }
     },
+    "artifact_resolution": {
+      "declared": 70,
+      "resolved": 12,
+      "unresolved": [
+        "dev.lysine.sql-psi:core:0.8.1",
+        "mysql:mysql-connector-java:8.0.33",
+        "com.google.truth:truth:1.4.5",
+        "org.postgresql:postgresql:42.7.14",
+        "androidx.sqlite:sqlite:2.7.1",
+        "androidx.sqlite:sqlite-framework:2.7.1",
+        "androidx.test:core:1.7.0",
+        "org.robolectric:robolectric:4.17",
+        "co.touchlab:stately-concurrency:2.1.0",
+        "co.touchlab:sqliter-driver:1.3.3",
+        "co.touchlab:testhelp:0.6.13",
+        "io.r2dbc:r2dbc-spi:1.0.0.RELEASE",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-reactive:1.11.0",
+        "org.jetbrains.kotlinx:kotlinx-browser:0.3",
+        "androidx.paging:paging-common:3.4.2",
+        "io.reactivex.rxjava2:rxjava:2.2.21",
+        "io.reactivex.rxjava3:rxjava:3.1.12",
+        "app.cash.sqldelight:web-worker-driver",
+        "app.cash.sqldelight:primitive-adapters",
+        "org.jetbrains.kotlinx:kotlinx-html-js:0.12.0",
+        "org.jetbrains.kotlin:kotlin-test",
+        "androidx.recyclerview:recyclerview:1.4.0",
+        "app.cash.sqldelight:android-driver",
+        "org.jetbrains.kotlin:kotlin-test-junit",
+        "app.cash.sqldelight:sqlite-driver",
+        "app.cash.sqldelight:native-driver",
+        "org.jgrapht:jgrapht-core:1.5.3",
+        "com.squareup.burst:burst-junit4:1.2.0",
+        "com.squareup:kotlinpoet:2.4.0",
+        "com.jetbrains.intellij.platform:core:233.14808.21",
+        "com.jetbrains.intellij.platform:analysis:233.14808.21",
+        "com.jetbrains.intellij.platform:lang:233.14808.21",
+        "com.jetbrains.intellij.platform:core-impl:233.14808.21",
+        "com.jetbrains.intellij.platform:core-ui:233.14808.21",
+        "com.jetbrains.intellij.platform:project-model:233.14808.21",
+        "com.jetbrains.intellij.platform:project-model-impl:233.14808.21",
+        "com.jetbrains.intellij.platform:analysis-impl:233.14808.21",
+        "com.jetbrains.intellij.platform:test-framework:233.14808.21",
+        "com.jetbrains.intellij.platform:lang-impl:233.14808.21",
+        "com.jetbrains.intellij.platform:ide:233.14808.21",
+        "com.jetbrains.intellij.platform:ide-core:233.14808.21",
+        "com.jetbrains.intellij.platform:ide-impl:233.14808.21",
+        "com.jetbrains.intellij.platform:util:233.14808.21",
+        "com.jetbrains.intellij.platform:util-ui:233.14808.21",
+        "com.jetbrains.intellij.platform:util-ex:233.14808.21",
+        "dev.lysine.sql-psi:environment:0.8.1",
+        "com.google.testparameterinjector:test-parameter-injector:1.23",
+        "com.jakewharton.picnic:picnic:0.7.0",
+        "de.danielbechler:java-object-diff:0.95",
+        "us.fatehi:schemacrawler-tools:16.19.2",
+        "us.fatehi:schemacrawler-sqlite:16.19.2",
+        "org.testcontainers:r2dbc:1.21.4",
+        "com.pinterest.ktlint:ktlint-cli:1.7.1",
+        "net.postgis:postgis-geometry:2025.1.1",
+        "androidx.test:runner:1.6.1",
+        "org.testcontainers:mysql:1.21.4",
+        "org.testcontainers:postgresql:1.21.4",
+        "org.jetbrains.kotlin:kotlin-test-js:2.3.10"
+      ],
+      "roots": [
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1",
+          "declared": 70,
+          "resolved": 12,
+          "unresolved": [
+            "dev.lysine.sql-psi:core:0.8.1",
+            "mysql:mysql-connector-java:8.0.33",
+            "com.google.truth:truth:1.4.5",
+            "org.postgresql:postgresql:42.7.14",
+            "androidx.sqlite:sqlite:2.7.1",
+            "androidx.sqlite:sqlite-framework:2.7.1",
+            "androidx.test:core:1.7.0",
+            "org.robolectric:robolectric:4.17",
+            "co.touchlab:stately-concurrency:2.1.0",
+            "co.touchlab:sqliter-driver:1.3.3",
+            "co.touchlab:testhelp:0.6.13",
+            "io.r2dbc:r2dbc-spi:1.0.0.RELEASE",
+            "org.jetbrains.kotlinx:kotlinx-coroutines-reactive:1.11.0",
+            "org.jetbrains.kotlinx:kotlinx-browser:0.3",
+            "androidx.paging:paging-common:3.4.2",
+            "io.reactivex.rxjava2:rxjava:2.2.21",
+            "io.reactivex.rxjava3:rxjava:3.1.12",
+            "app.cash.sqldelight:web-worker-driver",
+            "app.cash.sqldelight:primitive-adapters",
+            "org.jetbrains.kotlinx:kotlinx-html-js:0.12.0",
+            "org.jetbrains.kotlin:kotlin-test",
+            "androidx.recyclerview:recyclerview:1.4.0",
+            "app.cash.sqldelight:android-driver",
+            "org.jetbrains.kotlin:kotlin-test-junit",
+            "app.cash.sqldelight:sqlite-driver",
+            "app.cash.sqldelight:native-driver",
+            "org.jgrapht:jgrapht-core:1.5.3",
+            "com.squareup.burst:burst-junit4:1.2.0",
+            "com.squareup:kotlinpoet:2.4.0",
+            "com.jetbrains.intellij.platform:core:233.14808.21",
+            "com.jetbrains.intellij.platform:analysis:233.14808.21",
+            "com.jetbrains.intellij.platform:lang:233.14808.21",
+            "com.jetbrains.intellij.platform:core-impl:233.14808.21",
+            "com.jetbrains.intellij.platform:core-ui:233.14808.21",
+            "com.jetbrains.intellij.platform:project-model:233.14808.21",
+            "com.jetbrains.intellij.platform:project-model-impl:233.14808.21",
+            "com.jetbrains.intellij.platform:analysis-impl:233.14808.21",
+            "com.jetbrains.intellij.platform:test-framework:233.14808.21",
+            "com.jetbrains.intellij.platform:lang-impl:233.14808.21",
+            "com.jetbrains.intellij.platform:ide:233.14808.21",
+            "com.jetbrains.intellij.platform:ide-core:233.14808.21",
+            "com.jetbrains.intellij.platform:ide-impl:233.14808.21",
+            "com.jetbrains.intellij.platform:util:233.14808.21",
+            "com.jetbrains.intellij.platform:util-ui:233.14808.21",
+            "com.jetbrains.intellij.platform:util-ex:233.14808.21",
+            "dev.lysine.sql-psi:environment:0.8.1",
+            "com.google.testparameterinjector:test-parameter-injector:1.23",
+            "com.jakewharton.picnic:picnic:0.7.0",
+            "de.danielbechler:java-object-diff:0.95",
+            "us.fatehi:schemacrawler-tools:16.19.2",
+            "us.fatehi:schemacrawler-sqlite:16.19.2",
+            "org.testcontainers:r2dbc:1.21.4",
+            "com.pinterest.ktlint:ktlint-cli:1.7.1",
+            "net.postgis:postgis-geometry:2025.1.1",
+            "androidx.test:runner:1.6.1",
+            "org.testcontainers:mysql:1.21.4",
+            "org.testcontainers:postgresql:1.21.4",
+            "org.jetbrains.kotlin:kotlin-test-js:2.3.10"
+          ]
+        }
+      ],
+      "scanned_roots": [
+        {
+          "name": "android_sdk",
+          "path": "/Users/adewan/Library/Android/sdk"
+        },
+        {
+          "name": "jdk",
+          "path": "/opt/homebrew/Cellar/openjdk@17/17.0.21.1/libexec/openjdk.jdk/Contents/Home"
+        },
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1"
+        },
+        {
+          "name": "gradle_home",
+          "path": "/Users/adewan/.gradle"
+        }
+      ]
+    },
     "completion": {
       "queries": 400,
-      "top1_hits": 298,
-      "top5_hits": 302,
-      "any_hits": 302,
-      "top1_pct": 74.5,
-      "top5_pct": 75.5,
-      "any_pct": 75.5,
-      "mrr": 0.75,
+      "top1_hits": 302,
+      "top5_hits": 306,
+      "any_hits": 306,
+      "top1_pct": 75.5,
+      "top5_pct": 76.5,
+      "any_pct": 76.5,
+      "mrr": 0.76,
       "latency": {
         "count": 400,
-        "p50_ms": 0.226,
-        "p95_ms": 0.56,
-        "p99_ms": 1.23,
-        "max_ms": 3.604
+        "p50_ms": 0.254,
+        "p95_ms": 0.742,
+        "p99_ms": 1.686,
+        "max_ms": 5.259
       },
       "sample_misses": [
         "MemberAccess:hostIsLinux (prefix=hos)",
@@ -275,49 +425,62 @@
         "MemberCall:textMatches (prefix=tex)",
         "MemberCall:endsWith (prefix=end)",
         "SimpleRef:name (prefix=na)"
+      ],
+      "rank_histogram": [
+        302,
+        4,
+        0,
+        0,
+        0
+      ],
+      "sample_rank_misses": [
+        "Call:IntermediateType (prefix=Int, rank=2)",
+        "NamedArg:newList = (prefix=new, rank=2)",
+        "NamedArg:callback = (prefix=cal, rank=2)",
+        "TypeRef:IntArray (prefix=Int, rank=2)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.021,
-      "p95_ms": 1.197,
-      "p99_ms": 2.691,
-      "max_ms": 12.845
+      "p50_ms": 0.019,
+      "p95_ms": 1.202,
+      "p99_ms": 2.822,
+      "max_ms": 12.179
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.168,
-      "p95_ms": 1.81,
-      "p99_ms": 4.449,
-      "max_ms": 7.553
+      "p50_ms": 0.181,
+      "p95_ms": 1.924,
+      "p99_ms": 4.333,
+      "max_ms": 8.147
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.016,
-      "p95_ms": 0.292,
-      "p99_ms": 0.868,
-      "max_ms": 1.028
+      "p50_ms": 0.019,
+      "p95_ms": 0.342,
+      "p99_ms": 0.879,
+      "max_ms": 1.172
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.157,
-      "p95_ms": 0.301,
-      "p99_ms": 0.444,
-      "max_ms": 0.619
+      "p50_ms": 0.155,
+      "p95_ms": 0.289,
+      "p99_ms": 0.39,
+      "max_ms": 0.546
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.01,
-      "p95_ms": 0.037,
-      "p99_ms": 0.054,
-      "max_ms": 0.065
+      "p50_ms": 0.011,
+      "p95_ms": 0.044,
+      "p99_ms": 0.064,
+      "max_ms": 0.068
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.351,
-      "p95_ms": 0.963,
-      "p99_ms": 1.965,
-      "max_ms": 5.032
+      "p50_ms": 0.268,
+      "p95_ms": 0.816,
+      "p99_ms": 1.783,
+      "max_ms": 4.295
     },
     "invariants": {
       "invariants": [
@@ -344,8 +507,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 63,
-          "total": 63,
+          "passed": 62,
+          "total": 62,
           "failures": [],
           "notes": []
         },

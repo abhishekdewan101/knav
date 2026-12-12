@@ -4,27 +4,27 @@
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/okhttp",
     "modules": 35,
-    "files": 645,
-    "decls": 13595,
-    "binary_classes": 30722,
+    "files": 691,
+    "decls": 13670,
+    "binary_classes": 31068,
     "android_resources": 7,
-    "cold_index_ms": 1703.73,
-    "warm_index_ms": 199.86,
-    "rss_mb": 296.92,
+    "cold_index_ms": 1632.67,
+    "warm_index_ms": 196.64,
+    "rss_mb": 401.02,
     "resolution": {
       "total_occurrences": 170415,
-      "resolved_total": 148508,
-      "resolution_pct": 87.14,
-      "workspace_hits": 83705,
+      "resolved_total": 148701,
+      "resolution_pct": 87.26,
+      "workspace_hits": 83804,
       "local_hits": 27776,
-      "binary_hits": 37027,
+      "binary_hits": 37121,
       "android_res_hits": 0,
       "type_refs_total": 21572,
-      "type_refs_resolved": 18227,
+      "type_refs_resolved": 18235,
       "calls_total": 22604,
-      "calls_resolved": 15568,
+      "calls_resolved": 15575,
       "member_refs_total": 57461,
-      "member_refs_resolved": 48207,
+      "member_refs_resolved": 48351,
       "top_unresolved": [
         [
           "assertThat",
@@ -40,7 +40,7 @@
         ],
         [
           "build",
-          830
+          831
         ],
         [
           "isNull",
@@ -109,40 +109,40 @@
       ],
       "buckets": {
         "types": {
-          "total": 21369,
-          "resolved": 18024,
-          "pct": 84.35
+          "total": 21291,
+          "resolved": 18021,
+          "pct": 84.64
         },
         "calls": {
           "total": 22567,
-          "resolved": 15531,
-          "pct": 68.82
+          "resolved": 15538,
+          "pct": 68.85
         },
         "members": {
           "total": 57454,
-          "resolved": 48200,
-          "pct": 83.89
+          "resolved": 48344,
+          "pct": 84.14
         },
         "named_args": {
           "total": 4738,
-          "resolved": 4696,
-          "pct": 99.11
+          "resolved": 4698,
+          "pct": 99.16
         },
         "refs": {
           "total": 27400,
-          "resolved": 26900,
-          "pct": 98.18
+          "resolved": 26907,
+          "pct": 98.2
         },
         "imports": {
           "total": 9111,
-          "resolved": 7381,
-          "pct": 81.01
+          "resolved": 7406,
+          "pct": 81.29
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 84.04,
-        "bottleneck": 68.82,
+        "knav_score": 84.2,
+        "bottleneck": 68.85,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
           "types",
@@ -243,21 +243,193 @@
         ]
       }
     },
+    "artifact_resolution": {
+      "declared": 91,
+      "resolved": 22,
+      "unresolved": [
+        "com.google.android.gms:play-services-safetynet:18.1.0",
+        "androidx.test.ext:junit-ktx:1.3.0",
+        "com.willowtreeapps.assertk:assertk:0.28.1",
+        "androidx.test:runner:1.7.0",
+        "org.robolectric:robolectric:4.17",
+        "androidx.test.espresso:espresso-core:3.7.0",
+        "com.squareup.okio:okio-fakefilesystem:3.18.2",
+        "org.conscrypt:conscrypt-openjdk-uber:2.10.0",
+        "org.junit.jupiter:junit-jupiter-engine:5.13.4",
+        "org.junit.vintage:junit-vintage-engine:5.13.4",
+        "org.bouncycastle:bc-jdk15to18-bom:1.87",
+        "org.bouncycastle:bcprov-jdk15to18",
+        "org.bouncycastle:bcutil-jdk15to18",
+        "org.bouncycastle:bctls-jdk15to18",
+        "org.conscrypt:conscrypt-android:2.10.0",
+        "androidx.test.ext:junit:1.3.0",
+        "org.apache.httpcomponents.client5:httpclient5:5.6.5",
+        "org.jetbrains.kotlin:kotlin-test-common:2.3.21",
+        "com.squareup.moshi:moshi:1.15.2",
+        "com.squareup.moshi:moshi-kotlin:1.15.2",
+        "org.junit.jupiter:junit-jupiter-api:5.13.4",
+        "de.mannodermaus.junit5:android-test-core:2.0.2",
+        "de.mannodermaus.junit5:android-test-runner:2.0.2",
+        "com.vanniktech:gradle-maven-publish-plugin:0.37.0",
+        "org.jetbrains.dokka:dokka-gradle-plugin:2.3.0",
+        "org.jetbrains.kotlinx:binary-compatibility-validator:0.18.2",
+        "biz.aQute.bnd:biz.aQute.bnd.gradle:7.5.0",
+        "biz.aQute.bnd:biz.aQute.bnd:7.5.0",
+        "ru.vyarus:gradle-animalsniffer-plugin:2.0.1",
+        "com.diffplug.spotless:spotless-plugin-gradle:8.12.0",
+        "com.gradleup.shadow:shadow-gradle-plugin:9.6.1",
+        "org.graalvm.buildtools.native:org.graalvm.buildtools.native.gradle.plugin:1.1.20",
+        "com.google.devtools.ksp:symbol-processing-gradle-plugin:2.3.14",
+        "me.champeau.mrjar:me.champeau.mrjar.gradle.plugin:0.1.1",
+        "com.gradleup.tapmoc:com.gradleup.tapmoc.gradle.plugin:0.5.0",
+        "androidx.lint:lint-gradle:1.0.0",
+        "org.codehaus.mojo:animal-sniffer-annotations:1.29.2",
+        "org.jetbrains.kotlin:kotlin-test-junit5:2.3.21",
+        "org.junit.platform:junit-platform-launcher:1.14.4",
+        "com.squareup.okio:okio",
+        "org.junit.jupiter:junit-jupiter-params:5.13.4",
+        "com.github.ajalt.clikt:clikt:5.2.1",
+        "org.jetbrains.kotlin:kotlin-test-annotations-common:2.3.21",
+        "org.graalvm.nativeimage:svm:25.0.5",
+        "org.openjsse:openjsse:1.1.14",
+        "org.mortbay.jetty.alpn:alpn-boot",
+        "org.brotli:dec:0.1.2",
+        "com.squareup:kotlinpoet:2.3.0",
+        "biz.aQute.bnd:biz.aQute.resolve:7.5.0",
+        "org.eclipse.platform:org.eclipse.osgi:3.24.300",
+        "org.jetbrains.kotlin:kotlin-osgi-bundle:2.3.21",
+        "org.bouncycastle:bcpkix-jdk15to18",
+        "software.amazon.cryptools:AmazonCorrettoCryptoProvider:2.5.0",
+        "org.hamcrest:hamcrest-library:3.0",
+        "org.junit-pioneer:junit-pioneer:1.9.1",
+        "org.robolectric:android-all:17-robolectric-16653203",
+        "com.squareup.zstd:zstd-kmp-okio:0.4.0",
+        "com.squareup.okhttp3:okhttp-tls",
+        "com.squareup.okhttp3:mockwebserver",
+        "org.eclipse.jetty:jetty-client:9.4.58.v20250814",
+        "com.squareup.moshi:moshi-kotlin-codegen:1.15.2",
+        "com.squareup.retrofit2:retrofit:3.0.0",
+        "com.squareup.retrofit2:converter-moshi:3.0.0",
+        "com.github.jnr:jnr-unixsocket:0.39.10",
+        "org.codehaus.mojo.signature:java18:1.0",
+        "com.puppycrawl.tools:checkstyle:14.4.0",
+        "net.sf.androidscents.signature:android-api-level-24:7.0_r2",
+        "net.sf.androidscents.signature:android-api-level-21:5.0.1_r2",
+        "org.junit.platform:junit-platform-console:1.14.4"
+      ],
+      "roots": [
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1",
+          "declared": 91,
+          "resolved": 22,
+          "unresolved": [
+            "com.google.android.gms:play-services-safetynet:18.1.0",
+            "androidx.test.ext:junit-ktx:1.3.0",
+            "com.willowtreeapps.assertk:assertk:0.28.1",
+            "androidx.test:runner:1.7.0",
+            "org.robolectric:robolectric:4.17",
+            "androidx.test.espresso:espresso-core:3.7.0",
+            "com.squareup.okio:okio-fakefilesystem:3.18.2",
+            "org.conscrypt:conscrypt-openjdk-uber:2.10.0",
+            "org.junit.jupiter:junit-jupiter-engine:5.13.4",
+            "org.junit.vintage:junit-vintage-engine:5.13.4",
+            "org.bouncycastle:bc-jdk15to18-bom:1.87",
+            "org.bouncycastle:bcprov-jdk15to18",
+            "org.bouncycastle:bcutil-jdk15to18",
+            "org.bouncycastle:bctls-jdk15to18",
+            "org.conscrypt:conscrypt-android:2.10.0",
+            "androidx.test.ext:junit:1.3.0",
+            "org.apache.httpcomponents.client5:httpclient5:5.6.5",
+            "org.jetbrains.kotlin:kotlin-test-common:2.3.21",
+            "com.squareup.moshi:moshi:1.15.2",
+            "com.squareup.moshi:moshi-kotlin:1.15.2",
+            "org.junit.jupiter:junit-jupiter-api:5.13.4",
+            "de.mannodermaus.junit5:android-test-core:2.0.2",
+            "de.mannodermaus.junit5:android-test-runner:2.0.2",
+            "com.vanniktech:gradle-maven-publish-plugin:0.37.0",
+            "org.jetbrains.dokka:dokka-gradle-plugin:2.3.0",
+            "org.jetbrains.kotlinx:binary-compatibility-validator:0.18.2",
+            "biz.aQute.bnd:biz.aQute.bnd.gradle:7.5.0",
+            "biz.aQute.bnd:biz.aQute.bnd:7.5.0",
+            "ru.vyarus:gradle-animalsniffer-plugin:2.0.1",
+            "com.diffplug.spotless:spotless-plugin-gradle:8.12.0",
+            "com.gradleup.shadow:shadow-gradle-plugin:9.6.1",
+            "org.graalvm.buildtools.native:org.graalvm.buildtools.native.gradle.plugin:1.1.20",
+            "com.google.devtools.ksp:symbol-processing-gradle-plugin:2.3.14",
+            "me.champeau.mrjar:me.champeau.mrjar.gradle.plugin:0.1.1",
+            "com.gradleup.tapmoc:com.gradleup.tapmoc.gradle.plugin:0.5.0",
+            "androidx.lint:lint-gradle:1.0.0",
+            "org.codehaus.mojo:animal-sniffer-annotations:1.29.2",
+            "org.jetbrains.kotlin:kotlin-test-junit5:2.3.21",
+            "org.junit.platform:junit-platform-launcher:1.14.4",
+            "com.squareup.okio:okio",
+            "org.junit.jupiter:junit-jupiter-params:5.13.4",
+            "com.github.ajalt.clikt:clikt:5.2.1",
+            "org.jetbrains.kotlin:kotlin-test-annotations-common:2.3.21",
+            "org.graalvm.nativeimage:svm:25.0.5",
+            "org.openjsse:openjsse:1.1.14",
+            "org.mortbay.jetty.alpn:alpn-boot",
+            "org.brotli:dec:0.1.2",
+            "com.squareup:kotlinpoet:2.3.0",
+            "biz.aQute.bnd:biz.aQute.resolve:7.5.0",
+            "org.eclipse.platform:org.eclipse.osgi:3.24.300",
+            "org.jetbrains.kotlin:kotlin-osgi-bundle:2.3.21",
+            "org.bouncycastle:bcpkix-jdk15to18",
+            "software.amazon.cryptools:AmazonCorrettoCryptoProvider:2.5.0",
+            "org.hamcrest:hamcrest-library:3.0",
+            "org.junit-pioneer:junit-pioneer:1.9.1",
+            "org.robolectric:android-all:17-robolectric-16653203",
+            "com.squareup.zstd:zstd-kmp-okio:0.4.0",
+            "com.squareup.okhttp3:okhttp-tls",
+            "com.squareup.okhttp3:mockwebserver",
+            "org.eclipse.jetty:jetty-client:9.4.58.v20250814",
+            "com.squareup.moshi:moshi-kotlin-codegen:1.15.2",
+            "com.squareup.retrofit2:retrofit:3.0.0",
+            "com.squareup.retrofit2:converter-moshi:3.0.0",
+            "com.github.jnr:jnr-unixsocket:0.39.10",
+            "org.codehaus.mojo.signature:java18:1.0",
+            "com.puppycrawl.tools:checkstyle:14.4.0",
+            "net.sf.androidscents.signature:android-api-level-24:7.0_r2",
+            "net.sf.androidscents.signature:android-api-level-21:5.0.1_r2",
+            "org.junit.platform:junit-platform-console:1.14.4"
+          ]
+        }
+      ],
+      "scanned_roots": [
+        {
+          "name": "android_sdk",
+          "path": "/Users/adewan/Library/Android/sdk"
+        },
+        {
+          "name": "jdk",
+          "path": "/opt/homebrew/Cellar/openjdk@17/17.0.21.1/libexec/openjdk.jdk/Contents/Home"
+        },
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1"
+        },
+        {
+          "name": "gradle_home",
+          "path": "/Users/adewan/.gradle"
+        }
+      ]
+    },
     "completion": {
       "queries": 400,
       "top1_hits": 354,
-      "top5_hits": 359,
-      "any_hits": 359,
+      "top5_hits": 357,
+      "any_hits": 357,
       "top1_pct": 88.5,
-      "top5_pct": 89.75,
-      "any_pct": 89.75,
-      "mrr": 0.891,
+      "top5_pct": 89.25,
+      "any_pct": 89.25,
+      "mrr": 0.888,
       "latency": {
         "count": 400,
-        "p50_ms": 0.356,
-        "p95_ms": 0.959,
-        "p99_ms": 1.363,
-        "max_ms": 3.408
+        "p50_ms": 0.358,
+        "p95_ms": 0.899,
+        "p99_ms": 1.361,
+        "max_ms": 3.42
       },
       "sample_misses": [
         "MemberCall:containsExactly (prefix=con)",
@@ -278,7 +450,7 @@
       ],
       "rank_histogram": [
         354,
-        4,
+        2,
         1,
         0,
         0
@@ -286,52 +458,50 @@
       "sample_rank_misses": [
         "SimpleRef:eventRecorder (prefix=eve, rank=2)",
         "SimpleRef:request (prefix=req, rank=2)",
-        "SimpleRef:key (prefix=k, rank=2)",
-        "Call:Settings (prefix=Set, rank=3)",
-        "SimpleRef:entryPoint (prefix=ent, rank=2)"
+        "Call:Settings (prefix=Set, rank=3)"
       ]
     },
     "definition": {
       "count": 250,
       "p50_ms": 0.061,
-      "p95_ms": 0.69,
-      "p99_ms": 2.051,
-      "max_ms": 2.328
+      "p95_ms": 0.72,
+      "p99_ms": 2.079,
+      "max_ms": 2.351
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.233,
-      "p95_ms": 2.574,
-      "p99_ms": 11.847,
-      "max_ms": 29.254
+      "p50_ms": 0.226,
+      "p95_ms": 2.83,
+      "p99_ms": 12.143,
+      "max_ms": 29.191
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.04,
-      "p95_ms": 0.27,
-      "p99_ms": 0.518,
-      "max_ms": 0.679
+      "p50_ms": 0.039,
+      "p95_ms": 0.262,
+      "p99_ms": 0.491,
+      "max_ms": 0.724
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.54,
-      "p95_ms": 0.827,
-      "p99_ms": 0.865,
-      "max_ms": 0.94
+      "p50_ms": 0.53,
+      "p95_ms": 0.823,
+      "p99_ms": 0.872,
+      "max_ms": 0.885
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.016,
-      "p95_ms": 0.116,
-      "p99_ms": 0.153,
-      "max_ms": 0.177
+      "p50_ms": 0.02,
+      "p95_ms": 0.127,
+      "p99_ms": 0.169,
+      "max_ms": 0.18
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.648,
-      "p95_ms": 6.924,
-      "p99_ms": 9.907,
-      "max_ms": 10.467
+      "p50_ms": 0.417,
+      "p95_ms": 5.294,
+      "p99_ms": 7.191,
+      "max_ms": 9.678
     },
     "invariants": {
       "invariants": [

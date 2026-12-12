@@ -4,27 +4,27 @@
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/coil",
     "modules": 29,
-    "files": 475,
-    "decls": 4662,
+    "files": 508,
+    "decls": 4700,
     "binary_classes": 31503,
     "android_resources": 44,
-    "cold_index_ms": 1663.84,
-    "warm_index_ms": 261.65,
-    "rss_mb": 249.55,
+    "cold_index_ms": 1598.82,
+    "warm_index_ms": 175.82,
+    "rss_mb": 365.23,
     "resolution": {
       "total_occurrences": 50750,
-      "resolved_total": 47940,
-      "resolution_pct": 94.46,
-      "workspace_hits": 22200,
+      "resolved_total": 48084,
+      "resolution_pct": 94.75,
+      "workspace_hits": 22218,
       "local_hits": 9604,
-      "binary_hits": 15891,
+      "binary_hits": 16017,
       "android_res_hits": 245,
       "type_refs_total": 8336,
       "type_refs_resolved": 8110,
       "calls_total": 6730,
-      "calls_resolved": 6392,
+      "calls_resolved": 6394,
       "member_refs_total": 11713,
-      "member_refs_resolved": 10350,
+      "member_refs_resolved": 10476,
       "top_unresolved": [
         [
           "setContent",
@@ -63,20 +63,8 @@
           34
         ],
         [
-          "assets",
-          34
-        ],
-        [
           "assertIsDisplayed",
           32
-        ],
-        [
-          "decodeBitmapAsset",
-          26
-        ],
-        [
-          "image",
-          25
         ],
         [
           "MockResponse",
@@ -87,11 +75,15 @@
           23
         ],
         [
-          "readAll",
-          23
+          "image",
+          22
         ],
         [
           "index",
+          22
+        ],
+        [
+          "readAll",
           22
         ],
         [
@@ -105,44 +97,52 @@
         [
           "resumeWithException",
           20
+        ],
+        [
+          "field",
+          19
+        ],
+        [
+          "workingDirectory",
+          18
         ]
       ],
       "buckets": {
         "types": {
-          "total": 8137,
+          "total": 8118,
           "resolved": 7911,
-          "pct": 97.22
+          "pct": 97.45
         },
         "calls": {
           "total": 6667,
-          "resolved": 6329,
-          "pct": 94.93
+          "resolved": 6331,
+          "pct": 94.96
         },
         "members": {
           "total": 11709,
-          "resolved": 10346,
-          "pct": 88.36
+          "resolved": 10472,
+          "pct": 89.44
         },
         "named_args": {
           "total": 2691,
-          "resolved": 2605,
-          "pct": 96.8
+          "resolved": 2614,
+          "pct": 97.14
         },
         "refs": {
           "total": 7292,
-          "resolved": 6907,
-          "pct": 94.72
+          "resolved": 6912,
+          "pct": 94.79
         },
         "imports": {
           "total": 4650,
-          "resolved": 4238,
-          "pct": 91.14
+          "resolved": 4240,
+          "pct": 91.18
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 94.33,
-        "bottleneck": 88.36,
+        "knav_score": 94.75,
+        "bottleneck": 89.44,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -154,9 +154,9 @@
       "dependency_unavailable": {
         "by_bucket": {
           "calls": 118,
-          "imports": 249,
+          "imports": 247,
           "members": 116,
-          "refs": 88,
+          "refs": 83,
           "types": 122
         },
         "top_missing_packages": [
@@ -243,21 +243,139 @@
         ]
       }
     },
+    "artifact_resolution": {
+      "declared": 74,
+      "resolved": 32,
+      "unresolved": [
+        "org.jetbrains.dokka:dokka-gradle-plugin:2.3.0",
+        "org.jetbrains.compose:compose-gradle-plugin:1.13.0",
+        "org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin:2.5.0",
+        "com.vanniktech:gradle-maven-publish-plugin:0.37.0",
+        "com.squareup.okio:okio-fakefilesystem:3.18.2",
+        "androidx.test:core-ktx:1.7.0",
+        "androidx.test.ext:junit-ktx:1.3.0",
+        "androidx.test:rules:1.7.0",
+        "androidx.test:runner:1.7.0",
+        "org.robolectric:robolectric:4.18.1",
+        "androidx.test.espresso:espresso-core:3.7.0",
+        "org.jetbrains.compose.ui:ui-test-junit4:1.13.0",
+        "org.jetbrains.kotlin:kotlin-stdlib",
+        "org.jetbrains.skiko:skiko:0.156.1",
+        "org.jetbrains.kotlinx:kotlinx-browser:0.6.1",
+        "com.android.tools.lint:lint-tests:32.5.3",
+        "com.squareup.okhttp3:mockwebserver:4.12.1",
+        "io.ktor:ktor-client-core:3.1.0",
+        "org.jetbrains.kotlinx:kotlinx-io-okio:0.9.3",
+        "io.ktor:ktor-client-mock:3.1.0",
+        "com.caverock:androidsvg-aar:1.4",
+        "androidx.benchmark:benchmark-macro-junit4:1.5.0",
+        "androidx.test.uiautomator:uiautomator:2.4.1",
+        "androidx.tracing:tracing-perfetto:1.0.1",
+        "androidx.tracing:tracing-perfetto-binary:1.0.1",
+        "com.android.tools.screenshot:screenshot-validation-api:0.0.1-alpha17",
+        "org.jetbrains.compose.components:components-resources:1.13.0",
+        "org.jetbrains.compose.ui:ui-test:1.13.0",
+        "io.github.takahirom.roborazzi:roborazzi-compose:1.81.0",
+        "io.github.takahirom.roborazzi:roborazzi:1.81.0",
+        "io.github.takahirom.roborazzi:roborazzi-junit-rule:1.81.0",
+        "io.github.takahirom.roborazzi:roborazzi-compose-desktop:1.81.0",
+        "org.jetbrains.compose.material3:material3:1.13.0",
+        "org.jetbrains.compose.material:material-icons-extended:1.7.3",
+        "com.google.android.material:material:1.14.0",
+        "io.ktor:ktor-client-darwin:3.1.0",
+        "androidx.constraintlayout:constraintlayout:2.2.2",
+        "androidx.recyclerview:recyclerview:1.4.0",
+        "org.jetbrains.kotlinx:atomicfu-gradle-plugin:0.33.0",
+        "app.cash.paparazzi:paparazzi-gradle-plugin:2.0.0-alpha05.1",
+        "androidx.compose.ui:ui-test-manifest",
+        "io.github.takahirom.roborazzi:roborazzi-gradle-plugin:1.81.0"
+      ],
+      "roots": [
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1",
+          "declared": 74,
+          "resolved": 32,
+          "unresolved": [
+            "org.jetbrains.dokka:dokka-gradle-plugin:2.3.0",
+            "org.jetbrains.compose:compose-gradle-plugin:1.13.0",
+            "org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin:2.5.0",
+            "com.vanniktech:gradle-maven-publish-plugin:0.37.0",
+            "com.squareup.okio:okio-fakefilesystem:3.18.2",
+            "androidx.test:core-ktx:1.7.0",
+            "androidx.test.ext:junit-ktx:1.3.0",
+            "androidx.test:rules:1.7.0",
+            "androidx.test:runner:1.7.0",
+            "org.robolectric:robolectric:4.18.1",
+            "androidx.test.espresso:espresso-core:3.7.0",
+            "org.jetbrains.compose.ui:ui-test-junit4:1.13.0",
+            "org.jetbrains.kotlin:kotlin-stdlib",
+            "org.jetbrains.skiko:skiko:0.156.1",
+            "org.jetbrains.kotlinx:kotlinx-browser:0.6.1",
+            "com.android.tools.lint:lint-tests:32.5.3",
+            "com.squareup.okhttp3:mockwebserver:4.12.1",
+            "io.ktor:ktor-client-core:3.1.0",
+            "org.jetbrains.kotlinx:kotlinx-io-okio:0.9.3",
+            "io.ktor:ktor-client-mock:3.1.0",
+            "com.caverock:androidsvg-aar:1.4",
+            "androidx.benchmark:benchmark-macro-junit4:1.5.0",
+            "androidx.test.uiautomator:uiautomator:2.4.1",
+            "androidx.tracing:tracing-perfetto:1.0.1",
+            "androidx.tracing:tracing-perfetto-binary:1.0.1",
+            "com.android.tools.screenshot:screenshot-validation-api:0.0.1-alpha17",
+            "org.jetbrains.compose.components:components-resources:1.13.0",
+            "org.jetbrains.compose.ui:ui-test:1.13.0",
+            "io.github.takahirom.roborazzi:roborazzi-compose:1.81.0",
+            "io.github.takahirom.roborazzi:roborazzi:1.81.0",
+            "io.github.takahirom.roborazzi:roborazzi-junit-rule:1.81.0",
+            "io.github.takahirom.roborazzi:roborazzi-compose-desktop:1.81.0",
+            "org.jetbrains.compose.material3:material3:1.13.0",
+            "org.jetbrains.compose.material:material-icons-extended:1.7.3",
+            "com.google.android.material:material:1.14.0",
+            "io.ktor:ktor-client-darwin:3.1.0",
+            "androidx.constraintlayout:constraintlayout:2.2.2",
+            "androidx.recyclerview:recyclerview:1.4.0",
+            "org.jetbrains.kotlinx:atomicfu-gradle-plugin:0.33.0",
+            "app.cash.paparazzi:paparazzi-gradle-plugin:2.0.0-alpha05.1",
+            "androidx.compose.ui:ui-test-manifest",
+            "io.github.takahirom.roborazzi:roborazzi-gradle-plugin:1.81.0"
+          ]
+        }
+      ],
+      "scanned_roots": [
+        {
+          "name": "android_sdk",
+          "path": "/Users/adewan/Library/Android/sdk"
+        },
+        {
+          "name": "jdk",
+          "path": "/opt/homebrew/Cellar/openjdk@17/17.0.21.1/libexec/openjdk.jdk/Contents/Home"
+        },
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1"
+        },
+        {
+          "name": "gradle_home",
+          "path": "/Users/adewan/.gradle"
+        }
+      ]
+    },
     "completion": {
       "queries": 400,
-      "top1_hits": 353,
-      "top5_hits": 363,
-      "any_hits": 363,
-      "top1_pct": 88.25,
-      "top5_pct": 90.75,
-      "any_pct": 90.75,
-      "mrr": 0.895,
+      "top1_hits": 354,
+      "top5_hits": 367,
+      "any_hits": 367,
+      "top1_pct": 88.5,
+      "top5_pct": 91.75,
+      "any_pct": 91.75,
+      "mrr": 0.901,
       "latency": {
         "count": 400,
-        "p50_ms": 0.256,
-        "p95_ms": 0.577,
-        "p99_ms": 0.724,
-        "max_ms": 1.158
+        "p50_ms": 0.275,
+        "p95_ms": 0.714,
+        "p99_ms": 1.057,
+        "max_ms": 1.338
       },
       "sample_misses": [
         "SimpleRef:executable (prefix=exe)",
@@ -272,52 +390,74 @@
         "NamedArg:painter = (prefix=pai)",
         "MemberCall:setContent (prefix=set)",
         "MemberCall:assertWidthIsEqualTo (prefix=ass)",
-        "MemberAccess:request (prefix=req)",
         "MemberAccess:scenario (prefix=sce)",
-        "MemberCall:toPath (prefix=toP)"
+        "MemberCall:toPath (prefix=toP)",
+        "MemberCall:source (prefix=sou)"
+      ],
+      "rank_histogram": [
+        354,
+        12,
+        1,
+        0,
+        0
+      ],
+      "sample_rank_misses": [
+        "NamedArg:dstHeight = (prefix=dst, rank=2)",
+        "NamedArg:alignment = (prefix=ali, rank=2)",
+        "NamedArg:clipToBounds = (prefix=cli, rank=2)",
+        "NamedArg:systemCallbacks = (prefix=sys, rank=2)",
+        "SimpleRef:context (prefix=con, rank=2)",
+        "SimpleRef:context (prefix=con, rank=2)",
+        "NamedArg:directory = (prefix=dir, rank=2)",
+        "NamedArg:cleanupCoroutineContext = (prefix=cle, rank=2)",
+        "SimpleRef:lock (prefix=lo, rank=2)",
+        "Call:runInterruptible (prefix=run, rank=2)",
+        "NamedArg:method = (prefix=met, rank=3)",
+        "SimpleRef:context (prefix=con, rank=2)",
+        "SimpleRef:item (prefix=it, rank=2)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.036,
-      "p95_ms": 1.598,
-      "p99_ms": 2.362,
-      "max_ms": 5.229
+      "p50_ms": 0.042,
+      "p95_ms": 1.595,
+      "p99_ms": 2.296,
+      "max_ms": 5.164
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.195,
-      "p95_ms": 2.336,
-      "p99_ms": 4.766,
-      "max_ms": 5.345
+      "p50_ms": 0.185,
+      "p95_ms": 3.482,
+      "p99_ms": 8.975,
+      "max_ms": 9.315
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.011,
-      "p95_ms": 0.197,
-      "p99_ms": 0.354,
-      "max_ms": 0.435
+      "p50_ms": 0.013,
+      "p95_ms": 0.207,
+      "p99_ms": 0.369,
+      "max_ms": 0.433
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.166,
-      "p95_ms": 0.267,
-      "p99_ms": 0.316,
-      "max_ms": 0.366
+      "p50_ms": 0.165,
+      "p95_ms": 0.271,
+      "p99_ms": 0.306,
+      "max_ms": 0.349
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.01,
-      "p95_ms": 0.035,
-      "p99_ms": 0.059,
-      "max_ms": 0.073
+      "p50_ms": 0.013,
+      "p95_ms": 0.041,
+      "p99_ms": 0.075,
+      "max_ms": 0.095
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.655,
-      "p95_ms": 3.554,
-      "p99_ms": 7.055,
-      "max_ms": 8.628
+      "p50_ms": 0.5,
+      "p95_ms": 2.77,
+      "p99_ms": 6.013,
+      "max_ms": 7.418
     },
     "invariants": {
       "invariants": [
@@ -346,8 +486,8 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 21,
-          "total": 21,
+          "passed": 19,
+          "total": 19,
           "failures": [],
           "notes": []
         },
