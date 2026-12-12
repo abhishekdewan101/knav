@@ -118,10 +118,19 @@ pub fn decode_bit_encoding(d1: &[String]) -> Option<Vec<u8>> {
         return Some(out);
     }
 
-    // Mode 2: Standard 7-to-8 bit encoding where each codepoint was incremented by +1
+    // Mode 2: Standard 7-to-8 bit encoding where each codepoint was incremented by +1.
+    // A leading U+FFFF is a mode marker (the 7-bit counterpart of the NUL marker above),
+    // not data: the reference `BitEncoding.decodeBytes` drops it before `decode7to8`.
+    let has_marker = d1
+        .first()
+        .and_then(|s| s.chars().next())
+        .map_or(false, |c| c == '\u{FFFF}');
     let mut seven_bit = Vec::new();
-    for s in d1 {
-        for c in s.chars() {
+    for (i, s) in d1.iter().enumerate() {
+        for (j, c) in s.chars().enumerate() {
+            if i == 0 && j == 0 && has_marker {
+                continue;
+            }
             let b = (c as u32).wrapping_sub(1) & 0x7F;
             seven_bit.push(b as u8);
         }
@@ -1977,6 +1986,43 @@ mod tests {
         )
         .expect("decoded property");
         assert!(decoded.is_deprecated);
+    }
+
+    fn encode_bit_encoding(data: &[u8]) -> String {
+        // Inverse of `decode_7to8`: pack bits LSB-first into 7-bit groups, then apply
+        // the +1 modulo 128 transform used by Kotlin's `BitEncoding.encodeBytes`.
+        let out_len = (data.len() * 8 + 6) / 7;
+        let mut packed = vec![0u8; out_len];
+        let mut bitpos = 0usize;
+        for &b in data {
+            for k in 0..8 {
+                if (b >> k) & 1 == 1 {
+                    packed[bitpos / 7] |= 1 << (bitpos % 7);
+                }
+                bitpos += 1;
+            }
+        }
+        packed
+            .iter()
+            .map(|&b| char::from_u32((b as u32 + 1) & 0x7F).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn strips_ffff_mode_marker_before_7to8_decoding() {
+        // #378: `\uFFFF` is a mode marker, exactly like the leading NUL raw-mode marker.
+        // Decoding it as data shifts the whole stream and corrupts the protobuf payload.
+        let payload = b"\x00\x01\x02Hello, Kotlin metadata!\xFF\x10";
+        let encoded = encode_bit_encoding(payload);
+        assert_eq!(
+            decode_bit_encoding(&[encoded.clone()]).as_deref(),
+            Some(&payload[..])
+        );
+        let with_marker = format!("\u{FFFF}{encoded}");
+        assert_eq!(
+            decode_bit_encoding(&[with_marker]).as_deref(),
+            Some(&payload[..])
+        );
     }
 }
 
