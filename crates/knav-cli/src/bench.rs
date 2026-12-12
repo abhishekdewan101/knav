@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use knav_index::{BuildOptions, FileId, WorkspaceIndex};
 use knav_lsp::{path_to_uri, LspEngine};
 use knav_resolve::{
@@ -371,6 +371,7 @@ pub struct BenchmarkReport {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RegressionThresholds {
     pub max_cold_index_ms: Option<f64>,
     pub max_warm_index_ms: Option<f64>,
@@ -399,6 +400,48 @@ pub struct RegressionThresholds {
     pub min_completion_mrr: Option<f64>,
     #[serde(default)]
     pub min_invariant_rate: Option<f64>,
+}
+
+impl RegressionThresholds {
+    /// True when the gate configures no threshold at all. Such a gate can never fail, so it
+    /// must be rejected instead of printing PASSED after a full benchmark run (#456).
+    pub fn is_empty(&self) -> bool {
+        self.max_cold_index_ms.is_none()
+            && self.max_warm_index_ms.is_none()
+            && self.max_rss_mb.is_none()
+            && self.min_resolution_pct.is_none()
+            && self.max_def_p95_ms.is_none()
+            && self.max_refs_p95_ms.is_none()
+            && self.max_hover_p95_ms.is_none()
+            && self.max_edit_p95_ms.is_none()
+            && self.min_completion_top5_pct.is_none()
+            && self.max_completion_p95_ms.is_none()
+            && self.min_score.is_none()
+            && self.min_types_pct.is_none()
+            && self.min_calls_pct.is_none()
+            && self.min_members_pct.is_none()
+            && self.min_named_args_pct.is_none()
+            && self.min_completion_top1_pct.is_none()
+            && self.min_completion_mrr.is_none()
+            && self.min_invariant_rate.is_none()
+    }
+}
+
+/// Read and validate a `--gate` file. Unknown keys are rejected by
+/// [`RegressionThresholds`]'s `deny_unknown_fields`, and an all-None gate is an error: a
+/// typo must never silently weaken the CI gate (#456).
+pub fn load_gate(path: &Path) -> Result<RegressionThresholds> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("reading regression gate {}", path.display()))?;
+    let thresholds: RegressionThresholds = serde_json::from_str(&raw)
+        .with_context(|| format!("parsing regression gate {}", path.display()))?;
+    if thresholds.is_empty() {
+        bail!(
+            "regression gate {} defines no thresholds (a typo would silently disable it)",
+            path.display()
+        );
+    }
+    Ok(thresholds)
 }
 
 // ---------------------------------------------------------------------------
@@ -465,7 +508,7 @@ fn missing_dependency_owner(
     }
 }
 
-pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
+pub fn compute_resolution_stats(idx: &WorkspaceIndex, index_binaries: bool) -> ResolutionStats {
     // Dependency availability (#258): an import owner counts as indexed when the
     // workspace declares it as a package or FQN, or the binary index knows it as a
     // package, class, typealias or facade package. Only owners absent from ALL of
@@ -571,13 +614,18 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
                 } else {
                     *s.unres.entry(occ.name.to_string()).or_insert(0) += 1;
                     if let Some(bi) = bi {
-                        if let Some(owner) = missing_dependency_owner(
-                            &f.summary.imports,
-                            &occ.name.to_string(),
-                            &owner_available,
-                        ) {
-                            s.dep[bi] += 1;
-                            *s.dep_pkgs.entry(owner).or_insert(0) += 1;
+                        // With --no-binaries the BinaryIndex is deliberately empty, so every
+                        // jar-satisfied import owner would look absent and inflate this
+                        // diagnostic ~5x. It is not measured in that mode (#456).
+                        if index_binaries {
+                            if let Some(owner) = missing_dependency_owner(
+                                &f.summary.imports,
+                                &occ.name.to_string(),
+                                &owner_available,
+                            ) {
+                                s.dep[bi] += 1;
+                                *s.dep_pkgs.entry(owner).or_insert(0) += 1;
+                            }
                         }
                     }
                 }
@@ -1018,7 +1066,7 @@ pub fn run_benchmark(
     // Warm resident RSS: measured before any query or mutation phase.
     let rss_mb = current_rss_mb();
 
-    let resolution = compute_resolution_stats(&warm_idx);
+    let resolution = compute_resolution_stats(&warm_idx, index_binaries);
     let artifact_resolution = warm_idx.project.artifact_resolution.clone();
     let stats = warm_idx.last_stats.clone();
 
@@ -2717,7 +2765,7 @@ mod tests {
             },
         )
         .unwrap();
-        let stats = compute_resolution_stats(&idx);
+        let stats = compute_resolution_stats(&idx, false);
         assert_eq!(stats.total_occurrences, 0);
         assert_eq!(
             stats.resolution_pct, 0.0,
@@ -3052,6 +3100,30 @@ mod tests {
         assert_eq!(g.min_resolution_pct, Some(80.0));
         assert!(g.min_score.is_none());
         assert!(g.min_completion_top1_pct.is_none());
+    }
+
+    /// #456: a typo must be a parse error and an all-None gate must be rejected, never
+    /// silently accepted as a gate that can only print PASSED.
+    #[test]
+    fn gate_files_reject_typos_and_empty_thresholds() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let typo = dir.path().join("typo.json");
+        std::fs::write(&typo, r#"{"min_resoluton_pct":82.0}"#).unwrap();
+        let err = format!("{:#}", load_gate(&typo).unwrap_err());
+        assert!(err.contains("min_resoluton_pct"), "{err}");
+
+        let empty = dir.path().join("empty.json");
+        std::fs::write(&empty, "{}").unwrap();
+        let err = load_gate(&empty).unwrap_err().to_string();
+        assert!(err.contains("no thresholds"), "{err}");
+
+        let ok = dir.path().join("ok.json");
+        std::fs::write(&ok, r#"{"min_resolution_pct":82.0}"#).unwrap();
+        assert_eq!(
+            load_gate(&ok).unwrap().min_resolution_pct,
+            Some(82.0)
+        );
     }
 
     #[test]
@@ -3583,6 +3655,44 @@ mod tests {
         assert_eq!(score.bottleneck_bucket, "types");
     }
 
+    /// #456: with --no-binaries the binary index is empty by request, so jar-satisfied
+    /// import owners must not be classified as missing dependencies.
+    #[test]
+    fn dependency_gap_is_not_measured_without_binary_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        let src = root.join("app/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("A.kt"),
+            "package com.ex\nimport com.absent.Foo\nfun use() { Foo() }\n",
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        // The old always-on classification attributes the miss to an absent dependency.
+        let with_binaries = compute_resolution_stats(&idx, true);
+        assert!(
+            with_binaries.dependency_unavailable.total() > 0,
+            "{:?}",
+            with_binaries.dependency_unavailable
+        );
+        // Not measured when the user disabled the binary index.
+        let without_binaries = compute_resolution_stats(&idx, false);
+        assert_eq!(without_binaries.dependency_unavailable.total(), 0);
+        // It is a diagnostic only: the scored buckets are identical.
+        assert_eq!(with_binaries.buckets.calls.pct, without_binaries.buckets.calls.pct);
+    }
+
     /// #135/#136: admitting Gradle `.kts` build scripts must not move the scored buckets or
     /// any sample: build-script files are excluded from the buckets, the occurrence samplers
     /// (accuracy, completion and the correctness pool) and the declaration sampler.
@@ -3616,8 +3726,8 @@ mod tests {
         without_model.build_scripts.clear();
         let without = WorkspaceIndex::build_from_model(without_model, opts()).unwrap();
 
-        let a = compute_resolution_stats(&with_scripts);
-        let b = compute_resolution_stats(&without);
+        let a = compute_resolution_stats(&with_scripts, false);
+        let b = compute_resolution_stats(&without, false);
         assert_eq!(a.total_occurrences, b.total_occurrences);
         assert_eq!(a.calls_total, b.calls_total);
         assert_eq!(a.buckets.calls.total, b.buckets.calls.total);

@@ -259,7 +259,7 @@ fn main() -> Result<()> {
                     static_project_only: false,
                 },
             )?;
-            let stats = bench::compute_resolution_stats(&idx);
+            let stats = bench::compute_resolution_stats(&idx, !no_binaries);
             if json {
                 println!("{}", serde_json::to_string_pretty(&stats)?);
             } else {
@@ -505,8 +505,7 @@ fn main() -> Result<()> {
                 }
             }
             if let Some(gate_path) = gate {
-                let raw = std::fs::read_to_string(&gate_path)?;
-                let thresholds: bench::RegressionThresholds = serde_json::from_str(&raw)?;
+                let thresholds = bench::load_gate(&gate_path)?;
                 bench::check_regression_gate(&report, &thresholds)?;
                 eprintln!("[knav] Regression gate PASSED ({})", gate_path.display());
             }
