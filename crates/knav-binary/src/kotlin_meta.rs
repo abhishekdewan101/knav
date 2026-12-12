@@ -442,11 +442,17 @@ fn parse_string_record(rec: &[u8]) -> Option<StringRecord> {
 /// active `(class + declaration)` `TypeParameter` ID -> name map!
 struct RawTypeTable<'a> {
     slices: Vec<&'a [u8]>,
+    /// `ProtoBuf.TypeTable.first_nullable` (field 2). When present, every type at or after
+    /// this index is nullable, exactly like the reference `TypeTable.get(index)`.
+    first_nullable: Option<usize>,
 }
 
 impl<'a> RawTypeTable<'a> {
     fn empty() -> Self {
-        Self { slices: Vec::new() }
+        Self {
+            slices: Vec::new(),
+            first_nullable: None,
+        }
     }
 
     fn resolve(
@@ -457,12 +463,14 @@ impl<'a> RawTypeTable<'a> {
         depth: u8,
     ) -> Option<String> {
         let tb = self.slices.get(tid)?;
-        parse_type_proto(tb, strings, self, type_params, depth)
+        let force_nullable = self.first_nullable.map_or(false, |first| tid >= first);
+        parse_type_proto_impl(tb, strings, self, type_params, depth, force_nullable)
     }
 }
 
 fn parse_raw_type_table<'a>(bytes: &'a [u8]) -> RawTypeTable<'a> {
     let mut slices = Vec::new();
+    let mut first_nullable = None;
     let mut pos = 0;
     while pos < bytes.len() {
         let Some((field, wire)) = read_tag(bytes, &mut pos) else {
@@ -476,6 +484,13 @@ fn parse_raw_type_table<'a>(bytes: &'a [u8]) -> RawTypeTable<'a> {
                     break;
                 }
             }
+            (2, 0) => {
+                if let Some(v) = read_varint(bytes, &mut pos) {
+                    first_nullable = Some(v as usize);
+                } else {
+                    break;
+                }
+            }
             _ => {
                 if skip_field(bytes, &mut pos, wire).is_none() {
                     break;
@@ -483,7 +498,10 @@ fn parse_raw_type_table<'a>(bytes: &'a [u8]) -> RawTypeTable<'a> {
             }
         }
     }
-    RawTypeTable { slices }
+    RawTypeTable {
+        slices,
+        first_nullable,
+    }
 }
 
 /// Parse `ProtoBuf.TypeParameter` (field 1: id, field 2: name).
@@ -1163,14 +1181,27 @@ fn parse_type_proto(
     type_params: &FxHashMap<u32, String>,
     depth: u8,
 ) -> Option<String> {
+    parse_type_proto_impl(bytes, strings, type_table, type_params, depth, false)
+}
+
+fn parse_type_proto_impl(
+    bytes: &[u8],
+    strings: &[String],
+    type_table: &RawTypeTable<'_>,
+    type_params: &FxHashMap<u32, String>,
+    depth: u8,
+    force_nullable: bool,
+) -> Option<String> {
     if depth > 6 {
         return None;
     }
     let mut pos = 0;
-    let mut nullable = false;
+    let mut nullable = force_nullable;
     let mut suspend_type = false;
+    let mut definitely_not_null = false;
     let mut class_name: Option<String> = None;
     let mut type_param_id: Option<u32> = None;
+    let mut is_type_param = false;
     let mut args: Vec<String> = Vec::new();
     let mut is_extension_fn = false;
 
@@ -1179,8 +1210,9 @@ fn parse_type_proto(
         match (field, wire) {
             (1, 0) => {
                 let flags = read_varint(bytes, &mut pos)?;
-                // Flags.SUSPEND_TYPE: offset 0, 1 bit.
+                // Flags.SUSPEND_TYPE: offset 0; Flags.DEFINITELY_NOT_NULL_TYPE: offset 1.
                 suspend_type = (flags & 1) != 0;
+                definitely_not_null = (flags & 2) != 0;
             }
             (2, 2) => {
                 let ab = read_len_delim(bytes, &mut pos)?;
@@ -1190,9 +1222,12 @@ fn parse_type_proto(
                     args.push(arg_str);
                 }
             }
-            (3, 0) => nullable = read_varint(bytes, &mut pos)? != 0,
+            (3, 0) => nullable |= read_varint(bytes, &mut pos)? != 0,
             (6, 0) | (9, 0) => {
                 let idx = read_varint(bytes, &mut pos)? as usize;
+                if field == 9 {
+                    is_type_param = true;
+                }
                 if let Some(s) = strings.get(idx) {
                     if !s.is_empty() {
                         class_name = Some(s.replace('/', "."));
@@ -1200,6 +1235,7 @@ fn parse_type_proto(
                 }
             }
             (7, 0) => {
+                is_type_param = true;
                 type_param_id = Some(read_varint(bytes, &mut pos)? as u32);
             }
             (100, 2) => {
@@ -1282,6 +1318,14 @@ fn parse_type_proto(
         base.push_str(&args.join(", "));
         base.push('>');
     }
+    // `DEFINITELY_NOT_NULL_TYPE` is `T & Any` for a type parameter and plain non-null for a
+    // class type; it always wins over the nullable bit.
+    if definitely_not_null {
+        nullable = false;
+        if is_type_param {
+            base.push_str(" & Any");
+        }
+    }
     if nullable {
         base.push('?');
     }
@@ -1324,10 +1368,12 @@ fn parse_type_argument_proto(
             _ => skip_field(bytes, &mut pos, wire)?,
         }
     }
-    if projection == Some(3) {
-        return Some("*".to_string());
+    match projection {
+        Some(3) => Some("*".to_string()),
+        Some(0) => ty.map(|t| format!("in {t}")),
+        Some(1) => ty.map(|t| format!("out {t}")),
+        _ => ty,
     }
-    ty
 }
 
 /// Whether an annotation name from the `@Metadata` string table is a deprecation marker.
@@ -2110,6 +2156,100 @@ mod tests {
             Some(&payload[..])
         );
     }
+    #[test]
+    fn type_table_first_nullable_forces_nullable_suffix() {
+        // ProtoBuf.TypeTable field 2 = first_nullable: every TypeTable entry at or after
+        // that index must be rendered nullable, exactly like the reference `TypeTable`.
+        let strings = vec!["kotlin/String".to_string(), "kotlin/Int".to_string()];
+        let mut t0 = Vec::new();
+        push_tag(&mut t0, 6, 0);
+        push_varint(&mut t0, 0);
+        let mut t1 = Vec::new();
+        push_tag(&mut t1, 6, 0);
+        push_varint(&mut t1, 1);
+
+        let mut bytes = Vec::new();
+        push_len_delim(&mut bytes, 1, &t0);
+        push_len_delim(&mut bytes, 1, &t1);
+        push_tag(&mut bytes, 2, 0);
+        push_varint(&mut bytes, 1);
+        let tt = parse_raw_type_table(&bytes);
+        assert_eq!(
+            tt.resolve(0, &strings, &FxHashMap::default(), 0).as_deref(),
+            Some("kotlin.String")
+        );
+        assert_eq!(
+            tt.resolve(1, &strings, &FxHashMap::default(), 0).as_deref(),
+            Some("kotlin.Int?")
+        );
+
+        // Without the optional field nothing is forced nullable.
+        let mut bytes = Vec::new();
+        push_len_delim(&mut bytes, 1, &t1);
+        let tt = parse_raw_type_table(&bytes);
+        assert_eq!(
+            tt.resolve(0, &strings, &FxHashMap::default(), 0).as_deref(),
+            Some("kotlin.Int")
+        );
+    }
+
+    #[test]
+    fn type_arguments_keep_use_site_variance() {
+        // ProtoBuf.Type.Argument.Projection: IN=0, OUT=1, INV=2, STAR=3.
+        let strings = vec!["kotlin/List".to_string(), "T".to_string()];
+        for (projection, expected) in [
+            (0u64, "kotlin.List<in T>"),
+            (1, "kotlin.List<out T>"),
+            (2, "kotlin.List<T>"),
+            (3, "kotlin.List<*>"),
+        ] {
+            let mut t_arg = Vec::new();
+            push_tag(&mut t_arg, 9, 0);
+            push_varint(&mut t_arg, 1); // T
+            let mut arg = Vec::new();
+            push_tag(&mut arg, 1, 0);
+            push_varint(&mut arg, projection);
+            if projection != 3 {
+                push_len_delim(&mut arg, 2, &t_arg);
+            }
+            let mut ty = Vec::new();
+            push_tag(&mut ty, 6, 0);
+            push_varint(&mut ty, 0); // List
+            push_len_delim(&mut ty, 2, &arg);
+            let decoded = parse_type_proto(
+                &ty,
+                &strings,
+                &RawTypeTable::empty(),
+                &FxHashMap::default(),
+                0,
+            )
+            .expect("decoded type");
+            assert_eq!(decoded, expected, "projection {projection}");
+        }
+    }
+
+    #[test]
+    fn definitely_non_null_type_is_t_and_any() {
+        // ProtoBuf.Type flags bit 1 = DEFINITELY_NOT_NULL_TYPE (`T & Any`).
+        let strings = vec!["T".to_string()];
+        let mut ty = Vec::new();
+        push_tag(&mut ty, 1, 0);
+        push_varint(&mut ty, 2); // DEFINITELY_NOT_NULL_TYPE
+        push_tag(&mut ty, 9, 0);
+        push_varint(&mut ty, 0); // T
+        push_tag(&mut ty, 3, 0);
+        push_varint(&mut ty, 1); // nullable (must be overridden)
+        let decoded = parse_type_proto(
+            &ty,
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+            0,
+        )
+        .expect("decoded type");
+        assert_eq!(decoded, "T & Any");
+    }
+
     #[test]
     fn substring_indices_are_utf16_code_units() {
         // #407: `JvmNameResolverBase.getString` uses `String.substring(II)` (UTF-16 indices),
