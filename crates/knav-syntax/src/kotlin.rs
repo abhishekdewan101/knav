@@ -315,6 +315,7 @@ impl<'a> KtCtx<'a> {
             "file_annotation" => self.handle_annotation(node, None),
             "for_statement" => self.handle_for_statement(node, enclosing),
             "lambda_literal" => self.handle_lambda(node, enclosing, None, None, None),
+            "anonymous_function" => self.handle_anonymous_function(node, enclosing),
             "simple_identifier" | "interpolated_identifier" => {
                 let name = self.text(node);
                 if !name.is_empty() && !is_kotlin_keyword(name) {
@@ -1562,6 +1563,7 @@ impl<'a> KtCtx<'a> {
         let mut var_decls: Vec<(Node, Option<String>, Option<usize>)> = Vec::new();
         let mut iter_chain = None;
         let mut seen_in = false;
+        let mut seen_iterable = false;
         let mut body_start = node.start_byte() as u32;
 
         let mut c = node.walk();
@@ -1585,7 +1587,13 @@ impl<'a> KtCtx<'a> {
                     }
                 }
                 "in" => seen_in = true,
-                _ if seen_in && iter_chain.is_none() && is_code_node(ch) => {
+                // The first code node after `in` is the iterable expression; everything after
+                // it is the loop body. Set this exactly once: `extract_chain_segments` returns
+                // None for `range_expression` / `infix_expression` / `additive_expression` /
+                // `if_expression`, and re-matching the body would push `body_start` past the
+                // closing brace so every use of the loop variable looks out of scope (#392).
+                _ if seen_in && !seen_iterable && is_code_node(ch) => {
+                    seen_iterable = true;
                     iter_chain = self.extract_chain_segments(ch);
                     body_start = ch.end_byte() as u32;
                 }
@@ -2535,6 +2543,54 @@ impl<'a> KtCtx<'a> {
                 }
             } else {
                 self.walk_node(ch, enclosing);
+            }
+        }
+    }
+
+    fn handle_anonymous_function(&mut self, node: Node, enclosing: Option<u32>) {
+        let scope_span = self.span(node);
+        let mut params = Vec::new();
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "function_value_parameters" {
+                self.extract_fn_params(ch, &mut params);
+            }
+        }
+
+        // `fun(x: Int): Int { ... }` binds `x` exactly like a named function parameter, but
+        // scoped to the anonymous function expression itself (#392).
+        for p in &params {
+            self.locals.push(LocalBinding {
+                name: p.name.clone(),
+                decl_span: p.span,
+                scope_span,
+                visible_from_byte: p.span.end_byte,
+                declared_type: p.type_ref.clone(),
+                init_hint: None,
+                is_param: true,
+                is_implicit: false,
+                is_mutable: false,
+                allowed_spans: Vec::new(),
+            });
+            self.occurrences.push(IdentOccurrence {
+                name: (p.name.clone()).into(),
+                span: p.span,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new().into(),
+                enclosing_decl: enclosing,
+                arg_count: None,
+                callee_hint: None,
+                qualifier_segment: false,
+            });
+        }
+
+        // Parameter types/default values, the optional return type and the body.
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "function_value_parameters" => self.walk_fn_params_refs(ch, enclosing),
+                _ if is_code_node(ch) => self.walk_node(ch, enclosing),
+                _ => {}
             }
         }
     }
@@ -4075,14 +4131,14 @@ impl<'a> KtCtx<'a> {
             }
             "boolean_literal" => ArgTypeHint::Type("Boolean".to_string()),
             "character_literal" => ArgTypeHint::Type("Char".to_string()),
-            "null" => ArgTypeHint::Null,
+            "null_literal" => ArgTypeHint::Null,
             "lambda_literal" | "annotated_lambda" => ArgTypeHint::Lambda {
                 arity: self.lambda_arity(node),
                 // An expression-level lambda (e.g. inside `f({ ... })`) is never trailing.
                 trailing: false,
             },
             "simple_identifier" => self.local_type_hint(node),
-            "parenthesized_expression" | "unary_expression" => {
+            "parenthesized_expression" | "prefix_expression" => {
                 let mut c = node.walk();
                 for ch in node.children(&mut c) {
                     if is_code_node(ch) {

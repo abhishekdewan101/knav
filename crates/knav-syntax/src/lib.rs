@@ -888,6 +888,86 @@ fun demo(other: Int) {
         scopes.dedup();
         assert_eq!(scopes.len(), its.len(), "lambda scopes must not be merged");
     }
+
+    /// #392: the for-loop variable must be visible from the body even when the iterable is
+    /// not a plain chain (`extract_chain_segments` returns None for ranges, infix, `+`, `if`).
+    #[test]
+    fn for_loop_variable_is_visible_in_body_for_all_iterable_shapes() {
+        for iterable in ["0..10", "0 until n", "xs + ys", "if (c) a else b"] {
+            let src = format!("fun f() {{ for (i in {iterable}) {{ println(i) }} }}");
+            let p = kotlin::parse_kotlin(&src);
+            let binding = p
+                .locals
+                .iter()
+                .find(|l| l.name == "i")
+                .unwrap_or_else(|| panic!("no `i` binding for iterable `{iterable}`"));
+            let use_pos = src.find("println").unwrap() as u32;
+            assert!(
+                binding.visible_from_byte <= use_pos,
+                "`i` from `{iterable}` is only visible at {} but the body starts at {use_pos}",
+                binding.visible_from_byte
+            );
+        }
+    }
+
+    /// #392: `fun(x: Int) { ... }` parameters are declarations, not plain references.
+    #[test]
+    fn anonymous_function_parameters_are_bound_locals() {
+        let src = r#"fun f() {
+    val g = fun(x: Int, y: String = "a"): Int { return x + 1 }
+}"#;
+        let p = kotlin::parse_kotlin(src);
+        let x = p
+            .locals
+            .iter()
+            .find(|l| l.name == "x")
+            .expect("anonymous function parameter `x` must be a local binding");
+        assert!(x.is_param);
+        assert_eq!(x.declared_type.as_deref(), Some("Int"));
+        let y = p
+            .locals
+            .iter()
+            .find(|l| l.name == "y")
+            .expect("`y` binding");
+        assert_eq!(y.declared_type.as_deref(), Some("String"));
+
+        let x_occs: Vec<&IdentOccurrence> =
+            p.occurrences.iter().filter(|o| o.name == "x").collect();
+        assert_eq!(x_occs[0].kind, OccKind::DeclName, "declaration occurrence");
+        assert!(
+            x_occs[1..].iter().all(|o| o.kind == OccKind::SimpleRef),
+            "uses stay SimpleRef: {x_occs:?}"
+        );
+
+        // The binding is scoped to the anonymous function, not to the enclosing function.
+        let anon_start = src.find("fun(x").unwrap() as u32;
+        assert!(x.scope_span.start_byte <= anon_start);
+        assert!(x.scope_span.start_byte >= src.find("val g").unwrap() as u32);
+    }
+
+    /// #392: the grammar emits `null_literal` / `prefix_expression`, not `null` /
+    /// `unary_expression`, so these hints were previously always `Unknown`.
+    #[test]
+    fn arg_type_hints_cover_null_and_prefix_numeric_literals() {
+        let src = "fun f() { g(null); g(-1); g(!true) }";
+        let p = kotlin::parse_kotlin(src);
+        let calls: Vec<&IdentOccurrence> = p
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "g" && o.kind == OccKind::Call)
+            .collect();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(p.call_arg_hints(calls[0].span), &[ArgTypeHint::Null]);
+        assert_eq!(
+            p.call_arg_hints(calls[1].span),
+            &[ArgTypeHint::Type("Int".to_string())]
+        );
+        assert_eq!(
+            p.call_arg_hints(calls[2].span),
+            &[ArgTypeHint::Type("Boolean".to_string())],
+            "prefix operand recursion still finds the boolean literal"
+        );
+    }
 }
 
 #[cfg(test)]
