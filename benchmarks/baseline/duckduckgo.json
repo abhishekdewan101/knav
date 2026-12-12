@@ -6,25 +6,25 @@
     "modules": 202,
     "files": 7011,
     "decls": 129935,
-    "binary_classes": 20898,
-    "android_resources": 75615,
-    "cold_index_ms": 3034.31,
-    "warm_index_ms": 1273.15,
-    "rss_mb": 1047.7,
+    "binary_classes": 22348,
+    "android_resources": 75726,
+    "cold_index_ms": 3062.63,
+    "warm_index_ms": 1184.42,
+    "rss_mb": 1160.28,
     "resolution": {
-      "total_occurrences": 1384404,
-      "resolved_total": 1236990,
-      "resolution_pct": 89.35,
-      "workspace_hits": 697455,
-      "local_hits": 145345,
-      "binary_hits": 370344,
+      "total_occurrences": 1384403,
+      "resolved_total": 1240509,
+      "resolution_pct": 89.61,
+      "workspace_hits": 697934,
+      "local_hits": 145560,
+      "binary_hits": 373169,
       "android_res_hits": 23846,
       "type_refs_total": 174181,
-      "type_refs_resolved": 166100,
+      "type_refs_resolved": 166447,
       "calls_total": 233088,
-      "calls_resolved": 176483,
+      "calls_resolved": 176557,
       "member_refs_total": 361335,
-      "member_refs_resolved": 309161,
+      "member_refs_resolved": 310387,
       "top_unresolved": [
         [
           "whenever",
@@ -68,7 +68,7 @@
         ],
         [
           "value",
-          959
+          915
         ],
         [
           "lifecycleScope",
@@ -109,40 +109,40 @@
       ],
       "buckets": {
         "types": {
-          "total": 173718,
-          "resolved": 165637,
-          "pct": 95.35
+          "total": 173180,
+          "resolved": 165825,
+          "pct": 95.75
         },
         "calls": {
           "total": 232472,
-          "resolved": 175867,
-          "pct": 75.65
+          "resolved": 175941,
+          "pct": 75.68
         },
         "members": {
           "total": 361330,
-          "resolved": 309156,
-          "pct": 85.56
+          "resolved": 310382,
+          "pct": 85.9
         },
         "named_args": {
-          "total": 87026,
-          "resolved": 83847,
-          "pct": 96.35
+          "total": 87028,
+          "resolved": 84441,
+          "pct": 97.03
         },
         "refs": {
-          "total": 269805,
-          "resolved": 259566,
-          "pct": 96.21
+          "total": 269587,
+          "resolved": 259930,
+          "pct": 96.42
         },
         "imports": {
           "total": 114708,
-          "resolved": 97572,
-          "pct": 85.06
+          "resolved": 98271,
+          "pct": 85.67
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 88.23,
-        "bottleneck": 75.65,
+        "knav_score": 88.59,
+        "bottleneck": 75.68,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
           "types",
@@ -153,11 +153,11 @@
       },
       "dependency_unavailable": {
         "by_bucket": {
-          "calls": 50793,
-          "imports": 14577,
+          "calls": 50726,
+          "imports": 13995,
           "members": 1568,
-          "refs": 6505,
-          "types": 6761
+          "refs": 6141,
+          "types": 6433
         },
         "top_missing_packages": [
           [
@@ -193,10 +193,6 @@
             1093
           ],
           [
-            "com.android.tools.lint.detector.api",
-            1005
-          ],
-          [
             "androidx.work",
             928
           ],
@@ -218,7 +214,7 @@
           ],
           [
             "okhttp3",
-            558
+            551
           ],
           [
             "com.squareup.kotlinpoet",
@@ -239,85 +235,294 @@
           [
             "com.android.tools.lint.checks.infrastructure",
             418
+          ],
+          [
+            "retrofit2.http",
+            379
           ]
         ]
       }
     },
+    "artifact_resolution": {
+      "declared": 95,
+      "resolved": 17,
+      "unresolved": [
+        "org.junit.vintage:junit-vintage-engine:_",
+        "org.junit.platform:junit-platform-launcher:_",
+        "com.airbnb.android:lottie:_",
+        "com.squareup.logcat:logcat:_",
+        "androidx.test:runner:_",
+        "org.mockito.kotlin:mockito-kotlin:_",
+        "com.duckduckgo.crashkit:android-crashkit:_",
+        "androidx.browser:browser:_",
+        "androidx.core:core-remoteviews:_",
+        "androidx.legacy:legacy-support-v4:_",
+        "androidx.pdf:pdf-viewer-fragment:_",
+        "androidx.work:work-multiprocess:_",
+        "com.duckduckgo.urlpredictor:url-predictor-android:_",
+        "com.facebook.shimmer:shimmer:_",
+        "com.github.bumptech.glide:glide:_",
+        "com.github.bumptech.glide:okhttp3-integration:_",
+        "com.jakewharton.retrofit:retrofit2-kotlin-coroutines-adapter:_",
+        "com.jakewharton.rxrelay2:rxrelay:_",
+        "com.squareup.moshi:moshi-kotlin:_",
+        "com.squareup.okhttp3:okhttp-tls:_",
+        "io.github.pcmind:leveldb:_",
+        "io.reactivex.rxjava2:rxandroid:_",
+        "io.reactivex.rxjava2:rxjava:_",
+        "nl.dionsegijn:konfetti:1.2.5",
+        "org.iq80.snappy:snappy:_",
+        "androidx.test.espresso:espresso-core:_",
+        "androidx.test.espresso:espresso-web:_",
+        "androidx.test.ext:junit-ktx:_",
+        "org.mockito:mockito-android:_",
+        "com.github.bumptech.glide:ksp:_",
+        "androidx.lifecycle:lifecycle-runtime-testing:_",
+        "com.squareup.moshi:moshi-adapters:_",
+        "androidx.datastore:datastore-preferences:_",
+        "androidx.webkit:webkit:_",
+        "de.siegmar:fastcsv:_",
+        "net.zetetic:sqlcipher-android:_",
+        "androidx.constraintlayout:constraintlayout:_",
+        "com.google.android.material:material:_",
+        "androidx.localbroadcastmanager:localbroadcastmanager:_",
+        "org.junit:junit-bom:5.9.1",
+        "org.junit.jupiter:junit-jupiter",
+        "org.junit.platform:junit-platform-launcher",
+        "com.google.auto.service:auto-service-annotations:1.1.0",
+        "com.google.devtools.ksp:symbol-processing-api:_",
+        "com.squareup:kotlinpoet:1.11.0",
+        "com.squareup:kotlinpoet-ksp:1.11.0",
+        "dev.zacsweers.kctfork:core:0.14.0",
+        "dev.zacsweers.kctfork:ksp:0.14.0",
+        "dev.zacsweers.autoservice:auto-service-ksp:1.1.0",
+        "androidx.credentials.providerevents:providerevents:_",
+        "androidx.credentials.providerevents:providerevents-play-services:_",
+        "com.frybits.harmony:harmony:_",
+        "com.frybits.harmony:harmony-crypto:_",
+        "com.duckduckgo:ddg-proprietary-fonts:1.0.2",
+        "io.coil-kt.coil3:coil-bom:_",
+        "io.coil-kt.coil3:coil-network-okhttp",
+        "org.jetbrains.kotlinx:kotlinx-collections-immutable:_",
+        "com.google.android.flexbox:flexbox:_",
+        "com.slack.lint.compose:compose-lint-checks:_",
+        "com.airbnb.android:lottie-compose:_",
+        "org.nanohttpd:nanohttpd:2.3.1",
+        "org.json:json:_",
+        "org.apache.commons:commons-math3:_",
+        "com.android.tools.lint:lint-tests",
+        "com.duckduckgo.translatekit:translate-kit-android:_",
+        "io.github.vishwakarma:zjsonpatch:_",
+        "com.android.installreferrer:installreferrer:_",
+        "com.android.billingclient:billing:_",
+        "com.android.billingclient:billing-ktx:_",
+        "io.jsonwebtoken:jjwt-api:_",
+        "io.jsonwebtoken:jjwt-impl:_",
+        "io.jsonwebtoken:jjwt-orgjson:_",
+        "com.google.zxing:core:_",
+        "com.journeyapps:zxing-android-embedded:_",
+        "com.google.testparameterinjector:test-parameter-injector:_",
+        "com.duckduckgo.synccrypto:sync-crypto-android:_",
+        "androidx.viewpager2:viewpager2:_",
+        "com.duckduckgo.netguard:netguard-android:_"
+      ],
+      "roots": [
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1",
+          "declared": 95,
+          "resolved": 17,
+          "unresolved": [
+            "org.junit.vintage:junit-vintage-engine:_",
+            "org.junit.platform:junit-platform-launcher:_",
+            "com.airbnb.android:lottie:_",
+            "com.squareup.logcat:logcat:_",
+            "androidx.test:runner:_",
+            "org.mockito.kotlin:mockito-kotlin:_",
+            "com.duckduckgo.crashkit:android-crashkit:_",
+            "androidx.browser:browser:_",
+            "androidx.core:core-remoteviews:_",
+            "androidx.legacy:legacy-support-v4:_",
+            "androidx.pdf:pdf-viewer-fragment:_",
+            "androidx.work:work-multiprocess:_",
+            "com.duckduckgo.urlpredictor:url-predictor-android:_",
+            "com.facebook.shimmer:shimmer:_",
+            "com.github.bumptech.glide:glide:_",
+            "com.github.bumptech.glide:okhttp3-integration:_",
+            "com.jakewharton.retrofit:retrofit2-kotlin-coroutines-adapter:_",
+            "com.jakewharton.rxrelay2:rxrelay:_",
+            "com.squareup.moshi:moshi-kotlin:_",
+            "com.squareup.okhttp3:okhttp-tls:_",
+            "io.github.pcmind:leveldb:_",
+            "io.reactivex.rxjava2:rxandroid:_",
+            "io.reactivex.rxjava2:rxjava:_",
+            "nl.dionsegijn:konfetti:1.2.5",
+            "org.iq80.snappy:snappy:_",
+            "androidx.test.espresso:espresso-core:_",
+            "androidx.test.espresso:espresso-web:_",
+            "androidx.test.ext:junit-ktx:_",
+            "org.mockito:mockito-android:_",
+            "com.github.bumptech.glide:ksp:_",
+            "androidx.lifecycle:lifecycle-runtime-testing:_",
+            "com.squareup.moshi:moshi-adapters:_",
+            "androidx.datastore:datastore-preferences:_",
+            "androidx.webkit:webkit:_",
+            "de.siegmar:fastcsv:_",
+            "net.zetetic:sqlcipher-android:_",
+            "androidx.constraintlayout:constraintlayout:_",
+            "com.google.android.material:material:_",
+            "androidx.localbroadcastmanager:localbroadcastmanager:_",
+            "org.junit:junit-bom:5.9.1",
+            "org.junit.jupiter:junit-jupiter",
+            "org.junit.platform:junit-platform-launcher",
+            "com.google.auto.service:auto-service-annotations:1.1.0",
+            "com.google.devtools.ksp:symbol-processing-api:_",
+            "com.squareup:kotlinpoet:1.11.0",
+            "com.squareup:kotlinpoet-ksp:1.11.0",
+            "dev.zacsweers.kctfork:core:0.14.0",
+            "dev.zacsweers.kctfork:ksp:0.14.0",
+            "dev.zacsweers.autoservice:auto-service-ksp:1.1.0",
+            "androidx.credentials.providerevents:providerevents:_",
+            "androidx.credentials.providerevents:providerevents-play-services:_",
+            "com.frybits.harmony:harmony:_",
+            "com.frybits.harmony:harmony-crypto:_",
+            "com.duckduckgo:ddg-proprietary-fonts:1.0.2",
+            "io.coil-kt.coil3:coil-bom:_",
+            "io.coil-kt.coil3:coil-network-okhttp",
+            "org.jetbrains.kotlinx:kotlinx-collections-immutable:_",
+            "com.google.android.flexbox:flexbox:_",
+            "com.slack.lint.compose:compose-lint-checks:_",
+            "com.airbnb.android:lottie-compose:_",
+            "org.nanohttpd:nanohttpd:2.3.1",
+            "org.json:json:_",
+            "org.apache.commons:commons-math3:_",
+            "com.android.tools.lint:lint-tests",
+            "com.duckduckgo.translatekit:translate-kit-android:_",
+            "io.github.vishwakarma:zjsonpatch:_",
+            "com.android.installreferrer:installreferrer:_",
+            "com.android.billingclient:billing:_",
+            "com.android.billingclient:billing-ktx:_",
+            "io.jsonwebtoken:jjwt-api:_",
+            "io.jsonwebtoken:jjwt-impl:_",
+            "io.jsonwebtoken:jjwt-orgjson:_",
+            "com.google.zxing:core:_",
+            "com.journeyapps:zxing-android-embedded:_",
+            "com.google.testparameterinjector:test-parameter-injector:_",
+            "com.duckduckgo.synccrypto:sync-crypto-android:_",
+            "androidx.viewpager2:viewpager2:_",
+            "com.duckduckgo.netguard:netguard-android:_"
+          ]
+        }
+      ],
+      "scanned_roots": [
+        {
+          "name": "android_sdk",
+          "path": "/Users/adewan/Library/Android/sdk"
+        },
+        {
+          "name": "jdk",
+          "path": "/opt/homebrew/Cellar/openjdk@17/17.0.21.1/libexec/openjdk.jdk/Contents/Home"
+        },
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1"
+        },
+        {
+          "name": "gradle_home",
+          "path": "/Users/adewan/.gradle"
+        }
+      ]
+    },
     "completion": {
       "queries": 400,
-      "top1_hits": 351,
-      "top5_hits": 358,
-      "any_hits": 358,
-      "top1_pct": 87.75,
-      "top5_pct": 89.5,
-      "any_pct": 89.5,
-      "mrr": 0.886,
+      "top1_hits": 357,
+      "top5_hits": 363,
+      "any_hits": 363,
+      "top1_pct": 89.25,
+      "top5_pct": 90.75,
+      "any_pct": 90.75,
+      "mrr": 0.9,
       "latency": {
         "count": 400,
-        "p50_ms": 2.95,
-        "p95_ms": 6.272,
-        "p99_ms": 7.574,
-        "max_ms": 9.522
+        "p50_ms": 3.252,
+        "p95_ms": 9.236,
+        "p99_ms": 12.508,
+        "max_ms": 14.283
       },
       "sample_misses": [
-        "MemberCall:bindViewToPosition (prefix=bin)",
-        "MemberCall:readInt (prefix=rea)",
-        "MemberCall:isRebrandAreaEnabled (prefix=isR)",
-        "MemberAccess:top (prefix=t)",
-        "MemberCall:thenThrow (prefix=the)",
-        "SimpleRef:paddingBottom (prefix=pad)",
-        "MemberAccess:pixelName (prefix=pix)",
-        "MemberCall:addTag (prefix=add)",
-        "Call:put (prefix=p)",
-        "Call:assertEquals (prefix=ass)",
-        "Call:WebViewNavigationState (prefix=Web)",
-        "MemberAccess:cacheDir (prefix=cac)",
+        "MemberAccess:privatePlayerMode (prefix=pri)",
+        "SimpleRef:parent (prefix=par)",
+        "MemberAccess:name (prefix=na)",
+        "MemberAccess:targetContext (prefix=tar)",
+        "MemberAccess:value (prefix=va)",
+        "MemberCall:toUri (prefix=to)",
+        "MemberAccess:value (prefix=va)",
+        "NamedArg:isNavigationPendingCommit = (prefix=isN)",
+        "MemberAccess:intentText (prefix=int)",
         "MemberCall:thenReturn (prefix=the)",
-        "Call:prepareSelectionMode (prefix=pre)",
-        "MemberCall:thenReturn (prefix=the)"
+        "MemberCall:thenReturn (prefix=the)",
+        "MemberCall:valueOf (prefix=val)",
+        "MemberAccess:deviceShieldAppExclusionReason (prefix=dev)",
+        "MemberCall:thenReturn (prefix=the)",
+        "MemberAccess:adapter (prefix=ada)"
+      ],
+      "rank_histogram": [
+        357,
+        6,
+        0,
+        0,
+        0
+      ],
+      "sample_rank_misses": [
+        "Call:anyOrNull (prefix=any, rank=2)",
+        "Call:anyOrNull (prefix=any, rank=2)",
+        "Call:runTest (prefix=run, rank=2)",
+        "Call:runCatching (prefix=run, rank=2)",
+        "Call:runTest (prefix=run, rank=2)",
+        "Call:runTest (prefix=run, rank=2)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.102,
-      "p95_ms": 1.651,
-      "p99_ms": 2.335,
-      "max_ms": 2.702
+      "p50_ms": 0.114,
+      "p95_ms": 1.562,
+      "p99_ms": 2.872,
+      "max_ms": 8.886
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.328,
-      "p95_ms": 7.733,
-      "p99_ms": 70.042,
-      "max_ms": 86.772
+      "p50_ms": 0.332,
+      "p95_ms": 7.418,
+      "p99_ms": 30.765,
+      "max_ms": 67.615
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.058,
-      "p95_ms": 0.664,
-      "p99_ms": 2.639,
-      "max_ms": 3.715
+      "p50_ms": 0.046,
+      "p95_ms": 0.785,
+      "p99_ms": 2.788,
+      "max_ms": 8.579
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 1.056,
-      "p95_ms": 2.328,
-      "p99_ms": 2.52,
-      "max_ms": 2.769
+      "p50_ms": 0.893,
+      "p95_ms": 2.32,
+      "p99_ms": 2.611,
+      "max_ms": 2.968
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.014,
-      "p95_ms": 0.077,
-      "p99_ms": 0.156,
-      "max_ms": 0.258
+      "p50_ms": 0.017,
+      "p95_ms": 0.094,
+      "p99_ms": 0.189,
+      "max_ms": 0.315
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 4.173,
-      "p95_ms": 18.401,
-      "p99_ms": 36.119,
-      "max_ms": 40.067
+      "p50_ms": 0.413,
+      "p95_ms": 1.726,
+      "p99_ms": 3.702,
+      "max_ms": 4.217
     },
     "invariants": {
       "invariants": [
@@ -334,32 +539,37 @@
           "total": 60,
           "failures": [],
           "notes": [
-            "ad-click/ad-click-impl/src/test/java/com/duckduckgo/adclick/impl/pixels/RealAdClickPixelsTest.kt: hit cap reached (500) while checking `testee`",
-            "app/src/main/java/com/duckduckgo/app/browser/BrowserTabViewModel.kt: hit cap reached (500) while checking `site`",
-            "app/src/main/java/com/duckduckgo/app/browser/omnibar/Omnibar.kt: hit cap reached (500) while checking `binding`",
-            "app/src/test/java/com/duckduckgo/app/bookmarks/model/SyncSavedSitesRepositoryTest.kt: hit cap reached (500) while checking `id`",
-            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `subscriptions`",
-            "app/src/test/java/com/duckduckgo/app/browser/BrowserWebViewClientTest.kt: hit cap reached (500) while checking `testee`"
+            "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/RealScriptletUpdaterTest.kt: hit cap reached (500) while checking `repository`",
+            "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/segmentskip/SegmentSkipBinaryStoreTest.kt: hit cap reached (500) while checking `store`",
+            "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/segmentskip/SegmentSkipBinaryStoreTest.kt: hit cap reached (500) while checking `store`",
+            "app/src/androidTest/java/com/duckduckgo/app/browser/favicon/DuckDuckGoFaviconManagerTest.kt: hit cap reached (500) while checking `testee`",
+            "app/src/main/java/com/duckduckgo/app/browser/BrowserViewModel.kt: hit cap reached (500) while checking `TabEntity`",
+            "app/src/main/java/com/duckduckgo/app/onboarding/ui/OnboardingViewModel.kt: hit cap reached (500) while checking `NewUserOnboardingEvent`",
+            "app/src/test/java/com/duckduckgo/app/autocomplete/api/AutoCompleteApiTest.kt: hit cap reached (500) while checking `tabId`",
+            "app/src/test/java/com/duckduckgo/app/bookmarks/BookmarkTestUtils.kt: hit cap reached (500) while checking `id`",
+            "app/src/test/java/com/duckduckgo/app/bookmarks/model/SavedSitesRepositoryTest.kt: hit cap reached (500) while checking `repository`",
+            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `Command`",
+            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `testee`"
           ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 20,
-          "total": 20,
+          "passed": 18,
+          "total": 18,
           "failures": [],
           "notes": []
         },
         {
           "id": "I4_negative_control",
-          "passed": 39,
-          "total": 39,
+          "passed": 32,
+          "total": 32,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 56,
-          "total": 56,
+          "passed": 40,
+          "total": 40,
           "failures": [],
           "notes": []
         }
@@ -367,9 +577,9 @@
       "lenient_strict_divergence": 0
     },
     "seed": 0,
-    "sample_fingerprint": "dad14f1dfe8a0e4e",
-    "completion_fingerprint": "f6d31a0358230533",
-    "correctness_fingerprint": "ba248c28dd18739a",
+    "sample_fingerprint": "e2dbf4f9423f172f",
+    "completion_fingerprint": "12b797fe1c22a49a",
+    "correctness_fingerprint": "f58b95913c0d6adc",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

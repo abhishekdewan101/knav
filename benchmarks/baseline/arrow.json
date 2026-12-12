@@ -4,27 +4,27 @@
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/arrow",
     "modules": 37,
-    "files": 777,
-    "decls": 8231,
-    "binary_classes": 25746,
+    "files": 825,
+    "decls": 8329,
+    "binary_classes": 27264,
     "android_resources": 0,
-    "cold_index_ms": 1610.07,
-    "warm_index_ms": 207.55,
-    "rss_mb": 265.66,
+    "cold_index_ms": 1609.36,
+    "warm_index_ms": 186.17,
+    "rss_mb": 343.69,
     "resolution": {
-      "total_occurrences": 159106,
-      "resolved_total": 142583,
-      "resolution_pct": 89.62,
-      "workspace_hits": 32235,
-      "local_hits": 79670,
-      "binary_hits": 30678,
+      "total_occurrences": 159102,
+      "resolved_total": 142971,
+      "resolution_pct": 89.86,
+      "workspace_hits": 32376,
+      "local_hits": 79702,
+      "binary_hits": 30893,
       "android_res_hits": 0,
       "type_refs_total": 60721,
-      "type_refs_resolved": 59296,
+      "type_refs_resolved": 59311,
       "calls_total": 16260,
-      "calls_resolved": 14224,
+      "calls_resolved": 14256,
       "member_refs_total": 25306,
-      "member_refs_resolved": 18674,
+      "member_refs_resolved": 18939,
       "top_unresolved": [
         [
           "Arb",
@@ -67,19 +67,11 @@
           106
         ],
         [
-          "curried",
-          88
-        ],
-        [
           "this@parZip",
           88
         ],
         [
           "focus",
-          86
-        ],
-        [
-          "plus",
           86
         ],
         [
@@ -105,23 +97,31 @@
         [
           "shouldNotBeNull",
           67
+        ],
+        [
+          "fail",
+          60
+        ],
+        [
+          "map",
+          56
         ]
       ],
       "buckets": {
         "types": {
-          "total": 20899,
-          "resolved": 19474,
-          "pct": 93.18
+          "total": 20625,
+          "resolved": 19327,
+          "pct": 93.71
         },
         "calls": {
-          "total": 15042,
-          "resolved": 13006,
-          "pct": 86.46
+          "total": 15017,
+          "resolved": 13013,
+          "pct": 86.66
         },
         "members": {
           "total": 25306,
-          "resolved": 18674,
-          "pct": 73.79
+          "resolved": 18939,
+          "pct": 74.84
         },
         "named_args": {
           "total": 1183,
@@ -129,20 +129,20 @@
           "pct": 84.45
         },
         "refs": {
-          "total": 11890,
-          "resolved": 7600,
-          "pct": 63.92
+          "total": 11879,
+          "resolved": 7654,
+          "pct": 64.43
         },
         "imports": {
           "total": 5116,
-          "resolved": 3160,
-          "pct": 61.77
+          "resolved": 3175,
+          "pct": 62.06
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 84.47,
-        "bottleneck": 73.79,
+        "knav_score": 84.92,
+        "bottleneck": 74.84,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -154,11 +154,11 @@
       "dependency_unavailable": {
         "by_bucket": {
           "calls": 1257,
-          "imports": 1671,
-          "members": 4208,
+          "imports": 1656,
+          "members": 4207,
           "named_args": 1,
-          "refs": 3606,
-          "types": 1189
+          "refs": 3552,
+          "types": 1175
         },
         "top_missing_packages": [
           [
@@ -230,41 +230,237 @@
             56
           ],
           [
-            "org.jetbrains.kotlin.descriptors",
-            55
-          ],
-          [
             "com.fasterxml.jackson.module.kotlin",
             52
           ],
           [
             "org.jetbrains.kotlin.diagnostics",
             48
+          ],
+          [
+            "com.fasterxml.jackson.annotation",
+            47
           ]
         ]
       }
     },
+    "artifact_resolution": {
+      "declared": 94,
+      "resolved": 12,
+      "unresolved": [
+        "io.kotest:kotest-assertions-core:6.2.7",
+        "io.kotest:kotest-property:6.2.7",
+        "io.github.reactivecircus.cache4k:cache4k:0.14.0",
+        "org.jetbrains.kotlin-wrappers:kotlin-js:2026.11.5",
+        "tools.jackson.core:jackson-databind:3.3.0",
+        "com.fasterxml.jackson.core:jackson-annotations:2.23",
+        "tools.jackson.module:jackson-module-kotlin:3.3.0",
+        "com.fasterxml.jackson.module:jackson-module-kotlin:2.23.0",
+        "dev.forkhandles:result4k:4.0.0.0",
+        "com.squareup.retrofit2:retrofit:3.0.0",
+        "com.squareup.okhttp3:mockwebserver:5.5.1",
+        "com.squareup.retrofit2:converter-gson:3.0.0",
+        "com.squareup.retrofit2:converter-moshi:3.0.0",
+        "com.squareup.retrofit2:converter-kotlinx-serialization:3.0.0",
+        "com.squareup.moshi:moshi-kotlin:1.15.2",
+        "io.github.classgraph:classgraph:6.0.2",
+        "com.google.devtools.ksp:symbol-processing-api:2.3.14",
+        "dev.zacsweers.kctfork:core:0.15.0",
+        "com.google.devtools.ksp:symbol-processing:2.3.14",
+        "com.google.devtools.ksp:symbol-processing-aa-embeddable:2.3.14",
+        "dev.zacsweers.kctfork:ksp:0.15.0",
+        "org.jetbrains.kotlin:kotlin-test-annotations-common:2.5.0",
+        "org.jetbrains.kotlin:kotlin-test-junit5:2.5.0",
+        "io.ktor:ktor-server-core:3.6.2",
+        "io.ktor:ktor-server-content-negotiation:3.6.2",
+        "io.ktor:ktor-server-test-host:3.6.2",
+        "io.ktor:ktor-server-resources:3.6.2",
+        "io.arrow-kt:arrow-annotations",
+        "io.arrow-kt:arrow-annotations-jvm",
+        "io.arrow-kt:arrow-atomic",
+        "io.arrow-kt:arrow-atomic-jvm",
+        "io.arrow-kt:arrow-autoclose",
+        "io.arrow-kt:arrow-autoclose-jvm",
+        "io.arrow-kt:arrow-cache4k",
+        "io.arrow-kt:arrow-cache4k-jvm",
+        "io.arrow-kt:arrow-core",
+        "io.arrow-kt:arrow-core-jvm",
+        "io.arrow-kt:arrow-core-high-arity",
+        "io.arrow-kt:arrow-core-high-arity-jvm",
+        "io.arrow-kt:arrow-eval",
+        "io.arrow-kt:arrow-eval-jvm",
+        "io.arrow-kt:arrow-functions",
+        "io.arrow-kt:arrow-functions-jvm",
+        "io.arrow-kt:arrow-platform",
+        "io.arrow-kt:arrow-platform-jvm",
+        "io.arrow-kt:arrow-collectors",
+        "io.arrow-kt:arrow-collectors-jvm",
+        "io.arrow-kt:arrow-fx-coroutines",
+        "io.arrow-kt:arrow-fx-coroutines-jvm",
+        "io.arrow-kt:arrow-fx-stm",
+        "io.arrow-kt:arrow-fx-stm-jvm",
+        "io.arrow-kt:arrow-resilience",
+        "io.arrow-kt:arrow-resilience-jvm",
+        "io.arrow-kt:arrow-optics",
+        "io.arrow-kt:arrow-optics-jvm",
+        "io.arrow-kt:arrow-optics-compose",
+        "io.arrow-kt:arrow-optics-compose-jvm",
+        "io.arrow-kt:arrow-optics-reflect",
+        "io.arrow-kt:arrow-optics-ksp-plugin",
+        "io.arrow-kt:arrow-core-jackson",
+        "io.arrow-kt:arrow-core-jackson2",
+        "io.arrow-kt:arrow-core-retrofit",
+        "io.arrow-kt:arrow-core-serialization",
+        "io.arrow-kt:arrow-core-serialization-jvm",
+        "io.arrow-kt:arrow-resilience-ktor-client",
+        "io.arrow-kt:arrow-resilience-ktor-client-jvm",
+        "io.arrow-kt:arrow-core-result4k",
+        "io.arrow-kt:arrow-exception-utils",
+        "io.arrow-kt:suspendapp",
+        "io.arrow-kt:suspendapp-jvm",
+        "io.arrow-kt:suspendapp-ktor",
+        "io.arrow-kt:suspendapp-ktor-jvm",
+        "org.jetbrains.kotlin.multiplatform:org.jetbrains.kotlin.multiplatform.gradle.plugin:2.5.0",
+        "com.android.kotlin.multiplatform.library:com.android.kotlin.multiplatform.library.gradle.plugin:9.5.3",
+        "com.diffplug.spotless:spotless-plugin-gradle:8.12.0",
+        "ru.vyarus.animalsniffer:ru.vyarus.animalsniffer.gradle.plugin:2.0.1",
+        "org.jetbrains.kotlinx:kover-gradle-plugin:0.9.11",
+        "org.jetbrains.dokka:dokka-gradle-plugin:2.3.0",
+        "com.vanniktech.maven.publish.base:com.vanniktech.maven.publish.base.gradle.plugin:0.37.0",
+        "org.jetbrains.kotlin.library.api-watchdog:org.jetbrains.kotlin.library.api-watchdog.gradle.plugin:0.3.1",
+        "org.jetbrains.kotlin.compiler.plugin.devkit:version-resolution:0.2.0",
+        "org.jetbrains.kotlinx:kotlinx-knit:0.5.1"
+      ],
+      "roots": [
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1",
+          "declared": 94,
+          "resolved": 12,
+          "unresolved": [
+            "io.kotest:kotest-assertions-core:6.2.7",
+            "io.kotest:kotest-property:6.2.7",
+            "io.github.reactivecircus.cache4k:cache4k:0.14.0",
+            "org.jetbrains.kotlin-wrappers:kotlin-js:2026.11.5",
+            "tools.jackson.core:jackson-databind:3.3.0",
+            "com.fasterxml.jackson.core:jackson-annotations:2.23",
+            "tools.jackson.module:jackson-module-kotlin:3.3.0",
+            "com.fasterxml.jackson.module:jackson-module-kotlin:2.23.0",
+            "dev.forkhandles:result4k:4.0.0.0",
+            "com.squareup.retrofit2:retrofit:3.0.0",
+            "com.squareup.okhttp3:mockwebserver:5.5.1",
+            "com.squareup.retrofit2:converter-gson:3.0.0",
+            "com.squareup.retrofit2:converter-moshi:3.0.0",
+            "com.squareup.retrofit2:converter-kotlinx-serialization:3.0.0",
+            "com.squareup.moshi:moshi-kotlin:1.15.2",
+            "io.github.classgraph:classgraph:6.0.2",
+            "com.google.devtools.ksp:symbol-processing-api:2.3.14",
+            "dev.zacsweers.kctfork:core:0.15.0",
+            "com.google.devtools.ksp:symbol-processing:2.3.14",
+            "com.google.devtools.ksp:symbol-processing-aa-embeddable:2.3.14",
+            "dev.zacsweers.kctfork:ksp:0.15.0",
+            "org.jetbrains.kotlin:kotlin-test-annotations-common:2.5.0",
+            "org.jetbrains.kotlin:kotlin-test-junit5:2.5.0",
+            "io.ktor:ktor-server-core:3.6.2",
+            "io.ktor:ktor-server-content-negotiation:3.6.2",
+            "io.ktor:ktor-server-test-host:3.6.2",
+            "io.ktor:ktor-server-resources:3.6.2",
+            "io.arrow-kt:arrow-annotations",
+            "io.arrow-kt:arrow-annotations-jvm",
+            "io.arrow-kt:arrow-atomic",
+            "io.arrow-kt:arrow-atomic-jvm",
+            "io.arrow-kt:arrow-autoclose",
+            "io.arrow-kt:arrow-autoclose-jvm",
+            "io.arrow-kt:arrow-cache4k",
+            "io.arrow-kt:arrow-cache4k-jvm",
+            "io.arrow-kt:arrow-core",
+            "io.arrow-kt:arrow-core-jvm",
+            "io.arrow-kt:arrow-core-high-arity",
+            "io.arrow-kt:arrow-core-high-arity-jvm",
+            "io.arrow-kt:arrow-eval",
+            "io.arrow-kt:arrow-eval-jvm",
+            "io.arrow-kt:arrow-functions",
+            "io.arrow-kt:arrow-functions-jvm",
+            "io.arrow-kt:arrow-platform",
+            "io.arrow-kt:arrow-platform-jvm",
+            "io.arrow-kt:arrow-collectors",
+            "io.arrow-kt:arrow-collectors-jvm",
+            "io.arrow-kt:arrow-fx-coroutines",
+            "io.arrow-kt:arrow-fx-coroutines-jvm",
+            "io.arrow-kt:arrow-fx-stm",
+            "io.arrow-kt:arrow-fx-stm-jvm",
+            "io.arrow-kt:arrow-resilience",
+            "io.arrow-kt:arrow-resilience-jvm",
+            "io.arrow-kt:arrow-optics",
+            "io.arrow-kt:arrow-optics-jvm",
+            "io.arrow-kt:arrow-optics-compose",
+            "io.arrow-kt:arrow-optics-compose-jvm",
+            "io.arrow-kt:arrow-optics-reflect",
+            "io.arrow-kt:arrow-optics-ksp-plugin",
+            "io.arrow-kt:arrow-core-jackson",
+            "io.arrow-kt:arrow-core-jackson2",
+            "io.arrow-kt:arrow-core-retrofit",
+            "io.arrow-kt:arrow-core-serialization",
+            "io.arrow-kt:arrow-core-serialization-jvm",
+            "io.arrow-kt:arrow-resilience-ktor-client",
+            "io.arrow-kt:arrow-resilience-ktor-client-jvm",
+            "io.arrow-kt:arrow-core-result4k",
+            "io.arrow-kt:arrow-exception-utils",
+            "io.arrow-kt:suspendapp",
+            "io.arrow-kt:suspendapp-jvm",
+            "io.arrow-kt:suspendapp-ktor",
+            "io.arrow-kt:suspendapp-ktor-jvm",
+            "org.jetbrains.kotlin.multiplatform:org.jetbrains.kotlin.multiplatform.gradle.plugin:2.5.0",
+            "com.android.kotlin.multiplatform.library:com.android.kotlin.multiplatform.library.gradle.plugin:9.5.3",
+            "com.diffplug.spotless:spotless-plugin-gradle:8.12.0",
+            "ru.vyarus.animalsniffer:ru.vyarus.animalsniffer.gradle.plugin:2.0.1",
+            "org.jetbrains.kotlinx:kover-gradle-plugin:0.9.11",
+            "org.jetbrains.dokka:dokka-gradle-plugin:2.3.0",
+            "com.vanniktech.maven.publish.base:com.vanniktech.maven.publish.base.gradle.plugin:0.37.0",
+            "org.jetbrains.kotlin.library.api-watchdog:org.jetbrains.kotlin.library.api-watchdog.gradle.plugin:0.3.1",
+            "org.jetbrains.kotlin.compiler.plugin.devkit:version-resolution:0.2.0",
+            "org.jetbrains.kotlinx:kotlinx-knit:0.5.1"
+          ]
+        }
+      ],
+      "scanned_roots": [
+        {
+          "name": "android_sdk",
+          "path": "/Users/adewan/Library/Android/sdk"
+        },
+        {
+          "name": "jdk",
+          "path": "/opt/homebrew/Cellar/openjdk@17/17.0.21.1/libexec/openjdk.jdk/Contents/Home"
+        },
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1"
+        },
+        {
+          "name": "gradle_home",
+          "path": "/Users/adewan/.gradle"
+        }
+      ]
+    },
     "completion": {
       "queries": 400,
-      "top1_hits": 273,
-      "top5_hits": 294,
-      "any_hits": 294,
-      "top1_pct": 68.25,
-      "top5_pct": 73.5,
-      "any_pct": 73.5,
-      "mrr": 0.709,
+      "top1_hits": 281,
+      "top5_hits": 300,
+      "any_hits": 300,
+      "top1_pct": 70.25,
+      "top5_pct": 75.0,
+      "any_pct": 75.0,
+      "mrr": 0.726,
       "latency": {
         "count": 400,
-        "p50_ms": 0.33,
-        "p95_ms": 2.915,
-        "p99_ms": 6.17,
-        "max_ms": 6.541
+        "p50_ms": 0.429,
+        "p95_ms": 3.182,
+        "p99_ms": 6.38,
+        "max_ms": 6.814
       },
       "sample_misses": [
         "SimpleRef:new (prefix=n)",
         "MemberCall:holdsIn (prefix=hol)",
-        "Call:callsInPlace (prefix=cal)",
-        "Call:callsInPlace (prefix=cal)",
         "MemberCall:shouldNotBeNull (prefix=sho)",
         "MemberCall:int (prefix=i)",
         "MemberCall:forEach (prefix=for)",
@@ -275,50 +471,76 @@
         "MemberCall:int (prefix=i)",
         "MemberCall:getOrNull (prefix=get)",
         "MemberCall:either (prefix=eit)",
-        "MemberCall:forEach (prefix=for)"
+        "MemberCall:forEach (prefix=for)",
+        "SimpleRef:arrow (prefix=ar)",
+        "TypeRef:T7 (prefix=T)"
+      ],
+      "rank_histogram": [
+        281,
+        19,
+        0,
+        0,
+        0
+      ],
+      "sample_rank_misses": [
+        "TypeRef:Key (prefix=K, rank=2)",
+        "Call:runTest (prefix=run, rank=2)",
+        "Call:runTest (prefix=run, rank=2)",
+        "Call:runTest (prefix=run, rank=2)",
+        "Call:iorAccumulate (prefix=ior, rank=2)",
+        "Call:runTest (prefix=run, rank=2)",
+        "Call:add (prefix=a, rank=2)",
+        "SimpleRef:a11 (prefix=a, rank=2)",
+        "SimpleRef:a11 (prefix=a, rank=2)",
+        "SimpleRef:a9 (prefix=a, rank=2)",
+        "SimpleRef:a18 (prefix=a, rank=2)",
+        "SimpleRef:a10 (prefix=a, rank=2)",
+        "SimpleRef:fc (prefix=f, rank=2)",
+        "SimpleRef:faa (prefix=f, rank=2)",
+        "MemberCall:putAll (prefix=put, rank=2)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.048,
-      "p95_ms": 2.234,
-      "p99_ms": 2.44,
-      "max_ms": 3.014
+      "p50_ms": 0.05,
+      "p95_ms": 2.263,
+      "p99_ms": 2.477,
+      "max_ms": 12.217
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.199,
-      "p95_ms": 4.602,
-      "p99_ms": 15.135,
-      "max_ms": 184.676
+      "p50_ms": 0.244,
+      "p95_ms": 4.805,
+      "p99_ms": 12.183,
+      "max_ms": 201.362
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.044,
-      "p95_ms": 0.233,
-      "p99_ms": 1.678,
-      "max_ms": 3.058
+      "p50_ms": 0.043,
+      "p95_ms": 0.234,
+      "p99_ms": 0.535,
+      "max_ms": 3.99
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.241,
-      "p95_ms": 0.404,
-      "p99_ms": 0.444,
-      "max_ms": 0.446
+      "p50_ms": 0.205,
+      "p95_ms": 0.422,
+      "p99_ms": 0.53,
+      "max_ms": 0.56
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.017,
-      "p95_ms": 0.365,
-      "p99_ms": 0.374,
-      "max_ms": 0.404
+      "p50_ms": 0.022,
+      "p95_ms": 0.381,
+      "p99_ms": 0.388,
+      "max_ms": 0.432
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.86,
-      "p95_ms": 7.93,
-      "p99_ms": 10.597,
-      "max_ms": 12.147
+      "p50_ms": 0.6,
+      "p95_ms": 6.777,
+      "p99_ms": 9.189,
+      "max_ms": 10.9
     },
     "invariants": {
       "invariants": [
@@ -335,22 +557,23 @@
           "total": 60,
           "failures": [],
           "notes": [
-            "arrow-libs/core/arrow-atomic/src/commonMain/kotlin/arrow/atomic/AtomicLong.kt: hit cap reached (500) while checking `value`",
             "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Either`",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `value`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Ior`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Either`",
             "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Right`",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: hit cap reached (500) while checking `Either`",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: hit cap reached (500) while checking `Either`",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/NonEmptyList.kt: hit cap reached (500) while checking `NonEmptyList`",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/Builders.kt: hit cap reached (500) while checking `raise`",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/RaiseAccumulate.kt: hit cap reached (500) while checking `NonEmptyList`",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/context/Builders.kt: hit cap reached (500) while checking `NonEmptyList`",
-            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IorTest.kt: hit cap reached (500) while checking `Ior`",
-            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/EffectSpec.kt: hit cap reached (500) while checking `raise`",
-            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/IorAccumulateSpec.kt: hit cap reached (500) while checking `Ior`",
-            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/IorSpec.kt: hit cap reached (500) while checking `Ior`",
-            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/StructuredConcurrencySpec.kt: hit cap reached (500) while checking `ExitCase`",
-            "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-map-06.kt: hit cap reached (500) while checking `Ior`"
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Either`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Right`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: hit cap reached (500) while checking `Ior`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: hit cap reached (500) while checking `Right`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: hit cap reached (500) while checking `Ior`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IorTest.kt: hit cap reached (500) while checking `Right`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/MapKTest.kt: hit cap reached (500) while checking `Ior`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/IorAccumulateSpec.kt: hit cap reached (500) while checking `value`",
+            "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-nonemptylist-03.kt: hit cap reached (500) while checking `NonEmptyList`",
+            "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-raise-dsl-04.kt: hit cap reached (500) while checking `Either`",
+            "arrow-libs/core/arrow-exception-utils/src/jvmTest/kotlin/examples/example-nonfatal-01.kt: hit cap reached (500) while checking `Either`",
+            "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt: hit cap reached (500) while checking `arb`",
+            "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt: hit cap reached (500) while checking `arb`"
           ]
         },
         {
@@ -362,15 +585,15 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 28,
-          "total": 28,
+          "passed": 34,
+          "total": 34,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 12,
-          "total": 12,
+          "passed": 9,
+          "total": 9,
           "failures": [],
           "notes": []
         }
@@ -378,9 +601,9 @@
       "lenient_strict_divergence": 0
     },
     "seed": 0,
-    "sample_fingerprint": "06d6b8b3a660ce6b",
+    "sample_fingerprint": "82642d7f15e920fb",
     "completion_fingerprint": "98a8a9dc0c39227f",
-    "correctness_fingerprint": "979b8ed483b43fac",
+    "correctness_fingerprint": "c4b381bfa497a6ad",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }
