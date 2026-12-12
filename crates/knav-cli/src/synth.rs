@@ -1,10 +1,13 @@
 use anyhow::{bail, Result};
-use knav_index::{BuildOptions, WorkspaceIndex};
-use knav_resolve::{find_implementations, find_references, plan_rename, resolve_at, ResolvedTarget};
+use knav_index::{BuildOptions, DeclId, WorkspaceIndex};
+use knav_resolve::{
+    find_implementations, find_references, plan_rename, resolve_at, RenameEdit, ResolvedTarget,
+};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GroundTruthSuite {
     pub cases: Vec<GroundTruthCase>,
 }
@@ -12,6 +15,7 @@ pub struct GroundTruthSuite {
 /// Anchor-based ground-truth position. `text` is searched literally in the file;
 /// `occurrence` is 1-based, and `offset` is a byte offset into the matched text.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GroundTruthAnchor {
     pub text: String,
     #[serde(default = "default_occurrence")]
@@ -33,7 +37,7 @@ fn anchored(text: &str, occurrence: usize, offset: usize) -> Option<GroundTruthA
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind")]
+#[serde(tag = "kind", deny_unknown_fields)]
 pub enum GroundTruthCase {
     Definition {
         label: String,
@@ -85,6 +89,8 @@ pub enum GroundTruthCase {
         anchor: Option<GroundTruthAnchor>,
         new_name: String,
         min_edits: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_edits: Option<usize>,
     },
 }
 
@@ -363,7 +369,18 @@ class MainActivity {
 "#,
     )?;
 
-    // Emit ground-truth regression assertions for the generated repo
+    // Emit ground-truth regression assertions for the generated repo.
+    //
+    // Exact upper bounds are derived from the fixture layout, not recorded by running the
+    // resolver: every feature whose `core_idx` is 0 imports and uses core module 0's
+    // declarations, and every extra file in such a feature uses `entity.title` once. A
+    // resolver that leaked references from `Entity1.title` (or another entity) into
+    // `Entity0.title` would exceed these bounds instead of silently passing.
+    let core0_features = (0..feature_count).filter(|i| i % core_count == 0).count();
+    let entity_title_refs = 5 + core0_features * (1 + extra_files_per_module);
+    let entity_title_edits = 6 + core0_features * (1 + extra_files_per_module);
+    let formatted_title_refs = 2 * core0_features;
+    let formatted_title_edits = 1 + 2 * core0_features;
     let suite = GroundTruthSuite {
         cases: vec![
             GroundTruthCase::Definition {
@@ -443,8 +460,8 @@ class MainActivity {
                 line: None,
                 col: None,
                 anchor: anchored("makeEntity0(id =", 1, "makeEntity0(".len()),
-                expected_target_substring: "param:id".to_string(),
-                expected_param: None,
+                expected_target_substring: "makeEntity0.id".to_string(),
+                expected_param: Some("makeEntity0.id".to_string()),
             },
             GroundTruthCase::Definition {
                 label: "NamedArg on workspace constructor property".to_string(),
@@ -454,7 +471,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("EntityHost0(entity =", 1, "EntityHost0(".len()),
                 expected_target_substring: "EntityHost0.entity".to_string(),
-                expected_param: None,
+                expected_param: Some("EntityHost0.entity".to_string()),
             },
             GroundTruthCase::Definition {
                 label: "NamedArg on member extension parameter".to_string(),
@@ -463,8 +480,8 @@ class MainActivity {
                 line: None,
                 col: None,
                 anchor: anchored("host.withScore(score =", 1, "host.withScore(".len()),
-                expected_target_substring: "param:score".to_string(),
-                expected_param: None,
+                expected_target_substring: "withScore.score".to_string(),
+                expected_param: Some("withScore.score".to_string()),
             },
             GroundTruthCase::Definition {
                 label: "NamedArg on operator fun invoke parameter".to_string(),
@@ -473,8 +490,8 @@ class MainActivity {
                 line: None,
                 col: None,
                 anchor: anchored("factory(id =", 1, "factory(".len()),
-                expected_target_substring: "param:id".to_string(),
-                expected_param: None,
+                expected_target_substring: "invoke.id".to_string(),
+                expected_param: Some("invoke.id".to_string()),
             },
             GroundTruthCase::Definition {
                 label: "NamedArg on sealed data class constructor property".to_string(),
@@ -484,7 +501,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("Feat0UiState.Ready(item =", 1, "Feat0UiState.Ready(".len()),
                 expected_target_substring: "Ready.item".to_string(),
-                expected_param: None,
+                expected_param: Some("Ready.item".to_string()),
             },
             GroundTruthCase::Definition {
                 label: "NamedArg on binary stdlib member parameter".to_string(),
@@ -494,8 +511,9 @@ class MainActivity {
                 col: None,
                 anchor: anchored("heading.substring(startIndex =", 1, "heading.substring(".len()),
                 expected_target_substring: "substring".to_string(),
-                // `substring` also matches the function itself: pin the exact parameter.
-                expected_param: Some("startIndex".to_string()),
+                // `substring` also matches the function itself: pin the exact parameter
+                // and the callee it belongs to.
+                expected_param: Some("substring.startIndex".to_string()),
             },
             GroundTruthCase::Implementation {
                 label: "Interface -> concrete implementation".to_string(),
@@ -513,7 +531,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("title: String", 1, 0),
                 min_refs: 2,
-                max_refs: None,
+                max_refs: Some(entity_title_refs),
             },
             GroundTruthCase::References {
                 label: "Cross-module extension references on formattedTitle".to_string(),
@@ -523,7 +541,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("first.formattedTitle", 1, "first.".len()),
                 min_refs: 2,
-                max_refs: None,
+                max_refs: Some(formatted_title_refs),
             },
             GroundTruthCase::References {
                 label: "Java helper class references".to_string(),
@@ -532,7 +550,7 @@ class MainActivity {
                 col: None,
                 anchor: anchored("class JavaHelper0", 1, "class ".len()),
                 min_refs: 2,
-                max_refs: None,
+                max_refs: Some(formatted_title_refs),
             },
             GroundTruthCase::Rename {
                 label: "Cross-module rename on formattedTitle".to_string(),
@@ -542,6 +560,7 @@ class MainActivity {
                 anchor: anchored("formattedTitle", 1, 0),
                 new_name: "displayTitle".to_string(),
                 min_edits: 2,
+                max_edits: Some(formatted_title_edits),
             },
             GroundTruthCase::Rename {
                 label: "Cross-module rename on Entity0.title".to_string(),
@@ -551,6 +570,7 @@ class MainActivity {
                 anchor: anchored("title: String", 1, 0),
                 new_name: "heading".to_string(),
                 min_edits: 5,
+                max_edits: Some(entity_title_edits),
             },
         ],
     };
@@ -630,18 +650,103 @@ fn binary_member_declares_param(
     }
 }
 
-fn target_declares_param(idx: &WorkspaceIndex, target: &ResolvedTarget, param: &str) -> bool {
+fn target_declares_param(
+    idx: &WorkspaceIndex,
+    target: &ResolvedTarget,
+    expected: &str,
+    at_named_arg: bool,
+) -> bool {
+    // `expected` is either `param` or `owner.param`. The owner pins the callee so resolving
+    // the function itself can never satisfy a named-argument assertion.
+    let (owner, param) = match expected.rsplit_once('.') {
+        Some((owner, param)) => (Some(owner), param),
+        None => (None, expected),
+    };
     match target {
-        ResolvedTarget::NamedParam { param_name, .. } => param_name == param,
-        ResolvedTarget::WorkspaceDecl(did) => &*idx.decl(*did).name == param,
-        ResolvedTarget::BinarySymbol { fqn, member_name, ..} => idx
-            .binary
-            .lookup_fqn(fqn)
-            .map_or(false, |cls| {
-                binary_member_declares_param(cls, member_name.as_deref(), param)
-            }),
+        ResolvedTarget::NamedParam {
+            decl, param_name, ..
+        } => {
+            let callee = idx.decl(*decl);
+            param_name == param
+                && owner
+                    .map_or(true, |o| callee.name.contains(o) || callee.fqn.contains(o))
+        }
+        ResolvedTarget::WorkspaceDecl(did) => {
+            let decl = idx.decl(*did);
+            if &*decl.name != param {
+                return false;
+            }
+            owner.map_or(true, |o| {
+                decl.fqn.contains(o)
+                    || decl.parent_idx.map_or(false, |pidx| {
+                        idx.decl(DeclId {
+                            file: did.file,
+                            idx: pidx,
+                        })
+                        .fqn
+                        .contains(o)
+                    })
+            })
+        }
+        ResolvedTarget::BinarySymbol {
+            fqn,
+            member_name,
+            ..
+        } => {
+            // A cursor on the function resolves to the same BinarySymbol as a cursor on
+            // one of its named arguments: require the cursor to actually be a NamedArg.
+            at_named_arg
+                && owner.map_or(true, |o| {
+                    member_name.as_deref().map_or(false, |m| m.contains(o))
+                        || fqn.contains(o)
+                })
+                && idx.binary.lookup_fqn(fqn).map_or(false, |cls| {
+                    binary_member_declares_param(cls, member_name.as_deref(), param)
+                })
+        }
         _ => false,
     }
+}
+
+fn occurrence_at(
+    idx: &WorkspaceIndex,
+    fid: knav_index::FileId,
+    line: u32,
+    col: u32,
+) -> Option<&knav_syntax::IdentOccurrence> {
+    idx.file(fid)
+        .summary
+        .occurrences
+        .iter()
+        .find(|o| o.span.start_line == line && o.span.start_col == col)
+}
+
+/// Java call sites name the JVM accessor, not the Kotlin property.
+fn java_accessor_matches(new_text: &str, new_name: &str) -> bool {
+    let mut chars = new_name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let capitalized = format!("{}{}", first.to_uppercase(), chars.as_str());
+    new_text == format!("get{capitalized}")
+        || new_text == format!("is{capitalized}")
+        || new_text == format!("set{capitalized}")
+}
+
+/// Every rename edit must actually change the text and spell the requested new name
+/// (or the Java accessor derived from it). A no-op rename is a failure, not a pass.
+fn rename_edit_text_ok(edit: &RenameEdit, new_name: &str) -> bool {
+    if edit.file_rename.is_some() {
+        return edit.new_text == new_name;
+    }
+    let Ok(src) = std::fs::read_to_string(&edit.path) else {
+        return false;
+    };
+    let Some(old) = src.get(edit.span.start_byte as usize..edit.span.end_byte as usize) else {
+        return false;
+    };
+    old != edit.new_text
+        && (edit.new_text == new_name || java_accessor_matches(&edit.new_text, new_name))
 }
 
 pub fn verify_ground_truth(
@@ -651,6 +756,12 @@ pub fn verify_ground_truth(
 ) -> Result<(usize, usize)> {
     let raw = std::fs::read_to_string(suite_path)?;
     let suite: GroundTruthSuite = serde_json::from_str(&raw)?;
+    if suite.cases.is_empty() {
+        bail!(
+            "ground-truth suite `{}` has no cases: an empty suite verifies nothing",
+            suite_path.display()
+        );
+    }
     let idx = WorkspaceIndex::build(
         root,
         BuildOptions {
@@ -689,17 +800,19 @@ pub fn verify_ground_truth(
                 match resolve_at(&idx, fid, line, col) {
                     Some(target) => {
                         // Check the parameter before `desc` consumes the target.
-                        let param_ok = expected_param
-                            .as_deref()
-                            .map_or(true, |p| target_declares_param(&idx, &target, p));
+                        let at_named_arg = occurrence_at(&idx, fid, line, col)
+                            .map_or(false, |o| o.kind == knav_syntax::OccKind::NamedArg);
+                        let param_ok = expected_param.as_deref().map_or(true, |p| {
+                            target_declares_param(&idx, &target, p, at_named_arg)
+                        });
                         let desc = match target {
                             ResolvedTarget::WorkspaceDecl(did) => idx.decl(did).fqn.clone(),
                             ResolvedTarget::LocalVar { name, .. } => format!("local:{name}"),
                             ResolvedTarget::TypeParam { name, .. } => {
                                 format!("typeparam:{name}")
                             }
-                            ResolvedTarget::NamedParam { param_name, .. } => {
-                                format!("param:{param_name}")
+                            ResolvedTarget::NamedParam { decl, param_name, .. } => {
+                                format!("param:{}.{param_name}", idx.decl(decl).fqn)
                             }
                             ResolvedTarget::AndroidResource { entries, name, .. } => format!(
                                 "res:{name}@{}",
@@ -810,6 +923,7 @@ pub fn verify_ground_truth(
                 anchor,
                 new_name,
                 min_edits,
+                max_edits,
             } => {
                 let fpath = root.join(file);
                 let Some(fid) = idx.file_id_for_path(&fpath) else {
@@ -823,11 +937,26 @@ pub fn verify_ground_truth(
                         continue;
                     }
                 };
+                if occurrence_at(&idx, fid, line, col)
+                    .map_or(false, |o| &*o.name == new_name.as_str())
+                {
+                    failures.push(format!(
+                        "[FAIL] {label}: new_name `{new_name}` is unchanged from the old name"
+                    ));
+                    continue;
+                }
                 match plan_rename(&idx, fid, line, col, new_name) {
-                    Ok(edits) if edits.len() >= *min_edits => passed += 1,
+                    Ok(edits)
+                        if edits.len() >= *min_edits
+                            && max_edits.map_or(true, |m| edits.len() <= m)
+                            && edits.iter().all(|e| rename_edit_text_ok(e, new_name)) =>
+                    {
+                        passed += 1
+                    }
                     Ok(edits) => failures.push(format!(
-                        "[FAIL] {label}: got {} edits (expected >= {min_edits})",
-                        edits.len()
+                        "[FAIL] {label}: got {} edits (expected >= {min_edits}, max {max_edits:?}); texts {:?}",
+                        edits.len(),
+                        edits.iter().map(|e| e.new_text.as_str()).collect::<Vec<_>>()
                     )),
                     Err(e) => failures.push(format!("[FAIL] {label}: rename error: {e}")),
                 }
@@ -912,6 +1041,111 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // Requesting 2 modules is clamped to the minimum of 6: the caller must be told 6.
         assert_eq!(generate_synthetic_monorepo(dir.path(), 2, 0).unwrap(), 6);
+    }
+
+    /// #437: a typo like `max_ref` must be an error, not a silently dropped check.
+    #[test]
+    fn suite_json_rejects_unknown_fields() {
+        let err = serde_json::from_str::<GroundTruthSuite>(
+            r#"{"cases":[{"kind":"References","label":"x","file":"A.kt","min_refs":1,"max_ref":3}]}"#,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+        let err = serde_json::from_str::<GroundTruthSuite>(r#"{"cases":[],"typo":1}"#).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+    }
+
+    /// #437: an empty suite used to print PASSED (0/0) and exit 0.
+    #[test]
+    fn empty_suite_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let suite = dir.path().join("ground_truth.json");
+        std::fs::write(&suite, r#"{"cases":[]}"#).unwrap();
+        let err = verify_ground_truth(dir.path(), &suite, false).unwrap_err();
+        assert!(err.to_string().contains("no cases"), "{err}");
+    }
+
+    fn tiny_rename_workspace(dir: &Path, new_name: &str, max_edits: Option<usize>) -> std::path::PathBuf {
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("Foo.kt"),
+            "package tiny\n\nclass Foo {\n    val bar: Int = 1\n    fun use(): Int = bar\n}\n",
+        )
+        .unwrap();
+        let suite = dir.join("ground_truth.json");
+        let max = max_edits.map_or(String::new(), |m| format!(r#","max_edits":{m}"#));
+        std::fs::write(
+            &suite,
+            format!(
+                r#"{{"cases":[{{"kind":"Rename","label":"rename","file":"src/Foo.kt","anchor":{{"text":"bar: Int","offset":0}},"new_name":"{new_name}","min_edits":1{max}}}]}}"#
+            ),
+        )
+        .unwrap();
+        suite
+    }
+
+    /// #437: a Rename case with `new_name == old_name` used to report PASSED.
+    #[test]
+    fn no_op_rename_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let suite = tiny_rename_workspace(dir.path(), "bar", None);
+        let err = verify_ground_truth(dir.path(), &suite, false).unwrap_err();
+        assert!(err.to_string().contains("unchanged"), "{err}");
+    }
+
+    /// #437: an over-rename must fail the upper bound.
+    #[test]
+    fn rename_max_edits_is_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let suite = tiny_rename_workspace(dir.path(), "baz", Some(0));
+        let err = verify_ground_truth(dir.path(), &suite, false).unwrap_err();
+        assert!(err.to_string().contains("max Some(0)"), "{err}");
+    }
+
+    /// #437: edit contents are checked, so a no-op or wrong replacement is a failure.
+    #[test]
+    fn rename_edit_text_must_change_to_the_new_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Foo.kt");
+        std::fs::write(&path, "hello world").unwrap();
+        let edit = |new_text: &str| RenameEdit {
+            path: path.clone(),
+            span: knav_syntax::TextSpan {
+                start_byte: 0,
+                end_byte: 5,
+                start_line: 0,
+                start_col: 0,
+                end_line: 0,
+                end_col: 5,
+            },
+            new_text: new_text.to_string(),
+            file_rename: None,
+        };
+        assert!(!rename_edit_text_ok(&edit("hello"), "hello"));
+        assert!(!rename_edit_text_ok(&edit("wrong"), "greeting"));
+        assert!(rename_edit_text_ok(&edit("greeting"), "greeting"));
+        assert!(rename_edit_text_ok(&edit("getGreeting"), "greeting"));
+    }
+
+    /// #437: every generated References/Rename case must carry an upper bound.
+    #[test]
+    fn generated_suite_has_two_sided_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        generate_synthetic_monorepo(dir.path(), 6, 0).unwrap();
+        let raw = std::fs::read_to_string(dir.path().join("ground_truth.json")).unwrap();
+        let suite: GroundTruthSuite = serde_json::from_str(&raw).unwrap();
+        for case in &suite.cases {
+            match case {
+                GroundTruthCase::References { label, max_refs, .. } => {
+                    assert!(max_refs.is_some(), "References `{label}` has no max_refs")
+                }
+                GroundTruthCase::Rename { label, max_edits, .. } => {
+                    assert!(max_edits.is_some(), "Rename `{label}` has no max_edits")
+                }
+                _ => {}
+            }
+        }
     }
 
     /// #182: the scale fixture must exercise the `named_args` bucket, otherwise the bench

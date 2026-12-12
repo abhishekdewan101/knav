@@ -16,6 +16,12 @@ fn rss_label(rss_mb: Option<f64>) -> String {
     }
 }
 
+/// #437: `file_count` includes virtual Gradle/version-catalog files that are never parsed,
+/// so `cached + fresh` alone does not add up to it. Report the virtual remainder explicitly.
+fn virtual_file_count(file_count: usize, cache_hits: usize, parsed_fresh: usize) -> usize {
+    file_count.saturating_sub(cache_hits + parsed_fresh)
+}
+
 #[derive(Parser)]
 #[command(
     name = "knav",
@@ -197,12 +203,14 @@ fn main() -> Result<()> {
             )?;
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             let s = &idx.last_stats;
+            let virtual_files = virtual_file_count(s.file_count, s.cache_hits, s.parsed_fresh);
             println!(
-                "Indexed {} modules, {} files ({} cached, {} fresh), {} decls, {} occurrences, {} bin classes, {} xml resources in {:.1} ms (RSS: {})",
+                "Indexed {} modules, {} files ({} cached, {} fresh, {} virtual), {} decls, {} occurrences, {} bin classes, {} xml resources in {:.1} ms (RSS: {})",
                 s.module_count,
                 s.file_count,
                 s.cache_hits,
                 s.parsed_fresh,
+                virtual_files,
                 s.decl_count,
                 s.occurrence_count,
                 s.binary_class_count,
@@ -241,7 +249,7 @@ fn main() -> Result<()> {
                     stats.android_res_hits
                 );
                 println!(
-                    "  By kind: types={}/{}, calls={}/{}, members={}/{}",
+                    "  By kind (all occurrences, including locals): types={}/{}, calls={}/{}, members={}/{}",
                     stats.type_refs_resolved,
                     stats.type_refs_total,
                     stats.calls_resolved,
@@ -250,7 +258,7 @@ fn main() -> Result<()> {
                     stats.member_refs_total
                 );
                 println!(
-                    "  Buckets: types={:.2}% ({}/{}), calls={:.2}% ({}/{}), members={:.2}% ({}/{}), named_args={:.2}% ({}/{}), refs={:.2}% ({}/{}), imports={:.2}% ({}/{})",
+                    "  Buckets (scored, locals excluded): types={:.2}% ({}/{}), calls={:.2}% ({}/{}), members={:.2}% ({}/{}), named_args={:.2}% ({}/{}), refs={:.2}% ({}/{}), imports={:.2}% ({}/{})",
                     stats.buckets.types.pct,
                     stats.buckets.types.resolved,
                     stats.buckets.types.total,
@@ -541,6 +549,17 @@ mod tests {
 
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).expect("arguments should parse")
+    }
+
+    /// Regression for #437: the printed cached/fresh/virtual counters must add up.
+    #[test]
+    fn virtual_files_close_the_index_counter_gap() {
+        assert_eq!(virtual_file_count(351, 0, 349), 2);
+        assert_eq!(virtual_file_count(20, 19, 0), 1);
+        assert_eq!(virtual_file_count(5, 3, 2), 0);
+        assert_eq!(virtual_file_count(2, 3, 2), 0);
+        let (files, cached, fresh) = (351, 0, 349);
+        assert_eq!(cached + fresh + virtual_file_count(files, cached, fresh), files);
     }
 
     /// Regression for #74: `--stdio` must be accepted before AND after the subcommand,
