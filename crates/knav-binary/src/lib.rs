@@ -503,8 +503,10 @@ pub struct BinaryClass {
 #[derive(Debug, Deserialize)]
 struct CachedJarData {
     format_version: u32,
-    size: u64,
-    mtime_secs: u64,
+    stamp: JarStamp,
+    /// SHA-256 of the archive, only stored/consulted when `stamp` is not trustworthy
+    /// (non-Unix or coarse timestamps), following the `knav-index` #221 pattern.
+    content_hash: Option<[u8; 32]>,
     sources_jar: Option<PathBuf>,
     classes: Vec<BinaryClass>,
 }
@@ -513,13 +515,83 @@ struct CachedJarData {
 #[derive(Serialize)]
 struct CachedJarDataRef<'a> {
     format_version: u32,
-    size: u64,
-    mtime_secs: u64,
+    stamp: JarStamp,
+    content_hash: Option<[u8; 32]>,
     sources_jar: Option<&'a PathBuf>,
     classes: &'a [BinaryClass],
 }
 
-const CACHE_FORMAT_VERSION: u32 = 28;
+/// Stat stamp for a JAR/AAR. `ctime` cannot be set back by userspace, so a same-size
+/// rewrite inside one `mtime` tick is still detected without hashing the archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct JarStamp {
+    size: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    ctime_secs: u64,
+    ctime_nanos: u32,
+    inode: u64,
+}
+
+impl JarStamp {
+    fn is_trusted(&self) -> bool {
+        self.ctime_secs != 0
+            && self.inode != 0
+            && self.mtime_nanos != 0
+            && self.ctime_nanos != 0
+    }
+}
+
+fn jar_stamp(path: &Path) -> Option<JarStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let (mtime_secs, mtime_nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+        .unwrap_or((0, 0));
+    let (ctime_secs, ctime_nanos, inode) = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            (
+                meta.ctime().max(0) as u64,
+                meta.ctime_nsec().max(0) as u32,
+                meta.ino(),
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = &meta;
+            (0, 0, 0)
+        }
+    };
+    Some(JarStamp {
+        size: meta.len(),
+        mtime_secs,
+        mtime_nanos,
+        ctime_secs,
+        ctime_nanos,
+        inode,
+    })
+}
+
+fn hash_file(path: &Path) -> Option<[u8; 32]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(hasher.finalize().into())
+}
+
+const CACHE_FORMAT_VERSION: u32 = 29;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -1345,16 +1417,9 @@ fn load_or_index_jar(
     sources_jar: Option<&PathBuf>,
     jar_cache_dir: Option<&Path>,
 ) -> Vec<BinaryClass> {
-    let Ok(meta) = std::fs::metadata(jar_path) else {
+    let Some(stamp) = jar_stamp(jar_path) else {
         return Vec::new();
     };
-    let size = meta.len();
-    let mtime_secs = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
 
     let cache_file = jar_cache_dir.map(|d| {
         let mut h = Sha256::new();
@@ -1366,10 +1431,20 @@ fn load_or_index_jar(
     if let Some(ref cf) = cache_file {
         if let Ok(raw) = std::fs::read(cf) {
             if let Ok(cached) = postcard::from_bytes::<CachedJarData>(&raw) {
+                let stamp_matches = cached.stamp == stamp;
+                let fresh = stamp_matches
+                    && if stamp.is_trusted() {
+                        true
+                    } else {
+                        cached.content_hash.is_some()
+                            && cached.content_hash == hash_file(jar_path)
+                    };
                 if cached.format_version == CACHE_FORMAT_VERSION
-                    && cached.size == size
-                    && cached.mtime_secs == mtime_secs
+                    && fresh
                     && cached.sources_jar.as_ref() == sources_jar
+                    // An empty index is never authoritative: it is indistinguishable from a
+                    // previously failed archive read, so re-index instead of trusting it.
+                    && !cached.classes.is_empty()
                 {
                     return cached.classes;
                 }
@@ -1377,20 +1452,32 @@ fn load_or_index_jar(
         }
     }
 
-    let classes = index_jar_or_aar(jar_path);
+    let Some(classes) = index_jar_or_aar(jar_path) else {
+        // A failed archive read must never be cached as an authoritative empty index.
+        return Vec::new();
+    };
 
     if let Some(ref cf) = cache_file {
-        let data = CachedJarDataRef {
-            format_version: CACHE_FORMAT_VERSION,
-            size,
-            mtime_secs,
-            sources_jar,
-            classes: &classes,
-        };
-        if let Ok(encoded) = postcard::to_allocvec(&data) {
-            let tmp = cf.with_extension("bin.tmp");
-            if std::fs::write(&tmp, encoded).is_ok() {
-                let _ = std::fs::rename(&tmp, cf);
+        if !classes.is_empty() {
+            let content_hash = if stamp.is_trusted() {
+                None
+            } else {
+                hash_file(jar_path)
+            };
+            let data = CachedJarDataRef {
+                format_version: CACHE_FORMAT_VERSION,
+                stamp,
+                content_hash,
+                sources_jar,
+                classes: &classes,
+            };
+            if let Ok(encoded) = postcard::to_allocvec(&data) {
+                // Unique per process so two concurrent knav instances cannot clobber
+                // each other's partially written cache entry.
+                let tmp = cf.with_extension(format!("bin.{}.tmp", std::process::id()));
+                if std::fs::write(&tmp, encoded).is_ok() {
+                    let _ = std::fs::rename(&tmp, cf);
+                }
             }
         }
     }
@@ -1398,13 +1485,9 @@ fn load_or_index_jar(
     classes
 }
 
-fn index_jar_or_aar(path: &Path) -> Vec<BinaryClass> {
-    let Ok(file) = std::fs::File::open(path) else {
-        return Vec::new();
-    };
-    let Ok(mut archive) = ZipArchive::new(file) else {
-        return Vec::new();
-    };
+fn index_jar_or_aar(path: &Path) -> Option<Vec<BinaryClass>> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut archive = ZipArchive::new(file).ok()?;
 
     if path.extension().and_then(|e| e.to_str()) == Some("aar") {
         // AAR wraps `classes.jar` (and occasionally bundled `libs/*.jar`) inside the zip archive
@@ -1429,10 +1512,10 @@ fn index_jar_or_aar(path: &Path) -> Vec<BinaryClass> {
                 }
             }
         }
-        return all;
+        return Some(all);
     }
 
-    read_classes_from_zip(&mut archive)
+    Some(read_classes_from_zip(&mut archive))
 }
 
 fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> Vec<BinaryClass> {
@@ -4444,6 +4527,87 @@ mod tests {
             .find(|c| c.fqn == "com.example.Child")
             .expect("Child class must be indexed");
         assert_eq!(child.super_fqn.as_deref(), Some("java.util.Map.Entry"));
+    }
+
+    #[test]
+    fn jar_cache_invalidates_same_size_rewrite_with_restored_mtime() {
+        // #378: second-granularity mtime + size used to accept a stale cache entry.
+        use std::io::{Cursor, Write};
+        let tmp = tempfile::tempdir().unwrap();
+        let jar = tmp.path().join("lib.jar");
+        let cache = tmp.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let simple_class = |internal_name: &str| {
+            let mut class_bytes = Vec::new();
+            class_bytes.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+            class_bytes.extend_from_slice(&0u16.to_be_bytes());
+            class_bytes.extend_from_slice(&52u16.to_be_bytes());
+            class_bytes.extend_from_slice(&5u16.to_be_bytes()); // constant pool count
+            for (class_idx, utf8) in [(1u16, internal_name), (3, "java/lang/Object")] {
+                class_bytes.push(1); // Utf8
+                class_bytes.extend_from_slice(&(utf8.len() as u16).to_be_bytes());
+                class_bytes.extend_from_slice(utf8.as_bytes());
+                class_bytes.push(7); // Class
+                class_bytes.extend_from_slice(&class_idx.to_be_bytes());
+            }
+            class_bytes.extend_from_slice(&0x0021u16.to_be_bytes()); // public | super
+            class_bytes.extend_from_slice(&2u16.to_be_bytes()); // this_class
+            class_bytes.extend_from_slice(&4u16.to_be_bytes()); // super_class
+            class_bytes.extend_from_slice(&[0; 8]); // interfaces, fields, methods, attributes
+            class_bytes
+        };
+        let write_jar = |internal_name: &str| {
+            let class = simple_class(internal_name);
+            let mut zip_bytes = Vec::new();
+            {
+                let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+                let opts = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored);
+                zip.start_file(format!("{internal_name}.class"), opts)
+                    .unwrap();
+                zip.write_all(&class).unwrap();
+                zip.finish().unwrap();
+            }
+            std::fs::write(&jar, zip_bytes).unwrap();
+        };
+
+        write_jar("com/example/A");
+        let original_len = std::fs::metadata(&jar).unwrap().len();
+        let original_mtime = std::fs::metadata(&jar).unwrap().modified().unwrap();
+        assert_eq!(
+            load_or_index_jar(&jar, None, Some(&cache))[0].fqn,
+            "com.example.A"
+        );
+
+        write_jar("com/example/B");
+        assert_eq!(std::fs::metadata(&jar).unwrap().len(), original_len);
+        std::fs::File::options()
+            .write(true)
+            .open(&jar)
+            .unwrap()
+            .set_modified(original_mtime)
+            .unwrap();
+        assert_eq!(
+            load_or_index_jar(&jar, None, Some(&cache))[0].fqn,
+            "com.example.B",
+            "same size + restored second-granularity mtime must still invalidate"
+        );
+    }
+
+    #[test]
+    fn failed_jar_read_is_never_cached_as_authoritative_empty() {
+        // #378: caching the empty result of a failed archive read made the failure sticky.
+        let tmp = tempfile::tempdir().unwrap();
+        let jar = tmp.path().join("bad.jar");
+        let cache = tmp.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(&jar, b"not a zip archive").unwrap();
+        assert!(load_or_index_jar(&jar, None, Some(&cache)).is_empty());
+        assert_eq!(
+            std::fs::read_dir(&cache).unwrap().count(),
+            0,
+            "a failed index must not be persisted"
+        );
     }
 
     #[test]
