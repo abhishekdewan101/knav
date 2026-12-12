@@ -1,4 +1,6 @@
 use crate::model::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use tree_sitter::{Node, Parser};
 
 // CST recursion depth guard shared by the extractors. Deeply nested but legal source
@@ -61,6 +63,7 @@ pub fn parse_java(source: &str) -> ParsedFileSummary {
         switch_subject_hint: None,
         call_arg_type_hints: Vec::new(),
         labels: Vec::new(),
+        local_name_index: RefCell::new((0, HashMap::new())),
     };
     ctx.walk_node(tree.root_node(), None);
 
@@ -96,6 +99,11 @@ struct JavaCtx<'a> {
     call_arg_type_hints: Vec<(TextSpan, Vec<ArgTypeHint>)>,
     /// Java statement labels (`outer:`) and their uses in `break` / `continue` (#439).
     labels: Vec<LabelSummary>,
+    /// Lazily maintained `name -> local indices` index, so argument type hints never scan every
+    /// local in the file for each identifier argument (#440). The `usize` is how many locals
+    /// have been indexed so far; locals are appended during the walk, so the index is extended
+    /// on demand and always matches the current prefix of `locals`.
+    local_name_index: RefCell<(usize, HashMap<String, Vec<usize>>)>,
 }
 
 impl<'a> JavaCtx<'a> {
@@ -2248,8 +2256,24 @@ impl<'a> JavaCtx<'a> {
         match node.kind() {
             "string_literal" => ArgTypeHint::Type("String".to_string()),
             "decimal_integer_literal" | "hex_integer_literal" | "octal_integer_literal"
-            | "binary_integer_literal" => ArgTypeHint::Type("Int".to_string()),
+            | "binary_integer_literal" => {
+                // The grammar keeps the `l`/`L` suffix in the literal node.
+                let t = self.text(node);
+                if t.ends_with('l') || t.ends_with('L') {
+                    ArgTypeHint::Type("Long".to_string())
+                } else {
+                    ArgTypeHint::Type("Int".to_string())
+                }
+            }
             "decimal_floating_point_literal" => {
+                let t = self.text(node);
+                if t.ends_with('f') || t.ends_with('F') {
+                    ArgTypeHint::Type("Float".to_string())
+                } else {
+                    ArgTypeHint::Type("Double".to_string())
+                }
+            }
+            "hex_floating_point_literal" => {
                 let t = self.text(node);
                 if t.ends_with('f') || t.ends_with('F') {
                     ArgTypeHint::Type("Float".to_string())
@@ -2364,8 +2388,22 @@ impl<'a> JavaCtx<'a> {
         let name = self.text(node);
         let start = node.start_byte() as u32;
         let end = node.end_byte() as u32;
-        for lb in self.locals.iter().rev() {
-            if lb.name != name || lb.visible_from_byte > start {
+        // Extend the name index over locals appended since the last query, then only scan
+        // same-named candidates (innermost last), instead of every local in the file.
+        let mut cache = self.local_name_index.borrow_mut();
+        let (indexed, by_name) = &mut *cache;
+        while *indexed < self.locals.len() {
+            let i = *indexed;
+            let lb = &self.locals[i];
+            by_name.entry(lb.name.clone()).or_default().push(i);
+            *indexed += 1;
+        }
+        let Some(candidates) = by_name.get(name) else {
+            return ArgTypeHint::Unknown;
+        };
+        for &i in candidates.iter().rev() {
+            let lb = &self.locals[i];
+            if lb.visible_from_byte > start {
                 continue;
             }
             if lb.scope_span.start_byte > start || end > lb.scope_span.end_byte {

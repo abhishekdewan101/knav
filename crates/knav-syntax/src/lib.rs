@@ -1563,6 +1563,69 @@ record R(@JsonProperty("x") int a) {}
         );
     }
 
+    /// #440: integer literals with an `L` suffix are `long`, and hex floats keep their
+    /// Float/Double distinction.
+    #[test]
+    fn java_numeric_argument_hints_respect_suffixes() {
+        let src = r#"class A {
+    void f(long x) {}
+    void g() { f(10L); f(10); f(0x1.0p1); f(0x1.0p1f); }
+}
+"#;
+        let p = parse_java(src);
+        let hints: Vec<&ArgTypeHint> = p
+            .call_arg_type_hints
+            .iter()
+            .flat_map(|(_, hs)| hs.iter())
+            .collect();
+        assert!(
+            hints.contains(&&ArgTypeHint::Type("Long".to_string())),
+            "{hints:?}"
+        );
+        assert!(
+            hints.contains(&&ArgTypeHint::Type("Int".to_string())),
+            "{hints:?}"
+        );
+        assert!(
+            hints.contains(&&ArgTypeHint::Type("Double".to_string())),
+            "{hints:?}"
+        );
+        assert!(
+            hints.contains(&&ArgTypeHint::Type("Float".to_string())),
+            "{hints:?}"
+        );
+    }
+
+    /// #440: the local type hint must still pick the innermost shadowing declaration once
+    /// locals are bucketized by name.
+    #[test]
+    fn java_local_argument_hint_picks_the_innermost_shadowing_local() {
+        let src = r#"class A {
+    void f() {
+        String s = "";
+        { int s = 0; g(s); }
+        g(s);
+    }
+    void g(String x) {}
+    void g(int x) {}
+}
+"#;
+        let p = parse_java(src);
+        let hints: Vec<&ArgTypeHint> = p
+            .call_arg_type_hints
+            .iter()
+            .flat_map(|(_, hs)| hs.iter())
+            .collect();
+        assert!(
+            hints.contains(&&ArgTypeHint::Type("int".to_string())),
+            "{hints:?}"
+        );
+        assert!(
+            hints.contains(&&ArgTypeHint::Type("String".to_string())),
+            "{hints:?}"
+        );
+    }
+
     /// #394: nested records and member classes of interfaces are implicitly static (JLS), but
     /// they were marked `is_inner`, leaking outer type parameters into their scope. A local
     /// class declared in an instance method must stay inner.
