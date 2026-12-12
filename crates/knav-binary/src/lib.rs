@@ -508,6 +508,11 @@ struct CachedJarData {
     /// (non-Unix or coarse timestamps), following the `knav-index` #221 pattern.
     content_hash: Option<[u8; 32]>,
     sources_jar: Option<PathBuf>,
+    /// Value-class underlyings declared by this archive, exactly as the parser's pre-pass
+    /// collected them. Persisting them (rather than re-deriving from `classes`) keeps the map
+    /// assembled on a warm run identical to the one a cold run used: package-private helper
+    /// classes contribute underlyings but never become `BinaryClass` entries (#406).
+    underlyings: FxHashMap<String, String>,
     /// Fingerprint of the assembled workspace value-class map these classes were finalized
     /// against. Validated once after the map is assembled; a mismatch re-indexes the JAR (#406).
     value_classes_fingerprint: u64,
@@ -521,6 +526,7 @@ struct CachedJarDataRef<'a> {
     stamp: JarStamp,
     content_hash: Option<[u8; 32]>,
     sources_jar: Option<&'a PathBuf>,
+    underlyings: &'a FxHashMap<String, String>,
     value_classes_fingerprint: u64,
     classes: &'a [BinaryClass],
 }
@@ -595,7 +601,7 @@ fn hash_file(path: &Path) -> Option<[u8; 32]> {
     Some(hasher.finalize().into())
 }
 
-const CACHE_FORMAT_VERSION: u32 = 32;
+const CACHE_FORMAT_VERSION: u32 = 33;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -1477,6 +1483,7 @@ fn read_cached_jar(
     }
     Some(CachedJar {
         classes: cached.classes,
+        underlyings: cached.underlyings,
         value_classes_fingerprint: cached.value_classes_fingerprint,
     })
 }
@@ -1484,6 +1491,7 @@ fn read_cached_jar(
 /// Deserialized per-JAR cache entry plus the value-class fingerprint it was finalized with.
 struct CachedJar {
     classes: Vec<BinaryClass>,
+    underlyings: FxHashMap<String, String>,
     value_classes_fingerprint: u64,
 }
 
@@ -1533,6 +1541,7 @@ enum PreparedJar {
     /// and (when the stamp is untrusted) content hash.
     Cached {
         classes: Vec<BinaryClass>,
+        underlyings: FxHashMap<String, String>,
         stamp: JarStamp,
         cache_file: Option<PathBuf>,
         value_classes_fingerprint: u64,
@@ -1560,6 +1569,7 @@ fn prepare_jar(
         if let Some(cached) = read_cached_jar(cf, jar_path, sources_jar, stamp) {
             return PreparedJar::Cached {
                 classes: cached.classes,
+                underlyings: cached.underlyings,
                 stamp,
                 cache_file: Some(cf.clone()),
                 value_classes_fingerprint: cached.value_classes_fingerprint,
@@ -1583,12 +1593,8 @@ fn collect_prepared_underlyings(prepared: &[PreparedJar]) -> FxHashMap<String, S
     for p in prepared {
         match p {
             PreparedJar::Empty => {}
-            PreparedJar::Cached { classes, .. } => {
-                for cls in classes {
-                    if let Some(underlying) = &cls.value_class_underlying {
-                        map.insert(cls.fqn.clone(), underlying.to_string());
-                    }
-                }
+            PreparedJar::Cached { underlyings, .. } => {
+                map.extend(underlyings.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
             PreparedJar::Parsed { underlyings, .. } => {
                 map.extend(underlyings.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -1628,6 +1634,7 @@ fn finish_prepared_jar(
         PreparedJar::Empty => Vec::new(),
         PreparedJar::Cached {
             classes,
+            underlyings: _,
             stamp,
             cache_file,
             value_classes_fingerprint: cached_fingerprint,
@@ -1649,6 +1656,7 @@ fn finish_prepared_jar(
                     jar_path,
                     stamp,
                     sources_jar,
+                    &underlyings,
                     &classes,
                     value_classes_fingerprint,
                 );
@@ -1668,6 +1676,7 @@ fn finish_prepared_jar(
                     jar_path,
                     stamp,
                     sources_jar,
+                    &underlyings,
                     &classes,
                     value_classes_fingerprint,
                 );
@@ -1682,6 +1691,7 @@ fn write_cached_jar(
     jar_path: &Path,
     stamp: JarStamp,
     sources_jar: Option<&PathBuf>,
+    underlyings: &FxHashMap<String, String>,
     classes: &[BinaryClass],
     value_classes_fingerprint: u64,
 ) {
@@ -1699,6 +1709,7 @@ fn write_cached_jar(
         stamp,
         content_hash,
         sources_jar,
+        underlyings,
         value_classes_fingerprint,
         classes,
     };
@@ -6072,6 +6083,7 @@ mod source_and_stub_tests {
                     hash_file(&jar)
                 },
                 sources_jar: None,
+                underlyings: &FxHashMap::default(),
                 value_classes_fingerprint: value_classes_fingerprint(&FxHashMap::default()),
                 classes: &classes,
             };
@@ -6124,6 +6136,7 @@ mod source_and_stub_tests {
         }
 
         let build_class = |internal_name: &str,
+                           access: u16,
                            meta: &classfile::RawKotlinMetadata,
                            methods: &[(&str, &str)]|
          -> Vec<u8> {
@@ -6176,7 +6189,7 @@ mod source_and_stub_tests {
             for entry in &entries {
                 bytes.extend_from_slice(entry);
             }
-            bytes.extend_from_slice(&0x0021u16.to_be_bytes());
+            bytes.extend_from_slice(&access.to_be_bytes());
             bytes.extend_from_slice(&this_class.to_be_bytes());
             bytes.extend_from_slice(&super_class.to_be_bytes());
             bytes.extend_from_slice(&[0; 2]); // interfaces
@@ -6247,10 +6260,18 @@ mod source_and_stub_tests {
         let pad_jar = tmp.path().join("foundation-layout.jar");
         write_jar(
             &dp_jar,
-            &[(
-                "com/example/Dp.class",
-                build_class("com/example/Dp", &dp_meta, &[]),
-            )],
+            &[
+                (
+                    "com/example/Dp.class",
+                    build_class("com/example/Dp", 0x0021, &dp_meta, &[]),
+                ),
+                // Package-private value-class helper: its underlying feeds the workspace map
+                // but the class itself is never retained as a `BinaryClass` (#406).
+                (
+                    "com/example/HiddenDp.class",
+                    build_class("com/example/HiddenDp", 0x0000, &dp_meta, &[]),
+                ),
+            ],
         );
         write_jar(
             &pad_jar,
@@ -6258,6 +6279,7 @@ mod source_and_stub_tests {
                 "com/example/PadKt.class",
                 build_class(
                     "com/example/PadKt",
+                    0x0021,
                     &pad_meta,
                     &[("pad", "(F)V"), ("pad", "(Lcom/example/Foo;)V")],
                 ),
@@ -6281,6 +6303,16 @@ mod source_and_stub_tests {
         assert_eq!(&*params.types[0], "com.example.Dp");
 
         // A warm rebuild reuses the per-JAR caches and still shares the cross-JAR map.
+        let jars_dir = cache.join("jars");
+        let cache_files: Vec<PathBuf> = [&dp_jar, &pad_jar]
+            .iter()
+            .map(|j| jar_cache_path(j, Some(&jars_dir)).unwrap())
+            .collect();
+        let cached_mtimes: Vec<_> = cache_files
+            .iter()
+            .map(|cf| std::fs::metadata(cf).unwrap().modified().unwrap())
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(5));
         let idx = BinaryIndex::build(
             &[(dp_jar.clone(), None), (pad_jar.clone(), None)],
             Some(&cache),
@@ -6295,6 +6327,14 @@ mod source_and_stub_tests {
         let params = first_pad.params.as_ref().expect("pad params");
         assert_eq!(&*params.names[0], "dp");
         assert_eq!(&*params.types[0], "com.example.Dp");
+        for (cf, mtime) in cache_files.iter().zip(&cached_mtimes) {
+            assert_eq!(
+                &std::fs::metadata(cf).unwrap().modified().unwrap(),
+                mtime,
+                "the first warm run after a cold run must not re-finalize {}",
+                cf.display()
+            );
+        }
 
         // #406: a JAR cached before `Dp` was known must be re-finalized once the assembled
         // workspace map changes; trusting the per-JAR cache alone would keep the stale choice.
