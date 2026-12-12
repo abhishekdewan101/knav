@@ -258,6 +258,8 @@ impl TypeExpr {
             "List" | "MutableList" | "Set" | "MutableSet" | "Collection" | "Iterable"
             | "Sequence" | "Array" | "Flow" | "StateFlow" | "MutableStateFlow" | "SharedFlow"
             | "MutableSharedFlow" | "State" | "MutableState" | "LiveData" | "MutableLiveData"
+            | "IntState" | "LongState" | "FloatState" | "DoubleState" | "MutableIntState"
+            | "MutableLongState" | "MutableFloatState" | "MutableDoubleState"
             | "Result" | "Lazy" | "Optional" | "Channel" | "ReceiveChannel" | "Deferred"
             | "PagingData" => self.args.first().map(|a| TypeExpr::parse(strip_variance(a))),
             "Map" | "MutableMap" => self
@@ -924,7 +926,10 @@ pub fn infer_stdlib_step(recv: &TypeExpr, member: &str) -> Option<TypeExpr> {
         },
         "filter" | "filterNotNull" | "distinct" | "sortedBy" | "sortedByDescending" | "take"
         | "drop" | "reversed" | "toList" | "toMutableList" | "toSet" | "onEach" | "apply"
-        | "also" => Some(recv.clone()),
+        | "also"
+        // `map` is a stopgap pass-through: the element type is preserved instead of
+        // collapsing to the unbound lambda result parameter `R` (#442).
+        | "map" => Some(recv.clone()),
         "toString" => Some(TypeExpr::parse("String")),
         "size" | "length" | "count" | "hashCode" => Some(TypeExpr::parse("Int")),
         "isEmpty" | "isNotEmpty" | "contains" | "any" | "all" | "none" | "equals" => {
@@ -1150,6 +1155,18 @@ mod inference_regression_tests {
                 .unwrap()
                 .format(),
             "String"
+        );
+    }
+
+    /// #442.4: `map` keeps the element type instead of collapsing to the unbound result
+    /// parameter.
+    #[test]
+    fn map_keeps_element_type() {
+        assert_eq!(
+            infer_stdlib_step(&TypeExpr::parse("Flow<Boolean>"), "map")
+                .unwrap()
+                .format(),
+            "Flow<Boolean>"
         );
     }
 }

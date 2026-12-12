@@ -4189,9 +4189,6 @@ fn refine_generic_call_result(
     let _refine_guard = RefineGuard;
     let mut unbound = Vec::new();
     collect_simple_type_params(current, &mut unbound);
-    if unbound.is_empty() {
-        return None;
-    }
     let file = idx.file(file_id);
     // Innermost declaration containing `at_byte` gives the initializer's span boundary even when
     // the caller passes the *parent* of a top-level property (`enclosing == None`).
@@ -4253,8 +4250,38 @@ fn refine_generic_call_result(
                 if refined != *current {
                     return Some(refined);
                 }
+                // A bare constructor type (`ZD<Int>()`) has no argument slots yet: the
+                // explicit arguments bind the type's own parameters, so build the
+                // parameterized type instead of dropping them (#442).
+                if current.args.is_empty() {
+                    if let Some(ResolvedTarget::WorkspaceDecl(td)) =
+                        resolve_type_target_with_mode(idx, file_id, &current.base, enclosing, mode)
+                    {
+                        let d = idx.decl(td);
+                        if d.kind.is_type() && d.type_params.len() == mapping.len() {
+                            let args = d
+                                .type_params
+                                .iter()
+                                .filter_map(|tp| {
+                                    mapping
+                                        .iter()
+                                        .find(|(k, _)| k == tp)
+                                        .map(|(_, v)| v.clone())
+                                })
+                                .collect();
+                            return Some(TypeExpr {
+                                args,
+                                ..current.clone()
+                            });
+                        }
+                    }
+                }
             }
         }
+    }
+    // Without an unbound type parameter there is nothing left to refine from arguments.
+    if unbound.is_empty() {
+        return None;
     }
     let arg_count = callee_occ.arg_count? as usize;
     if arg_count == 0 {
@@ -5591,7 +5618,17 @@ fn infer_init_hint_type(
         InitExprHint::Delegated { inner } => {
             let inner_ty =
                 infer_init_hint_type(idx, file_id, inner, at_byte, enclosing, mode, depth + 1)?;
-            inner_ty.unwrap_element_type().or(Some(inner_ty))
+            if let Some(value) = inner_ty.unwrap_element_type() {
+                return Some(value);
+            }
+            // `by` on a user/third-party delegate (`class ZD<T> : ReadOnlyProperty<Any?, T>`)
+            // yields the delegate's `getValue` return type, not the delegate type itself (#442).
+            if let Some(value) =
+                delegate_value_type(idx, file_id, &inner_ty, Some(at_byte), enclosing, mode)
+            {
+                return Some(value);
+            }
+            Some(inner_ty)
         }
         InitExprHint::Chain {
             segments,
@@ -5815,6 +5852,39 @@ fn infer_init_hint_type(
             None
         }
         InitExprHint::LambdaReceiver { .. } => None,
+    }
+}
+
+/// Value type produced by a property delegate: the return type of `getValue` on the delegate
+/// type, with the delegate's type arguments substituted (`ZD<Int>` -> `Int`). Used by `by`
+/// when the delegate is not one of the standard containers (#442).
+fn delegate_value_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    delegate: &TypeExpr,
+    at_byte: Option<u32>,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+) -> Option<TypeExpr> {
+    match resolve_member_on_type_with_mode(
+        idx, file_id, delegate, "getValue", None, enclosing, mode, true, false,
+    )? {
+        ResolvedTarget::WorkspaceDecl(did) => {
+            let ret = idx.decl(did).return_type.as_deref()?;
+            Some(substitute_type_params(
+                idx, file_id, enclosing, at_byte, mode, delegate, did, ret,
+            ))
+        }
+        ResolvedTarget::BinarySymbol {
+            fqn,
+            member_name: Some(mname),
+            member_index,
+        } => {
+            let bcls = idx.binary.lookup_fqn(&fqn)?;
+            let bmem = binary_member_for_inference(idx, &fqn, &mname, member_index)?;
+            Some(substitute_binary_return_type(delegate, bcls, bmem))
+        }
+        _ => None,
     }
 }
 
@@ -13737,6 +13807,56 @@ fun use(i: Impl) {
             reads, 1,
             "one request over one file must read it once, got {reads}"
         );
+    }
+    /// #442.3: `by` on a user delegate yields `getValue`'s return type, with the delegate's
+    /// type arguments substituted.
+    #[test]
+    fn user_delegate_by_yields_get_value_return_type() {
+        let src = r#"package p
+
+interface ReadOnlyProperty<in T, out V> {
+    fun getValue(thisRef: T, property: Any?): V
+}
+
+class ZD<T> : ReadOnlyProperty<Any?, T> {
+    override fun getValue(thisRef: Any?, property: Any?): T = TODO()
+}
+
+fun probe() {
+    val x by ZD<Int>()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        assert_eq!(infer_local(&idx, fid, "x").format(), "Int");
+    }
+
+    /// #442.4: `Flow<T>.map { }` keeps the element type instead of collapsing to the
+    /// unbound lambda result parameter, so a following `collectAsStateWithLifecycle()` and
+    /// `by` unwrap still produce the value type.
+    #[test]
+    fn flow_map_keeps_element_type_through_state_unwrap() {
+        let src = r#"package p
+
+interface Flow<T>
+
+class State<T>(val value: T)
+
+fun <T> Flow<T>.collectAsStateWithLifecycle(): State<T> = TODO()
+
+fun <T, R> Flow<T>.map(transform: (T) -> R): Flow<R> = TODO()
+
+fun probe(f: Flow<Boolean>) {
+    val s by f.map { it }.collectAsStateWithLifecycle()
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        assert_eq!(infer_local(&idx, fid, "s").format(), "Boolean");
     }
     fn infer_local(idx: &WorkspaceIndex, fid: FileId, name: &str) -> TypeExpr {
         let lb = idx

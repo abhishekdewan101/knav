@@ -3647,7 +3647,7 @@ impl<'a> KtCtx<'a> {
         }
         if node.kind() == "call_expression" {
             if let Some(segs) = self.extract_chain_segments(node) {
-                if matches!(segs.last().map(|s| s.as_str()), Some("remember" | "lazy")) {
+                if matches!(segs.last().map(|s| s.as_str()), Some("remember" | "rememberSaveable" | "lazy")) {
                     if let Some(inner_hint) = self.extract_remember_body_hint(node) {
                         return Some(inner_hint);
                     }
@@ -3794,29 +3794,54 @@ impl<'a> KtCtx<'a> {
                         let mut sc = ch.walk();
                         for sub in ch.children(&mut sc) {
                             if sub.kind() == "type_arguments" {
-                                let mut out = Vec::new();
-                                let mut tc = sub.walk();
-                                for ty in sub.children(&mut tc) {
-                                    if is_code_node(ty) && ty.kind() != "<" && ty.kind() != ">" {
-                                        let text = self.text(ty).trim();
-                                        let text = text
-                                            .strip_prefix("out ")
-                                            .or_else(|| text.strip_prefix("in "))
-                                            .unwrap_or(text);
-                                        if !text.is_empty() && text != "," {
-                                            out.push(text.to_string());
-                                        }
-                                    }
-                                }
-                                return out;
+                                return self.type_arguments_text(sub);
                             }
                         }
+                    }
+                }
+                // Constructor type arguments (`ZD<Int>()`) live on the callee's type node,
+                // not in a call_suffix. They bind the class type parameters (#442).
+                let mut c = node.walk();
+                if let Some(first) = node.children(&mut c).find(|ch| is_code_node(*ch)) {
+                    if let Some(args) = self.find_type_arguments(first) {
+                        return self.type_arguments_text(args);
                     }
                 }
                 Vec::new()
             }
             _ => Vec::new(),
         }
+    }
+
+    fn find_type_arguments<'b>(&self, node: Node<'b>) -> Option<Node<'b>> {
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "type_arguments" {
+                return Some(ch);
+            }
+            if let Some(found) = self.find_type_arguments(ch) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn type_arguments_text(&self, node: Node) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut tc = node.walk();
+        for ty in node.children(&mut tc) {
+            if is_code_node(ty) && ty.kind() != "<" && ty.kind() != ">" {
+                let text = self.text(ty).trim();
+                let text = text
+                    .strip_prefix("out ")
+                    .or_else(|| text.strip_prefix("in "))
+                    .unwrap_or(text);
+                if !text.is_empty() && text != "," {
+                    out.push(text.to_string());
+                }
+            }
+        }
+        out
     }
 
     fn code_children<'b>(&self, node: Node<'b>) -> Vec<Node<'b>> {
@@ -3955,7 +3980,9 @@ impl<'a> KtCtx<'a> {
                                                 Some(
                                                     "mutableStateOf"
                                                         | "mutableIntStateOf"
+                                                        | "mutableLongStateOf"
                                                         | "mutableFloatStateOf"
+                                                        | "mutableDoubleStateOf"
                                                         | "derivedStateOf"
                                                 )
                                             ) {
@@ -3980,22 +4007,62 @@ impl<'a> KtCtx<'a> {
         None
     }
 
+    /// Last expression of a lambda literal body (`{ a; b }` -> `b`), used to type
+    /// lambda-taking stdlib calls like `derivedStateOf { ... }` (#442).
+    fn lambda_last_expression<'b>(&self, node: Node<'b>) -> Option<Node<'b>> {
+        let lambda = if node.kind() == "lambda_literal" {
+            node
+        } else {
+            let mut c = node.walk();
+            node.children(&mut c).find(|n| n.kind() == "lambda_literal")?
+        };
+        let mut c = lambda.walk();
+        for stmts in lambda.children(&mut c) {
+            if stmts.kind() == "statements" {
+                let mut sc = stmts.walk();
+                return stmts.children(&mut sc).filter(|s| is_code_node(*s)).last();
+            }
+        }
+        None
+    }
+
     fn first_arg_simple_type(&self, call_node: Node) -> Option<String> {
         let mut c = call_node.walk();
         for ch in call_node.children(&mut c) {
             if ch.kind() == "call_suffix" {
                 let mut sc = ch.walk();
                 for sub in ch.children(&mut sc) {
+                    // Trailing lambda argument (`derivedStateOf { ... }`).
+                    if matches!(sub.kind(), "lambda_literal" | "annotated_lambda") {
+                        if let Some(last) = self.lambda_last_expression(sub) {
+                            if let Some(t) = self.infer_simple_expr_type(last) {
+                                return Some(t);
+                            }
+                        }
+                        continue;
+                    }
                     if sub.kind() == "value_arguments" {
                         let mut ac = sub.walk();
                         for arg in sub.children(&mut ac) {
                             if arg.kind() == "value_argument" {
                                 let mut vc = arg.walk();
                                 for v in arg.children(&mut vc) {
-                                    if is_code_node(v) {
-                                        if let Some(t) = self.infer_simple_expr_type(v) {
-                                            return Some(t);
+                                    if !is_code_node(v) {
+                                        continue;
+                                    }
+                                    // `derivedStateOf { ... }` takes a lambda, so inspect the
+                                    // lambda body's last expression instead of the lambda
+                                    // literal itself (#442).
+                                    if matches!(v.kind(), "lambda_literal" | "annotated_lambda") {
+                                        if let Some(last) = self.lambda_last_expression(v) {
+                                            if let Some(t) = self.infer_simple_expr_type(last) {
+                                                return Some(t);
+                                            }
                                         }
+                                        continue;
+                                    }
+                                    if let Some(t) = self.infer_simple_expr_type(v) {
+                                        return Some(t);
                                     }
                                 }
                             }
@@ -4646,5 +4713,37 @@ fun probe() {
             )),
             "x must carry the initializer chain hint, got {hints:?}"
         );
+    }
+
+    /// #442.1/#442.2: `rememberSaveable`, primitive `mutable*StateOf` factories and the
+    /// lambda-taking `derivedStateOf` all unwrap to `State<T>`.
+    #[test]
+    fn remember_variants_and_primitive_state_factories_unwrap() {
+        let src = r#"package p
+val a by rememberSaveable { mutableStateOf(false) }
+val b by remember { mutableLongStateOf(0L) }
+val c by remember { derivedStateOf { 0 } }
+"#;
+        let p = parse_kotlin(src);
+        let hint = |name: &str| {
+            p.decls
+                .iter()
+                .find(|d| d.name == name)
+                .and_then(|d| d.init_hint.as_ref())
+                .unwrap_or_else(|| panic!("init hint for `{name}`"))
+        };
+        for (name, state) in [
+            ("a", "State<Boolean>"),
+            ("b", "State<Long>"),
+            ("c", "State<Int>"),
+        ] {
+            assert_eq!(
+                hint(name),
+                &InitExprHint::Delegated {
+                    inner: Box::new(InitExprHint::KnownType(state.to_string())),
+                },
+                "{name} must delegate to {state}"
+            );
+        }
     }
 }
