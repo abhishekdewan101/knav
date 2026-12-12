@@ -8,15 +8,15 @@
     "decls": 2969,
     "binary_classes": 21326,
     "android_resources": 199,
-    "cold_index_ms": 459.03,
-    "warm_index_ms": 138.7,
-    "rss_mb": 237.56,
+    "cold_index_ms": 473.23,
+    "warm_index_ms": 137.45,
+    "rss_mb": 241.45,
     "resolution": {
       "total_occurrences": 24621,
-      "resolved_total": 21757,
-      "resolution_pct": 88.37,
-      "workspace_hits": 6054,
-      "local_hits": 3809,
+      "resolved_total": 21767,
+      "resolution_pct": 88.41,
+      "workspace_hits": 6055,
+      "local_hits": 3818,
       "binary_hits": 11552,
       "android_res_hits": 342,
       "type_refs_total": 4570,
@@ -24,7 +24,7 @@
       "calls_total": 2422,
       "calls_resolved": 2203,
       "member_refs_total": 5319,
-      "member_refs_resolved": 4464,
+      "member_refs_resolved": 4465,
       "top_unresolved": [
         [
           "Timber",
@@ -120,8 +120,8 @@
         },
         "members": {
           "total": 5319,
-          "resolved": 4464,
-          "pct": 83.93
+          "resolved": 4465,
+          "pct": 83.94
         },
         "named_args": {
           "total": 1928,
@@ -129,9 +129,9 @@
           "pct": 84.85
         },
         "refs": {
-          "total": 3328,
+          "total": 3319,
           "resolved": 2917,
-          "pct": 87.65
+          "pct": 87.89
         },
         "imports": {
           "total": 3426,
@@ -142,7 +142,7 @@
       "score": {
         "score_version": 1,
         "knav_score": 86.78,
-        "bottleneck": 83.93,
+        "bottleneck": 83.94,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -479,19 +479,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 338,
+      "top1_hits": 343,
       "top5_hits": 350,
       "any_hits": 350,
-      "top1_pct": 84.5,
+      "top1_pct": 85.75,
       "top5_pct": 87.5,
       "any_pct": 87.5,
-      "mrr": 0.86,
+      "mrr": 0.866,
       "latency": {
         "count": 400,
-        "p50_ms": 0.24,
-        "p95_ms": 1.556,
-        "p99_ms": 3.005,
-        "max_ms": 9.336
+        "p50_ms": 0.236,
+        "p95_ms": 1.014,
+        "p99_ms": 1.506,
+        "max_ms": 2.139
       },
       "sample_misses": [
         "SimpleRef:typedElement (prefix=typ)",
@@ -511,8 +511,8 @@
         "MemberAccess:imageUrl (prefix=ima)"
       ],
       "rank_histogram": [
-        338,
-        12,
+        343,
+        7,
         0,
         0,
         0
@@ -520,59 +520,54 @@
       "sample_rank_misses": [
         "SimpleRef:Intent (prefix=Int, rank=2)",
         "SimpleRef:Intent (prefix=Int, rank=2)",
-        "SimpleRef:entries (prefix=ent, rank=2)",
-        "NamedArg:modifier = (prefix=mod, rank=2)",
         "MemberCall:addAll (prefix=add, rank=2)",
         "SimpleRef:Intent (prefix=Int, rank=2)",
         "SimpleRef:item (prefix=it, rank=2)",
-        "NamedArg:modifier = (prefix=mod, rank=2)",
         "SimpleRef:item (prefix=it, rank=2)",
-        "NamedArg:content = (prefix=con, rank=2)",
-        "SimpleRef:fabPlaceables (prefix=fab, rank=2)",
-        "SimpleRef:value (prefix=va, rank=2)"
+        "SimpleRef:fabPlaceables (prefix=fab, rank=2)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.176,
-      "p95_ms": 2.317,
-      "p99_ms": 2.961,
-      "max_ms": 3.237
+      "p50_ms": 0.183,
+      "p95_ms": 2.332,
+      "p99_ms": 3.247,
+      "max_ms": 3.507
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.16,
-      "p95_ms": 1.139,
-      "p99_ms": 3.514,
-      "max_ms": 4.067
+      "p50_ms": 0.181,
+      "p95_ms": 1.192,
+      "p99_ms": 2.469,
+      "max_ms": 3.464
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.025,
-      "p95_ms": 0.386,
+      "p50_ms": 0.032,
+      "p95_ms": 0.432,
       "p99_ms": 1.744,
-      "max_ms": 3.007
+      "max_ms": 3.035
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.138,
-      "p95_ms": 0.267,
-      "p99_ms": 0.323,
-      "max_ms": 0.371
+      "p50_ms": 0.133,
+      "p95_ms": 0.255,
+      "p99_ms": 0.291,
+      "max_ms": 0.364
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.015,
-      "p95_ms": 0.129,
-      "p99_ms": 0.146,
-      "max_ms": 0.181
+      "p95_ms": 0.136,
+      "p99_ms": 0.15,
+      "max_ms": 0.188
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.511,
-      "p95_ms": 2.891,
-      "p99_ms": 4.336,
-      "max_ms": 4.829
+      "p50_ms": 0.528,
+      "p95_ms": 2.942,
+      "p99_ms": 4.552,
+      "max_ms": 4.786
     },
     "invariants": {
       "invariants": [
@@ -580,6 +575,7 @@
           "id": "I1_strict_definition_roundtrip",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": []
         },
@@ -587,6 +583,7 @@
           "id": "I2_reference_completeness",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": []
         },
@@ -594,6 +591,7 @@
           "id": "I3_rename_contract",
           "passed": 20,
           "total": 20,
+          "covered": 20,
           "failures": [],
           "notes": []
         },
@@ -601,6 +599,7 @@
           "id": "I4_negative_control",
           "passed": 38,
           "total": 38,
+          "covered": 38,
           "failures": [],
           "notes": []
         },
@@ -608,6 +607,7 @@
           "id": "I5_utf16_position_roundtrip",
           "passed": 43,
           "total": 43,
+          "covered": 43,
           "failures": [],
           "notes": []
         }
@@ -617,7 +617,7 @@
     "seed": 0,
     "sample_fingerprint": "15477939e14851b9",
     "completion_fingerprint": "032fc5646e0332cf",
-    "correctness_fingerprint": "04fc73b4f79cf774",
+    "correctness_fingerprint": "68977e12de6cd2d6",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

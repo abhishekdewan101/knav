@@ -8,15 +8,15 @@
     "decls": 5519,
     "binary_classes": 29349,
     "android_resources": 23,
-    "cold_index_ms": 1611.88,
-    "warm_index_ms": 208.22,
-    "rss_mb": 324.53,
+    "cold_index_ms": 1641.82,
+    "warm_index_ms": 210.49,
+    "rss_mb": 336.06,
     "resolution": {
       "total_occurrences": 64585,
-      "resolved_total": 49876,
-      "resolution_pct": 77.23,
+      "resolved_total": 49887,
+      "resolution_pct": 77.24,
       "workspace_hits": 20516,
-      "local_hits": 12594,
+      "local_hits": 12605,
       "binary_hits": 16713,
       "android_res_hits": 53,
       "type_refs_total": 10098,
@@ -129,9 +129,9 @@
           "pct": 71.39
         },
         "refs": {
-          "total": 9230,
+          "total": 9219,
           "resolved": 6808,
-          "pct": 73.76
+          "pct": 73.85
         },
         "imports": {
           "total": 5745,
@@ -395,19 +395,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 302,
+      "top1_hits": 304,
       "top5_hits": 306,
       "any_hits": 306,
-      "top1_pct": 75.5,
+      "top1_pct": 76.0,
       "top5_pct": 76.5,
       "any_pct": 76.5,
-      "mrr": 0.76,
+      "mrr": 0.763,
       "latency": {
         "count": 400,
-        "p50_ms": 0.254,
-        "p95_ms": 0.742,
-        "p99_ms": 1.686,
-        "max_ms": 5.259
+        "p50_ms": 0.25,
+        "p95_ms": 0.629,
+        "p99_ms": 1.164,
+        "max_ms": 2.316
       },
       "sample_misses": [
         "MemberAccess:hostIsLinux (prefix=hos)",
@@ -427,60 +427,58 @@
         "SimpleRef:name (prefix=na)"
       ],
       "rank_histogram": [
-        302,
-        4,
+        304,
+        2,
         0,
         0,
         0
       ],
       "sample_rank_misses": [
         "Call:IntermediateType (prefix=Int, rank=2)",
-        "NamedArg:newList = (prefix=new, rank=2)",
-        "NamedArg:callback = (prefix=cal, rank=2)",
         "TypeRef:IntArray (prefix=Int, rank=2)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.019,
-      "p95_ms": 1.202,
-      "p99_ms": 2.822,
-      "max_ms": 12.179
+      "p50_ms": 0.018,
+      "p95_ms": 1.21,
+      "p99_ms": 3.124,
+      "max_ms": 12.422
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.181,
-      "p95_ms": 1.924,
-      "p99_ms": 4.333,
-      "max_ms": 8.147
+      "p50_ms": 0.183,
+      "p95_ms": 1.927,
+      "p99_ms": 3.968,
+      "max_ms": 5.127
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.019,
-      "p95_ms": 0.342,
-      "p99_ms": 0.879,
-      "max_ms": 1.172
+      "p50_ms": 0.017,
+      "p95_ms": 0.347,
+      "p99_ms": 0.884,
+      "max_ms": 1.142
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.155,
-      "p95_ms": 0.289,
-      "p99_ms": 0.39,
-      "max_ms": 0.546
+      "p50_ms": 0.153,
+      "p95_ms": 0.291,
+      "p99_ms": 0.386,
+      "max_ms": 0.495
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.011,
-      "p95_ms": 0.044,
-      "p99_ms": 0.064,
-      "max_ms": 0.068
+      "p95_ms": 0.045,
+      "p99_ms": 0.062,
+      "max_ms": 0.069
     },
     "incremental_edit": {
       "count": 100,
       "p50_ms": 0.268,
-      "p95_ms": 0.816,
-      "p99_ms": 1.783,
-      "max_ms": 4.295
+      "p95_ms": 0.82,
+      "p99_ms": 1.83,
+      "max_ms": 4.385
     },
     "invariants": {
       "invariants": [
@@ -488,6 +486,7 @@
           "id": "I1_strict_definition_roundtrip",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": []
         },
@@ -495,13 +494,15 @@
           "id": "I2_reference_completeness",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": []
         },
         {
           "id": "I3_rename_contract",
-          "passed": 18,
-          "total": 18,
+          "passed": 20,
+          "total": 20,
+          "covered": 20,
           "failures": [],
           "notes": []
         },
@@ -509,6 +510,7 @@
           "id": "I4_negative_control",
           "passed": 62,
           "total": 62,
+          "covered": 62,
           "failures": [],
           "notes": []
         },
@@ -516,6 +518,7 @@
           "id": "I5_utf16_position_roundtrip",
           "passed": 3,
           "total": 3,
+          "covered": 3,
           "failures": [],
           "notes": []
         }
@@ -525,7 +528,7 @@
     "seed": 0,
     "sample_fingerprint": "5a8b2724e6166f2d",
     "completion_fingerprint": "8fbf8d6ad0ce4d08",
-    "correctness_fingerprint": "360beec7ba452e0f",
+    "correctness_fingerprint": "fe8248d1d4169126",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

@@ -8,9 +8,9 @@
     "decls": 129935,
     "binary_classes": 22348,
     "android_resources": 75726,
-    "cold_index_ms": 3062.63,
-    "warm_index_ms": 1184.42,
-    "rss_mb": 1160.28,
+    "cold_index_ms": 3054.42,
+    "warm_index_ms": 1198.39,
+    "rss_mb": 1260.97,
     "resolution": {
       "total_occurrences": 1384403,
       "resolved_total": 1240509,
@@ -444,10 +444,10 @@
       "mrr": 0.9,
       "latency": {
         "count": 400,
-        "p50_ms": 3.252,
-        "p95_ms": 9.236,
-        "p99_ms": 12.508,
-        "max_ms": 14.283
+        "p50_ms": 3.03,
+        "p95_ms": 8.475,
+        "p99_ms": 12.026,
+        "max_ms": 13.47
       },
       "sample_misses": [
         "MemberAccess:privatePlayerMode (prefix=pri)",
@@ -484,45 +484,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.114,
-      "p95_ms": 1.562,
-      "p99_ms": 2.872,
-      "max_ms": 8.886
+      "p50_ms": 0.117,
+      "p95_ms": 1.574,
+      "p99_ms": 2.962,
+      "max_ms": 9.208
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.332,
-      "p95_ms": 7.418,
-      "p99_ms": 30.765,
-      "max_ms": 67.615
+      "p50_ms": 0.364,
+      "p95_ms": 7.759,
+      "p99_ms": 32.752,
+      "max_ms": 74.006
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.046,
-      "p95_ms": 0.785,
-      "p99_ms": 2.788,
-      "max_ms": 8.579
+      "p50_ms": 0.051,
+      "p95_ms": 0.802,
+      "p99_ms": 2.828,
+      "max_ms": 8.539
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.893,
-      "p95_ms": 2.32,
-      "p99_ms": 2.611,
-      "max_ms": 2.968
+      "p50_ms": 0.891,
+      "p95_ms": 2.331,
+      "p99_ms": 2.637,
+      "max_ms": 2.684
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.017,
-      "p95_ms": 0.094,
-      "p99_ms": 0.189,
-      "max_ms": 0.315
+      "p95_ms": 0.104,
+      "p99_ms": 0.18,
+      "max_ms": 0.312
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.413,
-      "p95_ms": 1.726,
-      "p99_ms": 3.702,
-      "max_ms": 4.217
+      "p50_ms": 0.412,
+      "p95_ms": 1.702,
+      "p99_ms": 3.694,
+      "max_ms": 4.233
     },
     "invariants": {
       "invariants": [
@@ -530,6 +530,7 @@
           "id": "I1_strict_definition_roundtrip",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": []
         },
@@ -537,25 +538,21 @@
           "id": "I2_reference_completeness",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": [
-            "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/RealScriptletUpdaterTest.kt: hit cap reached (500) while checking `repository`",
             "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/segmentskip/SegmentSkipBinaryStoreTest.kt: hit cap reached (500) while checking `store`",
-            "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/segmentskip/SegmentSkipBinaryStoreTest.kt: hit cap reached (500) while checking `store`",
-            "app/src/androidTest/java/com/duckduckgo/app/browser/favicon/DuckDuckGoFaviconManagerTest.kt: hit cap reached (500) while checking `testee`",
-            "app/src/main/java/com/duckduckgo/app/browser/BrowserViewModel.kt: hit cap reached (500) while checking `TabEntity`",
             "app/src/main/java/com/duckduckgo/app/onboarding/ui/OnboardingViewModel.kt: hit cap reached (500) while checking `NewUserOnboardingEvent`",
-            "app/src/test/java/com/duckduckgo/app/autocomplete/api/AutoCompleteApiTest.kt: hit cap reached (500) while checking `tabId`",
             "app/src/test/java/com/duckduckgo/app/bookmarks/BookmarkTestUtils.kt: hit cap reached (500) while checking `id`",
-            "app/src/test/java/com/duckduckgo/app/bookmarks/model/SavedSitesRepositoryTest.kt: hit cap reached (500) while checking `repository`",
-            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `Command`",
-            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `testee`"
+            "app/src/test/java/com/duckduckgo/app/browser/applinks/DuckDuckGoAppLinksHandlerTest.kt: hit cap reached (500) while checking `testee`",
+            "app/src/test/java/com/duckduckgo/app/browser/newtab/NewTabPageViewModelTest.kt: hit cap reached (500) while checking `testee`"
           ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 18,
-          "total": 18,
+          "passed": 20,
+          "total": 20,
+          "covered": 20,
           "failures": [],
           "notes": []
         },
@@ -563,6 +560,7 @@
           "id": "I4_negative_control",
           "passed": 32,
           "total": 32,
+          "covered": 32,
           "failures": [],
           "notes": []
         },
@@ -570,6 +568,7 @@
           "id": "I5_utf16_position_roundtrip",
           "passed": 40,
           "total": 40,
+          "covered": 40,
           "failures": [],
           "notes": []
         }
@@ -579,7 +578,7 @@
     "seed": 0,
     "sample_fingerprint": "e2dbf4f9423f172f",
     "completion_fingerprint": "12b797fe1c22a49a",
-    "correctness_fingerprint": "f58b95913c0d6adc",
+    "correctness_fingerprint": "34214a4585f0421e",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

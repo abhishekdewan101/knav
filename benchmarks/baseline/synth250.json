@@ -8,9 +8,9 @@
     "decls": 4370,
     "binary_classes": 14227,
     "android_resources": 249,
-    "cold_index_ms": 527.26,
-    "warm_index_ms": 239.64,
-    "rss_mb": 181.67,
+    "cold_index_ms": 515.42,
+    "warm_index_ms": 240.85,
+    "rss_mb": 187.17,
     "resolution": {
       "total_occurrences": 22215,
       "resolved_total": 22215,
@@ -109,19 +109,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 390,
+      "top1_hits": 394,
       "top5_hits": 394,
       "any_hits": 394,
-      "top1_pct": 97.5,
+      "top1_pct": 98.5,
       "top5_pct": 98.5,
       "any_pct": 98.5,
-      "mrr": 0.98,
+      "mrr": 0.985,
       "latency": {
         "count": 400,
-        "p50_ms": 0.162,
-        "p95_ms": 0.341,
-        "p99_ms": 0.431,
-        "max_ms": 0.716
+        "p50_ms": 0.153,
+        "p95_ms": 0.342,
+        "p99_ms": 0.41,
+        "max_ms": 0.625
       },
       "sample_misses": [
         "MemberCall:toString (prefix=toS)",
@@ -132,60 +132,55 @@
         "MemberCall:toString (prefix=toS)"
       ],
       "rank_histogram": [
-        390,
-        4,
+        394,
+        0,
         0,
         0,
         0
       ],
-      "sample_rank_misses": [
-        "NamedArg:score = (prefix=sc, rank=2)",
-        "NamedArg:title = (prefix=ti, rank=2)",
-        "NamedArg:title = (prefix=ti, rank=2)",
-        "NamedArg:score = (prefix=sc, rank=2)"
-      ]
+      "sample_rank_misses": []
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.003,
-      "p95_ms": 0.097,
-      "p99_ms": 1.411,
-      "max_ms": 1.425
+      "p50_ms": 0.004,
+      "p95_ms": 0.098,
+      "p99_ms": 1.376,
+      "max_ms": 1.453
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.059,
-      "p95_ms": 0.554,
-      "p99_ms": 0.994,
-      "max_ms": 1.05
+      "p50_ms": 0.053,
+      "p95_ms": 0.958,
+      "p99_ms": 1.021,
+      "max_ms": 1.578
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.003,
-      "p95_ms": 0.029,
-      "p99_ms": 0.036,
-      "max_ms": 0.04
+      "p95_ms": 0.035,
+      "p99_ms": 0.041,
+      "max_ms": 0.047
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.065,
-      "p95_ms": 0.08,
-      "p99_ms": 0.116,
+      "p50_ms": 0.064,
+      "p95_ms": 0.079,
+      "p99_ms": 0.111,
       "max_ms": 0.12
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.002,
       "p95_ms": 0.008,
-      "p99_ms": 0.01,
-      "max_ms": 0.012
+      "p99_ms": 0.011,
+      "max_ms": 0.013
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.107,
-      "p95_ms": 0.261,
-      "p99_ms": 0.273,
-      "max_ms": 0.318
+      "p50_ms": 0.104,
+      "p95_ms": 0.254,
+      "p99_ms": 0.264,
+      "max_ms": 0.322
     },
     "invariants": {
       "invariants": [
@@ -193,6 +188,7 @@
           "id": "I1_strict_definition_roundtrip",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": []
         },
@@ -200,6 +196,7 @@
           "id": "I2_reference_completeness",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": []
         },
@@ -207,6 +204,7 @@
           "id": "I3_rename_contract",
           "passed": 20,
           "total": 20,
+          "covered": 20,
           "failures": [],
           "notes": []
         },
@@ -214,6 +212,7 @@
           "id": "I4_negative_control",
           "passed": 0,
           "total": 0,
+          "covered": 0,
           "failures": [],
           "notes": []
         },
@@ -221,6 +220,7 @@
           "id": "I5_utf16_position_roundtrip",
           "passed": 0,
           "total": 0,
+          "covered": 0,
           "failures": [],
           "notes": []
         }
@@ -230,7 +230,7 @@
     "seed": 0,
     "sample_fingerprint": "57685042b44e79c6",
     "completion_fingerprint": "b89b1eb6a98afe7f",
-    "correctness_fingerprint": "1232faf7e839bd94",
+    "correctness_fingerprint": "f05fb9f6eb5ade3f",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

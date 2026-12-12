@@ -8,23 +8,23 @@
     "decls": 13670,
     "binary_classes": 31068,
     "android_resources": 7,
-    "cold_index_ms": 1632.67,
-    "warm_index_ms": 196.64,
-    "rss_mb": 401.02,
+    "cold_index_ms": 1704.63,
+    "warm_index_ms": 203.77,
+    "rss_mb": 411.33,
     "resolution": {
       "total_occurrences": 170415,
-      "resolved_total": 148701,
-      "resolution_pct": 87.26,
-      "workspace_hits": 83804,
-      "local_hits": 27776,
-      "binary_hits": 37121,
+      "resolved_total": 148907,
+      "resolution_pct": 87.38,
+      "workspace_hits": 83805,
+      "local_hits": 27980,
+      "binary_hits": 37122,
       "android_res_hits": 0,
       "type_refs_total": 21572,
       "type_refs_resolved": 18235,
       "calls_total": 22604,
       "calls_resolved": 15575,
       "member_refs_total": 57461,
-      "member_refs_resolved": 48351,
+      "member_refs_resolved": 48353,
       "top_unresolved": [
         [
           "assertThat",
@@ -61,10 +61,6 @@
         [
           "RegisterExtension",
           210
-        ],
-        [
-          "i",
-          168
         ],
         [
           "message",
@@ -105,6 +101,10 @@
         [
           "addHeader",
           92
+        ],
+        [
+          "AfterEach",
+          86
         ]
       ],
       "buckets": {
@@ -120,8 +120,8 @@
         },
         "members": {
           "total": 57454,
-          "resolved": 48344,
-          "pct": 84.14
+          "resolved": 48346,
+          "pct": 84.15
         },
         "named_args": {
           "total": 4738,
@@ -129,9 +129,9 @@
           "pct": 99.16
         },
         "refs": {
-          "total": 27400,
+          "total": 27196,
           "resolved": 26907,
-          "pct": 98.2
+          "pct": 98.94
         },
         "imports": {
           "total": 9111,
@@ -417,19 +417,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 354,
+      "top1_hits": 356,
       "top5_hits": 357,
       "any_hits": 357,
-      "top1_pct": 88.5,
+      "top1_pct": 89.0,
       "top5_pct": 89.25,
       "any_pct": 89.25,
-      "mrr": 0.888,
+      "mrr": 0.891,
       "latency": {
         "count": 400,
-        "p50_ms": 0.358,
-        "p95_ms": 0.899,
-        "p99_ms": 1.361,
-        "max_ms": 3.42
+        "p50_ms": 0.361,
+        "p95_ms": 0.879,
+        "p99_ms": 1.297,
+        "max_ms": 2.044
       },
       "sample_misses": [
         "MemberCall:containsExactly (prefix=con)",
@@ -449,93 +449,90 @@
         "MemberCall:isEqualTo (prefix=isE)"
       ],
       "rank_histogram": [
-        354,
-        2,
+        356,
+        0,
         1,
         0,
         0
       ],
       "sample_rank_misses": [
-        "SimpleRef:eventRecorder (prefix=eve, rank=2)",
-        "SimpleRef:request (prefix=req, rank=2)",
         "Call:Settings (prefix=Set, rank=3)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.061,
-      "p95_ms": 0.72,
-      "p99_ms": 2.079,
-      "max_ms": 2.351
+      "p50_ms": 0.059,
+      "p95_ms": 0.731,
+      "p99_ms": 2.086,
+      "max_ms": 2.313
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.226,
-      "p95_ms": 2.83,
-      "p99_ms": 12.143,
-      "max_ms": 29.191
+      "p50_ms": 0.21,
+      "p95_ms": 2.689,
+      "p99_ms": 9.456,
+      "max_ms": 29.802
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.039,
-      "p95_ms": 0.262,
-      "p99_ms": 0.491,
-      "max_ms": 0.724
+      "p95_ms": 0.263,
+      "p99_ms": 0.545,
+      "max_ms": 0.759
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.53,
+      "p50_ms": 0.549,
       "p95_ms": 0.823,
-      "p99_ms": 0.872,
-      "max_ms": 0.885
+      "p99_ms": 0.874,
+      "max_ms": 0.889
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.02,
-      "p95_ms": 0.127,
-      "p99_ms": 0.169,
-      "max_ms": 0.18
+      "p95_ms": 0.129,
+      "p99_ms": 0.179,
+      "max_ms": 0.197
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.417,
-      "p95_ms": 5.294,
-      "p99_ms": 7.191,
-      "max_ms": 9.678
+      "p50_ms": 0.421,
+      "p95_ms": 5.271,
+      "p99_ms": 7.248,
+      "max_ms": 9.647
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 59,
+          "passed": 60,
           "total": 60,
-          "failures": [
-            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/FormBody.kt:104:8 `names` def_ok=false in_refs=true"
-          ],
+          "covered": 60,
+          "failures": [],
           "notes": []
         },
         {
           "id": "I2_reference_completeness",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": [
-            "android-test/../okhttp-dnsoverhttps/src/test/java/okhttp3/dnsoverhttps/DnsOverHttpsTest.kt: hit cap reached (500) while checking `server`",
             "android-test/../okhttp-logging-interceptor/src/test/java/okhttp3/logging/HttpLoggingInterceptorTest.kt: hit cap reached (500) while checking `url`",
-            "android-test/../okhttp-logging-interceptor/src/test/java/okhttp3/logging/HttpLoggingInterceptorTest.kt: hit cap reached (500) while checking `assertLogEqual`",
-            "android-test/../okhttp-logging-interceptor/src/test/java/okhttp3/logging/HttpLoggingInterceptorTest.kt: hit cap reached (500) while checking `assertLogEqual`",
-            "android-test/src/androidTest/java/okhttp/android/test/OkHttpTest.kt: hit cap reached (500) while checking `url`",
+            "okhttp/src/jvmTest/kotlin/okhttp3/CallTest.kt: hit cap reached (500) while checking `enqueue`",
+            "okhttp/src/jvmTest/kotlin/okhttp3/CookiesTest.kt: hit cap reached (500) while checking `enqueue`",
+            "samples/guide/src/main/java/okhttp3/recipes/PostString.java: hit cap reached (500) while checking `body`",
             "mockwebserver/src/test/java/mockwebserver3/MockResponseSniTest.kt: hit cap reached (500) while checking `server`",
-            "mockwebserver/src/test/java/mockwebserver3/RecordedRequestTest.kt: hit cap reached (500) while checking `url`",
-            "mockwebserver-deprecated/src/test/java/okhttp3/mockwebserver/MockWebServerTest.kt: hit cap reached (500) while checking `MockResponse`",
-            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/connection/Exchange.kt: hit cap reached (500) while checking `host`",
+            "okhttp/src/jvmTest/kotlin/okhttp3/ConnectionCoalescingTest.kt: hit cap reached (500) while checking `host`",
+            "okhttp/src/jvmTest/kotlin/okhttp3/CallTest.kt: hit cap reached (500) while checking `server`",
             "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/connection/Exchange.kt: hit cap reached (500) while checking `call`"
           ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 18,
-          "total": 18,
+          "passed": 20,
+          "total": 20,
+          "covered": 20,
           "failures": [],
           "notes": []
         },
@@ -543,6 +540,7 @@
           "id": "I4_negative_control",
           "passed": 42,
           "total": 42,
+          "covered": 42,
           "failures": [],
           "notes": []
         },
@@ -550,6 +548,7 @@
           "id": "I5_utf16_position_roundtrip",
           "passed": 62,
           "total": 62,
+          "covered": 62,
           "failures": [],
           "notes": []
         }
@@ -559,7 +558,7 @@
     "seed": 0,
     "sample_fingerprint": "45a82c31e5fb1d5a",
     "completion_fingerprint": "bffa6b4dcd29d2be",
-    "correctness_fingerprint": "b94e13e6d229c2d1",
+    "correctness_fingerprint": "8b72c315144de742",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

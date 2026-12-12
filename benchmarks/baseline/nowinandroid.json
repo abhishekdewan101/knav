@@ -8,23 +8,23 @@
     "decls": 2341,
     "binary_classes": 26975,
     "android_resources": 115,
-    "cold_index_ms": 1543.28,
-    "warm_index_ms": 170.66,
-    "rss_mb": 289.77,
+    "cold_index_ms": 1547.59,
+    "warm_index_ms": 172.3,
+    "rss_mb": 315.94,
     "resolution": {
       "total_occurrences": 27417,
-      "resolved_total": 24097,
-      "resolution_pct": 87.89,
-      "workspace_hits": 9338,
+      "resolved_total": 24111,
+      "resolution_pct": 87.94,
+      "workspace_hits": 9343,
       "local_hits": 2867,
-      "binary_hits": 11458,
+      "binary_hits": 11467,
       "android_res_hits": 434,
       "type_refs_total": 3650,
       "type_refs_resolved": 3275,
       "calls_total": 3262,
       "calls_resolved": 2884,
       "member_refs_total": 6039,
-      "member_refs_resolved": 4877,
+      "member_refs_resolved": 4891,
       "top_unresolved": [
         [
           "onNodeWithText",
@@ -79,11 +79,11 @@
           34
         ],
         [
-          "device",
-          33
+          "HiltTestApplication",
+          32
         ],
         [
-          "HiltTestApplication",
+          "device",
           32
         ],
         [
@@ -120,8 +120,8 @@
         },
         "members": {
           "total": 6039,
-          "resolved": 4877,
-          "pct": 80.76
+          "resolved": 4891,
+          "pct": 80.99
         },
         "named_args": {
           "total": 3803,
@@ -141,8 +141,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 87.83,
-        "bottleneck": 80.76,
+        "knav_score": 87.89,
+        "bottleneck": 80.99,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -425,19 +425,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 336,
+      "top1_hits": 345,
       "top5_hits": 349,
       "any_hits": 349,
-      "top1_pct": 84.0,
+      "top1_pct": 86.25,
       "top5_pct": 87.25,
       "any_pct": 87.25,
-      "mrr": 0.856,
+      "mrr": 0.868,
       "latency": {
         "count": 400,
-        "p50_ms": 0.238,
-        "p95_ms": 1.158,
-        "p99_ms": 2.808,
-        "max_ms": 4.43
+        "p50_ms": 0.235,
+        "p95_ms": 0.747,
+        "p99_ms": 1.191,
+        "max_ms": 3.614
       },
       "sample_misses": [
         "MemberCall:apply (prefix=ap)",
@@ -457,69 +457,60 @@
         "NamedArg:applicationIdSuffix = (prefix=app)"
       ],
       "rank_histogram": [
-        336,
-        13,
+        345,
+        4,
         0,
         0,
         0
       ],
       "sample_rank_misses": [
-        "NamedArg:onClick = (prefix=onC, rank=2)",
-        "NamedArg:onClick = (prefix=onC, rank=2)",
-        "NamedArg:modifier = (prefix=mod, rank=2)",
-        "NamedArg:state = (prefix=st, rank=2)",
-        "NamedArg:modifier = (prefix=mod, rank=2)",
-        "NamedArg:modifier = (prefix=mod, rank=2)",
-        "NamedArg:userData = (prefix=use, rank=2)",
         "Call:runTest (prefix=run, rank=2)",
         "Call:runTest (prefix=run, rank=2)",
         "TypeRef:InterestsUiState (prefix=Int, rank=2)",
-        "NamedArg:onChangeDarkThemeConfig = (prefix=onC, rank=2)",
-        "SimpleRef:item (prefix=it, rank=2)",
-        "NamedArg:issue = (prefix=is, rank=2)"
+        "SimpleRef:item (prefix=it, rank=2)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.085,
-      "p95_ms": 1.904,
-      "p99_ms": 2.51,
-      "max_ms": 6.979
+      "p50_ms": 0.087,
+      "p95_ms": 1.937,
+      "p99_ms": 2.559,
+      "max_ms": 6.852
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.175,
-      "p95_ms": 1.043,
-      "p99_ms": 2.062,
-      "max_ms": 5.799
+      "p50_ms": 0.162,
+      "p95_ms": 0.974,
+      "p99_ms": 2.313,
+      "max_ms": 5.729
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.014,
-      "p95_ms": 0.226,
-      "p99_ms": 1.02,
-      "max_ms": 6.994
+      "p50_ms": 0.015,
+      "p95_ms": 0.272,
+      "p99_ms": 1.007,
+      "max_ms": 7.116
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.221,
-      "p95_ms": 0.338,
-      "p99_ms": 0.43,
-      "max_ms": 0.443
+      "p50_ms": 0.208,
+      "p95_ms": 0.316,
+      "p99_ms": 0.361,
+      "max_ms": 0.376
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.006,
-      "p95_ms": 0.034,
-      "p99_ms": 0.05,
+      "p95_ms": 0.039,
+      "p99_ms": 0.047,
       "max_ms": 0.061
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.301,
-      "p95_ms": 1.386,
-      "p99_ms": 2.821,
-      "max_ms": 2.886
+      "p50_ms": 0.284,
+      "p95_ms": 1.339,
+      "p99_ms": 2.764,
+      "max_ms": 2.82
     },
     "invariants": {
       "invariants": [
@@ -527,6 +518,7 @@
           "id": "I1_strict_definition_roundtrip",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": []
         },
@@ -534,13 +526,15 @@
           "id": "I2_reference_completeness",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": []
         },
         {
           "id": "I3_rename_contract",
-          "passed": 19,
-          "total": 19,
+          "passed": 20,
+          "total": 20,
+          "covered": 20,
           "failures": [],
           "notes": []
         },
@@ -548,6 +542,7 @@
           "id": "I4_negative_control",
           "passed": 37,
           "total": 37,
+          "covered": 37,
           "failures": [],
           "notes": []
         },
@@ -555,6 +550,7 @@
           "id": "I5_utf16_position_roundtrip",
           "passed": 30,
           "total": 30,
+          "covered": 30,
           "failures": [],
           "notes": []
         }
@@ -564,7 +560,7 @@
     "seed": 0,
     "sample_fingerprint": "71bf5ced276914df",
     "completion_fingerprint": "37356ee472cb645e",
-    "correctness_fingerprint": "4f4850522a2eb9b6",
+    "correctness_fingerprint": "276d335a9de398a0",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

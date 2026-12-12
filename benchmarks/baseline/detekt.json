@@ -8,9 +8,9 @@
     "decls": 13514,
     "binary_classes": 30934,
     "android_resources": 0,
-    "cold_index_ms": 1675.88,
-    "warm_index_ms": 210.72,
-    "rss_mb": 348.81,
+    "cold_index_ms": 1643.46,
+    "warm_index_ms": 218.06,
+    "rss_mb": 378.52,
     "resolution": {
       "total_occurrences": 112663,
       "resolved_total": 89384,
@@ -372,10 +372,10 @@
       "mrr": 0.8,
       "latency": {
         "count": 400,
-        "p50_ms": 0.413,
-        "p95_ms": 0.941,
-        "p99_ms": 1.33,
-        "max_ms": 3.235
+        "p50_ms": 0.431,
+        "p95_ms": 0.917,
+        "p99_ms": 1.23,
+        "max_ms": 2.323
       },
       "sample_misses": [
         "MemberAccess:second (prefix=sec)",
@@ -408,45 +408,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.014,
-      "p95_ms": 1.531,
-      "p99_ms": 2.135,
-      "max_ms": 2.162
+      "p50_ms": 0.013,
+      "p95_ms": 1.547,
+      "p99_ms": 2.099,
+      "max_ms": 2.216
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.079,
-      "p95_ms": 1.17,
-      "p99_ms": 3.697,
-      "max_ms": 12.621
+      "p50_ms": 0.083,
+      "p95_ms": 1.456,
+      "p99_ms": 2.528,
+      "max_ms": 13.316
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.015,
+      "p50_ms": 0.016,
       "p95_ms": 0.151,
-      "p99_ms": 0.372,
-      "max_ms": 0.738
+      "p99_ms": 0.383,
+      "max_ms": 0.748
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.4,
-      "p95_ms": 0.679,
-      "p99_ms": 0.718,
-      "max_ms": 0.829
+      "p50_ms": 0.384,
+      "p95_ms": 0.627,
+      "p99_ms": 0.739,
+      "max_ms": 0.776
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.014,
-      "p95_ms": 0.045,
+      "p50_ms": 0.013,
+      "p95_ms": 0.041,
       "p99_ms": 0.068,
-      "max_ms": 0.084
+      "max_ms": 0.085
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.3,
-      "p95_ms": 1.205,
-      "p99_ms": 3.947,
-      "max_ms": 4.109
+      "p50_ms": 0.304,
+      "p95_ms": 1.232,
+      "p99_ms": 4.018,
+      "max_ms": 4.224
     },
     "invariants": {
       "invariants": [
@@ -454,6 +454,7 @@
           "id": "I1_strict_definition_roundtrip",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": []
         },
@@ -461,13 +462,33 @@
           "id": "I2_reference_completeness",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
-          "notes": []
+          "notes": [
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnnamedParameterUseSpec.kt: hit cap reached (500) while checking `assertThat`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ForbiddenMethodCallSpec.kt: hit cap reached (500) while checking `assertThat`",
+            "detekt-rules-libraries/src/test/kotlin/dev/detekt/rules/libraries/LibraryCodeMustSpecifyReturnTypeSpec.kt: hit cap reached (500) while checking `lintWithContext`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/ImplicitDefaultLocaleSpec.kt: hit cap reached (500) while checking `env`",
+            "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/DoubleMutabilityForCollectionSpec.kt: hit cap reached (500) while checking `assertThat`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnnecessaryCompanionObjectAccessSpec.kt: hit cap reached (500) while checking `subject`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivateClassSpec.kt: hit cap reached (500) while checking `lint`",
+            "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt: hit cap reached (500) while checking `subject`",
+            "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/TrimMultilineRawString.kt: hit cap reached (500) while checking `config`",
+            "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/RedundantSuspendModifierSpec.kt: hit cap reached (500) while checking `lintWithContext`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/NestedClassesVisibilitySpec.kt: hit cap reached (500) while checking `subject`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/IgnoredJavaDefaultMethodSpec.kt: hit cap reached (500) while checking `env`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivatePropertySpec.kt: hit cap reached (500) while checking `assertThat`",
+            "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt: hit cap reached (500) while checking `lint`",
+            "detekt-rules-ktlint-wrapper/src/main/kotlin/dev/detekt/rules/ktlintwrapper/wrappers/MultilineLoop.kt: hit cap reached (500) while checking `config`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/NullableToStringCallSpec.kt: hit cap reached (500) while checking `subject`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ExplicitItLambdaMultipleParametersSpec.kt: hit cap reached (500) while checking `assertThat`"
+          ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 18,
-          "total": 18,
+          "passed": 17,
+          "total": 17,
+          "covered": 17,
           "failures": [],
           "notes": []
         },
@@ -475,6 +496,7 @@
           "id": "I4_negative_control",
           "passed": 66,
           "total": 66,
+          "covered": 66,
           "failures": [],
           "notes": []
         },
@@ -482,6 +504,7 @@
           "id": "I5_utf16_position_roundtrip",
           "passed": 3,
           "total": 3,
+          "covered": 3,
           "failures": [],
           "notes": []
         }
@@ -491,7 +514,7 @@
     "seed": 0,
     "sample_fingerprint": "04d27a3f7867afa3",
     "completion_fingerprint": "27db4fa0a71d5b49",
-    "correctness_fingerprint": "176c1944212e0b39",
+    "correctness_fingerprint": "a164b300874f3971",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

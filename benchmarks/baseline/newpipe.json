@@ -8,9 +8,9 @@
     "decls": 10162,
     "binary_classes": 17435,
     "android_resources": 59060,
-    "cold_index_ms": 1244.45,
-    "warm_index_ms": 175.36,
-    "rss_mb": 277.73,
+    "cold_index_ms": 1229.28,
+    "warm_index_ms": 181.03,
+    "rss_mb": 297.08,
     "resolution": {
       "total_occurrences": 118809,
       "resolved_total": 100926,
@@ -448,10 +448,10 @@
       "mrr": 0.888,
       "latency": {
         "count": 400,
-        "p50_ms": 0.276,
-        "p95_ms": 0.734,
-        "p99_ms": 1.506,
-        "max_ms": 5.838
+        "p50_ms": 0.275,
+        "p95_ms": 0.728,
+        "p99_ms": 1.126,
+        "max_ms": 5.672
       },
       "sample_misses": [
         "MemberAccess:text (prefix=te)",
@@ -481,45 +481,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.059,
-      "p95_ms": 0.923,
-      "p99_ms": 1.91,
-      "max_ms": 18.203
+      "p50_ms": 0.061,
+      "p95_ms": 0.944,
+      "p99_ms": 1.922,
+      "max_ms": 18.517
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.317,
-      "p95_ms": 5.992,
-      "p99_ms": 97.792,
-      "max_ms": 515.166
+      "p50_ms": 0.319,
+      "p95_ms": 5.865,
+      "p99_ms": 57.768,
+      "max_ms": 380.749
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.022,
-      "p95_ms": 0.246,
-      "p99_ms": 0.882,
-      "max_ms": 18.146
+      "p50_ms": 0.023,
+      "p95_ms": 0.249,
+      "p99_ms": 0.93,
+      "max_ms": 18.631
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.425,
-      "p95_ms": 0.697,
-      "p99_ms": 0.87,
-      "max_ms": 0.926
+      "p50_ms": 0.424,
+      "p95_ms": 0.691,
+      "p99_ms": 0.869,
+      "max_ms": 0.943
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.018,
-      "p95_ms": 0.101,
-      "p99_ms": 0.172,
-      "max_ms": 0.178
+      "p95_ms": 0.09,
+      "p99_ms": 0.169,
+      "max_ms": 0.179
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.466,
-      "p95_ms": 2.93,
-      "p99_ms": 5.116,
-      "max_ms": 10.791
+      "p50_ms": 0.474,
+      "p95_ms": 3.093,
+      "p99_ms": 5.157,
+      "max_ms": 10.835
     },
     "invariants": {
       "invariants": [
@@ -527,6 +527,7 @@
           "id": "I1_strict_definition_roundtrip",
           "passed": 59,
           "total": 60,
+          "covered": 60,
           "failures": [
             "app/src/main/java/org/schabi/newpipe/fragments/list/kiosk/KioskFragment.java:95:38 `ErrorInfo` def_ok=false in_refs=true"
           ],
@@ -536,17 +537,20 @@
           "id": "I2_reference_completeness",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": [
+            "app/src/main/java/org/schabi/newpipe/streams/Mp4DashReader.java: hit cap reached (500) while checking `info`",
             "app/src/main/java/org/schabi/newpipe/fragments/detail/BaseDescriptionFragment.java: hit cap reached (500) while checking `binding`",
             "app/src/main/java/org/schabi/newpipe/fragments/detail/VideoDetailFragment.java: hit cap reached (500) while checking `binding`",
-            "app/src/main/java/org/schabi/newpipe/fragments/list/channel/ChannelFragment.java: hit cap reached (500) while checking `binding`"
+            "app/src/main/java/org/schabi/newpipe/player/ui/VideoPlayerUi.java: hit cap reached (500) while checking `binding`"
           ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 19,
-          "total": 19,
+          "passed": 18,
+          "total": 18,
+          "covered": 18,
           "failures": [],
           "notes": []
         },
@@ -554,6 +558,7 @@
           "id": "I4_negative_control",
           "passed": 47,
           "total": 47,
+          "covered": 47,
           "failures": [],
           "notes": []
         },
@@ -561,6 +566,7 @@
           "id": "I5_utf16_position_roundtrip",
           "passed": 39,
           "total": 39,
+          "covered": 39,
           "failures": [],
           "notes": []
         }
@@ -570,7 +576,7 @@
     "seed": 0,
     "sample_fingerprint": "049567989cc9be3a",
     "completion_fingerprint": "0e17a0d8762c3516",
-    "correctness_fingerprint": "726f57cbc12b7a42",
+    "correctness_fingerprint": "232cc233813dd9f7",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

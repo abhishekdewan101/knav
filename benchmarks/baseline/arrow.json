@@ -8,9 +8,9 @@
     "decls": 8329,
     "binary_classes": 27264,
     "android_resources": 0,
-    "cold_index_ms": 1609.36,
-    "warm_index_ms": 186.17,
-    "rss_mb": 343.69,
+    "cold_index_ms": 1647.7,
+    "warm_index_ms": 185.11,
+    "rss_mb": 349.48,
     "resolution": {
       "total_occurrences": 159102,
       "resolved_total": 142971,
@@ -453,10 +453,10 @@
       "mrr": 0.726,
       "latency": {
         "count": 400,
-        "p50_ms": 0.429,
-        "p95_ms": 3.182,
-        "p99_ms": 6.38,
-        "max_ms": 6.814
+        "p50_ms": 0.443,
+        "p95_ms": 3.459,
+        "p99_ms": 6.689,
+        "max_ms": 7.249
       },
       "sample_misses": [
         "SimpleRef:new (prefix=n)",
@@ -503,44 +503,44 @@
     "definition": {
       "count": 250,
       "p50_ms": 0.05,
-      "p95_ms": 2.263,
-      "p99_ms": 2.477,
-      "max_ms": 12.217
+      "p95_ms": 2.291,
+      "p99_ms": 2.42,
+      "max_ms": 12.139
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.244,
-      "p95_ms": 4.805,
-      "p99_ms": 12.183,
-      "max_ms": 201.362
+      "p50_ms": 0.227,
+      "p95_ms": 4.823,
+      "p99_ms": 11.637,
+      "max_ms": 204.612
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.043,
-      "p95_ms": 0.234,
-      "p99_ms": 0.535,
-      "max_ms": 3.99
+      "p95_ms": 0.223,
+      "p99_ms": 0.538,
+      "max_ms": 3.968
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.205,
-      "p95_ms": 0.422,
-      "p99_ms": 0.53,
-      "max_ms": 0.56
+      "p50_ms": 0.191,
+      "p95_ms": 0.393,
+      "p99_ms": 0.445,
+      "max_ms": 0.472
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.022,
-      "p95_ms": 0.381,
-      "p99_ms": 0.388,
-      "max_ms": 0.432
+      "p50_ms": 0.021,
+      "p95_ms": 0.377,
+      "p99_ms": 0.383,
+      "max_ms": 0.418
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.6,
-      "p95_ms": 6.777,
-      "p99_ms": 9.189,
-      "max_ms": 10.9
+      "p50_ms": 0.597,
+      "p95_ms": 6.786,
+      "p99_ms": 9.103,
+      "max_ms": 10.956
     },
     "invariants": {
       "invariants": [
@@ -548,6 +548,7 @@
           "id": "I1_strict_definition_roundtrip",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": []
         },
@@ -555,21 +556,17 @@
           "id": "I2_reference_completeness",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": [
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Either`",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Ior`",
             "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Either`",
             "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Right`",
             "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Either`",
             "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Right`",
             "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: hit cap reached (500) while checking `Ior`",
             "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: hit cap reached (500) while checking `Right`",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: hit cap reached (500) while checking `Ior`",
-            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IorTest.kt: hit cap reached (500) while checking `Right`",
-            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/MapKTest.kt: hit cap reached (500) while checking `Ior`",
+            "arrow-libs/resilience/arrow-resilience/src/commonTest/kotlin/arrow/resilience/CircuitBreakerTest.kt: hit cap reached (500) while checking `Either`",
             "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/IorAccumulateSpec.kt: hit cap reached (500) while checking `value`",
-            "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-nonemptylist-03.kt: hit cap reached (500) while checking `NonEmptyList`",
             "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-raise-dsl-04.kt: hit cap reached (500) while checking `Either`",
             "arrow-libs/core/arrow-exception-utils/src/jvmTest/kotlin/examples/example-nonfatal-01.kt: hit cap reached (500) while checking `Either`",
             "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt: hit cap reached (500) while checking `arb`",
@@ -578,8 +575,9 @@
         },
         {
           "id": "I3_rename_contract",
-          "passed": 18,
-          "total": 18,
+          "passed": 17,
+          "total": 17,
+          "covered": 17,
           "failures": [],
           "notes": []
         },
@@ -587,6 +585,7 @@
           "id": "I4_negative_control",
           "passed": 34,
           "total": 34,
+          "covered": 34,
           "failures": [],
           "notes": []
         },
@@ -594,6 +593,7 @@
           "id": "I5_utf16_position_roundtrip",
           "passed": 9,
           "total": 9,
+          "covered": 9,
           "failures": [],
           "notes": []
         }
@@ -603,7 +603,7 @@
     "seed": 0,
     "sample_fingerprint": "82642d7f15e920fb",
     "completion_fingerprint": "98a8a9dc0c39227f",
-    "correctness_fingerprint": "c4b381bfa497a6ad",
+    "correctness_fingerprint": "e0765a451b062df9",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

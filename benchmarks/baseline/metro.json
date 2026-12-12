@@ -8,15 +8,15 @@
     "decls": 21309,
     "binary_classes": 35033,
     "android_resources": 20,
-    "cold_index_ms": 1841.19,
-    "warm_index_ms": 332.39,
-    "rss_mb": 542.28,
+    "cold_index_ms": 1985.39,
+    "warm_index_ms": 324.55,
+    "rss_mb": 540.34,
     "resolution": {
       "total_occurrences": 296587,
-      "resolved_total": 256673,
-      "resolution_pct": 86.54,
-      "workspace_hits": 108333,
-      "local_hits": 78145,
+      "resolved_total": 256861,
+      "resolution_pct": 86.61,
+      "workspace_hits": 108336,
+      "local_hits": 78330,
       "binary_hits": 70174,
       "android_res_hits": 21,
       "type_refs_total": 44614,
@@ -24,7 +24,7 @@
       "calls_total": 35975,
       "calls_resolved": 28608,
       "member_refs_total": 85148,
-      "member_refs_resolved": 69245,
+      "member_refs_resolved": 69250,
       "top_unresolved": [
         [
           "assertThat",
@@ -68,7 +68,7 @@
         ],
         [
           "classId",
-          340
+          339
         ],
         [
           "reportOn",
@@ -120,8 +120,8 @@
         },
         "members": {
           "total": 85144,
-          "resolved": 69241,
-          "pct": 81.32
+          "resolved": 69246,
+          "pct": 81.33
         },
         "named_args": {
           "total": 10750,
@@ -129,9 +129,9 @@
           "pct": 93.92
         },
         "refs": {
-          "total": 29666,
-          "resolved": 23214,
-          "pct": 78.25
+          "total": 29481,
+          "resolved": 23212,
+          "pct": 78.74
         },
         "imports": {
           "total": 14816,
@@ -156,7 +156,7 @@
           "calls": 2662,
           "imports": 3515,
           "members": 1396,
-          "refs": 1503,
+          "refs": 1502,
           "types": 4109
         },
         "top_missing_packages": [
@@ -206,7 +206,7 @@
           ],
           [
             "org.jetbrains.kotlin.fir.declarations.utils",
-            241
+            240
           ],
           [
             "org.jetbrains.kotlin.test.services",
@@ -461,19 +461,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 320,
+      "top1_hits": 322,
       "top5_hits": 324,
       "any_hits": 324,
-      "top1_pct": 80.0,
+      "top1_pct": 80.5,
       "top5_pct": 81.0,
       "any_pct": 81.0,
-      "mrr": 0.805,
+      "mrr": 0.808,
       "latency": {
         "count": 400,
-        "p50_ms": 0.754,
-        "p95_ms": 2.574,
-        "p99_ms": 4.878,
-        "max_ms": 9.821
+        "p50_ms": 0.759,
+        "p95_ms": 2.266,
+        "p99_ms": 3.878,
+        "max_ms": 5.69
       },
       "sample_misses": [
         "MemberCall:report (prefix=rep)",
@@ -493,15 +493,13 @@
         "MemberCall:addFunction (prefix=add)"
       ],
       "rank_histogram": [
-        320,
-        4,
+        322,
+        2,
         0,
         0,
         0
       ],
       "sample_rank_misses": [
-        "SimpleRef:session (prefix=ses, rank=2)",
-        "SimpleRef:file (prefix=fi, rank=2)",
         "Call:runBlocking (prefix=run, rank=2)",
         "Call:getOrPut (prefix=get, rank=2)"
       ]
@@ -509,44 +507,44 @@
     "definition": {
       "count": 250,
       "p50_ms": 0.086,
-      "p95_ms": 1.811,
-      "p99_ms": 2.558,
-      "max_ms": 3.444
+      "p95_ms": 1.861,
+      "p99_ms": 2.563,
+      "max_ms": 3.416
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.487,
-      "p95_ms": 16.132,
-      "p99_ms": 49.94,
-      "max_ms": 101.857
+      "p50_ms": 0.522,
+      "p95_ms": 16.207,
+      "p99_ms": 35.323,
+      "max_ms": 75.761
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.057,
-      "p95_ms": 0.637,
-      "p99_ms": 1.157,
-      "max_ms": 3.398
+      "p50_ms": 0.065,
+      "p95_ms": 0.692,
+      "p99_ms": 1.885,
+      "max_ms": 3.478
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.825,
-      "p95_ms": 1.387,
-      "p99_ms": 1.609,
-      "max_ms": 1.651
+      "p50_ms": 0.857,
+      "p95_ms": 1.345,
+      "p99_ms": 1.589,
+      "max_ms": 1.649
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.034,
-      "p95_ms": 0.186,
-      "p99_ms": 0.252,
-      "max_ms": 0.283
+      "p50_ms": 0.033,
+      "p95_ms": 0.183,
+      "p99_ms": 0.247,
+      "max_ms": 0.265
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.643,
-      "p95_ms": 4.632,
-      "p99_ms": 8.522,
-      "max_ms": 10.318
+      "p50_ms": 0.655,
+      "p95_ms": 4.723,
+      "p99_ms": 8.566,
+      "max_ms": 9.871
     },
     "invariants": {
       "invariants": [
@@ -554,6 +552,7 @@
           "id": "I1_strict_definition_roundtrip",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": []
         },
@@ -561,15 +560,20 @@
           "id": "I2_reference_completeness",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": [
+            "gradle-plugin/src/test/kotlin/dev/zacsweers/metro/gradle/analysis/GraphFixtures.kt: hit cap reached (500) while checking `declaration`",
+            "metro-common/src/test/kotlin/dev/zacsweers/metro/compiler/graph/CycleGraphWorkload.kt: hit cap reached (500) while checking `bindings`",
+            "gradle-plugin/src/functionalTest/kotlin/dev/zacsweers/metro/gradle/incremental/ContributionICTests.kt: hit cap reached (500) while checking `source`",
             "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/transformers/BindingContainerTransformer.kt: hit cap reached (500) while checking `typeKey`"
           ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 20,
-          "total": 20,
+          "passed": 19,
+          "total": 19,
+          "covered": 19,
           "failures": [],
           "notes": []
         },
@@ -577,6 +581,7 @@
           "id": "I4_negative_control",
           "passed": 41,
           "total": 41,
+          "covered": 41,
           "failures": [],
           "notes": []
         },
@@ -584,6 +589,7 @@
           "id": "I5_utf16_position_roundtrip",
           "passed": 68,
           "total": 68,
+          "covered": 68,
           "failures": [],
           "notes": []
         }
@@ -593,7 +599,7 @@
     "seed": 0,
     "sample_fingerprint": "4a39497d0437c026",
     "completion_fingerprint": "fdf63cbd953c251b",
-    "correctness_fingerprint": "554d50f1630e07f4",
+    "correctness_fingerprint": "d79ddce4e98417ac",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }
