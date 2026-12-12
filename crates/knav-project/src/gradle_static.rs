@@ -47,14 +47,15 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         normalized_to_id.insert(norm, id);
     }
 
-    // Convention plugins (`build-logic`) inject project dependencies and generated-Android
-    // artifacts (`viewBinding`, `buildConfigField`, `resValue`) statically.
-    let (convention_plugins, convention_artifacts) = discover_convention_plugins(root, &catalog);
     // Top-level string constants declared in `buildSrc`/`build-logic` (e.g.
     // `const val APP_ID = "org.example.app"`) are commonly used as Android namespaces.
     let build_constants = discover_build_constants(root);
     // Project properties (`GROUP`, interpolated dependency versions, ...).
     let gradle_properties = read_gradle_properties(root);
+    // Convention plugins (`build-logic`) inject project dependencies and generated-Android
+    // artifacts (`viewBinding`, `buildConfigField`, `resValue`) statically.
+    let (convention_plugins, convention_artifacts, convention_compile_sdk) =
+        discover_convention_plugins(root, &catalog, &build_constants, &gradle_properties);
 
     // Parse every module's build.gradle(.kts), AndroidManifest.xml, and source roots in parallel.
     let parsed: Vec<(
@@ -79,6 +80,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
                 &catalog,
                 &convention_plugins,
                 &convention_artifacts,
+                &convention_compile_sdk,
                 &build_constants,
                 &gradle_properties,
                 root_group.as_deref(),
@@ -545,7 +547,7 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
 /// declarations from `buildSrc`/`build-logic` Kotlin sources so build-script expressions like
 /// `namespace = APP_ID` can be resolved without running Gradle.
 fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
-    let dirs: Vec<PathBuf> = [
+    let mut dirs: Vec<PathBuf> = [
         "buildSrc",
         "build-logic",
         "gradle/build-logic",
@@ -555,6 +557,21 @@ fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
     .map(|rel| root.join(rel))
     .filter(|d| d.is_dir())
     .collect();
+    // Constants may live in an included build (`includeBuild("build-plugin")`), not only in
+    // the conventional `build-logic` directory.
+    if let Ok(settings) = std::fs::read_to_string(root.join("settings.gradle.kts"))
+        .or_else(|_| std::fs::read_to_string(root.join("settings.gradle")))
+    {
+        let cleaned = strip_comments(&settings);
+        for cap in regex_include_build().captures_iter(&cleaned) {
+            let d = root.join(&cap[1]);
+            if d.is_dir() {
+                dirs.push(d);
+            }
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
     let mut sources: Vec<PathBuf> = Vec::new();
     for d in dirs {
         for entry in WalkDir::new(&d)
@@ -605,12 +622,17 @@ fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
     for _ in 0..4 {
         let mut changed = false;
         for (name, expr) in &decls {
-            let Some((value, end)) = eval_gradle_string_expr(expr, 0, &map) else {
+            let evaluated = eval_gradle_string_expr(expr, 0, &map).and_then(|(value, end)| {
+                expr[end..].trim().is_empty().then_some(value)
+            });
+            // Numeric build constants (`const val SDK = 36`) feed compileSdk resolution.
+            let evaluated = evaluated.or_else(|| {
+                let e = expr.trim();
+                (!e.is_empty() && e.chars().all(|c| c.is_ascii_digit())).then(|| e.to_string())
+            });
+            let Some(value) = evaluated else {
                 continue;
             };
-            if !expr[end..].trim().is_empty() {
-                continue;
-            }
             match map.get(name) {
                 None => {
                     map.insert(name.clone(), value);
@@ -658,12 +680,16 @@ fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
 fn discover_convention_plugins(
     root: &Path,
     catalog: &VersionCatalog,
+    build_constants: &FxHashMap<String, String>,
+    gradle_properties: &FxHashMap<String, String>,
 ) -> (
     FxHashMap<String, Vec<(String, bool)>>,
     FxHashMap<String, GeneratedArtifacts>,
+    FxHashMap<String, u32>,
 ) {
     let mut map: FxHashMap<String, Vec<(String, bool)>> = FxHashMap::default();
     let mut artifact_map: FxHashMap<String, GeneratedArtifacts> = FxHashMap::default();
+    let mut sdk_map: FxHashMap<String, u32> = FxHashMap::default();
     let mut dirs: Vec<PathBuf> = Vec::new();
     for rel in [
         "build-logic",
@@ -781,6 +807,10 @@ fn discover_convention_plugins(
     let mut direct: FxHashMap<String, Vec<(String, bool)>> = FxHashMap::default();
     // plugin id -> artifacts when both live in the same file
     let mut direct_artifacts: FxHashMap<String, GeneratedArtifacts> = FxHashMap::default();
+    // implementation class -> compileSdk declared by the plugin
+    let mut class_sdk: FxHashMap<String, u32> = FxHashMap::default();
+    // plugin id -> compileSdk when declared in the same file
+    let mut direct_sdk: FxHashMap<String, u32> = FxHashMap::default();
 
     for p in sources {
         {
@@ -789,6 +819,7 @@ fn discover_convention_plugins(
             };
             let text = strip_comments(&raw);
             let artifacts = parse_artifacts_with_applied(&text, p.parent().unwrap_or(root), root);
+            let sdk = parse_compile_sdk(&text, catalog, build_constants, gradle_properties);
 
             let mut deps: Vec<(String, bool)> = Vec::new();
             for cap in regex_dep_project().captures_iter(&text) {
@@ -840,8 +871,14 @@ fn discover_convention_plugins(
                         .entry(cap[1].to_string())
                         .or_default()
                         .merge(&artifacts);
+                    if let Some(version) = sdk {
+                        class_sdk.entry(cap[1].to_string()).or_insert(version);
+                    }
                 }
                 for id in ids {
+                    if let Some(version) = sdk {
+                        direct_sdk.entry(id.clone()).or_insert(version);
+                    }
                     direct
                         .entry(id.clone())
                         .or_default()
@@ -865,6 +902,9 @@ fn discover_convention_plugins(
                     _ => stem.to_string(),
                 };
                 if !id.is_empty() {
+                    if let Some(version) = sdk {
+                        direct_sdk.entry(id.clone()).or_insert(version);
+                    }
                     direct
                         .entry(id.clone())
                         .or_default()
@@ -878,6 +918,9 @@ fn discover_convention_plugins(
     for (id, deps) in direct {
         map.entry(id).or_default().extend(deps);
     }
+    for (id, version) in direct_sdk {
+        sdk_map.entry(id).or_insert(version);
+    }
     for (id, arts) in direct_artifacts {
         artifact_map.entry(id).or_default().merge(&arts);
     }
@@ -889,7 +932,10 @@ fn discover_convention_plugins(
                 .extend(deps.iter().cloned());
         }
         if let Some(arts) = class_artifacts.get(simple) {
-            artifact_map.entry(id).or_default().merge(arts);
+            artifact_map.entry(id.clone()).or_default().merge(arts);
+        }
+        if let Some(version) = class_sdk.get(simple) {
+            sdk_map.entry(id).or_insert(*version);
         }
     }
     // Deterministic, deduplicated deps: the same project may be injected as both api and
@@ -908,7 +954,7 @@ fn discover_convention_plugins(
     for arts in artifact_map.values_mut() {
         arts.finish();
     }
-    (map, artifact_map)
+    (map, artifact_map, sdk_map)
 }
 
 /// True when `dir` is itself a Gradle project root (has a build script). Such a directory must
@@ -1000,6 +1046,7 @@ fn parse_module(
     catalog: &VersionCatalog,
     convention_plugins: &FxHashMap<String, Vec<(String, bool)>>,
     convention_artifacts: &FxHashMap<String, GeneratedArtifacts>,
+    convention_compile_sdk: &FxHashMap<String, u32>,
     build_constants: &FxHashMap<String, String>,
     gradle_properties: &FxHashMap<String, String>,
     root_group: Option<&str>,
@@ -1041,8 +1088,10 @@ fn parse_module(
                 is_android = true;
             }
 
-            if let Some(cap) = regex_compile_sdk().captures(&text) {
-                compile_sdk = cap[1].parse::<u32>().ok();
+            if let Some(version) =
+                parse_compile_sdk(&text, catalog, build_constants, gradle_properties)
+            {
+                compile_sdk = Some(compile_sdk.map_or(version, |prev: u32| prev.max(version)));
             }
 
             // Generated Android artifacts declared in build scripts (no prior Gradle build),
@@ -1095,6 +1144,10 @@ fn parse_module(
                         }
                     }
                 }
+                if let Some(version) = convention_compile_sdk.get(&pid) {
+                    compile_sdk =
+                        Some(compile_sdk.map_or(*version, |prev: u32| prev.max(*version)));
+                }
             }
 
             // Dependencies declared in `apply from:` scripts belong to this applying module,
@@ -1109,6 +1162,12 @@ fn parse_module(
                 &mut applied_texts,
             );
             for script_text in &applied_texts {
+                if let Some(version) =
+                    parse_compile_sdk(script_text, catalog, build_constants, gradle_properties)
+                {
+                    compile_sdk =
+                        Some(compile_sdk.map_or(version, |prev: u32| prev.max(version)));
+                }
                 collect_dependency_coords(
                     script_text,
                     id,
@@ -1125,19 +1184,16 @@ fn parse_module(
         }
     }
 
-    // Fallback namespace from AndroidManifest.xml
-    if namespace.is_none() {
-        let manifest = dir.join("src/main/AndroidManifest.xml");
-        if let Ok(xml) = std::fs::read_to_string(&manifest) {
-            is_android = true;
-            if let Some(cap) = regex_manifest_pkg().captures(&xml) {
-                namespace = Some(cap[1].to_string());
-            }
-        }
-    }
-
     generated.finish();
     let source_sets = discover_source_sets(dir, &mut is_android);
+
+    // Fallback namespace from the manifests of every discovered source set (AGP 8 dropped
+    // `package=` from most manifests, so a package-less manifest falls back to the module's
+    // own source packages instead of leaving the namespace unknown).
+    if namespace.is_none() {
+        namespace = namespace_from_source_sets(&source_sets);
+    }
+
     let compose_dirs = discover_compose_dirs(dir);
     if !compose_dirs.is_empty() && compose_package.is_none() {
         compose_package = Some(default_compose_package(root_group, gradle_path, dir));
@@ -2111,6 +2167,64 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
 }
 
 /// Directories under a module that never represent a KMP source set.
+/// Namespace fallback from every discovered source-set manifest. `main` wins, then Android
+/// variants, then anything else. AGP 8 manifests usually have no `package=` attribute, so the
+/// module's own source packages are used as a last resort.
+fn namespace_from_source_sets(source_sets: &[SourceSet]) -> Option<String> {
+    let mut manifests: Vec<(&str, &PathBuf)> = source_sets
+        .iter()
+        .filter_map(|ss| ss.manifest.as_ref().map(|m| (ss.name.as_str(), m)))
+        .collect();
+    manifests.sort_by_key(|(name, _)| {
+        let rank = if *name == "main" {
+            0
+        } else if name.to_ascii_lowercase().contains("android") {
+            1
+        } else {
+            2
+        };
+        (rank, *name)
+    });
+    for (_, manifest) in manifests {
+        let Ok(xml) = std::fs::read_to_string(manifest) else {
+            continue;
+        };
+        if let Some(cap) = regex_manifest_pkg().captures(&xml) {
+            return Some(cap[1].to_string());
+        }
+    }
+
+    // No manifest declares a package: use the most common package among a bounded sample of
+    // the module's own Kotlin/Java sources.
+    let mut counts: FxHashMap<String, usize> = FxHashMap::default();
+    let mut scanned = 0usize;
+    'sets: for ss in source_sets {
+        for dir in &ss.source_dirs {
+            for entry in WalkDir::new(dir).max_depth(8).into_iter().flatten() {
+                let path = entry.path();
+                if !path.is_file()
+                    || !matches!(path.extension().and_then(|e| e.to_str()), Some("kt") | Some("java"))
+                {
+                    continue;
+                }
+                if let Ok(raw) = std::fs::read_to_string(path) {
+                    if let Some(cap) = regex_package_decl().captures(&raw) {
+                        *counts.entry(cap[1].to_string()).or_default() += 1;
+                    }
+                }
+                scanned += 1;
+                if scanned >= 32 {
+                    break 'sets;
+                }
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+        .map(|(pkg, _)| pkg)
+}
+
 fn is_non_source_set_container(name: &str) -> bool {
     name.starts_with('.') || matches!(name, "src" | "build" | "gradle" | "target" | "node_modules")
 }
@@ -2294,6 +2408,31 @@ fn matching_paren(text: &str, from: usize) -> Option<usize> {
             '(' => depth += 1,
             ')' => {
                 depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += c.len_utf8();
+    }
+    None
+}
+
+/// Byte index of the `}` matching the `{` at `open`.
+fn matching_brace(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < text.len() {
+        let c = text[i..].chars().next()?;
+        match c {
+            '"' | '\'' => {
+                i = skip_string_literal(text, i);
+                continue;
+            }
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
                 if depth == 0 {
                     return Some(i);
                 }
@@ -2593,11 +2732,22 @@ fn source_set_kind_rank(kind: SourceSetKind) -> u8 {
 fn test_source_set_ranges(text: &str) -> Vec<(usize, usize)> {
     named_brace_blocks(text)
         .into_iter()
-        .filter(|(name, _, _)| {
-            matches!(
+        .filter(|(name, open, _)| {
+            let block_is_test = matches!(
                 classify_source_set(name),
                 SourceSetKind::Test | SourceSetKind::AndroidTest | SourceSetKind::TestFixtures
-            )
+            );
+            // `commonTest.dependencies { ... }` names the block `dependencies`; the source
+            // set is the receiver chain in front of the brace.
+            block_is_test
+                || receiver_chain_before(text, *open).split('.').any(|segment| {
+                    matches!(
+                        classify_source_set(segment.trim()),
+                        SourceSetKind::Test
+                            | SourceSetKind::AndroidTest
+                            | SourceSetKind::TestFixtures
+                    )
+                })
         })
         .map(|(_, open, close)| (open, close))
         .collect()
@@ -3714,7 +3864,146 @@ fn eval_gradle_string_expr(
 
 fn regex_compile_sdk() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r#"\bcompileSdk(?:Version)?\s*(?:=|\(|\s)\s*(\d+)"#).unwrap())
+    R.get_or_init(|| Regex::new(r"\bcompileSdk(?:Version)?\b|\bcompile_sdk\b").unwrap())
+}
+
+/// Resolve `compileSdk` / `compileSdkVersion` / `compile_sdk` from a Gradle script. Handles
+/// literals, version-catalog accessors, `release(...)` blocks, indexed versions and numeric
+/// build constants. Returns the highest value found.
+fn parse_compile_sdk(
+    text: &str,
+    catalog: &VersionCatalog,
+    build_constants: &FxHashMap<String, String>,
+    gradle_properties: &FxHashMap<String, String>,
+) -> Option<u32> {
+    let mut best: Option<u32> = None;
+    for m in regex_compile_sdk().find_iter(text) {
+        let rest = &text[m.end()..];
+        let trimmed = rest.trim_start();
+        let offset = m.end() + (rest.len() - trimmed.len());
+        let mut values: Vec<u32> = Vec::new();
+        if trimmed.starts_with('{') {
+            if let Some(close) = matching_brace(text, offset) {
+                let body = &text[offset + 1..close];
+                for cap in Regex::new(r"release\s*\(([^)]*)\)").unwrap().captures_iter(body) {
+                    values.extend(resolve_compile_sdk_expr(
+                        &cap[1],
+                        catalog,
+                        build_constants,
+                        gradle_properties,
+                    ));
+                }
+                for cap in Regex::new(r"version\s*=\s*([^\n;}]*)").unwrap().captures_iter(body) {
+                    values.extend(resolve_compile_sdk_expr(
+                        &cap[1],
+                        catalog,
+                        build_constants,
+                        gradle_properties,
+                    ));
+                }
+            }
+        } else if trimmed.starts_with('[') {
+            // `compileSdkVersion[0]` indexes a version list.
+            if let Some(close) = trimmed.find(']') {
+                if let Ok(idx) = trimmed[1..close].trim().parse::<usize>() {
+                    if let Some(value) = resolve_compile_sdk_token(
+                        m.as_str(),
+                        catalog,
+                        build_constants,
+                        gradle_properties,
+                    ) {
+                        if let Some(part) = value.split('.').nth(idx) {
+                            values.extend(parse_leading_u32(part));
+                        }
+                    }
+                }
+            }
+        } else {
+            let start = offset + usize::from(trimmed.starts_with('=') || trimmed.starts_with('('));
+            let end = text[start..]
+                .find(['\n', ';', '}'])
+                .map(|i| start + i)
+                .unwrap_or(text.len());
+            values.extend(resolve_compile_sdk_expr(
+                &text[start..end],
+                catalog,
+                build_constants,
+                gradle_properties,
+            ));
+        }
+        for v in values {
+            best = Some(best.map_or(v, |prev| prev.max(v)));
+        }
+    }
+    best
+}
+
+fn resolve_compile_sdk_expr(
+    expr: &str,
+    catalog: &VersionCatalog,
+    build_constants: &FxHashMap<String, String>,
+    gradle_properties: &FxHashMap<String, String>,
+) -> Vec<u32> {
+    let expr = expr.trim().trim_end_matches(')').trim();
+    if let Some(start) = expr.find("release(") {
+        if let Some(close) = matching_paren(expr, start + "release(".len()) {
+            return resolve_compile_sdk_expr(
+                &expr[start + "release(".len()..close],
+                catalog,
+                build_constants,
+                gradle_properties,
+            );
+        }
+    }
+    // Split on operators that combine independent values (`?:`, `+`), keeping it simple.
+    let mut out = Vec::new();
+    for part in expr.split(['+', '?']).filter(|p| !p.trim().is_empty()) {
+        if let Some(value) =
+            resolve_compile_sdk_token(part, catalog, build_constants, gradle_properties)
+        {
+            out.extend(parse_leading_u32(&value));
+        }
+    }
+    out
+}
+
+fn resolve_compile_sdk_token(
+    token: &str,
+    catalog: &VersionCatalog,
+    build_constants: &FxHashMap<String, String>,
+    gradle_properties: &FxHashMap<String, String>,
+) -> Option<String> {
+    let mut token = token.trim();
+    for suffix in [" as int", ".toInt()", ".get()", ".get", "!!"] {
+        if let Some(stripped) = token.strip_suffix(suffix) {
+            token = stripped.trim_end();
+        }
+    }
+    token = token.trim_matches(|c: char| c == '(' || c == ')' || c == ':');
+    if token.is_empty() {
+        return None;
+    }
+    if token.chars().all(|c| c.is_ascii_digit()) {
+        return Some(token.to_string());
+    }
+    if let Some(rest) = token.find("libs.versions.") {
+        let alias = &token[rest..];
+        return resolve_version_token(alias, catalog, build_constants, gradle_properties);
+    }
+    let simple = token.rsplit('.').next().unwrap_or(token).trim();
+    build_constants
+        .get(simple)
+        .or_else(|| gradle_properties.get(simple))
+        .or_else(|| build_constants.get(token))
+        .cloned()
+}
+
+fn parse_leading_u32(value: &str) -> Option<u32> {
+    let value = value.trim();
+    value
+        .parse::<u32>()
+        .ok()
+        .or_else(|| value.split('.').next().and_then(|p| p.parse::<u32>().ok()))
 }
 
 fn regex_dep_project() -> &'static Regex {
@@ -3902,6 +4191,7 @@ mod tests {
             catalog,
             &FxHashMap::default(),
             &FxHashMap::default(),
+            &FxHashMap::default(),
             build_constants,
             gradle_properties,
             None,
@@ -4077,6 +4367,130 @@ mod tests {
             dirs.iter().any(|d| d.ends_with("nested/src/main/kotlin")),
             "settings-only nested sources were dropped: {dirs:?}"
         );
+    }
+
+    #[test]
+    fn namespace_falls_back_to_discovered_source_set_manifests() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":main-wins", ":android-only", ":derived")"#,
+        )
+        .unwrap();
+
+        // main manifest wins over an android variant manifest.
+        let main_wins = root.join("main-wins");
+        std::fs::create_dir_all(main_wins.join("src/main")).unwrap();
+        std::fs::create_dir_all(main_wins.join("src/androidMain")).unwrap();
+        std::fs::write(
+            main_wins.join("src/main/AndroidManifest.xml"),
+            r#"<manifest package="com.main.wins"/>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            main_wins.join("src/androidMain/AndroidManifest.xml"),
+            r#"<manifest package="com.android.only"/>"#,
+        )
+        .unwrap();
+        std::fs::write(main_wins.join("build.gradle.kts"), "android {}\n").unwrap();
+
+        // Only an android variant manifest exists (coil/test-utils shape).
+        let android_only = root.join("android-only");
+        std::fs::create_dir_all(android_only.join("src/androidMain/kotlin")).unwrap();
+        std::fs::write(
+            android_only.join("src/androidMain/AndroidManifest.xml"),
+            r#"<manifest package="com.android.only"/>"#,
+        )
+        .unwrap();
+        std::fs::write(android_only.join("build.gradle.kts"), "android {}\n").unwrap();
+
+        // AGP 8 manifest without package= derives the namespace from the module sources.
+        let derived = root.join("derived");
+        std::fs::create_dir_all(derived.join("src/androidMain/kotlin/com/example/derived"))
+            .unwrap();
+        std::fs::write(
+            derived.join("src/androidMain/AndroidManifest.xml"),
+            r#"<manifest><application/></manifest>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            derived.join("src/androidMain/kotlin/com/example/derived/A.kt"),
+            "package com.example.derived\nclass A\n",
+        )
+        .unwrap();
+        std::fs::write(derived.join("build.gradle.kts"), "android {}\n").unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let ns = |path: &str| {
+            model
+                .module(model.path_to_id[path])
+                .unwrap()
+                .namespace
+                .clone()
+        };
+        assert_eq!(ns(":main-wins").as_deref(), Some("com.main.wins"));
+        assert_eq!(ns(":android-only").as_deref(), Some("com.android.only"));
+        assert_eq!(ns(":derived").as_deref(), Some("com.example.derived"));
+    }
+
+    #[test]
+    fn compile_sdk_resolves_catalog_constants_blocks_and_indexes() {
+        let catalog = VersionCatalog {
+            versions: FxHashMap::from_iter([("compileSdk".to_string(), "36".to_string())]),
+            libraries: FxHashMap::default(),
+            bundles: FxHashMap::default(),
+            plugins: FxHashMap::default(),
+            models: Vec::new(),
+        };
+        let consts = FxHashMap::from_iter([
+            ("SDK_MAJOR".to_string(), "37".to_string()),
+            ("sdkCompile".to_string(), "34".to_string()),
+            ("compileSdkVersion".to_string(), "38.1".to_string()),
+        ]);
+        let props = FxHashMap::from_iter([("compile_sdk".to_string(), "33".to_string())]);
+        let parse = |text: &str| parse_compile_sdk(text, &catalog, &consts, &props);
+
+        assert_eq!(parse("android { compileSdk = 35 }"), Some(35));
+        assert_eq!(
+            parse("android { compileSdk = libs.versions.compileSdk.get() as int }"),
+            Some(36)
+        );
+        assert_eq!(parse("android { compileSdk { version = release(37) } }"), Some(37));
+        assert_eq!(
+            parse("android { compileSdk = ProjectConfig.Android.sdkCompile }"),
+            Some(34)
+        );
+        assert_eq!(parse("android { compileSdk = SDK_MAJOR }"), Some(37));
+        assert_eq!(parse("android { compileSdkVersion[0] }"), Some(38));
+        assert_eq!(parse("android { compileSdkVersion compile_sdk }"), Some(33));
+    }
+
+    #[test]
+    fn convention_plugin_compile_sdk_is_recorded() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"includeBuild("build-plugin")"#,
+        )
+        .unwrap();
+        let dir = root.join("build-plugin/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("android.gradle.kts"),
+            "package com.ex\nandroid { compileSdk = 34 }\n",
+        )
+        .unwrap();
+
+        let catalog = parse_version_catalogs(root);
+        let (_, _, sdk) = discover_convention_plugins(
+            root,
+            &catalog,
+            &FxHashMap::default(),
+            &FxHashMap::default(),
+        );
+        assert_eq!(sdk.get("com.ex.android"), Some(&34));
     }
 
     #[test]
@@ -4275,6 +4689,42 @@ sourceSets {
         assert!(deps.iter().any(|d| d.target == core && d.is_test));
         assert!(deps.iter().any(|d| d.target == tu && d.is_test));
         assert!(deps.iter().any(|d| d.target == lib && !d.is_test));
+    }
+
+    #[test]
+    fn dotted_source_set_receiver_classifies_dependencies_as_test() {
+        // Coil/thunderbird shape: `commonTest.dependencies { ... }` names the block
+        // `dependencies`, so the source set must come from the receiver chain.
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":app", ":main-dep", ":test-dep")"#,
+        )
+        .unwrap();
+        for p in ["app", "main-dep", "test-dep"] {
+            std::fs::create_dir_all(root.join(p).join("src/main/kotlin")).unwrap();
+            std::fs::write(root.join(p).join("build.gradle.kts"), "").unwrap();
+        }
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"dependencies { implementation(project(":main-dep")) }
+commonTest.dependencies { implementation(project(":test-dep")) }
+"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let app = model.path_to_id[":app"];
+        let main_dep = model.path_to_id[":main-dep"];
+        let test_dep = model.path_to_id[":test-dep"];
+        assert!(model.is_visible(app, main_dep));
+        assert!(
+            !model.is_visible(app, test_dep),
+            "commonTest.dependencies leaked into main visibility"
+        );
+        let deps = &model.module(app).unwrap().deps;
+        assert!(deps.iter().any(|d| d.target == test_dep && d.is_test));
     }
 
     #[test]
