@@ -98,7 +98,12 @@ fn canonicalize_root(path: &Path) -> PathBuf {
     knav_index::canonicalize_best_effort(path)
 }
 
-type SpanRangeCache = FxHashMap<FileId, Option<utf16::LineIndex>>;
+#[derive(Hash, PartialEq, Eq)]
+enum SpanRangeKey {
+    File(FileId),
+    Path(PathBuf),
+}
+type SpanRangeCache = FxHashMap<SpanRangeKey, Option<utf16::LineIndex>>;
 /// Core stateful LSP engine decoupled from stdio transport so both the real LSP server
 /// and automated integration/benchmark suites run the exact same code paths.
 pub struct LspEngine {
@@ -461,7 +466,7 @@ impl LspEngine {
         &self,
         file_id: FileId,
         span: TextSpan,
-        cache: &mut FxHashMap<FileId, Option<utf16::LineIndex>>,
+        cache: &mut SpanRangeCache,
     ) -> Range {
         if self
             .index
@@ -470,7 +475,7 @@ impl LspEngine {
         {
             return span_to_raw_range(span);
         }
-        let li = cache.entry(file_id).or_insert_with(|| {
+        let li = cache.entry(SpanRangeKey::File(file_id)).or_insert_with(|| {
             if let Some(text) = self.index.text_overlays.get(&file_id) {
                 return Some(utf16::LineIndex::new(text.clone()));
             }
@@ -494,15 +499,28 @@ impl LspEngine {
         &self,
         path: &Path,
         span: TextSpan,
-        cache: &mut FxHashMap<FileId, Option<utf16::LineIndex>>,
+        cache: &mut SpanRangeCache,
     ) -> Range {
         if let Some(fid) = self.index.file_id_for_path(path) {
             return self.span_to_lsp_range_cached(fid, span, cache);
         }
-        if let Some(text) = self.index.path_text(path) {
-            return span_to_range_with_text(&text, span);
+        // Path-only references (Android XML from `find_android_xml_references`) have no
+        // `FileId`, so the request-scoped cache must be keyed by path too: otherwise every
+        // span re-reads and rescans the whole file (#423).
+        let li = cache
+            .entry(SpanRangeKey::Path(path.to_path_buf()))
+            .or_insert_with(|| {
+                self.index
+                    .path_text(path)
+                    .map(|text| utf16::LineIndex::new(text.into_owned()))
+            });
+        match li {
+            Some(idx) => Range::new(
+                Position::new(span.start_line, idx.utf8_to_utf16(span.start_line, span.start_col)),
+                Position::new(span.end_line, idx.utf8_to_utf16(span.end_line, span.end_col)),
+            ),
+            None => span_to_raw_range(span),
         }
-        span_to_raw_range(span)
     }
 
     pub fn handle_did_open(&mut self, params: DidOpenTextDocumentParams) {
@@ -947,7 +965,11 @@ impl LspEngine {
     ) -> Option<GotoDefinitionResponse> {
         let mut cache = SpanRangeCache::default();
         let position = params.text_document_position_params;
-        if let Some(fid) = self.resolve_file_id(&position.text_document.uri) {
+        let uri = &position.text_document.uri;
+        if let Some(fid) = self
+            .resolve_file_id(uri)
+            .or_else(|| self.sync_non_file_document(uri))
+        {
             let (line, col) = self.lsp_pos_to_utf8(fid, position.position);
             let target = resolve_at(&self.index, fid, line, col)?;
             return self.target_to_goto_response(target, &mut cache);
@@ -966,7 +988,10 @@ impl LspEngine {
         params: GotoDefinitionParams,
     ) -> Option<GotoDefinitionResponse> {
         let mut cache = SpanRangeCache::default();
-        let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
+        let uri = &params.text_document_position_params.text_document.uri;
+        let fid = self
+            .resolve_file_id(uri)
+            .or_else(|| self.sync_non_file_document(uri))?;
         let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
         let target = resolve_type_definition(&self.index, fid, line, col)?;
         self.target_to_goto_response(target, &mut cache)
@@ -976,7 +1001,10 @@ impl LspEngine {
         &mut self,
         params: GotoDefinitionParams,
     ) -> Option<GotoDefinitionResponse> {
-        let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
+        let uri = &params.text_document_position_params.text_document.uri;
+        let fid = self
+            .resolve_file_id(uri)
+            .or_else(|| self.sync_non_file_document(uri))?;
         let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
         let impls = find_implementations(&self.index, fid, line, col);
         let mut cache = SpanRangeCache::default();
@@ -994,7 +1022,10 @@ impl LspEngine {
     pub fn handle_references(&mut self, params: ReferenceParams) -> Option<Vec<Location>> {
         let position = params.text_document_position;
         let include_declaration = params.context.include_declaration;
-        let refs = if let Some(fid) = self.resolve_file_id(&position.text_document.uri) {
+        let refs = if let Some(fid) = self
+            .resolve_file_id(&position.text_document.uri)
+            .or_else(|| self.sync_non_file_document(&position.text_document.uri))
+        {
             let (line, col) = self.lsp_pos_to_utf8(fid, position.position);
             find_references(&self.index, fid, line, col, include_declaration)
         } else {
@@ -1004,7 +1035,7 @@ impl LspEngine {
             let byte = byte_offset_for_position(&text, position.position)?;
             find_android_xml_references(&self.index, &path, byte, include_declaration)
         };
-        let mut cache = FxHashMap::default();
+        let mut cache = SpanRangeCache::default();
         let locs: Vec<Location> = refs
             .into_iter()
             .filter_map(|r| {
@@ -1111,7 +1142,7 @@ impl LspEngine {
         params: WorkspaceSymbolParams,
     ) -> Option<WorkspaceSymbolResponse> {
         let results = self.index.search_symbols(&params.query, 100);
-        let mut cache = FxHashMap::default();
+        let mut cache = SpanRangeCache::default();
         let infos: Vec<SymbolInformation> = results
             .into_iter()
             .filter_map(|(did, _)| {
@@ -1148,7 +1179,11 @@ impl LspEngine {
         &mut self,
         params: TextDocumentPositionParams,
     ) -> Option<PrepareRenameResponse> {
-        if let Some(fid) = self.resolve_file_id(&params.text_document.uri) {
+        let uri = &params.text_document.uri;
+        if let Some(fid) = self
+            .resolve_file_id(uri)
+            .or_else(|| self.sync_non_file_document(uri))
+        {
             let (line, col) = self.lsp_pos_to_utf8(fid, params.position);
             let (_target, span, placeholder) = can_rename_at(&self.index, fid, line, col).ok()?;
             return Some(PrepareRenameResponse::RangeWithPlaceholder {
@@ -1171,7 +1206,10 @@ impl LspEngine {
 
     pub fn handle_rename(&mut self, params: RenameParams) -> std::result::Result<WorkspaceEdit, String> {
         let uri = &params.text_document_position.text_document.uri;
-        let edits = if let Some(fid) = self.resolve_file_id(uri) {
+        let edits = if let Some(fid) = self
+            .resolve_file_id(uri)
+            .or_else(|| self.sync_non_file_document(uri))
+        {
             let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position.position);
             plan_rename(&self.index, fid, line, col, &params.new_name)?
         } else {
@@ -1193,7 +1231,7 @@ impl LspEngine {
             )?
         };
 
-        let mut cache = FxHashMap::default();
+        let mut cache = SpanRangeCache::default();
         let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
         let mut file_renames: Vec<RenameFile> = Vec::new();
         for e in edits {
@@ -1277,7 +1315,10 @@ impl LspEngine {
         &mut self,
         params: CallHierarchyPrepareParams,
     ) -> Option<Vec<CallHierarchyItem>> {
-        let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
+        let uri = &params.text_document_position_params.text_document.uri;
+        let fid = self
+            .resolve_file_id(uri)
+            .or_else(|| self.sync_non_file_document(uri))?;
         let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
         if let Some(ResolvedTarget::WorkspaceDecl(did)) = resolve_at(&self.index, fid, line, col) {
             let mut cache = SpanRangeCache::default();
@@ -1339,7 +1380,10 @@ impl LspEngine {
         &mut self,
         params: TypeHierarchyPrepareParams,
     ) -> Option<Vec<TypeHierarchyItem>> {
-        let fid = self.resolve_file_id(&params.text_document_position_params.text_document.uri)?;
+        let uri = &params.text_document_position_params.text_document.uri;
+        let fid = self
+            .resolve_file_id(uri)
+            .or_else(|| self.sync_non_file_document(uri))?;
         let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position_params.position);
         if let Some(ResolvedTarget::WorkspaceDecl(did)) = resolve_at(&self.index, fid, line, col) {
             if self.index.get_decl(did)?.kind.is_type() {
@@ -1480,7 +1524,9 @@ impl LspEngine {
 
     pub fn handle_code_action(&mut self, params: CodeActionParams) -> Option<CodeActionResponse> {
         let uri = params.text_document.uri;
-        let fid = self.resolve_file_id(&uri)?;
+        let fid = self
+            .resolve_file_id(&uri)
+            .or_else(|| self.sync_non_file_document(&uri))?;
         let (line, utf8_col) = self.lsp_pos_to_utf8(fid, params.range.start);
         let source_text = self.index.file_text(fid).map(|t| t.into_owned())?;
 
@@ -2530,14 +2576,14 @@ fn build_doc_symbols_linear(
             .or_default()
             .push(idx as u32);
     }
-    let mut line_cache: FxHashMap<FileId, Option<utf16::LineIndex>> = FxHashMap::default();
+    let mut line_cache = SpanRangeCache::default();
 
     fn build_node(
         engine: &LspEngine,
         file_id: FileId,
         decls: &[knav_syntax::DeclSummary],
         children_map: &FxHashMap<Option<u32>, Vec<u32>>,
-        line_cache: &mut FxHashMap<FileId, Option<utf16::LineIndex>>,
+        line_cache: &mut SpanRangeCache,
         parent: Option<u32>,
     ) -> Vec<DocumentSymbol> {
         let Some(indices) = children_map.get(&parent) else {
@@ -2810,6 +2856,176 @@ mod tests {
             .expect("a recursively created file must be indexed");
         assert!(engine.index.name_to_decls.contains_key("Created"));
         assert!(!engine.index.text_overlays.contains_key(&fid));
+    }
+
+    /// #423: path-only references (Android XML) have no `FileId`, so the request-scoped
+    /// span cache must be keyed by path; otherwise every span re-reads the file.
+    #[test]
+    fn path_only_span_conversion_reads_the_file_once_per_request() {
+        let tmp = test_workspace();
+        let root = tmp.path();
+        let values = root.join("app/src/main/res/values");
+        std::fs::create_dir_all(&values).unwrap();
+        let xml = values.join("strings.xml");
+        let prefix = "/* 日本語 */ ";
+        std::fs::write(
+            &xml,
+            format!("{prefix}<string name=\"hello\">Hi</string>\n"),
+        )
+        .unwrap();
+        let engine =
+            open_engine(&[root.to_path_buf()], test_opts(), ClientCapabilities::default()).unwrap();
+        let path = std::fs::canonicalize(&xml).unwrap();
+        let start = prefix.len() as u32;
+        let span = TextSpan {
+            start_byte: start,
+            end_byte: start + "<string".len() as u32,
+            start_line: 0,
+            start_col: start,
+            end_line: 0,
+            end_col: start + "<string".len() as u32,
+        };
+        let mut cache = SpanRangeCache::default();
+        let first = engine.span_to_lsp_range_path_cached(&path, span, &mut cache);
+        // Non-ASCII text before the span: the UTF-16 column differs from the UTF-8 byte column.
+        assert_ne!(first.start.character, span.start_col);
+
+        // If the path were not cached, the second conversion could not read the file and
+        // would fall back to the raw (UTF-8) columns.
+        std::fs::remove_file(&xml).unwrap();
+        let second = engine.span_to_lsp_range_path_cached(&path, span, &mut cache);
+        assert_eq!(
+            first, second,
+            "a path-only span must be materialized once per request"
+        );
+    }
+
+    /// #423: nine handlers used to call `resolve_file_id` only, which returns None for
+    /// `untitled:` URIs. Each must now materialize the transient document like the other
+    /// text-only features do.
+    #[test]
+    fn text_only_handlers_serve_untitled_buffers() {
+        let tmp = test_workspace();
+        let mut engine =
+            open_engine(&[tmp.path().to_path_buf()], test_opts(), ClientCapabilities::default())
+                .unwrap();
+        let text = [
+            "package p",
+            "class Box {",
+            "    fun f(x: Int): Int = x",
+            "    fun g() { f(1) }",
+            "}",
+        ]
+        .join("\n");
+        let pos_of = |line: &str, needle: &str| {
+            let line_idx = text.lines().position(|l| l == line).unwrap() as u32;
+            Position::new(line_idx, line.find(needle).unwrap() as u32)
+        };
+        let f_decl = pos_of("    fun f(x: Int): Int = x", "f");
+        let f_call = pos_of("    fun g() { f(1) }", "f");
+        let x_param = pos_of("    fun f(x: Int): Int = x", "x");
+        let box_decl = pos_of("class Box {", "Box");
+
+        let uri: Uri = "untitled:Untitled-423".parse().unwrap();
+        engine.handle_did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: "kotlin".to_string(),
+                version: 1,
+                text: text.to_string(),
+            },
+        });
+        let tdpp = |pos: Position| TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            position: pos,
+        };
+        let transient = engine.transient_path(&uri, "kotlin").unwrap();
+        // Each handler starts from a missing transient file: only reaching the
+        // `sync_non_file_document` fallback can recreate it.
+        macro_rules! assert_materializes {
+            ($label:expr, $call:expr) => {{
+                engine.index.remove_file(&transient);
+                let _ = $call;
+                assert!(
+                    engine.index.file_id_for_path(&transient).is_some(),
+                    "{} must materialize the untitled buffer",
+                    $label
+                );
+            }};
+        }
+
+        assert_materializes!(
+            "definition",
+            engine.handle_definition(GotoDefinitionParams {
+                text_document_position_params: tdpp(f_call),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+        );
+        assert_materializes!(
+            "typeDefinition",
+            engine.handle_type_definition(GotoDefinitionParams {
+                text_document_position_params: tdpp(x_param),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+        );
+        assert_materializes!(
+            "implementation",
+            engine.handle_implementation(GotoDefinitionParams {
+                text_document_position_params: tdpp(box_decl),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+        );
+        assert_materializes!(
+            "references",
+            engine.handle_references(ReferenceParams {
+                text_document_position: tdpp(f_decl),
+                context: ReferenceContext {
+                    include_declaration: true,
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+        );
+        assert_materializes!("prepareRename", engine.handle_prepare_rename(tdpp(f_decl)));
+        assert_materializes!(
+            "rename",
+            engine.handle_rename(RenameParams {
+                text_document_position: tdpp(f_decl),
+                new_name: "renamed".to_string(),
+                work_done_progress_params: Default::default(),
+            })
+        );
+        assert_materializes!(
+            "prepareCallHierarchy",
+            engine.handle_prepare_call_hierarchy(CallHierarchyPrepareParams {
+                text_document_position_params: tdpp(f_decl),
+                work_done_progress_params: Default::default(),
+            })
+        );
+        assert_materializes!(
+            "prepareTypeHierarchy",
+            engine.handle_prepare_type_hierarchy(TypeHierarchyPrepareParams {
+                text_document_position_params: tdpp(box_decl),
+                work_done_progress_params: Default::default(),
+            })
+        );
+        assert_materializes!(
+            "codeAction",
+            engine.handle_code_action(CodeActionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                range: Range::new(f_decl, f_decl),
+                context: CodeActionContext {
+                    diagnostics: Vec::new(),
+                    only: None,
+                    trigger_kind: None,
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+        );
     }
 
     /// #370: `exit` without a preceding `shutdown` must fail (the CLI then exits with code 1).
