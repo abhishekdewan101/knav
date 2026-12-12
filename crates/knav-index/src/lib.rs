@@ -183,13 +183,20 @@ fn summary_facade_fqn(path: &Path, summary: &ParsedFileSummary) -> Option<String
     }
 }
 
-/// Alias target simple names, the only import detail the lookup tables depend on.
-fn table_alias_targets(summary: &ParsedFileSummary) -> Vec<&str> {
-    let mut targets: Vec<&str> = summary
+/// The import-alias detail the lookup tables depend on: `(alias_name, target_simple)`.
+///
+/// Both halves matter: `alias_to_files` is keyed by the target simple name, while
+/// `subtypes_by_super` is also keyed by the alias name a supertype is written with
+/// (`import q.Base as B; class Impl : B` posts under both `B` and `Base`). Renaming only
+/// the alias must therefore invalidate the reuse fast path (#385).
+fn table_alias_targets(summary: &ParsedFileSummary) -> Vec<(&str, &str)> {
+    let mut targets: Vec<(&str, &str)> = summary
         .imports
         .iter()
-        .filter(|imp| imp.alias.is_some())
-        .map(|imp| imp.path.rsplit('.').next().unwrap_or(&imp.path))
+        .filter_map(|imp| {
+            let alias = imp.alias.as_deref()?;
+            Some((alias, imp.path.rsplit('.').next().unwrap_or(&imp.path)))
+        })
         .collect();
     targets.sort_unstable();
     targets
@@ -625,11 +632,13 @@ impl CompletionIndex {
             .entry(decl.fqn.as_str().into())
             .or_default()
             .push(did);
+        // Consumers stable-sort then truncate these lists, so insertion order must not
+        // depend on edit history: keep them sorted exactly like a bulk rebuild (#385).
         if decl.kind == DeclKind::AnnotationClass {
-            self.annotations.push(did);
+            Self::push_sorted(&mut self.annotations, did);
         }
         if decl.kind.is_type() {
-            self.types.push(did);
+            Self::push_sorted(&mut self.types, did);
         }
     }
 
@@ -3658,6 +3667,44 @@ mod tests {
             INCREMENTAL_TABLE_UPDATES.with(|count| count.get()),
             counter_before,
             "adding a declaration must rebuild the postings"
+        );
+
+        fs::write(&file, after).unwrap();
+        let fresh = WorkspaceIndex::build_from_model(single_module_model(&root, &src), opts).unwrap();
+        assert_table_state_eq(&incremental, &fresh);
+        assert_summary_eq(&incremental, &fresh, fid);
+    }
+
+    /// #385: `subtypes_by_super` is keyed by the import alias name as well as the target
+    /// simple name, so renaming only the alias must take the full rebuild path and land on a
+    /// fresh build instead of keeping the stale `Base` posting.
+    #[test]
+    fn alias_rename_falls_back_and_matches_fresh_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("A.kt");
+        fs::write(
+            &file,
+            "package com.example\nimport q.Base as B\nclass Impl : B\n",
+        )
+        .unwrap();
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut incremental =
+            WorkspaceIndex::build_from_model(single_module_model(&root, &src), opts).unwrap();
+
+        let counter_before = INCREMENTAL_TABLE_UPDATES.with(|count| count.get());
+        let after = "package com.example\nimport q.Base as BB\nclass Impl : BB\n";
+        let fid = incremental.update_file(&file, after).unwrap();
+        assert_eq!(
+            INCREMENTAL_TABLE_UPDATES.with(|count| count.get()),
+            counter_before,
+            "an alias rename changes subtype keys and must rebuild the postings"
         );
 
         fs::write(&file, after).unwrap();

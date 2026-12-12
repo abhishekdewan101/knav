@@ -117,6 +117,7 @@ fn did_change_index_equals_fresh_build() {
     let root_canon = std::fs::canonicalize(tmp.path()).unwrap();
     let screen_path =
         root_canon.join("feature/feed/src/main/kotlin/com/app/feed/FeedScreen.kt");
+    let repo_path = root_canon.join("core/model/src/main/kotlin/com/app/model/FeedRepo.kt");
     let uri = path_to_uri(&screen_path).unwrap();
     let before = std::fs::read_to_string(&screen_path).unwrap();
     let after = before.replacen("val h = first.headline", "val headline = first.headline", 1);
@@ -124,7 +125,10 @@ fn did_change_index_equals_fresh_build() {
 
     // Range edit replacing the single `h` identifier on line 10.
     engine.handle_did_change(DidChangeTextDocumentParams {
-        text_document: VersionedTextDocumentIdentifier { uri, version: 2 },
+        text_document: VersionedTextDocumentIdentifier {
+            uri: uri.clone(),
+            version: 2,
+        },
         content_changes: vec![TextDocumentContentChangeEvent {
             range: Some(Range::new(Position::new(10, 8), Position::new(10, 9))),
             range_length: None,
@@ -132,7 +136,39 @@ fn did_change_index_equals_fresh_build() {
         }],
     });
 
-    std::fs::write(&screen_path, &after).unwrap();
+    // #385: also edit a file that declares types. A type added to a later file first makes
+    // the completion `types` posting span files; the type-declaring edit in the earlier file
+    // must then leave the list sorted exactly like a fresh build.
+    let typed_screen = format!("{after}\nclass ScreenMarker\n");
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier { uri, version: 3 },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: typed_screen.clone(),
+        }],
+    });
+    let repo_before = std::fs::read_to_string(&repo_path).unwrap();
+    let repo_after = repo_before.replacen(
+        "class LocalFeedRepo : FeedRepo",
+        "class LocalRepo : FeedRepo",
+        1,
+    );
+    assert_ne!(repo_before, repo_after);
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: path_to_uri(&repo_path).unwrap(),
+            version: 4,
+        },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: repo_after.clone(),
+        }],
+    });
+
+    std::fs::write(&screen_path, &typed_screen).unwrap();
+    std::fs::write(&repo_path, &repo_after).unwrap();
     let fresh = LspEngine::open_workspace(
         &root_canon,
         BuildOptions {
@@ -144,7 +180,7 @@ fn did_change_index_equals_fresh_build() {
     .unwrap();
     assert_index_tables_eq(&engine.index, &fresh.index);
     let fid = engine.index.file_id_for_path(&screen_path).unwrap();
-    assert_eq!(engine.index.file_text(fid).unwrap().as_ref(), after);
+    assert_eq!(engine.index.file_text(fid).unwrap().as_ref(), typed_screen);
 }
 
 #[test]
