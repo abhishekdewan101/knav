@@ -520,7 +520,20 @@ impl<'a> JavaCtx<'a> {
             _ => DeclKind::Class,
         };
         if enclosing.is_some() && !mods.is_static && kind == DeclKind::Class {
-            mods.is_inner = true;
+            let enclosing_kind = enclosing
+                .and_then(|idx| self.decls.get(idx as usize))
+                .map(|d| d.kind);
+            // Nested records and member classes of interfaces/annotation types are implicitly
+            // static (JLS 8.10, 9.5), so they must not inherit an enclosing instance. A local
+            // class in an instance method has a method as its immediate parent and stays inner.
+            let implicitly_static = node.kind() == "record_declaration"
+                || matches!(
+                    enclosing_kind,
+                    Some(DeclKind::Interface) | Some(DeclKind::AnnotationClass)
+                );
+            if !implicitly_static {
+                mods.is_inner = true;
+            }
         }
         let Some(name_node) = node.child_by_field_name("name") else {
             return;
@@ -1579,10 +1592,12 @@ impl<'a> JavaCtx<'a> {
             .map(|p| self.span(p))
             .unwrap_or_else(|| self.span(node));
 
-        let visible_from = node.end_byte() as u32;
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             if ch.kind() == "variable_declarator" {
+                // `int a = 1, b = a + 1;`: each declarator becomes visible only after its own
+                // initializer, not after the whole declaration, so `a` is in scope inside `b`.
+                let visible_from = ch.end_byte() as u32;
                 let value_node = ch.child_by_field_name("value");
                 let last_is_call = value_node.map_or(false, |v| self.expr_is_call(v));
                 let init_hint =

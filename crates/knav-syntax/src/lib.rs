@@ -1440,4 +1440,55 @@ class Sub extends Base {
         );
     }
 
+    /// #394: `visible_from` was taken from the end of the whole
+    /// `local_variable_declaration`, so in `int a = 1, b = a + 1;` the use of `a` inside
+    /// `b`'s initializer was considered out of scope.
+    #[test]
+    fn java_multi_declarator_locals_are_visible_per_declarator() {
+        let src = "class A { void f() { int a = 1, b = a + 1; } }";
+        let p = parse_java(src);
+        let a = p.locals.iter().find(|l| l.name == "a").expect("local a");
+        let b = p.locals.iter().find(|l| l.name == "b").expect("local b");
+        let a_use = p
+            .occurrences
+            .iter()
+            .find(|o| {
+                o.name == "a"
+                    && o.kind == OccKind::SimpleRef
+                    && o.span.start_byte > b.decl_span.start_byte
+            })
+            .expect("use of a in b's initializer");
+        assert!(
+            a.visible_from_byte <= a_use.span.start_byte,
+            "a is not visible from its use: visible_from={} use={}",
+            a.visible_from_byte,
+            a_use.span.start_byte
+        );
+    }
+
+    /// #394: nested records and member classes of interfaces are implicitly static (JLS), but
+    /// they were marked `is_inner`, leaking outer type parameters into their scope. A local
+    /// class declared in an instance method must stay inner.
+    #[test]
+    fn nested_records_and_interface_member_classes_are_not_inner() {
+        let src = "interface I<T> { class C {} } class O<T> { record R(int x) {} } class Outer { void m() { class Local {} } }";
+        let p = parse_java(src);
+        let c = p.decls.iter().find(|d| d.name == "C").expect("interface member class C");
+        assert!(
+            !c.modifiers.is_inner,
+            "a member class of an interface is implicitly static"
+        );
+        let r = p.decls.iter().find(|d| d.name == "R").expect("nested record R");
+        assert!(!r.modifiers.is_inner, "a nested record is implicitly static");
+        let local = p
+            .decls
+            .iter()
+            .find(|d| d.name == "Local")
+            .expect("local class Local");
+        assert!(
+            local.modifiers.is_inner,
+            "a local class in an instance method stays inner"
+        );
+    }
+
 }
