@@ -1688,6 +1688,172 @@ fun probe(s: Sub) = s.greet(1, 2, 3)
         }
     }
 
+    /// #428: `kotlin.Any` is queued after real binary supertypes, so a nearer override
+    /// (`Base.toString`) is not shadowed by `Any.toString`.
+    #[test]
+    fn binary_supertypes_rank_nearer_override_before_any() {
+        let src = r#"package p
+
+open class MyEx : p.Base()
+
+fun probe(x: MyEx) = x.toString()
+"#;
+        let (_tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let mut base = mk_binary_class(
+            "p.Base",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "toString",
+                true,
+                None,
+                &[],
+                &[],
+                "String",
+            )],
+        );
+        base.super_fqn = Some("kotlin.Any".to_string());
+        let any = mk_binary_class(
+            "kotlin.Any",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "toString",
+                true,
+                None,
+                &[],
+                &[],
+                "String",
+            )],
+        );
+        add_binary_classes(&mut idx, vec![base, any]);
+        match resolve_at_marker(&idx, "A.kt", src, "toString()").expect("toString()") {
+            ResolvedTarget::BinarySymbol { fqn, .. } => assert_eq!(fqn, "p.Base"),
+            other => panic!("expected p.Base.toString, got {other:?}"),
+        }
+    }
+
+    /// #428: a binary member lookup must not return on the first argument-type match; the
+    /// cross-BFS `best_exact` ranking (default penalty, then depth) decides.
+    #[test]
+    fn binary_member_lookup_ranks_default_penalty_across_bfs() {
+        let src = r#"package p
+
+open class A : p.Sub()
+
+fun probe(x: A, y: Int) = x.f(y)
+"#;
+        let (_tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let mut sub = mk_binary_class(
+            "p.Sub",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "f",
+                true,
+                None,
+                &[("a", "Int"), ("b", "Int")],
+                &[false, true],
+                "String",
+            )],
+        );
+        sub.super_fqn = Some("p.Base".to_string());
+        let base = mk_binary_class(
+            "p.Base",
+            BinaryClassKind::Class,
+            vec![mk_binary_member(
+                "f",
+                true,
+                None,
+                &[("a", "Int")],
+                &[false],
+                "String",
+            )],
+        );
+        add_binary_classes(&mut idx, vec![sub, base]);
+        match resolve_at_marker(&idx, "A.kt", src, "f(y)").expect("f(y)") {
+            ResolvedTarget::BinarySymbol { fqn, .. } => assert_eq!(fqn, "p.Base"),
+            other => panic!("expected p.Base.f, got {other:?}"),
+        }
+    }
+
+    /// #428: a mismatched binary member fallback keeps priority over a mismatched binary
+    /// extension, mirroring the workspace-member guard.
+    #[test]
+    fn binary_extension_does_not_beat_mismatched_binary_member_fallback() {
+        let src = r#"package p
+
+class A : p.Base()
+
+fun probe(x: A) = x.f(1, 2, 3)
+"#;
+        let (_tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class(
+                    "p.Base",
+                    BinaryClassKind::Class,
+                    vec![mk_binary_member(
+                        "f",
+                        true,
+                        None,
+                        &[("a", "Int"), ("b", "Int")],
+                        &[false, false],
+                        "String",
+                    )],
+                ),
+                mk_binary_class(
+                    "p.ExtensionsKt",
+                    BinaryClassKind::FileFacade,
+                    vec![mk_binary_member(
+                        "f",
+                        true,
+                        Some("A"),
+                        &[("x", "Int")],
+                        &[false],
+                        "String",
+                    )],
+                ),
+            ],
+        );
+        match resolve_at_marker(&idx, "A.kt", src, "f(1").expect("f(1, 2, 3)") {
+            ResolvedTarget::BinarySymbol { fqn, .. } => assert_eq!(fqn, "p.Base"),
+            other => panic!("expected p.Base.f, got {other:?}"),
+        }
+    }
+
+    /// #428: an exact-arity workspace member must not block a better-typed inherited binary
+    /// overload - full `(arity, type)` penalties are compared across both.
+    #[test]
+    fn exact_arity_workspace_member_yields_to_better_typed_binary_overload() {
+        let src = r#"package p
+
+class MyContext : p.Context() {
+    fun getString(id: String) = "mine"
+}
+
+fun probe(ctx: MyContext) = ctx.getString(1)
+"#;
+        let (_tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "p.Context",
+                BinaryClassKind::Class,
+                vec![mk_binary_member(
+                    "getString",
+                    true,
+                    None,
+                    &[("id", "Int")],
+                    &[false],
+                    "String",
+                )],
+            )],
+        );
+        match resolve_at_marker(&idx, "A.kt", src, "getString(1)").expect("getString(1)") {
+            ResolvedTarget::BinarySymbol { fqn, .. } => assert_eq!(fqn, "p.Context"),
+            other => panic!("expected p.Context.getString, got {other:?}"),
+        }
+    }
+
     /// #129: named args on binary members/facades bind to the parameter's real overload, and the
     /// lenient fallback never jumps to an unrelated same-named member.
     #[test]

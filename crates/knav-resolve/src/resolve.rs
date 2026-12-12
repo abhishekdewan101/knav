@@ -6967,6 +6967,9 @@ fn resolve_member_on_type_ex_h(
 
     // 1 + 2. Single-pass target lookup for `expanded.base` (workspace OR binary!)
     let mut fallback_ws_member: Option<DeclId> = None;
+    // Full `(arity, argument type)` penalty of the workspace fallback, so a better-typed
+    // inherited binary overload can still win (#428).
+    let mut fallback_ws_penalty: Option<(u32, u32)> = None;
     let mut fallback_bin_member: Option<ResolvedTarget> = None;
     match resolve_type_target_with_mode(idx, file_id, &member_ty.base, enclosing, mode) {
         Some(ResolvedTarget::WorkspaceDecl(type_decl)) => {
@@ -6984,7 +6987,17 @@ fn resolve_member_on_type_ex_h(
                 static_only,
             ) {
                 if arg_count_penalty(idx.decl(mem), arg_count) == 0 {
-                    return Some(ResolvedTarget::WorkspaceDecl(mem));
+                    let md = idx.decl(mem);
+                    let type_pen = arg_type_penalty(idx, file_id, mem.file, md, arg_hints);
+                    if type_pen == 0 {
+                        return Some(ResolvedTarget::WorkspaceDecl(mem));
+                    }
+                    // Exact arity but a worse argument-type match than an inherited binary
+                    // overload (`MyContext.getString(String)` vs `Context.getString(Int)`):
+                    // keep it as a candidate and compare full penalties below (#428).
+                    fallback_ws_penalty = Some((0, type_pen));
+                } else {
+                    fallback_ws_penalty = Some((arg_count_penalty(idx.decl(mem), arg_count), 0));
                 }
                 // Mismatched arity on workspace member (e.g. `Foo.diffArity(x, y)` called as `f.diffArity(1)`):
                 // check extensions first in case an arity-matching extension `fun Foo.diffArity(x)` exists!
@@ -7002,8 +7015,8 @@ fn resolve_member_on_type_ex_h(
             // Keep walking even when a workspace member matched with the wrong arity (#173): an
             // exact-arity inherited overload always wins, and a better-arity binary member
             // outranks the workspace fallback.
-            let ws_penalty = fallback_ws_member
-                .map(|m| arg_count_penalty(idx.decl(m), arg_count))
+            let ws_penalty = fallback_ws_penalty
+                .map(|(arity, _)| arity)
                 .unwrap_or(u32::MAX);
             // An `object` / `companion object` qualifier is a value, so instance members inherited
             // from binary supertypes stay accessible (`object S : BaseB(); S.hello()`), exactly as
@@ -7049,9 +7062,13 @@ fn resolve_member_on_type_ex_h(
                 ) {
                     let penalty = binary_target_arity_penalty(idx, &target, arg_count);
                     if penalty == 0 {
-                        return Some(target);
-                    }
-                    if penalty < ws_penalty
+                        let bin_type = binary_target_arg_type_penalty(idx, &target, arg_hints);
+                        let ws_wins = fallback_ws_penalty
+                            .is_some_and(|(a, t)| a == 0 && t <= bin_type);
+                        if !ws_wins {
+                            return Some(target);
+                        }
+                    } else if penalty < ws_penalty
                         && fallback_bin_member.as_ref().map_or(true, |b| {
                             penalty < binary_target_arity_penalty(idx, b, arg_count)
                         })
@@ -7140,6 +7157,9 @@ fn resolve_member_on_type_ex_h(
     }
 
     // 3. Workspace extension functions / properties targeting `expanded` (or any supertype / Companion)
+    // #428: one shared guard - an extension only outranks a member fallback when it has exact
+    // arity. Both the workspace and the binary member fallbacks must be considered.
+    let no_member_fallback = fallback_ws_member.is_none() && fallback_bin_member.is_none();
     if allow_getter_fallback {
         if let Some(ext) = resolve_extension_by_name(
             idx,
@@ -7154,9 +7174,7 @@ fn resolve_member_on_type_ex_h(
             include_companion,
             mode,
         ) {
-            if (fallback_ws_member.is_none() && fallback_bin_member.is_none())
-                || arg_count_penalty(idx.decl(ext), arg_count) == 0
-            {
+            if no_member_fallback || arg_count_penalty(idx.decl(ext), arg_count) == 0 {
                 return Some(ResolvedTarget::WorkspaceDecl(ext));
             }
         }
@@ -7177,9 +7195,7 @@ fn resolve_member_on_type_ex_h(
             // #264: a workspace member with the wrong arity is only a fallback. An exact-arity
             // binary member extension still wins (AGENTS.md 3.3), exactly like the workspace
             // extension step above.
-            if fallback_ws_member.is_none()
-                || binary_target_arity_penalty(idx, &bin_ext, arg_count) == 0
-            {
+            if no_member_fallback || binary_target_arity_penalty(idx, &bin_ext, arg_count) == 0 {
                 return Some(bin_ext);
             }
         }
@@ -7698,12 +7714,31 @@ fn binary_target_arity_penalty(
     }
 }
 
+/// Argument-type penalty of a resolved binary member target (`0` when no hints were inferred).
+fn binary_target_arg_type_penalty(
+    idx: &WorkspaceIndex,
+    target: &ResolvedTarget,
+    arg_hints: &[ArgTypeHint],
+) -> u32 {
+    match target {
+        ResolvedTarget::BinarySymbol {
+            fqn,
+            member_name,
+            member_index,
+        } => binary_member_for_target(idx, fqn, member_name.as_deref(), *member_index)
+            .map(|m| binary_arg_type_penalty_ex(idx, None, m, arg_hints, &[]))
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
+
 fn collect_binary_supertypes(
     idx: &WorkspaceIndex,
     type_decl: DeclId,
     mode: ResolveMode,
 ) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut has_enum = false;
     let mut visited = FxHashSet::default();
     let mut queue = std::collections::VecDeque::from([type_decl]);
     while let Some(curr) = queue.pop_front() {
@@ -7711,12 +7746,8 @@ fn collect_binary_supertypes(
             continue;
         }
         let cdecl = idx.decl(curr);
-        if cdecl.kind == DeclKind::EnumClass && !out.iter().any(|f| f == "java.lang.Enum") {
-            out.push("java.lang.Enum".to_string());
-        }
-        // Every Kotlin type has the implicit `Any` supertype (`hashCode`, `toString`, `equals`).
-        if !out.iter().any(|f| f == "kotlin.Any") {
-            out.push("kotlin.Any".to_string());
+        if cdecl.kind == DeclKind::EnumClass {
+            has_enum = true;
         }
         if cdecl.kind == DeclKind::EnumEntry {
             if let Some(pidx) = cdecl.parent_idx {
@@ -7740,6 +7771,17 @@ fn collect_binary_supertypes(
                 _ => {}
             }
         }
+    }
+    // #428: append the implicit roots AFTER the real supertypes. The binary BFS started at a
+    // real supertype already reaches them, so queuing them first only let `Any.toString`
+    // shadow a nearer `Throwable.toString` / `Enum.hashCode`. They remain the fallback for
+    // types with no binary supertype at all.
+    if has_enum && !out.iter().any(|f| f == "java.lang.Enum") {
+        out.push("java.lang.Enum".to_string());
+    }
+    // Every Kotlin type has the implicit `Any` supertype (`hashCode`, `toString`, `equals`).
+    if !out.iter().any(|f| f == "kotlin.Any") {
+        out.push("kotlin.Any".to_string());
     }
     out
 }
@@ -7942,16 +7984,12 @@ fn lookup_member_in_binary_type(
             };
             let penalty = binary_arity_penalty(m, arg_count);
             if penalty == 0 {
-                // #269: exact arity alone is not enough - keep collecting across the BFS so a
-                // nearer class cannot shadow a later exact-arity overload with a better
-                // argument-type match. `best_exact` ranks all of them jointly after the loop.
-                let arg_penalty =
-                    binary_arg_type_penalty_ex(idx, from_file, m, arg_hints, &class_mapping);
-                if arg_penalty == 0 {
-                    return Some(target);
-                }
+                // #269/#428: exact arity alone is not enough - keep collecting across the BFS
+                // so a nearer class cannot shadow a later exact-arity overload with a better
+                // argument-type match or fewer defaulted parameters. `best_exact` ranks all of
+                // them jointly after the loop.
                 let cand = (
-                    arg_penalty,
+                    binary_arg_type_penalty_ex(idx, from_file, m, arg_hints, &class_mapping),
                     binary_default_penalty(m, arg_count),
                     depth,
                     m.is_method(),
