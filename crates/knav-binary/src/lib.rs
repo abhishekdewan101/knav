@@ -1526,6 +1526,32 @@ fn clear_cache_read_counts() {
     CACHE_READ_COUNTS.lock().unwrap().clear();
 }
 
+/// Test-only counter of archive parses, so a regression that re-reads a JAR during the
+/// value-class reconciliation pass is caught without timing assertions.
+#[cfg(test)]
+static JAR_PARSE_COUNTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, usize>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+fn record_jar_parse(path: &Path) {
+    *JAR_PARSE_COUNTS
+        .lock()
+        .unwrap()
+        .entry(path.to_path_buf())
+        .or_insert(0) += 1;
+}
+
+#[cfg(test)]
+fn take_jar_parse_count(path: &Path) -> usize {
+    JAR_PARSE_COUNTS.lock().unwrap().remove(path).unwrap_or(0)
+}
+
+#[cfg(test)]
+fn clear_jar_parse_counts() {
+    JAR_PARSE_COUNTS.lock().unwrap().clear();
+}
+
 #[cfg(test)]
 fn load_or_index_jar(
     jar_path: &Path,
@@ -1597,6 +1623,11 @@ fn prepare_jar(
 struct FinalizedJar {
     classes: Vec<BinaryClass>,
     underlyings: FxHashMap<String, String>,
+    /// Classes whose overload scoring consulted a value class this archive does not
+    /// declare. They are kept as parsed entries (not whole archives) so the
+    /// reconciliation pass can re-finalize just these classes against the
+    /// workspace-wide map instead of re-reading and re-parsing the archive.
+    deferred: Vec<ParsedClassEntry>,
     /// Value-class keys consulted while locally finalizing this archive.
     looked_up: FxHashSet<String>,
     stamp: Option<JarStamp>,
@@ -1617,6 +1648,7 @@ fn finalize_jar_locally(
         PreparedJar::Empty => FinalizedJar {
             classes: Vec::new(),
             underlyings: FxHashMap::default(),
+            deferred: Vec::new(),
             looked_up: FxHashSet::default(),
             stamp: None,
             cache_file: None,
@@ -1631,6 +1663,7 @@ fn finalize_jar_locally(
         } => FinalizedJar {
             classes,
             underlyings,
+            deferred: Vec::new(),
             looked_up: FxHashSet::default(),
             stamp: Some(stamp),
             cache_file,
@@ -1643,11 +1676,20 @@ fn finalize_jar_locally(
             entries,
         } => {
             // `None` uses the archive-local map, which already knows every value class
-            // this archive declares.
-            let (classes, looked_up) = finalize_classes_recording(entries, &underlyings, None);
+            // this archive declares. Classes that consult a value class declared by
+            // another archive are deferred as parsed entries instead of being finalized
+            // twice.
+            let mut deferred = Vec::new();
+            let (classes, looked_up) = finalize_classes_recording(
+                entries,
+                &underlyings,
+                None,
+                Some(&mut deferred),
+            );
             FinalizedJar {
                 classes,
                 underlyings,
+                deferred,
                 looked_up,
                 stamp: Some(stamp),
                 cache_file,
@@ -1701,7 +1743,17 @@ fn reconcile_jar(
         None => {
             if value_classes_equivalent(&jar.looked_up, &jar.underlyings, value_classes) {
                 // Same scores as the workspace map, so the local finalization is valid and
-                // can be cached under the workspace fingerprint.
+                // can be cached under the workspace fingerprint. Deferred classes consulted
+                // a value class declared by another archive, so re-finalize only those
+                // already-parsed entries against the workspace map.
+                if !jar.deferred.is_empty() {
+                    let deferred = std::mem::take(&mut jar.deferred);
+                    jar.classes.extend(finalize_classes(
+                        deferred,
+                        &jar.underlyings,
+                        Some(value_classes),
+                    ));
+                }
                 if let (Some(stamp), Some(cache_file)) = (jar.stamp, jar.cache_file.as_ref()) {
                     write_cached_jar(
                         cache_file,
@@ -1718,6 +1770,7 @@ fn reconcile_jar(
                 // can be released before re-indexing; keeping them alive would add a
                 // whole archive to the peak for no benefit.
                 jar.classes = Vec::new();
+                jar.deferred = Vec::new();
                 match parse_jar_or_aar(jar_path) {
                     Some((underlyings, entries)) => {
                         let classes =
@@ -1911,6 +1964,8 @@ fn is_indexable_class_entry(name: &str) -> bool {
 fn parse_jar_or_aar(
     path: &Path,
 ) -> Option<(FxHashMap<String, String>, Vec<ParsedClassEntry>)> {
+    #[cfg(test)]
+    record_jar_parse(path);
     let file = std::fs::File::open(path).ok()?;
     let mut archive = ZipArchive::new(file).ok()?;
 
@@ -2035,7 +2090,13 @@ fn finalize_classes(
     value_class_underlyings: &FxHashMap<String, String>,
     shared_value_classes: Option<&FxHashMap<String, String>>,
 ) -> Vec<BinaryClass> {
-    finalize_classes_recording(parsed_classes, value_class_underlyings, shared_value_classes).0
+    finalize_classes_recording(
+        parsed_classes,
+        value_class_underlyings,
+        shared_value_classes,
+        None,
+    )
+    .0
 }
 
 /// Like [`finalize_classes`], but also returns every value-class key the overload scorer
@@ -2045,12 +2106,17 @@ fn finalize_classes_recording(
     parsed_classes: Vec<ParsedClassEntry>,
     value_class_underlyings: &FxHashMap<String, String>,
     shared_value_classes: Option<&FxHashMap<String, String>>,
+    mut deferred: Option<&mut Vec<ParsedClassEntry>>,
 ) -> (Vec<BinaryClass>, FxHashSet<String>) {
     let mut out = Vec::new();
-    let mut looked_up: FxHashSet<String> = FxHashSet::default();
+    let mut all_looked_up: FxHashSet<String> = FxHashSet::default();
     let value_classes = shared_value_classes.unwrap_or(value_class_underlyings);
 
     for (parsed, kt_meta) in parsed_classes {
+        // Per-class lookup log: if this class consults a value class the archive does not
+        // declare, keep the parsed entry instead of its finalized form so the
+        // reconciliation pass can re-finalize just this class against the workspace map.
+        let mut looked_up: FxHashSet<String> = FxHashSet::default();
         // Split package BEFORE converting `$` nested-class separators into `.`
         // so `androidx/compose/ui/Modifier$Companion` keeps package `androidx.compose.ui`!
         let (package, class_part) = match parsed.internal_name.rsplit_once('/') {
@@ -2582,6 +2648,17 @@ fn finalize_classes_recording(
 
         members.extend(hidden_ctor_members(kt_meta.as_ref(), &fqn));
 
+        if let Some(deferred) = deferred.as_deref_mut() {
+            let needs_workspace_map = looked_up
+                .iter()
+                .any(|k| !value_class_underlyings.contains_key(k.as_str()));
+            if needs_workspace_map {
+                deferred.push((parsed, kt_meta));
+                continue;
+            }
+        }
+        all_looked_up.extend(looked_up);
+
         out.push(BinaryClass {
             fqn,
             simple_name,
@@ -2606,7 +2683,7 @@ fn finalize_classes_recording(
     // classes back to the parallel collector, keeping the cold-index peak footprint low.
     intern_member_strings(&mut out);
 
-    (out, looked_up)
+    (out, all_looked_up)
 }
 
 /// Deduplicate `BinaryMember` strings via reference-counted interning.
@@ -6508,10 +6585,21 @@ mod source_and_stub_tests {
         );
 
         let cache = tmp.path().join("cache");
+        clear_jar_parse_counts();
         let idx = BinaryIndex::build(
             &[(dp_jar.clone(), None), (pad_jar.clone(), None)],
             Some(&cache),
             None,
+        );
+        assert_eq!(
+            take_jar_parse_count(&dp_jar),
+            1,
+            "a cold build must parse each archive once"
+        );
+        assert_eq!(
+            take_jar_parse_count(&pad_jar),
+            1,
+            "a cross-JAR value-class consumer must not be re-parsed"
         );
         let pad_kt = idx.lookup_fqn("com.example.PadKt").expect("PadKt indexed");
         let first_pad = pad_kt
