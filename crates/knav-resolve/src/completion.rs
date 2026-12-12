@@ -151,9 +151,17 @@ impl CallArgContext {
     /// Kotlin's rules: a positional argument takes the next free parameter, a named one takes
     /// its own parameter, and neither can take the same slot twice.
     fn consumed_param_indices(&self, param_names: &[&str]) -> FxHashSet<usize> {
+        Self::consumed_param_indices_from(&self.arg_segments, param_names)
+    }
+
+    /// Same as [`Self::consumed_param_indices`] for a bare argument-segment list.
+    fn consumed_param_indices_from(
+        arg_segments: &[Option<String>],
+        param_names: &[&str],
+    ) -> FxHashSet<usize> {
         let mut consumed = FxHashSet::default();
         let mut next_positional = 0usize;
-        for seg in &self.arg_segments {
+        for seg in arg_segments {
             match seg {
                 Some(name) => {
                     if let Some(idx) = param_names.iter().position(|p| *p == name) {
@@ -174,6 +182,15 @@ impl CallArgContext {
             }
         }
         consumed
+    }
+
+    /// First parameter slot not consumed by the arguments before the cursor.
+    fn next_free_param_index(
+        arg_segments: &[Option<String>],
+        param_names: &[&str],
+    ) -> Option<usize> {
+        let consumed = Self::consumed_param_indices_from(arg_segments, param_names);
+        (0..param_names.len()).find(|i| !consumed.contains(i))
     }
 }
 
@@ -1788,10 +1805,28 @@ fn extract_arg_segments(args_slice: &str) -> Vec<Option<String>> {
 
 /// [`extract_arg_segments`] reusing a code mask aligned with `args_slice` (#346).
 fn extract_arg_segments_masked(args_slice: &str, mask: Option<&[bool]>) -> Vec<Option<String>> {
+    extract_arg_segments_impl(args_slice, mask, false)
+}
+
+/// Like [`extract_arg_segments_masked`], but commas inside generic type arguments
+/// (`Map<String, Int>`) do not split arguments (#387).
+fn extract_arg_segments_angle_aware(
+    args_slice: &str,
+    mask: Option<&[bool]>,
+) -> Vec<Option<String>> {
+    extract_arg_segments_impl(args_slice, mask, true)
+}
+
+fn extract_arg_segments_impl(
+    args_slice: &str,
+    mask: Option<&[bool]>,
+    track_angles: bool,
+) -> Vec<Option<String>> {
     let mut segments = Vec::new();
     let mut depth_p = 0i32;
     let mut depth_b = 0i32;
     let mut depth_k = 0i32;
+    let mut depth_a = 0i32;
     let mut seg_start = 0usize;
     let bytes = args_slice.as_bytes();
     let owned;
@@ -1813,7 +1848,20 @@ fn extract_arg_segments_masked(args_slice: &str, mask: Option<&[bool]>) -> Vec<O
             b'}' => depth_b -= 1,
             b'[' => depth_k += 1,
             b']' => depth_k -= 1,
-            b',' if depth_p == 0 && depth_b == 0 && depth_k == 0 => {
+            b'<' if track_angles => {
+                // `<=` is a comparison, not a type-argument opener.
+                if bytes.get(i + 1) != Some(&b'=') {
+                    depth_a += 1;
+                }
+            }
+            b'>' if track_angles => {
+                // `->` is a function arrow, not a closing angle bracket.
+                let prev = i.checked_sub(1).map(|p| bytes[p]).unwrap_or(0);
+                if prev != b'-' && depth_a > 0 {
+                    depth_a -= 1;
+                }
+            }
+            b',' if depth_p == 0 && depth_b == 0 && depth_k == 0 && depth_a == 0 => {
                 push_arg_segment(
                     &mut segments,
                     &args_slice[seg_start..i],
@@ -6921,7 +6969,7 @@ fn infer_expected_call_arg_type(
     let mut dp = 0i32;
     let mut db = 0i32;
     let mut dk = 0i32;
-    let mut comma_count = 0usize;
+    let mut da = 0i32;
     let mut cur_arg_start = prefix_start;
     let mut found_comma = false;
 
@@ -6946,12 +6994,23 @@ fn infer_expected_call_arg_type(
                 }
                 dk -= 1;
             }
-            b',' if dp == 0 && db == 0 && dk == 0 => {
+            b'>' => {
+                // `->` is a function arrow, not a closing angle bracket.
+                if i == 0 || bytes[i - 1] != b'-' {
+                    da += 1;
+                }
+            }
+            b'<' => {
+                // `<=` is a comparison, and a lone `<` never closes an angle group.
+                if bytes.get(i + 1) != Some(&b'=') && da > 0 {
+                    da -= 1;
+                }
+            }
+            b',' if dp == 0 && db == 0 && dk == 0 && da == 0 => {
                 if !found_comma {
                     cur_arg_start = i + 1;
                     found_comma = true;
                 }
-                comma_count += 1;
             }
             b'(' => {
                 if dp == 0 && db == 0 && dk == 0 {
@@ -6976,6 +7035,17 @@ fn infer_expected_call_arg_type(
                     if named_param.is_none() && !seg.is_empty() {
                         return None;
                     }
+                    // Which parameter slots the arguments before the cursor already filled.
+                    // `pick(color = Color.RED, |)` must suggest `shape`, not parameter 1, and
+                    // commas inside `Map<String, Int>` are not argument separators (#387).
+                    let arg_segments = if named_param.is_none() {
+                        extract_arg_segments_angle_aware(
+                            before.get(i + 1..prefix_start).unwrap_or(""),
+                            mask.map(|m| &m[i + 1..prefix_start]),
+                        )
+                    } else {
+                        Vec::new()
+                    };
                     let synth = IdentOccurrence {
                         name: (callee.to_string()).into(),
                         span: TextSpan {
@@ -7002,7 +7072,10 @@ fn infer_expected_call_arg_type(
                             let param = if let Some(pname) = named_param {
                                 d.params.iter().find(|p| p.name == pname)
                             } else {
-                                d.params.get(comma_count)
+                                let names: Vec<&str> =
+                                    d.params.iter().map(|p| p.name.as_str()).collect();
+                                CallArgContext::next_free_param_index(&arg_segments, &names)
+                                    .and_then(|pi| d.params.get(pi))
                             }?;
                             return param.type_ref.as_deref().map(TypeExpr::parse);
                         }
@@ -7017,7 +7090,12 @@ fn infer_expected_call_arg_type(
                                     let p_idx = if let Some(pname) = named_param {
                                         m.param_names().iter().position(|n| &**n == pname)
                                     } else {
-                                        Some(comma_count)
+                                        let names: Vec<&str> =
+                                            m.param_names().iter().map(|n| &**n).collect();
+                                        CallArgContext::next_free_param_index(
+                                            &arg_segments,
+                                            &names,
+                                        )
                                     };
                                     if let Some(pi) = p_idx {
                                         if let Some(ty) = m.param_types().get(pi) {
@@ -7030,7 +7108,13 @@ fn infer_expected_call_arg_type(
                                     let p = if let Some(pname) = named_param {
                                         ctor.iter().find(|p| p.name == pname)
                                     } else {
-                                        ctor.get(comma_count)
+                                        let names: Vec<&str> =
+                                            ctor.iter().map(|p| p.name.as_str()).collect();
+                                        CallArgContext::next_free_param_index(
+                                            &arg_segments,
+                                            &names,
+                                        )
+                                        .and_then(|pi| ctor.get(pi))
                                     };
                                     if let Some(bp) = p {
                                         return Some(TypeExpr::parse(&bp.ty));
@@ -7785,6 +7869,33 @@ mod scope_regression_tests {
             "{:?}",
             renders.iter().map(|i| &i.detail).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn named_argument_before_cursor_selects_the_next_free_parameter() {
+        let labels = complete_labels(
+            "package com.app\n\
+             enum class Shape { CIRCLE }\n\
+             enum class Color { RED }\n\
+             fun pick(shape: Shape, color: Color) {}\n\
+             fun f() {\n\
+                 pick(color = Color.RED, |)\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l == "Shape.CIRCLE"), "{labels:?}");
+    }
+
+    #[test]
+    fn generic_comma_does_not_advance_the_parameter_index() {
+        let labels = complete_labels(
+            "package com.app\n\
+             enum class Second { B }\n\
+             fun foo(value: Map<String, Int>, next: Second) {}\n\
+             fun f() {\n\
+                 foo(emptyMap() as Map<String, Int>, |)\n\
+             }\n",
+        );
+        assert!(labels.iter().any(|l| l == "Second.B"), "{labels:?}");
     }
 
     #[test]
