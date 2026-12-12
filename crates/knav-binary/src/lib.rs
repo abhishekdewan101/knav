@@ -1386,22 +1386,57 @@ fn merge_mapped_jvm_members(classes: &mut [BinaryClass]) {
     drop(by_fqn);
     for (builtin_idx, real_members, keep_kotlin_owned) in additions {
         let cls = &mut classes[builtin_idx];
-        for rm in real_members {
+        // #413: exactly one JDK overload may take over a zero-argument synthetic
+        // placeholder - the arity-equal one when it exists, else the shortest. Deciding
+        // this per name (not per visited member) keeps `listIterator()` alive when
+        // `listIterator(int)` is merged, and is independent of archive visit order.
+        let mut placeholder_replacement: FxHashMap<&str, usize> = FxHashMap::default();
+        for (i, rm) in real_members.iter().enumerate() {
+            if rm.name.starts_with('<') || rm.name.contains('$') {
+                continue;
+            }
+            if !cls
+                .members
+                .iter()
+                .any(|m| m.name == rm.name && m.param_types().is_empty())
+            {
+                continue;
+            }
+            let arity = rm.param_types().len();
+            let key = (arity != 0, arity);
+            match placeholder_replacement.get(rm.name.as_ref()) {
+                Some(&best) => {
+                    let best_arity = real_members[best].param_types().len();
+                    if key < (best_arity != 0, best_arity) {
+                        placeholder_replacement.insert(rm.name.as_ref(), i);
+                    }
+                }
+                None => {
+                    placeholder_replacement.insert(rm.name.as_ref(), i);
+                }
+            }
+        }
+        for (rm_idx, rm) in real_members.iter().enumerate() {
             if rm.name.starts_with('<') || rm.name.contains('$') {
                 continue;
             }
             if keep_kotlin_owned && cls.members.iter().any(|m| m.name == rm.name) {
                 continue;
             }
-            // Replace the synthetic placeholder (same name, no params) with the first real
-            // signature, but keep every arity/type-distinct JDK overload: `MutableList` needs
-            // both `add(element)` and `add(index, element)`, and both `remove(index)` /
-            // `remove(element)`.
+            // Replace the synthetic placeholder (same name, no params) with the chosen
+            // real signature, but keep every arity/type-distinct JDK overload: `MutableList`
+            // needs both `add(element)` and `add(index, element)`, and both
+            // `remove(index)` / `remove(element)`.
             let mut handled = false;
             for existing in cls.members.iter_mut().filter(|m| m.name == rm.name) {
-                if existing.param_types().is_empty() && !rm.param_types().is_empty() {
-                    *existing = rm.clone();
-                    handled = true;
+                if existing.param_types().is_empty() {
+                    if placeholder_replacement.get(rm.name.as_ref()) == Some(&rm_idx) {
+                        *existing = rm.clone();
+                        handled = true;
+                    } else if rm.param_types().is_empty() {
+                        // A further zero-argument overload duplicates the placeholder slot.
+                        handled = true;
+                    }
                     break;
                 }
                 if existing.param_types().len() == rm.param_types().len()
@@ -1416,7 +1451,7 @@ fn merge_mapped_jvm_members(classes: &mut [BinaryClass]) {
                 }
             }
             if !handled {
-                cls.members.push(rm);
+                cls.members.push(rm.clone());
             }
         }
     }
@@ -5071,6 +5106,71 @@ mod tests {
             string.members.iter().any(|m| &*m.name == "charAt"),
             "non-Kotlin-owned JDK members must still be merged"
         );
+    }
+
+    #[test]
+    fn merge_keeps_every_arity_of_a_jdk_overload_family() {
+        // #413: `merge_mapped_jvm_members` replaced the zero-argument synthetic
+        // placeholder with *any* later same-name JDK overload, so once
+        // `listIterator(int)` was merged, `list.listIterator()` matched nothing.
+        // Only the arity-equal (or shortest) overload may replace the placeholder;
+        // the rest must be pushed as siblings, in either visit order.
+        for jdk_order in [false, true] {
+            let mk = |params: Vec<&str>| {
+                BinaryMember::new(
+                    "listIterator",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    params.into_iter().map(str::to_string).collect(),
+                    Vec::new(),
+                    &[],
+                    "ListIterator",
+                )
+            };
+            let mut jdk_members = vec![mk(Vec::new()), mk(vec!["Int"])];
+            if jdk_order {
+                jdk_members.reverse();
+            }
+            let mut classes = builtin_kotlin_classes();
+            classes.push(BinaryClass {
+                fqn: "java.util.List".to_string(),
+                simple_name: "List".to_string(),
+                package: "java.util".to_string(),
+                kind: BinaryClassKind::Interface,
+                super_fqn: None,
+                value_class_underlying: None,
+                interfaces: Vec::new(),
+                members: jdk_members,
+                ctor_params: Vec::new(),
+                type_params: Vec::new(),
+                typealiases: Vec::new(),
+                jar_id: 0,
+            });
+            merge_mapped_jvm_members(&mut classes);
+            let list = classes
+                .iter()
+                .find(|c| c.fqn == "kotlin.collections.List")
+                .expect("kotlin.collections.List builtin");
+            let arities: Vec<usize> = list
+                .members
+                .iter()
+                .filter(|m| &*m.name == "listIterator")
+                .map(|m| m.param_types().len())
+                .collect();
+            assert!(
+                arities.contains(&0),
+                "listIterator() must survive the merge (visit order reversed: {jdk_order}), got arities {arities:?}"
+            );
+            assert!(
+                arities.contains(&1),
+                "listIterator(int) must also be kept (visit order reversed: {jdk_order}), got arities {arities:?}"
+            );
+        }
     }
 
     #[test]
