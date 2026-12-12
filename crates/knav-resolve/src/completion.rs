@@ -647,11 +647,17 @@ fn make_auto_import_if_needed(
     fqn: &str,
     anchor: &ImportAnchor,
 ) -> Option<AutoImportEdit> {
-    if fqn.is_empty() || !fqn.contains('.') {
+    if fqn.is_empty() {
         return None;
     }
     let file = idx.file(file_id);
-    let (pkg, _) = fqn.rsplit_once('.')?;
+    // #417: only Java bails on a dotless FQN; a Kotlin declaration in the root package is
+    // importable (`import RootThing`) from a file in a named package.
+    let pkg = match fqn.rsplit_once('.') {
+        Some((pkg, _)) => pkg,
+        None if file.summary.language == SourceLanguage::Java => return None,
+        None => "",
+    };
     // Already in same package (for top-level symbols)
     if pkg == file.summary.package {
         return None;
@@ -8555,6 +8561,49 @@ mod scope_regression_tests {
             !items.iter().any(|i| i.label == "Widget"),
             "already imported exactly: {:?}",
             items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+    }
+
+    /// #417: a Kotlin declaration in the root package has no dot in its FQN, but it still needs
+    /// an `import RootThing` when used from a file in a named package.
+    #[test]
+    fn root_package_declaration_gets_auto_import_in_completion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let lib = root.join("app/src/main/kotlin/RootThing.kt");
+        let use_file = root.join("app/src/main/kotlin/com/app/Use.kt");
+        std::fs::create_dir_all(use_file.parent().unwrap()).unwrap();
+        std::fs::write(&lib, "class RootThing\n").unwrap();
+        let src = "package com.app\nfun use() { Root| }\n";
+        let caret = src.find('|').unwrap();
+        let clean = src.replacen('|', "", 1);
+        std::fs::write(&use_file, &clean).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&use_file).unwrap();
+        let before = &clean[..caret];
+        let line = before.matches('\n').count() as u32;
+        let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let col = (caret - line_start) as u32;
+        let items = complete_at(&idx, fid, &clean, line, col).items;
+        let item = items
+            .iter()
+            .find(|i| i.label == "RootThing")
+            .unwrap_or_else(|| panic!("RootThing missing: {:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>()));
+        let auto = item.auto_import.as_ref().unwrap_or_else(|| panic!("no auto-import: {item:?}"));
+        assert!(
+            auto.insert_text.contains("import RootThing"),
+            "wrong auto-import: {auto:?}"
         );
     }
 

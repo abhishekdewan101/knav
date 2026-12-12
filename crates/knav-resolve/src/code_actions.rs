@@ -1785,10 +1785,14 @@ fn workspace_member_has_default_body(
 }
 
 fn needs_import(idx: &WorkspaceIndex, file_id: FileId, fqn: &str) -> bool {
-    let Some((pkg, _)) = fqn.rsplit_once('.') else {
-        return false;
-    };
     let file = idx.file(file_id);
+    // #417: only Java bails on a dotless FQN; a Kotlin declaration in the root package is
+    // importable (`import RootThing`) from a file in a named package.
+    let pkg = match fqn.rsplit_once('.') {
+        Some((pkg, _)) => pkg,
+        None if file.summary.language == SourceLanguage::Java => return false,
+        None => "",
+    };
     if pkg == file.summary.package {
         return false;
     }
@@ -3142,6 +3146,27 @@ mod tests {
         assert!(
             actions.iter().any(|a| a.title == "Import a.b.Widget"),
             "aliased import must not suppress the auto-import: {actions:?}"
+        );
+    }
+
+    /// #417: a Kotlin declaration in the root package has no dot in its FQN, but a file in a
+    /// named package still needs `import RootThing` to use it.
+    #[test]
+    fn auto_import_is_offered_for_root_package_kotlin_declaration() {
+        let lib = "class RootThing\n";
+        let src = "package com.app\n\nfun use() {\n    RootThing()\n}\n";
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/RootThing.kt", lib),
+            ("app/src/main/kotlin/com/app/Use.kt", src),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/com/app/Use.kt"))
+            .unwrap();
+        let (line, col) = pos_of(src, "RootThing()", 0);
+        let actions = code_actions_at(&idx, fid, src, line, col);
+        assert!(
+            actions.iter().any(|a| a.title == "Import RootThing"),
+            "root-package declaration must be importable: {actions:?}"
         );
     }
 
