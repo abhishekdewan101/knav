@@ -182,14 +182,15 @@ fn brew_jdk_homes(base: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// A directory is a JDK home when it carries classes we can index (jmods, or a legacy
-/// `rt.jar`) or at least a modern `lib/modules` image plus a launcher.
+/// A directory is a JDK home when it carries classes we can index: `jmods/` (JDK 9+) or a
+/// legacy `rt.jar` (JDK 8). A jimage-only image (`lib/modules` + launcher, e.g. a stripped
+/// JRE) is deliberately rejected: [`jdk_class_sources`] cannot read it without a JVM, so
+/// accepting it would let an unusable newest JDK shadow a usable older one (#425).
 fn is_jdk_home(p: &Path) -> bool {
     p.is_dir()
         && (p.join("jmods").is_dir()
             || p.join("lib/rt.jar").is_file()
-            || p.join("jre/lib/rt.jar").is_file()
-            || (p.join("lib/modules").is_file() && p.join("bin/java").is_file()))
+            || p.join("jre/lib/rt.jar").is_file())
 }
 
 /// Numeric JDK version from `release` (`JAVA_VERSION="17.0.21"`), falling back to digits
@@ -239,6 +240,7 @@ const JDK_CORE_MODULES: &[&str] = &[
     "java.scripting",
     "java.security.jgss",
     "java.security.sasl",
+    "java.smartcardio",
     "java.sql",
     "java.sql.rowset",
     "java.transaction.xa",
@@ -258,7 +260,7 @@ const JDK_SUBSET_PREFIXES: &[&str] = &[
 
 /// Bump whenever [`jdk_subset_includes`] or [`JDK_CORE_MODULES`] changes: the materialized
 /// subset JAR is cached under a key that must encode the filter version.
-const JDK_SUBSET_FILTER_VERSION: u32 = 2;
+const JDK_SUBSET_FILTER_VERSION: u32 = 3;
 
 /// Materialized JDK core-API libraries for a workspace.
 ///
@@ -1697,27 +1699,16 @@ pub fn discover_gradle_api_jars(root: &Path, gradle_home: &Path) -> Vec<PathBuf>
     out
 }
 
-/// Package prefixes of the Gradle API that build scripts and convention plugins actually use.
-const GRADLE_API_PREFIXES: &[&str] = &[
-    "org/gradle/api/",
-    "org/gradle/kotlin/dsl/",
-    "org/gradle/model/",
-    "org/gradle/plugin/use/",
-    "org/gradle/plugin/management/",
-    "org/gradle/process/",
-    "org/gradle/util/",
-    "org/gradle/work/",
-];
-
 /// Gradle TestKit's public runner API shipped in the wrapper distribution's `lib/plugins`.
 const GRADLE_TESTKIT_PREFIXES: &[&str] = &["org/gradle/testkit/"];
 
-/// Internal implementation packages add thousands of classes with no user-facing API value.
-const GRADLE_API_EXCLUDE: &[&str] = &[
-    "org/gradle/api/internal/",
-    "org/gradle/model/internal/",
-    "org/gradle/kotlin/dsl/support/",
-];
+/// Implementation trees that add thousands of classes with no user-facing API value. Every
+/// other `org/gradle/**` package is part of the public build-script surface: convention
+/// plugins import `org.gradle.jvm.toolchain`, `org.gradle.plugins.*`, `org.gradle.language.*`
+/// and `org.gradle.testing.*`, and a prefix allowlist silently dropped them (#425).
+fn gradle_api_excluded(rest: &str) -> bool {
+    rest.split('/').any(|seg| seg == "internal" || seg == "support")
+}
 
 #[derive(Clone, Copy)]
 enum GradleSubset {
@@ -1736,18 +1727,9 @@ impl GradleSubset {
 
 fn gradle_subset_includes(kind: GradleSubset, name: &str) -> bool {
     match kind {
-        GradleSubset::Api => {
-            if GRADLE_API_EXCLUDE.iter().any(|p| name.starts_with(p)) {
-                return false;
-            }
-            if GRADLE_API_PREFIXES.iter().any(|p| name.starts_with(p)) {
-                return true;
-            }
-            // Public API classes living directly in the root `org/gradle/` package
-            // (`StartParameter`, `GradleVersion`, ...) have no further path segment.
-            name.strip_prefix("org/gradle/")
-                .is_some_and(|rest| !rest.contains('/'))
-        }
+        GradleSubset::Api => name
+            .strip_prefix("org/gradle/")
+            .is_some_and(|rest| !gradle_api_excluded(rest)),
         GradleSubset::TestKit => GRADLE_TESTKIT_PREFIXES.iter().any(|p| name.starts_with(p)),
     }
 }
@@ -1755,7 +1737,7 @@ fn gradle_subset_includes(kind: GradleSubset, name: &str) -> bool {
 /// Bump whenever `gradle_subset_includes` changes: the materialized subset JAR is cached on disk
 /// under a key that must encode the filter version, or an upgraded knav keeps reusing an old subset
 /// forever (the source jar's size/mtime never change).
-const GRADLE_SUBSET_FILTER_VERSION: u32 = 2;
+const GRADLE_SUBSET_FILTER_VERSION: u32 = 3;
 
 fn materialize_gradle_subset(
     root: &Path,
@@ -2420,6 +2402,53 @@ mod tests {
             "a returned subset JAR was unlinked by a later materialization"
         );
         assert!(second.is_file());
+    }
+
+    /// #425: convention plugins import public Gradle packages outside the old allowlist
+    /// (`org.gradle.jvm.toolchain.JavaLanguageVersion`), while implementation trees stay out.
+    #[test]
+    fn gradle_api_subset_keeps_every_public_org_gradle_package() {
+        for name in [
+            "org/gradle/jvm/toolchain/JavaLanguageVersion.class",
+            "org/gradle/plugins/application/ApplicationPlugin.class",
+            "org/gradle/language/java/JavaSourceSet.class",
+            "org/gradle/testing/jacoco/tasks/JacocoReport.class",
+            "org/gradle/api/Project.class",
+            "org/gradle/StartParameter.class",
+        ] {
+            assert!(
+                gradle_subset_includes(GradleSubset::Api, name),
+                "{name} must be part of the Gradle API subset"
+            );
+        }
+        for name in [
+            "org/gradle/api/internal/Internal.class",
+            "org/gradle/internal/impl/Thing.class",
+            "org/gradle/kotlin/dsl/support/KotlinDslSupport.class",
+            "org/gradle/api/support/Unsupported.class",
+        ] {
+            assert!(
+                !gradle_subset_includes(GradleSubset::Api, name),
+                "{name} must stay out of the Gradle API subset"
+            );
+        }
+    }
+
+    /// #425: `java.smartcardio` completes the `javax.*` surface the JDK subset promises.
+    #[test]
+    fn jdk_subset_includes_smartcardio() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let jdk = root.join("fake-jdk");
+        write_zip(
+            &jdk.join("jmods/java.smartcardio.jmod"),
+            &[("classes/javax/smartcardio/CardTerminal.class", b"x")],
+        );
+        let entries = jdk_library_entries(root, &jdk);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        let file = std::fs::File::open(&entries[0].jar_path).unwrap();
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+        assert!(zip.by_name("javax/smartcardio/CardTerminal.class").is_ok());
     }
 
     #[test]
@@ -3189,6 +3218,26 @@ mod tests {
         std::fs::create_dir_all(bogus.join("bin")).unwrap();
         std::fs::write(bogus.join("bin/java"), b"").unwrap();
         assert!(!is_jdk_home(&bogus));
+    }
+
+    /// #425: a newer jimage-only JDK cannot be indexed without a JVM, so it must not shadow
+    /// an older JDK whose `jmods/` we can read.
+    #[test]
+    fn jimage_only_jdk_does_not_shadow_an_indexable_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let usable = home.join("Library/Java/JavaVirtualMachines/openjdk-17.jdk/Contents/Home");
+        let jimage = home.join("Library/Java/JavaVirtualMachines/openjdk-99.jdk/Contents/Home");
+        std::fs::create_dir_all(usable.join("jmods")).unwrap();
+        std::fs::write(usable.join("release"), "JAVA_VERSION=\"999.0.0\"\n").unwrap();
+        std::fs::create_dir_all(jimage.join("lib")).unwrap();
+        std::fs::create_dir_all(jimage.join("bin")).unwrap();
+        std::fs::write(jimage.join("lib/modules"), b"jimage").unwrap();
+        std::fs::write(jimage.join("bin/java"), b"").unwrap();
+        std::fs::write(jimage.join("release"), "JAVA_VERSION=\"999.0.1\"\n").unwrap();
+
+        let none = |_: &str| None;
+        assert_eq!(discover_jdk_home_with(&none, Some(home)), Some(usable));
     }
 
     /// #195: jmods are ZIP archives with a 4-byte JMOD header and a `classes/` entry prefix;
