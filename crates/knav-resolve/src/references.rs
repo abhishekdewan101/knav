@@ -1029,6 +1029,13 @@ fn find_references_for_local(
                     continue;
                 }
                 let fd = idx.decl(fam_did);
+                // A constructor and its owning type are one symbol for class rename, but their
+                // parameters are NOT the same symbol: a secondary-constructor parameter must
+                // never unify with the primary-constructor parameter of the same name/index
+                // (#373).
+                if fd.kind.is_type() != owner_decl.kind.is_type() {
+                    continue;
+                }
                 let matching_param = param_idx
                     .and_then(|pi| fd.params.get(pi))
                     .filter(|p| p.name == name);
@@ -5295,7 +5302,10 @@ fn check_param_overload_collision(
     param_name: &str,
 ) -> Result<(), String> {
     let od = idx.decl(owner_did);
-    if od.kind != DeclKind::Function && !od.kind.is_type() {
+    if od.kind != DeclKind::Function
+        && od.kind != DeclKind::Constructor
+        && !od.kind.is_type()
+    {
         return Ok(());
     }
     let mut conflicting_siblings = Vec::new();
@@ -5307,6 +5317,32 @@ fn check_param_overload_collision(
                 && sd.params.iter().any(|p| p.name == param_name)
             {
                 conflicting_siblings.push(sib);
+            }
+        }
+    }
+    // A secondary constructor's parameter can collide with the primary constructor's
+    // same-named parameter (stored on the owning type) and with sibling constructors (#373).
+    if od.kind == DeclKind::Constructor {
+        if let Some(pidx) = od.parent_idx {
+            let owner = DeclId {
+                file: owner_did.file,
+                idx: pidx,
+            };
+            let od_arity = arity_range(&od.params);
+            if arity_ranges_overlap(od_arity, arity_range(&idx.decl(owner).params))
+                && idx.decl(owner).params.iter().any(|p| p.name == param_name)
+            {
+                conflicting_siblings.push(owner);
+            }
+            for &m in idx.members_of(owner) {
+                if m == owner_did || idx.decl(m).kind != DeclKind::Constructor {
+                    continue;
+                }
+                if arity_ranges_overlap(od_arity, arity_range(&idx.decl(m).params))
+                    && idx.decl(m).params.iter().any(|p| p.name == param_name)
+                {
+                    conflicting_siblings.push(m);
+                }
             }
         }
     }
@@ -6174,6 +6210,45 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
 
     fn sifid_path(idx: &WorkspaceIndex, fid: FileId) -> PathBuf {
         idx.file(fid).path.clone()
+    }
+
+    /// #373: a secondary-constructor parameter, the primary-constructor property and another
+    /// constructor's parameter are distinct symbols. Renaming the secondary parameter must
+    /// never rewrite a named argument bound to the primary property.
+    #[test]
+    fn secondary_ctor_param_rename_does_not_touch_primary_ctor_named_arg() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            "package p\nclass Person(name: String) {\n    constructor(name: Int) : this(name.toString())\n}\nfun probe() { Person(name = \"x\") }\n",
+        )]);
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/A.kt");
+        let file = idx.file(fid);
+        let ctor_param = file
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| {
+                o.name == "name"
+                    && o.kind == OccKind::DeclName
+                    && o.enclosing_decl.is_some_and(|d| {
+                        file.summary.decls[d as usize].kind == DeclKind::Constructor
+                    })
+            })
+            .expect("secondary constructor parameter");
+        let (line, col) = (ctor_param.span.start_line, ctor_param.span.start_col);
+        let probe_line = 4;
+        let refs = find_references(&idx, fid, line, col, true);
+        assert!(
+            !refs.iter().any(|r| r.span.start_line == probe_line),
+            "secondary ctor param references must not include the primary-property named arg: {refs:?}"
+        );
+        match plan_rename(&idx, fid, line, col, "renamed") {
+            Err(_) => {}
+            Ok(edits) => assert!(
+                !edits.iter().any(|e| e.span.start_line == probe_line),
+                "rename rewrote the primary-property named arg: {edits:?}"
+            ),
+        }
     }
 
 }

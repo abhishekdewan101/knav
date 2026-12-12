@@ -482,7 +482,7 @@ fn resolve_named_arg_target(
     }
 
     if let Some(callee_did) = resolved_callee_did {
-        let lookup_param_on = |target_did: DeclId| -> Option<(DeclId, TextSpan)> {
+        let lookup_param_on = |target_did: DeclId, allow_type_fallback: bool| -> Option<(DeclId, TextSpan)> {
             let td = idx.decl(target_did);
             // Check the already-resolved callee directly first so disjoint-receiver overloads
             // sharing an FQN (e.g. `Int.fmt` vs `String.fmt`) never hijack each other!
@@ -503,6 +503,9 @@ fn resolve_named_arg_target(
                     v.iter()
                         .copied()
                         .filter(|&d| {
+                            if d == target_did {
+                                return false;
+                            }
                             let cd = idx.decl(d);
                             if cd.kind != td.kind
                                 || !is_decl_visible_from(idx, file_id, occ.enclosing_decl, d)
@@ -524,12 +527,18 @@ fn resolve_named_arg_target(
                     return Some((best, p.span));
                 }
             }
+            // A type's own params are its PRIMARY constructor's params. Do not fall back to
+            // them before the secondary-constructor candidates below: `Person(name = 5)` must
+            // be able to bind `constructor(name: Int)` instead of the primary `name` (#373).
+            if td.kind.is_type() && !allow_type_fallback {
+                return None;
+            }
             if let Some(p) = td.params.iter().find(|p| p.name == *param_name) {
                 return Some((target_did, p.span));
             }
             None
         };
-        if let Some(hit) = lookup_param_on(callee_did) {
+        if let Some(hit) = lookup_param_on(callee_did, false) {
             return Some(hit);
         }
         // Fallback for `operator fun invoke`:
@@ -555,6 +564,12 @@ fn resolve_named_arg_target(
                     return Some((best, p.span));
                 }
             }
+            // No secondary constructor owns this named argument: fall back to the primary
+            // constructor's parameter (synthesized `data class` `.copy(...)` deliberately
+            // resolves to the type so its named args unify with the properties).
+            if let Some(p) = cd.params.iter().find(|p| p.name == *param_name) {
+                return Some((callee_did, p.span));
+            }
             if let Some(inv_did) = lookup_member_in_workspace_type(
                 idx,
                 file_id,
@@ -566,7 +581,7 @@ fn resolve_named_arg_target(
                 mode,
                 true,
             ) {
-                if let Some(hit) = lookup_param_on(inv_did) {
+                if let Some(hit) = lookup_param_on(inv_did, true) {
                     return Some(hit);
                 }
             }
@@ -634,7 +649,7 @@ fn resolve_named_arg_target(
                         false,
                     )
                 {
-                    if let Some(hit) = lookup_param_on(inv_did) {
+                    if let Some(hit) = lookup_param_on(inv_did, true) {
                         return Some(hit);
                     }
                 }
@@ -11485,6 +11500,38 @@ fun probe() { Foo(secret = 1) }
                 assert_eq!(member_name, None);
             }
             other => panic!("expected the hidden constructor, got {other:?}"),
+        }
+    }
+
+    /// #373: a secondary-constructor parameter is a distinct symbol from the primary
+    /// constructor property that happens to share its name.
+    #[test]
+    fn named_arg_binds_to_secondary_constructor_param_not_primary_property() {
+        let src = r#"package p
+
+class Person(val name: String, val age: Int) {
+    constructor(name: Int) : this(name.toString(), 0)
+}
+
+fun probe() { Person(name = 5) }
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ(&idx, fid, "name", OccKind::NamedArg) {
+            Some(ResolvedTarget::NamedParam { decl, param_name, .. }) => {
+                let d = idx.decl(decl);
+                assert_eq!(
+                    d.kind,
+                    DeclKind::Constructor,
+                    "named arg must bind the secondary constructor param, got {:?} ({})",
+                    d.kind,
+                    d.fqn
+                );
+                assert_eq!(param_name.as_str(), "name");
+            }
+            other => panic!("expected named param on secondary ctor, got {other:?}"),
         }
     }
 
