@@ -468,3 +468,22 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
   types, streamed import scan). Gate + 12/12 corpus green; NIA 87.83, every corpus repo up or
   flat (metro 86.01, arrow 84.91, coil 94.75, ddg 88.59, thunderbird 89.00, ...). Baselines
   re-recorded.
+
+- 2026-12-12 (iteration 54 DONE, improvements-v54): fresh 4-area sweep (LSP protocol,
+  completion/signature help, Kotlin/Java extractors, index lifecycle) filed #383-#394; a
+  Kotlin-ecosystem gap analysis ranked binary generic substitution, named-arg completion and
+  stdlib chain steps as the highest-leverage benchmark items. Merged: binary receiver generic
+  substitution + chain hints in binary scoring (#gap1), named-arg completion discipline
+  (narrowed: the promotion only applies in an argument-name slot after Metro top1 80 -> 76),
+  local initializer chain hints, Kotlin loop/anonymous-function bindings and arg-hint node
+  kinds (#392), binary @Deprecated consumers + override-stub dedupe + expected-param index
+  (#386/#387), layout-synthesis caching + incremental table parity (#384/#385). The stdlib
+  step table was merged then REVERTED (65c2b9d): NIA named_args 92.74 -> 92.43; a narrow redo
+  found no subset that passes both NIA and Metro, and the Metro dip was later proven to come
+  from the named-arg promotion, not the step table (which stays reverted). Also built and
+  verified the VS Code extension (real VS Code 1.150 integration test: multi-root activation,
+  2 clients, definition/completion/workspace-symbol round trips, 4 passing; VSIX packaged
+  and installed) and added it to the README. NIA 87.89 (+0.06), Metro completion 80.5; full
+  regression gate PASSED. Baselines re-recorded for detekt/thunderbird/newpipe; arrow
+  (completion p95) and duckduckgo (references p95) are stale pending a perf investigation
+  (both within their absolute gates).
