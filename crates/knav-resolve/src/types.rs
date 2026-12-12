@@ -179,6 +179,9 @@ impl TypeExpr {
                 if self.nullable {
                     repl.nullable = true;
                 }
+                if self.is_array {
+                    repl.is_array = true;
+                }
                 return repl;
             }
             // Function types (`T.() -> Unit`, `(A, T) -> B`) are kept verbatim in `base`, so an
@@ -193,6 +196,21 @@ impl TypeExpr {
                 }
                 return TypeExpr {
                     base: substitute_identifiers(&self.base, mapping),
+                    ..self.clone()
+                };
+            }
+            // A grouped function type (`((T) -> Unit)?`) hides its arrow behind parens, so
+            // `has_top_level_arrow` is false. Normalize the grouping away, substitute the
+            // function type structurally, then re-wrap the grouping (#403).
+            let core = unwrap_function_type(&self.base);
+            if core != self.base && has_top_level_arrow(core) {
+                let offset = core.as_ptr() as usize - self.base.as_ptr() as usize;
+                let prefix = &self.base[..offset];
+                let suffix = &self.base[offset + core.len()..];
+                let subbed = substitute_function_type_base(core, mapping)
+                    .unwrap_or_else(|| substitute_identifiers(core, mapping));
+                return TypeExpr {
+                    base: format!("{prefix}{subbed}{suffix}"),
                     ..self.clone()
                 };
             }
@@ -393,19 +411,25 @@ fn normalize_java_wildcards(raw: &str) -> String {
             }
             let bound_start = j;
             let mut depth = 0i32;
+            let mut prev = '\0';
             while j < chars.len() {
                 match chars[j] {
                     '<' => depth += 1,
+                    // `->` contains `>`: never treat the arrow as the end of the bound.
+                    '>' if prev == '-' => {}
                     '>' if depth == 0 => break,
                     '>' => depth -= 1,
                     ',' | ')' if depth == 0 => break,
                     _ => {}
                 }
+                prev = chars[j];
                 j += 1;
             }
             let bound: String = chars[bound_start..j].iter().collect();
             if kw == "extends" {
-                out.push_str(bound.trim());
+                // A wildcard can be nested inside its own bound
+                // (`List<? extends List<? extends Foo>>`), so normalize recursively.
+                out.push_str(&normalize_java_wildcards(bound.trim()));
             } else {
                 out.push_str("Any?");
             }
@@ -881,8 +905,23 @@ pub fn infer_stdlib_step(recv: &TypeExpr, member: &str) -> Option<TypeExpr> {
                 outer_args: Vec::new(),
             })
         }
-        "first" | "firstOrNull" | "last" | "lastOrNull" | "single" | "singleOrNull" | "get"
-        | "elementAt" | "find" | "minOrNull" | "maxOrNull" => recv.unwrap_element_type(),
+        "get" => recv.unwrap_element_type(),
+        // Iterating a `Map` yields `Map.Entry<K, V>`, not its value type (`m.first().key`).
+        "first" | "firstOrNull" | "last" | "lastOrNull" | "single" | "singleOrNull"
+        | "elementAt" | "find" | "minOrNull" | "maxOrNull" => match recv.simple_base() {
+            "Map" | "MutableMap" => {
+                let key = recv.args.first()?;
+                let value = recv.args.get(1)?;
+                Some(TypeExpr {
+                    base: "Map.Entry".to_string(),
+                    args: vec![key.clone(), value.clone()],
+                    nullable: false,
+                    is_array: false,
+                    outer_args: Vec::new(),
+                })
+            }
+            _ => recv.unwrap_element_type(),
+        },
         "filter" | "filterNotNull" | "distinct" | "sortedBy" | "sortedByDescending" | "take"
         | "drop" | "reversed" | "toList" | "toMutableList" | "toSet" | "onEach" | "apply"
         | "also" => Some(recv.clone()),
@@ -1059,4 +1098,58 @@ fn first_intersection_component(s: &str) -> &str {
         }
     }
     s.trim()
+}
+
+#[cfg(test)]
+mod inference_regression_tests {
+    use super::*;
+
+    /// #403.1: a grouped function type must be substituted through its grouping parens.
+    #[test]
+    fn substitute_enters_grouped_function_type() {
+        let t = TypeExpr::parse("((T) -> Unit)?");
+        assert!(t.nullable, "parse keeps nullability: {t:?}");
+        let s = t.substitute(&[("T".to_string(), "String".to_string())]);
+        assert_eq!(s.format(), "((String) -> Unit)?");
+    }
+
+    /// #403.2: replacing an exact base must preserve the array suffix (`T[]` -> `String[]`).
+    #[test]
+    fn substitute_preserves_array_suffix() {
+        let t = TypeExpr::parse("T[]");
+        assert!(t.is_array);
+        let s = t.substitute(&[("T".to_string(), "String".to_string())]);
+        assert!(s.is_array, "array suffix lost: {s:?}");
+        assert_eq!(s.format(), "String[]");
+    }
+
+    /// #403.3: a wildcard nested inside a wildcard bound is normalized recursively.
+    #[test]
+    fn nested_java_wildcards_are_normalized() {
+        assert_eq!(
+            TypeExpr::parse("List<? extends List<? extends Foo>>").args,
+            vec!["List<Foo>".to_string()]
+        );
+        assert_eq!(
+            TypeExpr::parse("Function<? extends (Int) -> String>").args,
+            vec!["(Int) -> String".to_string()]
+        );
+    }
+
+    /// #403.4: iterating a `Map` yields `Map.Entry<K, V>`, not just the value type.
+    #[test]
+    fn map_iteration_yields_entry() {
+        let map = TypeExpr::parse("Map<String, Int>");
+        assert_eq!(
+            infer_stdlib_step(&map, "first").unwrap().format(),
+            "Map.Entry<String, Int>"
+        );
+        assert_eq!(infer_stdlib_step(&map, "get").unwrap().format(), "Int");
+        assert_eq!(
+            infer_stdlib_step(&TypeExpr::parse("List<String>"), "first")
+                .unwrap()
+                .format(),
+            "String"
+        );
+    }
 }
