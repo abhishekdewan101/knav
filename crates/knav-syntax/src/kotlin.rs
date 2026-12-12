@@ -4145,8 +4145,19 @@ impl<'a> KtCtx<'a> {
             if let Some(t) = &lb.declared_type {
                 return ArgTypeHint::Type(strip_type_args(t).to_string());
             }
-            if let Some(InitExprHint::KnownType(t)) = &lb.init_hint {
-                return ArgTypeHint::Type(strip_type_args(t).to_string());
+            match &lb.init_hint {
+                Some(InitExprHint::KnownType(t)) => {
+                    return ArgTypeHint::Type(strip_type_args(t).to_string())
+                }
+                // `val x = repo.getUser()`: keep the initializer chain so the resolver can
+                // bind `x` to the real return type when ranking same-arity overloads (#232).
+                Some(InitExprHint::Chain { segments, .. }) => {
+                    return ArgTypeHint::Chain {
+                        segments: segments.clone(),
+                        at_byte: end,
+                    }
+                }
+                _ => {}
             }
             return ArgTypeHint::Unknown;
         }
@@ -4552,5 +4563,31 @@ fun safeCall(x: Widget?) {
         );
         // Narrowing is never modelled as a synthetic local binding.
         assert!(!p.locals.iter().any(|lb| lb.name == NON_NULL_SMART_CAST));
+    }
+
+    /// A local initialized by a call chain (`val x = repo.getUser()`) must surface that chain
+    /// as the argument hint for `f(x)`, so overload ranking can bind `x` to the real type.
+    #[test]
+    fn local_chain_initializer_is_an_arg_type_hint() {
+        let src = r#"package p
+fun probe() {
+    val x = repo.getUser()
+    f(x)
+}
+"#;
+        let p = parse_kotlin(src);
+        let call = p
+            .occurrences
+            .iter()
+            .find(|o| o.name == "f" && matches!(o.kind, OccKind::Call))
+            .expect("f(x) call occurrence");
+        let hints = p.call_arg_hints(call.span);
+        assert!(
+            hints.iter().any(|h| matches!(
+                h.value(),
+                ArgTypeHint::Chain { segments, .. } if segments == &["repo", "getUser"]
+            )),
+            "x must carry the initializer chain hint, got {hints:?}"
+        );
     }
 }
