@@ -8,7 +8,8 @@ use crate::types::TypeExpr;
 use knav_android::{ResourceEntry, ResourceKind, ResourceReference};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
 use knav_syntax::{
-    DeclKind, IdentOccurrence, OccKind, ParamSummary, SourceLanguage, TextSpan, Visibility,
+    DeclKind, IdentOccurrence, InitExprHint, OccKind, ParamSummary, SourceLanguage, TextSpan,
+    Visibility,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1752,6 +1753,14 @@ fn find_references_for_decl_cached(
                 }) {
                     continue;
                 }
+                // The label belongs to one specific callable: the nearest enclosing
+                // trailing-lambda call (or the enclosing function of that name). Only
+                // attribute it when that callable is in the target's family (#374).
+                if !implicit_label_owner(idx, fid, label)
+                    .is_some_and(|owner| scope.equivalent_decls.contains(&owner))
+                {
+                    continue;
+                }
                 out.push(ReferenceLocation {
                     file_id: Some(fid),
                     path: f.path.clone(),
@@ -1769,6 +1778,72 @@ fn find_references_for_decl_cached(
     });
     out.dedup_by(|a, b| a.file_id == b.file_id && a.span == b.span);
     out
+}
+
+/// The callable that owns an implicit lambda label (`return@foo`): the innermost enclosing
+/// lambda's callee, resolved in Strict mode, or the nearest enclosing declaration named like
+/// the label (#374).
+fn implicit_label_owner(
+    idx: &WorkspaceIndex,
+    fid: FileId,
+    label: &knav_syntax::LabelSummary,
+) -> Option<DeclId> {
+    let f = idx.file(fid);
+    let at = label.span.start_byte;
+    if let Some((_, chain)) = f
+        .summary
+        .locals
+        .iter()
+        .filter_map(|lb| match &lb.init_hint {
+            Some(InitExprHint::LambdaParam { callee_chain, .. })
+                if lb.scope_span.contains_byte(at) =>
+            {
+                Some((lb.scope_span.len(), callee_chain))
+            }
+            _ => None,
+        })
+        .min_by_key(|(len, _)| *len)
+    {
+        if let Some((name, quals)) = chain.split_last() {
+            let enclosing_decl = f
+                .summary
+                .decls
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.full_span.contains_byte(at))
+                .min_by_key(|(_, d)| d.full_span.len())
+                .map(|(i, _)| i as u32);
+            let synth = IdentOccurrence {
+                name: (name.clone()).into(),
+                span: label.span,
+                kind: if quals.is_empty() {
+                    OccKind::Call
+                } else {
+                    OccKind::MemberCall
+                },
+                qualifier_chain: (quals.to_vec()).into(),
+                enclosing_decl,
+                arg_count: None,
+                callee_hint: None,
+                qualifier_segment: false,
+            };
+            if let Some(ResolvedTarget::WorkspaceDecl(did)) =
+                resolve_occurrence_with_mode(idx, fid, &synth, ResolveMode::Strict)
+            {
+                return Some(did);
+            }
+        }
+    }
+    f.summary
+        .decls
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.name == label.name && d.full_span.contains_byte(at))
+        .min_by_key(|(_, d)| d.full_span.len())
+        .map(|(i, _)| DeclId {
+            file: fid,
+            idx: i as u32,
+        })
 }
 
 /// Find all concrete implementations of an interface/abstract/sealed class or overridden method across modules.
@@ -5881,6 +5956,45 @@ fun use(cb: Callback) {
         assert!(
             edits.iter().any(|e| e.span.start_line == 2 && e.new_text == "each"),
             "return@myForEach jump not renamed: {edits:?}"
+        );
+    }
+
+    /// #374: `return@foo` belongs to the nearest enclosing lambda call, not to every
+    /// same-named callable in the file.
+    #[test]
+    fn implicit_label_return_does_not_leak_to_same_named_callable() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            "package p\nfun foo() {}\nclass Holder { fun foo(block: () -> Unit) { block() } }\nfun use(h: Holder) { foo(); h.foo { return@foo } }\n",
+        )]);
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/A.kt");
+        let label_span = idx
+            .file(fid)
+            .summary
+            .labels
+            .iter()
+            .find(|l| !l.is_declaration && l.name == "foo")
+            .map(|l| l.span)
+            .expect("return@foo label");
+        let (line, col) = occ_pos(&idx, fid, "foo", Some(OccKind::DeclName), 0);
+        let refs = find_references(&idx, fid, line, col, true);
+        assert!(
+            !refs
+                .iter()
+                .any(|r| !r.is_declaration && r.span == label_span),
+            "return@foo owned by Holder.foo leaked into top-level foo references: {refs:?}"
+        );
+        let edits = plan_rename(&idx, fid, line, col, "bar").expect("rename top-level foo");
+        assert!(
+            !edits.iter().any(|e| e.span == label_span),
+            "rename rewrote a return@foo owned by Holder.foo: {edits:?}"
+        );
+        // The label must still be a reference of the callable that actually owns it.
+        let (hline, hcol) = occ_pos(&idx, fid, "foo", Some(OccKind::DeclName), 1);
+        let hrefs = find_references(&idx, fid, hline, hcol, true);
+        assert!(
+            hrefs.iter().any(|r| !r.is_declaration && r.span == label_span),
+            "return@foo missing from Holder.foo references: {hrefs:?}"
         );
     }
 
