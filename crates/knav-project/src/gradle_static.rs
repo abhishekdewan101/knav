@@ -1890,7 +1890,9 @@ fn parse_artifacts_from_text(text: &str) -> GeneratedArtifacts {
         }
     }
 
-    if regex_view_binding().is_match(text) {
+    // DataBinding generates binding classes too, and is what enables `<variable>`/
+    // `<import>` synthesis (#461).
+    if regex_view_binding().is_match(text) || regex_data_binding().is_match(text) {
         out.view_binding = true;
     }
     out.finish();
@@ -4138,6 +4140,11 @@ fn regex_view_binding() -> &'static Regex {
     R.get_or_init(|| Regex::new(r#"viewBinding\s*(?:=\s*)?true\b"#).unwrap())
 }
 
+fn regex_data_binding() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"dataBinding\s*(?:=\s*)?true\b"#).unwrap())
+}
+
 /// `apply from: "..."` (Groovy) / `apply(from = "...")` (Kotlin).
 fn regex_apply_from() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -5547,6 +5554,28 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         assert_eq!(fields, vec!["KOTLIN_FIELD".to_string()]);
         assert!(res_values.iter().any(|r| r.name == "k_name"));
         assert!(!view_binding);
+    }
+
+    /// #461: `dataBinding = true` enables binding synthesis just like `viewBinding`.
+    #[test]
+    fn data_binding_enables_binding_synthesis() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"android { buildFeatures { dataBinding = true } }"#,
+        )
+        .unwrap();
+        let (_, _, view_binding) = parse_generated_artifacts(module);
+        assert!(view_binding, "dataBinding must enable binding synthesis");
+
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"android { buildFeatures { dataBinding = false } }"#,
+        )
+        .unwrap();
+        let (_, _, view_binding) = parse_generated_artifacts(module);
+        assert!(!view_binding, "dataBinding = false must not enable synthesis");
     }
 
     /// #154: AGP map-put, named-argument and typed positional field declarations.

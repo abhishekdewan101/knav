@@ -850,6 +850,11 @@ fn hash_layout_binding(info: &knav_android::LayoutBindingInfo, h: &mut impl Hash
         field.id.hash(h);
         field.view_type.hash(h);
     }
+    info.variables.len().hash(h);
+    for variable in &info.variables {
+        variable.name.hash(h);
+        variable.ty.hash(h);
+    }
 }
 
 /// Hash every `BinaryClass` field `BinaryIndex::rebuild_maps` derives a map from, so an
@@ -1430,6 +1435,9 @@ impl WorkspaceIndex {
                     for field in info.fields {
                         slot.fields.entry(field.id).or_insert(field.view_type);
                     }
+                    for variable in info.variables {
+                        slot.variables.entry(variable.name).or_insert(variable.ty);
+                    }
                 }
                 for (binding, draft) in bindings {
                     if draft.variants > 0 && draft.ignored_variants == draft.variants {
@@ -1438,7 +1446,7 @@ impl WorkspaceIndex {
                     let binding_fqn = format!("{ns}.databinding.{binding}");
                     let root_type = draft
                         .root_type
-                        .map(|t| binding_field_type(ns, &t))
+                        .map(|t| binding_field_type(ns, &t, android_res, m.id.0))
                         .unwrap_or_else(|| "android.view.View".to_string());
                     let mut members = vec![
                         knav_binary::BinaryMember::new(
@@ -1486,7 +1494,40 @@ impl WorkspaceIndex {
                             Vec::new(),
                             Vec::new(),
                             &[],
-                            binding_field_type(ns, &view_type),
+                            binding_field_type(ns, &view_type, android_res, m.id.0),
+                        ));
+                    }
+                    // DataBinding variables: the generated binding exposes the value as a
+                    // property and a `set<Name>` method (#461).
+                    for (var_name, var_type) in draft.variables {
+                        let setter = format!("set{}", pascal_case(&var_name));
+                        members.push(knav_binary::BinaryMember::new(
+                            var_name.as_str(),
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            None,
+                            Vec::new(),
+                            Vec::new(),
+                            &[],
+                            var_type.clone(),
+                        ));
+                        members.push(knav_binary::BinaryMember::new(
+                            setter.as_str(),
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            None,
+                            vec![var_type],
+                            vec!["value".to_string()],
+                            &[],
+                            "Unit",
                         ));
                     }
                     // Real AGP bindings expose static `inflate(...)`/`bind(...)` factories.
@@ -3582,15 +3623,36 @@ fn layout_variant_rank(path: &Path) -> u8 {
 struct LayoutBindingDraft {
     root_type: Option<String>,
     fields: BTreeMap<String, String>,
+    /// DataBinding `<variable>` name -> fully-qualified type.
+    variables: BTreeMap<String, String>,
     /// Number of qualifier variants seen for this binding name.
     variants: usize,
     /// How many of those opted out with `tools:viewBindingIgnore="true"`.
     ignored_variants: usize,
 }
 
-fn binding_field_type(namespace: &str, view_type: &str) -> String {
+fn binding_field_type(
+    namespace: &str,
+    view_type: &str,
+    android_res: &knav_android::AndroidResourceIndex,
+    module_id: u32,
+) -> String {
     match view_type.strip_prefix(knav_android::INCLUDED_LAYOUT_TYPE_PREFIX) {
-        Some(layout) => format!("{namespace}.databinding.{}Binding", pascal_case(layout)),
+        Some(layout) => {
+            // AGP generates the included layout's binding class in the module that OWNS
+            // the layout, not in the including module (#461).
+            let owner_ns = android_res
+                .lookup(
+                    None,
+                    knav_android::ResourceKind::Layout,
+                    layout,
+                    &[module_id],
+                )
+                .first()
+                .and_then(|e| e.namespace.as_deref())
+                .unwrap_or(namespace);
+            format!("{owner_ns}.databinding.{}Binding", pascal_case(layout))
+        }
         None => view_type.to_string(),
     }
 }
@@ -5883,6 +5945,89 @@ mod tests {
         let bind = member("bind");
         assert!(bind.is_static());
         assert_eq!(&*bind.return_type, "com.ex.app.databinding.MainViewBinding");
+    }
+
+    /// #461: an `<include>` field must use the namespace of the module that OWNS the
+    /// included layout, and a DataBinding `<layout>` must synthesize its variables.
+    #[test]
+    fn include_binding_uses_layout_owner_namespace_and_data_variables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":app", ":design")"#,
+        )
+        .unwrap();
+        let app = root.join("app");
+        let design = root.join("design");
+        fs::create_dir_all(app.join("src/main/kotlin")).unwrap();
+        fs::create_dir_all(design.join("src/main/kotlin")).unwrap();
+        fs::create_dir_all(app.join("src/main/res/layout")).unwrap();
+        fs::create_dir_all(design.join("src/main/res/layout")).unwrap();
+        fs::write(
+            app.join("build.gradle.kts"),
+            r#"android {
+    namespace = "com.ex.app"
+    buildFeatures { dataBinding = true }
+}"#,
+        )
+        .unwrap();
+        fs::write(
+            design.join("build.gradle.kts"),
+            r#"android {
+    namespace = "com.ex.design"
+    buildFeatures { viewBinding = true }
+}"#,
+        )
+        .unwrap();
+        fs::write(
+            design.join("src/main/res/layout/toolbar.xml"),
+            r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <TextView android:id="@+id/title" />
+</FrameLayout>"#,
+        )
+        .unwrap();
+        fs::write(
+            app.join("src/main/res/layout/main.xml"),
+            r#"<layout xmlns:android="http://schemas.android.com/apk/res/android">
+  <data>
+    <variable name="vm" type="com.ex.app.MainViewModel"/>
+  </data>
+  <LinearLayout android:id="@+id/root_container">
+    <include android:id="@+id/header" layout="@layout/toolbar" />
+  </LinearLayout>
+</layout>"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let binding = index
+            .binary
+            .lookup_fqn("com.ex.app.databinding.MainBinding")
+            .expect("MainBinding");
+        let member = |name: &str| {
+            binding
+                .members
+                .iter()
+                .find(|m| &*m.name == name)
+                .unwrap_or_else(|| panic!("missing member {name}"))
+        };
+        assert_eq!(
+            &*member("header").return_type,
+            "com.ex.design.databinding.ToolbarBinding",
+            "the include field belongs to the layout owner, not the including module"
+        );
+        assert_eq!(&*member("vm").return_type, "com.ex.app.MainViewModel");
+        assert_eq!(&*member("setVm").return_type, "Unit");
     }
 
     /// #285: an incremental layout update must refresh the synthesized ViewBinding surface

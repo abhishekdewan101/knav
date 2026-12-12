@@ -539,13 +539,23 @@ pub struct LayoutBindingField {
     pub view_type: String,
 }
 
-/// Statically extracted shape of one layout XML file for ViewBinding synthesis.
+/// One `<variable name="..." type="..."/>` of a DataBinding `<layout>` document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutBindingVariable {
+    pub name: String,
+    /// Fully-qualified when the layout's `<import>` makes the short type resolvable.
+    pub ty: String,
+}
+
+/// Statically extracted shape of one layout XML file for ViewBinding/DataBinding synthesis.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LayoutBindingInfo {
     /// Concrete type of the binding root view (the child of a `<layout>` wrapper when present).
     pub root_type: String,
     /// Fields in document order, deduplicated by id (first declaration wins).
     pub fields: Vec<LayoutBindingField>,
+    /// `<variable>` declarations of a DataBinding `<data>` block, in document order.
+    pub variables: Vec<LayoutBindingVariable>,
     /// Root view opted out with `tools:viewBindingIgnore="true"`: AGP generates no binding.
     pub ignored: bool,
 }
@@ -583,6 +593,53 @@ pub fn parse_layout_binding_text(text: &str) -> Option<LayoutBindingInfo> {
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
     });
 
+    // DataBinding `<import>`s let a `<variable type="User"/>` name resolve to its FQN.
+    let mut imports: Vec<(String, String)> = Vec::new();
+    for node in root
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "import")
+    {
+        let Some(ty) = node.attribute("type").map(str::trim).filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        let alias = node
+            .attribute("alias")
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| ty.rsplit('.').next().unwrap_or(ty).to_string());
+        imports.push((alias, ty.to_string()));
+    }
+    let mut variables: Vec<LayoutBindingVariable> = Vec::new();
+    for node in root
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "variable")
+    {
+        let (Some(name), Some(ty)) = (
+            node.attribute("name").map(str::trim).filter(|n| !n.is_empty()),
+            node.attribute("type").map(str::trim).filter(|t| !t.is_empty()),
+        ) else {
+            continue;
+        };
+        if variables.iter().any(|v| v.name == name) {
+            continue;
+        }
+        let (base, suffix) = match ty.strip_suffix('?') {
+            Some(base) => (base, "?"),
+            None => (ty, ""),
+        };
+        let resolved = imports
+            .iter()
+            .rev()
+            .find(|(alias, _)| alias == base)
+            .map(|(_, fqn)| fqn.as_str())
+            .unwrap_or(base);
+        variables.push(LayoutBindingVariable {
+            name: name.to_string(),
+            ty: format!("{resolved}{suffix}"),
+        });
+    }
+
     let mut fields: Vec<LayoutBindingField> = Vec::new();
     for node in root.descendants().filter(|n| n.is_element()) {
         // Ids inside `<data>` are data-binding variables, not view fields.
@@ -611,6 +668,7 @@ pub fn parse_layout_binding_text(text: &str) -> Option<LayoutBindingInfo> {
     Some(LayoutBindingInfo {
         root_type,
         fields,
+        variables,
         ignored,
     })
 }
@@ -1930,6 +1988,39 @@ mod tests {
     <TextView android:id="@+id/title"/>
 </FrameLayout>"#;
         assert!(!parse_layout_binding_text(normal).unwrap().ignored);
+    }
+
+    /// #461: a DataBinding `<layout>` exposes its `<variable>`s (with `<import>` types
+    /// resolved to FQNs) instead of dropping everything inside `<data>`.
+    #[test]
+    fn layout_binding_extracts_data_variables_and_imports() {
+        let info = parse_layout_binding_text(
+            r#"<layout xmlns:android="http://schemas.android.com/apk/res/android">
+    <data>
+        <import type="com.example.model.User"/>
+        <import type="com.example.model.Address" alias="Addr"/>
+        <variable name="user" type="User"/>
+        <variable name="address" type="Addr?"/>
+        <variable name="raw" type="kotlin.String"/>
+    </data>
+    <TextView android:id="@+id/title"/>
+</layout>"#,
+        )
+        .unwrap();
+        let vars: Vec<(&str, &str)> = info
+            .variables
+            .iter()
+            .map(|v| (v.name.as_str(), v.ty.as_str()))
+            .collect();
+        assert_eq!(
+            vars,
+            vec![
+                ("user", "com.example.model.User"),
+                ("address", "com.example.model.Address?"),
+                ("raw", "kotlin.String"),
+            ]
+        );
+        assert_eq!(info.fields.len(), 1, "data ids are not view fields");
     }
 
     #[test]
