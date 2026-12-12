@@ -1204,6 +1204,7 @@ fn parse_type_proto_impl(
     let mut is_type_param = false;
     let mut args: Vec<String> = Vec::new();
     let mut is_extension_fn = false;
+    let mut context_param_count = 0usize;
 
     while pos < bytes.len() {
         let (field, wire) = read_tag(bytes, &mut pos)?;
@@ -1246,6 +1247,10 @@ fn parse_type_proto_impl(
                     {
                         is_extension_fn = true;
                     }
+                    if ann_name.ends_with("ContextFunctionTypeParams") {
+                        context_param_count =
+                            parse_annotation_int_argument(ab, strings, "count").unwrap_or(0);
+                    }
                 }
             }
             _ => skip_field(bytes, &mut pos, wire)?,
@@ -1272,18 +1277,21 @@ fn parse_type_proto_impl(
     // Format `@ExtensionFunctionType FunctionN<Recv, A, B, Ret>` as `Recv.(A, B) -> Ret`
     // (and `SuspendFunctionN` as `suspend Recv.(A, B) -> Ret`) so downstream DSL receiver
     // resolution (`TypeExpr::function_receiver_type()`) works automatically for ALL AAR/JAR DSLs!
-    if is_extension_fn && args.len() >= 2 {
+    // `@ContextFunctionTypeParams(n)` marks the first `n` arguments as context parameters.
+    if !args.is_empty() {
         let simple = base.rsplit('.').next().unwrap_or(&base);
         let is_suspend_fn = simple.starts_with("SuspendFunction")
             && simple["SuspendFunction".len()..].chars().all(|c| c.is_ascii_digit());
         let is_plain_fn = simple.starts_with("Function")
             && simple["Function".len()..].chars().all(|c| c.is_ascii_digit());
-        if is_suspend_fn || is_plain_fn {
+        let susp = is_suspend_fn || suspend_type;
+        if (is_suspend_fn || is_plain_fn)
+            && (is_extension_fn || susp || context_param_count > 0)
+        {
             let mut fn_args = args.clone();
-            let susp = is_suspend_fn || suspend_type;
             let mut suspend_ret: Option<String> = None;
             if susp {
-                // A suspend extension lambda is desugared to `FunctionN<Recv, Continuation<X>, Any?>`:
+                // A suspend lambda is desugared to `FunctionN<..., Continuation<X>, Any?>`:
                 // drop the synthetic Continuation parameter and recover the real return type `X`.
                 if let Some(cont_idx) = fn_args
                     .iter()
@@ -1293,18 +1301,26 @@ fn parse_type_proto_impl(
                     suspend_ret = continuation_inner_type(&cont).map(str::to_string);
                 }
             }
-            let recv = &fn_args[0];
-            let ret = suspend_ret
-                .as_deref()
-                .or_else(|| fn_args.last().map(String::as_str))
-                .unwrap_or("kotlin.Unit");
-            let params = if fn_args.len() > 2 {
-                fn_args[1..fn_args.len() - 1].join(", ")
+            let ctx_count = context_param_count.min(fn_args.len().saturating_sub(1));
+            let context_args: Vec<String> = fn_args.drain(..ctx_count).collect();
+            let recv = if is_extension_fn && fn_args.len() >= 2 {
+                Some(fn_args.remove(0))
             } else {
+                None
+            };
+            let last_arg = fn_args.pop();
+            let ret = suspend_ret
+                .or(last_arg)
+                .unwrap_or_else(|| "kotlin.Unit".to_string());
+            let params = fn_args.join(", ");
+            let ctx = if context_args.is_empty() {
                 String::new()
+            } else {
+                format!("context({}) ", context_args.join(", "))
             };
             let susp = if susp { "suspend " } else { "" };
-            let fn_str = format!("{susp}{recv}.({params}) -> {ret}");
+            let recv = recv.map(|r| format!("{r}.")).unwrap_or_default();
+            let fn_str = format!("{ctx}{susp}{recv}({params}) -> {ret}");
             return Some(if nullable {
                 format!("({fn_str})?")
             } else {
@@ -1334,11 +1350,56 @@ fn parse_type_proto_impl(
 
 fn continuation_inner_type(ty: &str) -> Option<&str> {
     let trimmed = ty.trim().trim_end_matches('?');
+    let trimmed = trimmed
+        .strip_prefix("in ")
+        .or_else(|| trimmed.strip_prefix("out "))
+        .unwrap_or(trimmed);
     let inner = trimmed
         .strip_prefix("kotlin.coroutines.Continuation<")
         .or_else(|| trimmed.strip_prefix("kotlin.Continuation<"))
         .or_else(|| trimmed.strip_prefix("Continuation<"))?;
     inner.strip_suffix('>')
+}
+
+/// Read an integer argument (`count`) from a `ProtoBuf.Annotation` payload.
+fn parse_annotation_int_argument(bytes: &[u8], strings: &[String], wanted: &str) -> Option<usize> {
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let (field, wire) = read_tag(bytes, &mut pos)?;
+        match (field, wire) {
+            (2, 2) => {
+                let arg = read_len_delim(bytes, &mut pos)?;
+                let mut p = 0;
+                let mut name: Option<String> = None;
+                let mut int_value: Option<usize> = None;
+                while p < arg.len() {
+                    let (f, w) = read_tag(arg, &mut p)?;
+                    match (f, w) {
+                        (1, 0) => {
+                            name = strings.get(read_varint(arg, &mut p)? as usize).cloned();
+                        }
+                        (2, 2) => {
+                            let value = read_len_delim(arg, &mut p)?;
+                            let mut vp = 0;
+                            while vp < value.len() {
+                                let (vf, vw) = read_tag(value, &mut vp)?;
+                                match (vf, vw) {
+                                    (2, 0) => int_value = Some(read_varint(value, &mut vp)? as usize),
+                                    _ => skip_field(value, &mut vp, vw)?,
+                                }
+                            }
+                        }
+                        _ => skip_field(arg, &mut p, w)?,
+                    }
+                }
+                if name.as_deref() == Some(wanted) {
+                    return int_value;
+                }
+            }
+            _ => skip_field(bytes, &mut pos, wire)?,
+        }
+    }
+    None
 }
 
 fn parse_type_argument_proto(
@@ -2156,6 +2217,114 @@ mod tests {
             Some(&payload[..])
         );
     }
+    #[test]
+    fn normalizes_plain_suspend_function_types() {
+        // Every suspend function type is desugared to `FunctionN<..., Continuation<T>, Any?>`
+        // with SUSPEND_TYPE, not only extension function types (#463).
+        let strings = vec![
+            "kotlin/Function1".to_string(),
+            "kotlin/coroutines/Continuation".to_string(),
+            "kotlin/Unit".to_string(),
+            "kotlin/Any".to_string(),
+        ];
+        let mut unit_ty = Vec::new();
+        push_tag(&mut unit_ty, 6, 0);
+        push_varint(&mut unit_ty, 2); // Unit
+        let mut unit_arg = Vec::new();
+        push_len_delim(&mut unit_arg, 2, &unit_ty);
+        let mut cont_ty = Vec::new();
+        push_tag(&mut cont_ty, 6, 0);
+        push_varint(&mut cont_ty, 1); // Continuation
+        push_len_delim(&mut cont_ty, 2, &unit_arg);
+        let mut any_ty = Vec::new();
+        push_tag(&mut any_ty, 6, 0);
+        push_varint(&mut any_ty, 3); // Any
+        push_tag(&mut any_ty, 3, 0);
+        push_varint(&mut any_ty, 1);
+
+        let mut fn_ty = Vec::new();
+        push_tag(&mut fn_ty, 1, 0);
+        push_varint(&mut fn_ty, 1); // SUSPEND_TYPE
+        push_tag(&mut fn_ty, 6, 0);
+        push_varint(&mut fn_ty, 0); // Function1
+        for arg in [&cont_ty, &any_ty] {
+            let mut wrapper = Vec::new();
+            push_len_delim(&mut wrapper, 2, arg);
+            push_len_delim(&mut fn_ty, 2, &wrapper);
+        }
+        let decoded = parse_type_proto(
+            &fn_ty,
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+            0,
+        )
+        .expect("decoded suspend type");
+        assert_eq!(decoded, "suspend () -> kotlin.Unit");
+    }
+
+    #[test]
+    fn context_function_type_params_count_is_honoured() {
+        // `context(String, Int) Double.(Byte) -> Unit` is encoded as
+        // `@ExtensionFunctionType @ContextFunctionTypeParams(2) Function4<...>`; the first
+        // two arguments are context parameters, not receiver/parameters (#463).
+        let strings = vec![
+            "kotlin/Function4".to_string(),
+            "kotlin/String".to_string(),
+            "kotlin/Int".to_string(),
+            "kotlin/Double".to_string(),
+            "kotlin/Byte".to_string(),
+            "kotlin/Unit".to_string(),
+            "kotlin/ExtensionFunctionType".to_string(),
+            "kotlin/ContextFunctionTypeParams".to_string(),
+            "count".to_string(),
+        ];
+        let ty = |idx: u64| {
+            let mut t = Vec::new();
+            push_tag(&mut t, 6, 0);
+            push_varint(&mut t, idx);
+            t
+        };
+        let mut ext_ann = Vec::new();
+        push_tag(&mut ext_ann, 1, 0);
+        push_varint(&mut ext_ann, 6); // ExtensionFunctionType
+        let mut count_value = Vec::new();
+        push_tag(&mut count_value, 2, 0);
+        push_varint(&mut count_value, 2); // int_value = 2
+        let mut count_arg = Vec::new();
+        push_tag(&mut count_arg, 1, 0);
+        push_varint(&mut count_arg, 8); // name = "count"
+        push_len_delim(&mut count_arg, 2, &count_value);
+        let mut ctx_ann = Vec::new();
+        push_tag(&mut ctx_ann, 1, 0);
+        push_varint(&mut ctx_ann, 7); // ContextFunctionTypeParams
+        push_len_delim(&mut ctx_ann, 2, &count_arg);
+
+        let mut fn_ty = Vec::new();
+        push_tag(&mut fn_ty, 6, 0);
+        push_varint(&mut fn_ty, 0); // Function4
+        for arg in [ty(1), ty(2), ty(3), ty(4), ty(5)] {
+            let mut wrapper = Vec::new();
+            push_len_delim(&mut wrapper, 2, &arg);
+            push_len_delim(&mut fn_ty, 2, &wrapper);
+        }
+        push_len_delim(&mut fn_ty, 100, &ext_ann);
+        push_len_delim(&mut fn_ty, 100, &ctx_ann);
+
+        let decoded = parse_type_proto(
+            &fn_ty,
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+            0,
+        )
+        .expect("decoded context function type");
+        assert_eq!(
+            decoded,
+            "context(kotlin.String, kotlin.Int) kotlin.Double.(kotlin.Byte) -> kotlin.Unit"
+        );
+    }
+
     #[test]
     fn type_table_first_nullable_forces_nullable_suffix() {
         // ProtoBuf.TypeTable field 2 = first_nullable: every TypeTable entry at or after
