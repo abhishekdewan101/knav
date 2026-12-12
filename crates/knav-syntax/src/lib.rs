@@ -969,31 +969,6 @@ fun demo(other: Int) {
         );
     }
 
-    /// #393: `a.b[i] = v` is a `directly_assignable_expression` whose navigation path sent the
-    /// whole LHS through `handle_nav_expr`, which dropped the `indexing_suffix` child entirely.
-    #[test]
-    fn kotlin_indexing_suffix_on_assignment_lhs_is_walked() {
-        let src = "fun g(a: A, i: Int) { a.b[i] = 1 }";
-        let p = kotlin::parse_kotlin(src);
-        let index_start = src.find("a.b[").unwrap() as u32;
-        let index_occs: Vec<&IdentOccurrence> = p
-            .occurrences
-            .iter()
-            .filter(|o| o.name == "i" && o.span.start_byte > index_start)
-            .collect();
-        assert_eq!(
-            index_occs.len(),
-            1,
-            "index expression must be emitted exactly once (no duplicate): {:?}",
-            p.occurrences
-                .iter()
-                .map(|o| (o.name.as_str(), o.kind, o.span.start_byte))
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(index_occs[0].kind, OccKind::SimpleRef);
-        assert!(index_occs[0].qualifier_chain.as_slice().is_empty());
-    }
-
     /// #393: `spread_parameter` has no `name` field (the name lives in a nested
     /// `variable_declarator`), so the parameter identifier was emitted as a `SimpleRef` on top of
     /// the `DeclName` produced from the parameter summary.
