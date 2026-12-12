@@ -28,7 +28,7 @@ struct VersionCatalog {
 /// in parallel without invoking Gradle or starting a JVM.
 pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     let catalog = parse_version_catalogs(root);
-    let raw_modules = discover_module_dirs(root);
+    let (raw_modules, dependency_substitutions) = discover_module_dirs(root);
     // Root `group = "..."` seeds the default Compose resources package
     // (`<group>.<module>.generated.resources`).
     let root_group = discover_root_group(root);
@@ -83,6 +83,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
                 &convention_compile_sdk,
                 &build_constants,
                 &gradle_properties,
+                &dependency_substitutions,
                 root_group.as_deref(),
             )
         })
@@ -270,8 +271,11 @@ pub fn is_gradle_script_path(root: &Path, path: &Path) -> bool {
     })
 }
 
-fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
+fn discover_module_dirs(root: &Path) -> (Vec<(String, PathBuf)>, FxHashMap<(String, String), String>) {
     let mut modules: FxHashMap<String, PathBuf> = FxHashMap::default();
+    // `includeBuild(...) { dependencySubstitution { substitute(module("g:a")) } }`:
+    // Maven coordinate -> the included build's project path as modelled in this workspace.
+    let mut substitutions: FxHashMap<(String, String), String> = FxHashMap::default();
     let mut custom_dirs: FxHashMap<String, PathBuf> = FxHashMap::default();
     // Projects declared through a custom settings DSL (`+"name"` in ktor's `projects { ... }`)
     // as `(project name, nested directory prefix)` pairs.
@@ -387,6 +391,38 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                     let prefix = format!(":{}", cap[1].trim_matches('/').replace('/', ":"));
                     for (sub_path, sub_dir) in discover_subbuild_modules(&sub_root, &prefix) {
                         modules.entry(sub_path).or_insert(sub_dir);
+                    }
+                    // Substitutions live in the includeBuild block, so scope them to it.
+                    let match_end = cap.get(0).map(|m| m.end()).unwrap_or(0);
+                    let rest = &cleaned[match_end..];
+                    let mut trimmed = rest.trim_start();
+                    let mut open = match_end + (rest.len() - trimmed.len());
+                    // `includeBuild("x") { ... }`: the regex stops at the closing quote.
+                    if let Some(after) = trimmed.strip_prefix(')') {
+                        open += 1 + (after.len() - after.trim_start().len());
+                        trimmed = after.trim_start();
+                    }
+                    if trimmed.starts_with('{') {
+                        if let Some(close) = matching_brace(&cleaned, open) {
+                            let block = &cleaned[open + 1..close];
+                            for sub in regex_dependency_substitution().captures_iter(block) {
+                                let mut parts = sub[1].split(':');
+                                let (Some(group), Some(artifact)) = (parts.next(), parts.next())
+                                else {
+                                    continue;
+                                };
+                                let target = normalize_gradle_path(&sub[2]);
+                                let target = if prefix == ":" {
+                                    target
+                                } else {
+                                    format!("{prefix}{target}")
+                                };
+                                substitutions.insert(
+                                    (group.to_string(), artifact.to_string()),
+                                    target,
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -531,16 +567,24 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
         }
     }
 
-    // Include root module if it has src/ directly
-    if root.join("src").is_dir() || modules.is_empty() {
-        modules
-            .entry(":".to_string())
-            .or_insert_with(|| root.to_path_buf());
-    }
+    // Always model the root project: root-level scripts and the version catalog belong to it
+    // even when the workspace has no root `src/` (okhttp, thunderbird). An empty-source root is
+    // harmless because `has_source_layout` keeps it out of the walk fallback.
+    modules
+        .entry(":".to_string())
+        .or_insert_with(|| root.to_path_buf());
 
     let mut result: Vec<(String, PathBuf)> = modules.into_iter().collect();
     result.sort_by(|a, b| a.0.cmp(&b.0));
-    result
+    // A source-less root is a build-script/catalog owner, not a resolution-first module: keep
+    // it last so existing module ordering (and ranks) for real projects is unchanged.
+    if !root.join("src").is_dir() {
+        if let Some(pos) = result.iter().position(|(p, _)| p == ":") {
+            let root_entry = result.remove(pos);
+            result.push(root_entry);
+        }
+    }
+    (result, substitutions)
 }
 
 /// Collect top-level `const val NAME = "literal"` (and simple `val NAME = "literal"`)
@@ -1049,6 +1093,7 @@ fn parse_module(
     convention_compile_sdk: &FxHashMap<String, u32>,
     build_constants: &FxHashMap<String, String>,
     gradle_properties: &FxHashMap<String, String>,
+    dependency_substitutions: &FxHashMap<(String, String), String>,
     root_group: Option<&str>,
 ) -> (
     ModuleInfo,
@@ -1111,6 +1156,7 @@ fn parse_module(
                 catalog,
                 build_constants,
                 gradle_properties,
+                dependency_substitutions,
                 &mut deps_set,
                 &mut coords,
             );
@@ -1177,6 +1223,7 @@ fn parse_module(
                     catalog,
                     build_constants,
                     gradle_properties,
+                    dependency_substitutions,
                     &mut deps_set,
                     &mut coords,
                 );
@@ -1393,6 +1440,7 @@ fn collect_dependency_coords(
     catalog: &VersionCatalog,
     build_constants: &FxHashMap<String, String>,
     gradle_properties: &FxHashMap<String, String>,
+    dependency_substitutions: &FxHashMap<(String, String), String>,
     deps_set: &mut FxHashMap<(ModuleId, bool), bool>,
     coords: &mut Vec<(String, String, Option<String>)>,
 ) {
@@ -1478,6 +1526,19 @@ fn collect_dependency_coords(
     // "group:name" for BOM-managed / workspace-published artifacts. Interpolated versions are
     // resolved from the catalog/properties when possible, otherwise kept version-less.
     for cap in regex_dep_maven().captures_iter(text) {
+        // `includeBuild` dependency substitution turns a Maven coordinate into a project
+        // dependency on the included build's module.
+        if let Some(target_path) =
+            dependency_substitutions.get(&(cap[1].to_string(), cap[2].to_string()))
+        {
+            if let Some(&target_id) = path_to_id.get(target_path) {
+                if target_id != id {
+                    let is_test = in_test_source_set(cap.get(0).unwrap().start());
+                    deps_set.entry((target_id, is_test)).or_insert(false);
+                    continue;
+                }
+            }
+        }
         let version = cap.get(3).and_then(|m| {
             resolve_dependency_version(
                 m.as_str(),
@@ -3485,6 +3546,17 @@ fn regex_include_build() -> &'static Regex {
     R.get_or_init(|| Regex::new(r#"\bincludeBuild\s*\(?\s*["']([^"']+)["']"#).unwrap())
 }
 
+/// `substitute(module("g:a")).using(project(":x"))` inside an `includeBuild` block.
+fn regex_dependency_substitution() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r#"substitute\s*\(\s*module\s*\(\s*["']([^"']+)["']\s*\)\s*\)\s*\.\s*using\s*\(\s*project\s*\(\s*["']([^"']+)["']\s*\)\s*\)"#,
+        )
+        .unwrap()
+    })
+}
+
 fn regex_project_dir() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
@@ -4194,6 +4266,7 @@ mod tests {
             &FxHashMap::default(),
             build_constants,
             gradle_properties,
+            &FxHashMap::default(),
             None,
         );
         (module, coords)
@@ -4245,7 +4318,7 @@ mod tests {
         }
 
         let model = WorkspaceModel::discover_static_only(root).unwrap();
-        assert_eq!(model.modules.len(), 4);
+        assert_eq!(model.modules.len(), 5);
         let app_id = model.path_to_id[":app"];
         let fy_id = model.path_to_id[":feature:for-you"];
         let model_id = model.path_to_id[":core:model"];
@@ -4745,7 +4818,7 @@ commonTest.dependencies { implementation(project(":test-dep")) }
         )
         .unwrap();
         let model = WorkspaceModel::discover_static_only(root).unwrap();
-        assert_eq!(model.modules.len(), 1);
+        assert_eq!(model.modules.len(), 2);
     }
 
     #[test]
@@ -5896,6 +5969,75 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
                 .all(|p| !p.ends_with(":screen-home") && p != ":screen-home"),
             "nested build leaked phantom modules: {:?}",
             model.path_to_id.keys().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn include_build_dependency_substitution_becomes_a_project_dependency() {
+        // Thunderbird shape: a Maven coordinate is substituted with an included build project.
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"
+            include(":app")
+            includeBuild("components") {
+                dependencySubstitution {
+                    substitute(module("net.thunderbird.components.ui.bolt:bolt"))
+                        .using(project(":ui:bolt"))
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("components")).unwrap();
+        std::fs::write(
+            root.join("components/settings.gradle.kts"),
+            r#"include(":ui:bolt")"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            r#"dependencies { implementation("net.thunderbird.components.ui.bolt:bolt") }"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("components/ui/bolt/src/main/kotlin")).unwrap();
+        std::fs::write(root.join("components/ui/bolt/build.gradle.kts"), "").unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let bolt = *model.path_to_id.get(":components:ui:bolt").unwrap_or_else(|| {
+            panic!(
+                "included build project must be modelled, got {:?}",
+                model.path_to_id.keys().collect::<Vec<_>>()
+            )
+        });
+        let app = model.path_to_id[":app"];
+        assert!(
+            model.module(app).unwrap().deps.iter().any(|d| d.target == bolt),
+            "substituted coordinate must become a project dependency: {:?}",
+            model.module(app).unwrap().deps
+        );
+    }
+
+    #[test]
+    fn root_project_is_modelled_without_a_root_src_directory() {
+        // OkHttp shape: the root has no `src/`, but root scripts and the catalog belong to `:`.
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let root_id = *model
+            .path_to_id
+            .get(":")
+            .expect("root project must always exist");
+        assert_eq!(model.module(root_id).unwrap().gradle_path, ":");
+        assert_eq!(
+            model.module(root_id).unwrap().dir,
+            std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
         );
     }
 
