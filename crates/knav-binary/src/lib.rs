@@ -1758,7 +1758,7 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
             )
             .with_vararg_mask(vararg_mask)
             .with_type_params(kt_info.map_or(&[][..], |k| &k.type_params))
-            .with_deprecated(kt_info.map_or(false, |k| k.is_deprecated));
+            .with_deprecated(kt_info.map_or(m.is_deprecated, |k| k.is_deprecated || m.is_deprecated));
             // Record concrete implementations (Java 8+ interface `default` methods and
             // non-abstract class methods) so `Implement missing members` never stubs them (#80).
             if (m.access_flags & classfile::ACC_ABSTRACT) == 0 && !is_static {
@@ -1960,9 +1960,10 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
                     jvm_descriptor_to_kotlin(&f.descriptor),
                 )
                 .with_deprecated(
-                    kt_prop_map
-                        .get(&f.name)
-                        .map_or(false, |ps| ps.iter().any(|p| p.is_deprecated)),
+                    f.is_deprecated
+                        || kt_prop_map
+                            .get(&f.name)
+                            .map_or(false, |ps| ps.iter().any(|p| p.is_deprecated)),
                 ),
             );
         }
@@ -4443,6 +4444,85 @@ mod tests {
             .find(|c| c.fqn == "com.example.Child")
             .expect("Child class must be indexed");
         assert_eq!(child.super_fqn.as_deref(), Some("java.util.Map.Entry"));
+    }
+
+    #[test]
+    fn jvm_deprecated_annotation_marks_binary_member() {
+        use std::io::{Cursor, Write};
+
+        let utf8 = |s: &str| {
+            let mut v = vec![1u8];
+            v.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            v.extend_from_slice(s.as_bytes());
+            v
+        };
+        let class = |idx: u16| {
+            let mut v = vec![7u8];
+            v.extend_from_slice(&idx.to_be_bytes());
+            v
+        };
+        let entries = vec![
+            utf8("com/example/Legacy"),
+            class(1),
+            utf8("java/lang/Object"),
+            class(3),
+            utf8("oldMethod"),
+            utf8("()I"),
+            utf8("RuntimeVisibleAnnotations"),
+            utf8("Ljava/lang/Deprecated;"),
+        ];
+        let mut ann = Vec::new();
+        ann.extend_from_slice(&1u16.to_be_bytes());
+        ann.extend_from_slice(&8u16.to_be_bytes());
+        ann.extend_from_slice(&0u16.to_be_bytes());
+
+        let mut class_bytes = Vec::new();
+        class_bytes.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+        class_bytes.extend_from_slice(&0u16.to_be_bytes());
+        class_bytes.extend_from_slice(&52u16.to_be_bytes());
+        class_bytes.extend_from_slice(&((entries.len() + 1) as u16).to_be_bytes());
+        for entry in &entries {
+            class_bytes.extend_from_slice(entry);
+        }
+        class_bytes.extend_from_slice(&0x0021u16.to_be_bytes());
+        class_bytes.extend_from_slice(&2u16.to_be_bytes());
+        class_bytes.extend_from_slice(&4u16.to_be_bytes());
+        class_bytes.extend_from_slice(&[0; 6]); // interfaces, fields, methods placeholder
+        // The six zero bytes above cover interfaces + fields + methods; rewrite methods below.
+        class_bytes.truncate(class_bytes.len() - 2);
+        class_bytes.extend_from_slice(&1u16.to_be_bytes()); // methods
+        class_bytes.extend_from_slice(&0x0001u16.to_be_bytes());
+        class_bytes.extend_from_slice(&5u16.to_be_bytes());
+        class_bytes.extend_from_slice(&6u16.to_be_bytes());
+        class_bytes.extend_from_slice(&1u16.to_be_bytes());
+        class_bytes.extend_from_slice(&7u16.to_be_bytes());
+        class_bytes.extend_from_slice(&(ann.len() as u32).to_be_bytes());
+        class_bytes.extend_from_slice(&ann);
+        class_bytes.extend_from_slice(&0u16.to_be_bytes()); // class attributes
+
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            zip.start_file(
+                "com/example/Legacy.class",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&class_bytes).unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let classes = read_classes_from_zip(&mut archive);
+        let legacy = classes
+            .iter()
+            .find(|c| c.fqn == "com.example.Legacy")
+            .expect("Legacy indexed");
+        let method = legacy
+            .members
+            .iter()
+            .find(|m| &*m.name == "oldMethod")
+            .expect("oldMethod indexed");
+        assert!(method.is_deprecated(), "JVM @Deprecated must reach BinaryMember");
     }
 
     #[test]
