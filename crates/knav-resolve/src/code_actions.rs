@@ -2,11 +2,11 @@ use crate::completion::{
     compute_import_anchor, is_ident_byte, is_inside_comment_or_plain_string, line_col_to_byte,
 };
 use crate::imports::is_default_import_package;
+use crate::references::{can_rename_at, find_references_for_decl};
 use crate::resolve::{
     ResolveMode, ResolvedTarget, is_decl_visible_from, resolve_at_with_mode,
     resolve_occurrence_with_mode, resolve_type_target_with_mode,
 };
-use crate::references::{can_rename_at, find_references_for_decl};
 use crate::types::TypeExpr;
 use knav_binary::{BinaryClassKind, format_binary_type_display};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
@@ -94,6 +94,7 @@ pub fn code_actions_at_with_overlays(
         return Vec::new();
     };
     let mut actions = Vec::new();
+    let lines = LineStarts::new(source_text);
 
     collect_auto_import_actions(idx, file_id, source_text, line, utf8_col, &mut actions);
     collect_implement_members_action(
@@ -103,11 +104,28 @@ pub fn code_actions_at_with_overlays(
         line,
         utf8_col,
         overlays,
+        &lines,
         &mut actions,
     );
-    collect_import_hygiene_actions(idx, file_id, source_text, line, &mut actions);
-    collect_override_modifier_action(idx, file_id, source_text, line, utf8_col, &mut actions);
-    collect_safe_delete_action(idx, file_id, source_text, line, utf8_col, &mut actions);
+    collect_import_hygiene_actions(idx, file_id, source_text, line, &lines, &mut actions);
+    collect_override_modifier_action(
+        idx,
+        file_id,
+        source_text,
+        line,
+        utf8_col,
+        &lines,
+        &mut actions,
+    );
+    collect_safe_delete_action(
+        idx,
+        file_id,
+        source_text,
+        line,
+        utf8_col,
+        &lines,
+        &mut actions,
+    );
 
     // Deduplicate identical titles
     let mut seen = FxHashSet::default();
@@ -255,6 +273,7 @@ fn collect_implement_members_action(
     line: u32,
     utf8_col: u32,
     overlays: &FxHashMap<FileId, String>,
+    lines: &LineStarts,
     out: &mut Vec<CodeActionSuggestion>,
 ) {
     let file = idx.file(file_id);
@@ -625,13 +644,7 @@ fn collect_implement_members_action(
             }
             if matches!(
                 &*m.name,
-                "equals"
-                    | "hashCode"
-                    | "toString"
-                    | "wait"
-                    | "notify"
-                    | "notifyAll"
-                    | "getClass"
+                "equals" | "hashCode" | "toString" | "wait" | "notify" | "notifyAll" | "getClass"
             ) {
                 continue;
             }
@@ -750,7 +763,7 @@ fn collect_implement_members_action(
     let mut edits: Vec<CodeActionEdit> = Vec::new();
     if let Some((open_rel, rel_close)) = find_top_level_body_braces(cls_slice) {
         let insert_byte = cls_start_byte + rel_close;
-        let (ins_line, ins_col) = byte_to_line_col(source_text, insert_byte);
+        let (ins_line, ins_col) = lines.to_line_col(source_text, insert_byte);
         let prefix_nl = if insert_byte > 0 && source_text.as_bytes()[insert_byte - 1] != b'\n' {
             "\n"
         } else {
@@ -764,8 +777,8 @@ fn collect_implement_members_action(
                 EnumTerminator::Missing { trailing_comma } => match trailing_comma {
                     Some(comma_rel) => {
                         let comma_byte = cls_start_byte + open_rel + 1 + comma_rel;
-                        let (sl, sc) = byte_to_line_col(source_text, comma_byte);
-                        let (el, ec) = byte_to_line_col(source_text, comma_byte + 1);
+                        let (sl, sc) = lines.to_line_col(source_text, comma_byte);
+                        let (el, ec) = lines.to_line_col(source_text, comma_byte + 1);
                         edits.push(CodeActionEdit {
                             start_line: sl,
                             start_col: sc,
@@ -788,7 +801,7 @@ fn collect_implement_members_action(
         });
     } else {
         // Class has no `{}` body yet (`class Foo : Bar`) -> append body!
-        let (ins_line, ins_col) = byte_to_line_col(source_text, cls_end_byte);
+        let (ins_line, ins_col) = lines.to_line_col(source_text, cls_end_byte);
         edits.push(CodeActionEdit {
             start_line: ins_line,
             start_col: ins_col,
@@ -883,37 +896,17 @@ fn java_type_base(base: &str, boxed: bool) -> String {
     let b = base.trim().trim_end_matches('?');
     let simple = b.rsplit('.').next().unwrap_or(b);
     match simple {
-        "Unit" | "Void" | "void" => {
-            if boxed { "Void" } else { "void" }.to_string()
-        }
+        "Unit" | "Void" | "void" => if boxed { "Void" } else { "void" }.to_string(),
         "Any" => "Object".to_string(),
-        "Nothing" => {
-            if boxed { "Void" } else { "void" }.to_string()
-        }
-        "Int" => {
-            if boxed { "Integer" } else { "int" }.to_string()
-        }
-        "Long" => {
-            if boxed { "Long" } else { "long" }.to_string()
-        }
-        "Short" => {
-            if boxed { "Short" } else { "short" }.to_string()
-        }
-        "Byte" => {
-            if boxed { "Byte" } else { "byte" }.to_string()
-        }
-        "Float" => {
-            if boxed { "Float" } else { "float" }.to_string()
-        }
-        "Double" => {
-            if boxed { "Double" } else { "double" }.to_string()
-        }
-        "Boolean" => {
-            if boxed { "Boolean" } else { "boolean" }.to_string()
-        }
-        "Char" => {
-            if boxed { "Character" } else { "char" }.to_string()
-        }
+        "Nothing" => if boxed { "Void" } else { "void" }.to_string(),
+        "Int" => if boxed { "Integer" } else { "int" }.to_string(),
+        "Long" => if boxed { "Long" } else { "long" }.to_string(),
+        "Short" => if boxed { "Short" } else { "short" }.to_string(),
+        "Byte" => if boxed { "Byte" } else { "byte" }.to_string(),
+        "Float" => if boxed { "Float" } else { "float" }.to_string(),
+        "Double" => if boxed { "Double" } else { "double" }.to_string(),
+        "Boolean" => if boxed { "Boolean" } else { "boolean" }.to_string(),
+        "Char" => if boxed { "Character" } else { "char" }.to_string(),
         "List" | "MutableList" => "java.util.List".to_string(),
         "Set" | "MutableSet" => "java.util.Set".to_string(),
         "Map" | "MutableMap" => "java.util.Map".to_string(),
@@ -1802,40 +1795,61 @@ fn needs_import(idx: &WorkspaceIndex, file_id: FileId, fqn: &str) -> bool {
     if is_default_import_package(&pkg, file.summary.language) {
         return false;
     }
-    !file
-        .summary
-        .imports
-        .iter()
-        .any(|imp| (!imp.is_wildcard && imp.path == fqn) || (imp.is_wildcard && imp.path == pkg))
+    !file.summary.imports.iter().any(|imp| {
+        // #401: `import a.b.C as D` binds only `D`, not `C`, so it must never satisfy a
+        // needed import of `a.b.C` (same for aliased extension imports).
+        (!imp.is_wildcard && imp.alias.is_none() && imp.path == fqn)
+            || (imp.is_wildcard && imp.path == pkg)
+    })
 }
 
-/// Byte offset where `line` starts (clamped to `text.len()`).
-fn line_start_byte(text: &str, line: u32) -> usize {
-    if line == 0 {
-        return 0;
-    }
-    let mut current = 0u32;
-    for (pos, b) in text.bytes().enumerate() {
-        if b == b'\n' {
-            current += 1;
-            if current == line {
-                return pos + 1;
+/// Line-start table built once per code-action request (#401): every line lookup and every
+/// byte→line/col conversion below is a binary search instead of rescanning from byte 0.
+struct LineStarts {
+    starts: Vec<usize>,
+}
+
+impl LineStarts {
+    fn new(text: &str) -> Self {
+        let mut starts = vec![0usize];
+        for (i, b) in text.bytes().enumerate() {
+            if b == b'\n' {
+                starts.push(i + 1);
             }
         }
+        Self { starts }
     }
-    text.len()
-}
 
-/// Byte offset just past `line` (including its newline), clamped to `text.len()`.
-fn line_end_byte(text: &str, line: u32) -> usize {
-    let start = line_start_byte(text, line);
-    if start >= text.len() {
-        return text.len();
+    /// Byte offset where `line` starts (clamped to `text.len()`).
+    fn line_start(&self, text: &str, line: u32) -> usize {
+        self.starts
+            .get(line as usize)
+            .copied()
+            .unwrap_or(text.len())
+            .min(text.len())
     }
-    text[start..]
-        .find('\n')
-        .map(|off| start + off + 1)
-        .unwrap_or(text.len())
+
+    /// Byte offset just past `line` (including its newline), clamped to `text.len()`.
+    fn line_end(&self, text: &str, line: u32) -> usize {
+        let start = self.line_start(text, line);
+        if start >= text.len() {
+            return text.len();
+        }
+        text[start..]
+            .find('\n')
+            .map(|off| start + off + 1)
+            .unwrap_or(text.len())
+    }
+
+    fn to_line_col(&self, text: &str, byte_offset: usize) -> (u32, u32) {
+        let clamped = byte_offset.min(text.len());
+        let line = self
+            .starts
+            .partition_point(|&s| s <= clamped)
+            .saturating_sub(1);
+        let col = clamped.saturating_sub(self.starts[line]);
+        (line as u32, col as u32)
+    }
 }
 
 fn import_rendered(imp: &ImportDecl, language: SourceLanguage) -> String {
@@ -2036,7 +2050,11 @@ fn import_is_unused(
     true
 }
 
-fn unused_import_indices(idx: &WorkspaceIndex, file_id: FileId, source_text: &str) -> FxHashSet<usize> {
+fn unused_import_indices(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+) -> FxHashSet<usize> {
     let file = idx.file(file_id);
     let doc_refs = doc_referenced_names(source_text);
     let mut out = FxHashSet::default();
@@ -2048,11 +2066,11 @@ fn unused_import_indices(idx: &WorkspaceIndex, file_id: FileId, source_text: &st
     out
 }
 
-fn import_deletion_edit(text: &str, imp: &ImportDecl) -> CodeActionEdit {
+fn import_deletion_edit(text: &str, imp: &ImportDecl, lines: &LineStarts) -> CodeActionEdit {
     let start_byte = (imp.span.start_byte as usize).min(text.len());
     let end_byte = (imp.span.end_byte as usize).min(text.len());
-    let line_start = line_start_byte(text, imp.span.start_line).min(start_byte);
-    let line_end = line_end_byte(text, imp.span.end_line).max(end_byte);
+    let line_start = lines.line_start(text, imp.span.start_line).min(start_byte);
+    let line_end = lines.line_end(text, imp.span.end_line).max(end_byte);
     let alone_on_line = text[line_start..start_byte].trim().is_empty()
         && text[end_byte..line_end].trim().is_empty();
     let (start, end) = if alone_on_line {
@@ -2060,8 +2078,8 @@ fn import_deletion_edit(text: &str, imp: &ImportDecl) -> CodeActionEdit {
     } else {
         (start_byte, end_byte)
     };
-    let (sl, sc) = byte_to_line_col(text, start);
-    let (el, ec) = byte_to_line_col(text, end);
+    let (sl, sc) = lines.to_line_col(text, start);
+    let (el, ec) = lines.to_line_col(text, end);
     CodeActionEdit {
         start_line: sl,
         start_col: sc,
@@ -2076,6 +2094,7 @@ fn collect_import_hygiene_actions(
     file_id: FileId,
     source_text: &str,
     line: u32,
+    lines: &LineStarts,
     out: &mut Vec<CodeActionSuggestion>,
 ) {
     let imports = &idx.file(file_id).summary.imports;
@@ -2099,7 +2118,7 @@ fn collect_import_hygiene_actions(
             ),
             kind: SuggestionKind::QuickFix,
             is_preferred: false,
-            edits: vec![import_deletion_edit(source_text, imp)],
+            edits: vec![import_deletion_edit(source_text, imp, lines)],
         });
     }
 
@@ -2107,10 +2126,10 @@ fn collect_import_hygiene_actions(
     let mut block_start = u32::MAX;
     let mut block_end = 0u32;
     for imp in imports {
-        let ls = line_start_byte(source_text, imp.span.start_line);
+        let ls = lines.line_start(source_text, imp.span.start_line);
         let start = (imp.span.start_byte as usize).min(source_text.len());
         let end = (imp.span.end_byte as usize).min(source_text.len());
-        let le = line_end_byte(source_text, imp.span.end_line);
+        let le = lines.line_end(source_text, imp.span.end_line);
         if !source_text[ls.min(start)..start].trim().is_empty()
             || !source_text[end..le.max(end)].trim().is_empty()
         {
@@ -2128,8 +2147,8 @@ fn collect_import_hygiene_actions(
         if import_lines.contains(&l) {
             continue;
         }
-        let ls = line_start_byte(source_text, l);
-        let le = line_end_byte(source_text, l);
+        let ls = lines.line_start(source_text, l);
+        let le = lines.line_end(source_text, l);
         if !source_text[ls..le].trim().is_empty() {
             // A comment between imports would be destroyed by the rewrite.
             return;
@@ -2176,10 +2195,10 @@ fn collect_import_hygiene_actions(
         return;
     }
 
-    let start = line_start_byte(source_text, block_start);
-    let end = line_start_byte(source_text, block_end.saturating_add(1));
-    let (sl, sc) = byte_to_line_col(source_text, start);
-    let (el, ec) = byte_to_line_col(source_text, end);
+    let start = lines.line_start(source_text, block_start);
+    let end = lines.line_start(source_text, block_end.saturating_add(1));
+    let (sl, sc) = lines.to_line_col(source_text, start);
+    let (el, ec) = lines.to_line_col(source_text, end);
     let new_text = if kept.is_empty() {
         String::new()
     } else {
@@ -2209,6 +2228,7 @@ fn collect_override_modifier_action(
     source_text: &str,
     line: u32,
     col: u32,
+    lines: &LineStarts,
     out: &mut Vec<CodeActionSuggestion>,
 ) {
     let file = idx.file(file_id);
@@ -2250,7 +2270,7 @@ fn collect_override_modifier_action(
     let Some(insert_at) = modifier_insert_offset(source_text, member) else {
         return;
     };
-    let (sl, sc) = byte_to_line_col(source_text, insert_at);
+    let (sl, sc) = lines.to_line_col(source_text, insert_at);
     out.push(CodeActionSuggestion {
         title: "Add 'override' modifier".to_string(),
         kind: SuggestionKind::QuickFix,
@@ -2335,12 +2355,24 @@ fn override_candidate_compatible(
     {
         return false;
     }
+    // #401: an override can keep or widen visibility, never narrow it (`private override` and
+    // `internal override` of a public member do not compile).
+    if visibility_rank(member.visibility) < visibility_rank(cand.visibility) {
+        return false;
+    }
     let same_type = |a: &str, b: &str| -> bool {
         let a = substitute_type(a, subst);
         TypeExpr::parse(&a).format() == TypeExpr::parse(b).format()
     };
     match (cand.kind, member.kind) {
         (DeclKind::Function, DeclKind::Function) => {
+            // #401: a same-arity override with an incompatible return type is a compile error.
+            // Only reject when both types are known: an inferred/absent type stays conservative.
+            if let (Some(at), Some(bt)) = (&cand.return_type, &member.return_type) {
+                if !same_type(at, bt) {
+                    return false;
+                }
+            }
             cand.params.len() == member.params.len()
                 && cand.params.iter().zip(member.params.iter()).all(|(a, b)| {
                     a.is_vararg == b.is_vararg
@@ -2361,6 +2393,16 @@ fn override_candidate_compatible(
             }
         }
         _ => false,
+    }
+}
+
+/// Ordering used to reject access-narrowing overrides: public > protected > internal > private.
+fn visibility_rank(v: Visibility) -> u8 {
+    match v {
+        Visibility::Public => 3,
+        Visibility::Protected => 2,
+        Visibility::Internal => 1,
+        Visibility::Private => 0,
     }
 }
 
@@ -2476,9 +2518,10 @@ fn collect_safe_delete_action(
     source_text: &str,
     line: u32,
     col: u32,
+    lines: &LineStarts,
     out: &mut Vec<CodeActionSuggestion>,
 ) {
-    if let Ok((title, edits)) = plan_safe_delete(idx, file_id, source_text, line, col) {
+    if let Ok((title, edits)) = plan_safe_delete(idx, file_id, source_text, line, col, lines) {
         out.push(CodeActionSuggestion {
             title,
             kind: SuggestionKind::Refactor,
@@ -2502,6 +2545,7 @@ fn plan_safe_delete(
     source_text: &str,
     line: u32,
     col: u32,
+    lines: &LineStarts,
 ) -> Result<(String, Vec<CodeActionEdit>), String> {
     let file = idx
         .get_file(file_id)
@@ -2538,10 +2582,12 @@ fn plan_safe_delete(
             file: target.file,
             idx: parent_idx,
         });
-        if parent.params.iter().any(|p| p.span == idx.decl(target).name_span) {
-            return Err(
-                "Cannot safe-delete a primary constructor parameter/property".to_string(),
-            );
+        if parent
+            .params
+            .iter()
+            .any(|p| p.span == idx.decl(target).name_span)
+        {
+            return Err("Cannot safe-delete a primary constructor parameter/property".to_string());
         }
     }
 
@@ -2596,7 +2642,9 @@ fn plan_safe_delete(
         || !source_text.is_char_boundary(start)
         || !source_text.is_char_boundary(end)
     {
-        return Err("Document changed since it was indexed; save and retry safe delete".to_string());
+        return Err(
+            "Document changed since it was indexed; save and retry safe delete".to_string(),
+        );
     }
     // An enum entry is comma-separated: deleting a non-final entry must take its separator with
     // it, otherwise `{ A, B }` would become the invalid `{ , B }`. For the final entry, take the
@@ -2638,8 +2686,10 @@ fn plan_safe_delete(
     } else {
         delete_span.end_line
     };
-    let line_start = line_start_byte(source_text, delete_span.start_line).min(start);
-    let line_end = line_end_byte(source_text, end_line).max(end);
+    let line_start = lines
+        .line_start(source_text, delete_span.start_line)
+        .min(start);
+    let line_end = lines.line_end(source_text, end_line).max(end);
     let alone_on_lines = source_text[line_start..start].trim().is_empty()
         && source_text[end..line_end].trim().is_empty();
     let (del_start, del_end) = if alone_on_lines {
@@ -2647,13 +2697,12 @@ fn plan_safe_delete(
         // does not leave a double blank line behind.
         let mut block_end = line_end;
         if block_end < source_text.len() {
-            let next_line = byte_to_line_col(source_text, block_end).0;
-            let next_end = line_end_byte(source_text, next_line);
+            let next_line = lines.to_line_col(source_text, block_end).0;
+            let next_end = lines.line_end(source_text, next_line);
             let prev_blank = line_start == 0
-                || source_text[line_start_byte(
-                    source_text,
-                    delete_span.start_line.saturating_sub(1),
-                )..line_start]
+                || source_text[lines
+                    .line_start(source_text, delete_span.start_line.saturating_sub(1))
+                    ..line_start]
                     .trim()
                     .is_empty();
             if prev_blank && source_text[block_end..next_end].trim().is_empty() {
@@ -2664,8 +2713,8 @@ fn plan_safe_delete(
     } else {
         (start, end)
     };
-    let (sl, sc) = byte_to_line_col(source_text, del_start);
-    let (el, ec) = byte_to_line_col(source_text, del_end);
+    let (sl, sc) = lines.to_line_col(source_text, del_start);
+    let (el, ec) = lines.to_line_col(source_text, del_end);
     Ok((
         format!("Safe Delete '{}'", decl.name),
         vec![CodeActionEdit {
@@ -2694,17 +2743,6 @@ fn ident_under_cursor(text: &str, cursor_byte: u32) -> Option<String> {
     } else {
         None
     }
-}
-
-fn byte_to_line_col(text: &str, byte_offset: usize) -> (u32, u32) {
-    let clamped = byte_offset.min(text.len());
-    let before = &text[..clamped];
-    let line = before.bytes().filter(|&b| b == b'\n').count() as u32;
-    let col = before
-        .rfind('\n')
-        .map(|p| (clamped - p - 1) as u32)
-        .unwrap_or(clamped as u32);
-    (line, col)
 }
 
 #[cfg(test)]
@@ -2940,10 +2978,66 @@ mod tests {
         );
     }
 
+    /// #401: an aliased import does not bring the original name into scope, so an unresolved
+    /// `C()` still needs the auto-import quickfix.
+    #[test]
+    fn auto_import_is_offered_when_the_import_is_aliased() {
+        let lib = "package a.b\n\nclass Widget\n";
+        let src = "package p\n\nimport a.b.Widget as D\n\nfun use() {\n    Widget()\n}\n";
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/a/b/C.kt", lib),
+            ("app/src/main/kotlin/p/A.kt", src),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = pos_of(src, "Widget()", 0);
+        let actions = code_actions_at(&idx, fid, src, line, col);
+        assert!(
+            actions.iter().any(|a| a.title == "Import a.b.Widget"),
+            "aliased import must not suppress the auto-import: {actions:?}"
+        );
+    }
+
+    /// #401: a `private`/`internal` member cannot override a more visible supertype member;
+    /// offering `override` would produce code that does not compile.
+    #[test]
+    fn code_action_no_override_for_narrower_visibility() {
+        let src = "package p\n\ninterface I {\n    fun a()\n    fun b()\n}\n\nclass C : I {\n    private fun a() {}\n    internal fun b() {}\n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (needle, nth) in [("fun a()", 1), ("fun b()", 1)] {
+            let (line, col) = pos_of(src, needle, nth);
+            let actions = code_actions_at(&idx, fid, src, line, col + 4);
+            assert!(
+                !actions.iter().any(|a| a.title.contains("override")),
+                "must not weaken visibility for {needle}: {actions:?}"
+            );
+        }
+    }
+
+    /// #401: a same-arity function with a different return type is not a valid override.
+    #[test]
+    fn code_action_no_override_for_return_type_mismatch() {
+        let src = "package p\n\ninterface I {\n    fun f(): String\n}\n\nclass C : I {\n    fun f(): Int = 0\n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = pos_of(src, "fun f(): Int", 0);
+        let actions = code_actions_at(&idx, fid, src, line, col + 4);
+        assert!(
+            !actions.iter().any(|a| a.title.contains("override")),
+            "return type mismatch must not get an override quickfix: {actions:?}"
+        );
+    }
+
     /// #361: the modifier goes right before `fun`, after annotations and existing modifiers.
     #[test]
     fn code_action_override_inserted_after_annotations_and_modifiers() {
-        let src = "package p\n\ninterface I {\n    fun f()\n}\n\nclass C : I {\n    @Suppress(\"unused\")\n    private fun f() {}\n}\n";
+        let src = "package p\n\ninterface I {\n    fun f()\n}\n\nclass C : I {\n    @Suppress(\"unused\")\n    fun f() {}\n}\n";
         let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
         let fid = idx
             .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
@@ -2955,7 +3049,7 @@ mod tests {
             .find(|a| a.title == "Add 'override' modifier")
             .unwrap_or_else(|| panic!("expected override quickfix: {actions:?}"));
         let applied = apply_edits(src, &add.edits);
-        assert!(applied.contains("private override fun f() {}"), "{applied}");
+        assert!(applied.contains("override fun f() {}"), "{applied}");
         assert!(applied.contains("@Suppress(\"unused\")"), "{applied}");
     }
 }
