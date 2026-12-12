@@ -516,9 +516,10 @@ fn main() -> Result<()> {
             modules,
             extra_files_per_module,
         } => {
-            synth::generate_synthetic_monorepo(&out_dir, modules, extra_files_per_module)?;
+            let generated =
+                synth::generate_synthetic_monorepo(&out_dir, modules, extra_files_per_module)?;
             println!(
-                "Generated {modules}-module synthetic Android/Compose monorepo in {}",
+                "Generated {generated}-module synthetic Android/Compose monorepo in {}",
                 out_dir.display()
             );
         }

@@ -91,11 +91,14 @@ pub enum GroundTruthCase {
 /// Generate a realistic N-module Compose + Java + Android monorepo (e.g. 250 modules, 3,000+ files)
 /// with type-safe project accessors, cross-module interfaces/implementations, sealed UiStates,
 /// extension functions, Java helpers, XML string resources, and a deterministic `ground_truth.json`.
+///
+/// The module count is clamped to at least 6; returns the number actually generated so the
+/// CLI never prints the requested count when it differs.
 pub fn generate_synthetic_monorepo(
     out_dir: &Path,
     module_count: usize,
     extra_files_per_module: usize,
-) -> Result<()> {
+) -> Result<usize> {
     if out_dir.exists() {
         std::fs::remove_dir_all(out_dir)?;
     }
@@ -542,7 +545,7 @@ class MainActivity {
         serde_json::to_string_pretty(&suite)?,
     )?;
 
-    Ok(())
+    Ok(module_count)
 }
 
 /// Convert a byte offset into a 0-based line and UTF-8 byte column.
@@ -870,6 +873,13 @@ mod tests {
         assert!(!binary_member_declares_param(&cls, Some("substring"), "nope"));
         // Resolving the function itself (no member) does not declare the parameter.
         assert!(!binary_member_declares_param(&cls, None, "startIndex"));
+    }
+
+    #[test]
+    fn generated_module_count_reports_the_clamped_total() {
+        let dir = tempfile::tempdir().unwrap();
+        // Requesting 2 modules is clamped to the minimum of 6: the caller must be told 6.
+        assert_eq!(generate_synthetic_monorepo(dir.path(), 2, 0).unwrap(), 6);
     }
 
     /// #182: the scale fixture must exercise the `named_args` bucket, otherwise the bench

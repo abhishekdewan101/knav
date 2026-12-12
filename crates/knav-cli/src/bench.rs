@@ -2380,9 +2380,7 @@ fn format_gap_table(
         .unwrap_or_else(|| "none".to_string());
     let bv = cur.score.as_ref().map_or(0.0, |s| s.bottleneck);
     let target_score = targets.and_then(|t| t.score);
-    let target_bn = targets
-        .and_then(|t| t.buckets.get(&bn))
-        .copied();
+    let target_bn = targets.and_then(|t| t.bottleneck);
     out.push_str(&format!(
         "KNAV Score {score:.2} (baseline {base_score:.2}, target {})   bottleneck: {bn} {bv:.2}{}\n",
         target_score.map(|t| format!("{t:.2}")).unwrap_or_else(|| "-".into()),
@@ -2399,11 +2397,13 @@ fn format_gap_table(
         ));
     }
     let t1 = targets.and_then(|t| t.completion_top1);
+    let t5 = targets.and_then(|t| t.completion_top5);
     out.push_str(&format!(
-        "  completion   top1 {:.1} (target {})  top5 {:.1}  MRR {:.3}\n",
+        "  completion   top1 {:.1} (target {})  top5 {:.1} (target {})  MRR {:.3}\n",
         report.completion.top1_pct,
         t1.map(|t| format!("{t:.1}")).unwrap_or_else(|| "-".into()),
         report.completion.top5_pct,
+        t5.map(|t| format!("{t:.1}")).unwrap_or_else(|| "-".into()),
         report.completion.mrr
     ));
     let rh = &report.completion.rank_histogram;
@@ -2878,6 +2878,31 @@ mod tests {
         assert!(out.contains("KNAV Score"), "{out}");
         assert!(out.contains("IMPROVEMENT: calls"), "{out}");
         assert!(stderr.is_empty());
+    }
+
+    #[test]
+    fn gap_table_uses_bottleneck_and_top5_targets() {
+        let report = report_with(70.0, 50.0, 9);
+        let baseline = BaselineFile {
+            format_version: 1,
+            machine: report.machine.clone(),
+            report: report.clone(),
+        };
+        let targets = RepoTargets {
+            score: Some(80.0),
+            bottleneck: Some(65.0),
+            completion_top1: Some(70.0),
+            completion_top5: Some(95.0),
+            ..Default::default()
+        };
+        let table = format_gap_table(&report, &baseline, Some(&targets));
+        // bottleneck and completion_top5 are part of the target ladder, not dead fields.
+        assert!(
+            table.contains("bottleneck: calls 50.00 (target 65.00)"),
+            "{table}"
+        );
+        assert!(table.contains("top5 90.0 (target 95.0)"), "{table}");
+        assert!(table.contains("top1 50.0 (target 70.0)"), "{table}");
     }
 
     #[test]
