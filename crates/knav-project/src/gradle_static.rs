@@ -274,6 +274,9 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
     let mut custom_projects: Vec<(String, String)> = Vec::new();
     // `project(":old").name = "new"` renames, applied to every discovered project path.
     let mut rename_map: FxHashMap<String, String> = FxHashMap::default();
+    // Includes whose project name is only known at Gradle configuration time
+    // (`include ":${child.name}"`, `include(line)`); resolved by basename after discovery.
+    let mut dynamic_includes = false;
 
     let settings_file = ["settings.gradle.kts", "settings.gradle"]
         .iter()
@@ -312,6 +315,10 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
             for cap in re_inc.captures_iter(&cleaned) {
                 let args = &cap[1];
                 for s in re_str.captures_iter(args) {
+                    if s[1].contains('$') {
+                        dynamic_includes = true;
+                        continue;
+                    }
                     let gpath = normalize_gradle_path(&s[1]);
                     let dir = custom_dirs.get(&gpath).cloned().unwrap_or_else(|| {
                         let rel = gpath.trim_start_matches(':').replace(':', "/");
@@ -321,11 +328,22 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                         modules.insert(apply_project_renames(&gpath, &rename_map), dir);
                     }
                 }
+                if !args.contains('"')
+                    && !args.contains('\'')
+                    && args.chars().any(|c| c.is_ascii_alphabetic() || c == '_')
+                {
+                    // Bare identifier / expression argument such as `include(line)`.
+                    dynamic_includes = true;
+                }
             }
             let re_inc_groovy = regex_include_groovy();
             for cap in re_inc_groovy.captures_iter(&cleaned) {
                 let args = &cap[1];
                 for s in re_str.captures_iter(args) {
+                    if s[1].contains('$') {
+                        dynamic_includes = true;
+                        continue;
+                    }
                     let gpath = normalize_gradle_path(&s[1]);
                     let dir = custom_dirs.get(&gpath).cloned().unwrap_or_else(|| {
                         let rel = gpath.trim_start_matches(':').replace(':', "/");
@@ -422,6 +440,27 @@ fn discover_module_dirs(root: &Path) -> Vec<(String, PathBuf)> {
                 claimed.insert(canonical(&dir));
                 modules.insert(apply_project_renames(&gpath, &rename_map), dir);
             }
+        }
+    }
+
+    // Dynamic includes cannot be expanded statically, but Gradle still declares those
+    // projects by their flat name (`project(":alpha")`), so map each unclaimed build
+    // directory to `:<basename>` instead of the directory-derived path.
+    if dynamic_includes {
+        for dir in &build_dirs {
+            let canon_dir = canonical(dir);
+            if claimed.contains(&canon_dir) || !has_source_layout(dir) {
+                continue;
+            }
+            let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let gpath = format!(":{name}");
+            if modules.contains_key(&gpath) {
+                continue;
+            }
+            claimed.insert(canon_dir);
+            modules.insert(apply_project_renames(&gpath, &rename_map), dir.clone());
         }
     }
 
@@ -5080,6 +5119,63 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
             model.module(id).unwrap().dir,
             std::fs::canonicalize(root.join("ktor-server/server-core")).unwrap(),
             "explicit projectDir must win over the nested DSL prefix and basename fallback"
+        );
+    }
+
+    #[test]
+    fn interpolated_includes_keep_flat_gradle_paths_and_resolve_project_deps() {
+        // DuckDuckGo shape: the included name comes from a directory loop, so the declared
+        // Gradle path is the flat basename (`:alpha`) while the directory is nested.
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle"),
+            r#"
+            rootProject.name = "demo"
+            include ":app"
+            file("features").eachDir { child ->
+                include ":${child.name}"
+                project(":${child.name}").projectDir = new File("features/${child.name}")
+            }
+            "#,
+        )
+        .unwrap();
+        for p in ["app", "features/alpha", "features/beta"] {
+            let d = root.join(p);
+            std::fs::create_dir_all(d.join("src/main/kotlin")).unwrap();
+            std::fs::write(d.join("build.gradle.kts"), "").unwrap();
+        }
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            "dependencies { implementation(project(\":alpha\")) }\n",
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(root).unwrap();
+        let alpha = *model.path_to_id.get(":alpha").unwrap_or_else(|| {
+            panic!(
+                "interpolated include must keep the declared flat path, got {:?}",
+                model.path_to_id.keys().collect::<Vec<_>>()
+            )
+        });
+        assert!(
+            !model.path_to_id.contains_key(":features:alpha"),
+            "directory-derived path must not shadow the declared Gradle path"
+        );
+        assert_eq!(
+            model.module(alpha).unwrap().dir,
+            std::fs::canonicalize(root.join("features/alpha")).unwrap()
+        );
+        let app = model.path_to_id[":app"];
+        assert!(
+            model
+                .module(app)
+                .unwrap()
+                .deps
+                .iter()
+                .any(|d| d.target == alpha),
+            "project(\":alpha\") dependency must resolve: {:?}",
+            model.module(app).unwrap().deps
         );
     }
 
