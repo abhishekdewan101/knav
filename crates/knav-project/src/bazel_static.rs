@@ -197,6 +197,14 @@ pub fn discover_bazel(root: &Path) -> Result<WorkspaceModel> {
                 source_dirs: t.source_dirs.clone(),
                 generated_dirs: Vec::new(),
                 resource_dirs: t.resource_dirs.clone(),
+                manifest: t
+                    .resource_dirs
+                    .iter()
+                    .filter_map(|r| r.parent().map(|p| p.join("AndroidManifest.xml")))
+                    .chain(std::iter::once(
+                        root.join(&t.pkg).join("AndroidManifest.xml"),
+                    ))
+                    .find(|p| p.is_file()),
                 depends_on: Vec::new(),
             });
         }

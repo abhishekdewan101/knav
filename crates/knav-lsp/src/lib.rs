@@ -52,6 +52,14 @@ struct NonFileDocument {
 struct ResourceRootsCache {
     signature: u64,
     roots: Vec<ResourceRoot>,
+    manifests: Vec<ManifestRoot>,
+}
+
+#[derive(Debug)]
+struct ManifestRoot {
+    canonical: PathBuf,
+    module_id: u32,
+    namespace: Option<String>,
 }
 
 #[derive(Debug)]
@@ -66,7 +74,6 @@ enum ResourceRootKind {
     Android {
         module_id: u32,
         namespace: Option<String>,
-        manifest: Option<PathBuf>,
     },
 }
 
@@ -894,6 +901,7 @@ impl LspEngine {
                     for d in &ss.resource_dirs {
                         d.hash(&mut h);
                     }
+                    ss.manifest.hash(&mut h);
                 }
             }
             h.finish()
@@ -906,6 +914,7 @@ impl LspEngine {
             return;
         }
         let mut roots = Vec::new();
+        let mut manifests = Vec::new();
         for m in &self.index.project.modules {
             for cdir in &m.compose_resources_dirs {
                 roots.push(ResourceRoot {
@@ -920,15 +929,25 @@ impl LspEngine {
                         kind: ResourceRootKind::Android {
                             module_id: m.id.0,
                             namespace: m.namespace.clone(),
-                            manifest: rdir
-                                .parent()
-                                .map(|p| canonicalize_root(&p.join("AndroidManifest.xml"))),
                         },
+                    });
+                }
+                if let Some(manifest) = &ss.manifest {
+                    manifests.push(ManifestRoot {
+                        canonical: canonicalize_root(manifest),
+                        module_id: m.id.0,
+                        namespace: m.namespace.clone(),
                     });
                 }
             }
         }
-        self.resource_roots = Some(ResourceRootsCache { signature, roots });
+        manifests.sort_by(|a, b| a.canonical.cmp(&b.canonical));
+        manifests.dedup_by(|a, b| a.canonical == b.canonical);
+        self.resource_roots = Some(ResourceRootsCache {
+            signature,
+            roots,
+            manifests,
+        });
     }
 
     fn try_sync_android_resource(
@@ -945,6 +964,13 @@ impl LspEngine {
         let mut android_target: Option<(u32, Option<String>)> = None;
         let mut is_compose_resource = false;
         if let Some(cache) = self.resource_roots.as_ref() {
+            // Manifests are project inputs of their own: a source set without a `res/` dir
+            // still routes watched manifest events to the Android resource index (#431).
+            if is_manifest {
+                if let Some(m) = cache.manifests.iter().find(|m| m.canonical == canon) {
+                    android_target = Some((m.module_id, m.namespace.clone()));
+                }
+            }
             for root in &cache.roots {
                 match &root.kind {
                     ResourceRootKind::Compose => {
@@ -956,13 +982,8 @@ impl LspEngine {
                     ResourceRootKind::Android {
                         module_id,
                         namespace,
-                        manifest,
                     } => {
-                        // The manifest sits next to `res/` and is indexed with it, so watched
-                        // manifest events must reach the Android resource index too.
-                        let is_manifest_here = is_manifest
-                            && manifest.as_deref() == Some(canon.as_path());
-                        if canon.starts_with(&root.canonical) || is_manifest_here {
+                        if android_target.is_none() && canon.starts_with(&root.canonical) {
                             android_target = Some((*module_id, namespace.clone()));
                             break;
                         }

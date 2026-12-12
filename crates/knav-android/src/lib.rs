@@ -212,11 +212,23 @@ fn normalize_resource_name(name: &str) -> String {
 
 impl AndroidResourceIndex {
     pub fn build(inputs: &[(u32, Option<String>, Vec<PathBuf>)]) -> Self {
+        Self::build_with_manifests(inputs, &[])
+    }
+
+    /// Build the index from resource directories plus the project's `AndroidManifest.xml`
+    /// files. Manifests are first-class inputs: a source set can own a manifest without any
+    /// `res/` directory (a debug/benchmark variant, or a module whose resources come from an
+    /// AAR), and its `@string/...` references must still be indexed (#431).
+    pub fn build_with_manifests(
+        inputs: &[(u32, Option<String>, Vec<PathBuf>)],
+        manifests: &[(u32, Option<String>, PathBuf)],
+    ) -> Self {
         // Every workspace namespace, used to drop explicit `@pkg:...` references to libraries
         // that cannot resolve to this workspace's merged resource table.
         let workspace_namespaces: FxHashSet<String> = inputs
             .iter()
             .filter_map(|(_, ns, _)| ns.clone())
+            .chain(manifests.iter().filter_map(|(_, ns, _)| ns.clone()))
             .collect();
         let collected: Vec<(Vec<ResourceEntry>, Vec<ResourceReference>)> = inputs
             .par_iter()
@@ -241,6 +253,18 @@ impl AndroidResourceIndex {
         for (e, r) in collected {
             entries.extend(e);
             references.extend(r);
+        }
+        // Explicit manifests are indexed independently of `res/` discovery. Manifests that
+        // also sit next to a resource dir are indexed twice and deduplicated below.
+        for (module_id, namespace, manifest) in manifests {
+            index_single_res_file(
+                *module_id,
+                namespace.as_deref(),
+                manifest,
+                None,
+                &mut entries,
+                &mut references,
+            );
         }
         // The same manifest can be reached from several resource dirs of one module.
         references.sort_by(|a, b| {
@@ -1998,6 +2022,44 @@ mod tests {
         assert!(
             idx.references_to(None, ResourceKind::String, "ok", false)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn indexes_a_manifest_without_any_res_directory() {
+        // #431: a variant/source set can own an AndroidManifest.xml and no `res/` at all.
+        let tmp = tempdir().unwrap();
+        let main = tmp.path().join("app/src/debug");
+        std::fs::create_dir_all(&main).unwrap();
+        let manifest = main.join("AndroidManifest.xml");
+        std::fs::write(
+            &manifest,
+            r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher"/>
+</manifest>"#,
+        )
+        .unwrap();
+
+        let idx = AndroidResourceIndex::build_with_manifests(
+            &[],
+            &[(0, Some("com.example".to_string()), manifest)],
+        );
+
+        assert!(idx.entries.is_empty(), "a manifest defines no resources");
+        let app_name =
+            idx.references_to(Some("com.example"), ResourceKind::String, "app_name", true);
+        assert_eq!(app_name.len(), 1, "{app_name:?}");
+        assert!(app_name[0].file.ends_with("AndroidManifest.xml"));
+        assert_eq!(app_name[0].line, 1);
+        assert_eq!(
+            idx.references_to(
+                Some("com.example"),
+                ResourceKind::Mipmap,
+                "ic_launcher",
+                true
+            )
+            .len(),
+            1
         );
     }
 

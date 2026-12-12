@@ -29,6 +29,10 @@ pub struct SourceSet {
     pub source_dirs: Vec<PathBuf>,
     pub generated_dirs: Vec<PathBuf>,
     pub resource_dirs: Vec<PathBuf>,
+    /// This source set's `AndroidManifest.xml`, when one exists. Manifests are project inputs
+    /// in their own right: a variant can have a manifest without owning a `res/` directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<PathBuf>,
     /// Direct `dependsOn` parents in Kotlin's source-set hierarchy (`androidMain` ->
     /// `jvmCommonMain` -> `commonMain`). Empty for non-KMP sets. `serde(default)` keeps
     /// older `.knav/project.json` models readable.

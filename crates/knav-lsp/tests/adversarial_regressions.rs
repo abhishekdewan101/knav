@@ -2769,6 +2769,67 @@ fn watched_android_manifest_changes_reach_resource_index() {
     }
 }
 
+/// #431: a manifest-only source set has no `res/` directory, yet its watched manifest events
+/// must still be routed to the Android resource index (and survive incremental updates).
+/// The `@string` declaration lives in another module, so resolution is cross-module.
+#[test]
+fn watched_manifest_without_res_reaches_resource_index() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("settings.gradle.kts"),
+        r#"include(":app", ":lib")"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("app/src/main")).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex.app" }"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("lib/src/main/res/values")).unwrap();
+    std::fs::write(
+        root.join("lib/build.gradle.kts"),
+        r#"android { namespace = "com.ex.lib" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("lib/src/main/res/values/strings.xml"),
+        r#"<resources><string name="old_name">Old</string><string name="new_name">New</string></resources>"#,
+    )
+    .unwrap();
+    let manifest = root.join("app/src/main/AndroidManifest.xml");
+    std::fs::write(
+        &manifest,
+        r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="@string/old_name" /></manifest>"#,
+    )
+    .unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let updated = r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="@string/new_name" /></manifest>"#;
+    std::fs::write(&manifest, updated).unwrap();
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: path_to_uri(&manifest).unwrap(),
+            typ: FileChangeType::CHANGED,
+        }],
+    });
+
+    let byte = updated.find("new_name").unwrap();
+    match resolve_android_xml_at(&engine.index, &manifest, byte) {
+        Some(ResolvedTarget::AndroidResource { name, .. }) => assert_eq!(name, "new_name"),
+        other => panic!("expected manifest-only watched reference to resolve, got {other:?}"),
+    }
+}
+
 /// R5-C2 + C3 + M12: Inherited same-arity overload & default-param overlap rename guards;
 /// `internal class Impl(override val title: String) : PublicNamed` multi-module rename;
 /// `find_references(..., include_declaration = false)` excludes overriding/overridden declarations.

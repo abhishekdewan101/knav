@@ -60,6 +60,8 @@ struct JsonSourceSet {
     #[serde(default)]
     resource_directories: Vec<String>,
     #[serde(default)]
+    manifest: Option<String>,
+    #[serde(default)]
     depends_on: Vec<String>,
     #[serde(default)]
     module_dependencies: Vec<JsonModuleDep>,
@@ -175,6 +177,19 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
                     .collect()
             };
 
+            let manifest = if let Some(m) = jss.manifest.as_deref() {
+                let p = resolve_path(m);
+                p.is_file().then_some(p)
+            } else {
+                res_dirs
+                    .iter()
+                    .filter_map(|r| r.parent().map(|p| p.join("AndroidManifest.xml")))
+                    .chain(std::iter::once(
+                        dir.join("src").join(&jss.name).join("AndroidManifest.xml"),
+                    ))
+                    .find(|p| p.is_file())
+            };
+
             source_sets.push(SourceSet {
                 name: jss.name,
                 kind,
@@ -191,6 +206,7 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
                     .filter(|p| p.is_dir())
                     .collect(),
                 resource_dirs: res_dirs,
+                manifest,
                 depends_on: jss.depends_on,
             });
         }

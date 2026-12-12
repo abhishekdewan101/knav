@@ -149,7 +149,10 @@ const WORKSPACE_CACHE_VERSION: u32 = 43;
 ///     `R.attr` entry (#309), so a v5 cache would silently lack those entries (#379).
 /// v7: `tools:` URI references are indexed (#379) and the reference set is rebuilt from the
 ///     merged resource table (#380), so a v6 cache would silently lack those references.
-const ANDROID_RES_CACHE_VERSION: u32 = 7;
+/// v8: `AndroidManifest.xml` files are indexed as first-class project inputs (not only as a
+///     side effect of an adjacent `res/` directory), and the stamp manifest records them
+///     explicitly, so a v7 cache can silently lack manifest-only references (#431).
+const ANDROID_RES_CACHE_VERSION: u32 = 8;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -967,6 +970,20 @@ impl WorkspaceIndex {
             })
             .collect();
 
+        // Manifests are independent of `res/`: every source set that owns one is an input,
+        // including variants with no resource directory of their own (#431).
+        let manifest_inputs: Vec<(u32, Option<String>, PathBuf)> = project
+            .modules
+            .iter()
+            .flat_map(|m| {
+                m.source_sets.iter().filter_map(|ss| {
+                    ss.manifest
+                        .as_ref()
+                        .map(|p| (m.id.0, m.namespace.clone(), p.clone()))
+                })
+            })
+            .collect();
+
         let jar_inputs: Vec<(PathBuf, Option<PathBuf>)> = if opts.index_binaries {
             project
                 .global_libraries
@@ -989,6 +1006,7 @@ impl WorkspaceIndex {
                                 None
                             },
                             &res_inputs,
+                            &manifest_inputs,
                         )
                     },
                 )
@@ -3287,7 +3305,10 @@ struct AndroidResCache {
 
 /// The exact set of files (and owning module/namespace) `AndroidResourceIndex::build`
 /// would read for these resource inputs. Any difference invalidates the cached index.
-fn collect_res_manifest(inputs: &[(u32, Option<String>, Vec<PathBuf>)]) -> Vec<ResFileStamp> {
+fn collect_res_manifest(
+    inputs: &[(u32, Option<String>, Vec<PathBuf>)],
+    manifests: &[(u32, Option<String>, PathBuf)],
+) -> Vec<ResFileStamp> {
     let mut out = Vec::new();
     for (module_id, namespace, res_dirs) in inputs {
         for res_dir in res_dirs {
@@ -3320,6 +3341,19 @@ fn collect_res_manifest(inputs: &[(u32, Option<String>, Vec<PathBuf>)]) -> Vec<R
                         out.push(res_file_stamp(&manifest, *module_id, namespace.clone(), stamp));
                     }
                 }
+            }
+        }
+    }
+    // Explicit project manifests, including those of source sets without a `res/` dir.
+    for (module_id, namespace, manifest) in manifests {
+        if manifest.is_file() {
+            if let Some(stamp) = file_stamp(manifest) {
+                out.push(res_file_stamp(
+                    manifest,
+                    *module_id,
+                    namespace.clone(),
+                    stamp,
+                ));
             }
         }
     }
@@ -3374,15 +3408,16 @@ fn save_android_res_cache(
 fn android_resource_index(
     cache_dir: Option<&Path>,
     inputs: &[(u32, Option<String>, Vec<PathBuf>)],
+    manifests: &[(u32, Option<String>, PathBuf)],
 ) -> AndroidResourceIndex {
     let Some(cache_dir) = cache_dir else {
-        return AndroidResourceIndex::build(inputs);
+        return AndroidResourceIndex::build_with_manifests(inputs, manifests);
     };
-    let manifest = collect_res_manifest(inputs);
+    let manifest = collect_res_manifest(inputs, manifests);
     if let Some(index) = load_android_res_cache(cache_dir, &manifest) {
         return index;
     }
-    let index = AndroidResourceIndex::build(inputs);
+    let index = AndroidResourceIndex::build_with_manifests(inputs, manifests);
     save_android_res_cache(cache_dir, &manifest, &index);
     index
 }
@@ -3732,6 +3767,7 @@ mod tests {
                 source_dirs: vec![src.to_path_buf()],
                 generated_dirs: Vec::new(),
                 resource_dirs: Vec::new(),
+                manifest: None,
                 depends_on: Vec::new(),
             }],
             deps: Vec::new(),
@@ -5016,12 +5052,12 @@ mod tests {
         let cache_dir = root.join(".knav/cache");
         fs::create_dir_all(&cache_dir).unwrap();
 
-        let first = android_resource_index(Some(&cache_dir), &inputs);
+        let first = android_resource_index(Some(&cache_dir), &inputs, &[]);
         assert!(first.entries.iter().any(|e| e.name == "hello"));
 
         // Seed the cache with a sentinel: if the warm call rebuilds instead of loading,
         // the sentinel disappears.
-        let manifest = collect_res_manifest(&inputs);
+        let manifest = collect_res_manifest(&inputs, &[]);
         let mut sentinel = AndroidResourceIndex::default();
         sentinel.entries.push(knav_android::ResourceEntry {
             module_id: 0,
@@ -5036,7 +5072,7 @@ mod tests {
         });
         save_android_res_cache(&cache_dir, &manifest, &sentinel);
 
-        let warm = android_resource_index(Some(&cache_dir), &inputs);
+        let warm = android_resource_index(Some(&cache_dir), &inputs, &[]);
         assert!(warm.entries.iter().any(|e| e.name == "sentinel"));
         assert!(!warm.entries.iter().any(|e| e.name == "hello"));
 
@@ -5046,10 +5082,107 @@ mod tests {
             "<resources><string name=\"hello\">Hello again</string><string name=\"other\">O</string></resources>\n",
         )
         .unwrap();
-        let rebuilt = android_resource_index(Some(&cache_dir), &inputs);
+        let rebuilt = android_resource_index(Some(&cache_dir), &inputs, &[]);
         assert!(!rebuilt.entries.iter().any(|e| e.name == "sentinel"));
         assert!(rebuilt.entries.iter().any(|e| e.name == "hello"));
         assert!(rebuilt.entries.iter().any(|e| e.name == "other"));
+    }
+
+    /// #431: a manifest owned by a source set without `res/` is a first-class project input
+    /// and its `@string/app_name` reference resolves to another module's `strings.xml`.
+    #[test]
+    fn manifest_only_reference_resolves_to_another_modules_string() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let manifest = root.join("feature/src/debug/AndroidManifest.xml");
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        fs::write(
+            &manifest,
+            "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n  <application android:label=\"@string/app_name\"/>\n</manifest>\n",
+        )
+        .unwrap();
+        let strings = root.join("app/src/main/res/values/strings.xml");
+        fs::create_dir_all(strings.parent().unwrap()).unwrap();
+        fs::write(
+            &strings,
+            "<resources><string name=\"app_name\">App</string></resources>\n",
+        )
+        .unwrap();
+
+        let mut model = single_module_model(root, &root.join("src"));
+        model.modules[0].namespace = Some("com.feature".to_string());
+        model.modules[0].source_sets[0].source_dirs.clear();
+        model.modules[0].source_sets[0].manifest = Some(manifest.clone());
+
+        let mut app = model.modules[0].clone();
+        app.id = ModuleId(1);
+        app.gradle_path = ":app".to_string();
+        app.accessor_key = "app".to_string();
+        app.dir = root.join("app");
+        app.namespace = Some("com.app".to_string());
+        app.source_sets[0].resource_dirs = vec![root.join("app/src/main/res")];
+        app.source_sets[0].manifest = None;
+        model.modules.push(app);
+
+        let index = WorkspaceIndex::build_from_model(model, test_build_opts()).unwrap();
+
+        let refs = index.android_res.references_to(
+            Some("com.feature"),
+            knav_android::ResourceKind::String,
+            "app_name",
+            true,
+        );
+        assert_eq!(refs.len(), 1, "{refs:?}");
+        assert!(refs[0].file.ends_with("AndroidManifest.xml"));
+
+        let entries = index.android_res.lookup(
+            Some("com.feature"),
+            knav_android::ResourceKind::String,
+            "app_name",
+            &[0],
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.file == canonicalize_best_effort(&strings)),
+            "the manifest reference must resolve to the other module's strings.xml: {entries:?}"
+        );
+    }
+
+    /// #431: the resource cache's stamped read set includes explicit manifests, so editing a
+    /// manifest that has no adjacent `res/` invalidates the cached index.
+    #[test]
+    fn android_res_cache_tracks_manifest_only_inputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let manifest = root.join("app/src/debug/AndroidManifest.xml");
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        fs::write(
+            &manifest,
+            "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n  <application android:label=\"@string/first\"/>\n</manifest>\n",
+        )
+        .unwrap();
+        let manifests = vec![(0u32, Some("com.example".to_string()), manifest.clone())];
+        let cache_dir = root.join(".knav/cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+
+        let first = android_resource_index(Some(&cache_dir), &[], &manifests);
+        assert!(!first
+            .references_to(None, knav_android::ResourceKind::String, "first", false)
+            .is_empty());
+
+        fs::write(
+            &manifest,
+            "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n  <application android:label=\"@string/second\"/>\n</manifest>\n",
+        )
+        .unwrap();
+        let second = android_resource_index(Some(&cache_dir), &[], &manifests);
+        assert!(second
+            .references_to(None, knav_android::ResourceKind::String, "first", false)
+            .is_empty());
+        assert!(!second
+            .references_to(None, knav_android::ResourceKind::String, "second", false)
+            .is_empty());
     }
 
     /// Wait (briefly) for the process-global interner to reclaim a test-unique prefix.

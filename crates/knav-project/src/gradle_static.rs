@@ -1752,6 +1752,7 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
             source_dirs: Vec::new(),
             generated_dirs: Vec::new(),
             resource_dirs: Vec::new(),
+            manifest: None,
             depends_on: Vec::new(),
         })
     }
@@ -1823,8 +1824,10 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
                     .resource_dirs
                     .push(res);
             }
-            if ss_path.join("AndroidManifest.xml").is_file() {
+            let manifest = ss_path.join("AndroidManifest.xml");
+            if manifest.is_file() {
                 *is_android = true;
+                ensure_set(&mut by_name, kind, &ss_name).manifest = Some(manifest);
             }
         }
     }
@@ -1875,8 +1878,10 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
                     *is_android = true;
                     ensure_set(&mut by_name, kind, &name).resource_dirs.push(res);
                 }
-                if src.join("AndroidManifest.xml").is_file() {
+                let manifest = src.join("AndroidManifest.xml");
+                if manifest.is_file() {
                     *is_android = true;
+                    ensure_set(&mut by_name, kind, &name).manifest = Some(manifest);
                 }
                 // A nested build ROOT (settings.gradle, no build script) is not a project
                 // module, so its standard `<root>/src/<sourceSet>/<lang>` layout would be
@@ -1905,8 +1910,11 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
                                     .resource_dirs
                                     .push(r);
                             }
-                            if ssp.join("AndroidManifest.xml").is_file() {
+                            let manifest = ssp.join("AndroidManifest.xml");
+                            if manifest.is_file() {
                                 *is_android = true;
+                                ensure_set(&mut by_name, ss_kind, &ss_name).manifest =
+                                    Some(manifest);
                             }
                         }
                     }
@@ -4710,6 +4718,36 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
             "src/demoTest/kotlin",
         ] {
             assert!(all.contains(&&module.join(p)), "missing {p} in {all:?}");
+        }
+    }
+
+    #[test]
+    fn manifest_only_source_sets_are_discovered() {
+        // #431: a variant can own AndroidManifest.xml without any res/ or source dir.
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        for variant in ["main", "debug"] {
+            let dir = module.join("src").join(variant);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("AndroidManifest.xml"),
+                "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"/>\n",
+            )
+            .unwrap();
+        }
+        let mut is_android = false;
+        let sets = discover_source_sets(module, &mut is_android);
+        assert!(is_android);
+        for variant in ["main", "debug"] {
+            let set = sets
+                .iter()
+                .find(|s| s.name == variant)
+                .unwrap_or_else(|| panic!("missing {variant} source set: {sets:?}"));
+            assert_eq!(
+                set.manifest,
+                Some(module.join(format!("src/{variant}/AndroidManifest.xml")))
+            );
+            assert!(set.resource_dirs.is_empty());
         }
     }
 
