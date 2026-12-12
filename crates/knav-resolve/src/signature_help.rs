@@ -38,6 +38,10 @@ struct ActiveCall {
     callee_chain: Vec<String>,
     active_arg_index: u32,
     active_named_arg: Option<String>,
+    /// Arguments completed before the cursor in source order: `Some(name)` for a named
+    /// argument, `None` for a positional one. Mirrors completion's `CallArgContext` and lets
+    /// signature help skip parameter slots already filled by named arguments (#387).
+    arg_segments: Vec<Option<String>>,
     /// The cursor sits in a trailing lambda (`foo(args) { ... }`), which is always the last
     /// parameter of the callee rather than the positional argument at `active_arg_index` (#213).
     trailing_lambda: bool,
@@ -50,6 +54,8 @@ struct BraceCall {
     open_pos: usize,
     comma_count: u32,
     cur_arg_start: usize,
+    /// Argument segments completed before the current one (see [`ActiveCall::arg_segments`]).
+    arg_segments: Vec<Option<String>>,
     /// The lambda follows a closed `(...)` (or a paren-less callee), so it is one argument past
     /// the counted commas.
     trailing: bool,
@@ -385,6 +391,13 @@ pub fn signature_help_at(
             // arguments were omitted thanks to defaults (#213).
             let idx = if active.trailing_lambda {
                 sig.parameters.len() - 1
+            } else if active.active_named_arg.is_none() {
+                // A positional argument takes the first slot not already consumed by an
+                // earlier named argument: `f(b = "x", |)` binds `a`, not `b` (#387).
+                let names: Vec<Option<&str>> =
+                    sig.parameters.iter().map(|p| p.name.as_deref()).collect();
+                next_free_param_index(&active.arg_segments, &names)
+                    .unwrap_or_else(|| (active.active_arg_index as usize).min(sig.parameters.len() - 1))
             } else {
                 (active.active_arg_index as usize).min(sig.parameters.len() - 1)
             };
@@ -612,6 +625,8 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
             open_pos: usize,
             comma_count: u32,
             cur_arg_start: usize,
+            /// Segments of the arguments completed before the current one.
+            arg_segments: Vec<Option<String>>,
         },
         Brace {
             call: Option<BraceCall>,
@@ -625,7 +640,7 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
 
     // The last `(...)` that closed, kept alive across whitespace and comments so a following
     // `{` is recognized as a trailing lambda (`foo(a) { ... }`).
-    let mut last_closed_paren: Option<(usize, u32, usize)> = None;
+    let mut last_closed_paren: Option<(usize, u32, usize, Vec<Option<String>>)> = None;
 
     /// Argument-list state of the nearest still-open `(`.
     fn enclosing_paren(stack: &[Delim]) -> Option<BraceCall> {
@@ -634,10 +649,12 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                 open_pos,
                 comma_count,
                 cur_arg_start,
+                arg_segments,
             } => Some(BraceCall {
                 open_pos: *open_pos,
                 comma_count: *comma_count,
                 cur_arg_start: *cur_arg_start,
+                arg_segments: arg_segments.clone(),
                 trailing: false,
                 named: true,
             }),
@@ -649,11 +666,11 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
     fn brace_call(
         before: &str,
         brace_pos: usize,
-        last_closed_paren: Option<(usize, u32, usize)>,
+        last_closed_paren: Option<(usize, u32, usize, Vec<Option<String>>)>,
         stack: &[Delim],
     ) -> Option<BraceCall> {
         let bytes = before.as_bytes();
-        if let Some((open_pos, comma_count, cur_arg_start)) = last_closed_paren {
+        if let Some((open_pos, comma_count, cur_arg_start, arg_segments)) = last_closed_paren {
             // `foo(args) {`: the argument list closed immediately before the lambda.
             let chain = scan_qualifier_chain_backward(before, open_pos);
             if is_block_or_decl_chain(before, open_pos, &chain) {
@@ -663,6 +680,7 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                 open_pos,
                 comma_count,
                 cur_arg_start,
+                arg_segments,
                 trailing: true,
                 named: false,
             });
@@ -686,6 +704,7 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                 open_pos: brace_pos,
                 comma_count: 0,
                 cur_arg_start: brace_pos,
+                arg_segments: Vec::new(),
                 trailing: true,
                 named: false,
             });
@@ -819,6 +838,7 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                 open_pos: i,
                 comma_count: 0,
                 cur_arg_start: i + 1,
+                arg_segments: Vec::new(),
             }),
             b'{' => {
                 if let Some((_, depth)) = interp.last_mut() {
@@ -842,9 +862,10 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                         open_pos,
                         comma_count,
                         cur_arg_start,
+                        arg_segments,
                     } = top
                     {
-                        last_closed_paren = Some((open_pos, comma_count, cur_arg_start));
+                        last_closed_paren = Some((open_pos, comma_count, cur_arg_start, arg_segments));
                         break;
                     }
                 }
@@ -887,9 +908,11 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                 if let Some(Delim::Paren {
                     comma_count,
                     cur_arg_start,
+                    arg_segments,
                     ..
                 }) = stack.last_mut()
                 {
+                    arg_segments.push(extract_named_arg_name(&before[*cur_arg_start..i]));
                     *comma_count += 1;
                     *cur_arg_start = i + 1;
                 }
@@ -917,11 +940,13 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
                 open_pos,
                 comma_count,
                 cur_arg_start,
+                arg_segments,
             } => {
                 call = Some(BraceCall {
                     open_pos: *open_pos,
                     comma_count: *comma_count,
                     cur_arg_start: *cur_arg_start,
+                    arg_segments: arg_segments.clone(),
                     trailing: false,
                     named: true,
                 });
@@ -958,6 +983,7 @@ fn find_enclosing_call(before: &str) -> Option<ActiveCall> {
         callee_chain,
         active_arg_index,
         active_named_arg,
+        arg_segments: call.arg_segments,
         trailing_lambda: call.trailing,
     })
 }
@@ -1150,6 +1176,36 @@ fn is_generic_angle_open(bytes: &[u8], i: usize) -> bool {
         && (is_ident_byte(next)
             || next >= 0x80
             || matches!(next, b'?' | b'*' | b'(' | b'@' | b'>' | b'\'' | b'"'))
+}
+
+/// First parameter slot not consumed by the arguments before the cursor. Mirrors
+/// `CallArgContext::next_free_param_index` in `completion.rs`: a positional argument takes the
+/// next free slot, a named one takes its own parameter, and no slot is taken twice (#387).
+fn next_free_param_index(
+    arg_segments: &[Option<String>],
+    param_names: &[Option<&str>],
+) -> Option<usize> {
+    let mut consumed = FxHashSet::default();
+    let mut next_positional = 0usize;
+    for seg in arg_segments {
+        match seg {
+            Some(name) => {
+                if let Some(idx) = param_names.iter().position(|p| *p == Some(name.as_str())) {
+                    consumed.insert(idx);
+                }
+            }
+            None => {
+                while next_positional < param_names.len() && consumed.contains(&next_positional) {
+                    next_positional += 1;
+                }
+                if next_positional < param_names.len() {
+                    consumed.insert(next_positional);
+                    next_positional += 1;
+                }
+            }
+        }
+    }
+    (0..param_names.len()).find(|i| !consumed.contains(i))
 }
 
 /// Extract `name` from a Kotlin named argument `name = <expr>`, strictly rejecting comparison

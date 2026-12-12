@@ -9689,6 +9689,83 @@ fun demo() {
     assert_eq!(sh.active_parameter, Some(1), "comparison `>` is not a generic close");
 }
 
+/// #387: after a named argument, the next positional argument binds to the first free parameter
+/// (Kotlin's rule), and commas inside generic type arguments never count as separators.
+#[test]
+fn signature_help_skips_named_arguments_and_generic_commas() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/app");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+    let src = r#"package com.app
+fun <A, B> pairOf(a: A, b: B): Pair<A, B> = a to b
+fun target(a: Int, b: String, c: Boolean) {}
+fun demo() {
+    target(b = "x", |)
+    target(a = pairOf<Int, String>(1, "s"), |)
+    target(1, |)
+}
+"#;
+    let demo_path = kt.join("Demo.kt");
+    std::fs::write(&demo_path, src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+
+    let uri = path_to_uri(&demo_path).unwrap();
+    let at = |li: usize, needle: &str| -> Position {
+        let line = src.lines().nth(li).unwrap();
+        let bi = line
+            .find(needle)
+            .unwrap_or_else(|| panic!("needle {needle:?} not on line {li}: {line:?}"))
+            + needle.len();
+        Position::new(li as u32, line[..bi].encode_utf16().count() as u32)
+    };
+    let sig = |engine: &mut LspEngine, line: u32, character: u32| -> Option<SignatureHelp> {
+        engine.handle_signature_help(SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(line, character),
+            },
+            work_done_progress_params: Default::default(),
+            context: None,
+        })
+    };
+
+    // `b` was consumed by the named argument, so the positional argument being typed is `a`.
+    let p = at(4, r#"target(b = "x", "#);
+    let sh = sig(&mut engine, p.line, p.character).expect("signature after named argument");
+    assert_eq!(
+        sh.active_parameter,
+        Some(0),
+        "after `b = ...` the next positional argument binds `a`"
+    );
+
+    // The comma in `pairOf<Int, String>` is a generic separator, not an argument separator.
+    let p = at(5, r#"target(a = pairOf<Int, String>(1, "s"), "#);
+    let sh = sig(&mut engine, p.line, p.character).expect("signature after generic named arg");
+    assert_eq!(
+        sh.active_parameter,
+        Some(1),
+        "generic comma must not consume a parameter slot"
+    );
+
+    // A plain positional argument still advances to the next slot.
+    let p = at(6, "target(1, ");
+    let sh = sig(&mut engine, p.line, p.character).expect("signature after positional arg");
+    assert_eq!(sh.active_parameter, Some(1), "positional argument advances");
+}
+
 /// #72: the alias token of `import p.Widget as W` is itself a navigable reference.
 #[test]
 fn import_alias_token_is_navigable() {
