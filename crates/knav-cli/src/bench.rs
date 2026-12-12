@@ -639,7 +639,9 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex) -> ResolutionStats {
     };
 
     let pct = if agg.total == 0 {
-        100.0
+        // An empty workspace resolves nothing: 0%, consistent with BucketStat::finish and
+        // completion's pct(). 100% here let a broken/empty index pass min_resolution_pct.
+        0.0
     } else {
         (agg.resolved as f64 / agg.total as f64) * 100.0
     };
@@ -2648,6 +2650,36 @@ mod tests {
             callee_hint: None,
             qualifier_segment,
         }
+    }
+
+    #[test]
+    fn empty_workspace_resolution_is_zero_not_perfect() {
+        let dir = tempfile::tempdir().unwrap();
+        let idx = WorkspaceIndex::build(
+            dir.path(),
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let stats = compute_resolution_stats(&idx);
+        assert_eq!(stats.total_occurrences, 0);
+        assert_eq!(
+            stats.resolution_pct, 0.0,
+            "an empty workspace resolves nothing, not everything"
+        );
+
+        // And therefore it cannot pass a minimum-resolution gate.
+        let gate = RegressionThresholds {
+            min_resolution_pct: Some(1.0),
+            ..Default::default()
+        };
+        let mut r = report_with(70.0, 50.0, 9);
+        r.resolution = stats;
+        let err = check_regression_gate(&r, &gate).unwrap_err().to_string();
+        assert!(err.contains("resolution_pct"), "{err}");
     }
 
     #[test]
