@@ -1439,14 +1439,18 @@ impl LspEngine {
     /// `textDocument/foldingRange` (#245): folds derived from the existing CST summary spans
     /// plus a text scan for comments, raw strings and region markers.
     pub fn handle_folding_range(&mut self, params: FoldingRangeParams) -> Option<Vec<FoldingRange>> {
-        let fid = self.resolve_file_id(&params.text_document.uri)?;
+        let fid = self
+            .resolve_file_id(&params.text_document.uri)
+            .or_else(|| self.sync_non_file_document(&params.text_document.uri))?;
         let summary = &self.index.get_file(fid)?.summary;
         let text = self.index.file_text(fid);
         Some(folding::folding_ranges(summary, text.as_deref()))
     }
 
     pub fn handle_inlay_hints(&mut self, params: InlayHintParams) -> Option<Vec<InlayHint>> {
-        let fid = self.resolve_file_id(&params.text_document.uri)?;
+        let fid = self
+            .resolve_file_id(&params.text_document.uri)
+            .or_else(|| self.sync_non_file_document(&params.text_document.uri))?;
         let source_text = self.index.file_text(fid).map(|t| t.into_owned());
         let hints = match source_text.as_deref() {
             Some(src) => inlay_hints_with_source(

@@ -12472,3 +12472,57 @@ fn markup_kinds_follow_client_capabilities_with_plain_text_fallback() {
     assert_eq!(completion_doc_kind(&mut engine), MarkupKind::PlainText);
     assert_eq!(signature_doc_kind(&mut engine), MarkupKind::PlainText);
 }
+
+/// #402: untitled buffers already serve hover/completion/signature help; folding ranges and
+/// inlay hints must materialize the same transient document instead of returning nothing.
+#[test]
+fn untitled_document_serves_folding_ranges_and_inlay_hints() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/p")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri: Uri = "untitled:Untitled-402".parse().unwrap();
+    let text = "package p\n\nclass Box {\n    fun f(x: Int) {\n        val n = x\n        println(n)\n    }\n}\n";
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "kotlin".to_string(),
+            version: 1,
+            text: text.to_string(),
+        },
+    });
+
+    let folds = engine
+        .handle_folding_range(FoldingRangeParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("folding ranges for an untitled buffer");
+    assert!(
+        folds.iter().any(|f| f.start_line == 2),
+        "expected the class body to fold: {folds:?}"
+    );
+
+    let hints = engine
+        .handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri },
+            range: Range::new(Position::new(0, 0), Position::new(8, 0)),
+            work_done_progress_params: Default::default(),
+        })
+        .expect("inlay hints for an untitled buffer");
+    assert!(
+        hints.iter().any(|h| matches!(&h.label, InlayHintLabel::String(s) if s.contains("Int"))),
+        "expected an inferred Int hint for `val n = x`: {hints:?}"
+    );
+}
