@@ -312,6 +312,10 @@ pub struct InvariantStat {
     pub id: String,
     pub passed: usize,
     pub total: usize,
+    /// Checks that actually inspected an oracle hit. A check that ran on an empty oracle
+    /// (e.g. I2 with no candidate hits) is a vacuous pass: `total` grows, `covered` does not.
+    #[serde(default)]
+    pub covered: usize,
     #[serde(default)]
     pub failures: Vec<String>,
     #[serde(default)]
@@ -1326,6 +1330,7 @@ struct InvAcc {
     id: &'static str,
     passed: usize,
     total: usize,
+    covered: usize,
     failures: Vec<String>,
     notes: Vec<String>,
 }
@@ -1336,13 +1341,23 @@ impl InvAcc {
             id,
             passed: 0,
             total: 0,
+            covered: 0,
             failures: Vec::new(),
             notes: Vec::new(),
         }
     }
 
     fn check(&mut self, ok: bool, label: impl FnOnce() -> String) {
+        self.check_covered(ok, true, label);
+    }
+
+    /// Record a check plus whether it actually examined an oracle hit. `covered` is what
+    /// the ratchet compares: a vacuous 60/60 (zero hits) must not look like a full pass.
+    fn check_covered(&mut self, ok: bool, covered: bool, label: impl FnOnce() -> String) {
         self.total += 1;
+        if covered {
+            self.covered += 1;
+        }
         if ok {
             self.passed += 1;
         } else if self.failures.len() < 10 {
@@ -1602,7 +1617,7 @@ fn run_invariants(
                     .notes
                     .push(format!("{}: no oracle hits for `{name}`", rel_path(root, &path)));
             }
-            accs[1].check(missing == 0, || label);
+            accs[1].check_covered(missing == 0, hits_checked > 0, || label);
         }
 
         // I3: rename contract on a bounded subset.
@@ -1755,6 +1770,7 @@ fn run_invariants(
                 id: a.id.to_string(),
                 passed: a.passed,
                 total: a.total,
+                covered: a.covered,
                 failures: a.failures,
                 notes: a.notes,
             })
@@ -1860,17 +1876,26 @@ pub fn check_regression_gate(report: &BenchmarkReport, gate: &RegressionThreshol
         gate.min_completion_mrr,
     );
     if let Some(r) = gate.min_invariant_rate {
-        for inv in &report.invariants.invariants {
-            let rate = if inv.total == 0 {
-                100.0
-            } else {
-                inv.passed as f64 / inv.total as f64 * 100.0
-            };
-            if rate < r {
-                failures.push(format!(
-                    "invariant {} {:.2}% < min {:.2}%",
-                    inv.id, rate, r
-                ));
+        // Fail closed: an invariant with zero checks proves nothing (it used to count as
+        // 100%), and an invariant missing from the report is not a pass either.
+        for id in [I1, I2, I3, I4, I5] {
+            match report.invariants.invariants.iter().find(|i| i.id == id) {
+                None => failures.push(format!(
+                    "invariant {id} missing from report (min {r:.2}%)"
+                )),
+                Some(inv) if inv.total == 0 => failures.push(format!(
+                    "invariant {} has no checks (0.00% < min {:.2}%)",
+                    inv.id, r
+                )),
+                Some(inv) => {
+                    let rate = inv.passed as f64 / inv.total as f64 * 100.0;
+                    if rate < r {
+                        failures.push(format!(
+                            "invariant {} {:.2}% < min {:.2}%",
+                            inv.id, rate, r
+                        ));
+                    }
+                }
             }
         }
     }
@@ -1915,7 +1940,8 @@ pub struct RatchetMetrics {
     pub completion_any: f64,
     pub completion_mrr: f64,
     pub legacy_resolution: f64,
-    pub invariants: Vec<(String, usize, usize)>,
+    /// `(id, passed, total, covered)`: `covered` counts checks that examined an oracle hit.
+    pub invariants: Vec<(String, usize, usize, usize)>,
 }
 
 pub fn ratchet_metrics(r: &BenchmarkReport) -> RatchetMetrics {
@@ -1934,7 +1960,7 @@ pub fn ratchet_metrics(r: &BenchmarkReport) -> RatchetMetrics {
             .invariants
             .invariants
             .iter()
-            .map(|i| (i.id.clone(), i.passed, i.total))
+            .map(|i| (i.id.clone(), i.passed, i.total, i.covered))
             .collect(),
     }
 }
@@ -1945,8 +1971,10 @@ pub const TOL_COMPLETION: f64 = 2.0;
 pub const TOL_MRR: f64 = 0.02;
 /// Invariant totals move with resolution (I4 = unresolved occurrences), so an exact
 /// coverage comparison would reject improvements. Only a collapse is a regression: the
-/// oracle must retain at least a quarter of the checks it had in the baseline. Without
-/// this, an invariant that silently shrank to nothing still PASSed (0 failures out of 0).
+/// oracle must retain at least a quarter of the *hits* it examined in the baseline (a
+/// raw check count is not enough - I2 can run 60 checks against zero oracle hits).
+/// Without this, an invariant that silently shrank to nothing still PASSed (0 failures
+/// out of 0).
 pub const MIN_INVARIANT_COVERAGE_RATIO: f64 = 0.25;
 
 /// Returns the list of regressions (empty = pass) and the list of improvements.
@@ -2000,19 +2028,25 @@ pub fn compare_ratchet(cur: &RatchetMetrics, base: &RatchetMetrics) -> (Vec<Stri
     // depends on how much of the workspace resolves (I4 = unresolved occurrences, I3 =
     // renameable declarations), so improving resolution shrinks the total. A raw pass
     // comparison would then reject an improvement (41/41 -> 37/37) and hide a real one.
-    for (id, b_passed, b_total) in &base.invariants {
-        match cur.invariants.iter().find(|(i, _, _)| i == id) {
-            Some((_, c_passed, c_total)) => {
+    for (id, b_passed, b_total, b_covered) in &base.invariants {
+        match cur.invariants.iter().find(|(i, _, _, _)| i == id) {
+            Some((_, c_passed, c_total, c_covered)) => {
                 let b_fail = b_total.saturating_sub(*b_passed);
                 let c_fail = c_total.saturating_sub(*c_passed);
                 // Coverage ratchet: a shrinking oracle is invisible to a failure-count
-                // comparison (0/0 has no failures). Legitimate shrink is tolerated, a
-                // collapse is not.
-                if *b_total > 0
-                    && (*c_total as f64) < (*b_total as f64) * MIN_INVARIANT_COVERAGE_RATIO
+                // comparison (0/0 has no failures). Compare the checks that actually hit an
+                // oracle, not the raw check count: an emptied `ident_to_files` keeps I2 at
+                // 60/60 while covering nothing. Legitimate shrink is tolerated, a collapse
+                // and a completely blind oracle are not.
+                if *b_covered > 0
+                    && (*c_covered as f64) < (*b_covered as f64) * MIN_INVARIANT_COVERAGE_RATIO
                 {
                     fail.push(format!(
-                        "invariant {id} coverage collapsed: {c_total} checks < baseline {b_total} x{MIN_INVARIANT_COVERAGE_RATIO}"
+                        "invariant {id} coverage collapsed: {c_covered} covered < baseline {b_covered} x{MIN_INVARIANT_COVERAGE_RATIO}"
+                    ));
+                } else if *c_total > 0 && *c_covered == 0 {
+                    fail.push(format!(
+                        "invariant {id} has no oracle coverage: 0/{c_total} checks hit a candidate"
                     ));
                 }
                 if c_fail > b_fail {
@@ -2683,7 +2717,7 @@ mod tests {
             completion_any: 95.0,
             completion_mrr: 0.7,
             legacy_resolution: 85.0,
-            invariants: vec![("I1".into(), inv, 60)],
+            invariants: vec![("I1".into(), inv, 60, 60)],
         }
     }
 
@@ -2703,11 +2737,11 @@ mod tests {
         // 41/41 -> 37/37: the total shrank because resolution improved. No failures either
         // side, so this is not a regression (raw pass comparison would reject it).
         let base = RatchetMetrics {
-            invariants: vec![("I4".into(), 41, 41)],
+            invariants: vec![("I4".into(), 41, 41, 41)],
             ..metrics(70.0, 80.0, 41)
         };
         let cur = RatchetMetrics {
-            invariants: vec![("I4".into(), 37, 37)],
+            invariants: vec![("I4".into(), 37, 37, 37)],
             ..metrics(70.0, 80.0, 37)
         };
         let (fail, _) = compare_ratchet(&cur, &base);
@@ -2715,7 +2749,7 @@ mod tests {
 
         // A new failure is still caught even when the total shrank: 36/37 vs 41/41.
         let worse = RatchetMetrics {
-            invariants: vec![("I4".into(), 36, 37)],
+            invariants: vec![("I4".into(), 36, 37, 37)],
             ..metrics(70.0, 80.0, 36)
         };
         let (fail, _) = compare_ratchet(&worse, &base);
@@ -2787,7 +2821,7 @@ mod tests {
         let base = metrics(70.0, 80.0, 60); // I1 60/60
         // The oracle shrank to nothing: 0 failures out of 0 checks is not a pass.
         let collapsed = RatchetMetrics {
-            invariants: vec![("I1".into(), 0, 0)],
+            invariants: vec![("I1".into(), 0, 0, 0)],
             ..metrics(70.0, 80.0, 0)
         };
         let (fail, _) = compare_ratchet(&collapsed, &base);
@@ -2798,11 +2832,94 @@ mod tests {
         // A real shrink (resolution improved, so I4 has fewer unresolved cases) is not a
         // collapse and must not fail: 20 >= 60 * 0.25.
         let shrunk = RatchetMetrics {
-            invariants: vec![("I1".into(), 20, 20)],
+            invariants: vec![("I1".into(), 20, 20, 20)],
             ..metrics(70.0, 80.0, 20)
         };
         let (fail, _) = compare_ratchet(&shrunk, &base);
         assert!(!fail.iter().any(|f| f.contains("coverage")), "{fail:?}");
+    }
+
+    #[test]
+    fn ratchet_rejects_a_vacuous_zero_hit_oracle() {
+        // I2 ran 60 checks but never hit a candidate (e.g. an emptied ident_to_files):
+        // 60/60 passes proves nothing, so coverage - not the raw check count - is compared.
+        let base = RatchetMetrics {
+            invariants: vec![("I2".into(), 60, 60, 60)],
+            ..metrics(70.0, 80.0, 60)
+        };
+        let blind = RatchetMetrics {
+            invariants: vec![("I2".into(), 60, 60, 0)],
+            ..metrics(70.0, 80.0, 60)
+        };
+        let (fail, _) = compare_ratchet(&blind, &base);
+        assert!(
+            fail.iter().any(|f| f.contains("coverage")),
+            "a zero-hit oracle must be ratcheted: {fail:?}"
+        );
+
+        // Even without a baseline that had hits, a blind oracle fails closed.
+        let empty_base = RatchetMetrics {
+            invariants: vec![("I2".into(), 60, 60, 0)],
+            ..metrics(70.0, 80.0, 60)
+        };
+        let (fail, _) = compare_ratchet(&blind, &empty_base);
+        assert!(fail.iter().any(|f| f.contains("no oracle coverage")), "{fail:?}");
+    }
+
+    #[test]
+    fn invariant_check_records_oracle_coverage() {
+        let mut acc = InvAcc::new(I2);
+        // A check that ran against an empty oracle still counts as a check, not a hit.
+        acc.check_covered(true, false, || "vacuous".to_string());
+        assert_eq!((acc.total, acc.passed, acc.covered), (1, 1, 0));
+        acc.check_covered(true, true, || "hit".to_string());
+        assert_eq!((acc.total, acc.passed, acc.covered), (2, 2, 1));
+        // Regular checks are covered by construction.
+        acc.check(false, || "failure".to_string());
+        assert_eq!((acc.total, acc.passed, acc.covered), (3, 2, 2));
+        assert_eq!(acc.failures, vec!["failure".to_string()]);
+    }
+
+    #[test]
+    fn min_invariant_rate_fails_closed_on_zero_checks_and_missing_ids() {
+        let gate = RegressionThresholds {
+            min_invariant_rate: Some(90.0),
+            ..Default::default()
+        };
+
+        // A zero-check invariant is not 100%.
+        let mut r = report_with(70.0, 50.0, 9);
+        r.invariants.invariants = vec![InvariantStat {
+            id: I1.into(),
+            passed: 0,
+            total: 0,
+            covered: 0,
+            failures: vec![],
+            notes: vec![],
+        }];
+        let err = check_regression_gate(&r, &gate).unwrap_err().to_string();
+        assert!(err.contains("I1_strict_definition_roundtrip has no checks"), "{err}");
+
+        // Missing invariants are failures, not silently skipped.
+        let mut r = report_with(70.0, 50.0, 9);
+        r.invariants.invariants.clear();
+        let err = check_regression_gate(&r, &gate).unwrap_err().to_string();
+        assert!(err.contains("I1_strict_definition_roundtrip missing"), "{err}");
+
+        // All five present and healthy passes.
+        let mut r = report_with(70.0, 50.0, 9);
+        r.invariants.invariants = [I1, I2, I3, I4, I5]
+            .iter()
+            .map(|id| InvariantStat {
+                id: (*id).into(),
+                passed: 10,
+                total: 10,
+                covered: 10,
+                failures: vec![],
+                notes: vec![],
+            })
+            .collect();
+        assert!(check_regression_gate(&r, &gate).is_ok());
     }
 
     #[test]
@@ -2960,6 +3077,7 @@ mod tests {
                     id: "I1".into(),
                     passed: inv,
                     total: 10,
+                    covered: 10,
                     failures: vec![],
                     notes: vec![],
                 }],
