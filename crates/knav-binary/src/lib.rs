@@ -661,33 +661,55 @@ impl BinaryIndex {
             let _ = std::fs::create_dir_all(d);
         }
 
-        // First pass: collect value-class underlyings across ALL jars. Overload scoring in
-        // one archive may reference a value class declared in another (#378). The pass is
-        // cache-backed: a warm per-JAR cache is read from disk without decompressing the JAR.
-        let pre_maps: Vec<FxHashMap<String, String>> = jars
+        // First pass: prepare every archive exactly once. A warm per-JAR cache is
+        // deserialized here and the resulting classes are carried into the indexing pass
+        // below; a cold archive is parsed into intermediate class entries here and only
+        // finalized after the workspace-wide value-class map is known. This keeps the
+        // cross-JAR value-class sharing from #378 without reading or parsing each JAR
+        // twice (#381).
+        let mut prepared: Vec<PreparedJar> = jars
             .par_iter()
             .map(|(jar_path, sources_jar)| {
-                collect_value_class_underlyings(
-                    jar_path,
-                    sources_jar.as_ref(),
-                    jar_cache_dir.as_deref(),
-                )
+                prepare_jar(jar_path, sources_jar.as_ref(), jar_cache_dir.as_deref())
             })
             .collect();
-        let mut value_classes: FxHashMap<String, String> = FxHashMap::default();
-        for map in pre_maps {
-            value_classes.extend(map);
-        }
-        let value_classes_hash = hash_value_classes(&value_classes);
 
-        let per_jar: Vec<(u32, Vec<BinaryClass>)> = jars
-            .par_iter()
+        let mut value_classes = collect_prepared_underlyings(&prepared);
+        let mut value_classes_hash = hash_value_classes(&value_classes);
+        // A cached JAR is only allowed to contribute its underlyings when its recorded
+        // map fingerprint agrees with the assembled map. Otherwise re-read that archive
+        // and recompute from scratch, so a stale cache can never poison the shared map.
+        while let Some(idx) = prepared.iter().position(|p| {
+            matches!(p, PreparedJar::Cached { cached_value_hash, .. } if *cached_value_hash != value_classes_hash)
+        }) {
+            let (stamp, cache_file) = match &prepared[idx] {
+                PreparedJar::Cached {
+                    stamp, cache_file, ..
+                } => (*stamp, cache_file.clone()),
+                _ => unreachable!(),
+            };
+            prepared[idx] = match parse_jar_or_aar(&jars[idx].0) {
+                Some((underlyings, entries)) => PreparedJar::Parsed {
+                    stamp,
+                    cache_file: Some(cache_file),
+                    underlyings,
+                    entries,
+                },
+                None => PreparedJar::Empty,
+            };
+            value_classes = collect_prepared_underlyings(&prepared);
+            value_classes_hash = hash_value_classes(&value_classes);
+        }
+
+        let per_jar: Vec<(u32, Vec<BinaryClass>)> = prepared
+            .into_par_iter()
             .enumerate()
-            .map(|(jid, (jar_path, sources_jar))| {
-                let classes = load_or_index_jar(
+            .map(|(jid, prepared)| {
+                let (jar_path, sources_jar) = &jars[jid];
+                let classes = finish_prepared_jar(
+                    prepared,
                     jar_path,
                     sources_jar.as_ref(),
-                    jar_cache_dir.as_deref(),
                     &value_classes,
                     value_classes_hash,
                 );
@@ -1455,9 +1477,11 @@ fn read_cached_jar(
     sources_jar: Option<&PathBuf>,
     stamp: JarStamp,
     value_classes_hash: Option<u64>,
-) -> Option<Vec<BinaryClass>> {
+) -> Option<(Vec<BinaryClass>, u64)> {
     let raw = std::fs::read(cf).ok()?;
     let cached: CachedJarData = postcard::from_bytes(&raw).ok()?;
+    #[cfg(test)]
+    record_cache_read(cf);
     if cached.format_version != CACHE_FORMAT_VERSION
         || cached.stamp != stamp
         || cached.sources_jar.as_ref() != sources_jar
@@ -1479,9 +1503,36 @@ fn read_cached_jar(
     if cached.classes.is_empty() {
         return None;
     }
-    Some(cached.classes)
+    Some((cached.classes, cached.value_classes_hash))
 }
 
+/// Test-only counter of per-cache-file deserializations, so a regression that reads the
+/// same JAR cache twice in one build is caught without timing assertions (#381).
+#[cfg(test)]
+static CACHE_READ_COUNTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, usize>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+fn record_cache_read(cf: &Path) {
+    *CACHE_READ_COUNTS
+        .lock()
+        .unwrap()
+        .entry(cf.to_path_buf())
+        .or_insert(0) += 1;
+}
+
+#[cfg(test)]
+fn take_cache_read_count(cf: &Path) -> usize {
+    CACHE_READ_COUNTS.lock().unwrap().remove(cf).unwrap_or(0)
+}
+
+#[cfg(test)]
+fn clear_cache_read_counts() {
+    CACHE_READ_COUNTS.lock().unwrap().clear();
+}
+
+#[cfg(test)]
 fn load_or_index_jar(
     jar_path: &Path,
     sources_jar: Option<&PathBuf>,
@@ -1489,55 +1540,180 @@ fn load_or_index_jar(
     value_classes: &FxHashMap<String, String>,
     value_classes_hash: u64,
 ) -> Vec<BinaryClass> {
-    let Some(stamp) = jar_stamp(jar_path) else {
-        return Vec::new();
-    };
+    let prepared = prepare_jar(jar_path, sources_jar, jar_cache_dir);
+    finish_prepared_jar(
+        prepared,
+        jar_path,
+        sources_jar,
+        value_classes,
+        value_classes_hash,
+    )
+}
 
+/// A JAR/AAR after its single cache read or single archive parse.
+enum PreparedJar {
+    /// Missing/unreadable archive.
+    Empty,
+    /// Warm per-JAR cache: the deserialized classes and the value-class fingerprint they
+    /// were indexed with. The classes are reused only when the fingerprint still matches.
+    Cached {
+        stamp: JarStamp,
+        cache_file: PathBuf,
+        cached_value_hash: u64,
+        classes: Vec<BinaryClass>,
+    },
+    /// Cold archive: every class was parsed exactly once; finalization (member decoding)
+    /// happens after the workspace-wide value-class map is known.
+    Parsed {
+        stamp: JarStamp,
+        cache_file: Option<PathBuf>,
+        underlyings: FxHashMap<String, String>,
+        entries: Vec<ParsedClassEntry>,
+    },
+}
+
+fn prepare_jar(
+    jar_path: &Path,
+    sources_jar: Option<&PathBuf>,
+    jar_cache_dir: Option<&Path>,
+) -> PreparedJar {
+    let Some(stamp) = jar_stamp(jar_path) else {
+        return PreparedJar::Empty;
+    };
     let cache_file = jar_cache_path(jar_path, jar_cache_dir);
     if let Some(ref cf) = cache_file {
-        if let Some(classes) = read_cached_jar(
-            cf,
-            jar_path,
-            sources_jar,
-            stamp,
-            Some(value_classes_hash),
-        ) {
-            return classes;
+        if let Some((classes, cached_value_hash)) =
+            read_cached_jar(cf, jar_path, sources_jar, stamp, None)
+        {
+            return PreparedJar::Cached {
+                stamp,
+                cache_file: cf.clone(),
+                cached_value_hash,
+                classes,
+            };
         }
     }
+    match parse_jar_or_aar(jar_path) {
+        Some((underlyings, entries)) => PreparedJar::Parsed {
+            stamp,
+            cache_file,
+            underlyings,
+            entries,
+        },
+        None => PreparedJar::Empty,
+    }
+}
 
-    let Some(classes) = index_jar_or_aar(jar_path, value_classes) else {
-        // A failed archive read must never be cached as an authoritative empty index.
-        return Vec::new();
-    };
-
-    if let Some(ref cf) = cache_file {
-        if !classes.is_empty() {
-            let content_hash = if stamp.is_trusted() {
-                None
-            } else {
-                hash_file(jar_path)
-            };
-            let data = CachedJarDataRef {
-                format_version: CACHE_FORMAT_VERSION,
-                stamp,
-                content_hash,
-                value_classes_hash,
-                sources_jar,
-                classes: &classes,
-            };
-            if let Ok(encoded) = postcard::to_allocvec(&data) {
-                // Unique per process so two concurrent knav instances cannot clobber
-                // each other's partially written cache entry.
-                let tmp = cf.with_extension(format!("bin.{}.tmp", std::process::id()));
-                if std::fs::write(&tmp, encoded).is_ok() {
-                    let _ = std::fs::rename(&tmp, cf);
+/// Value-class underlyings contributed by the cached/parsed state of every archive.
+fn collect_prepared_underlyings(prepared: &[PreparedJar]) -> FxHashMap<String, String> {
+    let mut map = FxHashMap::default();
+    for p in prepared {
+        match p {
+            PreparedJar::Empty => {}
+            PreparedJar::Cached { classes, .. } => {
+                for cls in classes {
+                    if let Some(underlying) = &cls.value_class_underlying {
+                        map.insert(cls.fqn.clone(), underlying.to_string());
+                    }
                 }
+            }
+            PreparedJar::Parsed { underlyings, .. } => {
+                map.extend(underlyings.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
         }
     }
+    map
+}
 
-    classes
+fn finish_prepared_jar(
+    prepared: PreparedJar,
+    jar_path: &Path,
+    sources_jar: Option<&PathBuf>,
+    value_classes: &FxHashMap<String, String>,
+    value_classes_hash: u64,
+) -> Vec<BinaryClass> {
+    match prepared {
+        PreparedJar::Empty => Vec::new(),
+        PreparedJar::Cached {
+            stamp,
+            cache_file,
+            cached_value_hash,
+            classes,
+        } => {
+            if cached_value_hash == value_classes_hash {
+                return classes;
+            }
+            // The cache was indexed with a different value-class map: re-index from the
+            // archive instead of reusing its overload decisions.
+            let Some((underlyings, entries)) = parse_jar_or_aar(jar_path) else {
+                return Vec::new();
+            };
+            let classes = finalize_classes(entries, &underlyings, Some(value_classes));
+            write_cached_jar(
+                &cache_file,
+                jar_path,
+                stamp,
+                value_classes_hash,
+                sources_jar,
+                &classes,
+            );
+            classes
+        }
+        PreparedJar::Parsed {
+            stamp,
+            cache_file,
+            underlyings,
+            entries,
+        } => {
+            let classes = finalize_classes(entries, &underlyings, Some(value_classes));
+            if let Some(ref cf) = cache_file {
+                write_cached_jar(
+                    cf,
+                    jar_path,
+                    stamp,
+                    value_classes_hash,
+                    sources_jar,
+                    &classes,
+                );
+            }
+            classes
+        }
+    }
+}
+
+fn write_cached_jar(
+    cache_file: &Path,
+    jar_path: &Path,
+    stamp: JarStamp,
+    value_classes_hash: u64,
+    sources_jar: Option<&PathBuf>,
+    classes: &[BinaryClass],
+) {
+    // A failed or empty archive read must never be cached as an authoritative index.
+    if classes.is_empty() {
+        return;
+    }
+    let content_hash = if stamp.is_trusted() {
+        None
+    } else {
+        hash_file(jar_path)
+    };
+    let data = CachedJarDataRef {
+        format_version: CACHE_FORMAT_VERSION,
+        stamp,
+        content_hash,
+        value_classes_hash,
+        sources_jar,
+        classes,
+    };
+    if let Ok(encoded) = postcard::to_allocvec(&data) {
+        // Unique per process so two concurrent knav instances cannot clobber
+        // each other's partially written cache entry.
+        let tmp = cache_file.with_extension(format!("bin.{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, encoded).is_ok() {
+            let _ = std::fs::rename(&tmp, cache_file);
+        }
+    }
 }
 
 fn hash_value_classes(map: &FxHashMap<String, String>) -> u64 {
@@ -1554,85 +1730,6 @@ fn hash_value_classes(map: &FxHashMap<String, String>) -> u64 {
     u64::from_le_bytes(digest[..8].try_into().unwrap())
 }
 
-/// Collect value-class FQN -> unboxed underlying type for one archive, preferring the
-/// per-JAR cache so a warm start does not decompress the archive again.
-fn collect_value_class_underlyings(
-    jar_path: &Path,
-    sources_jar: Option<&PathBuf>,
-    jar_cache_dir: Option<&Path>,
-) -> FxHashMap<String, String> {
-    let mut map = FxHashMap::default();
-    let Some(stamp) = jar_stamp(jar_path) else {
-        return map;
-    };
-    if let Some(cf) = jar_cache_path(jar_path, jar_cache_dir) {
-        if let Some(classes) = read_cached_jar(&cf, jar_path, sources_jar, stamp, None) {
-            for cls in classes {
-                if let Some(underlying) = cls.value_class_underlying {
-                    map.insert(cls.fqn, underlying.to_string());
-                }
-            }
-            return map;
-        }
-    }
-    if let Ok(file) = std::fs::File::open(jar_path) {
-        if let Ok(mut archive) = ZipArchive::new(file) {
-            collect_underlyings_from_zip(&mut archive, &mut map);
-            if jar_path.extension().and_then(|e| e.to_str()) == Some("aar") {
-                let jar_names: Vec<String> = (0..archive.len())
-                    .filter_map(|i| {
-                        let n = archive.by_index(i).ok()?.name().to_string();
-                        if n == "classes.jar" || (n.starts_with("libs/") && n.ends_with(".jar")) {
-                            Some(n)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                for jname in jar_names {
-                    let mut inner_bytes = Vec::new();
-                    if let Ok(mut entry) = archive.by_name(&jname) {
-                        if entry.read_to_end(&mut inner_bytes).is_ok() {
-                            if let Ok(mut inner) = ZipArchive::new(Cursor::new(inner_bytes)) {
-                                collect_underlyings_from_zip(&mut inner, &mut map);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    map
-}
-
-fn collect_underlyings_from_zip<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
-    map: &mut FxHashMap<String, String>,
-) {
-    let mut buf = Vec::with_capacity(4096);
-    for i in 0..archive.len() {
-        let Ok(mut entry) = archive.by_index(i) else {
-            continue;
-        };
-        if !is_indexable_class_entry(entry.name()) {
-            continue;
-        }
-        buf.clear();
-        if entry.read_to_end(&mut buf).is_err() {
-            continue;
-        }
-        let Some(parsed) = parse_class_file(&buf) else {
-            continue;
-        };
-        if let Some(raw) = parsed.kotlin_metadata.as_ref() {
-            if let Some(underlying) = kotlin_meta::decode_value_class_underlying(raw) {
-                let fqn = parsed.internal_name.replace('/', ".").replace('$', ".");
-                map.insert(fqn, underlying);
-            }
-        }
-    }
-}
-
 fn is_indexable_class_entry(name: &str) -> bool {
     // Multi-release JARs carry JDK-version-specific copies under `META-INF/versions/<N>/`.
     // Their class files declare the same internal name as the base class, so indexing them
@@ -1645,16 +1742,19 @@ fn is_indexable_class_entry(name: &str) -> bool {
         && !is_anonymous_class_name(name)
 }
 
-fn index_jar_or_aar(
+/// Parse every indexable class in a JAR/AAR exactly once, returning the value-class
+/// underlyings declared by the archive and the intermediate parsed class entries.
+fn parse_jar_or_aar(
     path: &Path,
-    value_classes: &FxHashMap<String, String>,
-) -> Option<Vec<BinaryClass>> {
+) -> Option<(FxHashMap<String, String>, Vec<ParsedClassEntry>)> {
     let file = std::fs::File::open(path).ok()?;
     let mut archive = ZipArchive::new(file).ok()?;
 
+    let mut underlyings: FxHashMap<String, String> = FxHashMap::default();
+    let mut entries: Vec<ParsedClassEntry> = Vec::new();
+
     if path.extension().and_then(|e| e.to_str()) == Some("aar") {
         // AAR wraps `classes.jar` (and occasionally bundled `libs/*.jar`) inside the zip archive
-        let mut all = Vec::new();
         let jar_names: Vec<String> = (0..archive.len())
             .filter_map(|i| {
                 let n = archive.by_index(i).ok()?.name().to_string();
@@ -1670,18 +1770,20 @@ fn index_jar_or_aar(
             if let Ok(mut entry) = archive.by_name(&jname) {
                 if entry.read_to_end(&mut inner_bytes).is_ok() {
                     if let Ok(mut inner) = ZipArchive::new(Cursor::new(inner_bytes)) {
-                        all.extend(read_classes_from_zip_with_values(&mut inner, Some(value_classes)));
+                        let (mut u, mut e) = parse_archive_entries(&mut inner);
+                        underlyings.extend(u.drain());
+                        entries.append(&mut e);
                     }
                 }
             }
         }
-        return Some(all);
+        return Some((underlyings, entries));
     }
 
-    Some(read_classes_from_zip_with_values(
-        &mut archive,
-        Some(value_classes),
-    ))
+    let (mut u, mut e) = parse_archive_entries(&mut archive);
+    underlyings.extend(u.drain());
+    entries.append(&mut e);
+    Some((underlyings, entries))
 }
 
 #[cfg(test)]
@@ -1689,17 +1791,28 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
     read_classes_from_zip_with_values(archive, None)
 }
 
+type ParsedClassEntry = (ParsedClassFile, Option<kotlin_meta::DecodedKotlinClassMeta>);
+
+#[cfg(test)]
 fn read_classes_from_zip_with_values<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     shared_value_classes: Option<&FxHashMap<String, String>>,
 ) -> Vec<BinaryClass> {
-    // Single pass over the archive: parse each class once, decode its Kotlin `@Metadata`
-    // once, and reuse both the parsed class and the decoded metadata below (#378).
-    // A separate pre-pass used to decompress + parse every class twice (#284), and the
-    // metadata itself used to be decoded twice (cheap value-class pass + full pass).
+    let (value_class_underlyings, parsed_classes) = parse_archive_entries(archive);
+    finalize_classes(
+        parsed_classes,
+        &value_class_underlyings,
+        shared_value_classes,
+    )
+}
+
+/// Parse every indexable class in the archive exactly once, decoding its Kotlin
+/// `@Metadata` once and keeping the intermediate entries for finalization.
+fn parse_archive_entries<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+) -> (FxHashMap<String, String>, Vec<ParsedClassEntry>) {
     let mut value_class_underlyings: FxHashMap<String, String> = FxHashMap::default();
-    let mut parsed_classes: Vec<(ParsedClassFile, Option<kotlin_meta::DecodedKotlinClassMeta>)> =
-        Vec::new();
+    let mut parsed_classes: Vec<ParsedClassEntry> = Vec::new();
     let mut buf = Vec::with_capacity(4096);
     for i in 0..archive.len() {
         let Ok(mut entry) = archive.by_index(i) else {
@@ -1747,11 +1860,19 @@ fn read_classes_from_zip_with_values<R: Read + std::io::Seek>(
         }
         parsed_classes.push((parsed, kt_meta));
     }
+    (value_class_underlyings, parsed_classes)
+}
 
+/// Build the public `BinaryClass` index entries from parsed classes. Overload scoring uses
+/// the workspace-wide value-class map when supplied (another JAR may declare the value
+/// class), falling back to the archive-local map for direct `read_classes_from_zip` callers.
+fn finalize_classes(
+    parsed_classes: Vec<ParsedClassEntry>,
+    value_class_underlyings: &FxHashMap<String, String>,
+    shared_value_classes: Option<&FxHashMap<String, String>>,
+) -> Vec<BinaryClass> {
     let mut out = Vec::new();
-    // Prefer the workspace-wide map (another JAR may declare the value class) while keeping
-    // the local map as the fallback for direct `read_classes_from_zip` callers/tests.
-    let value_classes = shared_value_classes.unwrap_or(&value_class_underlyings);
+    let value_classes = shared_value_classes.unwrap_or(value_class_underlyings);
 
     for (parsed, kt_meta) in parsed_classes {
         // Split package BEFORE converting `$` nested-class separators into `.`
@@ -5887,6 +6008,54 @@ mod source_and_stub_tests {
     }
 
     #[test]
+    fn warm_build_deserializes_each_jar_cache_once() {
+        // #381: the value-class pre-pass used to deserialize every JAR cache and the
+        // indexing pass then deserialized the same entries again.
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        let jars_dir = cache.join("jars");
+        std::fs::create_dir_all(&jars_dir).unwrap();
+        let empty_hash = hash_value_classes(&FxHashMap::default());
+        let mut jars = Vec::new();
+        for (i, name) in ["a.jar", "b.jar"].iter().enumerate() {
+            let jar = tmp.path().join(name);
+            // Warm caches must be used without ever opening the archive.
+            std::fs::write(&jar, b"not a zip").unwrap();
+            let stamp = jar_stamp(&jar).unwrap();
+            let cf = jar_cache_path(&jar, Some(&jars_dir)).unwrap();
+            let classes = vec![facade(&format!("com.ex.C{i}"), Vec::new())];
+            let data = CachedJarDataRef {
+                format_version: CACHE_FORMAT_VERSION,
+                stamp,
+                content_hash: if stamp.is_trusted() {
+                    None
+                } else {
+                    hash_file(&jar)
+                },
+                value_classes_hash: empty_hash,
+                sources_jar: None,
+                classes: &classes,
+            };
+            std::fs::write(&cf, postcard::to_allocvec(&data).unwrap()).unwrap();
+            jars.push((jar, None));
+        }
+
+        clear_cache_read_counts();
+        let idx = BinaryIndex::build(&jars, Some(&cache), None);
+        assert!(idx.lookup_fqn("com.ex.C0").is_some());
+        assert!(idx.lookup_fqn("com.ex.C1").is_some());
+        for (jar, _) in &jars {
+            let cf = jar_cache_path(jar, Some(&jars_dir)).unwrap();
+            assert_eq!(
+                take_cache_read_count(&cf),
+                1,
+                "cache {} must be deserialized exactly once per build",
+                cf.display()
+            );
+        }
+    }
+
+    #[test]
     fn value_class_underlyings_are_shared_across_jars() {
         // #378: the underlying map used to be per-archive, so `Dp` declared in another JAR
         // could not unbox the `Dp` parameter while scoring `pad(Float)`.
@@ -6056,9 +6225,10 @@ mod source_and_stub_tests {
             )],
         );
 
+        let cache = tmp.path().join("cache");
         let idx = BinaryIndex::build(
-            &[(dp_jar, None), (pad_jar, None)],
-            None,
+            &[(dp_jar.clone(), None), (pad_jar.clone(), None)],
+            Some(&cache),
             None,
         );
         let pad_kt = idx.lookup_fqn("com.example.PadKt").expect("PadKt indexed");
@@ -6069,6 +6239,46 @@ mod source_and_stub_tests {
             .expect("pad indexed");
         let params = first_pad.params.as_ref().expect("pad params");
         assert_eq!(&*params.names[0], "dp");
+        assert_eq!(&*params.types[0], "com.example.Dp");
+
+        // Corrupt the Dp cache's underlying type and reset its value-class fingerprint:
+        // a warm build must re-read the archive instead of trusting the stale map (#381).
+        let dp_cache = jar_cache_path(&dp_jar, Some(&cache.join("jars"))).unwrap();
+        let cached: CachedJarData =
+            postcard::from_bytes(&std::fs::read(&dp_cache).unwrap()).unwrap();
+        let mut stale_classes = cached.classes;
+        for cls in &mut stale_classes {
+            if cls.fqn == "com.example.Dp" {
+                cls.value_class_underlying = Some(Arc::from("kotlin.Long"));
+            }
+        }
+        let stale = CachedJarDataRef {
+            format_version: CACHE_FORMAT_VERSION,
+            stamp: cached.stamp,
+            content_hash: cached.content_hash,
+            value_classes_hash: 0,
+            sources_jar: cached.sources_jar.as_ref(),
+            classes: &stale_classes,
+        };
+        std::fs::write(&dp_cache, postcard::to_allocvec(&stale).unwrap()).unwrap();
+
+        let idx = BinaryIndex::build(
+            &[(dp_jar, None), (pad_jar, None)],
+            Some(&cache),
+            None,
+        );
+        let pad_kt = idx.lookup_fqn("com.example.PadKt").expect("PadKt indexed");
+        let first_pad = pad_kt
+            .members
+            .iter()
+            .find(|m| &*m.name == "pad")
+            .expect("pad indexed");
+        let params = first_pad.params.as_ref().expect("pad params");
+        assert_eq!(
+            &*params.names[0],
+            "dp",
+            "a stale value-class cache must be re-indexed, not trusted"
+        );
         assert_eq!(&*params.types[0], "com.example.Dp");
     }
 
