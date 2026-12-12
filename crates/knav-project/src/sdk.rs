@@ -1926,8 +1926,42 @@ fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
         (None, None) => std::cmp::Ordering::Equal,
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (Some(_), None) => std::cmp::Ordering::Less,
-        (Some(ap), Some(bp)) => ap.cmp(bp),
+        (Some(ap), Some(bp)) => compare_pre_release(ap, bp),
     }
+}
+
+/// Maven-style qualifier comparison: numeric runs compare numerically (`alpha10` > `alpha2`)
+/// and a longer qualifier sorts after its prefix.
+fn compare_pre_release(a: &str, b: &str) -> std::cmp::Ordering {
+    fn run_end(bytes: &[u8], start: usize, digits: bool) -> usize {
+        let mut end = start;
+        while end < bytes.len() && bytes[end].is_ascii_digit() == digits {
+            end += 1;
+        }
+        end
+    }
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let (mut ai, mut bi) = (0, 0);
+    while ai < ab.len() && bi < bb.len() {
+        let a_digits = ab[ai].is_ascii_digit();
+        let b_digits = bb[bi].is_ascii_digit();
+        let a_end = run_end(ab, ai, a_digits);
+        let b_end = run_end(bb, bi, b_digits);
+        let ord = match (a_digits, b_digits) {
+            (true, true) => {
+                let an = a[ai..a_end].trim_start_matches('0');
+                let bn = b[bi..b_end].trim_start_matches('0');
+                an.len().cmp(&bn.len()).then_with(|| an.cmp(bn))
+            }
+            _ => a[ai..a_end].cmp(&b[bi..b_end]),
+        };
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+        ai = a_end;
+        bi = b_end;
+    }
+    (ab.len() - ai).cmp(&(bb.len() - bi))
 }
 
 fn is_auxiliary_jar(fname: &str, path: &Path) -> bool {
@@ -2439,6 +2473,21 @@ mod tests {
             .jar_path
             .to_string_lossy()
             .ends_with("tensorflow-lite-metadata-0.2.0.jar"));
+    }
+
+    #[test]
+    fn compare_versions_orders_numeric_prerelease_runs() {
+        use std::cmp::Ordering;
+        assert_eq!(
+            compare_versions("1.0.0-alpha10", "1.0.0-alpha2"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_versions("1.0.0-alpha2", "1.0.0-alpha10"),
+            Ordering::Less
+        );
+        assert_eq!(compare_versions("1.0.0", "1.0.0-rc1"), Ordering::Greater);
+        assert_eq!(compare_versions("1.0.0-rc1", "1.0.0"), Ordering::Less);
     }
 
     #[test]
