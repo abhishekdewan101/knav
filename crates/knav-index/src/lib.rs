@@ -147,7 +147,9 @@ const WORKSPACE_CACHE_VERSION: u32 = 43;
 /// v5: bare and implicit style parents are indexed (#308).
 /// v6: every non-framework `<attr>` child of a `<declare-styleable>` is indexed as an
 ///     `R.attr` entry (#309), so a v5 cache would silently lack those entries (#379).
-const ANDROID_RES_CACHE_VERSION: u32 = 6;
+/// v7: `tools:` URI references are indexed (#379) and the reference set is rebuilt from the
+///     merged resource table (#380), so a v6 cache would silently lack those references.
+const ANDROID_RES_CACHE_VERSION: u32 = 7;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -4881,6 +4883,29 @@ mod tests {
         assert!(
             load_android_res_cache(&cache_dir, &[]).is_none(),
             "an older cache format must never be reused"
+        );
+    }
+
+    /// #379/#380: v7 added `tools:` URI references and the merged-table reference set. A v6
+    /// cache must be rejected outright instead of being reused with references missing.
+    #[test]
+    fn android_res_cache_v6_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_dir = tmp.path().join(".knav/cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let stale = (
+            6u32,
+            (Vec::<ResFileStamp>::new(), AndroidResourceIndex::default()),
+        );
+        fs::write(
+            cache_dir.join("android_res.bin"),
+            postcard::to_allocvec(&stale).unwrap(),
+        )
+        .unwrap();
+        assert!(ANDROID_RES_CACHE_VERSION > 6);
+        assert!(
+            load_android_res_cache(&cache_dir, &[]).is_none(),
+            "a v6 cache predates the tools-URI and merged-table reference changes"
         );
     }
 
