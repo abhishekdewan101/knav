@@ -4027,6 +4027,31 @@ mod tests {
         assert_eq!(a.completion_index.fqns, b.completion_index.fqns);
         assert_eq!(a.completion_index.annotations, b.completion_index.annotations);
         assert_eq!(a.completion_index.types, b.completion_index.types);
+        // #411: the symbol-search index was the only table never compared. `slots` and the
+        // by-name postings can legitimately differ in ORDER after a swap-remove on an
+        // incremental edit, so compare the posting membership and the actual search results.
+        let mut an: Vec<String> = a
+            .symbol_index
+            .by_name
+            .iter()
+            .flat_map(|(name, ids)| ids.iter().map(move |id| format!("{}|{:?}", name, id)))
+            .collect();
+        let mut bn: Vec<String> = b
+            .symbol_index
+            .by_name
+            .iter()
+            .flat_map(|(name, ids)| ids.iter().map(move |id| format!("{}|{:?}", name, id)))
+            .collect();
+        an.sort();
+        bn.sort();
+        assert_eq!(an, bn, "symbol search postings");
+        for query in ["", "a", "gre", "Gr"] {
+            let mut ra = a.search_symbols(query, usize::MAX);
+            let mut rb = b.search_symbols(query, usize::MAX);
+            ra.sort_by_key(|x| format!("{:?}", x));
+            rb.sort_by_key(|x| format!("{:?}", x));
+            assert_eq!(ra, rb, "workspace symbol results for {query:?}");
+        }
     }
 
     fn assert_summary_eq(a: &WorkspaceIndex, b: &WorkspaceIndex, fid: FileId) {
