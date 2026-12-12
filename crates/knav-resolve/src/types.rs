@@ -846,21 +846,6 @@ fn strip_param_label(p: &str) -> &str {
 /// Apply standard Kotlin / Coroutines / Compose stdlib member type rules when transforming
 /// a receiver type through a well-known method/property name.
 pub fn infer_stdlib_step(recv: &TypeExpr, member: &str) -> Option<TypeExpr> {
-    infer_stdlib_step_with_lambda(recv, member, None)
-}
-
-/// [`infer_stdlib_step`] with the inferred type of a trailing lambda's last expression.
-///
-/// Collection transforms whose result depends on the lambda (`map`, `flatMap`, `groupBy`,
-/// `associate`, `mapValues`, `fold`, `sumOf`) and scope functions (`let`, `run`, `with`) cannot
-/// derive their result from the receiver alone. When the caller knows the lambda body's type it
-/// is passed here; otherwise the step falls back to the receiver/element type so a chain keeps
-/// the most specific type it can prove.
-pub fn infer_stdlib_step_with_lambda(
-    recv: &TypeExpr,
-    member: &str,
-    lambda_ret: Option<&TypeExpr>,
-) -> Option<TypeExpr> {
     if recv.is_array {
         match member {
             "length" | "size" | "count" => return Some(TypeExpr::parse("Int")),
@@ -875,14 +860,7 @@ pub fn infer_stdlib_step_with_lambda(
         }
     }
     match member {
-        "value" => {
-            if recv.simple_base() == "Entry" {
-                recv.args.get(1).map(|v| TypeExpr::parse(v))
-            } else {
-                recv.unwrap_element_type()
-            }
-        }
-        "key" => recv.args.first().map(|k| TypeExpr::parse(k)),
+        "value" => recv.unwrap_element_type(),
         "collectAsState" | "collectAsStateWithLifecycle" => {
             let elem = recv.unwrap_element_type()?;
             Some(TypeExpr {
@@ -908,74 +886,6 @@ pub fn infer_stdlib_step_with_lambda(
         "filter" | "filterNotNull" | "distinct" | "sortedBy" | "sortedByDescending" | "take"
         | "drop" | "reversed" | "toList" | "toMutableList" | "toSet" | "onEach" | "apply"
         | "also" => Some(recv.clone()),
-        // Collection transforms: the result is the lambda's last expression type. Without it,
-        // preserving the element type keeps identity-style chains (`xs.map { it }`) usable.
-        "map" => {
-            let elem = recv.unwrap_element_type()?;
-            Some(generic("List", vec![lambda_ret.unwrap_or(&elem).format()]))
-        }
-        "flatMap" => {
-            let elem = recv.unwrap_element_type()?;
-            let inner = lambda_ret.unwrap_or(&elem);
-            let flat = inner.unwrap_element_type().unwrap_or_else(|| inner.clone());
-            Some(generic("List", vec![flat.format()]))
-        }
-        "forEach" => Some(TypeExpr::parse("Unit")),
-        "zip" => {
-            let elem = recv.unwrap_element_type()?;
-            Some(generic(
-                "List",
-                vec![generic("Pair", vec![elem.format(), "Any?".to_string()]).format()],
-            ))
-        }
-        "associate" => {
-            let (k, v) = match lambda_ret {
-                Some(t) if t.simple_base() == "Pair" && t.args.len() == 2 => {
-                    (t.args[0].clone(), t.args[1].clone())
-                }
-                _ => ("Any?".to_string(), "Any?".to_string()),
-            };
-            Some(generic("Map", vec![k, v]))
-        }
-        "groupBy" => {
-            let elem = recv.unwrap_element_type()?;
-            let key = lambda_ret.unwrap_or(&elem);
-            Some(generic(
-                "Map",
-                vec![key.format(), generic("List", vec![elem.format()]).format()],
-            ))
-        }
-        "mapValues" => {
-            let key = recv.args.first()?.clone();
-            let val = match lambda_ret {
-                Some(t) => t.format(),
-                None => recv.args.get(1)?.clone(),
-            };
-            Some(generic("Map", vec![key, val]))
-        }
-        "entries" => {
-            if recv.simple_base() == "Map" || recv.simple_base() == "MutableMap" {
-                let k = recv.args.first()?.clone();
-                let v = recv.args.get(1)?.clone();
-                Some(generic(
-                    "Set",
-                    vec![generic("Map.Entry", vec![k, v]).format()],
-                ))
-            } else {
-                None
-            }
-        }
-        "fold" => Some(lambda_ret.cloned().unwrap_or_else(|| TypeExpr::parse("Any?"))),
-        "sumOf" => Some(match lambda_ret.map(|t| t.simple_base()) {
-            Some("Long") => TypeExpr::parse("Long"),
-            Some("Double") => TypeExpr::parse("Double"),
-            Some("Float") => TypeExpr::parse("Float"),
-            _ => TypeExpr::parse("Int"),
-        }),
-        "joinToString" => Some(TypeExpr::parse("String")),
-        // Scope functions return the lambda result; without it the receiver is the best
-        // available approximation (and is exact for `apply`-style bodies).
-        "let" | "run" | "with" => Some(lambda_ret.cloned().unwrap_or_else(|| recv.clone())),
         "toString" => Some(TypeExpr::parse("String")),
         "size" | "length" | "count" | "hashCode" => Some(TypeExpr::parse("Int")),
         "isEmpty" | "isNotEmpty" | "contains" | "any" | "all" | "none" | "equals" => {
@@ -996,17 +906,6 @@ pub fn infer_stdlib_step_with_lambda(
             outer_args: Vec::new(),
         }),
         _ => None,
-    }
-}
-
-/// Build a non-null, non-array generic type from already-formatted arguments.
-fn generic(base: &str, args: Vec<String>) -> TypeExpr {
-    TypeExpr {
-        base: base.to_string(),
-        args,
-        nullable: false,
-        is_array: false,
-        outer_args: Vec::new(),
     }
 }
 
@@ -1140,85 +1039,6 @@ fun probe() {
         let function = TypeExpr::parse("(A & B) -> C");
         assert!(function.base.contains("->"));
         assert_eq!(function.simple_base(), "(A & B) -> C");
-    }
-
-    fn step(recv: &TypeExpr, member: &str) -> TypeExpr {
-        infer_stdlib_step(recv, member).unwrap_or_else(|| panic!("{member} on {}", recv.format()))
-    }
-
-    fn step_lambda(recv: &TypeExpr, member: &str, lambda: &TypeExpr) -> TypeExpr {
-        infer_stdlib_step_with_lambda(recv, member, Some(lambda))
-            .unwrap_or_else(|| panic!("{member} on {}", recv.format()))
-    }
-
-    /// `listOf("a").map { it.length }.first()` infers `Int`: the lambda's last expression is
-    /// typed against the element type, and `first()` unwraps the mapped list.
-    #[test]
-    fn map_lambda_result_flows_through_first() {
-        let list = TypeExpr::parse("List<String>");
-        let elem = list.unwrap_element_type().unwrap();
-        let lambda_ret = step(&elem, "length");
-        let mapped = step_lambda(&list, "map", &lambda_ret);
-        assert_eq!(mapped.format(), "List<Int>");
-        assert_eq!(step(&mapped, "first").format(), "Int");
-    }
-
-    /// `mapOf("k" to 1).entries.first().value` infers `Int`.
-    #[test]
-    fn map_entries_first_value_is_entry_value() {
-        let entries = step(&TypeExpr::parse("Map<String, Int>"), "entries");
-        assert_eq!(entries.format(), "Set<Map.Entry<String, Int>>");
-        let first = step(&entries, "first");
-        assert_eq!(first.format(), "Map.Entry<String, Int>");
-        assert_eq!(step(&first, "value").format(), "Int");
-        assert_eq!(step(&first, "key").format(), "String");
-    }
-
-    /// `listOf(1).groupBy { it }.size` infers `Int`.
-    #[test]
-    fn group_by_size_is_int() {
-        let list = TypeExpr::parse("List<Int>");
-        let elem = list.unwrap_element_type().unwrap();
-        let grouped = step_lambda(&list, "groupBy", &elem);
-        assert_eq!(grouped.format(), "Map<Int, List<Int>>");
-        assert_eq!(step(&grouped, "size").format(), "Int");
-    }
-
-    /// `xs.zip(ys).first()` infers `Pair`.
-    #[test]
-    fn zip_first_is_pair() {
-        let zipped = step(&TypeExpr::parse("List<Int>"), "zip");
-        assert_eq!(zipped.format(), "List<Pair<Int, Any?>>");
-        assert_eq!(step(&zipped, "first").simple_base(), "Pair");
-    }
-
-    /// Scope functions and `mapValues` return the lambda's last expression type.
-    #[test]
-    fn scope_and_map_values_use_lambda_result() {
-        for member in ["let", "run", "with"] {
-            assert_eq!(
-                step_lambda(&TypeExpr::parse("String"), member, &TypeExpr::parse("Int"))
-                    .format(),
-                "Int"
-            );
-        }
-        assert_eq!(
-            step_lambda(
-                &TypeExpr::parse("Map<String, Int>"),
-                "mapValues",
-                &TypeExpr::parse("Boolean")
-            )
-            .format(),
-            "Map<String, Boolean>"
-        );
-        assert_eq!(
-            step(&TypeExpr::parse("List<Int>"), "forEach").format(),
-            "Unit"
-        );
-        assert_eq!(
-            step(&TypeExpr::parse("List<Int>"), "joinToString").format(),
-            "String"
-        );
     }
 }
 
