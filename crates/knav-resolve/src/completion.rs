@@ -3130,6 +3130,7 @@ fn complete_member(
                     enclosing,
                     cursor_byte,
                     &ty,
+                    prefix,
                     &prefix_lower,
                     false,
                     false,
@@ -3166,6 +3167,7 @@ fn complete_member(
                 enclosing,
                 cursor_byte,
                 &ty,
+                prefix,
                 &prefix_lower,
                 true,
                 is_callable_ref,
@@ -3320,6 +3322,7 @@ fn complete_member(
                     enclosing,
                     cursor_byte,
                     &sup_ty,
+                    prefix,
                     &prefix_lower,
                     false,
                     false,
@@ -3361,6 +3364,7 @@ fn complete_member(
             enclosing,
             cursor_byte,
             &ty,
+            prefix,
             &prefix_lower,
             !is_instance_kw,
             is_callable_ref,
@@ -3394,6 +3398,7 @@ fn complete_member(
             enclosing,
             cursor_byte,
             &ty,
+            prefix,
             &prefix_lower,
             true,
             is_callable_ref,
@@ -3432,6 +3437,7 @@ fn complete_member(
             enclosing,
             cursor_byte,
             &rt,
+            prefix,
             &prefix_lower,
             is_type_ref,
             static_only,
@@ -3465,6 +3471,7 @@ fn collect_members_for_type(
     enclosing: Option<u32>,
     cursor_byte: u32,
     recv_type: &TypeExpr,
+    prefix: &str,
     prefix_lower: &str,
     include_companion: bool,
     static_only: bool,
@@ -3520,6 +3527,7 @@ fn collect_members_for_type(
         enclosing,
         cursor_byte,
         &expanded,
+        prefix,
         prefix_lower,
         include_companion,
         is_callable_ref,
@@ -3941,6 +3949,7 @@ fn collect_extensions_for_type(
     enclosing: Option<u32>,
     cursor_byte: u32,
     recv_type: &TypeExpr,
+    prefix: &str,
     prefix_lower: &str,
     allow_companion_ext: bool,
     is_callable_ref: bool,
@@ -3982,7 +3991,7 @@ fn collect_extensions_for_type(
     // 2. Workspace extension functions & properties
     let inst_chain = enclosing_instance_type_chain(idx, file_id, enclosing);
     let all_enc = enclosing_type_chain(idx, file_id, enclosing);
-    for_each_extension_matching_decl(idx, prefix_lower, prefix_lower, |cid| {
+    for_each_extension_matching_decl(idx, prefix, prefix_lower, |cid| {
         if !is_decl_visible_from(idx, file_id, enclosing, cid) {
             return;
         }
@@ -4724,6 +4733,7 @@ fn complete_identifier(
             enclosing,
             cursor_byte,
             &recv,
+            prefix,
             &prefix_lower,
             false,
             false,
@@ -4743,6 +4753,7 @@ fn complete_identifier(
             enclosing,
             cursor_byte,
             &ty,
+            prefix,
             &prefix_lower,
             false,
             false,
@@ -8547,4 +8558,19 @@ mod scope_regression_tests {
         );
     }
 
+    /// #411: camelCase verification must use the original-case query; `aBc` matches `AC` but
+    /// not the lowercased `ac`.
+    #[test]
+    fn camel_case_extension_match_uses_original_prefix() {
+        let labels = complete_labels(
+            "package com.app\n\
+             class Target\n\
+             fun Target.abBc() {}\n\
+             fun use(t: Target) { t.aBc| }\n",
+        );
+        assert!(
+            labels.iter().any(|l| l == "abBc"),
+            "camelCase extension missing: {labels:?}"
+        );
+    }
 }
