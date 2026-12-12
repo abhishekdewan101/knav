@@ -1186,6 +1186,12 @@ fn reference_search(
                 search_names.push(n);
             }
         }
+        // Java bean name of a Kotlin property (`isActive` is also reachable as `active`).
+        for n in java_accessor_property_names(target_name) {
+            if !search_names.contains(&n) {
+                search_names.push(n);
+            }
+        }
         // Boolean `isFoo` properties expose the setter `setFoo`, not `setIsFoo`.
         if target_name.starts_with("is") && target_name.len() > 2 {
             let n = to_java_setter(&target_name[2..]);
@@ -1730,8 +1736,20 @@ fn copy_named_args_by_call(f: &knav_index::IndexedFile) -> FxHashMap<u32, Vec<Sy
             continue;
         }
         let pos = calls.partition_point(|c| c.0 < occ.span.start_byte);
-        if pos > 0 && calls[pos - 1].1.as_str() == "copy" {
-            map.entry(calls[pos - 1].0).or_default().push(occ.name.clone());
+        if pos == 0 {
+            continue;
+        }
+        // Attribute the named argument to its innermost ENCLOSING call. The named-argument
+        // occurrence carries the callee hint of that call, so match the nearest preceding call
+        // with the same callee instead of blindly taking the nearest preceding call (#449).
+        let call = match occ.callee_hint.as_ref().map(|s| s.as_str()) {
+            Some(hint) => calls[..pos].iter().rev().find(|c| c.1.as_str() == hint),
+            None => Some(&calls[pos - 1]),
+        };
+        if let Some((start, name)) = call
+            && name.as_str() == "copy"
+        {
+            map.entry(*start).or_default().push(occ.name.clone());
         }
     }
     map
@@ -1908,7 +1926,10 @@ fn implicit_label_owner(
         .iter()
         .filter_map(|lb| match &lb.init_hint {
             Some(InitExprHint::LambdaParam { callee_chain, .. })
-                if lb.scope_span.contains_byte(at) =>
+                if lb.scope_span.contains_byte(at)
+                    && callee_chain
+                        .last()
+                        .is_some_and(|n| n.as_str() == label.name) =>
             {
                 Some((lb.scope_span.len(), callee_chain))
             }
@@ -2010,8 +2031,11 @@ pub fn find_implementations_for_decl(idx: &WorkspaceIndex, target_decl: DeclId) 
         for st in subtypes {
             for &m in idx.members_of(st) {
                 let md = idx.decl(m);
-                if md.name == d.name
-                    && md.kind == d.kind
+                // A Java accessor and the Kotlin property it implements are the same JVM member
+                // even though their source names/kinds differ (`title` vs `getTitle()`).
+                let accessor = jvm_accessor_for_property(idx, m, md, target_decl, d)
+                    .or_else(|| jvm_accessor_for_property(idx, target_decl, d, m, md));
+                if (accessor.is_some() || (md.name == d.name && md.kind == d.kind))
                     && md.visibility != Visibility::Private
                     && receiver_types_override_compatible(
                         idx,
@@ -2022,15 +2046,16 @@ pub fn find_implementations_for_decl(idx: &WorkspaceIndex, target_decl: DeclId) 
                         d.parent_idx,
                         d.receiver_type.as_deref(),
                     )
-                    && params_signature_compatible(
-                        idx,
-                        m.file,
-                        md.parent_idx,
-                        &md.params,
-                        target_decl.file,
-                        d.parent_idx,
-                        &d.params,
-                    )
+                    && (accessor == Some(JvmAccessor::Setter)
+                        || params_signature_compatible(
+                            idx,
+                            m.file,
+                            md.parent_idx,
+                            &md.params,
+                            target_decl.file,
+                            d.parent_idx,
+                            &d.params,
+                        ))
                 {
                     impls.push(m);
                 }
@@ -2104,8 +2129,11 @@ fn kmp_equivalent_types(idx: &WorkspaceIndex, type_decl: DeclId) -> FxHashSet<De
                 queue.push(target);
             }
         }
-        // Reverse: find `actual typealias A = cur` declarations.
-        if let Some(cands) = idx.name_to_decls.get(&d.name) {
+        // Reverse: find `actual typealias A = cur` declarations. `subtypes_by_super` posts a
+        // typealias under its RHS simple name, so this finds the alias from the actual side
+        // (`RealClock` -> `actual typealias Clock = RealClock`) as well as the forward walk
+        // finds the RHS from the alias (#449).
+        if let Some(cands) = idx.subtypes_by_super.get(&d.name) {
             for &cand in cands {
                 let cd = idx.decl(cand);
                 if cd.kind == DeclKind::TypeAlias
@@ -2649,6 +2677,12 @@ fn compute_override_family(
 
     // Private members can never override or be overridden — never merge with superclass/subclass members!
     if d.visibility == Visibility::Private {
+        return family;
+    }
+    // Nested types have no override relationship with a same-named nested type of a
+    // supertype/subtype: walking the outer type's member hierarchy would merge `Outer.Result`
+    // with `Base.Result` and corrupt rename/references (#451).
+    if d.kind.is_type() {
         return family;
     }
     let Some(parent_idx) = d.parent_idx else {
@@ -3252,7 +3286,7 @@ fn can_rename_at_cached(
                         .iter()
                         .any(|p| p.span == d.name_span)
                     {
-                        check_param_overload_collision(ctx, idx, owner_did, &d.name)?;
+                        check_param_overload_collision(ctx, idx, owner_did, &d.name, None)?;
                     }
                 }
             }
@@ -3478,7 +3512,7 @@ fn can_rename_at_cached(
                         file: *file,
                         idx: didx as u32,
                     };
-                    check_param_overload_collision(ctx, idx, owner_did, name)?;
+                    check_param_overload_collision(ctx, idx, owner_did, name, None)?;
                 }
             }
             name.clone()
@@ -3533,7 +3567,7 @@ fn can_rename_at_cached(
             if idx.file(decl.file).is_external {
                 return Err("Cannot rename external library parameter".to_string());
             }
-            check_param_overload_collision(ctx, idx, *decl, param_name)?;
+            check_param_overload_collision(ctx, idx, *decl, param_name, None)?;
             param_name.clone()
         }
         ResolvedTarget::TypeParam { decl, name, span } => {
@@ -4613,6 +4647,80 @@ pub fn plan_rename(
         return Err("No references found to rename".to_string());
     }
 
+    // #449: `can_rename_at` only knows the OLD parameter name. Renaming onto an
+    // overlapping-arity sibling's parameter name can silently rebind named-argument call sites,
+    // so re-run the overload guard with the new spelling too.
+    match &target {
+        ResolvedTarget::NamedParam {
+            decl,
+            param_name,
+            span,
+        } => {
+            if idx
+                .file(decl.file)
+                .summary
+                .locals
+                .iter()
+                .any(|l| l.decl_span == *span)
+            {
+                check_param_overload_collision(
+                    &mut ctx,
+                    idx,
+                    *decl,
+                    param_name,
+                    Some(new_name),
+                )?;
+            }
+        }
+        ResolvedTarget::LocalVar {
+            file,
+            binding_idx,
+            name,
+            span,
+        } => {
+            if idx.file(*file).summary.locals[*binding_idx].is_param {
+                let lf = idx.file(*file);
+                if let Some((didx, _)) = lf
+                    .summary
+                    .decls
+                    .iter()
+                    .enumerate()
+                    .find(|(_, d)| d.params.iter().any(|p| p.span == *span))
+                {
+                    check_param_overload_collision(
+                        &mut ctx,
+                        idx,
+                        DeclId {
+                            file: *file,
+                            idx: didx as u32,
+                        },
+                        name,
+                        Some(new_name),
+                    )?;
+                }
+            }
+        }
+        ResolvedTarget::WorkspaceDecl(did) if idx.decl(*did).kind == DeclKind::Property => {
+            let d = idx.decl(*did);
+            if let Some(pidx) = d.parent_idx {
+                let owner = DeclId {
+                    file: did.file,
+                    idx: pidx,
+                };
+                if idx.decl(owner).params.iter().any(|p| p.span == d.name_span) {
+                    check_param_overload_collision(
+                        &mut ctx,
+                        idx,
+                        owner,
+                        &d.name,
+                        Some(new_name),
+                    )?;
+                }
+            }
+        }
+        _ => {}
+    }
+
     // Renaming must never capture an existing symbol at the declaration or at any reference site
     // (e.g. `val a` -> `b` when `b` already exists in the same scope, or a property renamed to a
     // local that shadows it at a use site). Prefer rejecting over producing silently rebinding code.
@@ -5555,6 +5663,7 @@ fn check_param_overload_collision(
     idx: &WorkspaceIndex,
     owner_did: DeclId,
     param_name: &str,
+    new_name: Option<&str>,
 ) -> Result<(), String> {
     let od = idx.decl(owner_did);
     if od.kind != DeclKind::Function
@@ -5563,13 +5672,16 @@ fn check_param_overload_collision(
     {
         return Ok(());
     }
+    // A sibling conflicts when it declares either the old or the new spelling of the parameter:
+    // renaming `a` -> `b` must see a sibling declaring `b` even though no sibling declares `a` (#449).
+    let conflicts_with = |name: &str| name == param_name || new_name == Some(name);
     let mut conflicting_siblings = Vec::new();
     if od.kind == DeclKind::Function {
         for (member_id, sib) in collect_potential_overloads(ctx, idx, owner_did) {
             let md = idx.decl(member_id);
             let sd = idx.decl(sib);
             if arity_ranges_overlap(arity_range(&md.params), arity_range(&sd.params))
-                && sd.params.iter().any(|p| p.name == param_name)
+                && sd.params.iter().any(|p| conflicts_with(&p.name))
             {
                 conflicting_siblings.push(sib);
             }
@@ -5585,7 +5697,7 @@ fn check_param_overload_collision(
             };
             let od_arity = arity_range(&od.params);
             if arity_ranges_overlap(od_arity, arity_range(&idx.decl(owner).params))
-                && idx.decl(owner).params.iter().any(|p| p.name == param_name)
+                && idx.decl(owner).params.iter().any(|p| conflicts_with(&p.name))
             {
                 conflicting_siblings.push(owner);
             }
@@ -5594,7 +5706,7 @@ fn check_param_overload_collision(
                     continue;
                 }
                 if arity_ranges_overlap(od_arity, arity_range(&idx.decl(m).params))
-                    && idx.decl(m).params.iter().any(|p| p.name == param_name)
+                    && idx.decl(m).params.iter().any(|p| conflicts_with(&p.name))
                 {
                     conflicting_siblings.push(m);
                 }
@@ -5612,7 +5724,7 @@ fn check_param_overload_collision(
                 || (od.kind == DeclKind::Function && other_d.kind.is_type());
             if is_opposing
                 && arity_ranges_overlap(arity_range(&od.params), arity_range(&other_d.params))
-                && other_d.params.iter().any(|p| p.name == param_name)
+                && other_d.params.iter().any(|p| conflicts_with(&p.name))
             {
                 conflicting_siblings.push(other);
             }
@@ -5623,31 +5735,39 @@ fn check_param_overload_collision(
     }
     let mut watch_set = collect_override_family_cached(ctx, idx, owner_did);
     watch_set.extend(conflicting_siblings);
-    if let Some(cfiles) = idx.ident_to_files.get(param_name) {
-        for &cfid in cfiles {
-            let cf = idx.file(cfid);
-            for co in &cf.summary.occurrences {
-                if co.name == param_name && co.kind == OccKind::NamedArg {
-                    let hits_watch =
-                        match resolve_occurrence_with_mode(idx, cfid, co, ResolveMode::Strict) {
-                            Some(ResolvedTarget::NamedParam { decl, .. }) => {
-                                watch_set.contains(&decl)
-                            }
-                            Some(ResolvedTarget::WorkspaceDecl(prop_did)) => {
-                                idx.decl(prop_did).parent_idx.map_or(false, |pi| {
-                                    watch_set.contains(&DeclId {
-                                        file: prop_did.file,
-                                        idx: pi,
+    let mut scan_names: Vec<&str> = vec![param_name];
+    if let Some(n) = new_name
+        && n != param_name
+    {
+        scan_names.push(n);
+    }
+    for name in scan_names {
+        if let Some(cfiles) = idx.ident_to_files.get(name) {
+            for &cfid in cfiles {
+                let cf = idx.file(cfid);
+                for co in &cf.summary.occurrences {
+                    if co.name == name && co.kind == OccKind::NamedArg {
+                        let hits_watch =
+                            match resolve_occurrence_with_mode(idx, cfid, co, ResolveMode::Strict) {
+                                Some(ResolvedTarget::NamedParam { decl, .. }) => {
+                                    watch_set.contains(&decl)
+                                }
+                                Some(ResolvedTarget::WorkspaceDecl(prop_did)) => {
+                                    idx.decl(prop_did).parent_idx.map_or(false, |pi| {
+                                        watch_set.contains(&DeclId {
+                                            file: prop_did.file,
+                                            idx: pi,
+                                        })
                                     })
-                                })
-                            }
-                            _ => false,
-                        };
-                    if hits_watch {
-                        return Err(format!(
-                            "Cannot safely rename parameter `{param_name}` of overloaded `{}` while ambiguous named-argument call sites exist",
-                            od.name
-                        ));
+                                }
+                                _ => false,
+                            };
+                        if hits_watch {
+                            return Err(format!(
+                                "Cannot safely rename parameter `{param_name}` of overloaded `{}` while ambiguous named-argument call sites exist",
+                                od.name
+                            ));
+                        }
                     }
                 }
             }

@@ -11295,4 +11295,251 @@ fun use{i}(o: Other{i}) {{
             "the compatible copy site must still be a reference: {refs:?}"
         );
     }
+
+    /// #451: a nested type of a subtype must never join the override family of a same-named
+    /// nested type on the supertype: renaming `Outer.Result` would corrupt `Base.Result`.
+    #[test]
+    fn override_family_does_not_merge_same_named_nested_types() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Nested.kt",
+            r#"package p
+
+open class Base { class Result }
+
+class Outer : Base() { class Result }
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Nested.kt"))
+            .unwrap();
+        let decl_idx = |suffix: &str| {
+            idx.file(fid)
+                .summary
+                .decls
+                .iter()
+                .position(|d| d.fqn.ends_with(suffix))
+                .unwrap_or_else(|| panic!("missing {suffix}")) as u32
+        };
+        let base = knav_index::DeclId {
+            file: fid,
+            idx: decl_idx("Base.Result"),
+        };
+        let outer = knav_index::DeclId {
+            file: fid,
+            idx: decl_idx("Outer.Result"),
+        };
+        let base_span = idx.decl(base).name_span;
+        let refs = find_references_for_decl(&idx, outer, true);
+        assert!(
+            !refs.iter().any(|r| r.file_id == Some(fid) && r.span == base_span),
+            "Base.Result leaked into Outer.Result references: {refs:?}"
+        );
+    }
+
+    /// #451: a Java accessor override (`getTitle`) is an implementation of the Kotlin property
+    /// it implements (`val title`).
+    #[test]
+    fn implementations_unify_java_accessor_with_kotlin_property() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Model.kt",
+                "package p\ninterface Named { val title: String }\n",
+            ),
+            (
+                "app/src/main/java/p/JavaImpl.java",
+                r#"package p;
+public class JavaImpl implements Named {
+    @Override public String getTitle() { return "j"; }
+}
+"#,
+            ),
+        ]);
+        let kfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Model.kt"))
+            .unwrap();
+        let jfid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/JavaImpl.java"))
+            .unwrap();
+        let prop = decl_named(&idx, kfid, "title", 0);
+        let getter = decl_named(&idx, jfid, "getTitle", 0);
+        let impls = find_implementations_for_decl(&idx, prop);
+        assert!(
+            impls.contains(&getter),
+            "Java getTitle must implement Kotlin val title: {impls:?}"
+        );
+    }
+
+    /// #451: a Kotlin `isActive` property is reachable from Java/Kotlin as `active`, so a file
+    /// containing only `f.active` must be a candidate file for its references.
+    #[test]
+    fn property_reference_search_includes_java_accessor_names() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Flags.kt",
+                "package p\nclass Flags { val isActive: Boolean = true }\n",
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                "package p\nfun read(f: Flags) = if (f.active) 1 else 0\n",
+            ),
+        ]);
+        let ffid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Flags.kt"))
+            .unwrap();
+        let ufid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        let prop = decl_named(&idx, ffid, "isActive", 0);
+        let (line, col) = occ_pos(
+            &idx,
+            ufid,
+            "active",
+            Some(knav_syntax::OccKind::MemberAccess),
+            None,
+            0,
+        );
+        let refs = find_references_for_decl(&idx, prop, false);
+        assert!(
+            refs.iter()
+                .any(|r| r.file_id == Some(ufid) && (r.span.start_line, r.span.start_col) == (line, col)),
+            "f.active must be a reference of isActive: {refs:?}"
+        );
+    }
+
+    /// #449: `actual typealias Clock = RealClock` must unify in the reverse direction too, so
+    /// renaming/refactoring `RealClock.tick` also covers `expect Clock.tick`.
+    #[test]
+    fn kmp_actual_typealias_reverse_unifies_from_actual_side() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/commonMain/kotlin/p/Clock.kt",
+                "package p\nexpect class Clock {\n    fun tick(): Long\n}\n",
+            ),
+            (
+                "app/src/jvmMain/kotlin/p/ClockJvm.kt",
+                "package p\nclass RealClock {\n    fun tick(): Long = 7L\n}\nactual typealias Clock = RealClock\n",
+            ),
+        ]);
+        let common = idx
+            .file_id_for_path(&tmp.path().join("app/src/commonMain/kotlin/p/Clock.kt"))
+            .unwrap();
+        let jvm = idx
+            .file_id_for_path(&tmp.path().join("app/src/jvmMain/kotlin/p/ClockJvm.kt"))
+            .unwrap();
+        let expect_tick = decl_named(&idx, common, "tick", 0);
+        let real_tick = decl_named(&idx, jvm, "tick", 0);
+        let expect_span = idx.decl(expect_tick).name_span;
+        let refs = find_references_for_decl(&idx, real_tick, true);
+        assert!(
+            refs.iter()
+                .any(|r| r.file_id == Some(common) && r.span == expect_span),
+            "expect Clock.tick missing from RealClock.tick references: {refs:?}"
+        );
+    }
+
+    /// #449: renaming a parameter onto an overlapping-arity sibling's parameter name must be
+    /// refused when a named-argument call site would silently rebind.
+    #[test]
+    fn rename_param_onto_sibling_param_name_is_rejected() {
+        let src = r#"package p
+
+class C {
+    fun f(a: String) {}
+    fun f(b: Any) {}
+}
+"#;
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/p/C.kt", src),
+            (
+                "app/src/main/kotlin/p/UseB.kt",
+                "package p\nfun useB(c: C) { c.f(b = \"y\") }\n",
+            ),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/C.kt"))
+            .unwrap();
+        let (line, col) = idx
+            .file(fid)
+            .summary
+            .locals
+            .iter()
+            .find(|l| l.is_param && l.name == "a")
+            .map(|l| (l.decl_span.start_line, l.decl_span.start_col))
+            .expect("parameter a");
+        let result = plan_rename(&idx, fid, line, col, "b");
+        assert!(
+            result.is_err(),
+            "renaming a -> b must be rejected while `c.f(b = ...)` exists: {result:?}"
+        );
+    }
+
+    /// #449: a named argument belongs to its innermost enclosing call, not the nearest
+    /// preceding one: `y` in `outer(p.copy(x = 1), y = 2)` must not be attributed to `copy`.
+    #[test]
+    fn copy_named_args_are_attributed_to_the_enclosing_call() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+
+data class P(val x: Int)
+
+fun outer(p: P, y: Int) {}
+
+fun use(p: P) {
+    outer(p.copy(x = 1), y = 2)
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        let target = decl_named(&idx, fid, "P", 0);
+        let copy_span = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "copy")
+            .map(|o| o.span)
+            .expect("copy occurrence");
+        let refs = find_references_for_decl(&idx, target, false);
+        assert!(
+            refs.iter().any(|r| r.file_id == Some(fid) && r.span == copy_span),
+            "p.copy(...) was dropped because `y` was attributed to it: {refs:?}"
+        );
+    }
+
+    /// #450: `return@foo` inside a differently-named inner lambda belongs to `foo`, not to the
+    /// innermost lambda's callee `myInline`.
+    #[test]
+    fn implicit_label_owner_matches_the_label_name() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Labels.kt",
+            r#"package p
+
+fun myInline(block: () -> Unit) {}
+
+fun foo() {
+    myInline { return@foo }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Labels.kt"))
+            .unwrap();
+        let foo = decl_named(&idx, fid, "foo", 0);
+        let label_span = idx
+            .file(fid)
+            .summary
+            .labels
+            .iter()
+            .find(|l| !l.is_declaration && l.name == "foo")
+            .map(|l| l.span)
+            .expect("return@foo label");
+        let refs = find_references_for_decl(&idx, foo, true);
+        assert!(
+            refs.iter().any(|r| r.file_id == Some(fid) && r.span == label_span),
+            "return@foo missing from foo references: {refs:?}"
+        );
+    }
 }
