@@ -93,8 +93,18 @@ impl LspEngine {
         }
         // One watcher per pattern: LSP client globs do not guarantee brace expansion.
         // `.kts` is included because Gradle build scripts are workspace files (#135).
+        // Resource roots are watched whole: `try_sync_android_resource` indexes any file
+        // under them (`drawable/*.png`, `raw/*.json`, `font/*.ttf`, ...), not just XML
+        // (#379). Non-resource paths are filtered out again by that handler.
         let options = DidChangeWatchedFilesRegistrationOptions {
-            watchers: ["**/*.kt", "**/*.kts", "**/*.java", "**/*.xml"]
+            watchers: [
+                "**/*.kt",
+                "**/*.kts",
+                "**/*.java",
+                "**/*.xml",
+                "**/res/**",
+                "**/composeResources/**",
+            ]
                 .into_iter()
                 .map(|glob| FileSystemWatcher {
                     glob_pattern: GlobPattern::String(glob.to_string()),
@@ -2088,6 +2098,51 @@ mod tests {
     #[test]
     fn typealias_maps_to_a_type_symbol_kind() {
         assert_eq!(decl_kind_to_lsp(DeclKind::TypeAlias), SymbolKind::CLASS);
+    }
+
+    /// #379: resource directories hold non-XML files too (`drawable/*.png`, `raw/*.json`,
+    /// `font/*.ttf`), and `try_sync_android_resource` indexes them, so the dynamic watcher
+    /// registration must cover the resource roots rather than only `*.xml`.
+    #[test]
+    fn watched_files_registration_includes_non_xml_resource_files() {
+        let caps = ClientCapabilities {
+            workspace: Some(WorkspaceClientCapabilities {
+                did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {
+                    dynamic_registration: Some(true),
+                    relative_pattern_support: None,
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let req = LspEngine::watched_files_registration_request(&caps)
+            .expect("registration request");
+        let params: RegistrationParams = serde_json::from_value(req.params).unwrap();
+        let opts: DidChangeWatchedFilesRegistrationOptions = serde_json::from_value(
+            params.registrations[0]
+                .register_options
+                .clone()
+                .unwrap(),
+        )
+        .unwrap();
+        let patterns: Vec<String> = opts
+            .watchers
+            .into_iter()
+            .map(|w| match w.glob_pattern {
+                GlobPattern::String(s) => s,
+                GlobPattern::Relative(_) => panic!("expected a string glob pattern"),
+            })
+            .collect();
+        assert!(
+            patterns.iter().any(|p| p == "**/res/**"),
+            "resource roots must be watched for non-XML resources: {patterns:?}"
+        );
+        for ext in ["kt", "kts", "java", "xml"] {
+            assert!(
+                patterns.iter().any(|p| p == &format!("**/*.{ext}")),
+                "source watchers must stay registered: {patterns:?}"
+            );
+        }
     }
 
     /// #370: `exit` without a preceding `shutdown` must fail (the CLI then exits with code 1).
