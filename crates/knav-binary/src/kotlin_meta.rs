@@ -162,7 +162,16 @@ fn decode_7to8(data: &[u8]) -> Vec<u8> {
     result
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Counts full `@Metadata` decodes on the current test thread so `read_classes_from_zip`
+    /// can assert that a Kotlin class is decoded exactly once (#378).
+    pub static DECODE_METADATA_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn decode_metadata(raw: &RawKotlinMetadata) -> DecodedKotlinClassMeta {
+    #[cfg(test)]
+    DECODE_METADATA_CALLS.with(|c| c.set(c.get() + 1));
     let mut meta = DecodedKotlinClassMeta {
         is_file_facade: raw.kind == 2 || raw.kind == 5,
         ..Default::default()

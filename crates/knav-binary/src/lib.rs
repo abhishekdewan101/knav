@@ -1436,11 +1436,13 @@ fn index_jar_or_aar(path: &Path) -> Vec<BinaryClass> {
 }
 
 fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> Vec<BinaryClass> {
-    // Single pass over the archive: parse each class once, collect value-class underlyings
-    // (needed by overload scoring) and retain the parsed class for the indexing loop below.
-    // A separate pre-pass used to decompress + parse every class twice (#284 startup cost).
+    // Single pass over the archive: parse each class once, decode its Kotlin `@Metadata`
+    // once, and reuse both the parsed class and the decoded metadata below (#378).
+    // A separate pre-pass used to decompress + parse every class twice (#284), and the
+    // metadata itself used to be decoded twice (cheap value-class pass + full pass).
     let mut value_class_underlyings: FxHashMap<String, String> = FxHashMap::default();
-    let mut parsed_classes: Vec<ParsedClassFile> = Vec::new();
+    let mut parsed_classes: Vec<(ParsedClassFile, Option<kotlin_meta::DecodedKotlinClassMeta>)> =
+        Vec::new();
     let mut buf = Vec::with_capacity(4096);
     for i in 0..archive.len() {
         let Ok(mut entry) = archive.by_index(i) else {
@@ -1466,28 +1468,41 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
         let Some(parsed) = parse_class_file(&buf) else {
             continue;
         };
-        // Map value-class FQNs to their unboxed underlying Kotlin type so a parameter typed
-        // as `Duration` matches its erased JVM `long`/`J` slot during overload scoring.
-        if let Some(raw) = parsed.kotlin_metadata.as_ref() {
-            if let Some(underlying) = kotlin_meta::decode_value_class_underlying(raw) {
-                let fqn = parsed.internal_name.replace('/', ".").replace('$', ".");
-                value_class_underlyings.insert(fqn, underlying);
-            }
-        }
         // Keep public types AND Kotlin multi-file class parts (k=2, 4, 5) which are often package-private
         let is_kotlin_facade_part = parsed
             .kotlin_metadata
             .as_ref()
             .map_or(false, |m| matches!(m.kind, 2 | 4 | 5));
-        if (parsed.access_flags & ACC_PUBLIC) == 0 && !is_kotlin_facade_part {
+        let retained = (parsed.access_flags & ACC_PUBLIC) != 0 || is_kotlin_facade_part;
+        if !retained {
+            // Still collect value-class underlyings from package-private helpers, but do not
+            // pay for a full member decode of a class we are about to discard.
+            if let Some(raw) = parsed.kotlin_metadata.as_ref() {
+                if let Some(underlying) = kotlin_meta::decode_value_class_underlying(raw) {
+                    let fqn = parsed.internal_name.replace('/', ".").replace('$', ".");
+                    value_class_underlyings.insert(fqn, underlying);
+                }
+            }
             continue;
         }
-        parsed_classes.push(parsed);
+        // Decode exactly once: the unboxed underlying type needed by overload scoring is
+        // part of the same decoded metadata that the member loop consumes.
+        let kt_meta = parsed
+            .kotlin_metadata
+            .as_ref()
+            .map(kotlin_meta::decode_metadata);
+        // Map value-class FQNs to their unboxed underlying Kotlin type so a parameter typed
+        // as `Duration` matches its erased JVM `long`/`J` slot during overload scoring.
+        if let Some(underlying) = kt_meta.as_ref().and_then(|m| m.value_class_underlying.as_ref()) {
+            let fqn = parsed.internal_name.replace('/', ".").replace('$', ".");
+            value_class_underlyings.insert(fqn, underlying.clone());
+        }
+        parsed_classes.push((parsed, kt_meta));
     }
 
     let mut out = Vec::new();
 
-    for parsed in parsed_classes {
+    for (parsed, kt_meta) in parsed_classes {
         // Split package BEFORE converting `$` nested-class separators into `.`
         // so `androidx/compose/ui/Modifier$Companion` keeps package `androidx.compose.ui`!
         let (package, class_part) = match parsed.internal_name.rsplit_once('/') {
@@ -1505,10 +1520,6 @@ fn read_classes_from_zip<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -
             format!("{package}.{}", class_part.replace('$', "."))
         };
 
-        let kt_meta = parsed
-            .kotlin_metadata
-            .as_ref()
-            .map(kotlin_meta::decode_metadata);
 
         // Multi-file facade classes (k=4, e.g. `FlowKt`) only contain synthetic JVM forwarders without
         // Kotlin protobuf metadata; keep them as regular `Class` (for explicit Java `FlowKt.foo` calls)
@@ -5756,6 +5767,107 @@ mod source_and_stub_tests {
             d1: vec![d1],
             d2: strings.iter().map(|s| s.to_string()).collect(),
         }
+    }
+
+    /// Minimal public class file carrying a `@kotlin.Metadata` annotation with `meta`'s
+    /// `k`/`d1`/`d2` values, used to exercise the production class reader end-to-end.
+    fn class_with_metadata(internal_name: &str, meta: &classfile::RawKotlinMetadata) -> Vec<u8> {
+        fn utf8(s: &str) -> Vec<u8> {
+            let mut v = vec![1u8];
+            v.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            v.extend_from_slice(s.as_bytes());
+            v
+        }
+        fn class(name_idx: u16) -> Vec<u8> {
+            let mut v = vec![7u8];
+            v.extend_from_slice(&name_idx.to_be_bytes());
+            v
+        }
+        fn int(v: i32) -> Vec<u8> {
+            let mut out = vec![3u8];
+            out.extend_from_slice(&v.to_be_bytes());
+            out
+        }
+
+        let mut entries: Vec<Vec<u8>> = Vec::new();
+        let mut add = |e: Vec<u8>| -> u16 {
+            entries.push(e);
+            entries.len() as u16
+        };
+        let this_name = add(utf8(internal_name));
+        let this_class = add(class(this_name));
+        let super_name = add(utf8("java/lang/Object"));
+        let super_class = add(class(super_name));
+        let rva_name = add(utf8("RuntimeVisibleAnnotations"));
+        let meta_type = add(utf8("Lkotlin/Metadata;"));
+        let k_name = add(utf8("k"));
+        let k_value = add(int(meta.kind));
+        let d1_name = add(utf8("d1"));
+        let d1_values: Vec<u16> = meta.d1.iter().map(|s| add(utf8(s))).collect();
+        let d2_name = add(utf8("d2"));
+        let d2_values: Vec<u16> = meta.d2.iter().map(|s| add(utf8(s))).collect();
+
+        let mut ann = Vec::new();
+        ann.extend_from_slice(&1u16.to_be_bytes()); // num_annotations
+        ann.extend_from_slice(&meta_type.to_be_bytes());
+        ann.extend_from_slice(&3u16.to_be_bytes()); // num_element_value_pairs
+        ann.extend_from_slice(&k_name.to_be_bytes());
+        ann.push(b'I');
+        ann.extend_from_slice(&k_value.to_be_bytes());
+        for (name, values) in [(d1_name, &d1_values), (d2_name, &d2_values)] {
+            ann.extend_from_slice(&name.to_be_bytes());
+            ann.push(b'[');
+            ann.extend_from_slice(&(values.len() as u16).to_be_bytes());
+            for idx in values {
+                ann.push(b's');
+                ann.extend_from_slice(&idx.to_be_bytes());
+            }
+        }
+
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+        bytes.extend_from_slice(&0u16.to_be_bytes()); // minor
+        bytes.extend_from_slice(&52u16.to_be_bytes()); // major
+        bytes.extend_from_slice(&((entries.len() + 1) as u16).to_be_bytes());
+        for entry in &entries {
+            bytes.extend_from_slice(entry);
+        }
+        bytes.extend_from_slice(&0x0021u16.to_be_bytes()); // public | super
+        bytes.extend_from_slice(&this_class.to_be_bytes());
+        bytes.extend_from_slice(&super_class.to_be_bytes());
+        bytes.extend_from_slice(&[0; 6]); // interfaces, fields, methods
+        bytes.extend_from_slice(&1u16.to_be_bytes()); // attributes
+        bytes.extend_from_slice(&rva_name.to_be_bytes());
+        bytes.extend_from_slice(&(ann.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&ann);
+        bytes
+    }
+
+    #[test]
+    fn kotlin_metadata_is_decoded_once_per_class() {
+        // #378: `read_classes_from_zip` used to decode the same `@Metadata` twice
+        // (a cheap value-class pass, then a full member pass).
+        use std::io::{Cursor, Write};
+        let raw = raw_metadata(1, &[], &[]);
+        let class_bytes = class_with_metadata("com/example/Meta", &raw);
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            zip.start_file(
+                "com/example/Meta.class",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&class_bytes).unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        kotlin_meta::DECODE_METADATA_CALLS.with(|c| c.set(0));
+        let classes = read_classes_from_zip(&mut archive);
+        assert_eq!(classes.len(), 1);
+        kotlin_meta::DECODE_METADATA_CALLS.with(|c| {
+            assert_eq!(c.get(), 1, "@Metadata must be decoded exactly once")
+        });
     }
 
     fn type_with_class_name(class_name_idx: u64) -> Vec<u8> {
