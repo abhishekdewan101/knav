@@ -1004,6 +1004,225 @@ fun demo(other: Int) {
                 .collect::<Vec<_>>()
         );
     }
+    /// #452: `super@Label` / `super<T>@Label` must produce an occurrence (mirroring
+    /// `this@Label`) and keep the full label text in the qualifier chain.
+    #[test]
+    fn kotlin_super_labels_are_occurrences_and_chain_segments() {
+        let src = r#"package p
+open class Base
+class Outer : Base() {
+    fun f() {
+        super@Outer.ping()
+        super<Base>@Outer.pong()
+    }
+}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        for name in ["super@Outer", "super<Base>@Outer"] {
+            let occ: Vec<&IdentOccurrence> =
+                p.occurrences.iter().filter(|o| o.name == name).collect();
+            assert_eq!(occ.len(), 1, "expected exactly one {name}: {occ:?}");
+            assert_eq!(
+                &src[occ[0].span.start_byte as usize..occ[0].span.end_byte as usize],
+                "Outer",
+                "the span must cover only the label after @"
+            );
+            assert_eq!(occ[0].kind, OccKind::SimpleRef);
+        }
+        let chain = |name: &str| {
+            p.occurrences
+                .iter()
+                .find(|o| o.name == name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+                .qualifier_chain
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(chain("ping"), vec!["super@Outer"]);
+        assert_eq!(chain("pong"), vec!["super<Base>@Outer"]);
+    }
+
+    /// #452: the implicit `field` of a getter/setter is a local binding typed as the
+    /// property, so `field.size` and `field = value` resolve instead of dangling.
+    #[test]
+    fn kotlin_accessor_field_is_an_implicit_local() {
+        let src = r#"package p
+class A {
+    var size: Int = 0
+        get() = field
+        set(value) { field = value }
+}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        let fields: Vec<&LocalBinding> = p.locals.iter().filter(|l| l.name == "field").collect();
+        assert_eq!(
+            fields.len(),
+            2,
+            "getter and setter each bind `field`: {fields:?}"
+        );
+        for lb in &fields {
+            assert!(lb.is_implicit);
+            assert_eq!(lb.declared_type.as_deref(), Some("Int"));
+        }
+        for occ in p
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "field" && o.kind == OccKind::SimpleRef)
+        {
+            assert!(
+                fields
+                    .iter()
+                    .any(|lb| lb.scope_span.contains_byte(occ.span.start_byte)),
+                "`field` at {:?} has no binding in scope",
+                occ.span
+            );
+        }
+    }
+
+    /// #452: annotations on a `typealias` are walked like on every other declaration.
+    #[test]
+    fn kotlin_typealias_modifiers_are_walked() {
+        let src = "@Deprecated(\"old\") typealias Old = New\n";
+        let p = kotlin::parse_kotlin(src);
+        assert!(
+            p.occurrences
+                .iter()
+                .any(|o| o.name == "Deprecated" && o.kind == OccKind::AnnotationRef),
+            "missing AnnotationRef for the typealias annotation: {:?}",
+            p.occurrences
+                .iter()
+                .map(|o| (o.name.as_str(), o.kind))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// #453: a member call's own explicit type arguments must reach the chain hint.
+    #[test]
+    fn kotlin_member_call_type_arguments_reach_the_chain_hint() {
+        let src = r#"package p
+fun f() {
+    val x = repo.get<Item>()
+    val y = list.map<Int> { it }
+}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        for (name, expected) in [("x", "Item"), ("y", "Int")] {
+            let lb = p
+                .locals
+                .iter()
+                .find(|l| l.name == name)
+                .unwrap_or_else(|| panic!("missing local {name}"));
+            match lb.init_hint.as_ref() {
+                Some(InitExprHint::Chain { type_args, .. }) => {
+                    assert_eq!(type_args, &[expected.to_string()], "local {name}")
+                }
+                other => panic!("local {name} has no chain hint: {other:?}"),
+            }
+        }
+    }
+
+    /// #453: an untyped setter parameter takes the property's type, not the enclosing
+    /// function's return type.
+    #[test]
+    fn kotlin_local_setter_parameter_uses_property_type() {
+        let src = r#"package p
+fun f(): String {
+    var n: Int = 0
+    set(value) { field = value }
+    return ""
+}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        let value = p
+            .locals
+            .iter()
+            .find(|l| l.name == "value")
+            .expect("setter parameter");
+        assert_eq!(value.declared_type.as_deref(), Some("Int"));
+    }
+
+    /// #454: a function declared in an `init` block is scoped to that block, not class-wide.
+    #[test]
+    fn kotlin_init_block_declarations_have_their_own_scope() {
+        let src = r#"package p
+class A {
+    init { fun helper() {} }
+    fun other() { helper() }
+}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        let helper = p
+            .decls
+            .iter()
+            .find(|d| d.name == "helper")
+            .expect("local helper");
+        assert_ne!(
+            helper.fqn, "p.A.helper",
+            "helper must not be a class member"
+        );
+        let parent = helper
+            .parent_idx
+            .map(|i| (p.decls[i as usize].name.clone(), p.decls[i as usize].kind));
+        assert!(
+            !matches!(parent, Some((_, k)) if k.is_type()),
+            "helper must not be parented to the class: {parent:?}"
+        );
+    }
+
+    /// #454: `fun Foo.() {}` emits the receiver type and registers a dispatch scope.
+    #[test]
+    fn kotlin_anonymous_function_receiver_is_emitted_and_scoped() {
+        let src = "package p\nfun use() { val x = fun Foo.() { length } }\n";
+        let p = kotlin::parse_kotlin(src);
+        let foo: Vec<&IdentOccurrence> = p.occurrences.iter().filter(|o| o.name == "Foo").collect();
+        assert_eq!(
+            foo.len(),
+            1,
+            "receiver must be emitted exactly once: {foo:?}"
+        );
+        assert_eq!(foo[0].kind, OccKind::TypeRef);
+        assert!(
+            p.locals
+                .iter()
+                .any(|l| l.name == "$lambda_receiver" && l.declared_type.as_deref() == Some("Foo")),
+            "missing implicit receiver scope: {:?}",
+            p.locals
+        );
+    }
+
+    /// #454: an outermost `(Foo)` still yields the declared type and the TypeRef.
+    #[test]
+    fn kotlin_parenthesized_types_are_extracted() {
+        let src = r#"package p
+class C(x: (Baz)) {
+    val y: (Foo) = make()
+    fun g(): (Bar) = h()
+}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        let y = p.decls.iter().find(|d| d.name == "y").expect("property y");
+        assert_eq!(y.return_type.as_deref(), Some("Foo"));
+        let g = p.decls.iter().find(|d| d.name == "g").expect("function g");
+        assert_eq!(g.return_type.as_deref(), Some("Bar"));
+        let c = p.decls.iter().find(|d| d.name == "C").expect("class C");
+        assert_eq!(
+            c.params.first().and_then(|p| p.type_ref.as_deref()),
+            Some("Baz")
+        );
+        for name in ["Foo", "Bar", "Baz"] {
+            assert!(
+                p.occurrences
+                    .iter()
+                    .any(|o| o.name == name && o.kind == OccKind::TypeRef),
+                "missing TypeRef {name}: {:?}",
+                p.occurrences
+                    .iter()
+                    .map(|o| (o.name.as_str(), o.kind))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
 }
 
 #[cfg(test)]

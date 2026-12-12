@@ -307,7 +307,21 @@ impl<'a> KtCtx<'a> {
             "if_expression" => self.handle_if_expr(node, enclosing),
             "conjunction_expression" => self.handle_conjunction_expr(node, enclosing),
             "catch_block" => self.handle_catch_block(node, enclosing),
-            "setter" => self.handle_setter(node, enclosing),
+            "setter" => {
+                let prop_type = self.accessor_owner_property_type(node);
+                self.handle_setter(node, enclosing, prop_type.as_deref());
+            }
+            "getter" => {
+                // Accessors are siblings of their property in the CST (ASI), not children, so
+                // recover the owner property before binding the implicit `field`.
+                let prop_type = self.accessor_owner_property_type(node);
+                self.register_accessor_field(node, prop_type.as_deref());
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    self.walk_node(ch, enclosing);
+                }
+            }
+            "anonymous_initializer" => self.handle_anonymous_initializer(node, enclosing),
             "user_type" => self.handle_user_type(node, enclosing, OccKind::TypeRef),
             "annotation" => self.handle_annotation(node, enclosing),
             // `@file:JvmName("Utils")`: a file-level annotation has no owning declaration, but
@@ -355,6 +369,36 @@ impl<'a> KtCtx<'a> {
                     // edits and the completeness oracle all agree (#165).
                     let mut span = self.span(node);
                     let label_len = name.strip_prefix("this@").map_or(0, |l| l.len() as u32);
+                    if label_len > 0 && label_len <= span.end_byte - span.start_byte {
+                        span.start_byte = span.end_byte - label_len;
+                        span.start_col = span.end_col - label_len;
+                        span.start_line = span.end_line;
+                    }
+                    self.occurrences.push(IdentOccurrence {
+                        name: name.into(),
+                        span,
+                        kind: OccKind::SimpleRef,
+                        qualifier_chain: Vec::new().into(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                        qualifier_segment: false,
+                    });
+                } else {
+                    let mut cursor = node.walk();
+                    for child in node.children(&mut cursor) {
+                        self.walk_node(child, enclosing);
+                    }
+                }
+            }
+            "super_expression" => {
+                // Labeled `super@Outer` / `super<T>@Outer` (the `this@` mirror): emit one
+                // occurrence named with the full normalized text and span only the label.
+                let raw = self.text(node).trim();
+                if raw.contains('@') {
+                    let name = raw.replace(char::is_whitespace, "");
+                    let mut span = self.span(node);
+                    let label_len = name.rsplit('@').next().map_or(0, |l| l.len() as u32);
                     if label_len > 0 && label_len <= span.end_byte - span.start_byte {
                         span.start_byte = span.end_byte - label_len;
                         span.start_col = span.end_col - label_len;
@@ -865,6 +909,37 @@ impl<'a> KtCtx<'a> {
         }
     }
 
+    /// An `init { ... }` block is a lexical scope of its own: declarations inside it (local
+    /// functions in particular) must not become class members. A synthetic function-like
+    /// declaration gives the block a scope the resolver does not treat as a member scope,
+    /// while its parent chain still reaches the class for `this`/member lookup.
+    fn handle_anonymous_initializer(&mut self, node: Node, enclosing: Option<u32>) {
+        let full_span = self.span(node);
+        let decl_idx = self.decls.len() as u32;
+        self.decls.push(DeclSummary {
+            name: "$init".to_string(),
+            fqn: self.make_fqn(enclosing, "$init"),
+            kind: DeclKind::Function,
+            visibility: Visibility::Private,
+            modifiers: DeclModifiers::default(),
+            parent_idx: enclosing,
+            receiver_type: None,
+            type_params: Vec::new(),
+            type_param_spans: Vec::new(),
+            params: Vec::new(),
+            return_type: None,
+            init_hint: None,
+            supertypes: Vec::new(),
+            doc: None,
+            name_span: full_span,
+            full_span,
+        });
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            self.walk_node(ch, Some(decl_idx));
+        }
+    }
+
     fn handle_type_alias(&mut self, node: Node, enclosing: Option<u32>) {
         let (vis, mods) = self.extract_modifiers(node);
         let doc = self.extract_kdoc(node);
@@ -921,6 +996,7 @@ impl<'a> KtCtx<'a> {
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             match ch.kind() {
+                "modifiers" => self.walk_modifiers_annotations(ch, Some(decl_idx), self.span(node)),
                 "type_parameters" | "type_constraints" => {
                     self.walk_type_params_bounds(ch, Some(decl_idx));
                 }
@@ -1047,9 +1123,10 @@ impl<'a> KtCtx<'a> {
                     self.extract_fn_params(child, &mut params);
                 }
                 "user_type" | "nullable_type" | "function_type" | "not_nullable_type"
+                | "parenthesized_type"
                     if seen_params && return_type.is_none() =>
                 {
-                    return_type = Some(clean_type_text(self.text(child)));
+                    return_type = Some(self.declared_type_text(child));
                 }
                 "function_body" => body_node = Some(child),
                 _ => {}
@@ -1152,7 +1229,7 @@ impl<'a> KtCtx<'a> {
                     self.walk_type_params_bounds(child, Some(decl_idx));
                 }
                 "receiver_type" | "user_type" | "nullable_type" | "function_type"
-                | "not_nullable_type" => {
+                | "not_nullable_type" | "parenthesized_type" => {
                     self.walk_node(child, Some(decl_idx));
                 }
                 "function_value_parameters" => {
@@ -1437,7 +1514,10 @@ impl<'a> KtCtx<'a> {
                 });
             }
             // Walk type refs and initializer expressions
-            let local_decl_type = var_decls.first().and_then(|(_, t)| t.clone());
+            let local_decl_type = var_decls
+                .first()
+                .and_then(|(_, t)| t.clone())
+                .or_else(|| inferred_type.clone());
             let init_id = init_node.map(|n| n.id());
             let mut c = node.walk();
             for ch in node.children(&mut c) {
@@ -1556,6 +1636,83 @@ impl<'a> KtCtx<'a> {
             is_mutable: false,
             allowed_spans: Vec::new(),
         });
+    }
+
+    /// Bind the implicit `field` identifier inside a getter/setter to the property's type, so
+    /// `field.size` / `field = value` resolve to a local instead of an unrelated symbol.
+    fn register_accessor_field(&mut self, accessor: Node, prop_type: Option<&str>) {
+        let scope_span = self.span(accessor);
+        self.locals.push(LocalBinding {
+            name: "field".to_string(),
+            decl_span: scope_span,
+            scope_span,
+            visible_from_byte: scope_span.start_byte,
+            declared_type: prop_type.map(str::to_string),
+            init_hint: None,
+            is_param: false,
+            is_implicit: true,
+            is_mutable: true,
+            allowed_spans: Vec::new(),
+        });
+    }
+
+    /// Type of the property owning a getter/setter, whether the accessor is a child of the
+    /// `property_declaration` or a following sibling (the grammar allows both via ASI).
+    fn accessor_owner_property_type(&self, node: Node) -> Option<String> {
+        if let Some(parent) = node.parent() {
+            if parent.kind() == "property_declaration" {
+                return self.property_type_from_node(parent);
+            }
+        }
+        let mut cur = node.prev_sibling();
+        while let Some(p) = cur {
+            match p.kind() {
+                ";" | "line_comment" | "multiline_comment" | "getter" | "setter" => {
+                    cur = p.prev_sibling();
+                }
+                "property_declaration" => return self.property_type_from_node(p),
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn property_type_from_node(&self, node: Node) -> Option<String> {
+        let mut init_node = None;
+        let mut seen_eq_or_by = false;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "variable_declaration" => {
+                    if let Some((_, Some(t))) = self.extract_var_decl(ch) {
+                        return Some(t);
+                    }
+                }
+                "multi_variable_declaration" => {
+                    let mut mc = ch.walk();
+                    for sub in ch.children(&mut mc) {
+                        if sub.kind() == "variable_declaration" {
+                            if let Some((_, Some(t))) = self.extract_var_decl(sub) {
+                                return Some(t);
+                            }
+                        }
+                    }
+                }
+                "getter" | "setter" => {}
+                "=" | "by" => seen_eq_or_by = true,
+                "property_delegate" if init_node.is_none() => init_node = Some(ch),
+                _ if seen_eq_or_by && init_node.is_none() && is_code_node(ch) => {
+                    init_node = Some(ch)
+                }
+                _ => {}
+            }
+        }
+        let n = init_node?;
+        self.infer_simple_expr_type(n)
+            .or_else(|| match self.extract_init_hint(n) {
+                Some(InitExprHint::KnownType(t)) => Some(t),
+                _ => None,
+            })
     }
 
     fn handle_for_statement(&mut self, node: Node, enclosing: Option<u32>) {
@@ -2092,8 +2249,9 @@ impl<'a> KtCtx<'a> {
         }
     }
 
-    fn handle_setter(&mut self, node: Node, enclosing: Option<u32>) {
+    fn handle_setter(&mut self, node: Node, enclosing: Option<u32>, prop_type: Option<&str>) {
         let scope_span = self.span(node);
+        self.register_accessor_field(node, prop_type);
         let mut param_node = None;
         let mut param_type = None;
         let mut c = node.walk();
@@ -2104,9 +2262,10 @@ impl<'a> KtCtx<'a> {
                     match sub.kind() {
                         "simple_identifier" if param_node.is_none() => param_node = Some(sub),
                         "user_type" | "nullable_type" | "function_type" | "not_nullable_type"
+                        | "parenthesized_type"
                             if param_type.is_none() =>
                         {
-                            param_type = Some(clean_type_text(self.text(sub)));
+                            param_type = Some(self.declared_type_text(sub));
                         }
                         _ => {}
                     }
@@ -2121,9 +2280,11 @@ impl<'a> KtCtx<'a> {
                 decl_span: pspan,
                 scope_span,
                 visible_from_byte: pspan.end_byte,
-                declared_type: param_type.or_else(|| {
-                    enclosing.and_then(|e| self.decls.get(e as usize)?.return_type.clone())
-                }),
+                declared_type: param_type
+                    .or_else(|| prop_type.map(str::to_string))
+                    .or_else(|| {
+                        enclosing.and_then(|e| self.decls.get(e as usize)?.return_type.clone())
+                    }),
                 init_hint: None,
                 is_param: true,
                 is_implicit: false,
@@ -2550,10 +2711,67 @@ impl<'a> KtCtx<'a> {
     fn handle_anonymous_function(&mut self, node: Node, enclosing: Option<u32>) {
         let scope_span = self.span(node);
         let mut params = Vec::new();
+        let mut receiver_nodes: Vec<Node> = Vec::new();
+        let mut seen_params = false;
         let mut c = node.walk();
         for ch in node.children(&mut c) {
-            if ch.kind() == "function_value_parameters" {
-                self.extract_fn_params(ch, &mut params);
+            match ch.kind() {
+                "function_value_parameters" => {
+                    seen_params = true;
+                    self.extract_fn_params(ch, &mut params);
+                }
+                "type_identifier" | "user_type" | "nullable_type" | "not_nullable_type"
+                | "parenthesized_type" | "function_type" | "type_arguments"
+                    if !seen_params =>
+                {
+                    receiver_nodes.push(ch);
+                }
+                _ => {}
+            }
+        }
+
+        // `fun Foo.() { ... }`: the receiver before the parameters is an extension receiver.
+        // Emit its type occurrence and register the implicit dispatch scope (mirrors
+        // `register_lambda_receiver`, so `length` inside `fun String.() {}` sees String).
+        if !receiver_nodes.is_empty() {
+            let start = receiver_nodes[0].start_byte();
+            let end = receiver_nodes
+                .iter()
+                .map(|n| n.end_byte())
+                .max()
+                .unwrap_or(start);
+            let recv_text = std::str::from_utf8(&self.bytes[start..end])
+                .map(clean_type_text)
+                .unwrap_or_default();
+            if !recv_text.is_empty() {
+                self.register_lambda_receiver(node, &recv_text);
+            }
+            let mut prefix: Vec<String> = Vec::new();
+            let mut seen_type_segment = false;
+            for rn in &receiver_nodes {
+                match rn.kind() {
+                    "type_identifier" => {
+                        let name = self.text(*rn).to_string();
+                        let is_type_like = name.chars().next().is_some_and(|c| c.is_uppercase());
+                        let qualifier_segment = !seen_type_segment && !is_type_like;
+                        if is_type_like {
+                            seen_type_segment = true;
+                        }
+                        self.occurrences.push(IdentOccurrence {
+                            name: name.clone().into(),
+                            span: self.span(*rn),
+                            kind: OccKind::TypeRef,
+                            qualifier_chain: prefix.clone().into(),
+                            enclosing_decl: enclosing,
+                            arg_count: None,
+                            callee_hint: None,
+                            qualifier_segment,
+                        });
+                        prefix.push(name);
+                    }
+                    "user_type" => self.handle_user_type(*rn, enclosing, OccKind::TypeRef),
+                    _ => self.walk_node(*rn, enclosing),
+                }
             }
         }
 
@@ -2587,6 +2805,9 @@ impl<'a> KtCtx<'a> {
         // Parameter types/default values, the optional return type and the body.
         let mut c = node.walk();
         for ch in node.children(&mut c) {
+            if receiver_nodes.iter().any(|r| r.id() == ch.id()) {
+                continue;
+            }
             match ch.kind() {
                 "function_value_parameters" => self.walk_fn_params_refs(ch, enclosing),
                 _ if is_code_node(ch) => self.walk_node(ch, enclosing),
@@ -3207,9 +3428,10 @@ impl<'a> KtCtx<'a> {
                         }
                         "simple_identifier" if pname_node.is_none() => pname_node = Some(sub),
                         "user_type" | "nullable_type" | "function_type" | "not_nullable_type"
+                        | "parenthesized_type"
                             if ptype.is_none() =>
                         {
-                            ptype = Some(clean_type_text(self.text(sub)));
+                            ptype = Some(self.declared_type_text(sub));
                         }
                         "=" => has_default = true,
                         _ => {}
@@ -3246,7 +3468,8 @@ impl<'a> KtCtx<'a> {
                         "modifiers" => {
                             self.walk_modifiers_annotations(sub, enclosing, self.span(ch))
                         }
-                        "user_type" | "nullable_type" | "function_type" | "not_nullable_type" => {
+                        "user_type" | "nullable_type" | "function_type" | "not_nullable_type"
+                        | "parenthesized_type" => {
                             self.walk_node(sub, enclosing);
                         }
                         "=" => seen_eq = true,
@@ -3333,9 +3556,10 @@ impl<'a> KtCtx<'a> {
                 "parameter" => self.collect_param_fields(sub, pname_node, ptype, has_default),
                 "simple_identifier" if pname_node.is_none() => *pname_node = Some(sub),
                 "user_type" | "nullable_type" | "function_type" | "not_nullable_type"
+                | "parenthesized_type"
                     if ptype.is_none() =>
                 {
-                    *ptype = Some(clean_type_text(self.text(sub)));
+                    *ptype = Some(self.declared_type_text(sub));
                 }
                 "=" => *has_default = true,
                 _ => {}
@@ -3372,6 +3596,23 @@ impl<'a> KtCtx<'a> {
         }
     }
 
+    /// Declared type text for a type node, unwrapping an outermost `parenthesized_type`
+    /// (`val x: (Foo)` -> `Foo`) while leaving nested shapes intact.
+    fn declared_type_text(&self, node: Node) -> String {
+        let mut n = node;
+        loop {
+            if n.kind() != "parenthesized_type" {
+                break;
+            }
+            let mut c = n.walk();
+            let Some(inner) = n.children(&mut c).find(|ch| is_code_node(*ch)) else {
+                break;
+            };
+            n = inner;
+        }
+        clean_type_text(self.text(n))
+    }
+
     fn extract_var_decl<'b>(&self, node: Node<'b>) -> Option<(Node<'b>, Option<String>)> {
         let mut name_node = None;
         let mut ty = None;
@@ -3380,9 +3621,10 @@ impl<'a> KtCtx<'a> {
             match ch.kind() {
                 "simple_identifier" if name_node.is_none() => name_node = Some(ch),
                 "user_type" | "nullable_type" | "function_type" | "not_nullable_type"
+                | "parenthesized_type"
                     if ty.is_none() =>
                 {
-                    ty = Some(clean_type_text(self.text(ch)));
+                    ty = Some(self.declared_type_text(ch));
                 }
                 _ => {}
             }
@@ -3397,9 +3639,8 @@ impl<'a> KtCtx<'a> {
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             match ch.kind() {
-                "user_type" | "nullable_type" | "function_type" | "not_nullable_type" => {
-                    self.walk_node(ch, enclosing)
-                }
+                "user_type" | "nullable_type" | "function_type" | "not_nullable_type"
+                | "parenthesized_type" => self.walk_node(ch, enclosing),
                 "variable_declaration" => self.walk_var_decl_types(ch, enclosing),
                 _ => {}
             }
@@ -3422,7 +3663,7 @@ impl<'a> KtCtx<'a> {
             }
             "super_expression" => {
                 let raw = self.text(node).trim();
-                if raw.contains('<') {
+                if raw.contains('@') || raw.contains('<') {
                     Some(vec![raw.replace(char::is_whitespace, "")])
                 } else {
                     Some(vec!["super".to_string()])
@@ -3781,13 +4022,20 @@ impl<'a> KtCtx<'a> {
                 lhs.map(|l| self.root_call_type_args(l)).unwrap_or_default()
             }
             "call_expression" => {
+                // Recurse into the callee first: the ROOT call is the leftmost one, so
+                // `makeList<Item>().first<Other>()` keeps `<Item>`.
                 let mut c = node.walk();
                 let first = node.children(&mut c).find(|ch| is_code_node(*ch));
                 if let Some(f) = first {
                     if matches!(f.kind(), "navigation_expression" | "call_expression") {
-                        return self.root_call_type_args(f);
+                        let root = self.root_call_type_args(f);
+                        if !root.is_empty() {
+                            return root;
+                        }
                     }
                 }
+                // Then scan THIS call's own suffix: `repo.get<Item>()` has the type
+                // arguments on the outer call, not on the navigation callee (#453).
                 let mut c = node.walk();
                 for ch in node.children(&mut c) {
                     if ch.kind() == "call_suffix" {

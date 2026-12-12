@@ -134,7 +134,10 @@ struct WorkspaceFileCacheRef<'a> {
 // v37: Gradle `.kts` build scripts are admitted as workspace files (#135).
 // v43: `ArgTypeHint::Lambda` also records whether the lambda is the call's syntactically
 //      trailing lambda, so overload scoring never re-reads the caller source (#381).
-const WORKSPACE_CACHE_VERSION: u32 = 43;
+// v44: `super@Label` occurrences, implicit accessor `field` bindings, typealias modifiers,
+//      init-block scopes, anonymous-function receivers, member-call type arguments and
+//      parenthesized type extraction (#452, #453, #454).
+const WORKSPACE_CACHE_VERSION: u32 = 44;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.
