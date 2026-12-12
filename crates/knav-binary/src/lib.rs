@@ -8,7 +8,7 @@ use classfile::{
     parse_method_descriptor, ParsedClassFile,
 };
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
@@ -667,47 +667,52 @@ impl BinaryIndex {
             let _ = std::fs::create_dir_all(d);
         }
 
-        // First pass: prepare every archive exactly once. A warm per-JAR cache is
-        // deserialized here and the resulting classes are carried into the indexing pass
-        // below; a cold archive is parsed into intermediate class entries here and only
-        // finalized after the workspace-wide value-class map is known. This keeps the
-        // cross-JAR value-class sharing from #378 without reading or parsing each JAR
-        // twice (#381).
-        let prepared: Vec<PreparedJar> = jars
+        // First pass: prepare and finalize each archive against its own value-class map.
+        // Parsed entries are dropped as soon as their archive is finalized, so the cold
+        // peak never holds every archive's intermediate entries at once. A warm per-JAR
+        // cache is deserialized exactly once here and carried into the reconciliation pass.
+        let locally_finalized: Vec<FinalizedJar> = jars
             .par_iter()
             .map(|(jar_path, sources_jar)| {
-                prepare_jar(jar_path, sources_jar.as_ref(), jar_cache_dir.as_deref())
+                finalize_jar_locally(jar_path, sources_jar.as_ref(), jar_cache_dir.as_deref())
             })
             .collect();
 
-        let value_classes = collect_prepared_underlyings(&prepared);
+        // Workspace-wide value-class map: one archive may declare a value class another
+        // archive scores against, so an archive-local map is not enough (#378).
+        let value_classes = collect_finalized_underlyings(&locally_finalized);
         let value_classes_fingerprint = value_classes_fingerprint(&value_classes);
 
-        let per_jar: Vec<(u32, Vec<BinaryClass>)> = prepared
+        // Reconciliation pass: reuse every archive whose local map yields the same
+        // overload scores as the workspace map. Only archives that actually consult a
+        // differing value class (or a stale cache) are indexed once more, so the common
+        // path still reads and parses each archive exactly once (#381, #406).
+        let finalized: Vec<FinalizedJar> = locally_finalized
             .into_par_iter()
             .enumerate()
-            .map(|(jid, prepared)| {
+            .map(|(jid, jar)| {
                 let (jar_path, sources_jar) = &jars[jid];
-                let classes = finish_prepared_jar(
-                    prepared,
+                reconcile_jar(
+                    jar,
                     jar_path,
                     sources_jar.as_ref(),
                     &value_classes,
                     value_classes_fingerprint,
-                );
-                (jid as u32, classes)
+                )
             })
             .collect();
 
-        let total_est: usize = per_jar.iter().map(|(_, v)| v.len()).sum::<usize>() + 64;
-        let mut all_classes: Vec<BinaryClass> = Vec::with_capacity(total_est);
-        for (jid, mut classes) in per_jar {
-            for cls in &mut classes {
-                cls.jar_id = jid;
+        let builtins = builtin_kotlin_classes();
+        let total: usize = finalized.iter().map(|j| j.classes.len()).sum::<usize>()
+            + builtins.len();
+        let mut all_classes: Vec<BinaryClass> = Vec::with_capacity(total);
+        for (jid, mut jar) in finalized.into_iter().enumerate() {
+            for cls in &mut jar.classes {
+                cls.jar_id = jid as u32;
             }
-            all_classes.extend(classes);
+            all_classes.extend(jar.classes);
         }
-        all_classes.extend(builtin_kotlin_classes());
+        all_classes.extend(builtins);
 
         let mut idx = Self {
             jars: jars.to_vec(),
@@ -1587,21 +1592,187 @@ fn prepare_jar(
     }
 }
 
-/// Value-class underlyings contributed by the cached/parsed state of every archive.
-fn collect_prepared_underlyings(prepared: &[PreparedJar]) -> FxHashMap<String, String> {
-    let mut map = FxHashMap::default();
-    for p in prepared {
-        match p {
-            PreparedJar::Empty => {}
-            PreparedJar::Cached { underlyings, .. } => {
-                map.extend(underlyings.iter().map(|(k, v)| (k.clone(), v.clone())));
-            }
-            PreparedJar::Parsed { underlyings, .. } => {
-                map.extend(underlyings.iter().map(|(k, v)| (k.clone(), v.clone())));
+/// A JAR/AAR after its first finalization pass, before the workspace-wide value-class map
+/// is fully reconciled.
+struct FinalizedJar {
+    classes: Vec<BinaryClass>,
+    underlyings: FxHashMap<String, String>,
+    /// Value-class keys consulted while locally finalizing this archive.
+    looked_up: FxHashSet<String>,
+    stamp: Option<JarStamp>,
+    cache_file: Option<PathBuf>,
+    /// Set when `classes` came from the warm per-JAR cache: the value-class fingerprint
+    /// they were indexed with.
+    cached_fingerprint: Option<u64>,
+}
+
+/// Prepare and finalize one archive against its own value-class map, dropping the parsed
+/// entries immediately so they never accumulate across archives.
+fn finalize_jar_locally(
+    jar_path: &Path,
+    sources_jar: Option<&PathBuf>,
+    jar_cache_dir: Option<&Path>,
+) -> FinalizedJar {
+    match prepare_jar(jar_path, sources_jar, jar_cache_dir) {
+        PreparedJar::Empty => FinalizedJar {
+            classes: Vec::new(),
+            underlyings: FxHashMap::default(),
+            looked_up: FxHashSet::default(),
+            stamp: None,
+            cache_file: None,
+            cached_fingerprint: None,
+        },
+        PreparedJar::Cached {
+            classes,
+            underlyings,
+            stamp,
+            cache_file,
+            value_classes_fingerprint,
+        } => FinalizedJar {
+            classes,
+            underlyings,
+            looked_up: FxHashSet::default(),
+            stamp: Some(stamp),
+            cache_file,
+            cached_fingerprint: Some(value_classes_fingerprint),
+        },
+        PreparedJar::Parsed {
+            stamp,
+            cache_file,
+            underlyings,
+            entries,
+        } => {
+            // `None` uses the archive-local map, which already knows every value class
+            // this archive declares.
+            let (classes, looked_up) = finalize_classes_recording(entries, &underlyings, None);
+            FinalizedJar {
+                classes,
+                underlyings,
+                looked_up,
+                stamp: Some(stamp),
+                cache_file,
+                cached_fingerprint: None,
             }
         }
     }
+}
+
+/// Value-class underlyings contributed by every archive.
+fn collect_finalized_underlyings(finalized: &[FinalizedJar]) -> FxHashMap<String, String> {
+    let mut map = FxHashMap::default();
+    for jar in finalized {
+        map.extend(jar.underlyings.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
     map
+}
+
+/// Second finalization pass: keep an archive's classes when its first pass produced the
+/// same overload scores as the workspace map, otherwise index it once more.
+fn reconcile_jar(
+    mut jar: FinalizedJar,
+    jar_path: &Path,
+    sources_jar: Option<&PathBuf>,
+    value_classes: &FxHashMap<String, String>,
+    value_classes_fingerprint: u64,
+) -> FinalizedJar {
+    match jar.cached_fingerprint {
+        Some(cached) => {
+            if cached != value_classes_fingerprint {
+                if let Some(stamp) = jar.stamp {
+                    // Reconstruct the warm state so the shared finalizer decides whether
+                    // to reuse or re-index, and writes the reconciled cache entry.
+                    let prepared = PreparedJar::Cached {
+                        classes: std::mem::take(&mut jar.classes),
+                        underlyings: std::mem::take(&mut jar.underlyings),
+                        stamp,
+                        cache_file: jar.cache_file.clone(),
+                        value_classes_fingerprint: cached,
+                    };
+                    jar.classes = finish_prepared_jar(
+                        prepared,
+                        jar_path,
+                        sources_jar,
+                        value_classes,
+                        value_classes_fingerprint,
+                    );
+                }
+            }
+        }
+        None => {
+            if value_classes_equivalent(&jar.looked_up, &jar.underlyings, value_classes) {
+                // Same scores as the workspace map, so the local finalization is valid and
+                // can be cached under the workspace fingerprint.
+                if let (Some(stamp), Some(cache_file)) = (jar.stamp, jar.cache_file.as_ref()) {
+                    write_cached_jar(
+                        cache_file,
+                        jar_path,
+                        stamp,
+                        sources_jar,
+                        &jar.underlyings,
+                        &jar.classes,
+                        value_classes_fingerprint,
+                    );
+                }
+            } else {
+                // The archive was readable during the first pass, so its stale classes
+                // can be released before re-indexing; keeping them alive would add a
+                // whole archive to the peak for no benefit.
+                jar.classes = Vec::new();
+                match parse_jar_or_aar(jar_path) {
+                    Some((underlyings, entries)) => {
+                        let classes =
+                            finalize_classes(entries, &underlyings, Some(value_classes));
+                        if let (Some(stamp), Some(cache_file)) =
+                            (jar.stamp, jar.cache_file.as_ref())
+                        {
+                            write_cached_jar(
+                                cache_file,
+                                jar_path,
+                                stamp,
+                                sources_jar,
+                                &underlyings,
+                                &classes,
+                                value_classes_fingerprint,
+                            );
+                        }
+                        jar.classes = classes;
+                        jar.underlyings = underlyings;
+                    }
+                    // The archive disappeared mid-build: serve the last cache entry rather
+                    // than dropping the archive's classes from the index.
+                    None => {
+                        if let (Some(stamp), Some(cache_file)) =
+                            (jar.stamp, jar.cache_file.as_ref())
+                        {
+                            if let Some(cached) = read_cached_jar(
+                                cache_file,
+                                jar_path,
+                                sources_jar,
+                                stamp,
+                            ) {
+                                jar.classes = cached.classes;
+                                jar.underlyings = cached.underlyings;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    jar
+}
+
+/// Whether the keys this archive consulted during local finalization resolve identically
+/// in the workspace-wide map. Every chain step is recorded, so an equal lookup for each
+/// recorded key means the local and workspace maps produce the same overload scores.
+fn value_classes_equivalent(
+    looked_up: &FxHashSet<String>,
+    local: &FxHashMap<String, String>,
+    global: &FxHashMap<String, String>,
+) -> bool {
+    looked_up
+        .iter()
+        .all(|key| local.get(key.as_str()) == global.get(key.as_str()))
 }
 
 /// Stable fingerprint of the assembled workspace value-class map, independent of hash-map
@@ -1864,7 +2035,19 @@ fn finalize_classes(
     value_class_underlyings: &FxHashMap<String, String>,
     shared_value_classes: Option<&FxHashMap<String, String>>,
 ) -> Vec<BinaryClass> {
+    finalize_classes_recording(parsed_classes, value_class_underlyings, shared_value_classes).0
+}
+
+/// Like [`finalize_classes`], but also returns every value-class key the overload scorer
+/// consulted (including misses), so a later pass can tell whether a different
+/// workspace-wide map would change any score.
+fn finalize_classes_recording(
+    parsed_classes: Vec<ParsedClassEntry>,
+    value_class_underlyings: &FxHashMap<String, String>,
+    shared_value_classes: Option<&FxHashMap<String, String>>,
+) -> (Vec<BinaryClass>, FxHashSet<String>) {
     let mut out = Vec::new();
+    let mut looked_up: FxHashSet<String> = FxHashSet::default();
     let value_classes = shared_value_classes.unwrap_or(value_class_underlyings);
 
     for (parsed, kt_meta) in parsed_classes {
@@ -2031,6 +2214,7 @@ fn finalize_classes(
                             user_jvm_params,
                             used_kt_funcs.contains(&fi),
                             value_classes,
+                            &mut looked_up,
                         );
                         (a, b, c, d, e, fi)
                     })
@@ -2422,7 +2606,7 @@ fn finalize_classes(
     // classes back to the parallel collector, keeping the cold-index peak footprint low.
     intern_member_strings(&mut out);
 
-    out
+    (out, looked_up)
 }
 
 /// Deduplicate `BinaryMember` strings via reference-counted interning.
@@ -2605,12 +2789,16 @@ fn kotlin_recv_matches_jvm_param(
     kt_recv: &str,
     jvm_param: &str,
     value_classes: &FxHashMap<String, String>,
+    looked_up: &mut FxHashSet<String>,
 ) -> bool {
     if kotlin_recv_matches_jvm_param_direct(kt_recv, jvm_param) {
         return true;
     }
     let mut cur = erased_full_name(kt_recv);
     for _ in 0..8 {
+        // Record every key the scorer consults (hit or miss) so a later pass can tell
+        // whether a different workspace-wide map would change the result.
+        looked_up.insert(cur.to_string());
         let Some(underlying) = value_classes.get(cur) else {
             break;
         };
@@ -2667,8 +2855,9 @@ fn kotlin_param_matches_jvm_param(
     kt_ty: &str,
     jvm_param: &str,
     value_classes: &FxHashMap<String, String>,
+    looked_up: &mut FxHashSet<String>,
 ) -> bool {
-    if kotlin_recv_matches_jvm_param(kt_ty, jvm_param, value_classes) {
+    if kotlin_recv_matches_jvm_param(kt_ty, jvm_param, value_classes, looked_up) {
         return true;
     }
     // Function / extension-lambda types erase to `kotlin.jvm.functions.FunctionN` on JVM
@@ -2696,6 +2885,7 @@ fn kotlin_overload_score_with(
     user_jvm_params: usize,
     already_used: bool,
     value_classes: &FxHashMap<String, String>,
+    looked_up: &mut FxHashSet<String>,
 ) -> (u8, usize, u8, usize, u8) {
     let jvm_signature_rank: u8 = match (f.jvm_name.as_deref(), f.jvm_desc.as_deref()) {
         // Explicit signature that matches the JVM method exactly (including @JvmName).
@@ -2718,7 +2908,7 @@ fn kotlin_overload_score_with(
     let arity_diff = expected_jvm.abs_diff(user_jvm_params);
     let recv_rank: u8 = match (&f.receiver_type, jvm_params.first()) {
         (Some(rt), Some(fp)) => {
-            if kotlin_recv_matches_jvm_param(rt, fp, value_classes) {
+            if kotlin_recv_matches_jvm_param(rt, fp, value_classes, looked_up) {
                 0
             } else if is_single_type_param(erased_simple_name(rt)) {
                 1
@@ -2742,7 +2932,9 @@ fn kotlin_overload_score_with(
             }
             kp.ty
                 .as_deref()
-                .map_or(false, |kt| !kotlin_param_matches_jvm_param(kt, jp, value_classes))
+                .map_or(false, |kt| {
+                    !kotlin_param_matches_jvm_param(kt, jp, value_classes, looked_up)
+                })
         })
         .count();
     (
@@ -2771,6 +2963,7 @@ fn kotlin_overload_score(
         user_jvm_params,
         already_used,
         &FxHashMap::default(),
+        &mut FxHashSet::default(),
     )
 }
 
@@ -5926,26 +6119,31 @@ mod tests {
         value_classes.insert("kotlin.time.Duration".to_string(), "kotlin.Long".to_string());
         value_classes.insert("kotlin.UInt".to_string(), "kotlin.Int".to_string());
 
+        let mut looked_up = FxHashSet::default();
         assert!(kotlin_param_matches_jvm_param(
             "kotlin.time.Duration",
             "Long",
-            &value_classes
+            &value_classes,
+            &mut looked_up
         ));
         assert!(kotlin_param_matches_jvm_param(
             "kotlin.UInt",
             "Int",
-            &value_classes
+            &value_classes,
+            &mut looked_up
         ));
         assert!(!kotlin_param_matches_jvm_param(
             "kotlin.time.Duration",
             "String",
-            &value_classes
+            &value_classes,
+            &mut looked_up
         ));
         assert!(
             !kotlin_param_matches_jvm_param(
                 "kotlin.time.Duration",
                 "Long",
-                &FxHashMap::default()
+                &FxHashMap::default(),
+                &mut looked_up
             ),
             "unboxing must be driven by decoded value-class metadata"
         );
@@ -5966,6 +6164,7 @@ mod tests {
             2,
             false,
             &value_classes,
+            &mut looked_up,
         );
         let boxed = kotlin_overload_score_with(
             &plus,
@@ -5975,10 +6174,32 @@ mod tests {
             2,
             false,
             &FxHashMap::default(),
+            &mut looked_up,
         );
         assert_eq!(unboxed.3, 0);
         assert_eq!(boxed.3, 1);
         assert!(unboxed < boxed);
+    }
+
+    #[test]
+    fn value_class_reconciliation_only_checks_consulted_keys() {
+        let mut local = FxHashMap::default();
+        local.insert("com.example.Dp".to_string(), "Float".to_string());
+        let mut global = local.clone();
+        global.insert("com.example.Unused".to_string(), "Int".to_string());
+
+        let mut looked_up = FxHashSet::default();
+        looked_up.insert("com.example.Dp".to_string());
+        assert!(
+            value_classes_equivalent(&looked_up, &local, &global),
+            "a value class this archive never consults must not force a re-index"
+        );
+
+        looked_up.insert("com.example.Unused".to_string());
+        assert!(
+            !value_classes_equivalent(&looked_up, &local, &global),
+            "a consulted key that resolves differently must force a re-index"
+        );
     }
 }
 
