@@ -2665,11 +2665,26 @@ fn extract_from_sources_jar(
         .read_to_string(&mut content)
         .ok()?;
 
-    // Namespace extracted source files by a hash of `sjar` so dependency upgrades never collide
+    // Namespace extracted source files by a hash of `sjar` plus its current stamp, so a
+    // sources JAR replaced in place (mavenLocal/SNAPSHOT) refreshes instead of staying stale.
     let mut h = Sha256::new();
     h.update(sjar.to_string_lossy().as_bytes());
     let jar_hash = format!("{:x}", h.finalize());
-    let out_dir = cache_dir.join("sources").join(&jar_hash[..12]);
+    let (len, mtime_nanos) = std::fs::metadata(sjar)
+        .ok()
+        .map(|m| {
+            let nanos = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0);
+            (m.len(), nanos)
+        })
+        .unwrap_or((0, 0));
+    let out_dir = cache_dir
+        .join("sources")
+        .join(format!("{}-{len:x}-{mtime_nanos:x}", &jar_hash[..12]));
     let out_path = out_dir.join(&safe_rel);
     if let Some(parent) = out_path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -5675,6 +5690,32 @@ mod source_and_stub_tests {
             typealiases: Vec::new(),
             jar_id: BUILTIN_JAR_ID,
         }
+    }
+
+    #[test]
+    fn replaced_sources_jar_refreshes_extracted_source() {
+        // #378: the extraction directory was keyed only on the JAR path and an existing
+        // file was never rewritten, so an in-place sources JAR replacement stayed stale.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let sjar = root.join("foo-sources.jar");
+        let cache = root.join("cache");
+        let cls = facade("com.ex.Foo", Vec::new());
+
+        write_zip(&sjar, &[("com/ex/Foo.kt", "fun foo() = 1\n")]);
+        let (first, _) = extract_from_sources_jar(&sjar, &cls, Some("foo"), &cache).unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "fun foo() = 1\n");
+
+        write_zip(
+            &sjar,
+            &[("com/ex/Foo.kt", "fun foo() = 2 // refreshed\n")],
+        );
+        let (second, _) = extract_from_sources_jar(&sjar, &cls, Some("foo"), &cache).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&second).unwrap(),
+            "fun foo() = 2 // refreshed\n",
+            "a replaced sources JAR must refresh the extracted file"
+        );
     }
 
     #[test]
