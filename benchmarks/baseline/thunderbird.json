@@ -8,9 +8,9 @@
     "decls": 39665,
     "binary_classes": 21356,
     "android_resources": 72681,
-    "cold_index_ms": 2157.03,
-    "warm_index_ms": 706.04,
-    "rss_mb": 548.28,
+    "cold_index_ms": 2277.09,
+    "warm_index_ms": 712.25,
+    "rss_mb": 542.09,
     "resolution": {
       "total_occurrences": 434574,
       "resolved_total": 394105,
@@ -532,10 +532,10 @@
       "mrr": 0.886,
       "latency": {
         "count": 400,
-        "p50_ms": 0.882,
-        "p95_ms": 2.233,
-        "p99_ms": 3.744,
-        "max_ms": 7.33
+        "p50_ms": 0.97,
+        "p95_ms": 2.389,
+        "p99_ms": 3.878,
+        "max_ms": 7.394
       },
       "sample_misses": [
         "MemberCall:toList (prefix=toL)",
@@ -567,45 +567,45 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.039,
-      "p95_ms": 0.988,
-      "p99_ms": 2.258,
-      "max_ms": 2.586
+      "p50_ms": 0.042,
+      "p95_ms": 1.003,
+      "p99_ms": 2.407,
+      "max_ms": 2.621
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.257,
-      "p95_ms": 4.931,
-      "p99_ms": 14.094,
-      "max_ms": 19.353
+      "p50_ms": 0.256,
+      "p95_ms": 3.913,
+      "p99_ms": 11.358,
+      "max_ms": 15.26
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.023,
-      "p95_ms": 0.238,
-      "p99_ms": 0.509,
-      "max_ms": 1.563
+      "p95_ms": 0.244,
+      "p99_ms": 0.495,
+      "max_ms": 1.554
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.372,
-      "p95_ms": 0.767,
-      "p99_ms": 0.994,
-      "max_ms": 1.116
+      "p50_ms": 0.402,
+      "p95_ms": 0.791,
+      "p99_ms": 0.991,
+      "max_ms": 1.212
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.011,
-      "p95_ms": 0.036,
-      "p99_ms": 0.254,
-      "max_ms": 0.284
+      "p95_ms": 0.038,
+      "p99_ms": 0.248,
+      "max_ms": 0.291
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.312,
-      "p95_ms": 2.063,
-      "p99_ms": 3.305,
-      "max_ms": 4.804
+      "p50_ms": 0.334,
+      "p95_ms": 2.128,
+      "p99_ms": 3.4,
+      "max_ms": 4.961
     },
     "invariants": {
       "invariants": [
@@ -613,6 +613,7 @@
           "id": "I1_strict_definition_roundtrip",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": []
         },
@@ -620,15 +621,15 @@
           "id": "I2_reference_completeness",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
-          "notes": [
-            "app-common/src/test/kotlin/net/thunderbird/app/common/feature/mail/message/mapper/AttachmentResolverTest.kt: hit cap reached (500) while checking `testSubject`"
-          ]
+          "notes": []
         },
         {
           "id": "I3_rename_contract",
-          "passed": 20,
-          "total": 20,
+          "passed": 18,
+          "total": 18,
+          "covered": 18,
           "failures": [],
           "notes": []
         },
@@ -636,6 +637,7 @@
           "id": "I4_negative_control",
           "passed": 21,
           "total": 21,
+          "covered": 21,
           "failures": [],
           "notes": []
         },
@@ -643,6 +645,7 @@
           "id": "I5_utf16_position_roundtrip",
           "passed": 18,
           "total": 18,
+          "covered": 18,
           "failures": [],
           "notes": []
         }
@@ -652,7 +655,7 @@
     "seed": 0,
     "sample_fingerprint": "8a27385f2ea7b71f",
     "completion_fingerprint": "8db06440c5e7efb4",
-    "correctness_fingerprint": "df9c2cb9ab498c8a",
+    "correctness_fingerprint": "c255843fd8e0dfc1",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

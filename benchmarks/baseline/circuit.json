@@ -4,27 +4,27 @@
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/circuit",
     "modules": 45,
-    "files": 562,
-    "decls": 6515,
+    "files": 614,
+    "decls": 6588,
     "binary_classes": 49482,
     "android_resources": 101,
-    "cold_index_ms": 2526.43,
-    "warm_index_ms": 417.38,
-    "rss_mb": 357.42,
+    "cold_index_ms": 3622.83,
+    "warm_index_ms": 285.61,
+    "rss_mb": 463.58,
     "resolution": {
       "total_occurrences": 68005,
-      "resolved_total": 59576,
-      "resolution_pct": 87.61,
-      "workspace_hits": 27170,
-      "local_hits": 11231,
-      "binary_hits": 21099,
+      "resolved_total": 59777,
+      "resolution_pct": 87.9,
+      "workspace_hits": 27332,
+      "local_hits": 11239,
+      "binary_hits": 21130,
       "android_res_hits": 76,
       "type_refs_total": 11818,
       "type_refs_resolved": 11331,
       "calls_total": 10592,
-      "calls_resolved": 8182,
+      "calls_resolved": 8185,
       "member_refs_total": 14106,
-      "member_refs_resolved": 10563,
+      "member_refs_resolved": 10749,
       "top_unresolved": [
         [
           "onNodeWithTag",
@@ -109,29 +109,29 @@
       ],
       "buckets": {
         "types": {
-          "total": 11185,
-          "resolved": 10698,
-          "pct": 95.65
+          "total": 11157,
+          "resolved": 10688,
+          "pct": 95.8
         },
         "calls": {
-          "total": 10403,
+          "total": 10400,
           "resolved": 7993,
-          "pct": 76.83
+          "pct": 76.86
         },
         "members": {
           "total": 14104,
-          "resolved": 10561,
-          "pct": 74.88
+          "resolved": 10747,
+          "pct": 76.2
         },
         "named_args": {
           "total": 4403,
-          "resolved": 4089,
-          "pct": 92.87
+          "resolved": 4095,
+          "pct": 93.0
         },
         "refs": {
-          "total": 9925,
-          "resolved": 9264,
-          "pct": 93.34
+          "total": 9920,
+          "resolved": 9265,
+          "pct": 93.4
         },
         "imports": {
           "total": 6754,
@@ -141,8 +141,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 85.06,
-        "bottleneck": 74.88,
+        "knav_score": 85.47,
+        "bottleneck": 76.2,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -243,21 +243,227 @@
         ]
       }
     },
+    "artifact_resolution": {
+      "declared": 127,
+      "resolved": 41,
+      "unresolved": [
+        "com.willowtreeapps.assertk:assertk:0.28.1",
+        "com.google.truth:truth:1.4.5",
+        "org.robolectric:robolectric:4.18.1",
+        "org.jetbrains.compose.ui:ui-test-junit4:1.13.0",
+        "androidx.compose.ui:ui-test-manifest:1.13.0",
+        "com.google.devtools.ksp:symbol-processing-api:2.3.15",
+        "dev.zacsweers.anvil:annotations:0.5.4",
+        "me.tatarka.inject:kotlin-inject-runtime:0.9.0",
+        "software.amazon.lastmile.kotlin.inject.anvil:runtime:0.1.7",
+        "dev.zacsweers.autoservice:auto-service-ksp:1.2.0",
+        "com.google.auto.service:auto-service-annotations:1.1.1",
+        "com.squareup:kotlinpoet:2.4.0",
+        "com.squareup:kotlinpoet-ksp:2.4.0",
+        "dev.zacsweers.kctfork:core:0.14.0",
+        "dev.zacsweers.kctfork:ksp:0.14.0",
+        "com.google.devtools.ksp:symbol-processing-aa-embeddable:2.3.15",
+        "com.google.devtools.ksp:symbol-processing-common-deps:2.3.15",
+        "com.google.dagger:hilt-core:2.61",
+        "org.jetbrains.androidx.navigationevent:navigationevent-compose:1.1.0",
+        "org.jetbrains.compose.ui:ui-test:1.13.0",
+        "org.jetbrains.compose.material:material:1.13.0",
+        "com.jakewharton.picnic:picnic:0.7.0",
+        "plugin:org.jetbrains.kotlin.parcelize:additionalAnnotation=com.slack.circuit.internal.runtime.Parcelize",
+        "com.squareup.leakcanary:leakcanary-android-instrumentation:2.14",
+        "org.jetbrains.androidx.savedstate:savedstate:1.4.0",
+        "com.android.tools:r8:9.5.28",
+        "com.google.testparameterinjector:test-parameter-injector:1.25",
+        "org.jetbrains.androidx.window:window-core:1.5.1",
+        "org.jetbrains.compose.material3.adaptive:adaptive:1.3.0",
+        "org.jetbrains.compose.material3.adaptive:adaptive-layout:1.3.0",
+        "org.jetbrains.compose.material3:material3:1.9.0",
+        "androidx.test.espresso:espresso-core:3.7.0",
+        "org.jetbrains.compose.material:material-icons-core:1.7.3",
+        "androidx.test.ext:junit:1.3.0",
+        "org.jetbrains.compose.ui:ui-tooling-preview:1.13.0",
+        "org.jetbrains.compose.ui:ui-tooling:1.13.0",
+        "org.jetbrains.compose.components:components-resources:1.13.0",
+        "com.jakewharton.mosaic:mosaic-runtime:0.18.0",
+        "dev.chrisbanes.material3:material3-window-size-class-multiplatform:0.5.0",
+        "androidx.browser:browser:1.10.0",
+        "androidx.compose.runtime:runtime-rxjava3:1.13.0",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-rx3:1.11.0",
+        "io.reactivex.rxjava3:rxjava:3.1.12",
+        "me.tatarka.inject:kotlin-inject-compiler-ksp:0.9.0",
+        "software.amazon.lastmile.kotlin.inject.anvil:compiler:0.1.7",
+        "software.amazon.lastmile.kotlin.inject.anvil:runtime-optional:0.1.7",
+        "com.mikepenz:multiplatform-markdown-renderer-m3:0.46.0",
+        "app.cash.sqldelight:async-extensions:2.4.1",
+        "app.cash.sqldelight:coroutines-extensions:2.4.1",
+        "app.cash.sqldelight:primitive-adapters:2.4.1",
+        "com.slack.eithernet:eithernet:2.0.0",
+        "com.slack.eithernet:eithernet-test-fixtures:2.0.0",
+        "io.coil-kt.coil3:coil-network-okhttp:3.6.3",
+        "com.squareup.okhttp3:logging-interceptor:5.5.1",
+        "androidx.compose.ui:ui-text-google-fonts:1.13.0",
+        "app.cash.sqldelight:android-driver:2.4.1",
+        "me.saket.telephoto:flick:0.19.0",
+        "me.saket.telephoto:zoomable-image-coil3:0.19.0",
+        "io.github.takahirom.roborazzi:roborazzi:1.81.0",
+        "io.github.takahirom.roborazzi:roborazzi-compose:1.81.0",
+        "io.github.takahirom.roborazzi:roborazzi-junit-rule:1.81.0",
+        "net.harawata:appdirs:1.5.0",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0",
+        "org.slf4j:slf4j-nop:2.0.20",
+        "app.cash.sqldelight:sqlite-driver:2.4.1",
+        "app.cash.sqldelight:native-driver:2.4.1",
+        "io.ktor:ktor-client-darwin:3.6.2",
+        "com.squareup.leakcanary:leakcanary-android:2.14",
+        "androidx.benchmark:benchmark-macro-junit4:1.5.0",
+        "androidx.test.uiautomator:uiautomator:2.4.1",
+        "io.coil-kt.coil3:coil-test:3.6.3",
+        "androidx.test:monitor:1.8.0",
+        "com.android.tools:desugar_jdk_libs:2.1.5",
+        "androidx.datastore:datastore-preferences:1.3.0",
+        "io.ktor:ktor-client-js:3.6.2",
+        "com.slack.lint.compose:compose-lint-checks:1.6.1",
+        "com.fleeksoft.ksoup:ksoup-ktor2:0.2.0",
+        "org.jetbrains.compose.ui:ui-tooling-data:1.13.0",
+        "io.ktor:ktor-client-auth:3.6.2",
+        "com.squareup.okio:okio-fakefilesystem:3.18.2",
+        "com.mikepenz:multiplatform-markdown-renderer:0.46.0",
+        "com.google.devtools.ksp:symbol-processing:2.3.15",
+        "org.jetbrains.kotlin:kotlin-gradle-plugins-bom:2.4.21",
+        "org.jetbrains.compose.ui:ui-backhandler:1.13.0",
+        "org.jetbrains.kotlin:kotlin-bom:2.4.21",
+        "dev.zacsweers.anvil:annotations-optional:0.5.4"
+      ],
+      "roots": [
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1",
+          "declared": 127,
+          "resolved": 41,
+          "unresolved": [
+            "com.willowtreeapps.assertk:assertk:0.28.1",
+            "com.google.truth:truth:1.4.5",
+            "org.robolectric:robolectric:4.18.1",
+            "org.jetbrains.compose.ui:ui-test-junit4:1.13.0",
+            "androidx.compose.ui:ui-test-manifest:1.13.0",
+            "com.google.devtools.ksp:symbol-processing-api:2.3.15",
+            "dev.zacsweers.anvil:annotations:0.5.4",
+            "me.tatarka.inject:kotlin-inject-runtime:0.9.0",
+            "software.amazon.lastmile.kotlin.inject.anvil:runtime:0.1.7",
+            "dev.zacsweers.autoservice:auto-service-ksp:1.2.0",
+            "com.google.auto.service:auto-service-annotations:1.1.1",
+            "com.squareup:kotlinpoet:2.4.0",
+            "com.squareup:kotlinpoet-ksp:2.4.0",
+            "dev.zacsweers.kctfork:core:0.14.0",
+            "dev.zacsweers.kctfork:ksp:0.14.0",
+            "com.google.devtools.ksp:symbol-processing-aa-embeddable:2.3.15",
+            "com.google.devtools.ksp:symbol-processing-common-deps:2.3.15",
+            "com.google.dagger:hilt-core:2.61",
+            "org.jetbrains.androidx.navigationevent:navigationevent-compose:1.1.0",
+            "org.jetbrains.compose.ui:ui-test:1.13.0",
+            "org.jetbrains.compose.material:material:1.13.0",
+            "com.jakewharton.picnic:picnic:0.7.0",
+            "plugin:org.jetbrains.kotlin.parcelize:additionalAnnotation=com.slack.circuit.internal.runtime.Parcelize",
+            "com.squareup.leakcanary:leakcanary-android-instrumentation:2.14",
+            "org.jetbrains.androidx.savedstate:savedstate:1.4.0",
+            "com.android.tools:r8:9.5.28",
+            "com.google.testparameterinjector:test-parameter-injector:1.25",
+            "org.jetbrains.androidx.window:window-core:1.5.1",
+            "org.jetbrains.compose.material3.adaptive:adaptive:1.3.0",
+            "org.jetbrains.compose.material3.adaptive:adaptive-layout:1.3.0",
+            "org.jetbrains.compose.material3:material3:1.9.0",
+            "androidx.test.espresso:espresso-core:3.7.0",
+            "org.jetbrains.compose.material:material-icons-core:1.7.3",
+            "androidx.test.ext:junit:1.3.0",
+            "org.jetbrains.compose.ui:ui-tooling-preview:1.13.0",
+            "org.jetbrains.compose.ui:ui-tooling:1.13.0",
+            "org.jetbrains.compose.components:components-resources:1.13.0",
+            "com.jakewharton.mosaic:mosaic-runtime:0.18.0",
+            "dev.chrisbanes.material3:material3-window-size-class-multiplatform:0.5.0",
+            "androidx.browser:browser:1.10.0",
+            "androidx.compose.runtime:runtime-rxjava3:1.13.0",
+            "org.jetbrains.kotlinx:kotlinx-coroutines-rx3:1.11.0",
+            "io.reactivex.rxjava3:rxjava:3.1.12",
+            "me.tatarka.inject:kotlin-inject-compiler-ksp:0.9.0",
+            "software.amazon.lastmile.kotlin.inject.anvil:compiler:0.1.7",
+            "software.amazon.lastmile.kotlin.inject.anvil:runtime-optional:0.1.7",
+            "com.mikepenz:multiplatform-markdown-renderer-m3:0.46.0",
+            "app.cash.sqldelight:async-extensions:2.4.1",
+            "app.cash.sqldelight:coroutines-extensions:2.4.1",
+            "app.cash.sqldelight:primitive-adapters:2.4.1",
+            "com.slack.eithernet:eithernet:2.0.0",
+            "com.slack.eithernet:eithernet-test-fixtures:2.0.0",
+            "io.coil-kt.coil3:coil-network-okhttp:3.6.3",
+            "com.squareup.okhttp3:logging-interceptor:5.5.1",
+            "androidx.compose.ui:ui-text-google-fonts:1.13.0",
+            "app.cash.sqldelight:android-driver:2.4.1",
+            "me.saket.telephoto:flick:0.19.0",
+            "me.saket.telephoto:zoomable-image-coil3:0.19.0",
+            "io.github.takahirom.roborazzi:roborazzi:1.81.0",
+            "io.github.takahirom.roborazzi:roborazzi-compose:1.81.0",
+            "io.github.takahirom.roborazzi:roborazzi-junit-rule:1.81.0",
+            "net.harawata:appdirs:1.5.0",
+            "org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0",
+            "org.slf4j:slf4j-nop:2.0.20",
+            "app.cash.sqldelight:sqlite-driver:2.4.1",
+            "app.cash.sqldelight:native-driver:2.4.1",
+            "io.ktor:ktor-client-darwin:3.6.2",
+            "com.squareup.leakcanary:leakcanary-android:2.14",
+            "androidx.benchmark:benchmark-macro-junit4:1.5.0",
+            "androidx.test.uiautomator:uiautomator:2.4.1",
+            "io.coil-kt.coil3:coil-test:3.6.3",
+            "androidx.test:monitor:1.8.0",
+            "com.android.tools:desugar_jdk_libs:2.1.5",
+            "androidx.datastore:datastore-preferences:1.3.0",
+            "io.ktor:ktor-client-js:3.6.2",
+            "com.slack.lint.compose:compose-lint-checks:1.6.1",
+            "com.fleeksoft.ksoup:ksoup-ktor2:0.2.0",
+            "org.jetbrains.compose.ui:ui-tooling-data:1.13.0",
+            "io.ktor:ktor-client-auth:3.6.2",
+            "com.squareup.okio:okio-fakefilesystem:3.18.2",
+            "com.mikepenz:multiplatform-markdown-renderer:0.46.0",
+            "com.google.devtools.ksp:symbol-processing:2.3.15",
+            "org.jetbrains.kotlin:kotlin-gradle-plugins-bom:2.4.21",
+            "org.jetbrains.compose.ui:ui-backhandler:1.13.0",
+            "org.jetbrains.kotlin:kotlin-bom:2.4.21",
+            "dev.zacsweers.anvil:annotations-optional:0.5.4"
+          ]
+        }
+      ],
+      "scanned_roots": [
+        {
+          "name": "android_sdk",
+          "path": "/Users/adewan/Library/Android/sdk"
+        },
+        {
+          "name": "jdk",
+          "path": "/opt/homebrew/Cellar/openjdk@17/17.0.21.1/libexec/openjdk.jdk/Contents/Home"
+        },
+        {
+          "name": "gradle_modules",
+          "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1"
+        },
+        {
+          "name": "gradle_home",
+          "path": "/Users/adewan/.gradle"
+        }
+      ]
+    },
     "completion": {
       "queries": 400,
-      "top1_hits": 339,
-      "top5_hits": 348,
-      "any_hits": 348,
-      "top1_pct": 84.75,
-      "top5_pct": 87.0,
-      "any_pct": 87.0,
-      "mrr": 0.859,
+      "top1_hits": 346,
+      "top5_hits": 349,
+      "any_hits": 349,
+      "top1_pct": 86.5,
+      "top5_pct": 87.25,
+      "any_pct": 87.25,
+      "mrr": 0.869,
       "latency": {
         "count": 400,
-        "p50_ms": 0.313,
-        "p95_ms": 0.722,
-        "p99_ms": 0.984,
-        "max_ms": 1.934
+        "p50_ms": 0.34,
+        "p95_ms": 0.823,
+        "p99_ms": 1.209,
+        "max_ms": 2.046
       },
       "sample_misses": [
         "MemberCall:asString (prefix=asS)",
@@ -275,49 +481,61 @@
         "MemberCall:assertTextEquals (prefix=ass)",
         "Call:any (prefix=a)",
         "SimpleRef:mainClock (prefix=mai)"
+      ],
+      "rank_histogram": [
+        346,
+        3,
+        0,
+        0,
+        0
+      ],
+      "sample_rank_misses": [
+        "TypeRef:InterceptedGoToResult (prefix=Int, rank=2)",
+        "Call:runTest (prefix=run, rank=2)",
+        "Call:runTest (prefix=run, rank=2)"
       ]
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.047,
-      "p95_ms": 2.013,
-      "p99_ms": 2.536,
-      "max_ms": 2.843
+      "p50_ms": 0.055,
+      "p95_ms": 2.021,
+      "p99_ms": 2.824,
+      "max_ms": 2.935
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.185,
-      "p95_ms": 1.95,
-      "p99_ms": 5.094,
-      "max_ms": 5.872
+      "p50_ms": 0.207,
+      "p95_ms": 2.703,
+      "p99_ms": 7.208,
+      "max_ms": 13.479
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.019,
-      "p95_ms": 0.248,
-      "p99_ms": 0.66,
-      "max_ms": 1.657
+      "p50_ms": 0.022,
+      "p95_ms": 0.288,
+      "p99_ms": 0.691,
+      "max_ms": 2.314
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.295,
-      "p95_ms": 0.502,
-      "p99_ms": 0.521,
-      "max_ms": 0.6
+      "p50_ms": 0.289,
+      "p95_ms": 0.535,
+      "p99_ms": 0.627,
+      "max_ms": 0.636
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.015,
-      "p95_ms": 0.063,
-      "p99_ms": 0.069,
-      "max_ms": 0.082
+      "p50_ms": 0.019,
+      "p95_ms": 0.073,
+      "p99_ms": 0.083,
+      "max_ms": 0.096
     },
     "incremental_edit": {
       "count": 100,
-      "p50_ms": 0.942,
-      "p95_ms": 3.778,
-      "p99_ms": 5.708,
-      "max_ms": 6.538
+      "p50_ms": 0.67,
+      "p95_ms": 2.707,
+      "p99_ms": 4.104,
+      "max_ms": 5.778
     },
     "invariants": {
       "invariants": [
@@ -325,6 +543,7 @@
           "id": "I1_strict_definition_roundtrip",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": []
         },
@@ -332,29 +551,28 @@
           "id": "I2_reference_completeness",
           "passed": 60,
           "total": 60,
+          "covered": 60,
           "failures": [],
           "notes": [
-            "backstack/src/commonJvmTest/kotlin/com/slack/circuit/backstack/RememberSaveableBackstackTest.kt: hit cap reached (500) while checking `TestScreen`",
-            "backstack/src/commonTest/kotlin/com/slack/circuit/backstack/SaveableBackStackTest.kt: hit cap reached (500) while checking `TestScreen`",
+            "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt: hit cap reached (500) while checking `composeTestRule`",
+            "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/GestureNavigationCrashTest.kt: hit cap reached (500) while checking `TestScreen`",
             "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/FirstPartyRetainRecordLifecycleTest.kt: hit cap reached (500) while checking `TestScreen`",
-            "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/navstack/RememberSaveableNavStackTest.kt: hit cap reached (500) while checking `TestScreen`",
-            "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/NavigableCircuitSaveableStateTest.kt: hit cap reached (500) while checking `TestScreen`",
-            "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/AnsweringNavigatorTest.kt: hit cap reached (500) while checking `TestScreen`",
-            "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt: hit cap reached (500) while checking `TestScreen`",
-            "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt: hit cap reached (500) while checking `TestScreen`"
+            "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt: hit cap reached (500) while checking `composeTestRule`"
           ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 19,
-          "total": 19,
+          "passed": 18,
+          "total": 18,
+          "covered": 18,
           "failures": [],
           "notes": []
         },
         {
           "id": "I4_negative_control",
-          "passed": 36,
-          "total": 36,
+          "passed": 35,
+          "total": 35,
+          "covered": 35,
           "failures": [],
           "notes": []
         },
@@ -362,6 +580,7 @@
           "id": "I5_utf16_position_roundtrip",
           "passed": 26,
           "total": 26,
+          "covered": 26,
           "failures": [],
           "notes": []
         }
@@ -371,7 +590,7 @@
     "seed": 0,
     "sample_fingerprint": "9529128ed5424077",
     "completion_fingerprint": "1ea424d49b4b03dd",
-    "correctness_fingerprint": "a6b640590d40b09a",
+    "correctness_fingerprint": "73be67fd9a1ee0fc",
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }
