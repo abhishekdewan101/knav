@@ -1454,8 +1454,17 @@ fn resolve_version_token(
     let token = token.trim();
     let token = token.strip_suffix(".get()").unwrap_or(token);
     if let Some(rest) = token.strip_prefix("libs.versions.") {
-        let name = rest.split('.').next().unwrap_or(rest);
-        return catalog.versions.get(name).cloned();
+        if let Some(v) = catalog.versions.get(rest) {
+            return Some(v.clone());
+        }
+        // Catalog aliases are stored raw (`compose-bom`) while Gradle exposes them as dotted
+        // accessors (`libs.versions.compose.bom`); normalize both sides before matching.
+        let want = rest.replace(['-', '_'], ".");
+        return catalog
+            .versions
+            .iter()
+            .find(|(k, _)| k.replace(['-', '_'], ".") == want)
+            .map(|(_, v)| v.clone());
     }
     let simple = token.rsplit('.').next().unwrap_or(token);
     build_constants
@@ -5623,7 +5632,7 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
         std::fs::create_dir_all(root.join("gradle")).unwrap();
         std::fs::write(
             root.join("gradle/libs.versions.toml"),
-            "[versions]\njacoco = \"0.8.12\"\nkotlin = \"2.0.21\"\n",
+            "[versions]\njacoco = \"0.8.12\"\nkotlin = \"2.0.21\"\ncompose-bom = \"2024.09.00\"\n",
         )
         .unwrap();
         let module = root.join("app");
@@ -5636,6 +5645,7 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
                 jacocoAgentRuntime("org.jacoco:org.jacoco.agent:${libs.versions.jacoco.get()}:runtime")
                 compileOnly("com.android.tools.lint:lint-api:$lint_version")
                 classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:${libs.versions.kotlin.get()}")
+                implementation("androidx.compose:compose-bom:${libs.versions.compose.bom.get()}")
                 implementation("com.ex:unresolved:$unknown")
             }
             "#,
@@ -5668,6 +5678,11 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
         assert_eq!(
             coord("kotlin-gradle-plugin"),
             Some(Some("2.0.21".to_string()))
+        );
+        // Dashed/multi-segment aliases (`compose-bom` -> `libs.versions.compose.bom`).
+        assert_eq!(
+            coord("compose-bom"),
+            Some(Some("2024.09.00".to_string()))
         );
         assert_eq!(coord("unresolved"), Some(None));
     }
