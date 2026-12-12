@@ -1,6 +1,6 @@
 # knav for VS Code
 
-First-class VS Code client for [knav](https://github.com/knav/knav), a zero-JVM
+First-class VS Code client for [knav](https://github.com/abhishekdewan101/knav), a zero-JVM
 Kotlin / Java / Android language server written in Rust. The extension spawns
 `knav serve` over stdio and wires it into VS Code with
 [`vscode-languageclient`](https://github.com/microsoft/vscode-languageserver-node).

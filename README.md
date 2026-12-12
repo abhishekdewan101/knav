@@ -180,6 +180,19 @@ More detail in [`editors/zed/README.md`](editors/zed/README.md).
 
 Source [`editors/neovim/knav.lua`](editors/neovim/knav.lua) (or drop it in `~/.config/nvim/lua/plugins/`). It registers `knav serve` for `kotlin` and `java`, roots on `settings.gradle(.kts)`, `.knav` or `.git`, and installs review-friendly keymaps.
 
+### VS Code
+
+The extension lives in [`editors/vscode-extension`](editors/vscode-extension). Build and install it locally:
+
+```bash
+cd editors/vscode-extension
+npm install && npm run compile
+npx vsce package --out knav-vscode.vsix
+code --install-extension knav-vscode.vsix
+```
+
+It contributes Kotlin/Java support, starts `knav serve` over stdio (one client per workspace folder, so multi-root workspaces work), maps knav's semantic-token modifiers, and exposes `knav.serverPath` / `knav.extraArgs` / `knav.trace.server` plus restart and output commands. Set `knav.serverPath` if `knav` is not on `PATH`. See [its README](editors/vscode-extension/README.md) for details.
+
 ### Any other LSP client
 
 Point the client at `knav serve` over stdio with:
