@@ -1706,6 +1706,10 @@ fn resolve_fqn_target(
         if idx.binary.lookup_fqn(owner_or_pkg).is_some() {
             if let Some(target) = lookup_member_in_binary_type(
                 idx,
+                Some(from_file),
+                from_enclosing,
+                ResolveMode::Strict,
+                None,
                 owner_or_pkg,
                 member,
                 true,
@@ -2032,6 +2036,10 @@ fn resolve_qualified(
             Some(QualifierTypeTarget::Binary(bin_fqn)) => {
                 if let Some(target) = lookup_member_in_binary_type(
                     idx,
+                    Some(file_id),
+                    occ.enclosing_decl,
+                    mode,
+                    None,
                     &bin_fqn,
                     &occ.name,
                     !is_type_occ,
@@ -2716,6 +2724,10 @@ fn resolve_unqualified_expr_inner(
         for bfqn in collect_binary_supertypes(idx, enclosing_type, mode) {
             if let Some(target) = lookup_member_in_binary_type(
                 idx,
+                Some(file_id),
+                occ.enclosing_decl,
+                mode,
+                None,
                 &bfqn,
                 &occ.name,
                 true,
@@ -4642,7 +4654,20 @@ fn infer_root_segment_type(
                 fqn,
                 member_name: Some(mname),
                 member_index,
-            }) = lookup_member_in_binary_type(idx, &bfqn, seg, true, true, false, None, &[])
+            }) = lookup_member_in_binary_type(
+                idx,
+                Some(file_id),
+                enclosing,
+                mode,
+                None,
+                &bfqn,
+                seg,
+                true,
+                true,
+                false,
+                None,
+                &[],
+            )
             {
                 if let Some(bcls) = idx.binary.lookup_fqn(&fqn) {
                     if let Some(bmem) =
@@ -6175,6 +6200,79 @@ fn binary_supertype_param_mapping(
     None
 }
 
+/// Class type-parameter bindings for one node of a binary member-lookup BFS. Prefers the
+/// authoritative workspace-supertype walk (#263); a binary-rooted receiver has no workspace
+/// graph to walk, so its own explicit type arguments are bound directly.
+fn binary_node_mapping(
+    idx: &WorkspaceIndex,
+    from_file: Option<FileId>,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    recv: Option<&TypeExpr>,
+    target_fqn: &str,
+    text_cache: &mut SupertypeTextCache,
+) -> Vec<(String, String)> {
+    let (Some(recv), Some(file_id)) = (recv, from_file) else {
+        return Vec::new();
+    };
+    if let Some(mapping) = binary_supertype_param_mapping(
+        idx, file_id, enclosing, mode, recv, target_fqn, text_cache,
+    ) {
+        if !mapping.is_empty() {
+            return mapping;
+        }
+    }
+    let expanded = expand_typealias(idx, file_id, recv, enclosing, mode, 0);
+    let Some(ResolvedTarget::BinarySymbol { fqn, .. }) =
+        resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, mode)
+    else {
+        return Vec::new();
+    };
+    if fqn != target_fqn {
+        return Vec::new();
+    }
+    let Some(bcls) = idx.binary.lookup_fqn(target_fqn) else {
+        return Vec::new();
+    };
+    let mut mapping = Vec::new();
+    for (tp, arg) in bcls.type_params.iter().zip(expanded.args.iter()) {
+        set_type_param_mapping(&mut mapping, tp, arg.clone());
+    }
+    mapping
+}
+
+/// Mapping for a BFS child node: the authoritative walk when it can bind the child, otherwise
+/// the parent's bindings carried by matching type-parameter name (binary supertypes store
+/// erased FQNs, so their generic arguments cannot be recovered from the index).
+#[allow(clippy::too_many_arguments)]
+fn binary_child_mapping(
+    idx: &WorkspaceIndex,
+    from_file: Option<FileId>,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    recv: Option<&TypeExpr>,
+    parent_mapping: &[(String, String)],
+    child_fqn: &str,
+    text_cache: &mut SupertypeTextCache,
+) -> Vec<(String, String)> {
+    if recv.is_none() || from_file.is_none() {
+        return Vec::new();
+    }
+    let computed =
+        binary_node_mapping(idx, from_file, enclosing, mode, recv, child_fqn, text_cache);
+    if !computed.is_empty() {
+        return computed;
+    }
+    let Some(child) = idx.binary.lookup_fqn(child_fqn) else {
+        return Vec::new();
+    };
+    parent_mapping
+        .iter()
+        .filter(|(k, _)| child.type_params.iter().any(|tp| tp == k))
+        .cloned()
+        .collect()
+}
+
 /// Map the type parameters of `target` (a member owner) to concrete arguments by walking
 /// `recv`'s own declaration and its supertype graph. This makes inherited generic member
 /// return types (`Leaf -> Mid<Marker> -> Root<Marker>`) and inner-class outer arguments
@@ -6488,6 +6586,10 @@ fn resolve_enum_member(
     for base in ["java.lang.Enum", "kotlin.Any", "java.lang.Object"] {
         if let Some(target) = lookup_member_in_binary_type(
             idx,
+            None,
+            None,
+            ResolveMode::Strict,
+            None,
             base,
             member_name,
             false,
@@ -6706,6 +6808,10 @@ fn resolve_member_on_type_ex_h(
             for (bfqn, root_static_only) in binary_roots {
                 if let Some(target) = lookup_member_in_binary_type(
                     idx,
+                    Some(file_id),
+                    enclosing,
+                    mode,
+                    Some(recv_type),
                     &bfqn,
                     member_name,
                     allow_getter_fallback,
@@ -6736,6 +6842,10 @@ fn resolve_member_on_type_ex_h(
         Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
             if let Some(target) = lookup_member_in_binary_type(
                 idx,
+                Some(file_id),
+                enclosing,
+                mode,
+                Some(recv_type),
                 &fqn,
                 member_name,
                 allow_getter_fallback,
@@ -6783,6 +6893,10 @@ fn resolve_member_on_type_ex_h(
             for any_fqn in ["kotlin.Any", "java.lang.Object"] {
                 if let Some(target) = lookup_member_in_binary_type(
                     idx,
+                    Some(file_id),
+                    enclosing,
+                    mode,
+                    None,
                     any_fqn,
                     member_name,
                     allow_getter_fallback,
@@ -7248,7 +7362,7 @@ fn pick_facade_member_best_filtered<'a>(
             (
                 accepts,
                 vararg_penalty,
-                binary_arg_type_penalty(idx, m, arg_hints),
+                binary_arg_type_penalty_ex(idx, None, m, arg_hints, &[]),
                 m.param_types().len().abs_diff(ac),
             )
         })
@@ -7476,8 +7590,13 @@ fn binary_companion_fqns(idx: &WorkspaceIndex, fqn: &str) -> Vec<String> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lookup_member_in_binary_type(
     idx: &WorkspaceIndex,
+    from_file: Option<FileId>,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    recv: Option<&TypeExpr>,
     start_fqn: &str,
     member_name: &str,
     allow_getters: bool,
@@ -7489,7 +7608,25 @@ fn lookup_member_in_binary_type(
     let getter = to_java_getter(member_name);
     let is_getter = to_java_is_getter(member_name);
     let mut visited = FxHashSet::default();
-    let mut queue = std::collections::VecDeque::from([(start_fqn.to_string(), 0usize)]);
+    // Only argument-type scoring needs the receiver's class type-parameter bindings; when
+    // there are no hints (or no receiver) the BFS stays exactly as before.
+    let want_mapping = !arg_hints.is_empty() && recv.is_some() && from_file.is_some();
+    let mut supertype_text_cache = SupertypeTextCache::default();
+    let start_mapping = if want_mapping {
+        binary_node_mapping(
+            idx,
+            from_file,
+            enclosing,
+            mode,
+            recv,
+            start_fqn,
+            &mut supertype_text_cache,
+        )
+    } else {
+        Vec::new()
+    };
+    let mut queue =
+        std::collections::VecDeque::from([(start_fqn.to_string(), 0usize, start_mapping)]);
     // Exact arity always beats a nearer class (#173): keep the best mismatched member as a
     // fallback and keep walking `super_fqn` / interfaces until an exact-arity overload is found.
     let mut fallback_member: Option<(u32, ResolvedTarget)> = None;
@@ -7499,7 +7636,7 @@ fn lookup_member_in_binary_type(
     // overload (#230).
     let mut best_exact: Option<(u32, u32, usize, bool, String, String, u32)> = None;
 
-    while let Some((fqn, depth)) = queue.pop_front() {
+    while let Some((fqn, depth, class_mapping)) = queue.pop_front() {
         if !visited.insert(fqn.clone()) {
             continue;
         }
@@ -7539,13 +7676,13 @@ fn lookup_member_in_binary_type(
             .min_by_key(|(_, m)| {
                 (
                     m.is_method(),
-                    binary_arg_type_penalty(idx, m, arg_hints),
+                    binary_arg_type_penalty_ex(idx, from_file, m, arg_hints, &class_mapping),
                     binary_default_penalty(m, arg_count),
                 )
             })
         {
             let cand = (
-                binary_arg_type_penalty(idx, m, arg_hints),
+                binary_arg_type_penalty_ex(idx, from_file, m, arg_hints, &class_mapping),
                 binary_default_penalty(m, arg_count),
                 depth,
                 m.is_method(),
@@ -7565,7 +7702,7 @@ fn lookup_member_in_binary_type(
             .min_by_key(|(_, m)| {
                 (
                     binary_arity_penalty(m, arg_count),
-                    binary_arg_type_penalty(idx, m, arg_hints),
+                    binary_arg_type_penalty_ex(idx, from_file, m, arg_hints, &class_mapping),
                     binary_default_penalty(m, arg_count),
                     m.is_method(),
                 )
@@ -7581,7 +7718,8 @@ fn lookup_member_in_binary_type(
                 // #269: exact arity alone is not enough - keep collecting across the BFS so a
                 // nearer class cannot shadow a later exact-arity overload with a better
                 // argument-type match. `best_exact` ranks all of them jointly after the loop.
-                let arg_penalty = binary_arg_type_penalty(idx, m, arg_hints);
+                let arg_penalty =
+                    binary_arg_type_penalty_ex(idx, from_file, m, arg_hints, &class_mapping);
                 if arg_penalty == 0 {
                     return Some(target);
                 }
@@ -7615,7 +7753,7 @@ fn lookup_member_in_binary_type(
                         binary_arity_penalty(m, arg_count),
                         binary_default_penalty(m, arg_count),
                         m.is_method(),
-                        binary_arg_type_penalty(idx, m, arg_hints),
+                        binary_arg_type_penalty_ex(idx, from_file, m, arg_hints, &class_mapping),
                     )
                 })
             {
@@ -7639,17 +7777,73 @@ fn lookup_member_in_binary_type(
         if include_companion && !fqn.ends_with(".Companion") && (!static_only || fqn == start_fqn) {
             let comp_fqn = format!("{fqn}.Companion");
             if idx.binary.lookup_fqn(&comp_fqn).is_some() {
-                queue.push_back((comp_fqn, depth + 1));
+                let mapping = if want_mapping {
+                    binary_child_mapping(
+                        idx,
+                        from_file,
+                        enclosing,
+                        mode,
+                        recv,
+                        &class_mapping,
+                        &comp_fqn,
+                        &mut supertype_text_cache,
+                    )
+                } else {
+                    Vec::new()
+                };
+                queue.push_back((comp_fqn, depth + 1, mapping));
             }
             for comp_fqn in binary_companion_fqns(idx, &fqn) {
-                queue.push_back((comp_fqn, depth + 1));
+                let mapping = if want_mapping {
+                    binary_child_mapping(
+                        idx,
+                        from_file,
+                        enclosing,
+                        mode,
+                        recv,
+                        &class_mapping,
+                        &comp_fqn,
+                        &mut supertype_text_cache,
+                    )
+                } else {
+                    Vec::new()
+                };
+                queue.push_back((comp_fqn, depth + 1, mapping));
             }
         }
         if let Some(ref s) = cls.super_fqn {
-            queue.push_back((s.clone(), depth + 1));
+            let mapping = if want_mapping {
+                binary_child_mapping(
+                    idx,
+                    from_file,
+                    enclosing,
+                    mode,
+                    recv,
+                    &class_mapping,
+                    s,
+                    &mut supertype_text_cache,
+                )
+            } else {
+                Vec::new()
+            };
+            queue.push_back((s.clone(), depth + 1, mapping));
         }
         for i in &cls.interfaces {
-            queue.push_back((i.clone(), depth + 1));
+            let mapping = if want_mapping {
+                binary_child_mapping(
+                    idx,
+                    from_file,
+                    enclosing,
+                    mode,
+                    recv,
+                    &class_mapping,
+                    i,
+                    &mut supertype_text_cache,
+                )
+            } else {
+                Vec::new()
+            };
+            queue.push_back((i.clone(), depth + 1, mapping));
         }
     }
     best_exact
@@ -9729,7 +9923,7 @@ fn pick_binary_ext<'a>(
             let key = (
                 arity_key(mem),
                 rank,
-                binary_arg_type_penalty(idx, mem, arg_hints),
+                binary_arg_type_penalty_ex(idx, None, mem, arg_hints, &[]),
                 mem.is_method(),
             );
             if best.as_ref().map_or(true, |b| key < (b.0, b.1, b.2, b.3)) {
@@ -9741,7 +9935,7 @@ fn pick_binary_ext<'a>(
     exts.into_iter().min_by_key(|(_, m)| {
         (
             arity_key(m),
-            binary_arg_type_penalty(idx, m, arg_hints),
+            binary_arg_type_penalty_ex(idx, None, m, arg_hints, &[]),
             m.is_method(),
         )
     })
@@ -10603,11 +10797,20 @@ fn arg_type_penalty(
 /// Substitute the receiver's type arguments into a declared parameter type before scoring.
 /// A member's own type parameters shadow the class mapping and stay neutral.
 fn mapped_param_type(d: &DeclSummary, ptype: &str, class_mapping: &[(String, String)]) -> String {
+    mapped_param_type_with(ptype, class_mapping, &d.type_params)
+}
+
+/// Shared class-mapping substitution: a member's own type parameter shadows a same-named
+/// class type parameter, so it is never substituted.
+fn mapped_param_type_with(
+    ptype: &str,
+    class_mapping: &[(String, String)],
+    member_type_params: &[String],
+) -> String {
     if class_mapping.is_empty() {
         return ptype.to_string();
     }
-    // A member's own type parameter shadows a same-named class type parameter.
-    let effective = |k: &str| !d.type_params.iter().any(|tp| tp == k);
+    let effective = |k: &str| !member_type_params.iter().any(|tp| tp == k);
     if !class_mapping
         .iter()
         .any(|(k, _)| effective(k) && type_mentions_param(ptype, k))
@@ -10762,23 +10965,40 @@ fn arg_type_penalty_with_mapping_and_trailing(
     score
 }
 
+/// Argument-hint scoring without receiver context (facade/extension candidates, hover).
 pub(crate) fn binary_arg_type_penalty(
     idx: &WorkspaceIndex,
     m: &knav_binary::BinaryMember,
     hints: &[ArgTypeHint],
+) -> u32 {
+    binary_arg_type_penalty_ex(idx, None, m, hints, &[])
+}
+
+pub(crate) fn binary_arg_type_penalty_ex(
+    idx: &WorkspaceIndex,
+    hint_file: Option<FileId>,
+    m: &knav_binary::BinaryMember,
+    hints: &[ArgTypeHint],
+    class_mapping: &[(String, String)],
 ) -> u32 {
     if hints.is_empty() {
         return 0;
     }
     let ctx = HintCtx {
         idx,
-        hint_file: None,
+        hint_file,
         param_file: None,
         param_enclosing: None,
     };
     let params = m.param_types();
     let names = m.param_names();
     let type_params: Vec<String> = m.type_params().iter().map(|t| t.to_string()).collect();
+    // The receiver's class type arguments are substituted before scoring, exactly like the
+    // workspace member path (#253). A member's own type parameters shadow the class mapping.
+    let mapped_ptypes: Vec<String> = params
+        .iter()
+        .map(|p| mapped_param_type_with(p, class_mapping, &type_params))
+        .collect();
     let mut score = 0u32;
     let mut claimed = vec![false; params.len()];
     for hint in hints {
@@ -10792,7 +11012,7 @@ pub(crate) fn binary_arg_type_penalty(
                     score += hint_param_penalty(
                         Some(&ctx),
                         hint,
-                        params.get(pi).map(|p| p.as_ref()).unwrap_or(""),
+                        &mapped_ptypes[pi],
                         &type_params,
                     );
                 }
@@ -10800,7 +11020,7 @@ pub(crate) fn binary_arg_type_penalty(
             None => score += 2,
         }
     }
-    let ptypes: Vec<&str> = params.iter().map(|p| p.as_ref()).collect();
+    let ptypes: Vec<&str> = mapped_ptypes.iter().map(|p| p.as_str()).collect();
     let mut next = 0usize;
     for (hi, hint) in hints.iter().enumerate() {
         if hint.name().is_some() {

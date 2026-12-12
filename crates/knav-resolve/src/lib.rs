@@ -10173,6 +10173,217 @@ fun use(f: (Int, Int) -> Int, g: (Int, Int, Int) -> Int) {
         }
     }
 
+    fn binary_member_param_type(idx: &WorkspaceIndex, fqn: &str, member_index: u32) -> Vec<String> {
+        idx.binary
+            .lookup_fqn(fqn)
+            .unwrap_or_else(|| panic!("binary class {fqn}"))
+            .members
+            .get(member_index as usize)
+            .unwrap_or_else(|| panic!("member {member_index} of {fqn}"))
+            .param_types()
+            .iter()
+            .map(|t| t.to_string())
+            .collect()
+    }
+
+    /// Binary member lookup must substitute the receiver's class type arguments into the
+    /// candidate parameter types before scoring argument hints (the binary analogue of #253).
+    #[test]
+    fn binary_class_type_parameter_is_substituted_before_argument_scoring() {
+        for any_first in [false, true] {
+            let members = if any_first {
+                vec![
+                    mk_binary_member("put", true, None, &[("x", "Any")], &[], "Unit"),
+                    mk_binary_member("put", true, None, &[("x", "T")], &[], "Unit"),
+                ]
+            } else {
+                vec![
+                    mk_binary_member("put", true, None, &[("x", "T")], &[], "Unit"),
+                    mk_binary_member("put", true, None, &[("x", "Any")], &[], "Unit"),
+                ]
+            };
+            let mut box_cls = mk_binary_class("com.lib.Box", BinaryClassKind::Class, members);
+            box_cls.type_params = vec!["T".to_string()];
+            let (tmp, mut idx) = build_single_file(&[(
+                "app/src/main/kotlin/p/Use.kt",
+                "package p\nfun use(b: com.lib.Box<Int>) {\n    b.put(\"x\")\n    b.put(1)\n}\n",
+            )]);
+            add_binary_classes(&mut idx, vec![box_cls]);
+            let fid = idx
+                .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+                .unwrap();
+            let any_index = if any_first { 0 } else { 1 };
+            let t_index = if any_first { 1 } else { 0 };
+            match resolve_nth(&idx, fid, "put", 0) {
+                Some(ResolvedTarget::BinarySymbol {
+                    fqn, member_index, ..
+                }) => {
+                    assert_eq!(fqn, "com.lib.Box");
+                    assert_eq!(
+                        member_index,
+                        Some(any_index),
+                        "any_first={any_first}: b.put(\"x\") must reject the T=Int overload"
+                    );
+                    assert_eq!(
+                        binary_member_param_type(&idx, &fqn, any_index),
+                        vec!["Any".to_string()]
+                    );
+                }
+                other => panic!("any_first={any_first}: expected put overload, got {other:?}"),
+            }
+            match resolve_nth(&idx, fid, "put", 1) {
+                Some(ResolvedTarget::BinarySymbol {
+                    fqn, member_index, ..
+                }) => {
+                    assert_eq!(fqn, "com.lib.Box");
+                    assert_eq!(
+                        member_index,
+                        Some(t_index),
+                        "any_first={any_first}: b.put(1) must bind the T=Int overload"
+                    );
+                    assert_eq!(
+                        binary_member_param_type(&idx, &fqn, t_index),
+                        vec!["T".to_string()]
+                    );
+                }
+                other => panic!("any_first={any_first}: expected put overload, got {other:?}"),
+            }
+        }
+    }
+
+    /// A binary receiver's type arguments must disambiguate same-arity overloads in both
+    /// directions: `Map2<String, Int>` binds `put(K, V)` to `(String, Int)`.
+    #[test]
+    fn binary_map_type_arguments_disambiguate_overloads() {
+        let mut map_cls = mk_binary_class(
+            "com.lib.Map2",
+            BinaryClassKind::Interface,
+            vec![
+                mk_binary_member(
+                    "put",
+                    true,
+                    None,
+                    &[("key", "K"), ("value", "V")],
+                    &[],
+                    "Unit",
+                ),
+                mk_binary_member(
+                    "put",
+                    true,
+                    None,
+                    &[("key", "String"), ("value", "Any")],
+                    &[],
+                    "Unit",
+                ),
+            ],
+        );
+        map_cls.type_params = vec!["K".to_string(), "V".to_string()];
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+fun use(m: com.lib.Map2<String, Int>, k: String) {
+    m.put(k, 1)
+    m.put(1, "x")
+}
+"#,
+        )]);
+        add_binary_classes(&mut idx, vec![map_cls]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "put", 0) {
+            Some(ResolvedTarget::BinarySymbol { member_index, .. }) => assert_eq!(
+                member_index,
+                Some(0),
+                "m.put(k, 1) must bind put(K, V) with K=String, V=Int"
+            ),
+            other => panic!("expected put(K, V), got {other:?}"),
+        }
+        match resolve_nth(&idx, fid, "put", 1) {
+            Some(ResolvedTarget::BinarySymbol { member_index, .. }) => assert_eq!(
+                member_index,
+                Some(1),
+                "m.put(1, \"x\") must bind the non-generic overload"
+            ),
+            other => panic!("expected put(String, Any), got {other:?}"),
+        }
+    }
+
+    /// A `Chain` argument hint (`foo()`) only resolves when the binary lookup passes the
+    /// caller file: `MutableList<String>.add(foo())` must prefer `add(E)` over `add(Int)`.
+    #[test]
+    fn binary_chain_argument_hint_resolves_with_caller_file() {
+        let mut list_cls = mk_binary_class(
+            "com.lib.StringList",
+            BinaryClassKind::Interface,
+            vec![
+                mk_binary_member("add", true, None, &[("element", "Int")], &[], "Boolean"),
+                mk_binary_member("add", true, None, &[("element", "E")], &[], "Boolean"),
+            ],
+        );
+        list_cls.type_params = vec!["E".to_string()];
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+fun foo(): String = ""
+fun use(list: com.lib.StringList<String>) {
+    list.add(foo())
+}
+"#,
+        )]);
+        add_binary_classes(&mut idx, vec![list_cls]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        match resolve_nth(&idx, fid, "add", 0) {
+            Some(ResolvedTarget::BinarySymbol {
+                fqn, member_index, ..
+            }) => assert_eq!(
+                (fqn.as_str(), member_index),
+                ("com.lib.StringList", Some(1)),
+                "list.add(foo()) must bind add(E) with E=String, not add(Int)"
+            ),
+            other => panic!("expected add(E), got {other:?}"),
+        }
+    }
+
+    /// A binary container's type argument must flow into a member return type:
+    /// `List<String>.get(0).length` resolves `length` on `String`.
+    #[test]
+    fn binary_list_member_return_type_substitutes_type_argument() {
+        let mut list_cls = mk_binary_class(
+            "com.lib.ListBox",
+            BinaryClassKind::Interface,
+            vec![mk_binary_member(
+                "get",
+                true,
+                None,
+                &[("index", "Int")],
+                &[],
+                "E",
+            )],
+        );
+        list_cls.type_params = vec!["E".to_string()];
+        let string = mk_binary_class(
+            "com.lib.Widget",
+            BinaryClassKind::Class,
+            vec![mk_binary_member("length", false, None, &[], &[], "Int")],
+        );
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+fun use(xs: com.lib.ListBox<Widget>) {
+    xs.get(0).length
+}
+"#,
+        )]);
+        add_binary_classes(&mut idx, vec![list_cls, string]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Use.kt"))
+            .unwrap();
+        expect_binary(&idx, fid, "length", 0, "com.lib.Widget", "length");
+    }
+
     /// #254: a lambda argument is only applicable to a function-typed parameter, so it must
     /// beat a value parameter of the same arity (and its arity disambiguates overloads).
     #[test]
