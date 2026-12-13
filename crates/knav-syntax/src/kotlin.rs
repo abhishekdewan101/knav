@@ -480,6 +480,8 @@ impl<'a> KtCtx<'a> {
             }
             "anonymous_initializer" => self.handle_anonymous_initializer(node, enclosing),
             "user_type" => self.handle_user_type(node, enclosing, OccKind::TypeRef),
+            "function_type" => self.handle_function_type(node, enclosing),
+            "context_parameters" => self.handle_context_parameters(node, enclosing),
             "annotation" => self.handle_annotation(node, enclosing),
             // `@file:JvmName("Utils")`: a file-level annotation has no owning declaration, but
             // pins the JVM facade class name Java sees (#163).
@@ -4039,6 +4041,37 @@ impl<'a> KtCtx<'a> {
                 "modifiers" if node.kind() == "parameter" => {
                     self.walk_modifiers_annotations(ch, enclosing, self.span(node));
                 }
+                _ => self.walk_node(ch, enclosing),
+            }
+        }
+    }
+
+    /// #505: a function type's parameter names (`(innerPadding: Int) -> Unit`) are type
+    /// syntax, not references: skip them but keep walking parameter types, annotations,
+    /// receivers and nested function types via the shared parameter walker.
+    fn handle_function_type(&mut self, node: Node, enclosing: Option<u32>) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "function_type_parameters" => self.walk_fn_params_refs(ch, enclosing),
+                _ => self.walk_node(ch, enclosing),
+            }
+        }
+    }
+
+    /// #505: `context(greeting: Int)` parameters have the same shape as function-type
+    /// parameters, so their names must not be indexed either.
+    fn handle_context_parameters(&mut self, node: Node, enclosing: Option<u32>) {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return;
+        };
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "context_parameter" => self.walk_fn_params_refs(ch, enclosing),
                 _ => self.walk_node(ch, enclosing),
             }
         }

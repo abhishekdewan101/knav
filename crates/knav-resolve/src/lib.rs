@@ -2218,11 +2218,11 @@ enum class Size(val dp: Int) {
         );
     }
 
-    /// #252: function-type parameter labels (`(input: String) -> Unit`) form a reference family
-    /// of their own: the label declaration plus every named-argument call site. `prepareRename`
-    /// and `rename` must agree, from either end of the family.
+    /// #505: a function-type parameter label (`(input: String) -> Unit`) is type syntax, not
+    /// a reference. It must not be an occurrence, so it can never resolve to a same-named
+    /// symbol and rename can never rewrite it inside the type annotation.
     #[test]
-    fn function_type_parameter_labels_have_a_reference_family() {
+    fn function_type_parameter_labels_are_not_references() {
         let source = r#"package p
 
 fun use(block: (input: String) -> Unit) {
@@ -2240,48 +2240,34 @@ fun call() {
             .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
             .unwrap();
 
-        let assert_family = |label: &str, label_line: u32, arg_line: u32| {
-            let (ll, lc) = occ_pos(&idx, fid, label, Some(knav_syntax::OccKind::SimpleRef), None, 0);
-            let (al, ac) = occ_pos(&idx, fid, label, Some(knav_syntax::OccKind::NamedArg), None, 0);
-            assert_eq!(ll, label_line, "label declaration line for {label}");
-
-            let from_label = find_references(&idx, fid, ll, lc, true);
-            let from_arg = find_references(&idx, fid, al, ac, true);
-            for (origin, refs) in [("label", &from_label), ("named arg", &from_arg)] {
-                assert_eq!(
-                    refs.len(),
-                    2,
-                    "{origin}: declaration + named argument expected for {label}: {refs:?}"
-                );
+        for (label, label_line) in [("input", 2u32), ("name", 6), ("count", 6)] {
+            assert!(
+                !idx.file(fid)
+                    .summary
+                    .occurrences
+                    .iter()
+                    .any(|o| o.name == label && o.kind == knav_syntax::OccKind::SimpleRef),
+                "function-type parameter label {label} is indexed as a reference"
+            );
+            // The named argument is still a NamedArg occurrence, and renaming from it must
+            // never edit the label inside the function type.
+            let (al, ac) = occ_pos(
+                &idx,
+                fid,
+                label,
+                Some(knav_syntax::OccKind::NamedArg),
+                None,
+                0,
+            );
+            if can_rename_at(&idx, fid, al, ac).is_ok() {
+                let edits = plan_rename(&idx, fid, al, ac, "renamed")
+                    .unwrap_or_else(|e| panic!("rename from named arg {label}: {e}"));
                 assert!(
-                    refs.iter().any(|r| r.is_declaration && r.span.start_line == label_line),
-                    "{origin}: label declaration missing for {label}: {refs:?}"
-                );
-                assert!(
-                    refs.iter().any(|r| !r.is_declaration && r.span.start_line == arg_line),
-                    "{origin}: named argument missing for {label}: {refs:?}"
+                    !edits.iter().any(|e| e.span.start_line == label_line),
+                    "rename from named arg {label} rewrote the function-type label: {edits:?}"
                 );
             }
-
-            for (origin, line, col) in [("label", ll, lc), ("named arg", al, ac)] {
-                assert!(
-                    can_rename_at(&idx, fid, line, col).is_ok(),
-                    "{origin}: prepareRename must accept {label}"
-                );
-                let edits = plan_rename(&idx, fid, line, col, "renamed")
-                    .unwrap_or_else(|e| panic!("{origin}: rename {label}: {e}"));
-                let mut lines: Vec<u32> = edits.iter().map(|e| e.span.start_line).collect();
-                lines.sort_unstable();
-                assert_eq!(
-                    lines,
-                    vec![label_line, arg_line],
-                    "{origin}: rename edits for {label}: {edits:?}"
-                );
-            }
-        };
-
-        assert_family("input", 2, 3);
-        assert_family("name", 6, 9);
+        }
     }
 
     /// #22: explicitly and wildcard-imported binary object/Companion member extensions resolve on

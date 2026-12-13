@@ -6547,10 +6547,11 @@ fun f() {
         );
     }
 
-    /// #261: a function-type parameter label declared inside a typealias must form a reference
-    /// family with the named-argument call sites that expand to it.
+    /// #505: a function-type parameter label is type syntax, not a reference. It must not be
+    /// indexed as an occurrence, so it can never resolve to a same-named symbol and rename can
+    /// never rewrite the name inside the type annotation (silent code corruption).
     #[test]
-    fn typealias_function_type_label_has_reference_family() {
+    fn typealias_function_type_label_is_not_a_reference() {
         let (tmp, idx) = build_single_file(&[(
             "app/src/main/kotlin/p/A.kt",
             r#"package p
@@ -6563,34 +6564,22 @@ fun use(cb: Callback) {
 "#,
         )]);
         let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/A.kt");
-        let (ll, lc) = occ_pos(&idx, fid, "input", Some(OccKind::SimpleRef), 0);
+        assert!(
+            !idx.file(fid)
+                .summary
+                .occurrences
+                .iter()
+                .any(|o| o.name == "input" && o.kind == OccKind::SimpleRef),
+            "typealias function-type parameter label is indexed as a reference"
+        );
+        let label_line = 2u32;
         let (al, ac) = occ_pos(&idx, fid, "input", Some(OccKind::NamedArg), 0);
-        let from_label = find_references(&idx, fid, ll, lc, true);
-        let from_arg = find_references(&idx, fid, al, ac, true);
-        for (origin, refs) in [("label", &from_label), ("named arg", &from_arg)] {
+        if can_rename_at(&idx, fid, al, ac).is_ok() {
+            let edits = plan_rename(&idx, fid, al, ac, "renamed")
+                .unwrap_or_else(|e| panic!("rename from named argument: {e}"));
             assert!(
-                refs.iter().any(|r| r.is_declaration && r.span.start_line == ll),
-                "{origin}: typealias label declaration missing: {refs:?}"
-            );
-            assert!(
-                refs.iter().any(|r| !r.is_declaration && r.span.start_line == al),
-                "{origin}: named argument missing: {refs:?}"
-            );
-        }
-        for (origin, line, col) in [("label", ll, lc), ("named arg", al, ac)] {
-            assert!(
-                can_rename_at(&idx, fid, line, col).is_ok(),
-                "{origin}: prepareRename must accept the typealias label"
-            );
-            let edits = plan_rename(&idx, fid, line, col, "renamed")
-                .unwrap_or_else(|e| panic!("{origin}: rename typealias label: {e}"));
-            assert!(
-                edits.iter().any(|e| e.span.start_line == ll),
-                "{origin}: rename missed the label declaration: {edits:?}"
-            );
-            assert!(
-                edits.iter().any(|e| e.span.start_line == al),
-                "{origin}: rename missed the named argument: {edits:?}"
+                !edits.iter().any(|e| e.span.start_line == label_line),
+                "rename from the named argument rewrote the typealias label: {edits:?}"
             );
         }
     }

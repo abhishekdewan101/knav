@@ -1319,6 +1319,74 @@ fun f(): String {
         );
     }
 
+    /// #505: parameter names inside a function type are type syntax, not references. If they
+    /// were indexed, a same-named symbol in scope could resolve to them and rename would
+    /// rewrite the name inside the type annotation.
+    #[test]
+    fn kotlin_function_type_parameter_names_are_not_occurrences() {
+        let src = r#"package demo
+import androidx.compose.foundation.layout.PaddingValues
+fun configure(cb: (innerPadding: Int, outerMargin: PaddingValues) -> Unit) { cb(1, 2) }
+class Holder { fun run(content: (innerPadding: Int) -> Unit) = content(0) }
+fun nested(outer: ((deep: Int) -> Unit) -> Unit) {}
+val handler: (slot: Int) -> Unit = {}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        let indexed: Vec<(&str, OccKind)> = p
+            .occurrences
+            .iter()
+            .filter(|o| matches!(o.name.as_str(), "innerPadding" | "outerMargin" | "deep" | "slot"))
+            .map(|o| (o.name.as_str(), o.kind))
+            .collect();
+        assert!(
+            indexed.is_empty(),
+            "function-type parameter names were indexed as occurrences: {indexed:?}"
+        );
+        for name in ["Int", "PaddingValues"] {
+            assert!(
+                p.occurrences
+                    .iter()
+                    .any(|o| o.name == name && o.kind == OccKind::TypeRef),
+                "missing TypeRef {name}: {:?}",
+                p.occurrences
+                    .iter()
+                    .map(|o| (o.name.as_str(), o.kind))
+                    .collect::<Vec<_>>()
+            );
+        }
+        // The declared parameters/properties are still bound, and `cb` is still callable.
+        for name in ["cb", "content", "outer"] {
+            assert!(
+                p.locals.iter().any(|l| l.name == name),
+                "parameter {name} is no longer bound: {:?}",
+                p.locals.iter().map(|l| l.name.as_str()).collect::<Vec<_>>()
+            );
+        }
+        assert!(p.decls.iter().any(|d| d.name == "handler"));
+    }
+
+    /// #505: a function type used as a lambda parameter type must still bind the parameter.
+    #[test]
+    fn kotlin_lambda_param_with_function_type_still_binds() {
+        let src = "package p\nfun f() { val g = { cb: (Int) -> Unit -> cb(1) } }\n";
+        let p = kotlin::parse_kotlin(src);
+        assert!(
+            p.locals.iter().any(|l| l.name == "cb"),
+            "lambda parameter `cb` is not bound: {:?}",
+            p.locals.iter().map(|l| l.name.as_str()).collect::<Vec<_>>()
+        );
+        assert!(
+            p.occurrences
+                .iter()
+                .any(|o| o.name == "Int" && o.kind == OccKind::TypeRef),
+            "lambda parameter function type lost its TypeRef: {:?}",
+            p.occurrences
+                .iter()
+                .map(|o| (o.name.as_str(), o.kind))
+                .collect::<Vec<_>>()
+        );
+    }
+
     /// #484: a destructured lambda parameter is ONE parameter: every component shares the
     /// same `param_index`, and the next parameter increments it only once.
     #[test]
