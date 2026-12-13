@@ -1652,6 +1652,112 @@ fn opt_in_syntax_diagnostics_are_debounced_and_cleared() {
     handle.join().unwrap().expect("clean shutdown");
 }
 
+/// #528: continuous unrelated traffic must not keep restarting the diagnostics debounce,
+/// otherwise a pending publish is starved for as long as the client keeps talking.
+#[test]
+fn unrelated_traffic_does_not_starve_syntax_diagnostics() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    fn recv_diagnostics(
+        client: &Connection,
+        timeout: std::time::Duration,
+    ) -> Option<PublishDiagnosticsParams> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
+            match client.receiver.recv_timeout(remaining) {
+                Ok(Message::Notification(not))
+                    if not.method == "textDocument/publishDiagnostics" =>
+                {
+                    return Some(serde_json::from_value(not.params).unwrap());
+                }
+                Ok(_) => continue,
+                Err(_) => return None,
+            }
+        }
+    }
+
+    const BROKEN: &str = "package p\nfun f() {\n    val x = 1\n";
+
+    let (_tmp, mut engine) = setup_e2e_workspace();
+    engine.set_syntax_diagnostics(true);
+    let (server, client) = Connection::memory();
+    let uri: Uri = "untitled:Starved.kt".parse().unwrap();
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "textDocument/didOpen".to_string(),
+            DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: "kotlin".to_string(),
+                    version: 1,
+                    text: BROKEN.to_string(),
+                },
+            },
+        )))
+        .unwrap();
+    let handle = std::thread::spawn(move || main_loop(&server, &mut engine));
+
+    // Keep the client talking for far longer than the debounce window. None of this traffic
+    // touches the document, so it must not postpone the pending publish.
+    let stop = Arc::new(AtomicBool::new(false));
+    let traffic_sender = client.sender.clone();
+    let traffic_stop = Arc::clone(&stop);
+    let traffic = std::thread::spawn(move || {
+        let mut id = 0;
+        while !traffic_stop.load(Ordering::Relaxed) {
+            traffic_sender
+                .send(Message::Notification(Notification::new(
+                    "$/cancelRequest".to_string(),
+                    CancelParams {
+                        id: NumberOrString::Number(id),
+                    },
+                )))
+                .unwrap();
+            id += 1;
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+
+    let diagnostics = recv_diagnostics(&client, std::time::Duration::from_secs(2));
+    stop.store(true, Ordering::Relaxed);
+    traffic.join().unwrap();
+
+    let diagnostics = diagnostics.expect("#528: unrelated traffic starved the debounced publish");
+    assert_eq!(diagnostics.uri, uri);
+    assert!(
+        !diagnostics.diagnostics.is_empty(),
+        "unbalanced brace must squiggle"
+    );
+
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(200),
+            "shutdown".to_string(),
+            (),
+        )))
+        .unwrap();
+    loop {
+        if let Message::Response(resp) = client.receiver.recv().unwrap() {
+            if resp.id == RequestId::from(200) {
+                break;
+            }
+        }
+    }
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "exit".to_string(),
+            (),
+        )))
+        .unwrap();
+    drop(client);
+    handle.join().unwrap().expect("clean shutdown");
+}
+
 /// #526: a DELETED watched event may name a parent directory (`rm -rf app`, a branch switch)
 /// rather than a resource file. Removing the resources below it must also refresh Android
 /// synthesis, otherwise the synthesized surface (here a ViewBinding class) keeps resolving

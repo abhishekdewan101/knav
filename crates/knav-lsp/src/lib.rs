@@ -3122,13 +3122,17 @@ pub fn main_loop(connection: &Connection, engine: &mut LspEngine) -> Result<()> 
         ) {
             break;
         }
-        // Every batch restarts the quiet window while something is pending, so a burst of
-        // keystrokes coalesces into one publish. After `shutdown` nothing may be published.
-        diagnostics_deadline = if !shutdown_received && engine.has_pending_diagnostics() {
-            Some(std::time::Instant::now() + SYNTAX_DIAGNOSTICS_DEBOUNCE)
-        } else {
-            None
-        };
+        // Only a document notification restarts the quiet window while something is
+        // pending, so a burst of keystrokes coalesces into one publish. Unrelated traffic
+        // (hover, `$/cancelRequest`, a client response) must not starve the pending
+        // publish by pushing the deadline forward forever (#528). After `shutdown`
+        // nothing may be published.
+        if shutdown_received || !engine.has_pending_diagnostics() {
+            diagnostics_deadline = None;
+        } else if edits > 0 || diagnostics_deadline.is_none() {
+            diagnostics_deadline =
+                Some(std::time::Instant::now() + SYNTAX_DIAGNOSTICS_DEBOUNCE);
+        }
     }
     // LSP 3.17: the server exits successfully only after `shutdown`; a plain client
     // disconnect must not look like a clean exit (#481).
