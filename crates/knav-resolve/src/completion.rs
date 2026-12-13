@@ -3376,6 +3376,7 @@ fn complete_member(
                 true,
                 is_callable_ref,
                 import_anchor,
+                expected.as_ref(),
                 out,
             );
         }
@@ -3573,6 +3574,7 @@ fn complete_member(
             !is_instance_kw,
             is_callable_ref,
             import_anchor,
+            expected.as_ref(),
             out,
         );
         return;
@@ -3607,6 +3609,7 @@ fn complete_member(
             true,
             is_callable_ref,
             import_anchor,
+            expected.as_ref(),
             out,
         );
         return;
@@ -3631,6 +3634,11 @@ fn complete_member(
         ) {
             recv_info = Some((TypeExpr::parse(&sc.cast_type), false));
         }
+    }
+    // Numeric literal receiver (`16.dp`, `16L.toHex`): the scanner keeps the literal text as a
+    // chain segment, but it is not an identifier the resolver can look up.
+    if recv_info.is_none() && chain.len() == 1 {
+        recv_info = numeric_literal_receiver_type(&chain[0]).map(|t| (t, false));
     }
 
     if let Some((rt, is_type_ref)) = recv_info {
@@ -3736,6 +3744,7 @@ fn collect_members_for_type(
         include_companion,
         is_callable_ref,
         import_anchor,
+        expected,
         out,
     );
 }
@@ -3747,6 +3756,25 @@ fn expected_type_priority(return_type: Option<&str>, expected: Option<&TypeExpr>
         return base;
     };
     if TypeExpr::parse(rt).simple_base() == exp.simple_base() {
+        0
+    } else {
+        base
+    }
+}
+
+/// [`expected_type_priority`] for binary symbols, whose return types are stored in JVM form
+/// (`kotlin.Int`, `androidx.compose.ui.unit.Dp`) and must be formatted before comparing.
+fn binary_expected_type_priority(
+    return_type: &str,
+    expected: Option<&TypeExpr>,
+    base: u8,
+) -> u8 {
+    let Some(exp) = expected else {
+        return base;
+    };
+    if TypeExpr::parse(&knav_binary::format_binary_type_display(return_type)).simple_base()
+        == exp.simple_base()
+    {
         0
     } else {
         base
@@ -4133,18 +4161,7 @@ fn push_binary_members(
             out.push(make_binary_member_candidate(
                 cls,
                 m,
-                match expected {
-                    Some(exp)
-                        if TypeExpr::parse(&knav_binary::format_binary_type_display(
-                            &m.return_type,
-                        ))
-                        .simple_base()
-                            == exp.simple_base() =>
-                    {
-                        0
-                    }
-                    _ => prio,
-                },
+                binary_expected_type_priority(&m.return_type, expected, prio),
                 None,
                 is_callable_ref,
             ));
@@ -4164,6 +4181,7 @@ fn collect_extensions_for_type(
     allow_companion_ext: bool,
     is_callable_ref: bool,
     import_anchor: &ImportAnchor,
+    expected: Option<&TypeExpr>,
     out: &mut CandidateCollector,
 ) {
     let file = idx.file(file_id);
@@ -4191,7 +4209,7 @@ fn collect_extensions_for_type(
                     out.push(make_binary_member_candidate(
                         bcls,
                         bmem,
-                        1,
+                        binary_expected_type_priority(&bmem.return_type, expected, 1),
                         None,
                         is_callable_ref,
                     ));
@@ -4253,6 +4271,7 @@ fn collect_extensions_for_type(
             make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor)
         };
         let prio = if in_scope { 2 } else { 3 };
+        let prio = expected_type_priority(d.return_type.as_deref(), expected, prio);
         out.push(make_workspace_decl_candidate(
             d,
             prio,
@@ -4333,6 +4352,7 @@ fn collect_extensions_for_type(
         } else {
             4
         };
+        let prio = binary_expected_type_priority(&bmem.return_type, expected, prio);
         out.push(make_binary_member_candidate(
             bcls,
             bmem,
@@ -4341,6 +4361,21 @@ fn collect_extensions_for_type(
             is_callable_ref,
         ));
     }
+}
+
+/// Type of a numeric literal receiver segment (`16`, `16L`, `16f`).
+fn numeric_literal_receiver_type(seg: &str) -> Option<TypeExpr> {
+    let digits = seg.trim_end_matches(['L', 'l', 'f', 'F', 'd', 'D']);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit() || b == b'_') {
+        return None;
+    }
+    let ty = match &seg[digits.len()..] {
+        "L" | "l" => "Long",
+        "f" | "F" => "Float",
+        "d" | "D" => "Double",
+        _ => "Int",
+    };
+    Some(TypeExpr::parse(ty))
 }
 
 fn complete_annotation(
@@ -7443,7 +7478,12 @@ fn infer_expected_call_arg_type(
                     ) {
                         return None;
                     }
-                    let seg = before.get(cur_arg_start..prefix_start).unwrap_or("").trim();
+                    // A partial receiver before the cursor (`callee(16.d|)`) is not an extra
+                    // token: strip it so the expected parameter type still reaches the member
+                    // and extension candidates of the receiver expression.
+                    let seg = strip_trailing_receiver_expr(
+                        before.get(cur_arg_start..prefix_start).unwrap_or("").trim(),
+                    );
                     let named_param: Option<&str> = seg
                         .strip_suffix('=')
                         .map(|s| s.trim())
@@ -7457,8 +7497,8 @@ fn infer_expected_call_arg_type(
                     // commas inside `Map<String, Int>` are not argument separators (#387).
                     let arg_segments = if named_param.is_none() {
                         extract_arg_segments_angle_aware(
-                            before.get(i + 1..prefix_start).unwrap_or(""),
-                            mask.map(|m| &m[i + 1..prefix_start]),
+                            before.get(i + 1..cur_arg_start).unwrap_or(""),
+                            mask.map(|m| &m[i + 1..cur_arg_start]),
                         )
                     } else {
                         Vec::new()
@@ -8523,6 +8563,75 @@ mod scope_regression_tests {
         let bar = labels.iter().position(|l| l == "makeBar");
         assert!(foo.is_some() && bar.is_some(), "{labels:?}");
         assert!(foo < bar, "{labels:?}");
+    }
+
+    /// #510: `Int.dp` is an extension while `Int.dec` is a member of the receiver, so without
+    /// the expected type the member always wins. `padding(16.dp)` expects `Dp`, so `dp` must be
+    /// promoted above the receiver's own members.
+    #[test]
+    fn expected_type_ranks_extension_above_receiver_members() {
+        let items = complete_items_with_binary(
+            "package com.app\n\
+             class Dp\n\
+             class Modifier { fun padding(value: Dp) {} }\n\
+             fun Int.dp(): Dp = Dp()\n\
+             fun use(m: Modifier) {\n\
+                 m.padding(16.d|)\n\
+             }\n",
+            vec![binary_class(
+                "kotlin.Int",
+                BinaryClassKind::Class,
+                &[],
+                None,
+                vec![BinaryMember::new(
+                    "dec",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    vec![],
+                    vec![],
+                    &[],
+                    "kotlin.Int",
+                )],
+            )],
+        );
+        let labels: Vec<String> = items.into_iter().map(|i| i.label).collect();
+        let dp = labels
+            .iter()
+            .position(|l| l == "dp")
+            .unwrap_or_else(|| panic!("dp missing: {labels:?}"));
+        let dec = labels
+            .iter()
+            .position(|l| l == "dec")
+            .unwrap_or_else(|| panic!("dec missing: {labels:?}"));
+        assert!(dp < dec, "expected `dp` before `dec`: {labels:?}");
+    }
+
+    /// #510: the expected element type promotes the `Iterable.first` extension over an
+    /// unrelated member of the receiver sharing the `fi` prefix.
+    #[test]
+    fn expected_type_ranks_extension_on_iterable_receiver() {
+        let labels = complete_labels(
+            "package com.app\n\
+             interface Iterable<T> { fun find(): Int }\n\
+             fun Iterable<String>.first(): String = \"\"\n\
+             fun f(xs: Iterable<String>) {\n\
+                 val s: String = xs.fi|\n\
+             }\n",
+        );
+        let first = labels
+            .iter()
+            .position(|l| l == "first")
+            .unwrap_or_else(|| panic!("first missing: {labels:?}"));
+        let find = labels
+            .iter()
+            .position(|l| l == "find")
+            .unwrap_or_else(|| panic!("find missing: {labels:?}"));
+        assert!(first < find, "expected `first` before `find`: {labels:?}");
     }
 
     #[test]
