@@ -1421,6 +1421,69 @@ fun f(): String {
         }
     }
 
+    /// #488: a mid-keystroke buffer ends a line with a dangling `.` right before the next
+    /// member declaration. Tree-sitter folds that declaration into the previous expression as
+    /// an `infix_expression`/`ERROR`, so it must be recovered as a member property (never a
+    /// local) while the genuinely local `u` stays a local binding.
+    #[test]
+    fn kotlin_error_resilient_member_property_recovery() {
+        let src = r#"class Repo(val api: Api) { val broken = api.
+ val healthy: String = "ok"
+ fun load() { val u = api. } }"#;
+        let p = kotlin::parse_kotlin(src);
+
+        let healthy = p
+            .decls
+            .iter()
+            .find(|d| d.name == "healthy")
+            .unwrap_or_else(|| {
+                panic!(
+                    "healthy must be a declaration, got {:?}",
+                    p.decls.iter().map(|d| &d.name).collect::<Vec<_>>()
+                )
+            });
+        assert_eq!(healthy.kind, DeclKind::Property);
+        assert_eq!(
+            healthy.parent_idx.map(|i| p.decls[i as usize].name.as_str()),
+            Some("Repo"),
+            "recovered member must hang off the class, not the broken property"
+        );
+        assert!(
+            p.locals.iter().all(|l| l.name != "healthy"),
+            "member property must not be evicted to locals"
+        );
+        assert!(p.locals.iter().any(|l| l.name == "u"), "u must stay a local");
+
+        // No duplicate declarations / DeclName occurrences for a recovered member.
+        let healthy_decls = p.decls.iter().filter(|d| d.name == "healthy").count();
+        assert_eq!(healthy_decls, 1, "healthy declared exactly once");
+        let healthy_names = p
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "healthy" && o.kind == OccKind::DeclName)
+            .count();
+        assert_eq!(healthy_names, 1, "one DeclName occurrence for healthy");
+    }
+
+    /// #488: a malformed Java header (`void ()`) parses with a MISSING name. The body must
+    /// still be indexed and no empty-name declaration may be emitted.
+    #[test]
+    fn java_error_resilient_body_recovery() {
+        let src = "class Repo { void () { int u = 1; } int healthy = 2; }";
+        let p = java::parse_java(src);
+        assert!(
+            p.decls.iter().all(|d| !d.name.is_empty()),
+            "no empty-name declarations: {:?}",
+            p.decls.iter().map(|d| &d.name).collect::<Vec<_>>()
+        );
+        assert!(
+            p.decls.iter().any(|d| d.name == "healthy" && d.kind == DeclKind::Field),
+            "healthy field recovered: {:?}",
+            p.decls.iter().map(|d| (&d.name, d.kind)).collect::<Vec<_>>()
+        );
+        assert!(p.locals.iter().any(|l| l.name == "u"), "u local recovered");
+    }
+
 }
 
 #[cfg(test)]

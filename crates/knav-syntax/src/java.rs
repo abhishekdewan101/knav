@@ -604,9 +604,26 @@ impl<'a> JavaCtx<'a> {
             }
         }
         let Some(name_node) = node.child_by_field_name("name") else {
+            // Malformed header: still index the body so recovered members are not lost.
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if matches!(ch.kind(), "class_body" | "ERROR") {
+                    self.walk_node(ch, enclosing);
+                }
+            }
             return;
         };
         let name = self.text(name_node).to_string();
+        if name.is_empty() {
+            // Guardrail: never emit an empty-name declaration; keep indexing the body instead.
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if matches!(ch.kind(), "class_body" | "ERROR") {
+                    self.walk_node(ch, enclosing);
+                }
+            }
+            return;
+        }
         let name_span = self.span(name_node);
         let fqn = self.make_fqn(enclosing, &name);
 
@@ -1447,9 +1464,30 @@ impl<'a> JavaCtx<'a> {
     fn handle_method(&mut self, node: Node, enclosing: Option<u32>) {
         let (vis, mods, _) = self.extract_mods(node);
         let Some(nn) = node.child_by_field_name("name") else {
+            // Malformed header: still index parameters and the body.
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                match ch.kind() {
+                    "formal_parameters" => self.walk_formal_params_refs(ch, enclosing),
+                    "block" | "ERROR" => self.walk_node(ch, enclosing),
+                    _ => {}
+                }
+            }
             return;
         };
         let name = self.text(nn).to_string();
+        if name.is_empty() {
+            // `void ()` parses with a MISSING name: keep parameters/body indexed, emit no decl.
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                match ch.kind() {
+                    "formal_parameters" => self.walk_formal_params_refs(ch, enclosing),
+                    "block" | "ERROR" => self.walk_node(ch, enclosing),
+                    _ => {}
+                }
+            }
+            return;
+        }
         let name_span = self.span(nn);
         let full_span = self.span(node);
         let fqn = self.make_fqn(enclosing, &name);
@@ -1790,9 +1828,18 @@ impl<'a> JavaCtx<'a> {
         // Elements are implicitly abstract.
         mods.is_abstract = true;
         let Some(nn) = node.child_by_field_name("name") else {
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if ch.kind() == "ERROR" {
+                    self.walk_node(ch, enclosing);
+                }
+            }
             return;
         };
         let name = self.text(nn).to_string();
+        if name.is_empty() {
+            return;
+        }
         let name_span = self.span(nn);
         let fqn = self.make_fqn(enclosing, &name);
         let ret = node

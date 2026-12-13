@@ -149,7 +149,7 @@ struct WorkspaceFileCacheRef<'a> {
 //      parenthesized type extraction (#452, #453, #454).
 // v45: Java record-accessor dedupe, array/class receivers, constructor-reference anchors and
 //      generic/array method references changed the Java summary contents (#468, #469).
-const WORKSPACE_CACHE_VERSION: u32 = 48;
+const WORKSPACE_CACHE_VERSION: u32 = 49;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.

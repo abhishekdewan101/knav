@@ -1,5 +1,5 @@
 use crate::model::*;
-use tree_sitter::{Node, Parser};
+use tree_sitter::{InputEdit, Node, Parser, Point};
 
 // CST recursion depth guard shared by the extractors. Deeply nested but legal source
 // (`((((...))))` thousands deep) would otherwise overflow the stack and abort the process.
@@ -55,6 +55,7 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
             where_bound_spans: Vec::new(),
         };
     };
+    let tree = recover_error_tree(&mut parser, source, tree);
 
     let mut ctx = KtCtx {
         bytes: source.as_bytes(),
@@ -87,6 +88,160 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
         labels: ctx.labels,
         call_arg_type_hints: ctx.call_arg_type_hints,
         where_bound_spans: ctx.where_bound_spans,
+    }
+}
+
+/// Declaration-leading words that can follow a dangling `.` at end of line in a mid-keystroke
+/// buffer. A genuine navigation continuation starts with an expression (a lowercase call or an
+/// uppercase constructor), never with a declaration keyword or modifier.
+const DECLARATION_STARTERS: &[&str] = &[
+    "val",
+    "var",
+    "fun",
+    "class",
+    "object",
+    "interface",
+    "typealias",
+    "constructor",
+    "init",
+    "companion",
+    "enum",
+    "annotation",
+    "public",
+    "private",
+    "protected",
+    "internal",
+    "override",
+    "open",
+    "abstract",
+    "sealed",
+    "data",
+    "inner",
+    "suspend",
+    "inline",
+    "lateinit",
+    "const",
+    "expect",
+    "actual",
+    "external",
+    "operator",
+    "infix",
+    "tailrec",
+    "noinline",
+    "crossinline",
+    "value",
+    "final",
+];
+
+fn starts_declaration_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with('@') {
+        return true;
+    }
+    let word = trimmed
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .next()
+        .unwrap_or("");
+    DECLARATION_STARTERS.contains(&word)
+}
+
+/// Byte offsets (with their tree-sitter `Point`) of end-of-line dots that are almost certainly
+/// an unfinished navigation expression rather than a real continuation: the next non-empty line
+/// starts a declaration. Dots inside strings/comments are never rewritten.
+fn dangling_dot_edits(source: &str, tree: &tree_sitter::Tree) -> Vec<(usize, Point)> {
+    let mut lines: Vec<(usize, &str)> = Vec::new();
+    let mut offset = 0usize;
+    for line in source.split('\n') {
+        lines.push((offset, line));
+        offset += line.len() + 1;
+    }
+    let root = tree.root_node();
+    let mut edits = Vec::new();
+    for i in 0..lines.len().saturating_sub(1) {
+        let (start, line) = lines[i];
+        let trimmed = line.trim_end();
+        if !trimmed.ends_with('.') {
+            continue;
+        }
+        let Some((_, next_line)) = lines[i + 1..].iter().find(|(_, l)| !l.trim().is_empty()) else {
+            continue;
+        };
+        if !starts_declaration_line(next_line) {
+            continue;
+        }
+        let dot = start + trimmed.len() - 1;
+        if root.descendant_for_byte_range(dot, dot + 1).is_some_and(|n| {
+            matches!(
+                n.kind(),
+                "string_content" | "line_comment" | "multiline_comment" | "character_literal"
+            )
+        }) {
+            continue;
+        }
+        edits.push((
+            dot,
+            Point {
+                row: i,
+                column: trimmed.len() - 1,
+            },
+        ));
+    }
+    edits
+}
+
+/// #488: mid-keystroke buffers often end a line with a dangling `.` right before the next
+/// declaration (`val broken = api.\n val healthy = ...`). Tree-sitter then folds the following
+/// declaration into the previous expression as an `infix_expression`/`ERROR`, losing it entirely.
+/// Re-parse an equal-length sanitized copy (the dot becomes a space) using the first tree as the
+/// incremental base, so every node byte offset and line/column position stays identical and the
+/// extractor can keep reading the original source bytes.
+fn recover_error_tree(
+    parser: &mut Parser,
+    source: &str,
+    tree: tree_sitter::Tree,
+) -> tree_sitter::Tree {
+    if !tree.root_node().has_error() {
+        return tree;
+    }
+    let edits = dangling_dot_edits(source, &tree);
+    if edits.is_empty() {
+        return tree;
+    }
+    let mut sanitized = source.to_string();
+    for (byte, _) in &edits {
+        sanitized.replace_range(*byte..*byte + 1, " ");
+    }
+    let mut edited = tree;
+    for (byte, point) in edits {
+        let end = Point {
+            row: point.row,
+            column: point.column + 1,
+        };
+        edited.edit(&InputEdit {
+            start_byte: byte,
+            old_end_byte: byte + 1,
+            new_end_byte: byte + 1,
+            start_position: point,
+            old_end_position: end,
+            new_end_position: end,
+        });
+    }
+    parser.parse(&sanitized, Some(&edited)).unwrap_or(edited)
+}
+
+/// Climb past `ERROR` wrapper nodes produced by Tree-sitter error recovery. A real member
+/// declaration wrapped in an `ERROR` must still be classified against its logical parent
+/// (`class_body` / `enum_class_body` / `source_file`), not against the wrapper.
+fn first_non_error_ancestor(node: Node) -> Node {
+    let mut cur = node;
+    loop {
+        if cur.kind() != "ERROR" {
+            return cur;
+        }
+        match cur.parent() {
+            Some(parent) => cur = parent,
+            None => return cur,
+        }
     }
 }
 
@@ -628,7 +783,16 @@ impl<'a> KtCtx<'a> {
         }
 
         let _ = raw_head;
-        let Some(nn) = name_node else { return };
+        let Some(nn) = name_node else {
+            // Recover body declarations from a malformed header instead of dropping the class.
+            let mut c = node.walk();
+            for child in node.children(&mut c) {
+                if matches!(child.kind(), "class_body" | "enum_class_body" | "ERROR") {
+                    self.walk_node(child, enclosing);
+                }
+            }
+            return;
+        };
         let name = self.text(nn).to_string();
         let fqn = self.make_fqn(enclosing, &name);
         let name_span = self.span(nn);
@@ -812,6 +976,7 @@ impl<'a> KtCtx<'a> {
                         self.walk_node(member, Some(decl_idx));
                     }
                 }
+                "ERROR" => self.walk_node(child, Some(decl_idx)),
                 _ => {}
             }
         }
@@ -916,6 +1081,7 @@ impl<'a> KtCtx<'a> {
                         self.walk_node(member, Some(decl_idx));
                     }
                 }
+                "ERROR" => self.walk_node(child, Some(decl_idx)),
                 _ => {}
             }
         }
@@ -969,7 +1135,15 @@ impl<'a> KtCtx<'a> {
             }
         }
 
-        let Some(nn) = name_node else { return };
+        let Some(nn) = name_node else {
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if matches!(ch.kind(), "ERROR" | "user_type" | "nullable_type" | "function_type" | "not_nullable_type") {
+                    self.walk_node(ch, enclosing);
+                }
+            }
+            return;
+        };
         let name = self.text(nn).to_string();
         let name_span = self.span(nn);
         let fqn = self.make_fqn(enclosing, &name);
@@ -1015,6 +1189,7 @@ impl<'a> KtCtx<'a> {
                 "user_type" | "nullable_type" | "function_type" | "not_nullable_type" => {
                     self.walk_node(ch, Some(decl_idx));
                 }
+                "ERROR" => self.walk_node(ch, Some(decl_idx)),
                 _ => {}
             }
         }
@@ -1145,7 +1320,16 @@ impl<'a> KtCtx<'a> {
             }
         }
 
-        let Some(nn) = name_node else { return };
+        let Some(nn) = name_node else {
+            // Malformed header: still index the body (locals, calls, nested declarations).
+            let mut c = node.walk();
+            for child in node.children(&mut c) {
+                if matches!(child.kind(), "function_body" | "ERROR") {
+                    self.walk_node(child, enclosing);
+                }
+            }
+            return;
+        };
         let name = self.text(nn).to_string();
         let name_span = self.span(nn);
         let full_span = self.span(node);
@@ -1250,6 +1434,7 @@ impl<'a> KtCtx<'a> {
                 "function_body" => {
                     self.walk_node(child, Some(decl_idx));
                 }
+                "ERROR" => self.walk_node(child, Some(decl_idx)),
                 _ => {}
             }
         }
@@ -1404,7 +1589,12 @@ impl<'a> KtCtx<'a> {
         // inside function bodies, `init` blocks, getters/setters, lambdas, etc.
         let is_local = node
             .parent()
-            .map(|p| !matches!(p.kind(), "source_file" | "class_body" | "enum_class_body"))
+            .map(|p| {
+                !matches!(
+                    first_non_error_ancestor(p).kind(),
+                    "source_file" | "class_body" | "enum_class_body"
+                )
+            })
             .unwrap_or(false);
 
         let (vis, mut mods) = self.extract_modifiers(node);
