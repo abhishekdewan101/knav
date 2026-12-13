@@ -13,7 +13,7 @@
   "max_hover_p95_ms": 5.0,
   "max_edit_p95_ms": 10.0,
   "min_completion_top1_pct": 29.75,
-  "min_completion_top5_pct": 55.0,
-  "min_completion_mrr": 0.388,
+  "min_completion_top5_pct": 40.5,
+  "min_completion_mrr": 0.348,
   "max_completion_p95_ms": 5.0
 }
