@@ -10,7 +10,7 @@ pub mod types;
 
 pub use code_actions::{
     CodeActionEdit, CodeActionSuggestion, SuggestionKind, code_actions_at,
-    code_actions_at_with_overlays,
+    code_actions_at_with_overlays, safe_delete_action, safe_delete_title,
 };
 pub use completion::{
     AutoImportEdit, CompletionCandidate, CompletionKind, CompletionResult, complete_at,

@@ -77,11 +77,44 @@ pub fn code_actions_at(
         line,
         utf8_col,
         &FxHashMap::default(),
+        None,
     )
+}
+
+/// Which collectors a `context.only` request can possibly return. Collectors that are not
+/// allowed are skipped entirely: `Safe Delete` in particular runs a workspace reference search,
+/// which must never happen for a `quickfix`-only request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CollectorPlan {
+    auto_import: bool,
+    implement_members: bool,
+    import_hygiene: bool,
+    override_modifier: bool,
+    safe_delete: bool,
+}
+
+/// LSP `context.only` filtering is hierarchical: a request for `source` includes
+/// `source.organizeImports`, a request for `refactor` includes `refactor`.
+fn collector_plan(only: Option<&[&str]>) -> CollectorPlan {
+    let allows = |kind: SuggestionKind| match only {
+        None => true,
+        Some(only) => only.iter().any(|o| kind.as_str().starts_with(o)),
+    };
+    CollectorPlan {
+        auto_import: allows(SuggestionKind::QuickFix),
+        implement_members: allows(SuggestionKind::QuickFix),
+        import_hygiene: allows(SuggestionKind::QuickFix)
+            || allows(SuggestionKind::SourceOrganizeImports),
+        override_modifier: allows(SuggestionKind::QuickFix),
+        safe_delete: allows(SuggestionKind::Refactor),
+    }
 }
 
 /// Like [`code_actions_at`], but `overlays` holds unsaved buffer text for open documents so
 /// cross-file analysis (e.g. an interface member with a default body) never reads stale disk.
+///
+/// `only` mirrors LSP `context.only`: collectors whose kind cannot match are not run at all.
+/// `None` means no filtering; `Some(&[])` allows nothing.
 pub fn code_actions_at_with_overlays(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -89,43 +122,55 @@ pub fn code_actions_at_with_overlays(
     line: u32,
     utf8_col: u32,
     overlays: &FxHashMap<FileId, String>,
+    only: Option<&[&str]>,
 ) -> Vec<CodeActionSuggestion> {
     let Some(file) = idx.get_file(file_id) else {
         return Vec::new();
     };
     let mut actions = Vec::new();
     let lines = LineStarts::new(source_text);
+    let plan = collector_plan(only);
 
-    collect_auto_import_actions(idx, file_id, source_text, line, utf8_col, &mut actions);
-    collect_implement_members_action(
-        idx,
-        file_id,
-        source_text,
-        line,
-        utf8_col,
-        overlays,
-        &lines,
-        &mut actions,
-    );
-    collect_import_hygiene_actions(idx, file_id, source_text, line, &lines, &mut actions);
-    collect_override_modifier_action(
-        idx,
-        file_id,
-        source_text,
-        line,
-        utf8_col,
-        &lines,
-        &mut actions,
-    );
-    collect_safe_delete_action(
-        idx,
-        file_id,
-        source_text,
-        line,
-        utf8_col,
-        &lines,
-        &mut actions,
-    );
+    if plan.auto_import {
+        collect_auto_import_actions(idx, file_id, source_text, line, utf8_col, &mut actions);
+    }
+    if plan.implement_members {
+        collect_implement_members_action(
+            idx,
+            file_id,
+            source_text,
+            line,
+            utf8_col,
+            overlays,
+            &lines,
+            &mut actions,
+        );
+    }
+    if plan.import_hygiene {
+        collect_import_hygiene_actions(idx, file_id, source_text, line, &lines, &mut actions);
+    }
+    if plan.override_modifier {
+        collect_override_modifier_action(
+            idx,
+            file_id,
+            source_text,
+            line,
+            utf8_col,
+            &lines,
+            &mut actions,
+        );
+    }
+    if plan.safe_delete {
+        collect_safe_delete_action(
+            idx,
+            file_id,
+            source_text,
+            line,
+            utf8_col,
+            &lines,
+            &mut actions,
+        );
+    }
 
     // Deduplicate identical titles
     let mut seen = FxHashSet::default();
@@ -2740,14 +2785,79 @@ fn collect_safe_delete_action(
     lines: &LineStarts,
     out: &mut Vec<CodeActionSuggestion>,
 ) {
-    if let Ok((title, edits)) = plan_safe_delete(idx, file_id, source_text, line, col, lines) {
-        out.push(CodeActionSuggestion {
-            title,
-            kind: SuggestionKind::Refactor,
-            is_preferred: false,
-            edits,
-        });
+    if let Some(action) = safe_delete_action_with_lines(idx, file_id, source_text, line, col, lines)
+    {
+        out.push(action);
     }
+}
+
+/// Eagerly compute the `Safe Delete` suggestion at `(line, utf8_col)`.
+///
+/// `codeAction/resolve` calls this too, so the lazy and eager paths are guaranteed to emit the
+/// exact same title and edits.
+pub fn safe_delete_action(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+    line: u32,
+    utf8_col: u32,
+) -> Option<CodeActionSuggestion> {
+    let lines = LineStarts::new(source_text);
+    safe_delete_action_with_lines(idx, file_id, source_text, line, utf8_col, &lines)
+}
+
+fn safe_delete_action_with_lines(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+    line: u32,
+    col: u32,
+    lines: &LineStarts,
+) -> Option<CodeActionSuggestion> {
+    let (title, edits) = plan_safe_delete(idx, file_id, source_text, line, col, lines).ok()?;
+    Some(CodeActionSuggestion {
+        title,
+        kind: SuggestionKind::Refactor,
+        is_preferred: false,
+        edits,
+    })
+}
+
+/// Cheap anchor for a deferred `Safe Delete` action: verify the cursor sits on a workspace
+/// declaration name in its own file and return the action title WITHOUT running any workspace
+/// reference search. `codeAction/resolve` later calls [`safe_delete_action`] to fill in the edit.
+pub fn safe_delete_title(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    line: u32,
+    col: u32,
+) -> Option<String> {
+    let file = idx.get_file(file_id)?;
+    if file.is_external {
+        return None;
+    }
+    match file.summary.occurrence_at(line, col).map(|(_, o)| o.kind) {
+        Some(OccKind::DeclName) => {}
+        _ => return None,
+    }
+    let target = match resolve_at_with_mode(idx, file_id, line, col, ResolveMode::Strict)? {
+        ResolvedTarget::WorkspaceDecl(did) => did,
+        _ => return None,
+    };
+    let decl = idx.decl(target);
+    if decl.kind == DeclKind::Constructor || target.file != file_id {
+        return None;
+    }
+    if let Some(parent_idx) = decl.parent_idx {
+        let parent = idx.decl(DeclId {
+            file: target.file,
+            idx: parent_idx,
+        });
+        if parent.params.iter().any(|p| p.span == decl.name_span) {
+            return None;
+        }
+    }
+    Some(format!("Safe Delete '{}'", decl.name))
 }
 
 /// Plan a `Safe Delete` for the declaration at `(line, utf8_col)`.
@@ -3520,5 +3630,129 @@ mod tests {
         let applied = apply_edits(src, &add.edits);
         assert!(applied.contains("override fun f() {}"), "{applied}");
         assert!(applied.contains("@Suppress(\"unused\")"), "{applied}");
+    }
+
+    /// #489: `context.only` gates the collectors themselves, so a `quickfix`-only request
+    /// can never run the `Safe Delete` reference search.
+    #[test]
+    fn only_filtering_skips_disallowed_collectors() {
+        let all = collector_plan(None);
+        assert_eq!(
+            all,
+            CollectorPlan {
+                auto_import: true,
+                implement_members: true,
+                import_hygiene: true,
+                override_modifier: true,
+                safe_delete: true,
+            }
+        );
+
+        let quickfix = collector_plan(Some(&["quickfix"]));
+        assert!(quickfix.auto_import && quickfix.implement_members && quickfix.override_modifier);
+        assert!(quickfix.import_hygiene, "remove-unused-import is a quickfix");
+        assert!(!quickfix.safe_delete, "Safe Delete must not run for quickfix-only");
+
+        let organize = collector_plan(Some(&["source.organizeImports"]));
+        assert!(organize.import_hygiene);
+        assert!(
+            !organize.auto_import
+                && !organize.implement_members
+                && !organize.override_modifier
+                && !organize.safe_delete
+        );
+
+        // Hierarchical prefixes: `source` includes `source.organizeImports`.
+        let source = collector_plan(Some(&["source"]));
+        assert!(source.import_hygiene && !source.safe_delete);
+
+        let refactor = collector_plan(Some(&["refactor"]));
+        assert!(refactor.safe_delete);
+        assert!(!refactor.implement_members && !refactor.import_hygiene && !refactor.auto_import);
+
+        // An explicit empty list allows nothing (the LSP layer normalizes it to `None`).
+        assert_eq!(
+            collector_plan(Some(&[])),
+            CollectorPlan {
+                auto_import: false,
+                implement_members: false,
+                import_hygiene: false,
+                override_modifier: false,
+                safe_delete: false,
+            }
+        );
+    }
+
+    /// #489: an `only` filter still returns every action of the requested kind.
+    #[test]
+    fn only_filter_keeps_requested_actions() {
+        let src = "package p\n\nfun unused(): Int = 1\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let overlays = FxHashMap::default();
+
+        let quickfix = code_actions_at_with_overlays(
+            &idx,
+            fid,
+            src,
+            2,
+            4,
+            &overlays,
+            Some(&["quickfix"]),
+        );
+        assert!(
+            quickfix
+                .iter()
+                .all(|a| a.kind == SuggestionKind::QuickFix),
+            "quickfix-only returned another kind: {quickfix:?}"
+        );
+        assert!(!quickfix.iter().any(|a| a.title.starts_with("Safe Delete")));
+
+        let refactor =
+            code_actions_at_with_overlays(&idx, fid, src, 2, 4, &overlays, Some(&["refactor"]));
+        assert!(
+            refactor.iter().any(|a| a.title == "Safe Delete 'unused'"),
+            "refactor-only must keep Safe Delete: {refactor:?}"
+        );
+        assert!(
+            refactor.iter().all(|a| a.kind == SuggestionKind::Refactor),
+            "refactor-only returned another kind: {refactor:?}"
+        );
+    }
+
+    /// #489: the lazy `codeAction/resolve` path computes exactly the eager edit.
+    #[test]
+    fn deferred_safe_delete_resolves_to_eager_edits() {
+        let src = "package p\n\nfun unused(): Int = 1\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+
+        let title = safe_delete_title(&idx, fid, 2, 4).expect("cheap safe-delete anchor");
+        assert_eq!(title, "Safe Delete 'unused'");
+
+        let lazy = safe_delete_action(&idx, fid, src, 2, 4).expect("lazy safe delete");
+        let eager = code_actions_at(&idx, fid, src, 2, 4)
+            .into_iter()
+            .find(|a| a.title == title)
+            .expect("eager safe delete");
+        assert_eq!(lazy.title, eager.title);
+        assert_eq!(lazy.kind, eager.kind);
+        assert_eq!(apply_edits(src, &lazy.edits), apply_edits(src, &eager.edits));
+
+        // A referenced declaration has a cheap anchor but no resolvable edit.
+        let referenced = "package p\n\nfun used(): Int = 1\n\nfun call(): Int = used()\n";
+        let (tmp2, idx2) = build_single_file(&[("app/src/main/kotlin/p/B.kt", referenced)]);
+        let fid2 = idx2
+            .file_id_for_path(&tmp2.path().join("app/src/main/kotlin/p/B.kt"))
+            .unwrap();
+        assert_eq!(
+            safe_delete_title(&idx2, fid2, 2, 4),
+            Some("Safe Delete 'used'".to_string())
+        );
+        assert!(safe_delete_action(&idx2, fid2, referenced, 2, 4).is_none());
     }
 }

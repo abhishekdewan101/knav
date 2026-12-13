@@ -11711,6 +11711,209 @@ fn issue_249_safe_delete_code_action() {
     );
 }
 
+fn code_actions_with_only(
+    engine: &mut LspEngine,
+    uri: &Uri,
+    line: u32,
+    col: u32,
+    only: Option<Vec<CodeActionKind>>,
+) -> Vec<CodeAction> {
+    let pos = Position::new(line, col);
+    engine
+        .handle_code_action(CodeActionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(pos, pos),
+            context: CodeActionContext {
+                only,
+                ..Default::default()
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|c| match c {
+            CodeActionOrCommand::CodeAction(a) => Some(a),
+            _ => None,
+        })
+        .collect()
+}
+
+fn literal_code_action_resolve_capabilities() -> ClientCapabilities {
+    let mut caps = literal_code_action_capabilities();
+    let code_action = caps
+        .text_document
+        .as_mut()
+        .and_then(|td| td.code_action.as_mut())
+        .expect("literal code action capabilities");
+    code_action.data_support = Some(true);
+    code_action.resolve_support = Some(CodeActionCapabilityResolveSupport {
+        properties: vec!["edit".to_string()],
+    });
+    caps
+}
+
+/// #489: `context.only` skips irrelevant collectors and, when the client supports
+/// `codeAction.resolveSupport.edit`, Safe Delete is returned unresolved and resolved lazily
+/// to exactly the eager edit.
+#[test]
+fn issue_489_code_action_only_and_resolve_round_trip() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/p")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src_path = root.join("app/src/main/kotlin/p/A.kt");
+    let src = "package p\n\nfun unused(): Int = 1\n\nfun used(): Int = 2\n\nfun call(): Int = used()\n";
+    std::fs::write(&src_path, src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&src_path).unwrap();
+    let resolve_caps = literal_code_action_resolve_capabilities();
+    engine.set_client_capabilities(resolve_caps.clone());
+
+    assert_eq!(
+        LspEngine::server_capabilities_json_for(Some(&resolve_caps))
+            .pointer("/codeActionProvider/resolveProvider"),
+        Some(&serde_json::Value::Bool(true)),
+        "resolveSupport.edit must advertise codeAction resolve"
+    );
+    assert_eq!(
+        LspEngine::server_capabilities_json().pointer("/codeActionProvider/resolveProvider"),
+        Some(&serde_json::Value::Bool(false)),
+        "conservative default keeps resolve off"
+    );
+
+    // quickfix-only never runs the refactor collector.
+    let quickfix = code_actions_with_only(
+        &mut engine,
+        &uri,
+        2,
+        4,
+        Some(vec![CodeActionKind::QUICKFIX]),
+    );
+    assert!(
+        quickfix
+            .iter()
+            .all(|a| a.kind.as_ref() != Some(&CodeActionKind::REFACTOR)),
+        "quickfix-only returned a refactor action: {quickfix:?}"
+    );
+
+    // refactor-only returns a lightweight, unresolved Safe Delete.
+    let lazy = code_actions_with_only(
+        &mut engine,
+        &uri,
+        2,
+        4,
+        Some(vec![CodeActionKind::REFACTOR]),
+    )
+    .into_iter()
+    .find(|a| a.title == "Safe Delete 'unused'")
+    .expect("deferred Safe Delete for unreferenced function");
+    assert!(lazy.edit.is_none(), "deferred action must not carry an edit");
+    let data = lazy.data.as_ref().expect("deferred action data");
+    assert_eq!(data["kind"], "safeDelete");
+    assert_eq!(data["line"], 2);
+
+    let resolved = engine
+        .handle_code_action_resolve(lazy)
+        .expect("resolved action");
+    let lazy_edits = resolved
+        .edit
+        .as_ref()
+        .and_then(|e| e.changes.as_ref())
+        .and_then(|c| c.get(&uri))
+        .cloned()
+        .expect("resolved Safe Delete edit");
+
+    // Eager path without resolve support (small workspace, explicit refactor).
+    engine.set_client_capabilities(literal_code_action_capabilities());
+    let eager = code_actions_with_only(
+        &mut engine,
+        &uri,
+        2,
+        4,
+        Some(vec![CodeActionKind::REFACTOR]),
+    )
+    .into_iter()
+    .find(|a| a.title == "Safe Delete 'unused'")
+    .expect("eager Safe Delete without resolve support");
+    let eager_edits = eager
+        .edit
+        .as_ref()
+        .and_then(|e| e.changes.as_ref())
+        .and_then(|c| c.get(&uri))
+        .cloned()
+        .expect("eager Safe Delete edit");
+    assert_eq!(
+        lazy_edits, eager_edits,
+        "resolve round-trip must match the eager edit exactly"
+    );
+
+    // A referenced declaration is anchored cheaply but resolves to no edit.
+    engine.set_client_capabilities(resolve_caps);
+    let referenced = code_actions_with_only(
+        &mut engine,
+        &uri,
+        4,
+        4,
+        Some(vec![CodeActionKind::REFACTOR]),
+    )
+    .into_iter()
+    .find(|a| a.title == "Safe Delete 'used'")
+    .expect("deferred Safe Delete anchor for referenced function");
+    assert!(referenced.edit.is_none());
+    let resolved = engine
+        .handle_code_action_resolve(referenced)
+        .expect("resolved action");
+    assert!(
+        resolved.edit.is_none(),
+        "a referenced declaration must not resolve to a delete edit"
+    );
+}
+
+/// #489: without `resolveSupport` a small workspace keeps the eager Safe Delete edit.
+#[test]
+fn issue_489_eager_safe_delete_fallback_without_resolve_support() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/p")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src_path = root.join("app/src/main/kotlin/p/A.kt");
+    std::fs::write(&src_path, "package p\n\nfun unused(): Int = 1\n").unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    engine.set_client_capabilities(literal_code_action_capabilities());
+    let uri = path_to_uri(&src_path).unwrap();
+
+    let actions = code_actions_with_only(&mut engine, &uri, 2, 4, None);
+    let del = actions
+        .into_iter()
+        .find(|a| a.title == "Safe Delete 'unused'")
+        .expect("small workspace keeps eager Safe Delete");
+    assert!(
+        del.edit.is_some(),
+        "eager fallback must carry the edit: {del:?}"
+    );
+}
+
 /// #245: `textDocument/foldingRange` is advertised and folds imports, multi-line comments,
 /// region markers, type bodies and functions derived from the existing CST summaries.
 #[test]

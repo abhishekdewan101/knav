@@ -12,8 +12,9 @@ use knav_resolve::{
     collect_semantic_tokens, complete_at, find_android_xml_references, find_implementations,
     find_references, format_decl_signature_for_lang, hover_at, inlay_hints, inlay_hints_with_source,
     plan_android_resource_rename, plan_rename, resolve_android_xml_at, resolve_at,
-    resolve_type_definition, signature_help_at, type_hierarchy_subtypes, type_hierarchy_supertypes,
-    CompletionKind, ResolvedTarget, SemanticTokenSpan, SuggestionKind, SEMANTIC_TOKEN_MODIFIERS,
+    resolve_type_definition, safe_delete_action, safe_delete_title, signature_help_at,
+    type_hierarchy_subtypes, type_hierarchy_supertypes, CodeActionEdit, CompletionKind,
+    ResolvedTarget, SemanticTokenSpan, SuggestionKind, SEMANTIC_TOKEN_MODIFIERS,
     SEMANTIC_TOKEN_TYPES,
 };
 use knav_resolve::semantic_tokens::collect_semantic_tokens_in_range;
@@ -317,6 +318,11 @@ impl LspEngine {
             .is_some()
     }
 
+    /// Whether the client can lazily resolve `CodeAction.edit` via `codeAction/resolve`.
+    fn code_action_resolve_support(&self) -> bool {
+        client_supports_code_action_resolve(&self.client_capabilities)
+    }
+
     /// Build the `client/registerCapability` request for watched-file notifications.
     ///
     /// `workspace/didChangeWatchedFiles` has no static server capability in LSP: a client
@@ -368,6 +374,14 @@ impl LspEngine {
     }
 
     pub fn server_capabilities_json() -> serde_json::Value {
+        Self::server_capabilities_json_for(None)
+    }
+
+    /// Server capabilities tailored to `client` (e.g. `codeAction/resolve` is only advertised
+    /// when the client can resolve `edit` lazily). `None` yields conservative defaults.
+    pub fn server_capabilities_json_for(client: Option<&ClientCapabilities>) -> serde_json::Value {
+        let resolve_code_action =
+            client.map_or(false, client_supports_code_action_resolve);
         let caps = ServerCapabilities {
             text_document_sync: Some(TextDocumentSyncCapability::Options(
                 TextDocumentSyncOptions {
@@ -421,7 +435,7 @@ impl LspEngine {
                     CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
                 ]),
                 work_done_progress_options: Default::default(),
-                resolve_provider: Some(false),
+                resolve_provider: Some(resolve_code_action),
             })),
             semantic_tokens_provider: Some(
                 SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {
@@ -1645,37 +1659,22 @@ impl LspEngine {
         let (line, utf8_col) = self.lsp_pos_to_utf8(fid, params.range.start);
         let source_text = self.index.file_text(fid).map(|t| t.into_owned())?;
 
-        let suggestions = code_actions_at_with_overlays(
-            &self.index,
-            fid,
-            &source_text,
-            line,
-            utf8_col,
-            &self.index.text_overlays,
-        );
-        if suggestions.is_empty() {
-            return Some(Vec::new());
-        }
-        let has_non_ascii = self
-            .index
-            .get_file(fid)
-            .map_or(false, |f| f.summary.has_non_ascii);
-        let line_idx = if has_non_ascii {
-            Some(utf16::LineIndex::new(source_text))
-        } else {
-            None
-        };
-
         // LSP 3.17 `context.only`: hierarchical prefix filtering (a request for `source`
-        // includes `source.organizeImports`, but not `quickfix`).
-        let only: Vec<String> = params
+        // includes `source.organizeImports`, but not `quickfix`). An empty list keeps the
+        // historical "no filtering" behavior.
+        let only: Option<Vec<String>> = params
             .context
             .only
             .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|k| k.as_str().to_string())
-            .collect();
+            .filter(|kinds| !kinds.is_empty())
+            .map(|kinds| kinds.into_iter().map(|k| k.as_str().to_string()).collect());
+        let only_strs: Option<Vec<&str>> = only
+            .as_ref()
+            .map(|kinds| kinds.iter().map(String::as_str).collect());
+        let allows = |kind: SuggestionKind| match &only_strs {
+            None => true,
+            Some(only) => only.iter().any(|o| kind.as_str().starts_with(*o)),
+        };
         let kind_of = |kind: SuggestionKind| match kind {
             SuggestionKind::QuickFix => CodeActionKind::QUICKFIX,
             SuggestionKind::Refactor => CodeActionKind::REFACTOR,
@@ -1683,41 +1682,54 @@ impl LspEngine {
         };
 
         let literal_support = self.code_action_literal_support();
-        let actions: Vec<CodeActionOrCommand> = suggestions
+        let kind_of_refactor = SuggestionKind::Refactor.as_str();
+        // `context.only` explicitly names a `refactor` kind (as opposed to "no filter").
+        let asks_refactor = only_strs.as_ref().map_or(false, |only| {
+            only.iter()
+                .any(|o| kind_of_refactor.starts_with(*o))
+        });
+        let allows_refactor = allows(SuggestionKind::Refactor);
+        let resolve_support = self.code_action_resolve_support() && literal_support;
+        // Safe Delete runs a workspace reference search. Defer it to `codeAction/resolve`
+        // whenever the client can resolve edits lazily; without resolve support keep the
+        // eager path only for explicit `refactor` requests and small workspaces, where the
+        // search is cheap, and skip it entirely otherwise.
+        let defer_safe_delete = resolve_support && allows_refactor;
+        let eager_safe_delete = !resolve_support
+            && allows_refactor
+            && (asks_refactor || self.index.files.len() < 500);
+        let mut effective_only = only_strs.clone();
+        if !eager_safe_delete {
+            match &mut effective_only {
+                Some(only) => only.retain(|o| !kind_of_refactor.starts_with(*o)),
+                None => effective_only = Some(vec!["quickfix", "source.organizeImports"]),
+            }
+        }
+
+        let suggestions = code_actions_at_with_overlays(
+            &self.index,
+            fid,
+            &source_text,
+            line,
+            utf8_col,
+            &self.index.text_overlays,
+            effective_only.as_deref(),
+        );
+        let has_non_ascii = self
+            .index
+            .get_file(fid)
+            .map_or(false, |f| f.summary.has_non_ascii);
+        let line_idx = has_non_ascii.then(|| utf16::LineIndex::new(source_text));
+
+        let mut actions: Vec<CodeActionOrCommand> = suggestions
             .into_iter()
-            .filter(|sug| {
-                only.is_empty()
-                    || only
-                        .iter()
-                        .any(|o| kind_of(sug.kind).as_str().starts_with(o.as_str()))
-            })
+            .filter(|sug| allows(sug.kind))
             .filter_map(|sug| {
-                let edits: Vec<TextEdit> = sug
-                    .edits
-                    .into_iter()
-                    .map(|e| {
-                        let (sc, ec) = match line_idx.as_ref() {
-                            Some(li) => (
-                                li.utf8_to_utf16(e.start_line, e.start_col),
-                                li.utf8_to_utf16(e.end_line, e.end_col),
-                            ),
-                            None => (e.start_col, e.end_col),
-                        };
-                        TextEdit {
-                            range: Range::new(
-                                Position::new(e.start_line, sc),
-                                Position::new(e.end_line, ec),
-                            ),
-                            new_text: e.new_text,
-                        }
-                    })
-                    .collect();
-                let mut changes = HashMap::new();
-                changes.insert(uri.clone(), edits);
-                let edit = WorkspaceEdit {
-                    changes: Some(changes),
-                    ..Default::default()
-                };
+                let edit = code_action_workspace_edit(
+                    &uri,
+                    sug.edits,
+                    line_idx.as_ref(),
+                );
                 // Clients without `codeActionLiteralSupport` cannot deserialize a
                 // structured CodeAction, and a Command would need a
                 // `workspace/executeCommand` handler this server does not provide (#466).
@@ -1733,7 +1745,62 @@ impl LspEngine {
             })
             .collect();
 
+        // Lightweight unresolved Safe Delete: the reference search happens in
+        // `codeAction/resolve`, never on the initial request.
+        if defer_safe_delete && literal_support {
+            if let Some(title) = safe_delete_title(&self.index, fid, line, utf8_col) {
+                actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                    title,
+                    kind: Some(CodeActionKind::REFACTOR),
+                    data: Some(serde_json::json!({
+                        "uri": uri,
+                        "line": params.range.start.line,
+                        "character": params.range.start.character,
+                        "kind": "safeDelete",
+                    })),
+                    ..Default::default()
+                }));
+            }
+        }
+
         Some(actions)
+    }
+
+    /// `codeAction/resolve`: fill in the deferred `Safe Delete` edit computed by
+    /// [`safe_delete_action`](knav_resolve::safe_delete_action). Any other action is returned
+    /// unchanged.
+    pub fn handle_code_action_resolve(&mut self, mut action: CodeAction) -> Option<CodeAction> {
+        let data = action.data.clone()?;
+        if data.get("kind").and_then(|v| v.as_str()) != Some("safeDelete") {
+            return Some(action);
+        }
+        let uri: Uri = serde_json::from_value(data.get("uri")?.clone()).ok()?;
+        let line = data.get("line")?.as_u64()? as u32;
+        let character = data.get("character")?.as_u64()? as u32;
+        let fid = self
+            .resolve_file_id(&uri)
+            .or_else(|| self.sync_non_file_document(&uri))?;
+        let (line, utf8_col) = self.lsp_pos_to_utf8(fid, Position::new(line, character));
+        let source_text = self.index.file_text(fid).map(|t| t.into_owned())?;
+        let Some(suggestion) = safe_delete_action(&self.index, fid, &source_text, line, utf8_col)
+        else {
+            // Still referenced (or otherwise unsafe): keep the action but without an edit.
+            return Some(action);
+        };
+        let has_non_ascii = self
+            .index
+            .get_file(fid)
+            .map_or(false, |f| f.summary.has_non_ascii);
+        let line_idx = has_non_ascii.then(|| utf16::LineIndex::new(source_text));
+        action.title = suggestion.title;
+        action.kind = Some(CodeActionKind::REFACTOR);
+        action.edit = Some(code_action_workspace_edit(
+            &uri,
+            suggestion.edits,
+            line_idx.as_ref(),
+        ));
+        action.data = None;
+        Some(action)
     }
 
     /// UTF-16 `LineIndex` for `fid`, but only when the file actually contains non-ASCII text
@@ -2103,7 +2170,7 @@ fn initialize_session(connection: &Connection) -> Result<InitializeParams> {
         }
     };
     let initialize_data = serde_json::json!({
-        "capabilities": LspEngine::server_capabilities_json(),
+        "capabilities": LspEngine::server_capabilities_json_for(Some(&init_params.capabilities)),
     });
     connection.initialize_finish(id, initialize_data)?;
     Ok(init_params)
@@ -2614,6 +2681,10 @@ pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
             let p = parse_or_err!(CodeActionParams);
             ok_resp(id, engine.handle_code_action(p))
         }
+        "codeAction/resolve" => {
+            let p = parse_or_err!(CodeAction);
+            ok_resp(id, engine.handle_code_action_resolve(p))
+        }
         "textDocument/semanticTokens/full" => {
             let p = parse_or_err!(SemanticTokensParams);
             ok_resp(id, engine.handle_semantic_tokens_full(p))
@@ -2645,6 +2716,45 @@ fn ok_resp<T: Serialize>(id: RequestId, val: T) -> Response {
 /// `RequestFailed` (-32803), not an `InvalidRequest` (-32600) (#391).
 fn err_resp(id: RequestId, msg: String) -> Response {
     Response::new_err(id, ErrorCode::RequestFailed as i32, msg)
+}
+
+/// Convert UTF-8 `knav` code-action edits into one LSP `WorkspaceEdit` for `uri`.
+fn code_action_workspace_edit(
+    uri: &Uri,
+    edits: Vec<CodeActionEdit>,
+    line_idx: Option<&utf16::LineIndex>,
+) -> WorkspaceEdit {
+    let edits: Vec<TextEdit> = edits
+        .into_iter()
+        .map(|e| {
+            let (sc, ec) = match line_idx {
+                Some(li) => (
+                    li.utf8_to_utf16(e.start_line, e.start_col),
+                    li.utf8_to_utf16(e.end_line, e.end_col),
+                ),
+                None => (e.start_col, e.end_col),
+            };
+            TextEdit {
+                range: Range::new(Position::new(e.start_line, sc), Position::new(e.end_line, ec)),
+                new_text: e.new_text,
+            }
+        })
+        .collect();
+    let mut changes = HashMap::new();
+    changes.insert(uri.clone(), edits);
+    WorkspaceEdit {
+        changes: Some(changes),
+        ..Default::default()
+    }
+}
+
+/// The client can lazily resolve `CodeAction.edit` through `codeAction/resolve`.
+fn client_supports_code_action_resolve(caps: &ClientCapabilities) -> bool {
+    caps.text_document
+        .as_ref()
+        .and_then(|t| t.code_action.as_ref())
+        .and_then(|c| c.resolve_support.as_ref())
+        .map_or(false, |r| r.properties.iter().any(|p| p == "edit"))
 }
 
 /// First advertised markup format: the LSP format list is the client's preference
