@@ -482,6 +482,7 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
         visible_modules: Vec::new(),
         module_ranks: Vec::new(),
         reverse_dependents: Vec::new(),
+        all_reverse_dependents: Default::default(),
         build_scripts,
         version_catalogs,
         artifact_resolution: Default::default(),

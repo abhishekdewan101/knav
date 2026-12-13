@@ -4829,6 +4829,7 @@ mod tests {
             visible_modules: Vec::new(),
             module_ranks: Vec::new(),
             reverse_dependents: Vec::new(),
+            all_reverse_dependents: Default::default(),
             build_scripts: Vec::new(),
             version_catalogs: Vec::new(),
             artifact_resolution: Default::default(),

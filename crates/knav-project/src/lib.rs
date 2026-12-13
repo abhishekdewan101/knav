@@ -307,6 +307,11 @@ pub struct WorkspaceModel {
     /// Reverse dependencies: for module M, which modules depend on M (directly or transitively).
     #[serde(skip)]
     pub reverse_dependents: Vec<Vec<ModuleId>>,
+    /// Transitive reverse dependency closure per module, INCLUDING `is_test` dependency edges
+    /// (unlike `reverse_dependents`, which follows only main-source visibility). Used to bound
+    /// `findReferences` to modules that can legally name a declaration (#489).
+    #[serde(skip)]
+    pub all_reverse_dependents: Vec<FxHashSet<ModuleId>>,
     /// Gradle `.kts` build scripts admitted to the workspace index.
     #[serde(default)]
     pub build_scripts: Vec<BuildScript>,
@@ -464,6 +469,7 @@ impl WorkspaceModel {
                 v
             })
             .collect();
+        self.all_reverse_dependents = compute_all_reverse_dependents(&self.modules);
     }
 
     pub fn module(&self, id: ModuleId) -> Option<&ModuleInfo> {
@@ -537,6 +543,45 @@ impl WorkspaceModel {
         }
         out
     }
+}
+
+/// Transitive reverse dependency closure over ALL dependency edges, including test source-set
+/// edges (`testImplementation(project(":feature"))`). A test source set can legitimately
+/// reference a public declaration of the module it tests, so `findReferences` must not prune it.
+/// The walk is visited-set based, so dependency cycles terminate.
+fn compute_all_reverse_dependents(modules: &[ModuleInfo]) -> Vec<FxHashSet<ModuleId>> {
+    let n = modules.len();
+    let mut direct_rev: Vec<Vec<ModuleId>> = vec![Vec::new(); n];
+    for m in modules {
+        for dep in &m.deps {
+            if let Some(list) = direct_rev.get_mut(dep.target.0 as usize) {
+                list.push(m.id);
+            }
+        }
+    }
+    for list in &mut direct_rev {
+        list.sort();
+        list.dedup();
+    }
+    let mut out: Vec<FxHashSet<ModuleId>> = Vec::with_capacity(n);
+    for dependents in &direct_rev {
+        let mut seen: FxHashSet<ModuleId> = FxHashSet::default();
+        let mut stack: Vec<ModuleId> = dependents.clone();
+        while let Some(curr) = stack.pop() {
+            if !seen.insert(curr) {
+                continue;
+            }
+            if let Some(next) = direct_rev.get(curr.0 as usize) {
+                for &dep in next {
+                    if !seen.contains(&dep) {
+                        stack.push(dep);
+                    }
+                }
+            }
+        }
+        out.push(seen);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -678,5 +723,120 @@ mod tests {
                 .any(|(n, t)| n == "METADATA_VERSION" && t == "Int"),
             "declared AGP type must be normalized to Kotlin: {members:?}"
         );
+    }
+
+    fn graph_module(id: u32, name: &str, deps: &[(u32, bool, bool)]) -> ModuleInfo {
+        ModuleInfo {
+            id: ModuleId(id),
+            gradle_path: format!(":{name}"),
+            accessor_key: name.to_string(),
+            dir: PathBuf::from(format!("/tmp/ws/{name}")),
+            namespace: None,
+            is_android: false,
+            source_sets: Vec::new(),
+            deps: deps
+                .iter()
+                .map(|&(target, is_api, is_test)| ModuleDep {
+                    target: ModuleId(target),
+                    is_api,
+                    is_test,
+                })
+                .collect(),
+            libraries: Vec::new(),
+            res_values: Vec::new(),
+            build_config_fields: Vec::new(),
+            view_binding: false,
+            compose_resources_package: None,
+            compose_resources_dirs: Vec::new(),
+        }
+    }
+
+    fn graph_model(modules: Vec<ModuleInfo>) -> WorkspaceModel {
+        let mut model = WorkspaceModel {
+            root: PathBuf::from("/tmp/ws"),
+            tier: ModelTier::StaticZeroGradle,
+            modules,
+            android_jar: None,
+            android_sources_dir: None,
+            jdk_home: None,
+            global_libraries: Vec::new(),
+            path_to_id: FxHashMap::default(),
+            visible_modules: Vec::new(),
+            module_ranks: Vec::new(),
+            reverse_dependents: Vec::new(),
+            all_reverse_dependents: Vec::new(),
+            build_scripts: Vec::new(),
+            version_catalogs: Vec::new(),
+            artifact_resolution: Default::default(),
+        };
+        model.finalize_graphs();
+        model
+    }
+
+    fn reverse_ids(model: &WorkspaceModel, module: u32) -> Vec<u32> {
+        let mut ids: Vec<u32> = model.all_reverse_dependents[module as usize]
+            .iter()
+            .map(|m| m.0)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// #489: the reverse-dependent closure is transitive and includes test-source-set edges, so
+    /// a test-only dependency still keeps the depending module in the reference cone.
+    #[test]
+    fn all_reverse_dependents_is_transitive_and_includes_test_edges() {
+        // 10 modules: app -> featureA -> core, featureB..H chained, plus app's TEST source set
+        // depending on featureD.
+        let modules = vec![
+            graph_module(0, "app", &[(1, false, false), (5, false, true)]),
+            graph_module(1, "featureA", &[(2, false, false)]),
+            graph_module(2, "core", &[]),
+            graph_module(3, "featureB", &[(2, false, false)]),
+            graph_module(4, "featureC", &[(3, false, false)]),
+            graph_module(5, "featureD", &[(4, false, false)]),
+            graph_module(6, "featureE", &[(5, false, false)]),
+            graph_module(7, "featureF", &[(6, false, false)]),
+            graph_module(8, "featureG", &[(7, false, false)]),
+            graph_module(9, "featureH", &[(8, false, false)]),
+        ];
+        let model = graph_model(modules);
+
+        assert_eq!(reverse_ids(&model, 1), vec![0], "featureA <- app");
+        assert_eq!(
+            reverse_ids(&model, 9),
+            Vec::<u32>::new(),
+            "featureH has no dependents"
+        );
+        assert_eq!(
+            reverse_ids(&model, 5),
+            vec![0, 6, 7, 8, 9],
+            "featureD <- app (TEST edge), featureE..H"
+        );
+        // The main-source-only graph misses app for featureD; the closure must not.
+        assert!(
+            !model.reverse_dependents[5].contains(&ModuleId(0)),
+            "test edges are intentionally absent from reverse_dependents"
+        );
+        assert_eq!(
+            reverse_ids(&model, 2),
+            vec![0, 1, 3, 4, 5, 6, 7, 8, 9],
+            "core is transitively visible to every module"
+        );
+    }
+
+    /// #489: a dependency cycle must terminate and still produce the full closure.
+    #[test]
+    fn all_reverse_dependents_is_cycle_safe() {
+        let modules = vec![
+            graph_module(0, "a", &[(1, false, false)]),
+            graph_module(1, "b", &[(2, false, false)]),
+            graph_module(2, "c", &[(0, false, false)]),
+        ];
+        let model = graph_model(modules);
+        // In a cycle every module transitively depends on every module, including itself.
+        assert_eq!(reverse_ids(&model, 0), vec![0, 1, 2]);
+        assert_eq!(reverse_ids(&model, 1), vec![0, 1, 2]);
+        assert_eq!(reverse_ids(&model, 2), vec![0, 1, 2]);
     }
 }

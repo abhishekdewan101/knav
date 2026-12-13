@@ -1083,7 +1083,20 @@ fn find_references_for_local(
             }
 
             if let Some(files) = idx.ident_to_files.get(name) {
-                let cand_files: Vec<FileId> = files.iter().copied().collect();
+                let mut cand_files: Vec<FileId> = files.iter().copied().collect();
+                // A named argument can only be written by code that can name the parameter's
+                // owner, i.e. from the owner family's module or a module depending on it.
+                // Prune the inverted-index posting list before the Strict verification scan
+                // (#489); an incomplete static Gradle graph falls back to package/import match.
+                let mut fam_modules: FxHashSet<knav_project::ModuleId> = FxHashSet::default();
+                fam_modules.insert(f.module_id);
+                for &fam_did in &family {
+                    fam_modules.insert(idx.file(fam_did.file).module_id);
+                }
+                if let Some(cone) = module_reference_cone(idx, &fam_modules) {
+                    let packages = family_packages(idx, &family);
+                    cand_files.retain(|&fid| reference_file_may_name(idx, fid, &cone, &packages));
+                }
                 let named_refs: Vec<ReferenceLocation> = cand_files
                     .par_iter()
                     .flat_map(|&fid| {
@@ -1308,12 +1321,20 @@ fn reference_search(
             }
         }
     }
+    // Public/protected symbols can only be named by the declaring modules and the modules that
+    // transitively depend on them (test source-set edges included). Prune the inverted-index
+    // candidates to that cone (#489). `None` means the graph was never finalized: do not prune.
+    let cone = module_reference_cone(idx, &family_modules);
+    let fallback_packages = family_packages(idx, &equivalent_decls);
     let candidate_files: Vec<FileId> = candidate_set
         .into_iter()
         .filter(|&fid| match effective_vis {
             Visibility::Private => family_files.contains(&fid),
             Visibility::Internal => family_modules.contains(&idx.file(fid).module_id),
-            Visibility::Public | Visibility::Protected => true,
+            Visibility::Public | Visibility::Protected => match cone.as_ref() {
+                None => true,
+                Some(cone) => reference_file_may_name(idx, fid, cone, &fallback_packages),
+            },
         })
         .collect();
 
@@ -1323,6 +1344,72 @@ fn reference_search(
         candidate_files,
         copy_params,
     }
+}
+
+/// The modules that may legally name a declaration declared in `family_modules`: the family's
+/// own modules plus every module that transitively depends on them (test source-set edges
+/// included). Returns `None` when `finalize_graphs` has not run, so callers keep every candidate
+/// instead of silently losing references.
+fn module_reference_cone(
+    idx: &WorkspaceIndex,
+    family_modules: &FxHashSet<knav_project::ModuleId>,
+) -> Option<FxHashSet<knav_project::ModuleId>> {
+    if idx.project.all_reverse_dependents.len() < idx.project.modules.len() {
+        return None;
+    }
+    let mut cone = family_modules.clone();
+    for &m in family_modules {
+        if let Some(rev) = idx.project.all_reverse_dependents.get(m.0 as usize) {
+            cone.extend(rev.iter().copied());
+        }
+    }
+    Some(cone)
+}
+
+/// Packages of a declaration family, used by the `StaticZeroGradle` recall fallback.
+fn family_packages(idx: &WorkspaceIndex, family: &FxHashSet<DeclId>) -> FxHashSet<String> {
+    family
+        .iter()
+        .map(|&d| idx.file(d.file).summary.package.clone())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// Whether `fid` may contain a reference to a public/protected family symbol: it is inside the
+/// module cone, or (only for `StaticZeroGradle`, whose dynamic Gradle scripts can leave the graph
+/// incomplete) it mentions one of the family's packages in its `package` or `import`s. Build
+/// scripts always participate: their module attribution is a fallback, not a real dependency.
+fn reference_file_may_name(
+    idx: &WorkspaceIndex,
+    fid: FileId,
+    cone: &FxHashSet<knav_project::ModuleId>,
+    family_packages: &FxHashSet<String>,
+) -> bool {
+    let f = idx.file(fid);
+    if f.source_set == knav_project::SourceSetKind::BuildScript {
+        return true;
+    }
+    if cone.contains(&f.module_id) {
+        return true;
+    }
+    idx.project.tier == knav_project::ModelTier::StaticZeroGradle
+        && file_mentions_packages(f, family_packages)
+}
+
+/// Cheap textual package/import check over an already-parsed summary (no disk read).
+fn file_mentions_packages(f: &knav_index::IndexedFile, packages: &FxHashSet<String>) -> bool {
+    if !f.summary.package.is_empty() && packages.contains(&f.summary.package) {
+        return true;
+    }
+    f.summary.imports.iter().any(|imp| {
+        packages.iter().any(|p| {
+            imp.path == *p
+                || imp
+                    .path
+                    .strip_prefix(p.as_str())
+                    .is_some_and(|rest| rest.starts_with('.'))
+        })
+    })
 }
 
 /// Classify one occurrence as a reference to the searched declaration, or `None`.
@@ -7262,4 +7349,312 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
         assert_eq!(hits, 1, "second occurrence in the region must hit the memo");
     }
 
+    // ---- #489: findReferences module-cone pruning ----
+
+    use knav_project::{
+        ModelTier, ModuleDep, ModuleId, SourceSet, SourceSetKind, WorkspaceModel,
+    };
+
+    fn write_module_file(root: &Path, rel: &str, content: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    fn fixture_module(
+        root: &Path,
+        id: u32,
+        name: &str,
+        deps: &[(u32, bool)],
+        with_test: bool,
+    ) -> knav_project::ModuleInfo {
+        let dir = root.join(name);
+        let mut source_sets = vec![SourceSet {
+            name: "main".to_string(),
+            kind: SourceSetKind::Main,
+            source_dirs: vec![dir.join("src/main/kotlin")],
+            generated_dirs: Vec::new(),
+            resource_dirs: Vec::new(),
+            manifest: None,
+            depends_on: Vec::new(),
+        }];
+        if with_test {
+            source_sets.push(SourceSet {
+                name: "test".to_string(),
+                kind: SourceSetKind::Test,
+                source_dirs: vec![dir.join("src/test/kotlin")],
+                generated_dirs: Vec::new(),
+                resource_dirs: Vec::new(),
+                manifest: None,
+                depends_on: Vec::new(),
+            });
+        }
+        knav_project::ModuleInfo {
+            id: ModuleId(id),
+            gradle_path: format!(":{name}"),
+            accessor_key: name.to_string(),
+            dir,
+            namespace: None,
+            is_android: false,
+            source_sets,
+            deps: deps
+                .iter()
+                .map(|&(target, is_test)| ModuleDep {
+                    target: ModuleId(target),
+                    is_api: false,
+                    is_test,
+                })
+                .collect(),
+            libraries: Vec::new(),
+            res_values: Vec::new(),
+            build_config_fields: Vec::new(),
+            view_binding: false,
+            compose_resources_package: None,
+            compose_resources_dirs: Vec::new(),
+        }
+    }
+
+    fn fixture_model(
+        root: &Path,
+        tier: ModelTier,
+        modules: Vec<knav_project::ModuleInfo>,
+    ) -> WorkspaceModel {
+        let mut model = WorkspaceModel {
+            root: root.to_path_buf(),
+            tier,
+            modules,
+            android_jar: None,
+            android_sources_dir: None,
+            jdk_home: None,
+            global_libraries: Vec::new(),
+            path_to_id: FxHashMap::default(),
+            visible_modules: Vec::new(),
+            module_ranks: Vec::new(),
+            reverse_dependents: Vec::new(),
+            all_reverse_dependents: Vec::new(),
+            build_scripts: Vec::new(),
+            version_catalogs: Vec::new(),
+            artifact_resolution: Default::default(),
+        };
+        model.finalize_graphs();
+        model
+    }
+
+    fn fixture_index(model: WorkspaceModel) -> WorkspaceIndex {
+        WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap()
+    }
+
+    fn rel_path(idx: &WorkspaceIndex, tmp: &tempfile::TempDir, fid: FileId) -> String {
+        idx.file(fid)
+            .path
+            .strip_prefix(tmp.path())
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
+    fn target_decl_at(idx: &WorkspaceIndex, fid: FileId, name: &str) -> DeclId {
+        let (line, col) = occ_pos(idx, fid, name, Some(OccKind::DeclName), 0);
+        match resolve_at_with_mode(idx, fid, line, col, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(d)) => d,
+            other => panic!("expected a workspace declaration, got {other:?}"),
+        }
+    }
+
+    fn candidate_paths(
+        idx: &WorkspaceIndex,
+        target: DeclId,
+        tmp: &tempfile::TempDir,
+    ) -> FxHashSet<String> {
+        let mut ctx = RenameCtx::default();
+        let scope = reference_search(&mut ctx, idx, target);
+        scope
+            .candidate_files
+            .iter()
+            .map(|&f| rel_path(idx, tmp, f))
+            .collect()
+    }
+
+    /// #489 Part A: a public class in `featureA` may only be named from `featureA` (main + test)
+    /// and `app` (which depends on it). `core` is a dependency, and `featureB..H` are unrelated:
+    /// all eight mention the same simple name `UiState` but must not be scanned.
+    #[test]
+    fn find_references_prunes_to_reverse_dependent_module_cone() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let names = [
+            "app", "featureA", "core", "featureB", "featureC", "featureD", "featureE", "featureF",
+            "featureG", "featureH",
+        ];
+        for (i, name) in names.iter().enumerate() {
+            // `app` and `featureA` get purpose-built files below.
+            if *name == "app" || *name == "featureA" {
+                continue;
+            }
+            let pkg = name.to_ascii_lowercase();
+            write_module_file(
+                root,
+                &format!("{name}/src/main/kotlin/com/example/{pkg}/State.kt"),
+                &format!(
+                    "package com.example.{pkg}\n\nclass UiState\n\nfun render{i}(s: UiState) = s\n"
+                ),
+            );
+        }
+        write_module_file(
+            root,
+            "featureA/src/main/kotlin/com/example/featurea/State.kt",
+            "package com.example.featurea\n\nclass UiState\n\nfun renderUi(s: UiState) = s\n",
+        );
+        write_module_file(
+            root,
+            "featureA/src/test/kotlin/com/example/featurea/UiStateTest.kt",
+            "package com.example.featurea\n\nfun exerciseUi() {\n    val state = UiState()\n}\n",
+        );
+        write_module_file(
+            root,
+            "app/src/main/kotlin/com/example/app/App.kt",
+            "package com.example.app\n\nimport com.example.featurea.UiState\n\nfun appRender(s: UiState) = s\n",
+        );
+
+        // app -> featureA -> core; featureB..H only depend on core.
+        let modules = vec![
+            fixture_module(root, 0, "app", &[(1, false)], false),
+            fixture_module(root, 1, "featureA", &[(2, false)], true),
+            fixture_module(root, 2, "core", &[], false),
+            fixture_module(root, 3, "featureB", &[(2, false)], false),
+            fixture_module(root, 4, "featureC", &[(2, false)], false),
+            fixture_module(root, 5, "featureD", &[(2, false)], false),
+            fixture_module(root, 6, "featureE", &[(2, false)], false),
+            fixture_module(root, 7, "featureF", &[(2, false)], false),
+            fixture_module(root, 8, "featureG", &[(2, false)], false),
+            fixture_module(root, 9, "featureH", &[(2, false)], false),
+        ];
+        let idx = fixture_index(fixture_model(root, ModelTier::StaticZeroGradle, modules));
+
+        // The fixture really does have every module in the `UiState` posting list.
+        assert!(
+            idx.ident_to_files.get("UiState").unwrap().len() >= names.len(),
+            "fixture must mention UiState in all ten modules"
+        );
+
+        let fa = file_id(
+            &idx,
+            &tmp,
+            "featureA/src/main/kotlin/com/example/featurea/State.kt",
+        );
+        let target = target_decl_at(&idx, fa, "UiState");
+        let visited = candidate_paths(&idx, target, &tmp);
+        let expected: FxHashSet<String> = [
+            "featureA/src/main/kotlin/com/example/featurea/State.kt",
+            "featureA/src/test/kotlin/com/example/featurea/UiStateTest.kt",
+            "app/src/main/kotlin/com/example/app/App.kt",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            visited, expected,
+            "only featureA (main+test) and app may be scanned"
+        );
+        for pruned in [
+            "core", "featureB", "featureC", "featureD", "featureE", "featureF", "featureG",
+            "featureH",
+        ] {
+            assert!(
+                !visited.iter().any(|p| p.contains(&format!("/{pruned}/"))),
+                "{pruned} must be pruned: {visited:?}"
+            );
+        }
+
+        let (line, col) = occ_pos(&idx, fa, "UiState", Some(OccKind::DeclName), 0);
+        let refs = find_references(&idx, fa, line, col, true);
+        let touched: FxHashSet<String> = refs
+            .iter()
+            .filter_map(|r| r.file_id)
+            .map(|f| rel_path(&idx, &tmp, f))
+            .collect();
+        assert_eq!(
+            touched, expected,
+            "references must be found in every kept file"
+        );
+    }
+
+    /// #489 guardrail: `StaticZeroGradle` discovery can miss dependencies declared by dynamic
+    /// Gradle scripts, so a candidate file that imports the family's package is kept even when
+    /// the graph does not link it. With a complete `GradleJson` model the same file is pruned.
+    #[test]
+    fn static_zero_gradle_keeps_importing_file_outside_the_cone() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        write_module_file(
+            root,
+            "featureA/src/main/kotlin/com/example/featurea/State.kt",
+            "package com.example.featurea\n\nclass UiState\n",
+        );
+        write_module_file(
+            root,
+            "app/src/main/kotlin/com/example/app/App.kt",
+            "package com.example.app\n\nimport com.example.featurea.UiState\n\nfun appRender(s: UiState) = s\n",
+        );
+        // `orphan` imports featureA but the (incomplete) graph records no dependency on it.
+        write_module_file(
+            root,
+            "orphan/src/main/kotlin/com/example/orphan/Orphan.kt",
+            "package com.example.orphan\n\nimport com.example.featurea.UiState\n\nfun orphanRender(s: UiState) = s\n",
+        );
+        let modules = |root: &Path| {
+            vec![
+                fixture_module(root, 0, "featureA", &[], false),
+                fixture_module(root, 1, "app", &[(0, false)], false),
+                fixture_module(root, 2, "orphan", &[], false),
+            ]
+        };
+
+        let static_idx = fixture_index(fixture_model(
+            root,
+            ModelTier::StaticZeroGradle,
+            modules(root),
+        ));
+        let fa = file_id(
+            &static_idx,
+            &tmp,
+            "featureA/src/main/kotlin/com/example/featurea/State.kt",
+        );
+        let target = target_decl_at(&static_idx, fa, "UiState");
+        assert!(
+            candidate_paths(&static_idx, target, &tmp)
+                .iter()
+                .any(|p| p.contains("/orphan/")),
+            "import-based fallback must keep the unlinked importer"
+        );
+        let (line, col) = occ_pos(&static_idx, fa, "UiState", Some(OccKind::DeclName), 0);
+        let refs = find_references(&static_idx, fa, line, col, true);
+        assert!(
+            refs.iter()
+                .any(|r| r.path.to_string_lossy().contains("/orphan/")),
+            "the orphan importer's reference must survive the fallback: {refs:?}"
+        );
+
+        let json_idx = fixture_index(fixture_model(root, ModelTier::GradleJson, modules(root)));
+        let fa = file_id(
+            &json_idx,
+            &tmp,
+            "featureA/src/main/kotlin/com/example/featurea/State.kt",
+        );
+        let target = target_decl_at(&json_idx, fa, "UiState");
+        assert!(
+            !candidate_paths(&json_idx, target, &tmp)
+                .iter()
+                .any(|p| p.contains("/orphan/")),
+            "a complete exported graph prunes the unlinked importer"
+        );
+    }
 }
