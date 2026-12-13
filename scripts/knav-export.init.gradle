@@ -41,9 +41,69 @@ gradle.projectsEvaluated {
             def modules = []
             rootProject.allprojects.each { proj ->
                 def isAndroid = proj.extensions.findByName("android") != null
+                def androidExt = isAndroid ? proj.extensions.findByName("android") : null
                 def namespace = null
                 if (isAndroid) {
-                    try { namespace = proj.extensions.findByName("android").namespace } catch (ignored) {}
+                    try { namespace = androidExt.namespace } catch (ignored) {}
+                }
+
+                // Active Android variant: the exporter records it so knav can exclude inactive
+                // flavor/buildType source sets and generated trees without running Gradle again.
+                def buildTypes = []
+                def flavorDimensions = []
+                def productFlavors = []
+                def allVariantNames = []
+                if (isAndroid) {
+                    try { buildTypes = androidExt.buildTypes.collect { it.name } } catch (ignored) {}
+                    try { flavorDimensions = (androidExt.flavorDimensions ?: []).collect { it.toString() } } catch (ignored) {}
+                    try {
+                        productFlavors = androidExt.productFlavors.collect { f ->
+                            [name: f.name, dimension: f.dimension]
+                        }
+                    } catch (ignored) {}
+                    try {
+                        if (androidExt.hasProperty("applicationVariants")) {
+                            allVariantNames = androidExt.applicationVariants.collect { it.name }
+                        } else if (androidExt.hasProperty("libraryVariants")) {
+                            allVariantNames = androidExt.libraryVariants.collect { it.name }
+                        }
+                    } catch (ignored) {}
+                }
+                def activeVariant = System.getenv("KNAV_ANDROID_VARIANT")
+                if (activeVariant == null || activeVariant.trim().isEmpty()) {
+                    def chosen = []
+                    def dims = flavorDimensions.isEmpty()
+                        ? (productFlavors.isEmpty() ? [] : [""])
+                        : flavorDimensions
+                    dims.each { dim ->
+                        def match = productFlavors.find { (it.dimension ?: "") == (dim ?: "") }
+                        if (match != null) chosen << match.name
+                    }
+                    if (chosen.isEmpty() && !productFlavors.isEmpty()) chosen << productFlavors[0].name
+                    def bt = (buildTypes.isEmpty() || buildTypes.contains("debug")) ? "debug" : buildTypes[0]
+                    activeVariant = chosen.join("") + bt.substring(0, 1).toUpperCase() + bt.substring(1)
+                } else {
+                    activeVariant = activeVariant.trim()
+                }
+                def exactVariant = allVariantNames.find { it.equalsIgnoreCase(activeVariant) }
+                if (exactVariant != null) activeVariant = exactVariant
+                def activeLower = activeVariant.toLowerCase()
+                def buildTypeNames = (buildTypes + ["debug", "release"]).unique()
+                def knownVariantNames = (allVariantNames + buildTypeNames + productFlavors.collect { it.name })
+                    .collect { it.toLowerCase() }
+                    .unique()
+                def isActiveComponent = { String comp ->
+                    def c = comp.toLowerCase()
+                    if (c == activeLower) return true
+                    if (activeLower.startsWith(c) || activeLower.endsWith(c)) return true
+                    if (productFlavors.any { it.name.equalsIgnoreCase(comp) && activeLower.contains(it.name.toLowerCase()) }) return true
+                    return false
+                }
+                def isActiveSourceSet = { String name ->
+                    def lower = name.toLowerCase()
+                    if (lower == "main" || lower.contains("test") || lower.contains("fixture")) return true
+                    if (isActiveComponent(name)) return true
+                    return !knownVariantNames.contains(lower)
                 }
 
                 // kind -> [src: LinkedHashSet, res: LinkedHashSet, manifest: String]
@@ -53,7 +113,8 @@ gradle.projectsEvaluated {
 
                 if (isAndroid) {
                     try {
-                        proj.extensions.findByName("android").sourceSets.each { ss ->
+                        androidExt.sourceSets.each { ss ->
+                            if (!isActiveSourceSet(ss.name)) return
                             def k = classifySourceSet(ss.name)
                             ss.java.srcDirs.each { if (it.isDirectory()) byKind[k].src.add(it.absolutePath) }
                             try { ss.kotlin.srcDirs.each { if (it.isDirectory()) byKind[k].src.add(it.absolutePath) } } catch (ignored) {}
@@ -98,8 +159,16 @@ gradle.projectsEvaluated {
                 def genDirs = new LinkedHashSet<String>()
                 def buildGen = new File(proj.layout.buildDirectory.get().asFile, "generated")
                 if (buildGen.isDirectory()) {
+                    def genBase = buildGen.toPath()
                     buildGen.eachDirRecurse { d ->
-                        if (d.name == "kotlin" || d.name == "java") genDirs.add(d.absolutePath)
+                        if (d.name == "kotlin" || d.name == "java") {
+                            def rel = genBase.relativize(d.toPath()).collect { it.toString() }
+                            def inactive = rel.any { comp ->
+                                def lower = comp.toLowerCase()
+                                knownVariantNames.contains(lower) && !isActiveComponent(comp)
+                            }
+                            if (!inactive) genDirs.add(d.absolutePath)
+                        }
                     }
                 }
 
@@ -201,6 +270,7 @@ gradle.projectsEvaluated {
                     directory: proj.projectDir.absolutePath,
                     namespace: namespace,
                     isAndroid: isAndroid,
+                    activeVariant: isAndroid ? activeVariant : null,
                     sourceSets: sourceSets
                 ]
             }

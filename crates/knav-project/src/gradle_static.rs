@@ -127,10 +127,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         .flat_map(|ss| ss.source_dirs.iter())
         .map(PathBuf::as_path)
         .collect();
-    let root_module = modules
-        .iter()
-        .find(|m| m.gradle_path == ":")
-        .map(|m| m.id);
+    let root_module = modules.iter().find(|m| m.gradle_path == ":").map(|m| m.id);
     // Two independent filesystem sweeps: overlap their I/O latency.
     let (scoped_imports, build_scripts) = rayon::join(
         || crate::sdk::detect_scoped_imports(source_dirs),
@@ -271,7 +268,9 @@ pub fn is_gradle_script_path(root: &Path, path: &Path) -> bool {
     })
 }
 
-fn discover_module_dirs(root: &Path) -> (Vec<(String, PathBuf)>, FxHashMap<(String, String), String>) {
+fn discover_module_dirs(
+    root: &Path,
+) -> (Vec<(String, PathBuf)>, FxHashMap<(String, String), String>) {
     let mut modules: FxHashMap<String, PathBuf> = FxHashMap::default();
     // `includeBuild(...) { dependencySubstitution { substitute(module("g:a")) } }`:
     // Maven coordinate -> the included build's project path as modelled in this workspace.
@@ -417,10 +416,8 @@ fn discover_module_dirs(root: &Path) -> (Vec<(String, PathBuf)>, FxHashMap<(Stri
                                 } else {
                                     format!("{prefix}{target}")
                                 };
-                                substitutions.insert(
-                                    (group.to_string(), artifact.to_string()),
-                                    target,
-                                );
+                                substitutions
+                                    .insert((group.to_string(), artifact.to_string()), target);
                             }
                         }
                     }
@@ -666,9 +663,8 @@ fn discover_build_constants(root: &Path) -> FxHashMap<String, String> {
     for _ in 0..4 {
         let mut changed = false;
         for (name, expr) in &decls {
-            let evaluated = eval_gradle_string_expr(expr, 0, &map).and_then(|(value, end)| {
-                expr[end..].trim().is_empty().then_some(value)
-            });
+            let evaluated = eval_gradle_string_expr(expr, 0, &map)
+                .and_then(|(value, end)| expr[end..].trim().is_empty().then_some(value));
             // Numeric build constants (`const val SDK = 36`) feed compileSdk resolution.
             let evaluated = evaluated.or_else(|| {
                 let e = expr.trim();
@@ -1104,6 +1100,7 @@ fn parse_module(
         .iter()
         .map(|f| dir.join(f))
         .find(|p| p.is_file());
+    let variant_override = android_variant_override();
 
     let mut namespace = None;
     let mut is_android = false;
@@ -1141,7 +1138,12 @@ fn parse_module(
 
             // Generated Android artifacts declared in build scripts (no prior Gradle build),
             // including scripts applied with `apply from:` and convention plugins applied below.
-            generated.merge(&parse_artifacts_with_applied(&text, dir, root));
+            generated.merge(&parse_artifacts_with_applied_variant(
+                &text,
+                dir,
+                root,
+                variant_override.as_deref(),
+            ));
             if let Some(cap) = regex_compose_package().captures(&text) {
                 compose_package = Some(cap[1].to_string());
             }
@@ -1211,8 +1213,7 @@ fn parse_module(
                 if let Some(version) =
                     parse_compile_sdk(script_text, catalog, build_constants, gradle_properties)
                 {
-                    compile_sdk =
-                        Some(compile_sdk.map_or(version, |prev: u32| prev.max(version)));
+                    compile_sdk = Some(compile_sdk.map_or(version, |prev: u32| prev.max(version)));
                 }
                 collect_dependency_coords(
                     script_text,
@@ -1237,7 +1238,8 @@ fn parse_module(
     coords.retain(|c| seen_coords.insert(c.clone()));
 
     generated.finish();
-    let source_sets = discover_source_sets(dir, &mut is_android);
+    let source_sets =
+        discover_source_sets_with_variant(dir, &mut is_android, variant_override.as_deref());
 
     // Fallback namespace from the manifests of every discovered source set (AGP 8 dropped
     // `package=` from most manifests, so a package-less manifest falls back to the module's
@@ -1299,6 +1301,30 @@ impl GeneratedArtifacts {
         self.view_binding |= other.view_binding;
     }
 
+    /// Merge only declarations that are not already present. Used when a more specific
+    /// scope (the module's own build script) must win over applied scripts.
+    fn merge_missing(&mut self, other: &Self) {
+        for field in &other.build_config_fields {
+            if !self
+                .build_config_fields
+                .iter()
+                .any(|f| f.name == field.name)
+            {
+                self.build_config_fields.push(field.clone());
+            }
+        }
+        for value in &other.res_values {
+            if !self
+                .res_values
+                .iter()
+                .any(|r| r.kind == value.kind && r.name == value.name)
+            {
+                self.res_values.push(value.clone());
+            }
+        }
+        self.view_binding |= other.view_binding;
+    }
+
     /// Deterministic ordering and dedup. For a field declared both typed and untyped, the
     /// declared type wins; custom fields are sorted by name.
     pub(crate) fn finish(&mut self) {
@@ -1349,6 +1375,20 @@ pub(crate) fn parse_generated_artifacts(
 
 /// Re-parse the generated-Android-artifact declarations, following `apply from:` scripts.
 pub(crate) fn parse_generated_artifacts_in(root: &Path, module_dir: &Path) -> GeneratedArtifacts {
+    parse_generated_artifacts_in_with_variant(
+        root,
+        module_dir,
+        android_variant_override().as_deref(),
+    )
+}
+
+/// Variant-aware artifact parse. `variant_override` is the effective active variant
+/// (`KNAV_ANDROID_VARIANT` or `.knav/project.json`'s module `activeVariant`).
+pub(crate) fn parse_generated_artifacts_in_with_variant(
+    root: &Path,
+    module_dir: &Path,
+    variant_override: Option<&str>,
+) -> GeneratedArtifacts {
     let build_file = ["build.gradle.kts", "build.gradle"]
         .iter()
         .map(|f| module_dir.join(f))
@@ -1360,7 +1400,7 @@ pub(crate) fn parse_generated_artifacts_in(root: &Path, module_dir: &Path) -> Ge
         return GeneratedArtifacts::default();
     };
     let text = strip_comments(&raw);
-    parse_artifacts_with_applied(&text, module_dir, root)
+    parse_artifacts_with_applied_variant(&text, module_dir, root, variant_override)
 }
 
 fn parse_artifacts_with_applied(text: &str, module_dir: &Path, root: &Path) -> GeneratedArtifacts {
@@ -1535,8 +1575,8 @@ fn collect_dependency_coords(
     // Plugin ids (kotlin("jvm"), kotlin("multiplatform"), ...) are deliberately ignored.
     for cap in regex_dep_kotlin().captures_iter(text) {
         let artifact = &cap[1];
-        let is_kotlin_artifact = matches!(artifact, "test" | "reflect" | "stdlib")
-            || artifact.starts_with("test-");
+        let is_kotlin_artifact =
+            matches!(artifact, "test" | "reflect" | "stdlib") || artifact.starts_with("test-");
         if !is_kotlin_artifact {
             continue;
         }
@@ -1573,12 +1613,7 @@ fn collect_dependency_coords(
             }
         }
         let version = cap.get(3).and_then(|m| {
-            resolve_dependency_version(
-                m.as_str(),
-                catalog,
-                build_constants,
-                gradle_properties,
-            )
+            resolve_dependency_version(m.as_str(), catalog, build_constants, gradle_properties)
         });
         coords.push((cap[1].to_string(), cap[2].to_string(), version));
     }
@@ -1744,7 +1779,7 @@ fn first_string_literal(text: &str) -> Option<String> {
 }
 
 /// Inner argument text of every `name(...)` call (balanced parentheses, string-aware).
-fn call_args(text: &str, name: &str) -> Vec<String> {
+fn call_args_with_offsets(text: &str, name: &str) -> Vec<(usize, String)> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut search_from = 0;
@@ -1788,7 +1823,7 @@ fn call_args(text: &str, name: &str) -> Vec<String> {
                 ')' => {
                     depth -= 1;
                     if depth == 0 {
-                        out.push(text[open + 1..open + offset].to_string());
+                        out.push((start, text[open + 1..open + offset].to_string()));
                         search_from = open + offset + 1;
                         break;
                     }
@@ -1873,53 +1908,86 @@ fn top_level_eq(part: &str) -> Option<usize> {
     None
 }
 
-fn parse_artifacts_from_text(text: &str) -> GeneratedArtifacts {
-    let mut out = GeneratedArtifacts::default();
+enum ArtifactDecl {
+    Field(crate::BuildConfigField),
+    Res(crate::ResValue),
+}
+
+/// Every `buildConfigField` / `resValue` declaration with its byte offset, so scoped parsing
+/// can attribute it to the enclosing variant/flavor/build-type block.
+fn extract_artifact_decls(text: &str) -> Vec<(usize, ArtifactDecl)> {
+    let mut out = Vec::new();
     for cap in regex_res_value().captures_iter(text) {
         let off = cap.get(0).map(|m| m.start()).unwrap_or(0);
-        out.res_values.push(crate::ResValue {
-            kind: cap[1].to_string(),
-            name: cap[2].to_string(),
-            line: text[..off].bytes().filter(|&b| b == b'\n').count() as u32,
-        });
+        out.push((
+            off,
+            ArtifactDecl::Res(crate::ResValue {
+                kind: cap[1].to_string(),
+                name: cap[2].to_string(),
+                line: text[..off].bytes().filter(|&b| b == b'\n').count() as u32,
+            }),
+        ));
     }
     for cap in regex_build_config_field().captures_iter(text) {
-        out.build_config_fields.push(crate::BuildConfigField::typed(
-            cap[2].to_string(),
-            cap[1].to_string(),
+        let off = cap.get(0).map(|m| m.start()).unwrap_or(0);
+        out.push((
+            off,
+            ArtifactDecl::Field(crate::BuildConfigField::typed(
+                cap[2].to_string(),
+                cap[1].to_string(),
+            )),
         ));
     }
 
     // Named-argument forms: buildConfigField(name = "X", type = "Int", value = ...).
-    for args in call_args(text, "buildConfigField") {
+    for (off, args) in call_args_with_offsets(text, "buildConfigField") {
         let named = parse_named_args(&args);
         if let Some(name) = named.get("name").and_then(|v| first_string_literal(v)) {
             let ty = named.get("type").and_then(|v| first_string_literal(v));
-            out.build_config_fields
-                .push(crate::BuildConfigField { name, ty });
+            out.push((
+                off,
+                ArtifactDecl::Field(crate::BuildConfigField { name, ty }),
+            ));
         }
     }
-    for args in call_args(text, "resValue") {
+    for (off, args) in call_args_with_offsets(text, "resValue") {
         let named = parse_named_args(&args);
         if let Some(name) = named.get("name").and_then(|v| first_string_literal(v)) {
             let kind = named
                 .get("type")
                 .and_then(|v| first_string_literal(v))
                 .unwrap_or_else(|| "string".to_string());
-            out.res_values.push(crate::ResValue {
-                kind,
-                name,
-                line: 0,
-            });
+            out.push((
+                off,
+                ArtifactDecl::Res(crate::ResValue {
+                    kind,
+                    name,
+                    line: 0,
+                }),
+            ));
         }
     }
 
     // AGP's map API: buildConfigFields.put("NAME", ...) / buildConfigFields["NAME"] = ...
     for cap in regex_build_config_fields_map().captures_iter(text) {
-        let name = cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str());
-        if let Some(name) = name {
-            out.build_config_fields
-                .push(crate::BuildConfigField::untyped(name));
+        let off = cap.get(0).map(|m| m.start()).unwrap_or(0);
+        if let Some(name) = cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str()) {
+            out.push((
+                off,
+                ArtifactDecl::Field(crate::BuildConfigField::untyped(name)),
+            ));
+        }
+    }
+    out.sort_by_key(|(off, _)| *off);
+    out
+}
+
+fn parse_artifacts_from_text(text: &str) -> GeneratedArtifacts {
+    let mut out = GeneratedArtifacts::default();
+    for (_, decl) in extract_artifact_decls(text) {
+        match decl {
+            ArtifactDecl::Field(field) => out.build_config_fields.push(field),
+            ArtifactDecl::Res(value) => out.res_values.push(value),
         }
     }
 
@@ -1932,7 +2000,615 @@ fn parse_artifacts_from_text(text: &str) -> GeneratedArtifacts {
     out
 }
 
+/// Android build-variant declarations (`buildTypes`, `flavorDimensions`, `productFlavors`)
+/// parsed from one module's Gradle script.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct AndroidVariantModel {
+    build_types: Vec<String>,
+    flavor_dimensions: Vec<String>,
+    flavors: Vec<AndroidFlavor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AndroidFlavor {
+    name: String,
+    dimension: Option<String>,
+}
+
+/// The variant knav treats as active for one Android module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ActiveAndroidVariant {
+    pub name: String,
+    pub flavors: Vec<String>,
+    pub build_type: String,
+}
+
+/// Precomputed active/inactive classifier for source-set names and generated-tree paths.
+#[derive(Debug, Clone)]
+pub(crate) struct AndroidVariantSelection {
+    pub active: ActiveAndroidVariant,
+    active_name: String,
+    active_flavors: FxHashSet<String>,
+    active_build_type: String,
+    known: FxHashSet<String>,
+}
+
+/// Explicit runtime override for the active Android variant. Static discovery has no
+/// `.knav/project.json`, so the environment variable is its only override.
+pub(crate) fn android_variant_override() -> Option<String> {
+    android_variant_override_from(std::env::var("KNAV_ANDROID_VARIANT").ok())
+}
+
+fn android_variant_override_from(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Variant selection inferred from a module's Gradle script, for callers that only have the
+/// exported model (`.knav/project.json`) plus the module directory.
+pub(crate) fn android_variant_selection_for_module(
+    module_dir: &Path,
+    override_variant: Option<&str>,
+) -> Option<AndroidVariantSelection> {
+    let build_file = ["build.gradle.kts", "build.gradle"]
+        .iter()
+        .map(|f| module_dir.join(f))
+        .find(|p| p.is_file())?;
+    let raw = std::fs::read_to_string(build_file).ok()?;
+    let text = strip_comments(&raw);
+    Some(AndroidVariantModel::parse(&text).selection(override_variant))
+}
+
+fn normalize_variant_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn capitalize_build_type(name: &str) -> String {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Direct `name { ... }` children of every `parent { ... }` block, in source order. Blocks
+/// declared through `create("x") { ... }` / `register("x") { ... }` inherit the quoted name.
+fn direct_child_blocks(text: &str, parent: &str) -> Vec<(String, usize, usize)> {
+    static CREATED: OnceLock<Regex> = OnceLock::new();
+    let created = CREATED.get_or_init(|| {
+        Regex::new(r#"(?:create|register|getByName|maybeCreate|named)\s*\(\s*["']([^"']+)["']"#)
+            .unwrap()
+    });
+    let blocks = named_brace_blocks(text);
+    let mut out: Vec<(String, usize, usize)> = Vec::new();
+    for (_, popen, pclose) in blocks
+        .iter()
+        .filter(|(name, _, _)| name.eq_ignore_ascii_case(parent))
+    {
+        let mut children: Vec<&(String, usize, usize)> = blocks
+            .iter()
+            .filter(|(_, open, close)| open > popen && close < pclose)
+            .collect();
+        children.sort_by_key(|(_, open, close)| (*open, std::cmp::Reverse(*close)));
+        let mut kept: Vec<(usize, usize)> = Vec::new();
+        for (name, open, close) in children {
+            if kept.iter().any(|(ko, kc)| open > ko && close < kc) {
+                continue;
+            }
+            kept.push((*open, *close));
+            let resolved = if name.is_empty() {
+                created
+                    .captures_iter(&text[*popen..*open])
+                    .last()
+                    .map(|c| c[1].to_string())
+            } else {
+                Some(name.clone())
+            };
+            if let Some(name) = resolved {
+                out.push((name, *open, *close));
+            }
+        }
+    }
+    out.sort_by_key(|(_, open, _)| *open);
+    let mut seen: FxHashSet<String> = FxHashSet::default();
+    out.retain(|(name, _, _)| seen.insert(name.to_ascii_lowercase()));
+    out
+}
+
+impl AndroidVariantModel {
+    pub(crate) fn parse(text: &str) -> Self {
+        static DIMS: OnceLock<Regex> = OnceLock::new();
+        static DIMENSION: OnceLock<Regex> = OnceLock::new();
+        let dims_re = DIMS
+            .get_or_init(|| Regex::new(r"flavorDimensions\s*(?:\+=|=)?\s*([^\n;{}]*)").unwrap());
+        let dimension_re = DIMENSION
+            .get_or_init(|| Regex::new(r#"dimension\s*(?:=\s*)?["']([^"']+)["']"#).unwrap());
+        let mut model = Self::default();
+        for cap in dims_re.captures_iter(text) {
+            for dimension in string_literals(&cap[1]) {
+                if !model
+                    .flavor_dimensions
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(&dimension))
+                {
+                    model.flavor_dimensions.push(dimension);
+                }
+            }
+        }
+        for (name, _, _) in direct_child_blocks(text, "buildTypes") {
+            if !model
+                .build_types
+                .iter()
+                .any(|b| b.eq_ignore_ascii_case(&name))
+            {
+                model.build_types.push(name);
+            }
+        }
+        for (name, open, close) in direct_child_blocks(text, "productFlavors") {
+            if model
+                .flavors
+                .iter()
+                .any(|f| f.name.eq_ignore_ascii_case(&name))
+            {
+                continue;
+            }
+            let dimension = dimension_re
+                .captures(&text[open..close])
+                .map(|c| c[1].to_string());
+            model.flavors.push(AndroidFlavor { name, dimension });
+        }
+        model
+    }
+
+    pub(crate) fn has_any_declaration(&self) -> bool {
+        !self.build_types.is_empty()
+            || !self.flavor_dimensions.is_empty()
+            || !self.flavors.is_empty()
+    }
+
+    fn build_types_with_defaults(&self) -> Vec<String> {
+        let mut out = self.build_types.clone();
+        for build_type in ["debug", "release"] {
+            if !out.iter().any(|b| b.eq_ignore_ascii_case(build_type)) {
+                out.push(build_type.to_string());
+            }
+        }
+        out
+    }
+
+    fn effective_dimensions(&self) -> Vec<String> {
+        if !self.flavor_dimensions.is_empty() {
+            return self.flavor_dimensions.clone();
+        }
+        if self.flavors.is_empty() {
+            Vec::new()
+        } else {
+            vec![String::new()]
+        }
+    }
+
+    fn flavor_key(flavor: &AndroidFlavor) -> &str {
+        flavor.dimension.as_deref().unwrap_or("")
+    }
+
+    fn all_variant_names(&self) -> Vec<String> {
+        let mut combos: Vec<Vec<String>> = vec![Vec::new()];
+        for dimension in self.effective_dimensions() {
+            let names: Vec<String> = self
+                .flavors
+                .iter()
+                .filter(|f| Self::flavor_key(f) == dimension)
+                .map(|f| f.name.clone())
+                .collect();
+            if names.is_empty() {
+                continue;
+            }
+            let mut next = Vec::new();
+            for combo in &combos {
+                for name in &names {
+                    let mut extended = combo.clone();
+                    extended.push(name.clone());
+                    next.push(extended);
+                }
+            }
+            combos = next;
+            if combos.len() > 256 {
+                combos.truncate(256);
+            }
+        }
+        let mut out = Vec::new();
+        for build_type in self.build_types_with_defaults() {
+            for combo in &combos {
+                out.push(format!(
+                    "{}{}",
+                    combo.concat(),
+                    capitalize_build_type(&build_type)
+                ));
+            }
+        }
+        out
+    }
+
+    pub(crate) fn resolve(&self, override_variant: Option<&str>) -> ActiveAndroidVariant {
+        let dimensions = self.effective_dimensions();
+        let build_types = self.build_types_with_defaults();
+        if let Some(raw) = override_variant.map(str::trim).filter(|v| !v.is_empty()) {
+            let lower = normalize_variant_name(raw);
+            let build_type = build_types
+                .iter()
+                .filter(|b| lower.ends_with(&normalize_variant_name(b)))
+                .max_by_key(|b| normalize_variant_name(b).len())
+                .cloned()
+                .unwrap_or_else(|| "debug".to_string());
+            let build_type_norm = normalize_variant_name(&build_type);
+            let prefix = lower.strip_suffix(&build_type_norm).unwrap_or(&lower);
+            let mut flavors: Vec<String> = Vec::new();
+            for dimension in &dimensions {
+                let candidates: Vec<&AndroidFlavor> = self
+                    .flavors
+                    .iter()
+                    .filter(|f| Self::flavor_key(f) == dimension)
+                    .collect();
+                if let Some(flavor) = candidates
+                    .iter()
+                    .find(|f| prefix.starts_with(&normalize_variant_name(&f.name)))
+                {
+                    if !flavors.contains(&flavor.name) {
+                        flavors.push(flavor.name.clone());
+                    }
+                }
+            }
+            for flavor in &self.flavors {
+                let normalized = normalize_variant_name(&flavor.name);
+                if !flavors.contains(&flavor.name) && prefix.contains(&normalized) {
+                    flavors.push(flavor.name.clone());
+                }
+            }
+            let name = self
+                .all_variant_names()
+                .into_iter()
+                .find(|v| normalize_variant_name(v) == lower)
+                .unwrap_or_else(|| raw.to_string());
+            return ActiveAndroidVariant {
+                name,
+                flavors,
+                build_type,
+            };
+        }
+        let mut flavors = Vec::new();
+        for dimension in &dimensions {
+            if let Some(flavor) = self
+                .flavors
+                .iter()
+                .find(|f| Self::flavor_key(f) == dimension)
+            {
+                flavors.push(flavor.name.clone());
+            }
+        }
+        ActiveAndroidVariant {
+            name: format!("{}{}", flavors.concat(), capitalize_build_type("debug")),
+            flavors,
+            build_type: "debug".to_string(),
+        }
+    }
+
+    pub(crate) fn selection(&self, override_variant: Option<&str>) -> AndroidVariantSelection {
+        let active = self.resolve(override_variant);
+        let mut known: FxHashSet<String> = FxHashSet::default();
+        for build_type in self.build_types_with_defaults() {
+            known.insert(normalize_variant_name(&build_type));
+        }
+        for flavor in &self.flavors {
+            known.insert(normalize_variant_name(&flavor.name));
+        }
+        for variant in self.all_variant_names() {
+            known.insert(normalize_variant_name(&variant));
+        }
+        AndroidVariantSelection {
+            active_name: normalize_variant_name(&active.name),
+            active_build_type: normalize_variant_name(&active.build_type),
+            active_flavors: active
+                .flavors
+                .iter()
+                .map(|f| normalize_variant_name(f))
+                .collect(),
+            active,
+            known,
+        }
+    }
+}
+
+impl AndroidVariantSelection {
+    fn is_active_component(&self, normalized: &str) -> bool {
+        if normalized.is_empty() {
+            return true;
+        }
+        normalized == self.active_name
+            || self.active_flavors.contains(normalized)
+            || normalized == self.active_build_type
+            || self.active_name.starts_with(normalized)
+    }
+
+    /// Whether a Gradle source-set name belongs to the active variant. Test/androidTest
+    /// source sets keep their existing treatment; unknown names (KMP `androidMain`, or a
+    /// flavor directory in a module that declares no flavor model) are never dropped.
+    pub(crate) fn is_active_source_set_name(&self, name: &str) -> bool {
+        if classify_source_set(name) != SourceSetKind::Main {
+            return true;
+        }
+        let normalized = normalize_variant_name(name);
+        if normalized.is_empty() || normalized == "main" {
+            return true;
+        }
+        if self.is_active_component(&normalized) {
+            return true;
+        }
+        !self.known.contains(&normalized)
+    }
+
+    /// Whether a generated directory belongs to the active variant. Path components such as
+    /// `paid` or `release` that name an inactive flavor/build type exclude the whole subtree.
+    pub(crate) fn is_active_generated_path(&self, gen_root: &Path, dir: &Path) -> bool {
+        let Ok(rel) = dir.strip_prefix(gen_root) else {
+            return true;
+        };
+        for component in rel.components() {
+            let name = component.as_os_str().to_string_lossy();
+            let normalized = normalize_variant_name(&name);
+            if !normalized.is_empty()
+                && self.known.contains(&normalized)
+                && !self.is_active_component(&normalized)
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScopePriority {
+    Inactive,
+    Active(u32),
+}
+
+/// Declaration scopes for `buildConfigField` / `resValue`, as byte ranges. Variant-level
+/// declarations outrank flavors, which outrank build types, which outrank `defaultConfig`.
+fn artifact_scope_ranges(
+    text: &str,
+    selection: &AndroidVariantSelection,
+) -> Vec<(usize, usize, ScopePriority)> {
+    let mut ranges = Vec::new();
+    for (name, open, close) in direct_child_blocks(text, "buildTypes") {
+        let priority = if normalize_variant_name(&name) == selection.active_build_type {
+            ScopePriority::Active(20)
+        } else {
+            ScopePriority::Inactive
+        };
+        ranges.push((open, close, priority));
+    }
+    for (name, open, close) in direct_child_blocks(text, "productFlavors") {
+        let normalized = normalize_variant_name(&name);
+        let priority = selection
+            .active
+            .flavors
+            .iter()
+            .position(|f| normalize_variant_name(f) == normalized)
+            .map(|idx| {
+                ScopePriority::Active(30 + (selection.active.flavors.len() as u32 - idx as u32))
+            })
+            .unwrap_or(ScopePriority::Inactive);
+        ranges.push((open, close, priority));
+    }
+    for (name, open, close) in named_brace_blocks(text) {
+        if name == "defaultConfig" {
+            ranges.push((open, close, ScopePriority::Active(10)));
+        } else if normalize_variant_name(&name) == selection.active_name {
+            ranges.push((open, close, ScopePriority::Active(40)));
+        }
+    }
+    for (name, open, close) in direct_child_blocks(text, "sourceSets") {
+        let normalized = normalize_variant_name(&name);
+        if normalized == selection.active_name {
+            ranges.push((open, close, ScopePriority::Active(40)));
+        } else if selection.known.contains(&normalized) {
+            ranges.push((open, close, ScopePriority::Inactive));
+        }
+    }
+    ranges
+}
+
+fn scope_priority_at(
+    ranges: &[(usize, usize, ScopePriority)],
+    offset: usize,
+) -> Option<ScopePriority> {
+    ranges
+        .iter()
+        .filter(|(open, close, _)| *open <= offset && offset < *close)
+        .min_by_key(|(open, close, priority)| {
+            (
+                close - open,
+                match priority {
+                    ScopePriority::Inactive => 0,
+                    ScopePriority::Active(_) => 1,
+                },
+            )
+        })
+        .map(|(_, _, priority)| *priority)
+}
+
+/// Variant-scoped artifact extraction: a field declared in several scopes keeps the value
+/// from the most specific active one (`variant > flavor > buildType > defaultConfig`).
+fn parse_artifacts_scoped(
+    text: &str,
+    model: &AndroidVariantModel,
+    override_variant: Option<&str>,
+) -> GeneratedArtifacts {
+    let selection = model.selection(override_variant);
+    let ranges = artifact_scope_ranges(text, &selection);
+    let mut fields: FxHashMap<String, (u32, usize, crate::BuildConfigField)> = FxHashMap::default();
+    let mut values: FxHashMap<(String, String), (u32, usize, crate::ResValue)> =
+        FxHashMap::default();
+    for (offset, decl) in extract_artifact_decls(text) {
+        let priority = match scope_priority_at(&ranges, offset) {
+            Some(ScopePriority::Active(priority)) => priority,
+            Some(ScopePriority::Inactive) => continue,
+            None => 0,
+        };
+        match decl {
+            ArtifactDecl::Field(field) => {
+                let key = field.name.clone();
+                let replace = fields.get(&key).is_none_or(|(best, best_off, _)| {
+                    priority > *best || (priority == *best && offset < *best_off)
+                });
+                if replace {
+                    fields.insert(key, (priority, offset, field));
+                }
+            }
+            ArtifactDecl::Res(value) => {
+                let key = (value.kind.clone(), value.name.clone());
+                let replace = values.get(&key).is_none_or(|(best, best_off, _)| {
+                    priority > *best || (priority == *best && offset < *best_off)
+                });
+                if replace {
+                    values.insert(key, (priority, offset, value));
+                }
+            }
+        }
+    }
+    let mut out = GeneratedArtifacts {
+        res_values: values.into_values().map(|(_, _, v)| v).collect(),
+        build_config_fields: fields.into_values().map(|(_, _, f)| f).collect(),
+        view_binding: regex_view_binding().is_match(text) || regex_data_binding().is_match(text),
+    };
+    out.finish();
+    out
+}
+
+fn parse_artifacts_with_applied_variant(
+    text: &str,
+    module_dir: &Path,
+    root: &Path,
+    override_variant: Option<&str>,
+) -> GeneratedArtifacts {
+    let model = AndroidVariantModel::parse(text);
+    let android_like = model.has_any_declaration()
+        || text.contains("defaultConfig")
+        || text.contains("buildTypes")
+        || text.contains("productFlavors");
+    let mut out = if android_like {
+        parse_artifacts_scoped(text, &model, override_variant)
+    } else {
+        parse_artifacts_from_text(text)
+    };
+    let mut visited = FxHashSet::default();
+    for script in applied_script_files(text, module_dir, root) {
+        let artifacts =
+            collect_script_artifacts_variant(&script, root, &mut visited, 0, override_variant);
+        out.merge_missing(&artifacts);
+    }
+    out.finish();
+    out
+}
+
+fn collect_script_artifacts_variant(
+    path: &Path,
+    root: &Path,
+    visited: &mut FxHashSet<PathBuf>,
+    depth: usize,
+    override_variant: Option<&str>,
+) -> GeneratedArtifacts {
+    if depth > 8 || !visited.insert(path.to_path_buf()) {
+        return GeneratedArtifacts::default();
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return GeneratedArtifacts::default();
+    };
+    let text = strip_comments(&raw);
+    let model = AndroidVariantModel::parse(&text);
+    let mut out = parse_artifacts_scoped(&text, &model, override_variant);
+    let dir = path.parent().unwrap_or(root);
+    for script in applied_script_files(&text, dir, root) {
+        out.merge_missing(&collect_script_artifacts_variant(
+            &script,
+            root,
+            visited,
+            depth + 1,
+            override_variant,
+        ));
+    }
+    out.finish();
+    out
+}
+
+fn add_source_set_dependency(
+    by_name: &mut FxHashMap<String, SourceSet>,
+    child: &str,
+    parent: &str,
+) {
+    let find = |map: &FxHashMap<String, SourceSet>, target: &str| {
+        map.keys()
+            .find(|key| key.eq_ignore_ascii_case(target))
+            .cloned()
+    };
+    let Some(child_key) = find(by_name, child) else {
+        return;
+    };
+    let Some(parent_key) = find(by_name, parent) else {
+        return;
+    };
+    if child_key == parent_key {
+        return;
+    }
+    let set = by_name
+        .get_mut(&child_key)
+        .expect("child source set exists");
+    if !set.depends_on.contains(&parent_key) {
+        set.depends_on.push(parent_key);
+    }
+}
+
+/// AGP source-set hierarchy for the active variant:
+/// `<flavor><BuildType> -> <flavor> -> main` and `<flavor><BuildType> -> <buildType> -> main`.
+fn wire_android_variant_hierarchy(
+    by_name: &mut FxHashMap<String, SourceSet>,
+    selection: &AndroidVariantSelection,
+) {
+    let active = &selection.active;
+    for flavor in &active.flavors {
+        add_source_set_dependency(by_name, flavor, "main");
+    }
+    add_source_set_dependency(by_name, &active.build_type, "main");
+    let mut prefix = String::new();
+    for (i, flavor) in active.flavors.iter().enumerate() {
+        prefix.push_str(flavor);
+        if i == 0 {
+            continue;
+        }
+        for parent in &active.flavors[..=i] {
+            add_source_set_dependency(by_name, &prefix, parent);
+        }
+    }
+    for flavor in &active.flavors {
+        add_source_set_dependency(by_name, &active.name, flavor);
+    }
+    add_source_set_dependency(by_name, &active.name, &active.build_type);
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceSet> {
+    discover_source_sets_with_variant(module_dir, is_android, None)
+}
+
+fn discover_source_sets_with_variant(
+    module_dir: &Path,
+    is_android: &mut bool,
+    variant_override: Option<&str>,
+) -> Vec<SourceSet> {
     let mut by_name: FxHashMap<String, SourceSet> = FxHashMap::default();
 
     fn ensure_set<'a>(
@@ -1940,15 +2616,17 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
         kind: SourceSetKind,
         name: &str,
     ) -> &'a mut SourceSet {
-        by_name.entry(name.to_string()).or_insert_with(|| SourceSet {
-            name: name.to_string(),
-            kind,
-            source_dirs: Vec::new(),
-            generated_dirs: Vec::new(),
-            resource_dirs: Vec::new(),
-            manifest: None,
-            depends_on: Vec::new(),
-        })
+        by_name
+            .entry(name.to_string())
+            .or_insert_with(|| SourceSet {
+                name: name.to_string(),
+                kind,
+                source_dirs: Vec::new(),
+                generated_dirs: Vec::new(),
+                resource_dirs: Vec::new(),
+                manifest: None,
+                depends_on: Vec::new(),
+            })
     }
 
     fn add_source_dir(
@@ -1970,6 +2648,20 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
     ) {
         add_source_dir(by_name, kind, canonical_source_set_name(kind), dir);
     }
+
+    let build_file = ["build.gradle.kts", "build.gradle"]
+        .iter()
+        .map(|f| module_dir.join(f))
+        .find(|p| p.is_file());
+    let build_text: Option<String> = build_file
+        .as_ref()
+        .and_then(|bf| std::fs::read_to_string(bf).ok())
+        .map(|raw| strip_comments(&raw));
+    let variant_model = build_text
+        .as_deref()
+        .map(AndroidVariantModel::parse)
+        .unwrap_or_default();
+    let variant_selection = variant_model.selection(variant_override);
 
     // Classic Gradle layout: <module>/src/<sourceSet>/<lang> (plus res/ and manifest).
     let src_dir = module_dir.join("src");
@@ -2070,7 +2762,9 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
                 let res = src.join("res");
                 if res.is_dir() {
                     *is_android = true;
-                    ensure_set(&mut by_name, kind, &name).resource_dirs.push(res);
+                    ensure_set(&mut by_name, kind, &name)
+                        .resource_dirs
+                        .push(res);
                 }
                 let manifest = src.join("AndroidManifest.xml");
                 if manifest.is_file() {
@@ -2156,47 +2850,40 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
     }
 
     // Explicit `kotlin.sourceSets.<name>.kotlin.srcDir("...")` declarations.
-    let build_file = ["build.gradle.kts", "build.gradle"]
-        .iter()
-        .map(|f| module_dir.join(f))
-        .find(|p| p.is_file());
-    if let Some(bf) = build_file {
-        if let Ok(raw) = std::fs::read_to_string(&bf) {
-            let text = strip_comments(&raw);
-            for (kind, name, declared) in declared_source_dirs(&text) {
-                let p = Path::new(&declared);
-                let dir = if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    module_dir.join(p)
-                };
-                if dir.is_dir() {
-                    add_source_dir(&mut by_name, kind, &name, dir);
-                }
+    if let Some(text) = build_text.as_deref() {
+        for (kind, name, declared) in declared_source_dirs(text) {
+            let p = Path::new(&declared);
+            let dir = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                module_dir.join(p)
+            };
+            if dir.is_dir() {
+                add_source_dir(&mut by_name, kind, &name, dir);
             }
-            // Preserve Kotlin's hierarchical source-set structure (#357). Explicit
-            // `dependsOn(...)` links are authoritative; `applyDefaultHierarchyTemplate()`
-            // adds the standard KMP hierarchy for known source-set names.
-            for (child, parent) in declared_source_set_depends_on(&text) {
-                if let Some(set) = by_name.get_mut(&child) {
-                    set.depends_on.push(parent);
-                }
+        }
+        // Preserve Kotlin's hierarchical source-set structure (#357). Explicit
+        // `dependsOn(...)` links are authoritative; `applyDefaultHierarchyTemplate()`
+        // adds the standard KMP hierarchy for known source-set names.
+        for (child, parent) in declared_source_set_depends_on(&text) {
+            if let Some(set) = by_name.get_mut(&child) {
+                set.depends_on.push(parent);
             }
-            if text.contains("applyDefaultHierarchyTemplate") {
-                let existing: FxHashSet<String> = by_name.keys().cloned().collect();
-                for name in existing.iter() {
-                    let mut parent = default_kmp_parent(name);
-                    while let Some(p) = parent {
-                        if existing.contains(p) {
-                            by_name
-                                .get_mut(name)
-                                .expect("existing set")
-                                .depends_on
-                                .push(p.to_string());
-                            break;
-                        }
-                        parent = default_kmp_parent(p);
+        }
+        if text.contains("applyDefaultHierarchyTemplate") {
+            let existing: FxHashSet<String> = by_name.keys().cloned().collect();
+            for name in existing.iter() {
+                let mut parent = default_kmp_parent(name);
+                while let Some(p) = parent {
+                    if existing.contains(p) {
+                        by_name
+                            .get_mut(name)
+                            .expect("existing set")
+                            .depends_on
+                            .push(p.to_string());
+                        break;
                     }
+                    parent = default_kmp_parent(p);
                 }
             }
         }
@@ -2207,22 +2894,34 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
     let gen_root = module_dir.join("build/generated");
     if gen_root.is_dir() {
         let mut gen_dirs: FxHashSet<PathBuf> = FxHashSet::default();
-        for entry in WalkDir::new(&gen_root).max_depth(10).into_iter().flatten() {
+        for entry in WalkDir::new(&gen_root).max_depth(20).into_iter().flatten() {
             if !entry.file_type().is_dir() {
                 continue;
             }
             let p = entry.path();
             let name = entry.file_name().to_string_lossy();
-            if name == "kotlin" || name == "java" {
-                gen_dirs.insert(p.to_path_buf());
-                continue;
-            }
-            if let Some(root) = generated_source_root(&gen_root, p) {
-                gen_dirs.insert(root);
+            let candidate = if name == "kotlin" || name == "java" {
+                Some(p.to_path_buf())
+            } else if let Some(root) = generated_source_root(&gen_root, p) {
+                Some(root)
             } else if dir_has_direct_source_file(p) {
                 // Unknown generator: keep the package directory itself as a source root.
-                gen_dirs.insert(p.to_path_buf());
+                Some(p.to_path_buf())
+            } else {
+                None
+            };
+            let Some(candidate) = candidate else {
+                continue;
+            };
+            // Test/androidTest generated trees keep their existing treatment; only main
+            // output of inactive flavors/build types is excluded.
+            if *is_android
+                && classify_generated_path(&gen_root, &candidate) == SourceSetKind::Main
+                && !variant_selection.is_active_generated_path(&gen_root, &candidate)
+            {
+                continue;
             }
+            gen_dirs.insert(candidate);
         }
         // Coalesce nested roots: an ancestor source root already indexes all descendants.
         let mut roots: Vec<PathBuf> = gen_dirs.into_iter().collect();
@@ -2239,6 +2938,13 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
                 .generated_dirs
                 .push(d);
         }
+    }
+
+    if *is_android {
+        by_name.retain(|name, set| {
+            set.kind != SourceSetKind::Main || variant_selection.is_active_source_set_name(name)
+        });
+        wire_android_variant_hierarchy(&mut by_name, &variant_selection);
     }
 
     let mut out: Vec<SourceSet> = by_name.into_values().collect();
@@ -2299,7 +3005,10 @@ pub(crate) fn namespace_from_source_sets(source_sets: &[SourceSet]) -> Option<St
             for entry in WalkDir::new(dir).max_depth(8).into_iter().flatten() {
                 let path = entry.path();
                 if !path.is_file()
-                    || !matches!(path.extension().and_then(|e| e.to_str()), Some("kt") | Some("java"))
+                    || !matches!(
+                        path.extension().and_then(|e| e.to_str()),
+                        Some("kt") | Some("java")
+                    )
                 {
                     continue;
                 }
@@ -2368,15 +3077,31 @@ fn generated_source_root(gen_root: &Path, dir: &Path) -> Option<PathBuf> {
             || norm == "buildconfig"
             || norm == "viewbinding"
             || norm == "databinding"
+            || norm == "databindingbaseclasssourceout"
+            || norm == "navigationargs"
+            || norm == "proto"
+            || norm == "aidlsourceoutputdir"
+            || norm == "ksp"
+            || norm == "sqldelight"
             || norm == "apgeneratedsources"
     })?;
-    let variant = comps.get(marker + 1)?;
+    // SQLDelight nests its database name before the variant:
+    // build/generated/sqldelight/code/<Database>/<variant>/...
+    let marker_name = comps[marker].replace(['_', '-'], "");
+    let variant_idx = if marker_name == "sqldelight"
+        && comps.get(marker + 1).map(String::as_str) == Some("code")
+    {
+        marker + 3
+    } else {
+        marker + 1
+    };
+    let variant = comps.get(variant_idx)?;
     if variant == "kotlin" || variant == "java" {
         return None;
     }
     // Rebuild with the original (non-lowercased) path components.
     let mut original = gen_root.to_path_buf();
-    for c in rel.components().take(marker + 2) {
+    for c in rel.components().take(variant_idx + 1) {
         original.push(c.as_os_str());
     }
     Some(original)
@@ -2461,9 +3186,8 @@ fn source_set_name_from_receiver(receiver: &str) -> Option<String> {
     static BRACKET: OnceLock<Regex> = OnceLock::new();
     static GET: OnceLock<Regex> = OnceLock::new();
     static DOT: OnceLock<Regex> = OnceLock::new();
-    let bracket = BRACKET.get_or_init(|| {
-        Regex::new(r#"sourceSets\s*\[\s*["']([^"']+)["']\s*\]"#).unwrap()
-    });
+    let bracket =
+        BRACKET.get_or_init(|| Regex::new(r#"sourceSets\s*\[\s*["']([^"']+)["']\s*\]"#).unwrap());
     if let Some(cap) = bracket.captures(receiver) {
         return Some(cap[1].to_string());
     }
@@ -2476,9 +3200,8 @@ fn source_set_name_from_receiver(receiver: &str) -> Option<String> {
     if let Some(cap) = get.captures(receiver) {
         return Some(cap[1].to_string());
     }
-    let dot = DOT.get_or_init(|| {
-        Regex::new(r#"sourceSets\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)"#).unwrap()
-    });
+    let dot =
+        DOT.get_or_init(|| Regex::new(r#"sourceSets\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)"#).unwrap());
     let cap = dot.captures(receiver)?;
     let name = &cap[1];
     if matches!(
@@ -2714,11 +3437,7 @@ fn depends_on_args(args: &str) -> Vec<String> {
         if expr.contains('(') || expr.contains(')') {
             continue;
         }
-        let ident = expr
-            .split('.')
-            .next_back()
-            .unwrap_or("")
-            .trim();
+        let ident = expr.split('.').next_back().unwrap_or("").trim();
         if looks_like_source_set_name(ident) {
             out.push(ident.to_string());
         }
@@ -2771,13 +3490,14 @@ fn default_kmp_parent(name: &str) -> Option<&'static str> {
         "appleMain" => Some("nativeMain"),
         "iosMain" | "macosMain" | "tvosMain" | "watchosMain" => Some("appleMain"),
         "linuxMain" | "mingwMain" | "androidNativeMain" => Some("nativeMain"),
-        "iosArm64Main" | "iosArm32Main" | "iosX64Main" | "iosSimulatorArm64Main" => {
-            Some("iosMain")
-        }
+        "iosArm64Main" | "iosArm32Main" | "iosX64Main" | "iosSimulatorArm64Main" => Some("iosMain"),
         "macosArm64Main" | "macosX64Main" => Some("macosMain"),
         "tvosArm64Main" | "tvosX64Main" | "tvosSimulatorArm64Main" => Some("tvosMain"),
-        "watchosArm32Main" | "watchosArm64Main" | "watchosX64Main"
-        | "watchosSimulatorArm64Main" | "watchosDeviceArm64Main" => Some("watchosMain"),
+        "watchosArm32Main"
+        | "watchosArm64Main"
+        | "watchosX64Main"
+        | "watchosSimulatorArm64Main"
+        | "watchosDeviceArm64Main" => Some("watchosMain"),
         "linuxX64Main" | "linuxArm64Main" => Some("linuxMain"),
         "mingwX64Main" => Some("mingwMain"),
         _ => None,
@@ -2836,14 +3556,16 @@ fn test_source_set_ranges(text: &str) -> Vec<(usize, usize)> {
             // `commonTest.dependencies { ... }` names the block `dependencies`; the source
             // set is the receiver chain in front of the brace.
             block_is_test
-                || receiver_chain_before(text, *open).split('.').any(|segment| {
-                    matches!(
-                        classify_source_set(segment.trim()),
-                        SourceSetKind::Test
-                            | SourceSetKind::AndroidTest
-                            | SourceSetKind::TestFixtures
-                    )
-                })
+                || receiver_chain_before(text, *open)
+                    .split('.')
+                    .any(|segment| {
+                        matches!(
+                            classify_source_set(segment.trim()),
+                            SourceSetKind::Test
+                                | SourceSetKind::AndroidTest
+                                | SourceSetKind::TestFixtures
+                        )
+                    })
         })
         .map(|(_, open, close)| (open, close))
         .collect()
@@ -3092,9 +3814,9 @@ fn parse_version_catalogs(root: &Path) -> VersionCatalog {
         // multi-line tables, so accumulate until braces balance just like `[libraries]`.
         let toml_lines: Vec<&str> = text.lines().collect();
         let flush_version = |entry: &str,
-                                 line_no: usize,
-                                 entries: &mut Vec<(Section, String, u32, u32, u32)>,
-                                 cat: &mut VersionCatalog| {
+                             line_no: usize,
+                             entries: &mut Vec<(Section, String, u32, u32, u32)>,
+                             cat: &mut VersionCatalog| {
             let Some((lhs, rhs)) = entry.split_once('=') else {
                 return;
             };
@@ -3998,7 +4720,10 @@ fn parse_compile_sdk(
         if trimmed.starts_with('{') {
             if let Some(close) = matching_brace(text, offset) {
                 let body = &text[offset + 1..close];
-                for cap in Regex::new(r"release\s*\(([^)]*)\)").unwrap().captures_iter(body) {
+                for cap in Regex::new(r"release\s*\(([^)]*)\)")
+                    .unwrap()
+                    .captures_iter(body)
+                {
                     values.extend(resolve_compile_sdk_expr(
                         &cap[1],
                         catalog,
@@ -4006,7 +4731,10 @@ fn parse_compile_sdk(
                         gradle_properties,
                     ));
                 }
-                for cap in Regex::new(r"version\s*=\s*([^\n;}]*)").unwrap().captures_iter(body) {
+                for cap in Regex::new(r"version\s*=\s*([^\n;}]*)")
+                    .unwrap()
+                    .captures_iter(body)
+                {
                     values.extend(resolve_compile_sdk_expr(
                         &cap[1],
                         catalog,
@@ -4141,9 +4869,7 @@ fn regex_dep_accessor() -> &'static Regex {
 
 fn regex_dep_platform() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| {
-        Regex::new(r#"\b(?:enforcedPlatform|platform)\s*\(\s*([^()]*)\)"#).unwrap()
-    })
+    R.get_or_init(|| Regex::new(r#"\b(?:enforcedPlatform|platform)\s*\(\s*([^()]*)\)"#).unwrap())
 }
 
 fn regex_dep_libs() -> &'static Regex {
@@ -4160,9 +4886,7 @@ fn regex_dep_maven() -> &'static Regex {
 
 fn regex_dep_kotlin() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| {
-        Regex::new(r#"\bkotlin\s*\(\s*["']([A-Za-z0-9_.\-]+)["']\s*\)"#).unwrap()
-    })
+    R.get_or_init(|| Regex::new(r#"\bkotlin\s*\(\s*["']([A-Za-z0-9_.\-]+)["']\s*\)"#).unwrap())
 }
 
 fn regex_res_value() -> &'static Regex {
@@ -4582,7 +5306,10 @@ mod tests {
             parse("android { compileSdk = libs.versions.compileSdk.get() as int }"),
             Some(36)
         );
-        assert_eq!(parse("android { compileSdk { version = release(37) } }"), Some(37));
+        assert_eq!(
+            parse("android { compileSdk { version = release(37) } }"),
+            Some(37)
+        );
         assert_eq!(
             parse("android { compileSdk = ProjectConfig.Android.sdkCompile }"),
             Some(34)
@@ -5017,8 +5744,14 @@ libbar = { module = "com.ex:bar", version.ref = "bar" }
         assert_eq!(cat.versions.get("baz").map(String::as_str), Some("3.0"));
         assert!(!cat.versions.contains_key("strictly"));
         assert!(!cat.versions.contains_key("prefer"));
-        assert_eq!(cat.libraries.get("libfoo").unwrap().2.as_deref(), Some("1.0"));
-        assert_eq!(cat.libraries.get("libbar").unwrap().2.as_deref(), Some("2.0"));
+        assert_eq!(
+            cat.libraries.get("libfoo").unwrap().2.as_deref(),
+            Some("1.0")
+        );
+        assert_eq!(
+            cat.libraries.get("libbar").unwrap().2.as_deref(),
+            Some("2.0")
+        );
 
         let model = cat.models.iter().find(|m| m.name == "libs").unwrap();
         let has_path = |path: &[&str]| {
@@ -5248,21 +5981,44 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         let mut is_android = false;
         let sets = discover_source_sets(module, &mut is_android);
         let set = |name: &str| {
-            sets.iter()
-                .find(|s| s.name == name)
-                .unwrap_or_else(|| panic!("missing source set {name} in {:?}", sets.iter().map(|s| &s.name).collect::<Vec<_>>()))
+            sets.iter().find(|s| s.name == name).unwrap_or_else(|| {
+                panic!(
+                    "missing source set {name} in {:?}",
+                    sets.iter().map(|s| &s.name).collect::<Vec<_>>()
+                )
+            })
         };
         assert_eq!(set("jvmCommonMain").depends_on, vec!["commonMain"]);
-        assert!(set("jvmMain").depends_on.contains(&"jvmCommonMain".to_string()));
-        assert!(set("androidMain").depends_on.contains(&"jvmCommonMain".to_string()));
+        assert!(
+            set("jvmMain")
+                .depends_on
+                .contains(&"jvmCommonMain".to_string())
+        );
+        assert!(
+            set("androidMain")
+                .depends_on
+                .contains(&"jvmCommonMain".to_string())
+        );
         assert_eq!(set("nonAndroidMain").depends_on, vec!["commonMain"]);
 
         // Ancestor distance is what ranking needs: the intermediate actual is nearer to
         // androidMain than the commonMain expect, and platform siblings stay unrelated.
-        assert_eq!(source_set_distance(&sets, "androidMain", "jvmCommonMain"), Some(1));
-        assert_eq!(source_set_distance(&sets, "androidMain", "commonMain"), Some(2));
-        assert_eq!(source_set_distance(&sets, "androidMain", "nonAndroidMain"), None);
-        assert_eq!(source_set_distance(&sets, "commonMain", "androidMain"), None);
+        assert_eq!(
+            source_set_distance(&sets, "androidMain", "jvmCommonMain"),
+            Some(1)
+        );
+        assert_eq!(
+            source_set_distance(&sets, "androidMain", "commonMain"),
+            Some(2)
+        );
+        assert_eq!(
+            source_set_distance(&sets, "androidMain", "nonAndroidMain"),
+            None
+        );
+        assert_eq!(
+            source_set_distance(&sets, "commonMain", "androidMain"),
+            None
+        );
     }
 
     /// `applyDefaultHierarchyTemplate()` encodes Kotlin's standard KMP hierarchy; the model
@@ -5291,9 +6047,18 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
 
         let mut is_android = false;
         let sets = discover_source_sets(module, &mut is_android);
-        assert_eq!(source_set_distance(&sets, "androidMain", "jvmMain"), Some(1));
-        assert_eq!(source_set_distance(&sets, "androidMain", "commonMain"), Some(2));
-        assert_eq!(source_set_distance(&sets, "iosArm64Main", "commonMain"), Some(3));
+        assert_eq!(
+            source_set_distance(&sets, "androidMain", "jvmMain"),
+            Some(1)
+        );
+        assert_eq!(
+            source_set_distance(&sets, "androidMain", "commonMain"),
+            Some(2)
+        );
+        assert_eq!(
+            source_set_distance(&sets, "iosArm64Main", "commonMain"),
+            Some(3)
+        );
         assert_eq!(source_set_distance(&sets, "iosMain", "appleMain"), Some(1));
     }
 
@@ -5336,6 +6101,283 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
             "src/demoTest/kotlin",
         ] {
             assert!(all.contains(&&module.join(p)), "missing {p} in {all:?}");
+        }
+    }
+
+    fn write_active_variant_project(module: &Path) {
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            android {
+                flavorDimensions("tier")
+                productFlavors {
+                    free { dimension = "tier" }
+                    paid { dimension = "tier" }
+                }
+                buildTypes {
+                    debug { }
+                    release { }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        for p in [
+            "src/main/AndroidManifest.xml",
+            "src/main/kotlin/Main.kt",
+            "src/free/kotlin/Free.kt",
+            "src/paid/kotlin/Paid.kt",
+            "src/debug/kotlin/Debug.kt",
+            "src/release/kotlin/Release.kt",
+            "src/freeDebug/kotlin/FreeDebug.kt",
+            "src/paidRelease/kotlin/PaidRelease.kt",
+            "build/generated/ksp/freeDebug/kotlin/com/ex/A.kt",
+            "build/generated/ksp/paidRelease/kotlin/com/ex/B.kt",
+        ] {
+            let f = module.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            let body = if p.ends_with("AndroidManifest.xml") {
+                "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"/>\n"
+            } else {
+                "class X"
+            };
+            std::fs::write(f, body).unwrap();
+        }
+    }
+
+    fn main_source_set_names(sets: &[SourceSet]) -> Vec<String> {
+        let mut names: Vec<String> = sets
+            .iter()
+            .filter(|s| s.kind == SourceSetKind::Main)
+            .map(|s| s.name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// #483: the first flavor of each dimension plus Debug is the deterministic default, and
+    /// inactive sibling flavors/build types are excluded from main source sets and generated
+    /// trees.
+    #[test]
+    fn android_active_variant_defaults_to_first_flavor_debug() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        write_active_variant_project(module);
+        let mut is_android = false;
+        let sets = discover_source_sets_with_variant(module, &mut is_android, None);
+        assert!(is_android);
+        assert_eq!(
+            main_source_set_names(&sets),
+            vec!["debug", "free", "freeDebug", "main"]
+        );
+        let main_generated: Vec<&PathBuf> = sets
+            .iter()
+            .filter(|s| s.kind == SourceSetKind::Main)
+            .flat_map(|s| s.generated_dirs.iter())
+            .collect();
+        let expected = module.join("build/generated/ksp/freeDebug");
+        let inactive = module.join("build/generated/ksp/paidRelease");
+        assert!(main_generated.contains(&&expected), "{main_generated:?}");
+        assert!(!main_generated.contains(&&inactive), "{main_generated:?}");
+    }
+
+    #[test]
+    fn android_active_variant_env_override_switches_flavor_and_build_type() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        write_active_variant_project(module);
+        let mut is_android = false;
+        // Same value `KNAV_ANDROID_VARIANT=paidRelease` produces.
+        let env_override = android_variant_override_from(Some(" paidRelease ".to_string()));
+        let sets =
+            discover_source_sets_with_variant(module, &mut is_android, env_override.as_deref());
+        assert_eq!(
+            main_source_set_names(&sets),
+            vec!["main", "paid", "paidRelease", "release"]
+        );
+        let main_generated: Vec<&PathBuf> = sets
+            .iter()
+            .filter(|s| s.kind == SourceSetKind::Main)
+            .flat_map(|s| s.generated_dirs.iter())
+            .collect();
+        let expected = module.join("build/generated/ksp/paidRelease");
+        let inactive = module.join("build/generated/ksp/freeDebug");
+        assert!(main_generated.contains(&&expected), "{main_generated:?}");
+        assert!(!main_generated.contains(&&inactive), "{main_generated:?}");
+    }
+
+    /// #483: AGP source-set hierarchy edges for the active variant.
+    #[test]
+    fn android_active_variant_wires_source_set_hierarchy() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        write_active_variant_project(module);
+        let mut is_android = false;
+        let sets = discover_source_sets_with_variant(module, &mut is_android, None);
+        assert_eq!(source_set_distance(&sets, "freeDebug", "main"), Some(2));
+        assert_eq!(source_set_distance(&sets, "freeDebug", "free"), Some(1));
+        assert_eq!(source_set_distance(&sets, "freeDebug", "debug"), Some(1));
+        assert_eq!(source_set_distance(&sets, "free", "main"), Some(1));
+        assert_eq!(source_set_distance(&sets, "debug", "main"), Some(1));
+        assert_eq!(source_set_distance(&sets, "freeDebug", "paid"), None);
+    }
+
+    /// #483: every known AGP/KSP/SQLDelight generated-source marker becomes a source root.
+    #[test]
+    fn generated_source_root_expands_android_codegen_markers() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        for p in [
+            "build/generated/data_binding_base_class_source_out/debug/out/com/ex/A.java",
+            "build/generated/navigationArgs/debug/com/ex/B.kt",
+            "build/generated/source/proto/debug/java/com/ex/C.java",
+            "build/generated/aidl_source_output_dir/debug/out/com/ex/D.java",
+            "build/generated/ksp/debug/kotlin/com/ex/E.kt",
+            "build/generated/sqldelight/code/Database/debug/com/ex/F.kt",
+        ] {
+            let f = module.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "class X").unwrap();
+        }
+        let mut is_android = false;
+        let sets = discover_source_sets(module, &mut is_android);
+        let generated: Vec<&PathBuf> = sets
+            .iter()
+            .filter(|s| s.kind == SourceSetKind::Main)
+            .flat_map(|s| s.generated_dirs.iter())
+            .collect();
+        for p in [
+            "build/generated/data_binding_base_class_source_out/debug",
+            "build/generated/navigationArgs/debug",
+            "build/generated/source/proto/debug",
+            "build/generated/aidl_source_output_dir/debug",
+            "build/generated/ksp/debug",
+            "build/generated/sqldelight/code/Database/debug",
+        ] {
+            assert!(
+                generated.contains(&&module.join(p)),
+                "missing {p} in {generated:?}"
+            );
+        }
+    }
+
+    /// #483: the generated-tree walk is no longer truncated at depth 10.
+    #[test]
+    fn deep_generated_tree_below_old_depth_limit_is_indexed() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        let deep = (1..=11)
+            .map(|i| format!("deep{i}"))
+            .collect::<Vec<_>>()
+            .join("/");
+        let root = format!("build/generated/{deep}/kotlin");
+        let f = module.join(&root).join("com/ex/Deep.kt");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, "class X").unwrap();
+        let mut is_android = false;
+        let sets = discover_source_sets(module, &mut is_android);
+        let generated: Vec<&PathBuf> = sets.iter().flat_map(|s| s.generated_dirs.iter()).collect();
+        assert!(
+            generated.contains(&&module.join(&root)),
+            "missing {root} in {generated:?}"
+        );
+    }
+
+    /// #483: `variant > flavor > buildType > defaultConfig` for generated BuildConfig fields.
+    #[test]
+    fn build_config_field_variant_precedence_beats_flavor_build_type_and_default() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            android {
+                flavorDimensions("tier")
+                defaultConfig {
+                    buildConfigField("String", "API_URL", "\"default\"")
+                    buildConfigField("String", "RELEASE_OR_DEFAULT", "\"default\"")
+                    buildConfigField("String", "DEBUG_OR_DEFAULT", "\"default\"")
+                    resValue("string", "app_name", "Default")
+                }
+                buildTypes {
+                    debug {
+                        buildConfigField("Int", "API_URL", "1")
+                        buildConfigField("Int", "DEBUG_OR_DEFAULT", "1")
+                        buildConfigField("String", "DEBUG_ONLY", "\"d\"")
+                    }
+                    release {
+                        buildConfigField("Int", "RELEASE_OR_DEFAULT", "1")
+                        buildConfigField("String", "RELEASE_ONLY", "\"r\"")
+                        resValue("string", "release_only", "r")
+                    }
+                }
+                productFlavors {
+                    free {
+                        dimension = "tier"
+                        buildConfigField("Boolean", "API_URL", "true")
+                        buildConfigField("String", "FREE_ONLY", "\"f\"")
+                        resValue("string", "free_only", "f")
+                    }
+                    paid {
+                        dimension = "tier"
+                        buildConfigField("Boolean", "API_URL", "true")
+                        buildConfigField("String", "PAID_ONLY", "\"p\"")
+                    }
+                }
+                sourceSets {
+                    freeDebug {
+                        buildConfigField("Long", "API_URL", "1L")
+                        buildConfigField("String", "VARIANT_ONLY", "\"v\"")
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+
+        let default = parse_generated_artifacts_in_with_variant(module, module, None);
+        let field = |name: &str| {
+            default
+                .build_config_fields
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| crate::normalize_build_config_type(f.ty.as_deref()))
+        };
+        assert_eq!(field("API_URL"), Some("Long".to_string()));
+        assert_eq!(field("DEBUG_OR_DEFAULT"), Some("Int".to_string()));
+        assert_eq!(field("RELEASE_OR_DEFAULT"), Some("String".to_string()));
+        for present in ["DEBUG_ONLY", "FREE_ONLY", "VARIANT_ONLY"] {
+            assert!(field(present).is_some(), "missing {present}");
+        }
+        for absent in ["RELEASE_ONLY", "PAID_ONLY"] {
+            assert!(
+                field(absent).is_none(),
+                "inactive {absent} must not be emitted"
+            );
+        }
+        assert!(default.res_values.iter().any(|r| r.name == "free_only"));
+        assert!(!default.res_values.iter().any(|r| r.name == "release_only"));
+
+        let overridden =
+            parse_generated_artifacts_in_with_variant(module, module, Some("paidRelease"));
+        let field = |name: &str| {
+            overridden
+                .build_config_fields
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| crate::normalize_build_config_type(f.ty.as_deref()))
+        };
+        // Flavor outranks build type, and the variant block is inactive.
+        assert_eq!(field("API_URL"), Some("Boolean".to_string()));
+        assert_eq!(field("RELEASE_OR_DEFAULT"), Some("Int".to_string()));
+        for present in ["PAID_ONLY", "RELEASE_ONLY"] {
+            assert!(field(present).is_some(), "missing {present}");
+        }
+        for absent in ["FREE_ONLY", "DEBUG_ONLY", "VARIANT_ONLY"] {
+            assert!(
+                field(absent).is_none(),
+                "inactive {absent} must not be emitted"
+            );
         }
     }
 
@@ -5541,7 +6583,7 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
             "build/generated/hilt/component_sources/debug",
             "build/generated/source/buildConfig/debug",
             "build/generated/source/viewBinding/debug",
-            "build/generated/ksp/debug/kotlin",
+            "build/generated/ksp/debug",
         ] {
             assert!(main.contains(&module.join(p)), "missing {p} in {main:?}");
         }
@@ -5621,7 +6663,10 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         )
         .unwrap();
         let (_, _, view_binding) = parse_generated_artifacts(module);
-        assert!(!view_binding, "dataBinding = false must not enable synthesis");
+        assert!(
+            !view_binding,
+            "dataBinding = false must not enable synthesis"
+        );
     }
 
     /// #154: AGP map-put, named-argument and typed positional field declarations.
@@ -6006,16 +7051,24 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         .unwrap();
 
         let model = WorkspaceModel::discover_static_only(root).unwrap();
-        let k2420 = *model.path_to_id.get(":compiler-compat:k2420").unwrap_or_else(|| {
-            panic!(
-                "static include prefix must be preserved, got {:?}",
-                model.path_to_id.keys().collect::<Vec<_>>()
-            )
-        });
+        let k2420 = *model
+            .path_to_id
+            .get(":compiler-compat:k2420")
+            .unwrap_or_else(|| {
+                panic!(
+                    "static include prefix must be preserved, got {:?}",
+                    model.path_to_id.keys().collect::<Vec<_>>()
+                )
+            });
         assert!(!model.path_to_id.contains_key(":k2420"));
         let app = model.path_to_id[":app"];
         assert!(
-            model.module(app).unwrap().deps.iter().any(|d| d.target == k2420),
+            model
+                .module(app)
+                .unwrap()
+                .deps
+                .iter()
+                .any(|d| d.target == k2420),
             "prefixed project dependency must resolve: {:?}",
             model.module(app).unwrap().deps
         );
@@ -6031,8 +7084,11 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
         let samples = root.join("samples");
         std::fs::create_dir_all(&samples).unwrap();
-        std::fs::write(samples.join("settings.gradle.kts"), r#"include(":screen-home")"#)
-            .unwrap();
+        std::fs::write(
+            samples.join("settings.gradle.kts"),
+            r#"include(":screen-home")"#,
+        )
+        .unwrap();
         std::fs::create_dir_all(samples.join("screen-home/src/main/kotlin")).unwrap();
         std::fs::write(samples.join("screen-home/build.gradle.kts"), "").unwrap();
 
@@ -6081,15 +7137,23 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         std::fs::write(root.join("components/ui/bolt/build.gradle.kts"), "").unwrap();
 
         let model = WorkspaceModel::discover_static_only(root).unwrap();
-        let bolt = *model.path_to_id.get(":components:ui:bolt").unwrap_or_else(|| {
-            panic!(
-                "included build project must be modelled, got {:?}",
-                model.path_to_id.keys().collect::<Vec<_>>()
-            )
-        });
+        let bolt = *model
+            .path_to_id
+            .get(":components:ui:bolt")
+            .unwrap_or_else(|| {
+                panic!(
+                    "included build project must be modelled, got {:?}",
+                    model.path_to_id.keys().collect::<Vec<_>>()
+                )
+            });
         let app = model.path_to_id[":app"];
         assert!(
-            model.module(app).unwrap().deps.iter().any(|d| d.target == bolt),
+            model
+                .module(app)
+                .unwrap()
+                .deps
+                .iter()
+                .any(|d| d.target == bolt),
             "substituted coordinate must become a project dependency: {:?}",
             model.module(app).unwrap().deps
         );
@@ -6608,10 +7672,7 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
             Some(Some("2.0.21".to_string()))
         );
         // Dashed/multi-segment aliases (`compose-bom` -> `libs.versions.compose.bom`).
-        assert_eq!(
-            coord("compose-bom"),
-            Some(Some("2024.09.00".to_string()))
-        );
+        assert_eq!(coord("compose-bom"), Some(Some("2024.09.00".to_string())));
         assert_eq!(coord("unresolved"), Some(None));
     }
 

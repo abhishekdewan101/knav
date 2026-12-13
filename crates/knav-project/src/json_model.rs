@@ -42,6 +42,9 @@ struct JsonModule {
     build_config_fields: Vec<String>,
     #[serde(default)]
     view_binding: Option<bool>,
+    /// Active Android build variant recorded by the exporter or overridden by hand.
+    #[serde(default)]
+    active_variant: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -140,6 +143,39 @@ fn manifest_near_source_dir(source_dir: &Path, module_dir: &Path) -> Option<Path
     None
 }
 
+/// Gradle source-set name owning `path` (`src/<name>/...`), when the path is inside the module.
+fn source_set_name_for_path(module_dir: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(module_dir).ok()?;
+    let mut components = rel.components().map(|c| c.as_os_str().to_string_lossy());
+    while let Some(component) = components.next() {
+        if component == "src" {
+            return components.next().map(|c| c.to_string());
+        }
+    }
+    None
+}
+
+fn retain_active_variant_paths(
+    selection: &crate::gradle_static::AndroidVariantSelection,
+    module_dir: &Path,
+    source_set: &mut SourceSet,
+) {
+    let active = |path: &Path| {
+        source_set_name_for_path(module_dir, path)
+            .map(|name| selection.is_active_source_set_name(&name))
+            .unwrap_or(true)
+    };
+    source_set.source_dirs.retain(|p| active(p));
+    source_set.resource_dirs.retain(|p| active(p));
+    if source_set.manifest.as_deref().is_some_and(|m| !active(m)) {
+        source_set.manifest = None;
+    }
+    let gen_root = module_dir.join("build/generated");
+    source_set
+        .generated_dirs
+        .retain(|p| selection.is_active_generated_path(&gen_root, p));
+}
+
 pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> {
     let raw = std::fs::read_to_string(json_path)
         .with_context(|| format!("reading {}", json_path.display()))?;
@@ -181,6 +217,10 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
         let mut mod_libs = Vec::new();
         let mut source_sets = Vec::new();
         let mut is_android = jm.is_android.unwrap_or(false);
+        // `KNAV_ANDROID_VARIANT` is a runtime override; the exported per-module value is the
+        // recorded default when the environment says nothing.
+        let variant_override =
+            crate::gradle_static::android_variant_override().or_else(|| jm.active_variant.clone());
 
         for jss in jm.source_sets {
             let kind = match jss.kind.as_deref().unwrap_or(&jss.name) {
@@ -289,6 +329,19 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
             });
         }
 
+        if is_android {
+            if let Some(selection) = crate::gradle_static::android_variant_selection_for_module(
+                &dir,
+                variant_override.as_deref(),
+            ) {
+                for source_set in &mut source_sets {
+                    if source_set.kind == SourceSetKind::Main {
+                        retain_active_variant_paths(&selection, &dir, source_set);
+                    }
+                }
+            }
+        }
+
         let deps = deps_map
             .into_iter()
             .map(|((target, is_test), is_api)| ModuleDep {
@@ -312,7 +365,11 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
             || jm.res_values.is_empty()
             || jm.view_binding.is_none();
         let parsed = if needs_static {
-            crate::gradle_static::parse_generated_artifacts_in(root, &dir)
+            crate::gradle_static::parse_generated_artifacts_in_with_variant(
+                root,
+                &dir,
+                variant_override.as_deref(),
+            )
         } else {
             crate::gradle_static::GeneratedArtifacts::default()
         };
