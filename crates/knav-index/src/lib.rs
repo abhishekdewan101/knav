@@ -432,12 +432,62 @@ struct CachedLayoutBinding {
     info: knav_android::LayoutBindingInfo,
 }
 
-/// What a cached layout shape is valid for: the on-disk stat stamp, or the hash of the
-/// unsaved buffer text when an overlay is authoritative (#344).
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What a cached layout shape is valid for: the on-disk stat stamp, the content hash when
+/// that stamp cannot prove the file unchanged, or the hash of the unsaved buffer text when an
+/// overlay is authoritative (#344, #477).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LayoutSourceKey {
     Disk(FileStamp),
+    DiskHash([u8; 32]),
     Overlay([u8; 32]),
+}
+
+/// Key for one layout input. A stamp is only trusted when it carries ctime + inode and
+/// sub-second timestamps; otherwise the content hash decides, exactly like the workspace and
+/// Android resource caches (#221, #477).
+fn layout_source_key(
+    overlay: Option<&str>,
+    stamp: Option<FileStamp>,
+    hash: impl FnOnce() -> Option<[u8; 32]>,
+) -> Option<LayoutSourceKey> {
+    match overlay {
+        Some(text) => Some(LayoutSourceKey::Overlay(hash_bytes(text.as_bytes()))),
+        None => match stamp {
+            Some(stamp) if stamp.is_trusted() => Some(LayoutSourceKey::Disk(stamp)),
+            Some(_) => hash().map(LayoutSourceKey::DiskHash),
+            None => None,
+        },
+    }
+}
+
+/// Key for one Compose resource file, with the same trusted-stamp/content-hash contract.
+fn compose_file_key(
+    overlay: Option<&str>,
+    stamp: Option<FileStamp>,
+    hash: impl FnOnce() -> Option<[u8; 32]>,
+) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    match overlay {
+        Some(text) => {
+            1u8.hash(&mut hasher);
+            hash_bytes(text.as_bytes()).hash(&mut hasher);
+        }
+        None => match stamp {
+            Some(stamp) if stamp.is_trusted() => {
+                2u8.hash(&mut hasher);
+                stamp.hash(&mut hasher);
+            }
+            Some(_) => match hash() {
+                Some(hash) => {
+                    3u8.hash(&mut hasher);
+                    hash.hash(&mut hasher);
+                }
+                None => 0u8.hash(&mut hasher),
+            },
+            None => 0u8.hash(&mut hasher),
+        },
+    }
+    hasher.finish()
 }
 
 /// The classes one module synthesized last time, reused while its inputs are unchanged.
@@ -847,10 +897,7 @@ fn cached_layout_binding(
     canon: &Path,
     overlay: Option<&str>,
 ) -> knav_android::LayoutBindingInfo {
-    let key = match overlay {
-        Some(text) => Some(LayoutSourceKey::Overlay(hash_bytes(text.as_bytes()))),
-        None => file_stamp(canon).map(LayoutSourceKey::Disk),
-    };
+    let key = layout_source_key(overlay, file_stamp(canon), || hash_file(canon));
     if let Some(key) = key {
         if let Some(cached) = cache.get(canon) {
             if cached.key == key {
@@ -991,19 +1038,12 @@ fn compose_resources_key(
     files.dedup();
     for path in files {
         path.hash(&mut hasher);
-        match overlays.get(&path) {
-            Some(text) => {
-                1u8.hash(&mut hasher);
-                hash_bytes(text.as_bytes()).hash(&mut hasher);
-            }
-            None => match file_stamp(&path) {
-                Some(stamp) => {
-                    2u8.hash(&mut hasher);
-                    stamp.hash(&mut hasher);
-                }
-                None => 0u8.hash(&mut hasher),
-            },
-        }
+        compose_file_key(
+            overlays.get(&path).map(String::as_str),
+            file_stamp(&path),
+            || hash_file(&path),
+        )
+        .hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -2000,10 +2040,19 @@ impl WorkspaceIndex {
         self.synthesize_android_binaries();
         let signature = self.synthesized_classes_signature();
         if self.synthesis.classes_signature != Some(signature) {
-            self.synthesis.classes_signature = Some(signature);
             #[cfg(test)]
             SYNTHESIS_MAP_REBUILDS.with(|count| count.set(count.get() + 1));
             self.binary.rebuild_maps();
+            // `rebuild_maps` dedupes FQNs and merges JVM members, so the pre-rebuild
+            // signature only describes the maps it built when the rebuild was a no-op.
+            // Otherwise keep no signature: the next identical refresh must rebuild again
+            // instead of trusting a signature for a class list that no longer exists (#477).
+            let rebuilt = self.synthesized_classes_signature();
+            self.synthesis.classes_signature = if rebuilt == signature {
+                Some(signature)
+            } else {
+                None
+            };
         }
     }
 
@@ -5323,6 +5372,53 @@ mod tests {
         )));
     }
 
+    /// #477: the layout and Compose synthesis caches must defer to the content hash when the
+    /// stat stamp cannot prove a file unchanged (coarse timestamps or no ctime/inode).
+    #[test]
+    fn synthesis_cache_keys_hash_untrusted_stamps() {
+        let trusted = FileStamp {
+            size: 4,
+            mtime_secs: 10,
+            mtime_nanos: 7,
+            ctime_secs: 10,
+            ctime_nanos: 7,
+            inode: 42,
+        };
+        assert!(trusted.is_trusted());
+        assert_eq!(
+            layout_source_key(None, Some(trusted), || panic!(
+                "a trusted stamp must not hash"
+            )),
+            layout_source_key(None, Some(trusted), || panic!(
+                "a trusted stamp must not hash"
+            ))
+        );
+        assert_eq!(
+            compose_file_key(None, Some(trusted), || panic!(
+                "a trusted stamp must not hash"
+            )),
+            compose_file_key(None, Some(trusted), || panic!(
+                "a trusted stamp must not hash"
+            ))
+        );
+
+        let untrusted = FileStamp {
+            mtime_nanos: 0,
+            ..trusted
+        };
+        assert!(!untrusted.is_trusted());
+        assert_ne!(
+            layout_source_key(None, Some(untrusted), || Some([1; 32])),
+            layout_source_key(None, Some(untrusted), || Some([2; 32])),
+            "an untrusted layout stamp must defer to the content hash"
+        );
+        assert_ne!(
+            compose_file_key(None, Some(untrusted), || Some([1; 32])),
+            compose_file_key(None, Some(untrusted), || Some([2; 32])),
+            "an untrusted Compose stamp must defer to the content hash"
+        );
+    }
+
     /// #221: the Android resource cache compares content hashes when a stamp is untrusted.
     #[test]
     fn android_res_cache_hashes_when_the_stat_stamp_is_untrusted() {
@@ -6566,6 +6662,60 @@ mod tests {
             .collect();
         assert!(members.contains(&"confirm".to_string()), "{members:?}");
         assert!(!members.contains(&"title".to_string()), "{members:?}");
+    }
+
+    /// #477: `rebuild_maps` dedupes synthesized FQNs shared across modules, so the stored
+    /// signature must describe the post-rebuild list or the next identical refresh skips a
+    /// required rebuild and leaves duplicate classes behind.
+    #[test]
+    fn synthesis_signature_is_recorded_after_rebuild_maps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+
+        let mut model = single_module_model(&root, &src);
+        model.modules[0].namespace = Some("com.example".to_string());
+        let mut second = model.modules[0].clone();
+        second.id = ModuleId(1);
+        second.gradle_path = ":lib".to_string();
+        second.accessor_key = "lib".to_string();
+        model.modules.push(second);
+
+        let mut index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let duplicates = |index: &WorkspaceIndex| -> Vec<String> {
+            let mut seen: FxHashSet<String> = FxHashSet::default();
+            let mut dup = Vec::new();
+            for class in index
+                .binary
+                .classes
+                .iter()
+                .filter(|c| c.jar_id == SYNTHESIZED_JAR_ID)
+            {
+                if !seen.insert(class.fqn.clone()) {
+                    dup.push(class.fqn.clone());
+                }
+            }
+            dup
+        };
+        assert!(duplicates(&index).is_empty());
+
+        // Two identical refreshes: the second must not skip the dedupe rebuild.
+        index.refresh_android_synthesis();
+        index.refresh_android_synthesis();
+        assert!(
+            duplicates(&index).is_empty(),
+            "a skipped rebuild leaves duplicate synthesized FQNs: {:?}",
+            duplicates(&index)
+        );
     }
 
     /// #285: Compose Multiplatform `Res` is synthesized from `composeResources/**` and must
