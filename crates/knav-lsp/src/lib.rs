@@ -1777,13 +1777,33 @@ impl LspEngine {
     }
 
     pub fn handle_rename(&mut self, params: RenameParams) -> std::result::Result<WorkspaceEdit, String> {
+        self.handle_rename_with_cancel(params, None)
+    }
+
+    fn handle_rename_with_cancel(
+        &mut self,
+        params: RenameParams,
+        token: Option<&CancelToken>,
+    ) -> std::result::Result<WorkspaceEdit, String> {
+        if token.map_or(false, |t| t.check()) {
+            return Err("request cancelled".to_string());
+        }
         let uri = &params.text_document_position.text_document.uri;
         let edits = if let Some(fid) = self
             .resolve_file_id(uri)
             .or_else(|| self.sync_non_file_document(uri))
         {
             let (line, col) = self.lsp_pos_to_utf8(fid, params.text_document_position.position);
-            plan_rename(&self.index, fid, line, col, &params.new_name)?
+            // The reference search below is the expensive part; observe a cancellation that
+            // arrived while the cursor was being resolved before starting it.
+            if token.map_or(false, |t| t.check()) {
+                return Err("request cancelled".to_string());
+            }
+            let edits = plan_rename(&self.index, fid, line, col, &params.new_name);
+            if token.map_or(false, |t| t.check()) {
+                return Err("request cancelled".to_string());
+            }
+            edits?
         } else {
             let path = uri_to_path(uri).ok_or_else(|| "Invalid document URI".to_string())?;
             let text = self
@@ -1794,19 +1814,31 @@ impl LspEngine {
                 .ok_or_else(|| "Invalid cursor position".to_string())?;
             let (kind, name, namespace) = android_resource_at_xml(&self.index, &path, byte)
                 .ok_or_else(|| "No renameable symbol at cursor".to_string())?;
-            plan_android_resource_rename(
+            if token.map_or(false, |t| t.check()) {
+                return Err("request cancelled".to_string());
+            }
+            let edits = plan_android_resource_rename(
                 &self.index,
                 kind,
                 &name,
                 namespace.as_deref(),
                 &params.new_name,
-            )?
+            );
+            if token.map_or(false, |t| t.check()) {
+                return Err("request cancelled".to_string());
+            }
+            edits?
         };
 
         let mut cache = SpanRangeCache::default();
         let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
         let mut file_renames: Vec<RenameFile> = Vec::new();
         for e in edits {
+            // Converting every edit to a UTF-16 range is linear in the reference count;
+            // abandon it as soon as the client cancels instead of building a huge edit map.
+            if token.map_or(false, |t| t.check()) {
+                return Err("request cancelled".to_string());
+            }
             if let Some((from, to)) = e.file_rename {
                 if let (Some(old_uri), Some(new_uri)) = (self.path_uri(&from), self.path_uri(&to)) {
                     file_renames.push(RenameFile {
@@ -1905,23 +1937,41 @@ impl LspEngine {
         &self,
         params: CallHierarchyIncomingCallsParams,
     ) -> Option<Vec<CallHierarchyIncomingCall>> {
+        self.handle_incoming_calls_with_cancel(params, None)
+    }
+
+    fn handle_incoming_calls_with_cancel(
+        &self,
+        params: CallHierarchyIncomingCallsParams,
+        token: Option<&CancelToken>,
+    ) -> Option<Vec<CallHierarchyIncomingCall>> {
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let did = self.resolve_hierarchy_data(params.item.data.as_ref()?)?;
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let edges = call_hierarchy_incoming(&self.index, did);
         let mut cache = SpanRangeCache::default();
-        let items: Vec<CallHierarchyIncomingCall> = edges
-            .into_iter()
-            .filter_map(|e| {
-                let caller = e.caller_or_callee;
-                Some(CallHierarchyIncomingCall {
-                    from: self.decl_to_call_hierarchy_item(caller, &mut cache)?,
-                    from_ranges: e
-                        .call_sites
-                        .into_iter()
-                        .map(|s| self.span_to_lsp_range_cached(caller.file, s, &mut cache))
-                        .collect(),
-                })
-            })
-            .collect();
+        let mut items: Vec<CallHierarchyIncomingCall> = Vec::with_capacity(edges.len());
+        for e in edges {
+            if token.map_or(false, |t| t.check()) {
+                return None;
+            }
+            let caller = e.caller_or_callee;
+            let Some(from) = self.decl_to_call_hierarchy_item(caller, &mut cache) else {
+                continue;
+            };
+            let mut from_ranges = Vec::with_capacity(e.call_sites.len());
+            for s in e.call_sites {
+                if token.map_or(false, |t| t.check()) {
+                    return None;
+                }
+                from_ranges.push(self.span_to_lsp_range_cached(caller.file, s, &mut cache));
+            }
+            items.push(CallHierarchyIncomingCall { from, from_ranges });
+        }
         Some(items)
     }
 
@@ -1929,22 +1979,40 @@ impl LspEngine {
         &self,
         params: CallHierarchyOutgoingCallsParams,
     ) -> Option<Vec<CallHierarchyOutgoingCall>> {
+        self.handle_outgoing_calls_with_cancel(params, None)
+    }
+
+    fn handle_outgoing_calls_with_cancel(
+        &self,
+        params: CallHierarchyOutgoingCallsParams,
+        token: Option<&CancelToken>,
+    ) -> Option<Vec<CallHierarchyOutgoingCall>> {
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let did = self.resolve_hierarchy_data(params.item.data.as_ref()?)?;
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let edges = call_hierarchy_outgoing(&self.index, did);
         let mut cache = SpanRangeCache::default();
-        let items: Vec<CallHierarchyOutgoingCall> = edges
-            .into_iter()
-            .filter_map(|e| {
-                Some(CallHierarchyOutgoingCall {
-                    to: self.decl_to_call_hierarchy_item(e.caller_or_callee, &mut cache)?,
-                    from_ranges: e
-                        .call_sites
-                        .into_iter()
-                        .map(|s| self.span_to_lsp_range_cached(did.file, s, &mut cache))
-                        .collect(),
-                })
-            })
-            .collect();
+        let mut items: Vec<CallHierarchyOutgoingCall> = Vec::with_capacity(edges.len());
+        for e in edges {
+            if token.map_or(false, |t| t.check()) {
+                return None;
+            }
+            let Some(to) = self.decl_to_call_hierarchy_item(e.caller_or_callee, &mut cache) else {
+                continue;
+            };
+            let mut from_ranges = Vec::with_capacity(e.call_sites.len());
+            for s in e.call_sites {
+                if token.map_or(false, |t| t.check()) {
+                    return None;
+                }
+                from_ranges.push(self.span_to_lsp_range_cached(did.file, s, &mut cache));
+            }
+            items.push(CallHierarchyOutgoingCall { to, from_ranges });
+        }
         Some(items)
     }
 
@@ -1972,29 +2040,66 @@ impl LspEngine {
         &self,
         params: TypeHierarchySupertypesParams,
     ) -> Option<Vec<TypeHierarchyItem>> {
+        self.handle_supertypes_with_cancel(params, None)
+    }
+
+    fn handle_supertypes_with_cancel(
+        &self,
+        params: TypeHierarchySupertypesParams,
+        token: Option<&CancelToken>,
+    ) -> Option<Vec<TypeHierarchyItem>> {
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let did = self.resolve_hierarchy_data(params.item.data.as_ref()?)?;
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let supers = type_hierarchy_supertypes(&self.index, did);
         let mut cache = SpanRangeCache::default();
-        Some(
-            supers
-                .into_iter()
-                .filter_map(|s| self.decl_to_type_hierarchy_item(s, &mut cache))
-                .collect(),
-        )
+        let mut items = Vec::with_capacity(supers.len());
+        for s in supers {
+            if token.map_or(false, |t| t.check()) {
+                return None;
+            }
+            if let Some(item) = self.decl_to_type_hierarchy_item(s, &mut cache) {
+                items.push(item);
+            }
+        }
+        Some(items)
     }
 
     pub fn handle_subtypes(
         &self,
         params: TypeHierarchySubtypesParams,
     ) -> Option<Vec<TypeHierarchyItem>> {
+        self.handle_subtypes_with_cancel(params, None)
+    }
+
+    fn handle_subtypes_with_cancel(
+        &self,
+        params: TypeHierarchySubtypesParams,
+        token: Option<&CancelToken>,
+    ) -> Option<Vec<TypeHierarchyItem>> {
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let did = self.resolve_hierarchy_data(params.item.data.as_ref()?)?;
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let subs = type_hierarchy_subtypes(&self.index, did);
         let mut cache = SpanRangeCache::default();
-        Some(
-            subs.into_iter()
-                .filter_map(|s| self.decl_to_type_hierarchy_item(s, &mut cache))
-                .collect(),
-        )
+        let mut items = Vec::with_capacity(subs.len());
+        for s in subs {
+            if token.map_or(false, |t| t.check()) {
+                return None;
+            }
+            if let Some(item) = self.decl_to_type_hierarchy_item(s, &mut cache) {
+                items.push(item);
+            }
+        }
+        Some(items)
     }
 
     pub fn handle_completion(
@@ -2243,7 +2348,18 @@ impl LspEngine {
     /// `codeAction/resolve`: fill in the deferred `Safe Delete` edit computed by
     /// [`safe_delete_action`](knav_resolve::safe_delete_action). Any other action is returned
     /// unchanged.
-    pub fn handle_code_action_resolve(&mut self, mut action: CodeAction) -> Option<CodeAction> {
+    pub fn handle_code_action_resolve(&mut self, action: CodeAction) -> Option<CodeAction> {
+        self.handle_code_action_resolve_with_cancel(action, None)
+    }
+
+    fn handle_code_action_resolve_with_cancel(
+        &mut self,
+        mut action: CodeAction,
+        token: Option<&CancelToken>,
+    ) -> Option<CodeAction> {
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let data = action.data.clone()?;
         if data.get("kind").and_then(|v| v.as_str()) != Some("safeDelete") {
             return Some(action);
@@ -2255,12 +2371,29 @@ impl LspEngine {
             .resolve_file_id(&uri)
             .or_else(|| self.sync_non_file_document(&uri))?;
         let (line, utf8_col) = self.lsp_pos_to_utf8(fid, Position::new(line, character));
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
+        // `codeAction/resolve` is the path modern clients use for Safe Delete, so it needs
+        // the same work budget as the eager path: past it, keep the cheap unresolved action
+        // instead of running an unbounded workspace reference search (and never emit a
+        // partial or wrong delete edit).
+        match self.estimated_safe_delete_work(fid, line, utf8_col) {
+            Some(work) if work <= SAFE_DELETE_EAGER_WORK_BUDGET => {}
+            _ => return Some(action),
+        }
         let source_text = self.index.file_text(fid).map(|t| t.into_owned())?;
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let Some(suggestion) = safe_delete_action(&self.index, fid, &source_text, line, utf8_col)
         else {
             // Still referenced (or otherwise unsafe): keep the action but without an edit.
             return Some(action);
         };
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let has_non_ascii = self
             .index
             .get_file(fid)
@@ -3472,7 +3605,7 @@ fn dispatch_request_inner(engine: &mut LspEngine, req: Request, token: &CancelTo
         }
         "textDocument/rename" => {
             let p = parse_or_err!(RenameParams);
-            match engine.handle_rename(p) {
+            match engine.handle_rename_with_cancel(p, Some(token)) {
                 Ok(edit) => ok_resp(id, Some(edit)),
                 Err(msg) => err_resp(id, msg),
             }
@@ -3483,11 +3616,11 @@ fn dispatch_request_inner(engine: &mut LspEngine, req: Request, token: &CancelTo
         }
         "callHierarchy/incomingCalls" => {
             let p = parse_or_err!(CallHierarchyIncomingCallsParams);
-            ok_resp(id, engine.handle_incoming_calls(p))
+            ok_resp(id, engine.handle_incoming_calls_with_cancel(p, Some(token)))
         }
         "callHierarchy/outgoingCalls" => {
             let p = parse_or_err!(CallHierarchyOutgoingCallsParams);
-            ok_resp(id, engine.handle_outgoing_calls(p))
+            ok_resp(id, engine.handle_outgoing_calls_with_cancel(p, Some(token)))
         }
         "textDocument/prepareTypeHierarchy" => {
             let p = parse_or_err!(TypeHierarchyPrepareParams);
@@ -3495,11 +3628,11 @@ fn dispatch_request_inner(engine: &mut LspEngine, req: Request, token: &CancelTo
         }
         "typeHierarchy/supertypes" => {
             let p = parse_or_err!(TypeHierarchySupertypesParams);
-            ok_resp(id, engine.handle_supertypes(p))
+            ok_resp(id, engine.handle_supertypes_with_cancel(p, Some(token)))
         }
         "typeHierarchy/subtypes" => {
             let p = parse_or_err!(TypeHierarchySubtypesParams);
-            ok_resp(id, engine.handle_subtypes(p))
+            ok_resp(id, engine.handle_subtypes_with_cancel(p, Some(token)))
         }
         "textDocument/inlayHint" => {
             let p = parse_or_err!(InlayHintParams);
@@ -3519,7 +3652,7 @@ fn dispatch_request_inner(engine: &mut LspEngine, req: Request, token: &CancelTo
         }
         "codeAction/resolve" => {
             let p = parse_or_err!(CodeAction);
-            ok_resp(id, engine.handle_code_action_resolve(p))
+            ok_resp(id, engine.handle_code_action_resolve_with_cancel(p, Some(token)))
         }
         "textDocument/semanticTokens/full" => {
             let p = parse_or_err!(SemanticTokensParams);
@@ -5292,5 +5425,59 @@ class Caller {
             .unwrap()
             .is_none());
         assert!(client.receiver.try_recv().is_err());
+    }
+
+    /// #527: `codeAction/resolve` must not run an unbounded Safe Delete search. Past the
+    /// same work budget as the eager path it returns the cheap unresolved action (title and
+    /// data intact, no edit) rather than a partial or wrong delete edit.
+    #[test]
+    fn code_action_resolve_safe_delete_respects_the_work_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let kt = root.join("app/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(&kt).unwrap();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")").unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            "android { namespace = \"com.ex\" }",
+        )
+        .unwrap();
+        // Every member contributes `1 + postings` to the estimate, so this class is well
+        // past SAFE_DELETE_EAGER_WORK_BUDGET without needing tens of thousands of files.
+        let mut source = String::from("package com.ex\n\nclass Big {\n");
+        for i in 0..25_100 {
+            source.push_str(&format!("    fun m{i}() {{}}\n"));
+        }
+        source.push_str("}\n");
+        let path = kt.join("Big.kt");
+        std::fs::write(&path, source).unwrap();
+
+        let mut engine =
+            open_engine(&[root.to_path_buf()], test_opts(), ClientCapabilities::default())
+                .unwrap();
+        let uri = path_to_uri(&path).unwrap();
+        let action = CodeAction {
+            title: "Safe Delete 'Big'".to_string(),
+            kind: Some(CodeActionKind::REFACTOR),
+            data: Some(serde_json::json!({
+                "uri": uri,
+                "line": 2,
+                "character": 6,
+                "kind": "safeDelete",
+            })),
+            ..Default::default()
+        };
+        let resolved = engine
+            .handle_code_action_resolve(action.clone())
+            .expect("over-budget action is returned, not dropped");
+        assert!(
+            resolved.edit.is_none(),
+            "over-budget resolve must not emit a delete edit: {resolved:?}"
+        );
+        assert_eq!(
+            resolved.data, action.data,
+            "the cheap unresolved action must be preserved for a later retry"
+        );
+        assert_eq!(resolved.title, action.title);
     }
 }

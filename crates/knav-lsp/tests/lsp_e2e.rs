@@ -1734,3 +1734,252 @@ fn deleted_parent_tree_refreshes_android_synthesis() {
         "the synthesized WidgetBinding must stop resolving once the deleted tree removed its layout"
     );
 }
+
+/// #527: `textDocument/rename` must observe a `$/cancelRequest` that arrives while the
+/// handler runs and answer -32800 instead of converting every planned edit. The processed
+/// counter proves the edit-conversion loop aborted early.
+#[test]
+fn in_flight_cancel_aborts_rename() {
+    let (_tmp, mut engine) = setup_e2e_workspace();
+    let (server, client) = Connection::memory();
+    let uri: Uri = "untitled:RenameCancel.kt".parse().unwrap();
+    let ref_count = 30_000usize;
+    let mut text = String::from("package p\nclass Target\n");
+    for i in 0..ref_count {
+        text.push_str(&format!("fun f{i}() = Target()\n"));
+    }
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "textDocument/didOpen".to_string(),
+            DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: "kotlin".to_string(),
+                    version: 1,
+                    text,
+                },
+            },
+        )))
+        .unwrap();
+    // Barrier answered before the rename is dispatched (both are drained together).
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(1),
+            "workspace/symbol".to_string(),
+            WorkspaceSymbolParams {
+                query: "FeedScreen".to_string(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            },
+        )))
+        .unwrap();
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(2),
+            "textDocument/rename".to_string(),
+            RenameParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(1, 6),
+                },
+                new_name: "Renamed".to_string(),
+                work_done_progress_params: Default::default(),
+            },
+        )))
+        .unwrap();
+
+    let handle = std::thread::spawn(move || main_loop(&server, &mut engine));
+    let recv_response = |wanted: RequestId| loop {
+        match client
+            .receiver
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("server must answer")
+        {
+            Message::Response(resp) if resp.id == wanted => break resp,
+            Message::Response(_) => continue,
+            other => panic!("unexpected message from the server: {other:?}"),
+        }
+    };
+
+    recv_response(RequestId::from(1));
+    // Let the rename start before cancelling: this exercises the in-flight poll, not
+    // the pre-dispatch collector.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "$/cancelRequest".to_string(),
+            CancelParams {
+                id: NumberOrString::Number(2),
+            },
+        )))
+        .unwrap();
+
+    let cancelled = recv_response(RequestId::from(2));
+    let err = cancelled
+        .response_result
+        .as_ref()
+        .expect_err("a cancelled rename must not return a WorkspaceEdit");
+    assert_eq!(err.code, -32800, "rename cancel must be RequestCanceled: {err:?}");
+    let processed = err
+        .data
+        .as_ref()
+        .and_then(|d| d.get("processed"))
+        .and_then(|v| v.as_u64())
+        .expect("cancelled response carries the processed counter");
+    assert!(
+        processed >= 2,
+        "rename must have started before observing the cancel (processed {processed})"
+    );
+    assert!(
+        processed < ref_count as u64,
+        "rename must stop before converting every edit (processed {processed} of {ref_count} refs)"
+    );
+
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(200),
+            "shutdown".to_string(),
+            (),
+        )))
+        .unwrap();
+    recv_response(RequestId::from(200));
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "exit".to_string(),
+            (),
+        )))
+        .unwrap();
+    drop(client);
+    handle.join().unwrap().expect("clean shutdown");
+}
+
+/// #527: the deferred `codeAction/resolve` Safe Delete search must observe an in-flight
+/// cancellation too, and answer -32800.
+#[test]
+fn in_flight_cancel_aborts_code_action_resolve() {
+    let (_tmp, mut engine) = setup_e2e_workspace();
+    let (server, client) = Connection::memory();
+    let uri: Uri = "untitled:ResolveCancel.kt".parse().unwrap();
+    let ref_count = 40_000usize;
+    let mut text = String::from("package p\nfun target(): Int = 1\n");
+    for i in 0..ref_count {
+        text.push_str(&format!("fun c{i}() = target()\n"));
+    }
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "textDocument/didOpen".to_string(),
+            DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: "kotlin".to_string(),
+                    version: 1,
+                    text,
+                },
+            },
+        )))
+        .unwrap();
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(1),
+            "workspace/symbol".to_string(),
+            WorkspaceSymbolParams {
+                query: "FeedScreen".to_string(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            },
+        )))
+        .unwrap();
+    let action = CodeAction {
+        title: "Safe Delete 'target'".to_string(),
+        kind: Some(CodeActionKind::REFACTOR),
+        data: Some(serde_json::json!({
+            "uri": uri,
+            "line": 1,
+            "character": 4,
+            "kind": "safeDelete",
+        })),
+        ..Default::default()
+    };
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(2),
+            "codeAction/resolve".to_string(),
+            action,
+        )))
+        .unwrap();
+
+    let handle = std::thread::spawn(move || main_loop(&server, &mut engine));
+    let recv_response = |wanted: RequestId| loop {
+        match client
+            .receiver
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("server must answer")
+        {
+            Message::Response(resp) if resp.id == wanted => break resp,
+            Message::Response(_) => continue,
+            other => panic!("unexpected message from the server: {other:?}"),
+        }
+    };
+
+    recv_response(RequestId::from(1));
+    // Let the resolve start before cancelling (in-flight poll, not pre-dispatch).
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "$/cancelRequest".to_string(),
+            CancelParams {
+                id: NumberOrString::Number(2),
+            },
+        )))
+        .unwrap();
+
+    let cancelled = recv_response(RequestId::from(2));
+    let err = cancelled
+        .response_result
+        .as_ref()
+        .expect_err("a cancelled resolve must not return a CodeAction edit");
+    assert_eq!(err.code, -32800, "resolve cancel must be RequestCanceled: {err:?}");
+    let processed = err
+        .data
+        .as_ref()
+        .and_then(|d| d.get("processed"))
+        .and_then(|v| v.as_u64())
+        .expect("cancelled response carries the processed counter");
+    assert!(
+        processed >= 2,
+        "resolve must have started before observing the cancel (processed {processed})"
+    );
+    assert!(
+        processed < ref_count as u64,
+        "resolve must stop early (processed {processed} of {ref_count} refs)"
+    );
+
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(200),
+            "shutdown".to_string(),
+            (),
+        )))
+        .unwrap();
+    recv_response(RequestId::from(200));
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "exit".to_string(),
+            (),
+        )))
+        .unwrap();
+    drop(client);
+    handle.join().unwrap().expect("clean shutdown");
+}
