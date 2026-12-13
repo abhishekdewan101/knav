@@ -407,3 +407,18 @@ Once `Wave 0` through `Wave 5` are merged and baselines re-recorded:
 - **`WP-7.5`** Gate the stdlib fast path on the resolved FQN (or the absence of a workspace decl), not the simple name.
 - **`WP-7.6`** Store `context_receiver_types` on `BinaryMember`/`BinaryClass` and feed it into `enclosing_binary_dispatch_scopes`.
 - **`WP-7.7`** Thread the `JarScope` explicitly instead of a never-cleared thread-local set by `get_file`.
+
+---
+
+## Wave 10 - Autocomplete & Dot-Menu Curve (`#508`-`#512`)
+
+> Sliced from the read-only autocomplete diagnostic sweep (5 code-verified findings, 4 hypotheses refuted). **All packages lock `crates/knav-resolve/src/completion.rs`, so they are strictly serialized** - run one at a time or hand the whole wave to one `subq-savant (high)` worktree.
+
+| WP | Issue | Exclusive File Lock | Cache Bump |
+| --- | --- | --- | --- |
+| `WP-10.1` | #508 + #512 | `crates/knav-resolve/src/completion.rs` | None |
+| `WP-10.2` | #509 | `crates/knav-resolve/src/completion.rs` (`[SERIALIZE]`) | None |
+| `WP-10.3` | #510 | `crates/knav-resolve/src/completion.rs` (`[SERIALIZE]`) | None |
+| `WP-10.4` | #511 | `crates/knav-resolve/src/completion.rs` (`[SERIALIZE]`) | None |
+
+Each package must be measured before/after with `knav bench <repo> --queries 250` on nowinandroid and synth250; a package that does not raise top1 (or `zero_prefix_member_pct`) is reverted rather than kept.
