@@ -446,10 +446,18 @@ impl<'a> JavaCtx<'a> {
         self.collect_scoped_ident_segments(name_node, &mut segs);
         let last_idx = segs.len().saturating_sub(1);
         let mut prefix: Vec<String> = Vec::with_capacity(segs.len());
+        let mut seen_type_segment = false;
         for (i, seg) in segs.into_iter().enumerate() {
             let name = self.text(seg).to_string();
             if name.is_empty() {
                 continue;
+            }
+            // #469: leading lowercase segments (`javax.inject` in `@javax.inject.Named`) are
+            // package qualifiers, exactly like a dotted type name (#234).
+            let is_type_like = name.chars().next().is_some_and(|c| c.is_uppercase());
+            let qualifier_segment = i < last_idx && !seen_type_segment && !is_type_like;
+            if is_type_like {
+                seen_type_segment = true;
             }
             self.occurrences.push(IdentOccurrence {
                 name: (name.clone()).into(),
@@ -463,7 +471,7 @@ impl<'a> JavaCtx<'a> {
                 enclosing_decl: enclosing,
                 arg_count: None,
                 callee_hint: None,
-                qualifier_segment: false,
+                qualifier_segment,
             });
             prefix.push(name);
         }
@@ -681,6 +689,37 @@ impl<'a> JavaCtx<'a> {
             qualifier_segment: false,
         });
 
+        // #469: a record component whose accessor is declared explicitly in the body must not
+        // also get a synthesized accessor declaration with the same FQN.
+        let explicit_record_accessors: Vec<String> = if node.kind() == "record_declaration" {
+            node.child_by_field_name("body")
+                .map(|body| {
+                    let mut names = Vec::new();
+                    let mut bc = body.walk();
+                    for m in body.children(&mut bc) {
+                        if m.kind() != "method_declaration" {
+                            continue;
+                        }
+                        let (Some(nn), Some(params)) = (
+                            m.child_by_field_name("name"),
+                            m.child_by_field_name("parameters"),
+                        ) else {
+                            continue;
+                        };
+                        let mut pc = params.walk();
+                        let has_params = params
+                            .children(&mut pc)
+                            .any(|p| matches!(p.kind(), "formal_parameter" | "spread_parameter"));
+                        if !has_params {
+                            names.push(self.text(nn).to_string());
+                        }
+                    }
+                    names
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let record_fqn = self.decls[decl_idx as usize].fqn.clone();
         for (cname, fp) in record_components {
             if let Some(ty_node) = fp.child_by_field_name("type") {
@@ -694,6 +733,9 @@ impl<'a> JavaCtx<'a> {
                 if sub.kind() == "modifiers" {
                     self.walk_node(sub, Some(decl_idx));
                 }
+            }
+            if explicit_record_accessors.iter().any(|n| *n == cname) {
+                continue;
             }
             let Some(nn) = fp.child_by_field_name("name") else {
                 continue;
@@ -823,7 +865,10 @@ impl<'a> JavaCtx<'a> {
     }
 
     fn pattern_scope_span(&self, node: Node) -> TextSpan {
-        let negated = self.pattern_is_negated(node);
+        // #469: `!(x instanceof Foo f) && y` negates only one operand: the pattern is not
+        // definitely matched when the whole condition fails, so it must not claim the rest of
+        // the block. Only a negation of the entire condition does.
+        let negated = self.pattern_is_negated(node) && self.negation_applies_to_whole_condition(node);
         let mut cur = node.parent();
         while let Some(p) = cur {
             if p.kind() == "if_statement" {
@@ -866,16 +911,70 @@ impl<'a> JavaCtx<'a> {
                     | "switch_block_statement_group"
                     | "switch_expression"
                     | "guard"
+            ) {
+                return self.span(p);
+            }
+            if matches!(
+                p.kind(),
+                "block" | "method_declaration" | "constructor_declaration" | "lambda_expression"
+            ) {
+                // No control-flow statement owns the pattern: JLS 16 bounds the binding by the
+                // expression that establishes the match, never by the rest of the block.
+                let (extent_end, _) = self.pattern_condition_extent(node);
+                return self.span_between(node, extent_end);
+            }
+            cur = p.parent();
+        }
+        self.span(node)
+    }
+
+    /// True when the nearest enclosing `!` negates the whole condition of its `if`/`while`,
+    /// rather than one operand of a `&&`/`||` expression.
+    fn negation_applies_to_whole_condition(&self, node: Node) -> bool {
+        let mut cur = node;
+        let mut neg: Option<Node> = None;
+        while let Some(p) = cur.parent() {
+            if p.kind() == "unary_expression" {
+                let mut c = p.walk();
+                if p.children(&mut c).any(|ch| ch.kind() == "!") {
+                    neg = Some(p);
+                    break;
+                }
+            }
+            if matches!(
+                p.kind(),
+                "if_statement"
+                    | "while_statement"
+                    | "do_statement"
+                    | "for_statement"
+                    | "enhanced_for_statement"
+                    | "switch_rule"
+                    | "switch_block_statement_group"
+                    | "switch_expression"
+                    | "guard"
                     | "block"
                     | "method_declaration"
                     | "constructor_declaration"
                     | "lambda_expression"
             ) {
-                return self.span(p);
+                break;
             }
-            cur = p.parent();
+            cur = p;
         }
-        self.span(node)
+        let Some(neg) = neg else { return false };
+        let mut cur = neg;
+        while let Some(p) = cur.parent() {
+            match p.kind() {
+                "parenthesized_expression" => cur = p,
+                "if_statement" => {
+                    return p
+                        .child_by_field_name("condition")
+                        .is_some_and(|c| c.id() == cur.id())
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Extent of the condition in which a pattern is in scope, and whether the enclosing
@@ -2245,6 +2344,10 @@ impl<'a> JavaCtx<'a> {
         let args = node.child_by_field_name("arguments");
         let arg_count = args.map(count_java_args);
 
+        // #469: an object expression that could not be chained must not become an unqualified
+        // `Call` (which could bind an unrelated same-named member of the enclosing class);
+        // `MemberCall` keeps the lenient fallback restricted to callable declarations.
+        let has_object = obj.is_some();
         let chain = obj
             .and_then(|o| self.extract_java_chain(o))
             .unwrap_or_default();
@@ -2263,7 +2366,7 @@ impl<'a> JavaCtx<'a> {
             self.occurrences.push(IdentOccurrence {
                 name: (self.text(nn).to_string()).into(),
                 span,
-                kind: if chain.is_empty() {
+                kind: if chain.is_empty() && !has_object {
                     OccKind::Call
                 } else {
                     OccKind::MemberCall
@@ -2554,6 +2657,24 @@ impl<'a> JavaCtx<'a> {
                     }
                 }
                 None
+            }
+            // #469: `args[0]` is the array element, exactly like Kotlin's indexing (`get`).
+            "array_access" => {
+                let mut v = node
+                    .child_by_field_name("array")
+                    .and_then(|a| self.extract_java_chain(a))?;
+                v.push("get".to_string());
+                Some(v)
+            }
+            // #469: `Foo.class` still has `Foo` as its receiver path, so `Foo.class.getName()`
+            // never degrades to an unqualified call that could bind an enclosing member.
+            "class_literal" => {
+                let mut c = node.walk();
+                let ty = node.children(&mut c).find(|ch| ch.is_named())?;
+                let mut segs: Vec<(String, TextSpan)> = Vec::new();
+                self.collect_java_type_segments(ty, &mut segs);
+                let parts: Vec<String> = segs.into_iter().map(|(n, _)| n).collect();
+                if parts.is_empty() { None } else { Some(parts) }
             }
             "cast_expression" => {
                 // `((Foo) o).bar()`: the cast narrows the receiver to the cast type (#196).

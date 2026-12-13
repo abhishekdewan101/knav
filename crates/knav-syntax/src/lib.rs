@@ -1870,6 +1870,7 @@ record R(@JsonProperty("x") int a) {}
             "a local class in an instance method stays inner"
         );
     }
+
 }
 
 #[cfg(test)]
@@ -2014,6 +2015,178 @@ enum Color {
                 .count(),
             1,
             "the constant keeps exactly one DeclName"
+        );
+    }
+
+}
+
+#[cfg(test)]
+mod java_469_tests {
+    use crate::java::parse_java;
+    use crate::model::*;
+
+    /// #469.1: array-access and class-literal receivers stay in the qualifier chain, and an
+    /// object expression that cannot be chained never degrades to an unqualified Call.
+    #[test]
+    fn java_array_class_and_opaque_receivers_do_not_become_unqualified_calls() {
+        let src = r#"package p;
+class A {
+    void f(String[] args, Item[] items, int i, boolean cond, Foo a, Foo b) {
+        int n = args[0].length();
+        String s = items[i].getName();
+        String cn = Foo.class.getName();
+        int t = (cond ? a : b).foo();
+        int sw = (switch (i) { case 1 -> a; default -> b; }).bar();
+    }
+}
+"#;
+        let p = parse_java(src);
+        let member = |name: &str| {
+            p.occurrences
+                .iter()
+                .find(|o| o.name == name && matches!(o.kind, OccKind::Call | OccKind::MemberCall))
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+        let length = member("length");
+        assert_eq!(length.kind, OccKind::MemberCall);
+        assert_eq!(length.qualifier_chain.as_slice(), ["args", "get"]);
+        let get_name = p
+            .occurrences
+            .iter()
+            .find(|o| o.name == "getName" && o.qualifier_chain.as_slice() == ["items", "get"])
+            .expect("items[i].getName() must keep its receiver");
+        assert_eq!(get_name.kind, OccKind::MemberCall);
+        let class_name = p
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "getName")
+            .find(|o| !o.qualifier_chain.is_empty())
+            .expect("Foo.class.getName() must keep a receiver");
+        assert_eq!(class_name.kind, OccKind::MemberCall);
+        for name in ["foo", "bar"] {
+            let o = member(name);
+            assert_eq!(
+                o.kind,
+                OccKind::MemberCall,
+                "{name} had an object expression that could not be chained, so it must not be an unqualified Call"
+            );
+        }
+    }
+
+    /// #469.2: a record component whose accessor is declared explicitly in the body must not
+    /// synthesize a second declaration with the same FQN.
+    #[test]
+    fn java_record_explicit_accessor_is_not_duplicated() {
+        let src = r#"package p;
+record Point(int x) {
+    @Override public int x() { return x; }
+}
+"#;
+        let p = parse_java(src);
+        let point = p
+            .decls
+            .iter()
+            .position(|d| d.name == "Point" && d.kind == DeclKind::Class)
+            .unwrap() as u32;
+        let accessors: Vec<&DeclSummary> = p
+            .decls
+            .iter()
+            .filter(|d| d.name == "x" && d.parent_idx == Some(point))
+            .collect();
+        assert_eq!(
+            accessors.len(),
+            1,
+            "explicit accessor must replace the synthetic one: {accessors:?}"
+        );
+        assert_eq!(accessors[0].kind, DeclKind::Function);
+        assert!(
+            accessors[0].name_span.start_byte > src.find("Point(int x)").unwrap() as u32,
+            "the surviving accessor is the explicit body method"
+        );
+    }
+
+    /// #469.3: a pattern binding's scope ends with the expression/statement that establishes
+    /// the match; it must not leak to the rest of the block.
+    #[test]
+    fn java_pattern_binding_scope_is_bounded_without_a_control_flow_statement() {
+        let src = r#"package p;
+class A {
+    void f(Object o) {
+        boolean b = o instanceof String s && !s.isEmpty();
+        use(s);
+    }
+}
+"#;
+        let p = parse_java(src);
+        let s = p
+            .locals
+            .iter()
+            .find(|l| l.name == "s")
+            .expect("pattern binding s");
+        let in_condition = src.find("!s.isEmpty()").unwrap() as u32;
+        let after = src.find("use(s)").unwrap() as u32;
+        assert!(
+            s.scope_span.contains_byte(in_condition),
+            "s is in scope in the && right operand: {:?}",
+            s.scope_span
+        );
+        assert!(
+            !s.scope_span.contains_byte(after),
+            "s must not be in scope after the statement: {:?}",
+            s.scope_span
+        );
+    }
+
+    /// #469.3: a negation that applies to only one operand of `&&` does not make the pattern
+    /// definitely matched when the whole condition fails.
+    #[test]
+    fn java_partially_negated_condition_does_not_scope_after_if() {
+        let src = r#"package p;
+class A {
+    void f(Object x, boolean y) {
+        if (!(x instanceof Foo f) && y) return;
+        use(f);
+    }
+}
+"#;
+        let p = parse_java(src);
+        let f = p
+            .locals
+            .iter()
+            .find(|l| l.name == "f")
+            .expect("pattern binding f");
+        let after = src.find("use(f)").unwrap() as u32;
+        assert!(
+            !f.scope_span.contains_byte(after),
+            "f is not definitely matched when `y` is false: {:?}",
+            f.scope_span
+        );
+    }
+
+    /// #469.4: annotation package segments are qualifier segments (unscored), mirroring dotted
+    /// type names; the annotation type itself stays scored.
+    #[test]
+    fn java_annotation_package_segments_are_qualifiers() {
+        let src = "package p;\n@javax.inject.Named\nclass A {}\n";
+        let p = parse_java(src);
+        let flagged = |name: &str, prefix: &[&str]| {
+            p.occurrences
+                .iter()
+                .find(|o| {
+                    o.name == name
+                        && o.qualifier_chain
+                            .as_slice()
+                            .iter()
+                            .map(String::as_str)
+                            .eq(prefix.iter().copied())
+                })
+                .map(|o| (o.kind, o.qualifier_segment))
+        };
+        assert_eq!(flagged("javax", &[]), Some((OccKind::TypeRef, true)));
+        assert_eq!(flagged("inject", &["javax"]), Some((OccKind::TypeRef, true)));
+        assert_eq!(
+            flagged("Named", &["javax", "inject"]),
+            Some((OccKind::AnnotationRef, false))
         );
     }
 }
