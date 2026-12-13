@@ -2556,8 +2556,15 @@ fn collect_subpackage_candidates(
         if !seen.insert(label.to_string()) {
             return;
         }
-        // A class/declaration with the same label is the more specific answer.
-        if out.items.iter().any(|i| i.label == label) {
+        // #522: only a same-label candidate that inserts the same bare segment shadows the
+        // package. A `Module`, or a type/object/property (`object compose`, `val compose`),
+        // inserts `compose` and is the more specific answer; a callable inserts `compose()`
+        // (or a snippet) and is a different completion, so it must not hide the package.
+        if out
+            .items
+            .iter()
+            .any(|i| i.label == label && i.insert_text.is_none())
+        {
             return;
         }
         out.push(CompletionCandidate {
@@ -10095,5 +10102,42 @@ mod receiver_fallback_tests {
         );
         let count = items.iter().filter(|i| i.label == "compose").count();
         assert_eq!(count, 1, "duplicate compose candidates: {:?}", labels(&items));
+    }
+
+    /// #522: a callable with the same label as a sub-package must not hide the package.
+    /// The function inserts `compose()` while the package inserts the bare `compose`
+    /// qualifier, so they are genuinely different answers and both belong in the menu.
+    #[test]
+    fn subpackage_candidate_is_not_hidden_by_callable_with_same_label() {
+        let items = complete_items_in_files(
+            &[
+                (
+                    "app/src/main/kotlin/androidx/compose/ui/Widget.kt",
+                    "package androidx.compose.ui\n\nclass Widget\n",
+                ),
+                (
+                    "app/src/main/kotlin/androidx/compose.kt",
+                    "package androidx\n\nfun compose(): Int = 1\n",
+                ),
+            ],
+            "app/src/main/kotlin/com/app/Demo.kt",
+            "package com.app\n\nfun use() {\n    androidx.com|\n}\n",
+        );
+        let shown: Vec<(&str, CompletionKind, Option<&str>)> = items
+            .iter()
+            .map(|i| (i.label.as_str(), i.kind, i.insert_text.as_deref()))
+            .collect();
+        assert!(
+            items
+                .iter()
+                .any(|i| i.label == "compose" && i.kind == CompletionKind::Module),
+            "compose sub-package was hidden by the function: {shown:?}"
+        );
+        assert!(
+            items.iter().any(|i| i.label == "compose"
+                && i.kind == CompletionKind::Function
+                && i.insert_text.as_deref() == Some("compose()")),
+            "compose() function missing: {shown:?}"
+        );
     }
 }
