@@ -78,6 +78,58 @@ fn completion_sampleable(o: &IdentOccurrence) -> bool {
         && o.name.is_ascii()
 }
 
+/// Largest UTF-8 code point boundary at or before `i`.
+fn floor_char_boundary(s: &str, i: usize) -> usize {
+    let mut i = i.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// Truncate `content` at the cursor a developer actually has while typing, so the completion
+/// benchmark can no longer read the ground-truth token that follows it (#491).
+///
+/// `knav-resolve`'s `identifier_around` and `in_named_arg_name_slot` both scan *forward* from
+/// the cursor. With the full buffer they see the rest of the answer (and the `name =`
+/// separator), which forces the expected label to rank first: the benchmark was measuring a
+/// copy of the answer, not completion. The cursor is `occ.span.start_byte + prefix_len`
+/// (byte based, like `TextSpan`); the cut is moved back to a code point boundary so a
+/// multi-byte character is never split.
+fn truncate_for_typing_completion(
+    content: &str,
+    occ: &IdentOccurrence,
+    prefix_len: usize,
+) -> String {
+    let start = floor_char_boundary(content, occ.span.start_byte as usize);
+    let mut cut = start.saturating_add(prefix_len).min(content.len());
+    cut = floor_char_boundary(content, cut);
+    if occ.kind == OccKind::NamedArg {
+        // The `name =` separator (and the value after it) must not be visible past the
+        // cursor either. Cutting at the cursor already drops it for any prefix inside the
+        // name; this clamp also holds when the prefix runs past the name into the value.
+        let mut i = start;
+        while let Some(ch) = content[i..].chars().next() {
+            if !(ch.is_alphanumeric() || ch == '_') {
+                break;
+            }
+            i += ch.len_utf8();
+        }
+        while let Some(ch) = content[i..].chars().next() {
+            if !ch.is_whitespace() {
+                break;
+            }
+            i += ch.len_utf8();
+        }
+        if content[i..].starts_with('=')
+            && !matches!(content[i + 1..].chars().next(), Some('=') | Some('>'))
+        {
+            cut = cut.min(i);
+        }
+    }
+    content[..cut].to_string()
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BucketSet {
     pub types: BucketStat,
@@ -265,6 +317,16 @@ pub struct CompletionStats {
     /// `MemberCall:x (prefix=x, rank=3)`, so the top1-vs-top5 gap is attributable.
     #[serde(default)]
     pub sample_rank_misses: Vec<String>,
+    /// `expr.|` trigger mode: member completions re-queried with an empty prefix, counting
+    /// how many ranked the expected member first. `zero_prefix_member_queries` is the
+    /// denominator (`MemberCall`/`MemberAccess` points). `#[serde(default)]` keeps older
+    /// baseline JSON files deserializable.
+    #[serde(default)]
+    pub zero_prefix_member: usize,
+    #[serde(default)]
+    pub zero_prefix_member_queries: usize,
+    #[serde(default)]
+    pub zero_prefix_member_pct: f64,
 }
 
 /// Rank attribution for completion queries.
@@ -1270,58 +1332,119 @@ pub fn run_benchmark(
     }
 
     // ---- completion: every eligible occurrence counts, resolved or not ----
+    //
+    // The buffer is truncated at the cursor (#491): with the full text, `identifier_around`
+    // and `in_named_arg_name_slot` read the ground-truth token after the cursor and force the
+    // expected label to the top. Each file is truncated per query and restored exactly once
+    // afterwards, so incomplete-CST recovery is genuinely exercised and the index is back to
+    // its original state before the invariant phase.
     let mut comp_times = Vec::with_capacity(completion_points.len());
     let mut comp_top1 = 0usize;
     let mut comp_top5 = 0usize;
     let mut comp_any = 0usize;
     let mut comp_total = 0usize;
     let mut comp_recip_rank = 0.0f64;
+    let mut zero_prefix_member = 0usize;
+    let mut zero_prefix_member_queries = 0usize;
     let mut sample_misses = Vec::new();
     let mut ranks = CompletionRankStats::default();
     let mut content_cache: FxHashMap<FileId, Option<String>> = FxHashMap::default();
-    for p in &completion_points {
+
+    // Group query points by file so a single restore covers every truncated query in it.
+    let mut groups: Vec<(FileId, PathBuf, String, Vec<usize>)> = Vec::new();
+    let mut group_of: FxHashMap<FileId, usize> = FxHashMap::default();
+    for (qi, p) in completion_points.iter().enumerate() {
         let f = &engine.index.files[p.file];
-        let Some(occ) = f.summary.occurrences.get(p.occ) else {
-            continue;
-        };
         let Some(content) = file_text_cached(&engine.index, f.id, &mut content_cache) else {
             continue;
         };
-        let prefix_len = (occ.name.len() / 2).clamp(1, 3) as u32;
-        let expected = if occ.kind == OccKind::NamedArg {
-            format!("{} =", occ.name)
-        } else {
-            occ.name.to_string()
-        };
-        // complete_at takes a UTF-8 byte column and the name is ASCII, so this is exact.
-        let t = Instant::now();
-        let res = complete_at(
-            &engine.index,
-            f.id,
-            &content,
-            occ.span.start_line,
-            occ.span.start_col + prefix_len,
-        );
-        comp_times.push(t.elapsed().as_secs_f64() * 1000.0);
-        comp_total += 1;
-        if let Some(pos) = res.items.iter().position(|c| c.label == expected) {
-            comp_any += 1;
-            comp_recip_rank += 1.0 / (pos as f64 + 1.0);
-            if pos < 5 {
-                comp_top5 += 1;
-            }
-            if pos == 0 {
-                comp_top1 += 1;
-            }
-            ranks.record(occ.kind, &expected, &occ.name[..prefix_len as usize], Some(pos));
-        } else if sample_misses.len() < 15 {
-            sample_misses.push(format!(
-                "{:?}:{} (prefix={})",
-                occ.kind,
-                expected,
-                &occ.name[..prefix_len as usize]
-            ));
+        let gi = *group_of.entry(f.id).or_insert_with(|| {
+            groups.push((f.id, f.path.clone(), content, Vec::new()));
+            groups.len() - 1
+        });
+        groups[gi].3.push(qi);
+    }
+    // Deterministic order: `FxHashMap` iteration order is not.
+    groups.sort_by_key(|g| g.0);
+
+    struct TypedQuery {
+        truncated: String,
+        zero_prefix: Option<String>,
+        line: u32,
+        col: u32,
+        zero_col: u32,
+        name: String,
+        kind: OccKind,
+    }
+
+    for (fid, path, original, points) in &groups {
+        // Read-only: precompute every truncated buffer while the file summary still matches
+        // `original` (occurrence indices shift as soon as the file is re-parsed).
+        let mut queries: Vec<TypedQuery> = Vec::with_capacity(points.len());
+        for &qi in points {
+            let p = &completion_points[qi];
+            let Some(occ) = engine.index.files[p.file].summary.occurrences.get(p.occ) else {
+                continue;
+            };
+            let prefix_len = (occ.name.len() / 2).clamp(1, 3);
+            let zero_prefix = matches!(occ.kind, OccKind::MemberCall | OccKind::MemberAccess)
+                .then(|| truncate_for_typing_completion(original, occ, 0));
+            queries.push(TypedQuery {
+                truncated: truncate_for_typing_completion(original, occ, prefix_len),
+                zero_prefix,
+                line: occ.span.start_line,
+                col: occ.span.start_col + prefix_len as u32,
+                zero_col: occ.span.start_col,
+                name: occ.name.to_string(),
+                kind: occ.kind,
+            });
         }
+
+        // Mutating: the index holds the truncated text while `complete_at` runs, so what is
+        // measured is the parser's error recovery (unclosed blocks, dangling receivers), not
+        // a lookup against the answer.
+        for q in &queries {
+            let _ = engine.index.update_file(path, &q.truncated);
+            let prefix_len = (q.name.len() / 2).clamp(1, 3);
+            let expected = if q.kind == OccKind::NamedArg {
+                format!("{} =", q.name)
+            } else {
+                q.name.clone()
+            };
+            // complete_at takes a UTF-8 byte column and the name is ASCII, so this is exact.
+            let t = Instant::now();
+            let res = complete_at(&engine.index, *fid, &q.truncated, q.line, q.col);
+            comp_times.push(t.elapsed().as_secs_f64() * 1000.0);
+            comp_total += 1;
+            if let Some(pos) = res.items.iter().position(|c| c.label == expected) {
+                comp_any += 1;
+                comp_recip_rank += 1.0 / (pos as f64 + 1.0);
+                if pos < 5 {
+                    comp_top5 += 1;
+                }
+                if pos == 0 {
+                    comp_top1 += 1;
+                }
+                ranks.record(q.kind, &expected, &q.name[..prefix_len], Some(pos));
+            } else if sample_misses.len() < 15 {
+                sample_misses.push(format!(
+                    "{:?}:{} (prefix={})",
+                    q.kind,
+                    expected,
+                    &q.name[..prefix_len]
+                ));
+            }
+            // `expr.|` trigger mode: an empty prefix right after the receiver dot.
+            if let Some(zero) = &q.zero_prefix {
+                let _ = engine.index.update_file(path, zero);
+                let res = complete_at(&engine.index, *fid, zero, q.line, q.zero_col);
+                zero_prefix_member_queries += 1;
+                if res.items.first().is_some_and(|c| c.label == q.name) {
+                    zero_prefix_member += 1;
+                }
+            }
+        }
+        let _ = engine.index.update_file(path, original);
     }
     let mrr = if comp_total == 0 {
         0.0
@@ -1341,6 +1464,9 @@ pub fn run_benchmark(
         sample_misses,
         rank_histogram: ranks.rank_histogram,
         sample_rank_misses: ranks.sample_rank_misses,
+        zero_prefix_member,
+        zero_prefix_member_queries,
+        zero_prefix_member_pct: pct(zero_prefix_member, zero_prefix_member_queries),
     };
 
     // ---- correctness invariants ----
@@ -2469,6 +2595,12 @@ fn format_gap_table(
         rh[4],
         rh[1..].iter().sum::<usize>()
     ));
+    out.push_str(&format!(
+        "  completion   zero-prefix member {}/{} ({:.1}%)\n",
+        report.completion.zero_prefix_member,
+        report.completion.zero_prefix_member_queries,
+        report.completion.zero_prefix_member_pct
+    ));
     if !report.completion.sample_rank_misses.is_empty() {
         out.push_str(&format!(
             "               rank misses: {}\n",
@@ -2756,6 +2888,180 @@ mod tests {
             callee_hint: None,
             qualifier_segment,
         }
+    }
+
+    /// Occurrence `name` starting at byte `start_byte` (ASCII fixture: column == byte).
+    fn occ_at(kind: OccKind, name: &str, start_byte: u32) -> IdentOccurrence {
+        IdentOccurrence {
+            name: name.into(),
+            span: TextSpan {
+                start_byte,
+                end_byte: start_byte + name.len() as u32,
+                start_line: 0,
+                start_col: start_byte,
+                end_line: 0,
+                end_col: start_byte + name.len() as u32,
+            },
+            ..occurrence(kind, false)
+        }
+    }
+
+    /// Longest run of identifier bytes ending at the cursor (the prefix `complete_at` lexes).
+    fn ident_run_before(text: &str, cursor: usize) -> usize {
+        text[..cursor]
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .map(|c| c.len_utf8())
+            .sum()
+    }
+
+    #[test]
+    fn truncation_leaves_only_the_typed_prefix_at_the_cursor() {
+        let content = "fun use() { value.toString() }\n";
+        let start = content.find("toString").unwrap() as u32;
+        let occ = occ_at(OccKind::MemberCall, "toString", start);
+        let prefix_len = 3usize;
+        let cursor = (start as usize) + prefix_len;
+
+        // The leak: with the full buffer `identifier_around` returns the whole word
+        // (`toString`), which is the ground truth, not what the user typed.
+        assert_eq!(ident_run_before(content, cursor), prefix_len);
+        assert!(content[cursor..].starts_with("tring"));
+
+        let truncated = truncate_for_typing_completion(content, &occ, prefix_len);
+        assert_eq!(truncated, content[..cursor]);
+        assert_eq!(truncated.len(), cursor, "buffer must end at the cursor");
+        // `identifier_around` only returns a suffix when identifier bytes follow the
+        // cursor; there are none left, so it sees exactly the typed prefix.
+        assert_eq!(ident_run_before(&truncated, truncated.len()), prefix_len);
+        assert_eq!(&truncated[..], &content[..cursor]);
+    }
+
+    #[test]
+    fn truncation_hides_the_named_arg_equals_and_value() {
+        let content = "fun use() { greet(greeting = \"hi\", other = 1) }\n";
+        let start = content.find("greeting").unwrap() as u32;
+        let occ = occ_at(OccKind::NamedArg, "greeting", start);
+
+        // In the full buffer `in_named_arg_name_slot` sees `= ` after the name and reports
+        // true, which is exactly the leaked separator.
+        assert!(content[start as usize + "greeting".len()..].starts_with(" = "));
+
+        let truncated = truncate_for_typing_completion(content, &occ, 3);
+        assert_eq!(truncated, content[..start as usize + 3]);
+        assert!(
+            !truncated.contains('='),
+            "the `=` separator leaked past the cursor: {truncated:?}"
+        );
+        // `in_named_arg_name_slot` requires a `=` after the identifier: with none in the
+        // buffer it is false, exactly like a developer who has not typed the separator yet.
+
+        // A prefix that runs past the name into the value never leaves the `=` visible.
+        let overshoot = truncate_for_typing_completion(content, &occ, 13);
+        assert!(!overshoot.contains('='), "{overshoot:?}");
+        assert_eq!(overshoot, content[..start as usize + "greeting ".len()]);
+    }
+
+    #[test]
+    fn truncation_never_splits_a_utf8_code_point() {
+        let content = "val héllo = 1\n";
+        let start = content.find('é').unwrap() as u32; // multi-byte code point
+        let occ = occ_at(OccKind::SimpleRef, "héllo", start);
+        // A one-byte prefix lands inside `é`: the cut backs up to the code point start.
+        let truncated = truncate_for_typing_completion(content, &occ, 1);
+        assert_eq!(truncated, "val h");
+        assert!(content.is_char_boundary(truncated.len()));
+    }
+
+    #[test]
+    fn zero_prefix_member_truncation_stops_right_after_the_receiver_dot() {
+        let content = "fun use() { value.toString() }\n";
+        let start = content.find("toString").unwrap() as u32;
+        let occ = occ_at(OccKind::MemberCall, "toString", start);
+        let truncated = truncate_for_typing_completion(content, &occ, 0);
+        assert_eq!(truncated, content[..start as usize]);
+        assert!(truncated.ends_with("value."), "{truncated:?}");
+    }
+
+    #[test]
+    fn completion_stats_json_without_zero_prefix_member_still_deserializes() {
+        // An older baseline JSON file has no zero-prefix field: it must still load.
+        let json = r#"{
+            "queries": 10,
+            "top1_hits": 5,
+            "top5_hits": 8,
+            "any_hits": 9,
+            "top1_pct": 50.0,
+            "top5_pct": 80.0,
+            "any_pct": 90.0,
+            "mrr": 0.5,
+            "latency": {"count": 10, "p50_ms": 0.1, "p95_ms": 0.2, "p99_ms": 0.3, "max_ms": 0.4}
+        }"#;
+        let stats: CompletionStats = serde_json::from_str(json).unwrap();
+        assert_eq!(stats.top5_hits, 8);
+        assert_eq!(stats.zero_prefix_member, 0);
+        assert_eq!(stats.zero_prefix_member_queries, 0);
+        assert_eq!(stats.zero_prefix_member_pct, 0.0);
+    }
+
+    #[test]
+    fn truncated_named_arg_cursor_is_not_in_the_named_arg_slot() {
+        // `in_named_arg_name_slot` is private to knav-resolve, so the only way to observe it
+        // from this crate is through its single caller: `complete_at`. This is the real
+        // function, not a mirror.
+        let dir = tempfile::tempdir().unwrap();
+        let content = concat!(
+            "package probe\n\n",
+            "fun greet(greeting: String, other: Int) {}\n\n",
+            "fun use() {\n    greet(greeting = 1)\n}\n",
+        );
+        // A minimal Gradle layout: a bare `.kt` file in the root is not a source root.
+        std::fs::write(dir.path().join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("app/src/main/kotlin/probe")).unwrap();
+        std::fs::write(dir.path().join("app/build.gradle.kts"), "").unwrap();
+        let src = dir.path().join("app/src/main/kotlin/probe/Main.kt");
+        std::fs::write(&src, content).unwrap();
+        let idx = WorkspaceIndex::build(
+            dir.path(),
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("Main.kt"))
+            .expect("fixture file is indexed")
+            .id;
+        // `    greet(greeting = 1)` is line 5; the cursor sits after `gr` (col 12).
+        let (line, col) = (5u32, 12u32);
+        // The call-site `greeting`, not the parameter declaration on line 2.
+        let call_site = content.rfind("greeting").unwrap();
+        let trunc = truncate_for_typing_completion(
+            content,
+            &occ_at(OccKind::NamedArg, "greeting", call_site as u32),
+            2,
+        );
+        assert_eq!(trunc, &content[..call_site + 2]);
+
+        let full = complete_at(&idx, fid, content, line, col);
+        let typed = complete_at(&idx, fid, &trunc, line, col);
+        let rank = |r: &knav_resolve::CompletionResult| {
+            r.items.iter().position(|c| c.label == "greeting =")
+        };
+        // The leak: `identifier_around` sees the whole word and `in_named_arg_name_slot`
+        // sees the `=`, so the answer ranks first. Truncated, the cursor has neither a
+        // suffix nor a separator, so the named-arg candidate is demoted below `greet`.
+        assert_eq!(rank(&full), Some(0), "the leaked buffer ranks the answer first");
+        assert_eq!(rank(&typed), Some(1), "the prefix-only cursor demotes it");
+        assert!(
+            typed.items[0].label == "greet",
+            "a plain function match outranks a named-arg candidate outside the slot"
+        );
     }
 
     #[test]
@@ -3252,6 +3558,9 @@ mod tests {
                 sample_misses: vec![],
                 rank_histogram: [0; 5],
                 sample_rank_misses: vec![],
+                zero_prefix_member: 0,
+                zero_prefix_member_queries: 0,
+                zero_prefix_member_pct: 0.0,
             },
             definition: LatencySummary::default(),
             references: LatencySummary::default(),
