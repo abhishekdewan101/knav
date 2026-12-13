@@ -905,6 +905,36 @@ fun f(foo: Foo) {
         assert!(eq.iter().any(|l| l == "equals"), "{eq:?}");
     }
 
+    /// #508/#512: on an empty member prefix (`expr.|`) a real extension must outrank the
+    /// universal `Any`/`Object` boilerplate.
+    #[test]
+    fn completion_empty_prefix_ranks_extension_above_any_boilerplate() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/Use.kt",
+            r#"package p
+class Foo
+fun Foo.padding() = this
+fun use(foo: Foo) {
+    foo.
+}
+"#,
+        )]);
+        let source = std::fs::read_to_string(tmp.path().join("app/src/main/kotlin/p/Use.kt")).unwrap();
+        let labels = complete_after_marker(&idx, "p/Use.kt", &source, "foo.");
+        let padding = labels
+            .iter()
+            .position(|l| l == "padding")
+            .unwrap_or_else(|| panic!("extension padding missing: {labels:?}"));
+        for boilerplate in ["toString", "hashCode", "equals"] {
+            if let Some(pos) = labels.iter().position(|l| l == boilerplate) {
+                assert!(
+                    padding < pos,
+                    "{boilerplate} must rank below padding: {labels:?}"
+                );
+            }
+        }
+    }
+
     /// #180: jar classes lose their `java/lang/Object` super during indexing, so binary
     /// member completion must still offer `Any.toString`/`hashCode`/`equals`. Kotlin source can
     /// never call JVM `Object`-only members (`getClass`, `wait`, ...), so those stay hidden.

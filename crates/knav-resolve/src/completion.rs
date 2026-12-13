@@ -15,7 +15,9 @@ use crate::types::TypeExpr;
 use knav_android::ResourceKind;
 use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
-use knav_syntax::{DeclKind, DeclSummary, IdentOccurrence, OccKind, SourceLanguage, TextSpan};
+use knav_syntax::{
+    DeclKind, DeclSummary, IdentOccurrence, OccKind, ParsedFileSummary, SourceLanguage, TextSpan,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 const MAX_COMPLETION_ITEMS: usize = 120;
@@ -52,7 +54,10 @@ pub struct CompletionCandidate {
     pub detail: Option<String>,
     pub documentation: Option<String>,
     /// 0 = local/param/named-arg, 1 = direct member, 2 = in-scope/imported/builtin,
-    /// 3 = extension (unimported), 4 = auto-import type/function, 5 = keyword
+    /// 3 = extension (unimported), 4 = auto-import type/function, 5 = keyword.
+    ///
+    /// `CandidateCollector::finish` rewrites this to the final 0-based rank, so `sort_key`
+    /// reproduces the exact order the server returned.
     pub sort_priority: u8,
     pub insert_text: Option<String>,
     pub is_snippet: bool,
@@ -67,18 +72,12 @@ impl CompletionCandidate {
     /// by `sortText` cannot reorder what knav already ranked.
     pub fn sort_key(&self) -> String {
         let lower = self.label.to_lowercase();
-        // Decompose the composite `match_rank * 10 + tier` so the named-argument tie-break
-        // (see `CandidateCollector::finish`) is mirrored exactly.
-        let rank = self.sort_priority / 10;
-        let tier = self.sort_priority % 10;
-        let named_group = u8::from(!self.is_named_arg());
+        // `finish` assigns the final rank to `sort_priority`, so the first component alone
+        // reproduces the server order; the remaining fields keep the key total for
+        // hand-built candidates that never went through the collector.
         format!(
-            "{:02}{}{:02}{}{}{:05}{}{}",
-            rank,
-            named_group,
-            tier,
-            u8::from(self.auto_import.is_some()),
-            u8::from(self.is_deprecated),
+            "{:03}{:05}{}{}",
+            self.sort_priority,
             self.label.len(),
             lower,
             self.label
@@ -248,6 +247,7 @@ pub fn complete_at(
     let full_query = identifier_around(source_text, cursor_byte);
     let mut collector = CandidateCollector::new(MAX_COMPLETION_ITEMS, active_query, full_query);
     collector.set_named_arg_slot(in_named_arg_name_slot(source_text, cursor_byte));
+    collector.set_cursor_file(&file.summary, cursor_byte);
 
     match ctx {
         CursorContext::Import { typed_path } => {
@@ -361,7 +361,11 @@ pub fn complete_at(
         }
     }
 
-    collector.finish()
+    collector.finish_with(|label| {
+        idx.ident_to_files
+            .get(label)
+            .map_or(0, |files| files.len() as u32)
+    })
 }
 
 struct CandidateCollector {
@@ -379,6 +383,11 @@ struct CandidateCollector {
     /// named-argument parameters outrank everything else in their match bucket. In an
     /// expression position (`callee(session)`) a same-named local must stay first.
     named_arg_slot: bool,
+    /// Identifiers already used in the file before the cursor, built once per request.
+    file_names: FxHashSet<String>,
+    /// Slots kept free while collecting members so a later extension pass still fits under
+    /// the raw cap (`expr.` on a type with hundreds of members).
+    reserved: usize,
     items: Vec<CompletionCandidate>,
 }
 
@@ -394,6 +403,8 @@ impl CandidateCollector {
             seen: FxHashMap::default(),
             in_scope: FxHashSet::default(),
             named_arg_slot: false,
+            file_names: FxHashSet::default(),
+            reserved: 0,
             items: Vec::new(),
         }
     }
@@ -402,10 +413,31 @@ impl CandidateCollector {
         self.named_arg_slot = in_slot;
     }
 
+    /// Snapshot the identifiers used before the cursor exactly once per request, so ranking
+    /// a candidate is an O(1) set lookup instead of a scan of the file's occurrences.
+    fn set_cursor_file(&mut self, summary: &ParsedFileSummary, cursor_byte: u32) {
+        self.file_names = summary
+            .occurrences
+            .iter()
+            .filter(|occ| occ.span.start_byte < cursor_byte)
+            .map(|occ| occ.name.as_str().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+    }
+
+    /// Keep `n` raw-cap slots free for extensions collected after the type members.
+    fn reserve_for_extensions(&mut self, n: usize) {
+        self.reserved = self.reserved.max(n);
+    }
+
+    fn release_reserved(&mut self) {
+        self.reserved = 0;
+    }
+
     /// True once the raw candidate cap is reached; callers that would have to format a
     /// candidate first should check this before doing the work.
     fn is_full(&self) -> bool {
-        self.items.len() >= self.max_items * 3
+        self.items.len().saturating_add(self.reserved) >= self.max_items * 3
     }
 
     fn push(&mut self, item: CompletionCandidate) {
@@ -446,7 +478,17 @@ impl CandidateCollector {
         self.items.push(item);
     }
 
-    fn finish(mut self) -> CompletionResult {
+    fn finish(self) -> CompletionResult {
+        self.finish_with(|_| 0)
+    }
+
+    /// Finish ranking with an O(1) popularity lookup (`ident_to_files` posting-list length).
+    /// Tests and callers without a workspace index pass [`Self::finish`], which disables the
+    /// popularity tie-break and preserves the historical order exactly.
+    fn finish_with<F>(mut self, popularity: F) -> CompletionResult
+    where
+        F: Fn(&str) -> u32,
+    {
         for item in &mut self.items {
             let clean_label = item.label.trim_end_matches(" =");
             let mut match_rank =
@@ -460,8 +502,7 @@ impl CandidateCollector {
             // Match quality is the primary bucket, scope tier only breaks ties inside it:
             // rank 0 (exact) < 1 (case-sensitive prefix) < 2 (case-insensitive prefix)
             // < 3 (camelCase) < 4 (substring). Encoding as `rank * 10 + tier` keeps the
-            // composite in the `u8` `sort_priority` (max 45) so the LSP `sortText` mirrors
-            // the in-process order exactly.
+            // composite in the `u8` `sort_priority` (max 45) while sorting.
             // A named-argument parameter is only "the obvious next token" in an argument-name
             // slot. In an expression position (`callee(session)`) it must not outrank the
             // same-named local, so sink it one match bucket there.
@@ -472,28 +513,109 @@ impl CandidateCollector {
                 .saturating_mul(10)
                 .saturating_add(item.sort_priority.min(9));
         }
-        self.items.sort_by(|a, b| {
-            let (a_rank, a_tier) = (a.sort_priority / 10, a.sort_priority % 10);
-            let (b_rank, b_tier) = (b.sort_priority / 10, b.sort_priority % 10);
+        // Resolve the request-local relevance signals once per candidate, never inside the
+        // comparator: `file_names` is a set built from the file's occurrences and
+        // `popularity` is an O(1) posting-list lookup.
+        struct Ranked {
+            item: CompletionCandidate,
+            in_file: bool,
+            popularity: u32,
+        }
+        let file_names = &self.file_names;
+        // A popularity signal is meaningless for `expr.|` (every candidate matches equally)
+        // and actively promotes ubiquitous boilerplate like `toString` over the member the
+        // user actually meant. Keep the historical empty-prefix order instead.
+        let use_popularity = !self.query.is_empty();
+        let items = std::mem::take(&mut self.items);
+        let mut ranked: Vec<Ranked> = items
+            .into_iter()
+            .map(|item| {
+                let clean_label = item.label.trim_end_matches(" =");
+                Ranked {
+                    in_file: file_names.contains(clean_label),
+                    popularity: if use_popularity {
+                        popularity(clean_label)
+                    } else {
+                        0
+                    },
+                    item,
+                }
+            })
+            .collect();
+        ranked.sort_by(|a, b| {
+            let (a_item, b_item) = (&a.item, &b.item);
+            let (a_rank, a_tier) = (a_item.sort_priority / 10, a_item.sort_priority % 10);
+            let (b_rank, b_tier) = (b_item.sort_priority / 10, b_item.sort_priority % 10);
             a_rank
                 .cmp(&b_rank)
                 // Inside a match bucket a named-argument parameter beats everything else,
                 // including an in-scope local with the very same name (`onClick =` over the
                 // enclosing function's own `onClick`), then declaration order is preserved.
-                .then_with(|| b.is_named_arg().cmp(&a.is_named_arg()))
+                .then_with(|| b_item.is_named_arg().cmp(&a_item.is_named_arg()))
                 .then_with(|| a_tier.cmp(&b_tier))
                 // A candidate already in scope is closer than one that needs an import.
-                .then_with(|| a.auto_import.is_some().cmp(&b.auto_import.is_some()))
+                .then_with(|| {
+                    a_item
+                        .auto_import
+                        .is_some()
+                        .cmp(&b_item.auto_import.is_some())
+                })
                 // Deprecated variants lose to their replacement when they match equally.
-                .then_with(|| a.is_deprecated.cmp(&b.is_deprecated))
+                .then_with(|| a_item.is_deprecated.cmp(&b_item.is_deprecated))
+                // A name already used in this file is the likelier next token than an
+                // equally-matching sibling (`onNodeWithText` over `onNodeWithTag`).
+                .then_with(|| b.in_file.cmp(&a.in_file))
                 // Shorter names are the closer prefix match (`String` over `Strictfp`).
-                .then_with(|| a.label.len().cmp(&b.label.len()))
-                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
-                .then_with(|| a.label.cmp(&b.label))
+                .then_with(|| a_item.label.len().cmp(&b_item.label.len()))
+                .then_with(|| {
+                    a_item
+                        .label
+                        .to_lowercase()
+                        .cmp(&b_item.label.to_lowercase())
+                })
+                .then_with(|| a_item.label.cmp(&b_item.label))
         });
-        if self.items.len() > self.max_items {
-            self.items.truncate(self.max_items);
+        // Evict past the page size with the stable signals only, then let popularity reorder
+        // what survived. A popularity-only reorder can never push a candidate out of the
+        // result (which would turn a present completion into an `any` miss).
+        if ranked.len() > self.max_items {
+            ranked.truncate(self.max_items);
             self.is_incomplete = true;
+        }
+        if use_popularity {
+            ranked.sort_by(|a, b| {
+                let (a_item, b_item) = (&a.item, &b.item);
+                let (a_rank, a_tier) = (a_item.sort_priority / 10, a_item.sort_priority % 10);
+                let (b_rank, b_tier) = (b_item.sort_priority / 10, b_item.sort_priority % 10);
+                a_rank
+                    .cmp(&b_rank)
+                    .then_with(|| b_item.is_named_arg().cmp(&a_item.is_named_arg()))
+                    .then_with(|| a_tier.cmp(&b_tier))
+                    .then_with(|| {
+                        a_item
+                            .auto_import
+                            .is_some()
+                            .cmp(&b_item.auto_import.is_some())
+                    })
+                    .then_with(|| a_item.is_deprecated.cmp(&b_item.is_deprecated))
+                    .then_with(|| b.in_file.cmp(&a.in_file))
+                    // A workspace-popular name beats a rarer one (`assertThat` over `assert`).
+                    .then_with(|| b.popularity.cmp(&a.popularity))
+                    .then_with(|| a_item.label.len().cmp(&b_item.label.len()))
+                    .then_with(|| {
+                        a_item
+                            .label
+                            .to_lowercase()
+                            .cmp(&b_item.label.to_lowercase())
+                    })
+                    .then_with(|| a_item.label.cmp(&b_item.label))
+            });
+        }
+        self.items = ranked.into_iter().map(|r| r.item).collect();
+        // Publish the final rank so `sort_key` (the LSP `sortText`) mirrors this order exactly.
+        for (rank, item) in self.items.iter_mut().enumerate() {
+            debug_assert!(rank <= u8::MAX as usize);
+            item.sort_priority = rank.min(u8::MAX as usize) as u8;
         }
         CompletionResult {
             is_incomplete: self.is_incomplete,
@@ -3170,6 +3292,11 @@ fn complete_member(
     let file = idx.file(file_id);
     let is_kotlin = file.summary.language == SourceLanguage::Kotlin;
     let prefix_lower = prefix.to_lowercase();
+    // `expr.` with no prefix floods the raw cap with members before extensions are even
+    // collected. Keep one page free so `padding`-style extensions are never truncated away.
+    if prefix.is_empty() {
+        out.reserve_for_extensions(out.max_items);
+    }
     // Expected type of the enclosing initializer/call argument, used to rank members by return
     // type (`val x: Foo = factory.` promotes `makeFoo(): Foo`).
     let expected = infer_expected_type_at_cursor(
@@ -3968,6 +4095,14 @@ fn push_binary_members(
         if hide_jvm_object_members && !matches!(&*m.name, "equals" | "hashCode" | "toString") {
             continue;
         }
+        // On an empty prefix the universal `Any`/`Object` surface is boilerplate: keep only
+        // the three members every Kotlin/Java type really exposes, so real extensions fit.
+        if prefix_lower.is_empty()
+            && matches!(fqn, "kotlin.Any" | "java.lang.Object")
+            && !matches!(&*m.name, "equals" | "hashCode" | "toString")
+        {
+            continue;
+        }
         // On a qualifier rooted at an `object`/`companion object`, inherited instance members
         // stay accessible (mirrors `root_allows_instance_members` in the resolver).
         if static_only && !root_is_object && !is_obj_or_comp && !m.is_static() {
@@ -4020,6 +4155,8 @@ fn collect_extensions_for_type(
     if file.summary.language != SourceLanguage::Kotlin {
         return;
     }
+    // Members were collected under a reservation: extensions may now use the whole raw cap.
+    out.release_reserved();
     let recv_names = collect_receiver_simple_names(idx, file_id, enclosing, recv_type);
 
     // 1. Compose / binary dispatch-scoped member extensions (`RowScope.weight`, `BoxScope.align`, etc.)
@@ -7696,6 +7833,48 @@ mod ranking_tests {
         by_key.sort_by_cached_key(|i| i.sort_key());
         let key_labels: Vec<String> = by_key.iter().map(|i| i.label.clone()).collect();
         assert_eq!(labels, key_labels);
+    }
+
+    #[test]
+    fn in_file_usage_outranks_an_alphabetical_sibling() {
+        let mut c = CandidateCollector::new(100, "onNode".to_string(), None);
+        c.file_names.insert("onNodeWithText".to_string());
+        c.push(cand("onNodeWithTag", 1, false, false));
+        c.push(cand("onNodeWithText", 1, false, false));
+        let labels: Vec<String> = c.finish().items.into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["onNodeWithText", "onNodeWithTag"]);
+    }
+
+    #[test]
+    fn popularity_outranks_an_alphabetical_sibling() {
+        let mut c = CandidateCollector::new(100, "onNode".to_string(), None);
+        c.push(cand("onNodeWithTag", 1, false, false));
+        c.push(cand("onNodeWithText", 1, false, false));
+        let labels: Vec<String> = c
+            .finish_with(|label| if label == "onNodeWithText" { 7 } else { 1 })
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(labels, ["onNodeWithText", "onNodeWithTag"]);
+    }
+
+    #[test]
+    fn reserved_slots_survive_a_member_flood_for_extensions() {
+        // Raw cap is `max_items * 3` = 3. One slot is reserved for the extension pass.
+        let mut c = CandidateCollector::new(1, String::new(), None);
+        c.reserve_for_extensions(1);
+        c.push(cand("m0", 0, false, false));
+        c.push(cand("m1", 0, false, false));
+        assert!(
+            c.is_full(),
+            "members must stop before consuming the reserve"
+        );
+        c.push(cand("m2", 0, false, false));
+        assert_eq!(c.items.len(), 2);
+        c.release_reserved();
+        c.push(cand("padding", 2, false, false));
+        assert_eq!(c.items.len(), 3);
     }
 
     #[test]
