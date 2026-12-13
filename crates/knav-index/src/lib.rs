@@ -1329,6 +1329,8 @@ impl WorkspaceIndex {
                 let real_res = files.iter().any(|f| {
                     f.module_id == m.id
                         && f.is_generated
+                        && !f.is_deleted
+                        && !f.is_external
                         && f.path.file_name().map_or(false, |n| n == "Res.kt")
                 });
                 let res_fqn = format!("{pkg}.Res");
@@ -1457,7 +1459,9 @@ impl WorkspaceIndex {
                 // Generated binding stems for THIS module (partial AGP output must only suppress itself).
                 let generated_stems: FxHashSet<String> = files
                     .iter()
-                    .filter(|f| f.module_id == m.id && f.is_generated)
+                    .filter(|f| {
+                        f.module_id == m.id && f.is_generated && !f.is_deleted && !f.is_external
+                    })
                     .filter_map(|f| {
                         f.path
                             .file_stem()
@@ -2609,10 +2613,14 @@ impl WorkspaceIndex {
         let mut candidates: Vec<(DeclId, bool)> = Vec::new();
         for owner_did in self.qualified_owner_decls(owner) {
             for &member_did in self.members_of(owner_did) {
-                candidates.push((member_did, false));
+                if self.is_workspace_symbol(member_did) {
+                    candidates.push((member_did, false));
+                }
                 if self.decl(member_did).kind == DeclKind::CompanionObject {
                     for &companion_member in self.members_of(member_did) {
-                        candidates.push((companion_member, false));
+                        if self.is_workspace_symbol(companion_member) {
+                            candidates.push((companion_member, false));
+                        }
                     }
                 }
             }
@@ -2627,7 +2635,9 @@ impl WorkspaceIndex {
                     continue;
                 }
                 for &did in dids {
-                    candidates.push((did, exact));
+                    if self.is_workspace_symbol(did) {
+                        candidates.push((did, exact));
+                    }
                 }
             }
         }
@@ -2651,6 +2661,12 @@ impl WorkspaceIndex {
         drain_symbol_heap(heap)
     }
 
+    /// Whether `did` is surfaced by `workspace/symbol`: workspace (not generated/external/
+    /// tombstoned) files only, and never companion or anonymous objects (#475).
+    fn is_workspace_symbol(&self, did: DeclId) -> bool {
+        indexes_workspace_symbols(self.file(did.file)) && is_symbol_search_decl(self.decl(did))
+    }
+
     /// Owner declarations for a qualified query, deduplicated and sorted for determinism.
     fn qualified_owner_decls(&self, owner: &str) -> Vec<DeclId> {
         let owner_lower = owner.to_ascii_lowercase();
@@ -2659,18 +2675,16 @@ impl WorkspaceIndex {
             owners.extend_from_slice(ds);
         }
         if !owner.contains('.') {
-            let mut names = self
-                .name_to_decls
-                .get(owner)
-                .or_else(|| self.name_to_decls.get(owner_lower.as_str()));
-            if names.is_none() {
-                names = self
-                    .name_to_decls
-                    .iter()
-                    .find(|(name, _)| name.eq_ignore_ascii_case(owner))
-                    .map(|(_, ds)| ds);
-            }
-            for &did in names.into_iter().flatten() {
+            // `completion_index.names` is keyed by the lowercased simple name, so it unions
+            // every `Foo`/`FOO` bucket deterministically instead of returning whichever
+            // `FxHashMap` entry happens to iterate first (#475).
+            for &did in self
+                .completion_index
+                .names
+                .get(owner_lower.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+            {
                 if self.decl(did).kind.is_type() {
                     owners.push(did);
                 }
@@ -4209,6 +4223,120 @@ mod tests {
             index
                 .search_symbols("WorkspaceIndex.missing", 10)
                 .is_empty()
+        );
+    }
+
+    /// #475: a qualified query must apply the same generated/external and companion filters
+    /// as the plain symbol index, including the FQN-suffix fallback.
+    #[test]
+    fn qualified_workspace_symbol_search_respects_generated_and_companion_filters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        let generated = root.join("build/generated/ksp/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&generated).unwrap();
+        fs::write(
+            src.join("A.kt"),
+            "package com.example\n\
+             class Owner {\n\
+                 companion object { fun create() {} }\n\
+                 fun build() {}\n\
+             }\n",
+        )
+        .unwrap();
+        fs::write(
+            generated.join("G.kt"),
+            "package com.example.generated\nclass Generated { fun build() {} }\n",
+        )
+        .unwrap();
+
+        let mut model = single_module_model(&root, &src);
+        model.modules[0].source_sets[0].generated_dirs = vec![generated.clone()];
+        let index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let generated_fid = index
+            .file_id_for_path(&generated.join("G.kt"))
+            .expect("generated file is indexed");
+        assert!(index.file(generated_fid).is_generated);
+        assert!(
+            index
+                .search_symbols("Generated", 10)
+                .iter()
+                .all(|(d, _)| d.file != generated_fid),
+            "the plain query already hides generated declarations"
+        );
+        let leaked = |index: &WorkspaceIndex, query: &str| -> Vec<String> {
+            index
+                .search_symbols(query, 10)
+                .iter()
+                .map(|(d, _)| index.decl(*d).fqn.clone())
+                .collect()
+        };
+        assert!(
+            leaked(&index, "Generated.build").is_empty(),
+            "qualified queries must not bypass the generated filter: {:?}",
+            leaked(&index, "Generated.build")
+        );
+        assert!(
+            leaked(&index, "com.example.generated.Generated.build").is_empty(),
+            "the FQN fallback must not resurrect generated declarations"
+        );
+        assert!(
+            leaked(&index, "Owner.Companion").is_empty(),
+            "companion objects are not workspace symbols"
+        );
+        assert_eq!(leaked(&index, "Owner.build"), vec!["com.example.Owner.build"]);
+    }
+
+    /// #475: case-insensitive owner matching must search every bucket, not whichever
+    /// `FxHashMap` entry iteration visits first.
+    #[test]
+    fn qualified_owner_lookup_unions_case_insensitive_buckets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("A.kt"),
+            "package com.example\nclass Foo { fun build() {} }\n",
+        )
+        .unwrap();
+        fs::write(
+            src.join("B.kt"),
+            "package com.example\nclass FOO { fun build() {} }\n",
+        )
+        .unwrap();
+
+        let model = single_module_model(&root, &src);
+        let index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let mut fqns: Vec<String> = index
+            .search_symbols("foo.build", 10)
+            .iter()
+            .map(|(d, _)| index.decl(*d).fqn.clone())
+            .collect();
+        fqns.sort();
+        assert_eq!(
+            fqns,
+            vec!["com.example.FOO.build", "com.example.Foo.build"],
+            "every case-insensitive owner bucket must be searched"
         );
     }
 
@@ -6413,6 +6541,93 @@ mod tests {
                 .collect()
         };
         assert_eq!(synthesized_fqns(&index), synthesized_fqns(&fresh));
+    }
+
+    /// #475: a deleted generated file is a tombstone, not evidence that the generator still
+    /// owns the symbol: it must stop suppressing Compose/ViewBinding synthesis.
+    #[test]
+    fn deleted_generated_files_do_not_suppress_synthesis() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        let compose = root.join("src/commonMain/composeResources");
+        let generated = root.join("build/generated/res");
+        let layouts = root.join("src/main/res/layout");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(compose.join("values")).unwrap();
+        fs::create_dir_all(&generated).unwrap();
+        fs::create_dir_all(&layouts).unwrap();
+        fs::write(
+            compose.join("values/strings.xml"),
+            r#"<resources><string name="app_name">App</string></resources>"#,
+        )
+        .unwrap();
+        fs::write(
+            layouts.join("activity_main.xml"),
+            r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <TextView android:id="@+id/title" />
+</LinearLayout>"#,
+        )
+        .unwrap();
+        let res_kt = generated.join("Res.kt");
+        fs::write(
+            &res_kt,
+            "package com.example.shared.resources\nobject Res\n",
+        )
+        .unwrap();
+        let binding_kt = generated.join("ActivityMainBinding.kt");
+        fs::write(
+            &binding_kt,
+            "package com.example.databinding\nclass ActivityMainBinding\n",
+        )
+        .unwrap();
+
+        let mut model = single_module_model(&root, &src);
+        model.modules[0].compose_resources_package =
+            Some("com.example.shared.resources".to_string());
+        model.modules[0].compose_resources_dirs = vec![compose];
+        model.modules[0].view_binding = true;
+        model.modules[0].source_sets[0].generated_dirs = vec![generated];
+        model.modules[0].source_sets[0].resource_dirs = vec![root.join("src/main/res")];
+        let mut index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let res_present = |index: &WorkspaceIndex| {
+            index
+                .binary
+                .lookup_fqn("com.example.shared.resources.Res.string")
+                .is_some_and(|c| c.members.iter().any(|m| &*m.name == "app_name"))
+        };
+        let binding_present = |index: &WorkspaceIndex| {
+            index
+                .binary
+                .lookup_fqn("com.example.databinding.ActivityMainBinding")
+                .is_some()
+        };
+        assert!(!res_present(&index), "the generated Res.kt suppresses synthesis");
+        assert!(
+            !binding_present(&index),
+            "the generated ActivityMainBinding.kt suppresses synthesis"
+        );
+
+        index.remove_file(&res_kt);
+        index.remove_file(&binding_kt);
+        index.refresh_android_synthesis();
+        assert!(
+            res_present(&index),
+            "a tombstoned Res.kt must not suppress Compose synthesis"
+        );
+        assert!(
+            binding_present(&index),
+            "a tombstoned ActivityMainBinding.kt must not suppress ViewBinding synthesis"
+        );
     }
 
     /// #462: an unchanged refresh must reuse the scanned Compose entries instead of
