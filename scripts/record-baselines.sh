@@ -13,6 +13,14 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# Shared pin_repo helper (#542 / #544): never record a baseline from a floating checkout.
+source "$ROOT_DIR/scripts/lib-pin.sh"
+
+# Canonical synth250 parameters - must match run-regression.sh, otherwise the recorded
+# baseline encodes a differently-sized synthetic workspace (#542).
+SYNTH_MODULES=250
+SYNTH_EXTRA_FILES_PER_MODULE=6
+
 FORCE=""
 if [ "${1:-}" = "--force" ]; then
   FORCE="--force"
@@ -41,9 +49,20 @@ repo_dir() {
 
 for name in "${TARGETS[@]}"; do
   dir="$(repo_dir "$name")"
-  if [ ! -d "$dir" ]; then
-    echo "[skip] $name: $dir not found (run bench-corpus.sh to clone, or gen-synth)"
-    continue
+  if [ "$name" = "synth250" ]; then
+    # The synthetic workspace has no parameter marker on disk (gen-synth only writes
+    # ground_truth.json/settings.gradle.kts), so a directory generated with different
+    # parameters is indistinguishable from the canonical one: always regenerate.
+    echo ""
+    echo "=== Regenerating synth250 (--modules $SYNTH_MODULES --extra-files-per-module $SYNTH_EXTRA_FILES_PER_MODULE) ==="
+    "$KNAV" gen-synth "$dir" --modules "$SYNTH_MODULES" --extra-files-per-module "$SYNTH_EXTRA_FILES_PER_MODULE"
+  else
+    if [ ! -d "$dir" ]; then
+      echo "[skip] $name: $dir not found (run bench-corpus.sh to clone)"
+      continue
+    fi
+    # The baseline is the ratchet's memory: record it only at the pinned revision.
+    pin_repo "$name" "$dir"
   fi
   echo ""
   echo "=== Recording baseline: $name ==="

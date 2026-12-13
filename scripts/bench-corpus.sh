@@ -22,6 +22,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# Shared pin_repo helper (#542 / #544): pin, and fail loudly instead of verifying a stale tree.
+source "$ROOT_DIR/scripts/lib-pin.sh"
+
 echo "=== Building release binary ==="
 cargo build --release
 KNAV="$ROOT_DIR/target/release/knav"
@@ -70,31 +73,8 @@ repo_gate() {
 }
 
 # Ground-truth positions and recorded baselines are only valid for the pinned
-# revisions in benchmarks/corpus.lock.json. Check out the pin before benchmarking.
-pin_repo() {
-  local name="$1" dir="$2"
-  local want
-  want=$(python3 - "$ROOT_DIR/benchmarks/corpus.lock.json" "$name" <<'PY'
-import json,sys
-try:
-    d=json.load(open(sys.argv[1]))
-    print(d.get("repos",{}).get(sys.argv[2],""))
-except Exception:
-    print("")
-PY
-)
-  if [ -z "$want" ]; then
-    echo "[warn] no pin recorded for $name; using whatever is checked out"
-    return 0
-  fi
-  local have
-  have=$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)
-  if [ "$have" != "$want" ]; then
-    echo "Pinning $name to $want (was ${have:-none})..."
-    git -C "$dir" fetch --depth 1 origin "$want" >/dev/null 2>&1 || true
-    git -C "$dir" checkout -q "$want" 2>/dev/null || git -C "$dir" checkout -q FETCH_HEAD
-  fi
-}
+# revisions in benchmarks/corpus.lock.json. Check out the pin before benchmarking
+# (pin_repo lives in scripts/lib-pin.sh and fails loudly on an unattainable pin).
 
 for name in "${TARGETS[@]}"; do
   url="$(repo_url "$name")"

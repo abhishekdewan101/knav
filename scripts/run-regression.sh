@@ -4,6 +4,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# Shared pin_repo helper (#542 / #544): pin, and fail loudly instead of verifying a stale tree.
+source "$ROOT_DIR/scripts/lib-pin.sh"
+
 echo "=== [1/5] Running unit & E2E LSP tests ==="
 cargo test --workspace
 
@@ -22,30 +25,6 @@ if [ ! -d "$NIA_DIR/.git" ]; then
 fi
 # The ground-truth line numbers and the recorded baseline are only valid at the pinned
 # revision: never verify whatever floating HEAD the clone happens to be on.
-pin_repo() {
-  local name="$1" dir="$2"
-  local want
-  want=$(python3 - "$ROOT_DIR/benchmarks/corpus.lock.json" "$name" <<'PY'
-import json,sys
-try:
-    d=json.load(open(sys.argv[1]))
-    print(d.get("repos",{}).get(sys.argv[2],""))
-except Exception:
-    print("")
-PY
-)
-  if [ -z "$want" ]; then
-    echo "[warn] no pin recorded for $name; using whatever is checked out"
-    return 0
-  fi
-  local have
-  have=$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)
-  if [ "$have" != "$want" ]; then
-    echo "Pinning $name to $want (was ${have:-none})..."
-    git -C "$dir" fetch --depth 1 origin "$want" >/dev/null 2>&1 || true
-    git -C "$dir" checkout -q "$want" 2>/dev/null || git -C "$dir" checkout -q FETCH_HEAD
-  fi
-}
 pin_repo nowinandroid "$NIA_DIR"
 "$KNAV" verify "$NIA_DIR" "$ROOT_DIR/benchmarks/nowinandroid_ground_truth.json"
 if [ -f "$ROOT_DIR/benchmarks/baseline/nowinandroid.json" ]; then
