@@ -1,6 +1,9 @@
 # AGENTS.md — Engineering Guide for Future Agents & Contributors
 
-This document is the authoritative onboarding, invariants, and handoff guide for any AI coding agent or human contributor working on **`knav`**. Read this end-to-end before modifying code.
+This document is the authoritative onboarding, invariants, and handoff guide for any AI coding agent or human contributor working on **`knav`**. Read this end-to-end before modifying code, alongside:
+- [`docs/HANDOFF_LOOP.md`](docs/HANDOFF_LOOP.md) — Current iteration state, traps, and **mandatory Pi / `subq-savant` (`thinking: high`) swarm policy**.
+- [`docs/SWARM_WORK_QUEUE.md`](docs/SWARM_WORK_QUEUE.md) — Pre-sliced, file-locked atomic Work Packages (`WP-*`) for `#482`–`#493` across cheaper worker swarms and `subq-savant (high)`.
+- [`docs/AUTONOMOUS_AUDIT_PLAYBOOK.md`](docs/AUTONOMOUS_AUDIT_PLAYBOOK.md) — Mechanical 7-lens Staff audit methodology for recurring gap & Kotlin/Android ecosystem trend discovery.
 
 ---
 
@@ -108,10 +111,10 @@ knav-cli  ──► knav-lsp ──► knav-resolve ──► knav-index ──�
 - **O(1) ASCII fast-path:** When `!ParsedFileSummary.has_non_ascii`, `lsp_pos_to_utf8` and `span_to_lsp_range` return in O(1) with zero disk reads. For non-ASCII files, batch handlers cache `utf16::LineIndex` per file per request.
 - **Interner ownership (`Symbol` / `QualifierChain`, #212):** the interner is process-global and file-refcounted. `retain_summary_symbols` runs exactly once when a summary enters a `WorkspaceIndex`; `release_summary_symbols` runs exactly once when it is re-parsed, removed, or the index is dropped. Keep an `InternGuard` alive across every parse/deserialize → retain pair so a slot cannot be recycled before its summary registers. Slots are recycled at zero, so never hold a `Symbol`/`QualifierChain` handle across an index mutation or rebuild: `as_str`/`as_slice` are bounds-checked and return `""`/`&[]` once a handle has been recycled.
 - **Disk cache versioning (MANDATORY on schema/extractor changes):**
-  - Bump **`WORKSPACE_CACHE_VERSION`** (currently **`42`**) in `crates/knav-index/src/lib.rs` whenever ANY serialized struct in `knav-syntax::model` OR the syntax extraction output changes. `load_file_cache` reads the version header BEFORE decoding any entry (a rejected cache must never intern symbols) and also rejects trailing bytes (`postcard::take_from_bytes`), so a layout mismatch can never silently decode (#223).
+  - Bump **`WORKSPACE_CACHE_VERSION`** (currently **`45`**) in `crates/knav-index/src/lib.rs` whenever ANY serialized struct in `knav-syntax::model` OR the syntax extraction output changes. `load_file_cache` reads the version header BEFORE decoding any entry (a rejected cache must never intern symbols) and also rejects trailing bytes (`postcard::take_from_bytes`), so a layout mismatch can never silently decode (#223).
   - Source cache validation trusts the cached stat stamp `(size, mtime, ctime, inode)` only when the platform provides ctime/inode AND the timestamps are sub-second. On coarse-timestamp filesystems a same-size rewrite inside one tick is invisible to the stamp, so validation falls back to the content hash; summaries decoded but not reused (changed/deleted files, trailing-byte rejection) release their interned symbols. Never re-introduce a full-file hash on the trusted warm path (#142, #221).
-  - Bump **`ANDROID_RES_CACHE_VERSION`** (currently **`5`**) in `crates/knav-index/src/lib.rs` whenever `ResourceEntry` / `ResourceReference`, the `.knav/cache/android_res.bin` manifest layout, or the set of indexed resources changes. The cached Android resource index is reused only when the `(path, module, namespace, stat stamp, content hash when the stamp is untrusted)` manifest of every `res/**` file and adjacent `AndroidManifest.xml` is unchanged.
-  - Bump **`CACHE_FORMAT_VERSION`** (currently **`30`**) in `crates/knav-binary/src/lib.rs` whenever ANY serialized struct in `knav-binary` OR bytecode/metadata decoding changes.
+  - Bump **`ANDROID_RES_CACHE_VERSION`** (currently **`9`**) in `crates/knav-index/src/lib.rs` whenever `ResourceEntry` / `ResourceReference`, the `.knav/cache/android_res.bin` manifest layout, or the set of indexed resources changes. The cached Android resource index is reused only when the `(path, module, namespace, stat stamp, content hash when the stamp is untrusted)` manifest of every `res/**` file and adjacent `AndroidManifest.xml` is unchanged.
+  - Bump **`CACHE_FORMAT_VERSION`** (currently **`38`**) in `crates/knav-binary/src/lib.rs` whenever ANY serialized struct in `knav-binary` OR bytecode/metadata decoding changes.
 
 ---
 
@@ -174,7 +177,7 @@ Double-check field numbers against official `org.jetbrains.kotlin.metadata` (`me
 5. **Android XML resource rename & Gradle KTS semantic tokens:**
    - `R.*` navigation, hover, and `findReferences` work today; `can_rename_at` intentionally defers XML resource rename until safe cross-XML/Kotlin/Java rename edits are added.
 6. **klib / KMP metadata:** `knav-binary` indexes JVM `.class`/`.jar`/`.aar` bytecode only, not Kotlin/Native or klib metadata. KMP projects are supported through their JVM artifacts; klib-only dependencies are a known limitation (decided 2026-12-11) and klib-heavy corpus repos are not added until it is lifted.
-7. **Build systems:** Gradle (Kotlin & Groovy DSL) static discovery is supported; Bazel support is planned. Maven project discovery is out of scope (Bazel only, decided 2026-12-11). `pom.xml` files are still parsed for *artifact* metadata in `sdk.rs`.
+7. **Build systems:** Gradle (Kotlin & Groovy DSL, `gradle_static.rs`) and Bazel (`bazel_static.rs`) static discovery are supported. Maven project discovery is out of scope (decided 2026-12-11). `pom.xml` files are still parsed for *artifact* metadata in `sdk.rs`.
 
 ---
 

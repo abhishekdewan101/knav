@@ -1,7 +1,8 @@
 # Improvement Loop
 
 This document is the durable memory of the ongoing improvement loop. If you are an agent
-picking this up (possibly after a context loss), read this file first, then `AGENTS.md`,
+picking this up (possibly after a context loss), read [`docs/HANDOFF_LOOP.md`](./HANDOFF_LOOP.md) first,
+then `AGENTS.md`, [`docs/SWARM_WORK_QUEUE.md`](./SWARM_WORK_QUEUE.md), [`docs/AUTONOMOUS_AUDIT_PLAYBOOK.md`](./AUTONOMOUS_AUDIT_PLAYBOOK.md),
 `benchmarks/README.md` and `docs/HANDOFF.md`.
 
 ## Mission
@@ -16,10 +17,11 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
    packages per wave - the user was rate-limited before, so waves are mandatory).
 2. **Branch**: `git checkout main && git checkout -b improvements-vN` (N increments per
    iteration that is not already on a branch).
-3. **Fix wave**: launch at most 4 subagents in one message, each with
-   `isolation: "worktree"`, its own branch `fix/vN-<issue>-<slug>`, and a self-contained
-   prompt (reproduce first -> fix -> regression test -> `cargo test -p <crate>` ->
-   commit). Never two agents on the same files; cluster issues by file.
+3. **Fix wave**: launch at most 4 subagents in one message from [`docs/SWARM_WORK_QUEUE.md`](./SWARM_WORK_QUEUE.md), each with
+   `isolation: "worktree"`, its own branch `fix/vN-<wp>-<slug>`, disjoint **Exclusive File Locks**, and a self-contained
+   prompt (reproduce with failing test first -> minimal fix -> cache bump if required -> `cargo test --workspace` ->
+   commit). **Always configure `subq-savant` on high effort (`thinking: high`)** for `[Tier: subq-savant (high)]` packages,
+   audit waves, and mandatory Red-Team review of every cheaper worker's commit before merging! Never two agents on the same files.
 4. **Merge serially**: `git rebase improvements-vN <branch>`, then
    `git checkout improvements-vN && git merge --ff-only <branch>`. Resolve conflicts
    yourself; never drop a regression test. Verify every agent's claimed commit with
@@ -40,21 +42,16 @@ number. One loop iteration = one wave of fixes merged to `main` with the gate re
    progress graph; `--check` exits non-zero when stale), update the Work Queue, then start
    the next iteration.
 
-## Work Queue (priority order)
+## Work Queue (priority order — active post-Iteration 65)
 
-1. Re-record baselines after the `improvements-v3` gains (completion top1 57.75 -> 76.75
-   on NowInAndroid, calls +0.22, synth I1 60/60) - DONE in iteration 1.
-2. References completeness (the red I2s): #167 (I2 oracle lacks file identity - fix the
-   measurement first), #165 (NowInAndroid `Synchronizer` `this@Label` at
-   SyncUtilities.kt:35), constructor-property references (synth250 I2 27/60), arrow
-   `Either` refs (I2 48/60, hit cap).
-2. Members bucket (the bottleneck almost everywhere: circuit 73.8, arrow 70.2,
-   sqldelight 65.3, nowinandroid 79.3 vs target 90): #171, #172, #175, #161, #104-#106.
-3. Types bucket: #168, #169, #170, #113, #131.
-4. Calls bucket: #149, #150, #151, #128, #130.
-5. Perf debt: #164 (arrow references p95), #219, #220.
-6. Completion quality: #155, #156, #182 (synth named_args fixture hole).
-7. Everything else in priority order from `gh issue list --state open`.
+Follow the atomic, file-locked Work Packages in [`docs/SWARM_WORK_QUEUE.md`](./SWARM_WORK_QUEUE.md) in wave order:
+1. **Wave 0 (`WP-0.1`..`WP-0.4`):** Measurement & Ratchet Integrity (`#491`, `#492`, `#493`) -> unblocks & closes `#408` and `#430`.
+2. **Wave 1 (`WP-1.1`..`WP-1.4`):** Universal Android Build Graph — `platform()` BOMs, `.module` metadata, active flavors/variants & SafeArgs (`#482`, `#483`).
+3. **Wave 2 (`WP-2.1`..`WP-2.4`):** Interactive LSP Concurrency — `$/cancelRequest`, range semantic tokens, `"ERROR"`-resilient CST & fast `CompletionIndex` edits (`#487`, `#488`).
+4. **Wave 3 (`WP-3.1`..`WP-3.4`):** Binary `FunctionN` callbacks, nested DSL scopes, multi-step generics, `{ (a, b) -> }` destructuring, Kotlin 2.1 guards & Java SAM/`@JvmOverloads`/wildcard-facade interop (`#484`, `#485`, `#486`).
+5. **Wave 4 (`WP-4.1`..`WP-4.4`):** `all_reverse_dependents` reference pruning, indexed type/extension completion, lazy `codeAction/resolve` Safe Delete & `ResolveSessionGuard` (`#489`).
+6. **Wave 5 (`WP-5.1`..`WP-5.4`):** Warm JAR cache string table (`Arc<str>`), quiescent interner GC, per-module `JarId` classpaths & live `WorkspaceModel` reload (`#490`).
+7. **Recurring Staff Audit Cadence:** Every 10 iterations (or once Waves 0–5 drain, on plateau, or on upstream Kotlin/AGP/Compose releases), run [`docs/AUTONOMOUS_AUDIT_PLAYBOOK.md`](./AUTONOMOUS_AUDIT_PLAYBOOK.md) with `subq-savant` (`thinking: high`).
 
 ## Guardrails (never violate)
 

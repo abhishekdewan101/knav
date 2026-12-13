@@ -1,7 +1,16 @@
 # Handoff: Improvement Loop (resume here)
 
-Read this first, then `AGENTS.md`, `benchmarks/README.md` and `docs/IMPROVEMENT_LOOP.md`
-(the running memory: decisions, progress log, lessons).
+Read this first, then `AGENTS.md`, `docs/SWARM_WORK_QUEUE.md`, `docs/AUTONOMOUS_AUDIT_PLAYBOOK.md`,
+`benchmarks/README.md` and `docs/IMPROVEMENT_LOOP.md` (the running memory: decisions, progress log, lessons).
+
+## Mandatory Model & Swarm Policy (Pi Orchestrator)
+
+- **Always use `subq-savant` on HIGH effort (`thinking: high` / effort: `high`)** whenever spawning subagents for:
+  1. Wave planning, triage, and adversarial Red-Team diff verification before merging any worker branch;
+  2. Complex `[Tier: subq-savant (high)]` work packages in [`docs/SWARM_WORK_QUEUE.md`](./SWARM_WORK_QUEUE.md);
+  3. Scheduled Autonomous Audit Waves per [`docs/AUTONOMOUS_AUDIT_PLAYBOOK.md`](./AUTONOMOUS_AUDIT_PLAYBOOK.md).
+- **Cheaper Worker Swarm Execution:** Delegate `[Tier: Swarm Worker]` packages from [`docs/SWARM_WORK_QUEUE.md`](./SWARM_WORK_QUEUE.md) in parallel waves (max 4 concurrent subagents, `isolation: "worktree"`, strictly disjoint **Exclusive File Locks**), and **gate every worker commit through a read-only `subq-savant` (`thinking: high`) Red-Team review** before merging into `improvements-vN`.
+- **Recurring Autonomous Audits:** Fire a full Staff Audit Wave following [`docs/AUTONOMOUS_AUDIT_PLAYBOOK.md`](./AUTONOMOUS_AUDIT_PLAYBOOK.md) every **10 fix iterations**, whenever scores plateau (`< +0.15` across 3 waves), or on new Kotlin/AGP/Compose releases.
 
 ## State at handoff (2026-12-12, after iteration 65)
 
@@ -73,8 +82,8 @@ Read this first, then `AGENTS.md`, `benchmarks/README.md` and `docs/IMPROVEMENT_
   `IdentOccurrence`) breaks struct literals in OTHER crates' tests. `cargo test --workspace`
   before the gate; fix the literals (`field: None` / `Default::default()`).
 - **Cache bumps are mandatory** for serialized-struct or extractor changes:
-  `WORKSPACE_CACHE_VERSION` (now 42), `CACHE_FORMAT_VERSION` (now 30),
-  `ANDROID_RES_CACHE_VERSION` (now 5).
+  `WORKSPACE_CACHE_VERSION` (now 45), `CACHE_FORMAT_VERSION` (now 38),
+  `ANDROID_RES_CACHE_VERSION` (now 9).
 - **Over-broad fixes are common**: merge -> ratchet fails -> revert with evidence -> narrow redo
   next wave (recent: #277/#279, #314, #283 filtering, #338 perf).
 - A correctness fix can LOWER a bucket rate (wrong bindings removed): bisect, classify, never
@@ -100,8 +109,14 @@ In `docs/IMPROVEMENT_LOOP.md` ("Decisions") and `AGENTS.md` 5.6/5.7:
 - Remaining: the dependency-resolution slice (BOM/`platform()` version fill), generated-source
   compatibility, gating new corpus repos once availability is high, klib if ever lifted.
 
-## Suggested next wave
+## Next Waves (Execute `docs/SWARM_WORK_QUEUE.md` in Order)
 
-Queue is empty: run a fresh 4-area sweep (e.g. metadata round 2, stdlib round 2, android-res
-round 3, references round 3), triage, and continue. Optionally re-record baselines first to
-lock in the recent gains.
+Do NOT run random micro-sweeps while `#482`–`#493` are open. Execute the pre-sliced, file-locked work packages in [`docs/SWARM_WORK_QUEUE.md`](./SWARM_WORK_QUEUE.md) in strict wave order:
+
+1. **Wave 0 (`WP-0.1`..`WP-0.4` — `#491`, `#492`, `#493`):** Fix completion target leakage, add `Strict` bucket scoring + persisted paired-anchor ratchets (unblocking `#430` Metro and `#408` Kotlin `indexing_suffix`), add realistic `didChange`/handler p95 & 3-point RSS telemetry, pin `nowinandroid` in `run-regression.sh`, re-record baselines, and close `#408` + `#430`.
+2. **Wave 1 (`WP-1.1`..`WP-1.4` — `#482`, `#483`):** `platform()` BOM version pinning, Gradle `.module` metadata resolver, active Android flavor/buildType isolation + `build/generated/<activeVariant>` dedup, and Navigation SafeArgs synthesis.
+3. **Wave 2 (`WP-2.1`..`WP-2.4` — `#487`, `#488`):** `$/cancelRequest` queue coalescing & progress, range-bounded `semanticTokens/range`, `"ERROR"`-resilient Kotlin CST recovery, and dirty-overlay/diffed `CompletionIndex` updates.
+4. **Wave 3 (`WP-3.1`..`WP-3.4` — `#484`, `#485`, `#486`):** Plain binary `FunctionN` callbacks, outermost-first nested binary DSL scopes, explicit context receivers, multi-step generic call chains, `{ (a, b) -> }` lambda destructuring + binary `componentN()`, Kotlin 2.1 `when` guards, and Java SAM / `@JvmOverloads` / `var` / wildcard-facade interop.
+5. **Wave 4 (`WP-4.1`..`WP-4.4` — `#489`):** `all_reverse_dependents` module-cone pruning in `find_references`, indexed type/extension completion, `codeAction` `context.only` + lazy `codeAction/resolve` Safe Delete, and request-scoped `ResolveSessionGuard` memoization.
+6. **Wave 5 (`WP-5.1`..`WP-5.4` — `#490`):** String-table warm JAR cache (`Arc<str>` sharing), quiescent `RETIRED_SYMBOLS` reclamation, per-module `JarId` classpaths, and live `WorkspaceModel` reload on watched build/catalog files.
+7. **Post-Wave 5 Audit Loop:** Trigger a fresh Staff Audit Wave via [`docs/AUTONOMOUS_AUDIT_PLAYBOOK.md`](./AUTONOMOUS_AUDIT_PLAYBOOK.md) using `subq-savant` (`thinking: high`), decompose findings into new `WP-*` cards, and repeat.
