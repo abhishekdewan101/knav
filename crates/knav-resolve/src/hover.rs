@@ -1,7 +1,7 @@
 use crate::resolve::{
-    ResolveMode, ResolvedTarget, active_smart_cast, binary_arg_type_penalty, infer_decl_type,
-    infer_local_binding_type, is_decl_visible_from, resolve_at, resolve_member_on_type,
-    resolve_occurrence_with_mode,
+    ResolveMode, ResolveSessionGuard, ResolvedTarget, active_smart_cast, binary_arg_type_penalty,
+    infer_decl_type, infer_local_binding_type, is_decl_visible_from, resolve_at,
+    resolve_member_on_type, resolve_occurrence_with_mode,
 };
 use knav_binary::{BinaryClass, BinaryClassKind};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
@@ -27,6 +27,7 @@ pub struct InlayTypeHint {
 }
 
 pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> Option<HoverInfo> {
+    let _resolve_session = ResolveSessionGuard::enter();
     let file = idx.get_file(file_id)?;
     let occ_opt = file.summary.occurrence_at(line, col).map(|(_, o)| o);
     let span = occ_opt.map(|o| o.span);
@@ -773,6 +774,7 @@ pub fn inlay_hints(
     start_line: u32,
     end_line: u32,
 ) -> Vec<InlayTypeHint> {
+    let _resolve_session = ResolveSessionGuard::enter();
     let f = idx.file(file_id);
     let decl_spans = sorted_decl_spans(&f.summary.decls);
     let mut hints = Vec::new();
@@ -819,6 +821,7 @@ pub fn inlay_hints_with_source(
     start_line: u32,
     end_line: u32,
 ) -> Vec<InlayTypeHint> {
+    let _resolve_session = ResolveSessionGuard::enter();
     let mut hints = inlay_hints(idx, file_id, start_line, end_line);
     let f = idx.file(file_id);
     let lang = f.summary.language;

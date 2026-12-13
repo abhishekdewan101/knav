@@ -1,5 +1,5 @@
 use crate::resolve::{
-    ImplicitReceiverCacheGuard, ResolveMode, ResolvedTarget, TargetIdentity,
+    ResolveMode, ResolveSessionGuard, ResolvedTarget, TargetIdentity,
     collect_receiver_simple_names, enclosing_instance_type_chain, expand_typealias, is_subtype_of, java_accessor_property_names,
     property_jvm_names, resolve_at, resolve_at_with_mode, resolve_occurrence_with_mode,
     resolve_type_target_with_mode, to_java_getter, to_java_is_getter, to_java_setter,
@@ -52,6 +52,7 @@ pub fn find_references(
     col: u32,
     include_declaration: bool,
 ) -> Vec<ReferenceLocation> {
+    let _resolve_session = ResolveSessionGuard::enter();
     let target = match resolve_at_with_mode(idx, file_id, line, col, ResolveMode::Strict) {
         Some(target) => target,
         // #252: a function-type parameter label (`(input: String) -> Unit`) has no binding,
@@ -1875,6 +1876,7 @@ pub fn find_references_for_decl(
     target_decl: DeclId,
     include_declaration: bool,
 ) -> Vec<ReferenceLocation> {
+    let _resolve_session = ResolveSessionGuard::enter();
     let mut ctx = RenameCtx::default();
     find_references_for_decl_cached(&mut ctx, idx, target_decl, include_declaration)
 }
@@ -1886,6 +1888,7 @@ pub(crate) fn find_references_for_decl_counting(
     target_decl: DeclId,
     include_declaration: bool,
 ) -> (Vec<ReferenceLocation>, usize) {
+    let _resolve_session = ResolveSessionGuard::enter();
     let mut ctx = RenameCtx::default();
     let refs = find_references_for_decl_cached(&mut ctx, idx, target_decl, include_declaration);
     (
@@ -1902,6 +1905,7 @@ pub(crate) fn find_references_for_decl_counting_strict(
     target_decl: DeclId,
     include_declaration: bool,
 ) -> (Vec<ReferenceLocation>, usize) {
+    let _resolve_session = ResolveSessionGuard::enter();
     let mut ctx = RenameCtx::default();
     let refs = find_references_for_decl_cached(&mut ctx, idx, target_decl, include_declaration);
     (
@@ -1929,7 +1933,7 @@ fn find_references_for_decl_cached(
         .par_iter()
         .flat_map(|&fid| {
             // Memoize implicit receiver scopes for every occurrence scanned in this file.
-            let _implicit_scope_cache = ImplicitReceiverCacheGuard::enter();
+            let _resolve_session = ResolveSessionGuard::enter();
             let f = idx.file(fid);
             let local_alias = local_alias_for(idx, fid, &target_fqn);
             let write_ctx = accessor.map(|is_setter| AccessorWriteCtx {
@@ -7302,7 +7306,7 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
     #[test]
     fn implicit_receiver_scope_is_memoized_per_region() {
         use crate::resolve::{
-            ImplicitReceiverCacheGuard, ResolveMode, enclosing_implicit_receiver_types,
+            ResolveSessionGuard, ResolveMode, enclosing_implicit_receiver_types,
             implicit_scope_cache_stats, reset_implicit_scope_cache_stats,
         };
         let calls: String = (0..8).map(|_| "        target()\n").collect();
@@ -7323,7 +7327,7 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
             .enclosing_decl
             .expect("call inside a declaration");
 
-        let _guard = ImplicitReceiverCacheGuard::enter();
+        let _guard = ResolveSessionGuard::enter();
         reset_implicit_scope_cache_stats();
         let first = enclosing_implicit_receiver_types(
             &idx,

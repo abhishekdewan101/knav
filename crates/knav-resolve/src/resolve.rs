@@ -31,7 +31,7 @@ fn supertype_source_reads() -> usize {
 /// A reference/completion request resolves the same enclosing lambda/context scope for every
 /// occurrence inside it. The scope set only changes where a local's scope begins or ends, so a
 /// region key made of the containing local spans identifies every distinct answer exactly. The
-/// cache is thread-local and only active between [`ImplicitReceiverCacheGuard::enter`] and its
+/// cache is thread-local and only active between [`ResolveSessionGuard::enter`] and its
 /// drop: outside a request nothing is retained (a stale entry after an edit would be a bug).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ImplicitScopeRegion {
@@ -41,40 +41,292 @@ struct ImplicitScopeRegion {
     containing_spans: Vec<(u32, u32)>,
 }
 
-thread_local! {
-    static IMPLICIT_SCOPE_CACHE: std::cell::RefCell<
-        Option<FxHashMap<ImplicitScopeRegion, Vec<TypeExpr>>>,
-    > = const { std::cell::RefCell::new(None) };
-    static IMPLICIT_SCOPE_CACHE_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+/// Key for `infer_decl_type_with_mode` memoization. `mode` is part of the key so a Strict query
+/// can never observe a Lenient answer (and vice versa). The Java call-site flag changes overload
+/// selection (Kotlin default arguments), so it is part of the key too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct DeclTypeKey {
+    decl: DeclId,
+    mode: ResolveMode,
+    java_call_site: bool,
 }
 
-/// Scopes implicit-receiver memoization to one request (or one file of a parallel reference
-/// scan). Nested guards share the outermost cache; the last drop clears it.
-pub(crate) struct ImplicitReceiverCacheGuard;
+/// Key for `infer_local_binding_type_with_mode` memoization. The byte offset identifies the
+/// binding inside the file; `enclosing` and `mode` complete the inputs that can change the answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct LocalTypeKey {
+    file: FileId,
+    byte: u32,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    java_call_site: bool,
+}
 
-impl ImplicitReceiverCacheGuard {
-    pub(crate) fn enter() -> Self {
-        IMPLICIT_SCOPE_CACHE_DEPTH.with(|d| {
-            let depth = d.get();
-            if depth == 0 {
-                IMPLICIT_SCOPE_CACHE.with(|c| *c.borrow_mut() = Some(FxHashMap::default()));
-            }
-            d.set(depth + 1);
-        });
+/// Key for `collect_binary_supertypes` memoization. Strict and Lenient resolve supertypes with
+/// different fallbacks, so the mode must be part of the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct BinarySupertypesKey {
+    decl: DeclId,
+    mode: ResolveMode,
+}
+
+/// One request's memo tables. Every value is owned (`TypeExpr` / `Vec<String>` / `Vec<TypeExpr>`),
+/// never a `Symbol`/`QualifierChain` handle, so an index mutation during the request cannot leave
+/// a recycled interner slot behind.
+#[derive(Default)]
+struct ResolveSessionCaches {
+    implicit_scopes: FxHashMap<ImplicitScopeRegion, Vec<TypeExpr>>,
+    /// The `u8` is the recursion depth the answer was computed at. A cached answer may only be
+    /// served to an equal-or-deeper query: a shallower query has more recursion budget left and
+    /// could reach a target the cached (possibly truncated) answer never saw.
+    decl_types: FxHashMap<DeclTypeKey, (u8, Option<TypeExpr>)>,
+    local_types: FxHashMap<LocalTypeKey, (u8, Option<TypeExpr>)>,
+    binary_supertypes: FxHashMap<BinarySupertypesKey, Vec<String>>,
+}
+
+thread_local! {
+    static RESOLVE_SESSION_CACHE: std::cell::RefCell<Option<ResolveSessionCaches>> =
+        const { std::cell::RefCell::new(None) };
+    static RESOLVE_SESSION_CACHE_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Non-zero while a re-entrant resolution helper (implicit/lambda receiver discovery) is on
+    /// the stack. Those helpers deliberately truncate their answers to break cycles, so an
+    /// inference computed inside them must never be memoized: it would poison later queries in
+    /// the same request with the truncated answer.
+    static RESOLUTION_REENTRANCY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+struct ResolutionReentrancyGuard;
+
+impl ResolutionReentrancyGuard {
+    fn enter() -> Self {
+        RESOLUTION_REENTRANCY.with(|c| c.set(c.get() + 1));
         Self
     }
 }
 
-impl Drop for ImplicitReceiverCacheGuard {
+impl Drop for ResolutionReentrancyGuard {
     fn drop(&mut self) {
-        IMPLICIT_SCOPE_CACHE_DEPTH.with(|d| {
+        RESOLUTION_REENTRANCY.with(|c| c.set(c.get().saturating_sub(1)));
+    }
+}
+
+fn resolution_is_reentrant() -> bool {
+    RESOLUTION_REENTRANCY.with(|c| c.get() > 0)
+}
+
+/// Scopes resolver memoization to one request (or one file of a parallel reference scan).
+/// Nested guards share the outermost cache; the last drop clears it. Panic-safe: clearing lives
+/// in `Drop`, so an unwinding request never leaks entries into the next one.
+pub(crate) struct ResolveSessionGuard {
+    active: bool,
+}
+
+impl ResolveSessionGuard {
+    pub(crate) fn enter() -> Self {
+        #[cfg(test)]
+        if SESSION_CACHE_BYPASS.with(|b| b.get()) {
+            return Self { active: false };
+        }
+        RESOLVE_SESSION_CACHE_DEPTH.with(|d| {
+            let depth = d.get();
+            if depth == 0 {
+                RESOLVE_SESSION_CACHE
+                    .with(|c| *c.borrow_mut() = Some(ResolveSessionCaches::default()));
+            }
+            d.set(depth + 1);
+        });
+        Self { active: true }
+    }
+}
+
+impl Drop for ResolveSessionGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        RESOLVE_SESSION_CACHE_DEPTH.with(|d| {
             let depth = d.get().saturating_sub(1);
             d.set(depth);
             if depth == 0 {
-                IMPLICIT_SCOPE_CACHE.with(|c| *c.borrow_mut() = None);
+                RESOLVE_SESSION_CACHE.with(|c| *c.borrow_mut() = None);
             }
         });
     }
+}
+
+// Test-only switch that makes [`ResolveSessionGuard::enter`] a no-op, so an entry point can be
+// run with and without memoization and the two results compared.
+#[cfg(test)]
+thread_local! {
+    static SESSION_CACHE_BYPASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_session_cache_bypassed<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SESSION_CACHE_BYPASS.with(|b| b.set(self.0));
+        }
+    }
+    let previous = SESSION_CACHE_BYPASS.with(|b| b.replace(true));
+    let _reset = Reset(previous);
+    f()
+}
+
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SessionCacheStats {
+    pub decl_computes: usize,
+    pub decl_hits: usize,
+    pub local_computes: usize,
+    pub local_hits: usize,
+    pub binary_computes: usize,
+    pub binary_hits: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static SESSION_CACHE_STATS: std::cell::RefCell<SessionCacheStats> =
+        const { std::cell::RefCell::new(SessionCacheStats {
+            decl_computes: 0,
+            decl_hits: 0,
+            local_computes: 0,
+            local_hits: 0,
+            binary_computes: 0,
+            binary_hits: 0,
+        }) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_session_cache_stats() {
+    SESSION_CACHE_STATS.with(|s| *s.borrow_mut() = SessionCacheStats::default());
+}
+
+#[cfg(test)]
+pub(crate) fn session_cache_stats() -> SessionCacheStats {
+    SESSION_CACHE_STATS.with(|s| *s.borrow())
+}
+
+/// Memoize one `infer_decl_type_with_mode` answer for the duration of the request.
+fn memoized_decl_type(
+    did: DeclId,
+    mode: ResolveMode,
+    depth: u8,
+    compute: impl FnOnce() -> Option<TypeExpr>,
+) -> Option<TypeExpr> {
+    if depth > 16 || resolution_is_reentrant() || has_extra_implicit_receivers() {
+        return compute();
+    }
+    let key = DeclTypeKey {
+        decl: did,
+        mode,
+        java_call_site: JAVA_CALL_SITE.with(|c| c.get()),
+    };
+    if let Some((cached_depth, cached)) = RESOLVE_SESSION_CACHE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .and_then(|m| m.decl_types.get(&key).cloned())
+    }) {
+        if depth >= cached_depth {
+            #[cfg(test)]
+            SESSION_CACHE_STATS.with(|s| s.borrow_mut().decl_hits += 1);
+            return cached;
+        }
+    }
+    let value = compute();
+    RESOLVE_SESSION_CACHE.with(|c| {
+        if let Some(m) = c.borrow_mut().as_mut() {
+            if m.decl_types
+                .get(&key)
+                .is_none_or(|(cached_depth, _)| depth < *cached_depth)
+            {
+                m.decl_types.insert(key, (depth, value.clone()));
+            }
+        }
+    });
+    #[cfg(test)]
+    SESSION_CACHE_STATS.with(|s| s.borrow_mut().decl_computes += 1);
+    value
+}
+
+/// Memoize one `infer_local_binding_type_with_mode` answer for the duration of the request.
+fn memoized_local_type(
+    file_id: FileId,
+    lb: &LocalBinding,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    depth: u8,
+    compute: impl FnOnce() -> Option<TypeExpr>,
+) -> Option<TypeExpr> {
+    if depth > 16 || resolution_is_reentrant() || has_extra_implicit_receivers() {
+        return compute();
+    }
+    let key = LocalTypeKey {
+        file: file_id,
+        byte: lb.decl_span.start_byte,
+        enclosing,
+        mode,
+        java_call_site: JAVA_CALL_SITE.with(|c| c.get()),
+    };
+    if let Some((cached_depth, cached)) = RESOLVE_SESSION_CACHE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .and_then(|m| m.local_types.get(&key).cloned())
+    }) {
+        if depth >= cached_depth {
+            #[cfg(test)]
+            SESSION_CACHE_STATS.with(|s| s.borrow_mut().local_hits += 1);
+            return cached;
+        }
+    }
+    let value = compute();
+    RESOLVE_SESSION_CACHE.with(|c| {
+        if let Some(m) = c.borrow_mut().as_mut() {
+            if m.local_types
+                .get(&key)
+                .is_none_or(|(cached_depth, _)| depth < *cached_depth)
+            {
+                m.local_types.insert(key, (depth, value.clone()));
+            }
+        }
+    });
+    #[cfg(test)]
+    SESSION_CACHE_STATS.with(|s| s.borrow_mut().local_computes += 1);
+    value
+}
+
+/// Memoize one `collect_binary_supertypes` answer for the duration of the request.
+fn memoized_binary_supertypes(
+    type_decl: DeclId,
+    mode: ResolveMode,
+    compute: impl FnOnce() -> Vec<String>,
+) -> Vec<String> {
+    if resolution_is_reentrant() || has_extra_implicit_receivers() {
+        return compute();
+    }
+    let key = BinarySupertypesKey {
+        decl: type_decl,
+        mode,
+    };
+    if let Some(cached) = RESOLVE_SESSION_CACHE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .and_then(|m| m.binary_supertypes.get(&key).cloned())
+    }) {
+        #[cfg(test)]
+        SESSION_CACHE_STATS.with(|s| s.borrow_mut().binary_hits += 1);
+        return cached;
+    }
+    let value = compute();
+    RESOLVE_SESSION_CACHE.with(|c| {
+        if let Some(m) = c.borrow_mut().as_mut() {
+            m.binary_supertypes.insert(key, value.clone());
+        }
+    });
+    #[cfg(test)]
+    SESSION_CACHE_STATS.with(|s| s.borrow_mut().binary_computes += 1);
+    value
 }
 
 #[cfg(test)]
@@ -125,7 +377,7 @@ fn implicit_scope_region(
 /// Controls whether speculative/heuristic fallbacks are permitted.
 /// - `Lenient`: used for interactive go-to-definition & hover (prefers a best-effort answer when receiver type is opaque).
 /// - `Strict`: used for `findReferences`, `callHierarchy`, and `planRename` (NEVER guesses across unrelated types!).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ResolveMode {
     Lenient,
     Strict,
@@ -5220,6 +5472,17 @@ fn infer_decl_type_with_mode(
     mode: ResolveMode,
     depth: u8,
 ) -> Option<TypeExpr> {
+    memoized_decl_type(did, mode, depth, || {
+        infer_decl_type_compute(idx, did, mode, depth)
+    })
+}
+
+fn infer_decl_type_compute(
+    idx: &WorkspaceIndex,
+    did: DeclId,
+    mode: ResolveMode,
+    depth: u8,
+) -> Option<TypeExpr> {
     if depth > 16 {
         return None;
     }
@@ -5308,67 +5571,6 @@ fn smart_cast_condition_target(
     resolve_occurrence(idx, file_id, cond)
 }
 
-/// True when `d` declares a custom getter (`val x ... get() = ...`). `DeclSummary` does not
-/// record accessors, so the declaration's own source span is inspected: a top-level `get`
-/// keyword before any top-level initializer `=`/`by` is an accessor (#404).
-fn property_has_custom_getter(
-    idx: &WorkspaceIndex,
-    file_id: FileId,
-    d: &DeclSummary,
-) -> bool {
-    let text = idx
-        .text_overlays
-        .get(&file_id)
-        .cloned()
-        .or_else(|| std::fs::read_to_string(&idx.file(file_id).path).ok());
-    let Some(text) = text else {
-        // Conservative: without source we cannot prove the getter is trivial.
-        return true;
-    };
-    let start = d.full_span.start_byte as usize;
-    let end = (d.full_span.end_byte as usize).min(text.len());
-    if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
-        return true;
-    }
-    let snippet = &text[start..end];
-    let bytes = snippet.as_bytes();
-    let mut angle = 0i32;
-    let mut paren = 0i32;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'<' => angle += 1,
-            b'>' if angle > 0 && (i == 0 || bytes[i - 1] != b'-') => angle -= 1,
-            b'(' => paren += 1,
-            b')' => paren -= 1,
-            b'=' if angle == 0 && paren == 0 => return false,
-            b'g' if angle == 0
-                && paren == 0
-                && bytes[i..].starts_with(b"get")
-                && bytes
-                    .get(i + 3)
-                    .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_')) =>
-            {
-                if snippet[i + 3..].trim_start().starts_with('(') {
-                    return true;
-                }
-            }
-            b'b' if angle == 0
-                && paren == 0
-                && bytes[i..].starts_with(b"by")
-                && bytes
-                    .get(i + 2)
-                    .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_')) =>
-            {
-                return false;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    false
-}
-
 /// Returns the active smart cast for an occurrence ONLY when it is an unqualified simple reference
 /// to the actually smart-casted local variable or property (never member accesses `holder.state`,
 /// declarations, or inner shadowing bindings declared inside the smart-cast branch).
@@ -5410,7 +5612,7 @@ pub fn active_smart_cast<'a>(
                 return None;
             }
             // Kotlin never smart casts a mutable property or one with a custom getter.
-            if d.modifiers.is_mutable || property_has_custom_getter(idx, did.file, d) {
+            if d.modifiers.is_mutable || d.modifiers.has_custom_getter {
                 return None;
             }
             // The condition must have referred to this exact symbol, not a shadowing one.
@@ -5759,6 +5961,19 @@ fn union_type_alternatives(ty: &TypeExpr) -> Option<Vec<TypeExpr>> {
 }
 
 fn infer_local_binding_type_with_mode(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    lb: &LocalBinding,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    depth: u8,
+) -> Option<TypeExpr> {
+    memoized_local_type(file_id, lb, enclosing, mode, depth, || {
+        infer_local_binding_type_compute(idx, file_id, lb, enclosing, mode, depth)
+    })
+}
+
+fn infer_local_binding_type_compute(
     idx: &WorkspaceIndex,
     file_id: FileId,
     lb: &LocalBinding,
@@ -8110,6 +8325,16 @@ fn collect_binary_supertypes(
     type_decl: DeclId,
     mode: ResolveMode,
 ) -> Vec<String> {
+    memoized_binary_supertypes(type_decl, mode, || {
+        collect_binary_supertypes_compute(idx, type_decl, mode)
+    })
+}
+
+fn collect_binary_supertypes_compute(
+    idx: &WorkspaceIndex,
+    type_decl: DeclId,
+    mode: ResolveMode,
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut has_enum = false;
     let mut visited = FxHashSet::default();
@@ -9143,6 +9368,10 @@ fn current_extra_implicit_receivers() -> Option<Vec<TypeExpr>> {
     EXTRA_IMPLICIT_RECEIVERS.with(|s| s.borrow().last().cloned())
 }
 
+fn has_extra_implicit_receivers() -> bool {
+    EXTRA_IMPLICIT_RECEIVERS.with(|s| !s.borrow().is_empty())
+}
+
 /// Canonicalize a receiver type to its workspace/binary FQN when possible so that scopes from
 /// different lexical forms (`Builder`, `probe.Builder`) deduplicate and lookup directly.
 fn normalize_receiver_type(
@@ -9207,6 +9436,7 @@ fn enclosing_lambda_receiver_types_matching(
     mode: ResolveMode,
     label_filter: Option<&str>,
 ) -> Vec<TypeExpr> {
+    let _reentrancy = ResolutionReentrancyGuard::enter();
     use std::cell::Cell;
     thread_local! {
         static IN_LAMBDA_RECEIVER_SCOPES: Cell<bool> = const { Cell::new(false) };
@@ -9590,6 +9820,7 @@ pub(crate) fn enclosing_implicit_receiver_types(
     at_byte: Option<u32>,
     mode: ResolveMode,
 ) -> Vec<TypeExpr> {
+    let _reentrancy = ResolutionReentrancyGuard::enter();
     use std::cell::Cell;
     thread_local! {
         static IN_IMPLICIT_RECEIVER_SCOPES: Cell<bool> = const { Cell::new(false) };
@@ -9613,9 +9844,11 @@ pub(crate) fn enclosing_implicit_receiver_types(
     let extra = current_extra_implicit_receivers();
     let cacheable = extra.is_none();
     if cacheable {
-        if let Some(hit) = IMPLICIT_SCOPE_CACHE
-            .with(|c| c.borrow().as_ref().and_then(|m| m.get(&region).cloned()))
-        {
+        if let Some(hit) = RESOLVE_SESSION_CACHE.with(|c| {
+            c.borrow()
+                .as_ref()
+                .and_then(|m| m.implicit_scopes.get(&region).cloned())
+        }) {
             #[cfg(test)]
             IMPLICIT_SCOPE_HITS.with(|c| c.set(c.get() + 1));
             return hit;
@@ -9651,11 +9884,11 @@ pub(crate) fn enclosing_implicit_receiver_types(
     collect_context_receiver_types(idx, file_id, from_enclosing, at_byte, mode, &mut out);
 
     if cacheable {
-        IMPLICIT_SCOPE_CACHE.with(|c| {
-            if let Some(map) = c.borrow_mut().as_mut() {
+        RESOLVE_SESSION_CACHE.with(|c| {
+            if let Some(session) = c.borrow_mut().as_mut() {
                 #[cfg(test)]
                 IMPLICIT_SCOPE_COMPUTES.with(|n| n.set(n.get() + 1));
-                map.insert(region, out.clone());
+                session.implicit_scopes.insert(region, out.clone());
             }
         });
     }
@@ -14590,6 +14823,344 @@ fun probe(xs: List<String>) {
             .unwrap();
         assert_eq!(infer_local(&idx, fid, "a").format(), "Int");
         assert_eq!(infer_local(&idx, fid, "b").format(), "String");
+    }
+
+    /// #489: the old detector scanned the declaration's source text (reading from disk when no
+    /// overlay existed). It must agree exactly with the indexed `DeclModifiers::has_custom_getter`.
+    fn textual_has_custom_getter(text: &str, d: &DeclSummary) -> bool {
+        let start = d.full_span.start_byte as usize;
+        let end = (d.full_span.end_byte as usize).min(text.len());
+        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return true;
+        }
+        let snippet = &text[start..end];
+        let bytes = snippet.as_bytes();
+        let mut angle = 0i32;
+        let mut paren = 0i32;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'<' => angle += 1,
+                b'>' if angle > 0 && (i == 0 || bytes[i - 1] != b'-') => angle -= 1,
+                b'(' => paren += 1,
+                b')' => paren -= 1,
+                b'=' if angle == 0 && paren == 0 => return false,
+                b'g' if angle == 0
+                    && paren == 0
+                    && bytes[i..].starts_with(b"get")
+                    && bytes
+                        .get(i + 3)
+                        .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_')) =>
+                {
+                    if snippet[i + 3..].trim_start().starts_with('(') {
+                        return true;
+                    }
+                }
+                b'b' if angle == 0
+                    && paren == 0
+                    && bytes[i..].starts_with(b"by")
+                    && bytes
+                        .get(i + 2)
+                        .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_')) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// #489: the indexed modifier must reproduce the old textual detector on every accessor shape.
+    #[test]
+    fn custom_getter_modifier_matches_textual_detection() {
+        let src = r#"package p
+class A {
+    val plain: String = "p"
+    val computed: String get() = "c"
+    val delegated: String by lazy { "d" }
+    var mutable: String = "m"
+    val generic: Map<String, Int> = emptyMap()
+}
+"#;
+        let parsed = knav_syntax::kotlin::parse_kotlin(src);
+        let mut checked = 0;
+        for d in &parsed.decls {
+            if d.kind != DeclKind::Property {
+                continue;
+            }
+            checked += 1;
+            assert_eq!(
+                d.modifiers.has_custom_getter,
+                textual_has_custom_getter(src, d),
+                "custom-getter detection disagreed for `{}`",
+                d.name
+            );
+        }
+        assert_eq!(checked, 5, "expected every property to be checked");
+        let computed = parsed
+            .decls
+            .iter()
+            .find(|d| d.name == "computed")
+            .expect("computed property");
+        assert!(computed.modifiers.has_custom_getter);
+    }
+
+    /// #489: smart-cast admissibility must not depend on the current disk contents. The old
+    /// implementation re-read (or cloned the overlay of) the source file at query time.
+    #[test]
+    fn custom_getter_detection_never_reads_from_disk() {
+        let rel = "app/src/main/kotlin/p/Holder.kt";
+        let original = r#"package p
+class Holder {
+    val state: String? = "x"
+    fun use() {
+        if (state != null) {
+            state.length
+        }
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[(rel, original)]);
+        let fid = idx.file_id_for_path(&tmp.path().join(rel)).unwrap();
+        let file = idx.file(fid);
+        let prop = file
+            .summary
+            .decls
+            .iter()
+            .find(|d| d.name == "state")
+            .expect("state property");
+        assert!(!prop.modifiers.has_custom_getter);
+        assert!(!textual_has_custom_getter(original, prop));
+        let sc = file
+            .summary
+            .smart_casts
+            .iter()
+            .find(|sc| sc.var_name == "state")
+            .expect("null-check smart cast on state");
+        let occ = file
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| {
+                o.name == "state"
+                    && o.kind == OccKind::SimpleRef
+                    && sc.scope_span.contains_byte(o.span.start_byte)
+            })
+            .expect("state use inside the smart-cast branch");
+        let target = resolve_occurrence(&idx, fid, occ).expect("resolve state");
+        assert!(
+            active_smart_cast(&idx, fid, occ, &target).is_some(),
+            "a plain nullable val must be smart-castable"
+        );
+
+        // Rewrite the file on disk with a custom getter. A source-reading detector would now
+        // flip to `true`; the indexed modifier must keep the resolver's answer stable.
+        let rewritten = r#"package p
+class Holder {
+    val state: String? get() = "x"
+    fun use() {
+        if (state != null) {
+            state.length
+        }
+    }
+}
+"#;
+        std::fs::write(tmp.path().join(rel), rewritten).unwrap();
+        let disk_text = std::fs::read_to_string(tmp.path().join(rel)).unwrap();
+        assert!(
+            textual_has_custom_getter(&disk_text, prop),
+            "sanity: the old detector would now see a custom getter on disk"
+        );
+        assert!(
+            active_smart_cast(&idx, fid, occ, &target).is_some(),
+            "active_smart_cast must use the indexed summary, never the disk contents"
+        );
+    }
+
+    /// #489: repeated inference of the same declaration inside one request computes once.
+    #[test]
+    fn resolve_session_guard_memoizes_decl_type() {
+        let rel = "app/src/main/kotlin/p/A.kt";
+        let src = "package p\nclass Box { val value: String = \"x\" }\n";
+        let (tmp, idx) = build_single_file(&[(rel, src)]);
+        let fid = idx.file_id_for_path(&tmp.path().join(rel)).unwrap();
+        let did = DeclId {
+            file: fid,
+            idx: idx
+                .file(fid)
+                .summary
+                .decls
+                .iter()
+                .position(|d| d.name == "value")
+                .expect("value decl") as u32,
+        };
+        let _guard = ResolveSessionGuard::enter();
+        reset_session_cache_stats();
+        let first = infer_decl_type(&idx, did, 0);
+        let second = infer_decl_type(&idx, did, 0);
+        assert_eq!(first, second);
+        let stats = session_cache_stats();
+        assert_eq!(
+            (stats.decl_computes, stats.decl_hits),
+            (1, 1),
+            "second inference of the same decl must hit the request memo"
+        );
+    }
+
+    /// #489: Strict must never be served a Lenient-cached answer (mode is part of the key).
+    #[test]
+    fn resolve_session_guard_keys_by_mode() {
+        let rel = "app/src/main/kotlin/p/A.kt";
+        let src = "package p\nclass Box { val value: String = \"x\" }\n";
+        let (tmp, idx) = build_single_file(&[(rel, src)]);
+        let fid = idx.file_id_for_path(&tmp.path().join(rel)).unwrap();
+        let did = DeclId {
+            file: fid,
+            idx: idx
+                .file(fid)
+                .summary
+                .decls
+                .iter()
+                .position(|d| d.name == "value")
+                .expect("value decl") as u32,
+        };
+        let _guard = ResolveSessionGuard::enter();
+        reset_session_cache_stats();
+        let lenient = infer_decl_type_with_mode(&idx, did, ResolveMode::Lenient, 0);
+        assert_eq!(session_cache_stats().decl_computes, 1);
+        let strict = infer_decl_type_with_mode(&idx, did, ResolveMode::Strict, 0);
+        assert_eq!(
+            session_cache_stats().decl_computes,
+            2,
+            "Strict must recompute instead of consuming the Lenient entry"
+        );
+        assert_eq!(session_cache_stats().decl_hits, 0);
+        let lenient_again = infer_decl_type_with_mode(&idx, did, ResolveMode::Lenient, 0);
+        assert_eq!(lenient_again, lenient);
+        assert_eq!(session_cache_stats().decl_hits, 1);
+        let _ = strict;
+    }
+
+    /// #489: local binding inference is memoized by file + byte offset.
+    #[test]
+    fn resolve_session_guard_memoizes_local_type() {
+        let rel = "app/src/main/kotlin/p/A.kt";
+        let src = "package p\nfun use() {\n    val x = \"hello\"\n}\n";
+        let (tmp, idx) = build_single_file(&[(rel, src)]);
+        let fid = idx.file_id_for_path(&tmp.path().join(rel)).unwrap();
+        let lb = idx
+            .file(fid)
+            .summary
+            .locals
+            .iter()
+            .find(|lb| lb.name == "x")
+            .expect("local x")
+            .clone();
+        let _guard = ResolveSessionGuard::enter();
+        reset_session_cache_stats();
+        let first = infer_local_binding_type(&idx, fid, &lb, None, 0);
+        let second = infer_local_binding_type(&idx, fid, &lb, None, 0);
+        assert_eq!(first, second);
+        let stats = session_cache_stats();
+        assert_eq!((stats.local_computes, stats.local_hits), (1, 1));
+    }
+
+    /// #489: binary supertype collection is memoized per declaration + mode.
+    #[test]
+    fn resolve_session_guard_memoizes_binary_supertypes() {
+        let rel = "app/src/main/kotlin/p/A.kt";
+        let src = "package p\nclass Box\n";
+        let (tmp, idx) = build_single_file(&[(rel, src)]);
+        let fid = idx.file_id_for_path(&tmp.path().join(rel)).unwrap();
+        let did = DeclId {
+            file: fid,
+            idx: idx
+                .file(fid)
+                .summary
+                .decls
+                .iter()
+                .position(|d| d.name == "Box")
+                .expect("Box decl") as u32,
+        };
+        let _guard = ResolveSessionGuard::enter();
+        reset_session_cache_stats();
+        let first = collect_binary_supertypes(&idx, did, ResolveMode::Strict);
+        let second = collect_binary_supertypes(&idx, did, ResolveMode::Strict);
+        assert_eq!(first, second);
+        assert!(first.iter().any(|f| f == "kotlin.Any"));
+        let stats = session_cache_stats();
+        assert_eq!((stats.binary_computes, stats.binary_hits), (1, 1));
+        // A different mode must not reuse the Strict entry.
+        let _ = collect_binary_supertypes(&idx, did, ResolveMode::Lenient);
+        assert_eq!(session_cache_stats().binary_computes, 2);
+    }
+
+    /// #489: enabling the request memo must never change what any public entry point returns.
+    #[test]
+    fn resolve_session_cache_does_not_change_entry_point_results() {
+        let rel = "app/src/main/kotlin/p/A.kt";
+        let src = r#"package p
+class Target {
+    val value: String = "x"
+    fun run() {}
+}
+fun use() {
+    val t = Target()
+    t.run()
+    val s = t.value
+    s.length
+}
+"#;
+        let (tmp, idx) = build_single_file(&[(rel, src)]);
+        let fid = idx.file_id_for_path(&tmp.path().join(rel)).unwrap();
+        let run_occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "run")
+            .expect("run occurrence");
+        let (line, col) = (run_occ.span.start_line, run_occ.span.start_col);
+        let completion_line = src
+            .lines()
+            .position(|l| l.contains("t.run()"))
+            .expect("call line") as u32;
+        let completion_col = src
+            .lines()
+            .nth(completion_line as usize)
+            .unwrap()
+            .find("run")
+            .unwrap() as u32;
+
+        let run_all = || {
+            (
+                format!("{:?}", crate::semantic_tokens::collect_semantic_tokens(&idx, fid)),
+                format!("{:?}", crate::hover::inlay_hints(&idx, fid, 0, u32::MAX)),
+                format!(
+                    "{:?}",
+                    crate::completion::complete_at(
+                        &idx,
+                        fid,
+                        src,
+                        completion_line,
+                        completion_col
+                    )
+                ),
+                format!(
+                    "{:?}",
+                    crate::references::find_references(&idx, fid, line, col, true)
+                ),
+                format!("{:?}", crate::hover::hover_at(&idx, fid, line, col)),
+            )
+        };
+        let cached = run_all();
+        let uncached = with_session_cache_bypassed(run_all);
+        assert_eq!(
+            cached, uncached,
+            "memoization changed an entry point result (semantic tokens, inlay hints, completion, references, hover)"
+        );
     }
 
 }

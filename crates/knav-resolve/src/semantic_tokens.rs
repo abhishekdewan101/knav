@@ -1,5 +1,5 @@
 use crate::resolve::{
-    active_smart_cast, resolve_occurrence_with_mode, ResolveMode, ResolvedTarget,
+    ResolveMode, ResolveSessionGuard, active_smart_cast, resolve_occurrence_with_mode, ResolvedTarget,
 };
 use knav_binary::BinaryClassKind;
 use knav_index::{DeclId, FileId, WorkspaceIndex};
@@ -119,6 +119,7 @@ fn collect_semantic_tokens_impl(
     file_id: FileId,
     line_range: Option<(u32, u32)>,
 ) -> Vec<SemanticTokenSpan> {
+    let _resolve_session = ResolveSessionGuard::enter();
     let Some(file) = idx.get_file(file_id) else {
         return Vec::new();
     };
