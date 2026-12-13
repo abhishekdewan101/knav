@@ -335,7 +335,10 @@ fn collect_implement_members_action(
     let mut visited_bin: FxHashSet<String> = FxHashSet::default();
     let mut ws_queue: std::collections::VecDeque<(DeclId, Vec<(String, String)>, bool)> =
         std::collections::VecDeque::new();
-    let mut bin_queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    // #474: binary supertypes carry their own type-argument substitution, exactly like
+    // workspace supertypes, so `class C : Comparator<Foo>` renders `compare(Foo, Foo)`.
+    let mut bin_queue: std::collections::VecDeque<(String, Vec<(String, String)>)> =
+        std::collections::VecDeque::new();
 
     for sup in supertype_exprs_with_args(idx, cls_did, &mut file_text_cache) {
         let ty = TypeExpr::parse(&sup);
@@ -351,7 +354,9 @@ fn collect_implement_members_action(
                 let subst = build_type_subst(idx.decl(sdid), &ty.args);
                 ws_queue.push_back((sdid, subst, delegated));
             }
-            Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back(fqn),
+            Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
+                push_binary_super(&mut bin_queue, idx, &fqn, &ty.args, &[])
+            }
             _ => {}
         }
     }
@@ -412,7 +417,9 @@ fn collect_implement_members_action(
                         .collect();
                     ws_queue.push_back((sdid, composed, next_delegated));
                 }
-                Some(ResolvedTarget::BinarySymbol { fqn, .. }) => bin_queue.push_back(fqn),
+                Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
+                    push_binary_super(&mut bin_queue, idx, &fqn, &ty.args, &subst)
+                }
                 _ => {}
             }
         }
@@ -421,7 +428,8 @@ fn collect_implement_members_action(
 
     // Populate `implemented` from concrete binary superclasses/interfaces BEFORE emitting any
     // workspace stubs, so inherited implementations (e.g. `Thread.run`) are never re-stubbed (#80).
-    let mut impl_queue: std::collections::VecDeque<String> = bin_queue.clone();
+    let mut impl_queue: std::collections::VecDeque<String> =
+        bin_queue.iter().map(|(fqn, _)| fqn.clone()).collect();
     let mut impl_visited: FxHashSet<String> = FxHashSet::default();
     while let Some(fqn) = impl_queue.pop_front() {
         if !impl_visited.insert(fqn.clone()) {
@@ -511,7 +519,7 @@ fn collect_implement_members_action(
                         .map(|tp| tp.split(':').next().unwrap_or(tp).trim().to_string())
                         .filter(|tp| !tp.is_empty())
                         .collect();
-                    let params: Vec<(String, String, bool)> = md
+                    let mut params: Vec<(String, String, bool)> = md
                         .params
                         .iter()
                         .enumerate()
@@ -524,14 +532,22 @@ fn collect_implement_members_action(
                             )
                         })
                         .collect();
-                    let ret = java_render_type(
+                    let mut ret = java_render_type(
                         &md.return_type
                             .as_deref()
                             .map(|r| substitute_type(r, &subst))
                             .unwrap_or_else(|| "void".to_string()),
                     );
+                    if md.modifiers.is_suspend {
+                        params.push((
+                            "$continuation".to_string(),
+                            java_continuation_type(&ret),
+                            false,
+                        ));
+                        ret = "Object".to_string();
+                    }
                     stubs.push(render_java_method_stub(
-                        md.modifiers.is_composable,
+                        false,
                         &type_params,
                         &ret,
                         &md.name,
@@ -543,7 +559,7 @@ fn collect_implement_members_action(
                         &subst,
                     ));
                     stubs.extend(render_java_property_stubs(
-                        md.modifiers.is_composable,
+                        false,
                         &ty,
                         &md.name,
                         md.modifiers.is_mutable,
@@ -605,7 +621,7 @@ fn collect_implement_members_action(
     }
 
     // 2. Binary interfaces & abstract classes (e.g. `Runnable`, `Closeable`, `InputStream`)
-    while let Some(fqn) = bin_queue.pop_front() {
+    while let Some((fqn, subst)) = bin_queue.pop_front() {
         if !visited_bin.insert(fqn.clone()) {
             continue;
         }
@@ -657,7 +673,7 @@ fn collect_implement_members_action(
             if is_java {
                 if m.is_method() {
                     let pnames = m.param_names();
-                    let params: Vec<(String, String, bool)> = m
+                    let mut params: Vec<(String, String, bool)> = m
                         .param_types()
                         .iter()
                         .enumerate()
@@ -668,33 +684,41 @@ fn collect_implement_members_action(
                                 .unwrap_or_else(|| format!("p{i}"));
                             (
                                 pname,
-                                java_render_type(&format_binary_type_display(ty)),
+                                java_render_type(&substitute_type(
+                                    &format_binary_type_display(ty),
+                                    &subst,
+                                )),
                                 m.param_is_vararg(i),
                             )
                         })
                         .collect();
-                    let type_params: Vec<String> = m
-                        .type_params
-                        .as_ref()
-                        .map(|tps| {
-                            tps.iter()
-                                .map(|tp| tp.split(':').next().unwrap_or(tp).trim().to_string())
-                                .filter(|tp| !tp.is_empty())
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let ret = java_render_type(&format_binary_type_display(&m.return_type));
+                    let type_params = binary_member_type_params(m, cls);
+                    let mut ret = java_render_type(&substitute_type(
+                        &format_binary_type_display(&m.return_type),
+                        &subst,
+                    ));
+                    if m.is_suspend() {
+                        params.push((
+                            "$continuation".to_string(),
+                            java_continuation_type(&ret),
+                            false,
+                        ));
+                        ret = "Object".to_string();
+                    }
                     stubs.push(render_java_method_stub(
-                        m.is_composable(),
+                        false,
                         &type_params,
                         &ret,
                         &m.name,
                         &params,
                     ));
                 } else {
-                    let ty = java_render_type(&format_binary_type_display(&m.return_type));
+                    let ty = java_render_type(&substitute_type(
+                        &format_binary_type_display(&m.return_type),
+                        &subst,
+                    ));
                     stubs.extend(render_java_property_stubs(
-                        m.is_composable(),
+                        false,
                         &ty,
                         &m.name,
                         m.is_mutable(),
@@ -709,13 +733,19 @@ fn collect_implement_members_action(
             };
             if m.is_method() {
                 let susp = if m.is_suspend() { "suspend " } else { "" };
+                let tparams = binary_member_type_params(m, cls);
+                let tparams_str = if tparams.is_empty() {
+                    String::new()
+                } else {
+                    format!("<{}> ", tparams.join(", "))
+                };
                 let pnames = m.param_names();
                 let params_str = m
                     .param_types()
                     .iter()
                     .enumerate()
                     .map(|(i, ty)| {
-                        let short_ty = format_binary_type_display(ty);
+                        let short_ty = substitute_type(&format_binary_type_display(ty), &subst);
                         let pname = pnames
                             .get(i)
                             .filter(|n| !n.is_empty())
@@ -726,19 +756,20 @@ fn collect_implement_members_action(
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                let ret_short = format_binary_type_display(&m.return_type);
+                let ret_short =
+                    substitute_type(&format_binary_type_display(&m.return_type), &subst);
                 let ret_str = if ret_short == "Unit" || ret_short == "Void" {
                     String::new()
                 } else {
                     format!(": {ret_short}")
                 };
                 stubs.push(format!(
-                    "{comp}    override {susp}fun {}({params_str}){ret_str} {{\n        TODO(\"Not yet implemented\")\n    }}",
+                    "{comp}    override {susp}fun {tparams_str}{}({params_str}){ret_str} {{\n        TODO(\"Not yet implemented\")\n    }}",
                     m.name
                 ));
             } else {
                 let kw = if m.is_mutable() { "var" } else { "val" };
-                let ty = format_binary_type_display(&m.return_type);
+                let ty = substitute_type(&format_binary_type_display(&m.return_type), &subst);
                 stubs.push(format!(
                     "{comp}    override {kw} {}: {ty} = TODO(\"Not yet implemented\")",
                     m.name
@@ -746,10 +777,12 @@ fn collect_implement_members_action(
             }
         }
         if let Some(ref sup) = cls.super_fqn {
-            bin_queue.push_back(sup.clone());
+            let ty = TypeExpr::parse(sup);
+            push_binary_super(&mut bin_queue, idx, &ty.base, &ty.args, &subst);
         }
         for iface in &cls.interfaces {
-            bin_queue.push_back(iface.clone());
+            let ty = TypeExpr::parse(iface);
+            push_binary_super(&mut bin_queue, idx, &ty.base, &ty.args, &subst);
         }
     }
 
@@ -819,6 +852,33 @@ fn collect_implement_members_action(
     });
 }
 
+/// Substitution for a binary supertype edge: `args` are already expressed in the current
+/// scope, and are mapped onto the target class's declared type parameters (#474).
+fn push_binary_super(
+    queue: &mut std::collections::VecDeque<(String, Vec<(String, String)>)>,
+    idx: &WorkspaceIndex,
+    fqn: &str,
+    args: &[String],
+    outer: &[(String, String)],
+) {
+    let resolved_args: Vec<String> = args
+        .iter()
+        .map(|a| substitute_type(a, outer))
+        .collect();
+    let subst = idx
+        .binary
+        .lookup_fqn(fqn)
+        .map(|cls| {
+            cls.type_params
+                .iter()
+                .cloned()
+                .zip(resolved_args)
+                .collect()
+        })
+        .unwrap_or_default();
+    queue.push_back((fqn.to_string(), subst));
+}
+
 fn build_type_subst(decl: &knav_syntax::DeclSummary, args: &[String]) -> Vec<(String, String)> {
     let mut map = Vec::new();
     for (tp, arg) in decl.type_params.iter().zip(args.iter()) {
@@ -866,9 +926,12 @@ fn java_render_type(raw: &str) -> String {
 
 fn java_render_type_expr(t: &TypeExpr, boxed: bool) -> String {
     let base = t.base.trim();
-    // Function types have no direct Java spelling without a functional interface: keep them.
+    // #474: a nullable Kotlin primitive is the boxed Java type (`Int?` -> `Integer`), even at
+    // the top level of a signature.
+    let boxed = boxed || t.nullable;
+    // Kotlin function types are `kotlin.jvm.functions.FunctionN` on the JVM.
     if base.contains("->") {
-        return base.to_string();
+        return java_render_function_type(base).unwrap_or_else(|| base.to_string());
     }
     // Kotlin `Array<T>` -> Java `T[]` (primitive elements stay primitive).
     if base == "Array" && t.args.len() == 1 {
@@ -890,6 +953,99 @@ fn java_render_type_expr(t: &TypeExpr, boxed: bool) -> String {
         out.push_str("[]");
     }
     out
+}
+
+/// Map a Kotlin function type (`(A, B) -> C`, `R.(A) -> B`, `suspend (A) -> B`) to its JVM
+/// `kotlin.jvm.functions.FunctionN` spelling (#474).
+fn java_render_function_type(raw: &str) -> Option<String> {
+    let s = raw.trim().trim_end_matches('?').trim();
+    let s = s.strip_prefix("suspend ").unwrap_or(s).trim();
+    let arrow = top_level_arrow_index(s)?;
+    let left = s[..arrow].trim();
+    let ret = java_function_type_arg(s[arrow + 2..].trim());
+    let (params, has_paren) = if let Some(open) = left.rfind('(') {
+        if left.ends_with(')') {
+            let inner = &left[open + 1..left.len() - 1];
+            (split_top_level_commas(inner), true)
+        } else {
+            (Vec::new(), false)
+        }
+    } else {
+        (Vec::new(), false)
+    };
+    let mut types: Vec<String> = Vec::new();
+    let receiver = if has_paren {
+        left[..open_for(left)].trim().trim_end_matches('.')
+    } else {
+        ""
+    };
+    if !receiver.is_empty() {
+        types.push(java_function_type_arg(receiver));
+    }
+    for p in params {
+        let p = p.trim();
+        if !p.is_empty() {
+            types.push(java_function_type_arg(p));
+        }
+    }
+    types.push(ret);
+    let n = types.len().saturating_sub(1);
+    Some(format!(
+        "kotlin.jvm.functions.Function{n}<{}>",
+        types.join(", ")
+    ))
+}
+
+/// Argument type of a JVM `FunctionN`: always boxed, and Kotlin `Unit` is the real class
+/// `kotlin.Unit` (not `void`).
+fn java_function_type_arg(raw: &str) -> String {
+    let t = TypeExpr::parse(raw);
+    if t.base == "Unit" {
+        "kotlin.Unit".to_string()
+    } else {
+        java_render_type_expr(&t, true)
+    }
+}
+
+fn open_for(left: &str) -> usize {
+    left.rfind('(').unwrap_or(left.len())
+}
+
+fn top_level_arrow_index(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        match bytes[i] {
+            b'(' | b'<' | b'[' => depth += 1,
+            b')' | b'>' | b']' => depth -= 1,
+            b'-' if bytes[i + 1] == b'>' && depth == 0 => return Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+
+fn java_continuation_type(return_type: &str) -> String {
+    let bound = if return_type == "void" {
+        "kotlin.Unit".to_string()
+    } else {
+        java_render_type_expr(&TypeExpr::parse(return_type), true)
+    };
+    format!("kotlin.coroutines.Continuation<? super {bound}>")
+}
+
+fn binary_member_type_params(
+    m: &knav_binary::BinaryMember,
+    cls: &knav_binary::BinaryClass,
+) -> Vec<String> {
+    m.type_params()
+        .iter()
+        .map(|t| t.to_string())
+        .filter(|t| !cls.type_params.iter().any(|c| c == t))
+        .collect()
 }
 
 fn java_type_base(base: &str, boxed: bool) -> String {
@@ -3087,6 +3243,106 @@ mod tests {
             }
         }
         panic!("{needle} #{nth} not found");
+    }
+
+    fn implement_missing(src: &str, idx: &WorkspaceIndex, fid: FileId) -> String {
+        let (line, col) = pos_of(src, "class C", 0);
+        let actions = code_actions_at(idx, fid, src, line, col + 6);
+        let action = actions
+            .iter()
+            .find(|a| a.title.starts_with("Implement missing members"))
+            .unwrap_or_else(|| panic!("expected implement-missing-members: {actions:?}"));
+        apply_edits(src, &action.edits)
+    }
+
+    /// #474: a binary supertype's type arguments must be substituted into the stub, and a
+    /// member's own type parameters must be declared.
+    #[test]
+    fn implement_missing_substitutes_binary_type_arguments() {
+        let src = "package p\n\nclass C : Comparator<Foo>\n";
+        let (tmp, mut idx) = build_single_file(&[
+            ("app/src/main/kotlin/p/Foo.kt", "package p\nclass Foo\n"),
+            ("app/src/main/kotlin/p/C.kt", src),
+        ]);
+        let mut comparator = mk_binary_class(
+            "java.util.Comparator",
+            BinaryClassKind::Interface,
+            vec![
+                BinaryMember::new(
+                    "compare",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    vec!["T".into(), "T".into()],
+                    vec!["p0".into(), "p1".into()],
+                    &[],
+                    "Int",
+                ),
+                BinaryMember::new(
+                    "map",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    vec!["U".into()],
+                    vec!["value".into()],
+                    &[],
+                    "U",
+                )
+                .with_type_params(&["U".to_string()]),
+            ],
+        );
+        comparator.type_params = vec!["T".to_string()];
+        idx.binary.classes.push(comparator);
+        idx.binary.rebuild_maps();
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/C.kt"))
+            .unwrap();
+        let applied = implement_missing(src, &idx, fid);
+        assert!(
+            applied.contains("override fun compare(p0: Foo, p1: Foo): Int"),
+            "{applied}"
+        );
+        assert!(
+            applied.contains("override fun <U> map(value: U): U"),
+            "{applied}"
+        );
+        assert!(!applied.contains("p0: T"), "undeclared T: {applied}");
+    }
+
+    /// #474: Java stubs of a Kotlin supertype must use JVM types: nullable primitives boxed,
+    /// function types as `FunctionN`, `suspend` takes a `Continuation`, and Kotlin-only
+    /// annotations (`@Composable`) are not emitted.
+    #[test]
+    fn java_stubs_of_kotlin_supertypes_are_jvm_accurate() {
+        let kt = "package p\n\ninterface I {\n    fun f(x: Int?): Int?\n    fun g(cb: (Int) -> Unit)\n    suspend fun h(): String\n    @Composable fun c()\n}\n";
+        let src = "package p;\n\nclass C implements I {}\n";
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/p/I.kt", kt),
+            ("app/src/main/java/p/C.java", src),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/p/C.java"))
+            .unwrap();
+        let applied = implement_missing(src, &idx, fid);
+        assert!(applied.contains("public Integer f(Integer x)"), "{applied}");
+        assert!(
+            applied.contains("public void g(kotlin.jvm.functions.Function1<Integer, kotlin.Unit> cb)"),
+            "{applied}"
+        );
+        assert!(
+            applied.contains("public Object h(kotlin.coroutines.Continuation<? super String> $continuation)"),
+            "{applied}"
+        );
+        assert!(applied.contains("public void c()"), "{applied}");
+        assert!(!applied.contains("@Composable"), "{applied}");
     }
 
     /// #361: a Kotlin member that hides a supertype member without `override` gets a quickfix
