@@ -786,9 +786,14 @@ impl LspEngine {
         if let Some(uri) = self.transient_uris.get(path) {
             return Some(uri.clone());
         }
-        let canon = knav_index::canonicalize_best_effort(path);
-        if let Some(uri) = self.transient_uris.get(&canon) {
-            return Some(uri.clone());
+        // Canonicalization is only needed to recognize a transient (untitled) buffer's
+        // materialized path. With no transient documents open it is pure syscall overhead
+        // per reference location (#467 regression), so skip it entirely.
+        if !self.transient_uris.is_empty() {
+            let canon = knav_index::canonicalize_best_effort(path);
+            if let Some(uri) = self.transient_uris.get(&canon) {
+                return Some(uri.clone());
+            }
         }
         path_to_uri(path)
     }

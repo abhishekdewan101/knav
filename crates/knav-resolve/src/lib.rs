@@ -11582,6 +11582,42 @@ fun use{i}(o: Other{i}) {{
         );
     }
 
+    /// The reference scan must filter occurrences by name BEFORE paying for Strict
+    /// resolution: a file full of unrelated identifiers may never reach the resolver.
+    #[test]
+    fn references_only_strict_resolve_name_matching_occurrences() {
+        let many_others = (0..80)
+            .map(|i| format!("    val other{i} = {i}\n"))
+            .collect::<String>();
+        let source = format!(
+            r#"package p
+
+fun target(): Int = 1
+
+fun use() {{
+{many_others}    target()
+}}
+"#
+        );
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Refs.kt", source.as_str())]);
+        let file = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/Refs.kt"))
+            .unwrap();
+        let target = knav_index::DeclId { file, idx: 0 };
+
+        let (refs, strict_scans) =
+            crate::references::find_references_for_decl_counting_strict(&idx, target, false);
+
+        assert_eq!(
+            strict_scans, 1,
+            "only the single `target()` call occurrence may reach Strict resolution"
+        );
+        assert!(
+            refs.iter().any(|r| r.path.ends_with("Refs.kt")),
+            "the call must still be a reference: {refs:?}"
+        );
+    }
+
     /// #451: a nested type of a subtype must never join the override family of a same-named
     /// nested type on the supertype: renaming `Outer.Result` would corrupt `Base.Result`.
     #[test]

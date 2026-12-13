@@ -1342,6 +1342,7 @@ fn classify_reference_occurrence(
     copy_params: Option<&FxHashSet<String>>,
     copy_args: Option<&FxHashMap<u32, Vec<Symbol>>>,
     #[cfg(test)] copy_scans: &std::sync::atomic::AtomicUsize,
+    #[cfg(test)] strict_scans: &std::sync::atomic::AtomicUsize,
     occ: &IdentOccurrence,
 ) -> Option<ReferenceLocation> {
     if !occurrence_name_matches(&occ.name, target_name, local_alias, search_names) {
@@ -1384,6 +1385,8 @@ fn classify_reference_occurrence(
             is_declaration: true,
         });
     }
+    #[cfg(test)]
+    strict_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Some(ResolvedTarget::WorkspaceDecl(resolved_id)) =
         resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict)
     {
@@ -1780,6 +1783,22 @@ pub(crate) fn find_references_for_decl_counting(
     )
 }
 
+/// Test-only variant returning how many occurrences reached Strict resolution.
+#[cfg(test)]
+pub(crate) fn find_references_for_decl_counting_strict(
+    idx: &WorkspaceIndex,
+    target_decl: DeclId,
+    include_declaration: bool,
+) -> (Vec<ReferenceLocation>, usize) {
+    let mut ctx = RenameCtx::default();
+    let refs = find_references_for_decl_cached(&mut ctx, idx, target_decl, include_declaration);
+    (
+        refs,
+        ctx.strict_scans
+            .load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
 fn find_references_for_decl_cached(
     ctx: &mut RenameCtx,
     idx: &WorkspaceIndex,
@@ -1787,6 +1806,7 @@ fn find_references_for_decl_cached(
     include_declaration: bool,
 ) -> Vec<ReferenceLocation> {
     let target_name = idx.decl(target_decl).name.clone();
+    let target_fqn = idx.decl(target_decl).fqn.clone();
     let scope = reference_search(ctx, idx, target_decl);
     // #338: read/write attribution is only meaningful for Java bean accessor searches. For any
     // other target `accessor` is `None` and the scan below is exactly the old hot path.
@@ -1799,18 +1819,29 @@ fn find_references_for_decl_cached(
             // Memoize implicit receiver scopes for every occurrence scanned in this file.
             let _implicit_scope_cache = ImplicitReceiverCacheGuard::enter();
             let f = idx.file(fid);
-            let local_alias = local_alias_for(idx, fid, &idx.decl(target_decl).fqn);
+            let local_alias = local_alias_for(idx, fid, &target_fqn);
             let write_ctx = accessor.map(|is_setter| AccessorWriteCtx {
                 target_name: &target_name,
                 is_setter,
                 text: OnceLock::new(),
             });
+            // A `copy` named-argument map is only useful in files that actually call `copy`.
+            // Building it scans and sorts every call occurrence in the file, which is pure
+            // overhead for the many candidate files that only contain the class name.
             let copy_args = scope
                 .copy_params
                 .as_ref()
+                .filter(|_| {
+                    f.summary
+                        .occurrences
+                        .iter()
+                        .any(|o| o.name.as_str() == "copy")
+                })
                 .map(|_| copy_named_args_by_call(f));
             #[cfg(test)]
             let copy_scans = &ctx.copy_scans;
+            #[cfg(test)]
+            let strict_scans = &ctx.strict_scans;
             let scan = |occ: &IdentOccurrence| -> Option<ReferenceLocation> {
                 classify_reference_occurrence(
                     idx,
@@ -1826,6 +1857,8 @@ fn find_references_for_decl_cached(
                     copy_args.as_ref(),
                     #[cfg(test)]
                     copy_scans,
+                    #[cfg(test)]
+                    strict_scans,
                     occ,
                 )
             };
@@ -2561,6 +2594,9 @@ struct RenameCtx {
     /// Test-only: how many `copy` occurrences survived the named-argument filter.
     #[cfg(test)]
     copy_scans: std::sync::atomic::AtomicUsize,
+    /// Test-only: how many occurrences reached Strict resolution after the name filter.
+    #[cfg(test)]
+    strict_scans: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -3846,6 +3882,8 @@ fn java_accessor_property_conflict(
                     None,
                     None,
                     None,
+                    #[cfg(test)]
+                    &std::sync::atomic::AtomicUsize::new(0),
                     #[cfg(test)]
                     &std::sync::atomic::AtomicUsize::new(0),
                     occ,
