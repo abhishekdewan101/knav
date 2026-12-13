@@ -996,10 +996,19 @@ pub fn sample_indices(total: usize, k: usize, rng: &mut SplitMix64) -> Vec<usize
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SampleId {
     pub path: String,
+    /// Display metadata only: never part of the anchor hash (#539).
     pub line: u32,
+    /// Display metadata only: never part of the anchor hash (#539).
     pub col: u32,
     pub kind: String,
     pub name: String,
+    /// Ordinal among same-`(path, kind, name)` occurrences in byte order (#539).
+    ///
+    /// `None` marks a baseline recorded before this field existed: those anchors are
+    /// paired under the legacy line/column identity, so old baselines keep exactly the
+    /// behavior they had before the stable identity landed.
+    #[serde(default)]
+    pub ordinal: Option<u32>,
 }
 
 pub fn sample_fingerprint(ids: &[SampleId]) -> String {
@@ -1020,20 +1029,17 @@ pub fn sample_fingerprint(ids: &[SampleId]) -> String {
     format!("{h:016x}")
 }
 
-/// Stable anchor hash for bottom-k sampling (#492): FNV-1a over the identity tuple
-/// `(rel_path, line, col, kind, name)`, finalized with SplitMix64(seed).
+/// Stable anchor hash for bottom-k sampling (#492/#539): FNV-1a over the identity tuple
+/// `(rel_path, kind, name, ordinal)`, finalized with SplitMix64(seed).
+///
+/// Line and column are deliberately absent: they are display metadata that moves when any
+/// edit lands above the occurrence. Including them renumbered every anchor below the edit
+/// and collapsed the paired shared ratio (#539).
 ///
 /// The hash depends only on the occurrence's identity, never on its flat index in
 /// `[0..total)`. Adding occurrences therefore cannot renumber the existing ones: the
 /// bottom-k set only changes when a new anchor hashes below the current k-th anchor.
-pub fn sample_anchor_hash(
-    seed: u64,
-    rel_path: &str,
-    line: u32,
-    col: u32,
-    kind: OccKind,
-    name: &str,
-) -> u64 {
+pub fn sample_anchor_hash(seed: u64, id: &SampleId) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |bytes: &[u8]| {
         for b in bytes {
@@ -1044,26 +1050,65 @@ pub fn sample_anchor_hash(
         h ^= 0xff;
         h = h.wrapping_mul(0x100_0000_01b3);
     };
-    eat(rel_path.as_bytes());
-    eat(&line.to_le_bytes());
-    eat(&col.to_le_bytes());
-    eat(format!("{kind:?}").as_bytes());
-    eat(name.as_bytes());
+    eat(id.path.as_bytes());
+    eat(id.kind.as_bytes());
+    eat(id.name.as_bytes());
+    eat(&id.ordinal.unwrap_or(0).to_le_bytes());
     SplitMix64::new(seed ^ h).next_u64()
 }
 
-fn anchor_id(idx: &WorkspaceIndex, root: &Path, file: usize, occ: &IdentOccurrence) -> SampleId {
+/// Ordinal of every occurrence among same-`(kind, name)` occurrences in the file, ordered
+/// by byte offset (#539). Combined with `(rel_path, kind, name)` this distinguishes
+/// duplicate names without depending on line/column.
+fn file_anchor_ordinals(idx: &WorkspaceIndex, file: usize) -> Vec<u32> {
+    let occs = &idx.files[file].summary.occurrences;
+    let mut order: Vec<usize> = (0..occs.len()).collect();
+    order.sort_by_key(|&i| (occs[i].span.start_byte, i));
+    let mut counts: FxHashMap<(OccKind, Symbol), u32> = FxHashMap::default();
+    let mut out = vec![0u32; occs.len()];
+    for i in order {
+        let c = counts.entry((occs[i].kind, occs[i].name)).or_insert(0);
+        out[i] = *c;
+        *c += 1;
+    }
+    out
+}
+
+/// Per-file ordinal cache: sampling walks every occurrence, so recomputing the ordinal
+/// vector per occurrence would be quadratic in the file size.
+#[derive(Default)]
+struct OrdinalCache {
+    per_file: FxHashMap<usize, Vec<u32>>,
+}
+
+impl OrdinalCache {
+    fn ordinals(&mut self, idx: &WorkspaceIndex, file: usize) -> &[u32] {
+        self.per_file
+            .entry(file)
+            .or_insert_with(|| file_anchor_ordinals(idx, file))
+    }
+}
+
+fn anchor_id(
+    idx: &WorkspaceIndex,
+    root: &Path,
+    file: usize,
+    occ_index: usize,
+    ordinal: u32,
+) -> SampleId {
+    let occ = &idx.files[file].summary.occurrences[occ_index];
     SampleId {
         path: rel_path(root, &idx.files[file].path),
         line: occ.span.start_line,
         col: occ.span.start_col,
         kind: format!("{:?}", occ.kind),
         name: occ.name.to_string(),
+        ordinal: Some(ordinal),
     }
 }
 
-fn anchor_hash(seed: u64, id: &SampleId, kind: OccKind) -> u64 {
-    sample_anchor_hash(seed, &id.path, id.line, id.col, kind, &id.name)
+fn anchor_hash(seed: u64, id: &SampleId) -> u64 {
+    sample_anchor_hash(seed, id)
 }
 
 /// Bottom-k selection: keep the `k` smallest `(hash, SampleId)` keys.
@@ -1164,16 +1209,18 @@ fn sample_occurrences_anchored(
     pred: impl Fn(&IdentOccurrence) -> bool,
 ) -> Vec<SamplePoint> {
     let mut cands: Vec<(u64, SampleId, SamplePoint)> = Vec::new();
+    let mut ordinals = OrdinalCache::default();
     for &fi in order {
         if idx.is_build_script(idx.files[fi].id) {
             continue;
         }
+        let ords = ordinals.ordinals(idx, fi);
         for (oi, occ) in idx.files[fi].summary.occurrences.iter().enumerate() {
             if !pred(occ) {
                 continue;
             }
-            let id = anchor_id(idx, root, fi, occ);
-            let h = anchor_hash(seed, &id, occ.kind);
+            let id = anchor_id(idx, root, fi, oi, ords[oi]);
+            let h = anchor_hash(seed, &id);
             cands.push((h, id, SamplePoint { file: fi, occ: oi }));
         }
     }
@@ -1189,12 +1236,14 @@ fn bottom_k_points(
     k: usize,
     seed: u64,
 ) -> Vec<SamplePoint> {
+    let mut ordinals = OrdinalCache::default();
     let cands: Vec<(u64, SampleId, SamplePoint)> = points
         .into_iter()
         .filter_map(|p| {
-            let occ = idx.files[p.file].summary.occurrences.get(p.occ)?;
-            let id = anchor_id(idx, root, p.file, occ);
-            Some((anchor_hash(seed, &id, occ.kind), id, p))
+            idx.files[p.file].summary.occurrences.get(p.occ)?;
+            let ordinal = ordinals.ordinals(idx, p.file)[p.occ];
+            let id = anchor_id(idx, root, p.file, p.occ, ordinal);
+            Some((anchor_hash(seed, &id), id, p))
         })
         .collect();
     bottom_k_by_anchor(cands, k)
@@ -1262,17 +1311,20 @@ fn reservoir_sample_qualifying<T: Copy>(
 }
 
 fn sample_ids(idx: &WorkspaceIndex, root: &Path, points: &[SamplePoint]) -> Vec<SampleId> {
+    let mut ordinals = OrdinalCache::default();
     points
         .iter()
         .filter_map(|p| {
             let f = &idx.files[p.file];
             let occ = f.summary.occurrences.get(p.occ)?;
+            let ordinal = ordinals.ordinals(idx, p.file)[p.occ];
             Some(SampleId {
                 path: rel_path(root, &f.path),
                 line: occ.span.start_line,
                 col: occ.span.start_col,
                 kind: format!("{:?}", occ.kind),
                 name: occ.name.to_string(),
+                ordinal: Some(ordinal),
             })
         })
         .collect()
@@ -4362,6 +4414,52 @@ impl PairedReplay {
     }
 }
 
+/// Identity used for paired replay (#539).
+///
+/// `Stable` is `(rel_path, kind, name, ordinal)`: the same tuple as the anchor hash, so a
+/// line prepended above an occurrence cannot break the pairing. `Legacy` is the pre-#539
+/// identity `(rel_path, line, col, kind, name)` and is only used when either side predates
+/// the ordinal field, preserving the exact old-baseline behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum AnchorPairKey<'a> {
+    Stable {
+        path: &'a str,
+        kind: &'a str,
+        name: &'a str,
+        ordinal: u32,
+    },
+    Legacy {
+        path: &'a str,
+        line: u32,
+        col: u32,
+        kind: &'a str,
+        name: &'a str,
+    },
+}
+
+fn anchor_pair_key(id: &SampleId, legacy: bool) -> AnchorPairKey<'_> {
+    if legacy {
+        AnchorPairKey::Legacy {
+            path: &id.path,
+            line: id.line,
+            col: id.col,
+            kind: &id.kind,
+            name: &id.name,
+        }
+    } else {
+        AnchorPairKey::Stable {
+            path: &id.path,
+            kind: &id.kind,
+            name: &id.name,
+            ordinal: id.ordinal.unwrap_or(0),
+        }
+    }
+}
+
+fn pairing_is_legacy(base: &[SampleId], cur: &[SampleId]) -> bool {
+    base.iter().chain(cur.iter()).any(|id| id.ordinal.is_none())
+}
+
 /// Replay the completion sample on the baseline's anchors that still exist in `cur`.
 ///
 /// Returns `None` when either report has no anchors (old baselines) or the parallel rank
@@ -4376,11 +4474,12 @@ pub fn paired_completion_replay(
     {
         return None;
     }
-    let cur_rank: FxHashMap<&SampleId, u8> = cur
+    let legacy = pairing_is_legacy(&base.completion_anchors, &cur.completion_anchors);
+    let cur_rank: FxHashMap<AnchorPairKey<'_>, u8> = cur
         .completion_anchors
         .iter()
         .zip(cur.completion_anchor_ranks.iter())
-        .map(|(id, rank)| (id, *rank))
+        .map(|(id, rank)| (anchor_pair_key(id, legacy), *rank))
         .collect();
     let mut shared = 0usize;
     let mut base_hits = 0usize;
@@ -4392,7 +4491,7 @@ pub fn paired_completion_replay(
         .iter()
         .zip(base.completion_anchor_ranks.iter())
     {
-        let Some(&cur_rank) = cur_rank.get(id) else {
+        let Some(&cur_rank) = cur_rank.get(&anchor_pair_key(id, legacy)) else {
             continue;
         };
         shared += 1;
@@ -4418,6 +4517,24 @@ pub fn paired_completion_replay(
     })
 }
 
+/// Fraction of `base` anchors still present in `cur`, using the same stable identity as
+/// the completion replay. `None` when the baseline has no anchors to compare against.
+pub fn paired_anchor_shared_ratio(base: &[SampleId], cur: &[SampleId]) -> Option<f64> {
+    if base.is_empty() {
+        return None;
+    }
+    let legacy = pairing_is_legacy(base, cur);
+    let cur_keys: FxHashSet<AnchorPairKey<'_>> = cur
+        .iter()
+        .map(|id| anchor_pair_key(id, legacy))
+        .collect();
+    let shared = base
+        .iter()
+        .filter(|id| cur_keys.contains(&anchor_pair_key(id, legacy)))
+        .count();
+    Some(shared as f64 / base.len() as f64)
+}
+
 /// Minimum fraction of baseline anchors that must still exist for a paired replay to be
 /// trusted instead of treating the sample as stale.
 pub const MIN_PAIRED_SHARED_RATIO: f64 = 0.95;
@@ -4437,6 +4554,8 @@ pub fn check_ratchet(
     }
     let mut paired_note = None;
     let mut suppress_completion = false;
+    let mut suppress_invariants = false;
+    let mut suppress_perf = false;
     let fingerprints_match = baseline.report.sample_fingerprint == report.sample_fingerprint
         && baseline.report.completion_fingerprint == report.completion_fingerprint
         && baseline.report.correctness_fingerprint == report.correctness_fingerprint;
@@ -4453,6 +4572,36 @@ pub fn check_ratchet(
                 // The overall completion rate is not comparable across a changed sample:
                 // the paired replay owns that judgment.
                 suppress_completion = true;
+                // #540: surviving completion anchors say nothing about the correctness
+                // sample that feeds the invariants. Only compare invariants when the
+                // correctness anchors are the same sample too; otherwise suppress them
+                // instead of comparing across two different samples.
+                let correctness_shared = paired_anchor_shared_ratio(
+                    &baseline.report.correctness_anchors,
+                    &report.correctness_anchors,
+                );
+                let correctness_paired = matches!(
+                    correctness_shared,
+                    Some(r) if r >= MIN_PAIRED_SHARED_RATIO
+                );
+                if !correctness_paired {
+                    suppress_invariants = true;
+                    suppress_perf = true;
+                    if let Some(note) = paired_note.as_mut() {
+                        note.push_str(
+                            "correctness sample changed: invariants and perf not compared\n",
+                        );
+                    }
+                }
+                // Perf queries are built from the accuracy sample, whose fingerprint is
+                // line/column sensitive. Even with a shared correctness sample, a moved
+                // accuracy sample makes the latency numbers incomparable (#540).
+                if baseline.report.sample_fingerprint != report.sample_fingerprint {
+                    suppress_perf = true;
+                    if let Some(note) = paired_note.as_mut() {
+                        note.push_str("accuracy sample changed: perf not compared\n");
+                    }
+                }
             }
             Some(p) if p.shared_ratio() >= MIN_PAIRED_SHARED_RATIO => {
                 bail!(
@@ -4477,13 +4626,16 @@ pub fn check_ratchet(
     if suppress_completion {
         failures.retain(|f| !f.starts_with("completion "));
     }
+    if suppress_invariants {
+        failures.retain(|f| !f.starts_with("invariant "));
+    }
 
     let mut gap_table = format_gap_table(report, baseline, targets);
     if let Some(note) = paired_note {
         gap_table.push_str(&note);
     }
     let mut all = failures;
-    if opts.perf {
+    if opts.perf && !suppress_perf {
         all.extend(compare_perf(report, &baseline.report));
     }
     Ok(RatchetOutcome {
@@ -5001,6 +5153,7 @@ mod tests {
             col: (i % 3) as u32,
             kind: "Call".into(),
             name: format!("n{i}"),
+            ordinal: Some(i as u32),
         }
     }
 
@@ -5008,14 +5161,7 @@ mod tests {
         let items: Vec<(u64, SampleId, SampleId)> = ids
             .iter()
             .map(|id| {
-                let h = sample_anchor_hash(
-                    seed,
-                    &id.path,
-                    id.line,
-                    id.col,
-                    OccKind::Call,
-                    &id.name,
-                );
+                let h = sample_anchor_hash(seed, id);
                 (h, id.clone(), id.clone())
             })
             .collect();
@@ -5042,9 +5188,7 @@ mod tests {
         // Adding occurrences leaves every pre-existing anchor that still fits in k
         // untouched: this is what makes paired replay possible after an AST addition.
         let selected: FxHashSet<SampleId> = a.iter().cloned().collect();
-        let hash = |id: &SampleId| {
-            sample_anchor_hash(42, &id.path, id.line, id.col, OccKind::Call, &id.name)
-        };
+        let hash = |id: &SampleId| sample_anchor_hash(42, id);
         let max_selected = ids
             .iter()
             .filter(|id| selected.contains(id))
@@ -5114,6 +5258,186 @@ mod tests {
         worse.completion_anchor_ranks = std::iter::repeat(0u8).take(50).collect();
         let err = check_ratchet(&worse, &baseline, &RatchetOptions::default(), None).unwrap_err();
         assert!(err.to_string().contains("paired replay regressed"), "{err}");
+    }
+
+    /// #539: line/column are display metadata; moving them must not move the anchor hash.
+    #[test]
+    fn anchor_hash_ignores_line_and_column_but_tracks_ordinal() {
+        let a = SampleId {
+            path: "src/A.kt".into(),
+            line: 10,
+            col: 4,
+            kind: "Call".into(),
+            name: "foo".into(),
+            ordinal: Some(2),
+        };
+        let shifted = SampleId {
+            line: 11,
+            col: 8,
+            ..a.clone()
+        };
+        assert_eq!(sample_anchor_hash(7, &a), sample_anchor_hash(7, &shifted));
+        let next_ordinal = SampleId {
+            ordinal: Some(3),
+            ..a.clone()
+        };
+        assert_ne!(sample_anchor_hash(7, &a), sample_anchor_hash(7, &next_ordinal));
+    }
+
+    /// #539: prepending a line moves every occurrence below it, but not its identity.
+    /// The paired replay must share every anchor; a genuine rank drop still fails.
+    #[test]
+    fn prepending_a_line_keeps_anchor_identity_and_paired_replay_passes() {
+        let base_ids: Vec<SampleId> = (0..40).map(anchor_id).collect();
+        let ranks: Vec<u8> = (0..40).map(|i| if i % 2 == 0 { 1 } else { 0 }).collect();
+
+        let mut base = report_with(70.0, 50.0, 9);
+        base.completion_anchors = base_ids.clone();
+        base.completion_anchor_ranks = ranks.clone();
+        base.correctness_anchors = base_ids.clone();
+        base.sample_fingerprint = "old".into();
+        base.completion_fingerprint = "old-c".into();
+        base.correctness_fingerprint = "old-k".into();
+        let baseline = BaselineFile {
+            format_version: 1,
+            machine: base.machine.clone(),
+            report: base,
+        };
+
+        // Every occurrence moved down one line: identity is unchanged.
+        let shifted: Vec<SampleId> = base_ids
+            .iter()
+            .map(|id| SampleId {
+                line: id.line + 1,
+                ..id.clone()
+            })
+            .collect();
+        let mut cur = report_with(70.0, 50.0, 9);
+        cur.completion_anchors = shifted.clone();
+        cur.completion_anchor_ranks = ranks.clone();
+        cur.correctness_anchors = shifted;
+        cur.sample_fingerprint = "new".into();
+        cur.completion_fingerprint = "new-c".into();
+        cur.correctness_fingerprint = "new-k".into();
+
+        let outcome = check_ratchet(&cur, &baseline, &RatchetOptions::default(), None).unwrap();
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        assert!(
+            outcome.gap_table.contains("paired replay: 40/40 anchors shared"),
+            "{}",
+            outcome.gap_table
+        );
+        assert!(
+            !outcome.gap_table.contains("correctness sample changed"),
+            "{}",
+            outcome.gap_table
+        );
+
+        let mut worse = cur.clone();
+        worse.completion_anchor_ranks = std::iter::repeat(0u8).take(40).collect();
+        let err = check_ratchet(&worse, &baseline, &RatchetOptions::default(), None).unwrap_err();
+        assert!(err.to_string().contains("paired replay regressed"), "{err}");
+    }
+
+    /// #540: completion anchors can survive while the correctness sample changed. The
+    /// invariants and perf must then not be compared across the two samples.
+    #[test]
+    fn correctness_sample_change_suppresses_invariant_and_perf_comparison() {
+        let completion: Vec<SampleId> = (0..40).map(anchor_id).collect();
+        let ranks: Vec<u8> = std::iter::repeat(1u8).take(40).collect();
+
+        let mut base = report_with(70.0, 50.0, 9);
+        base.completion_anchors = completion.clone();
+        base.completion_anchor_ranks = ranks.clone();
+        base.correctness_anchors = (100..140).map(anchor_id).collect();
+        base.sample_fingerprint = "old".into();
+        base.completion_fingerprint = "old-c".into();
+        base.correctness_fingerprint = "old-k".into();
+        base.warm_index_ms = 100.0;
+        let baseline = BaselineFile {
+            format_version: 1,
+            machine: base.machine.clone(),
+            report: base,
+        };
+
+        // I1 would fail (0 passed vs 9) and perf would fail (1000 ms vs 100 ms) if the
+        // ratchet compared them across the changed samples.
+        let mut cur = report_with(70.0, 50.0, 0);
+        cur.completion_anchors = completion;
+        cur.completion_anchor_ranks = ranks;
+        cur.correctness_anchors = (200..240).map(anchor_id).collect();
+        cur.sample_fingerprint = "new".into();
+        cur.completion_fingerprint = "new-c".into();
+        cur.correctness_fingerprint = "new-k".into();
+        cur.warm_index_ms = 1000.0;
+
+        let opts = RatchetOptions {
+            perf: true,
+            ..RatchetOptions::default()
+        };
+        let outcome = check_ratchet(&cur, &baseline, &opts, None).unwrap();
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        assert!(
+            outcome.gap_table.contains("correctness sample changed"),
+            "{}",
+            outcome.gap_table
+        );
+        assert!(
+            outcome.gap_table.contains("accuracy sample changed"),
+            "{}",
+            outcome.gap_table
+        );
+    }
+
+    /// #539: old baselines have no ordinal. They must deserialize (serde default) and keep
+    /// pairing under the legacy line/column identity they were recorded with.
+    #[test]
+    fn old_baseline_without_ordinal_still_deserializes_and_pairs() {
+        let raw = r#"{"path":"a.kt","line":1,"col":2,"kind":"Call","name":"x"}"#;
+        let id: SampleId = serde_json::from_str(raw).unwrap();
+        assert_eq!(id.ordinal, None);
+        let same = SampleId { line: 1, ..id.clone() };
+        let shifted = SampleId { line: 2, ..id.clone() };
+        // A current-run anchor carries an ordinal; the legacy key must ignore it.
+        let current = SampleId {
+            ordinal: Some(7),
+            ..id.clone()
+        };
+        assert_eq!(
+            paired_anchor_shared_ratio(std::slice::from_ref(&id), std::slice::from_ref(&current)),
+            Some(1.0)
+        );
+        assert_eq!(
+            paired_anchor_shared_ratio(std::slice::from_ref(&id), std::slice::from_ref(&same)),
+            Some(1.0)
+        );
+        assert_eq!(
+            paired_anchor_shared_ratio(std::slice::from_ref(&id), std::slice::from_ref(&shifted)),
+            Some(0.0)
+        );
+    }
+
+    /// #539: duplicate names in one file are distinguished by their byte-order ordinal,
+    /// not by line/column.
+    #[test]
+    fn anchor_ordinals_distinguish_duplicate_names_in_byte_order() {
+        let (_dir, _root, idx) = index_one_source(
+            "Ord.kt",
+            "package com.ex\nfun f() { val a = 1; println(a); println(a) }\n",
+        );
+        let file = idx
+            .files
+            .iter()
+            .position(|f| f.path.ends_with("Ord.kt"))
+            .unwrap();
+        let ords = file_anchor_ordinals(&idx, file);
+        let occs = &idx.files[file].summary.occurrences;
+        let uses: Vec<usize> = (0..occs.len())
+            .filter(|&i| occs[i].name == "a" && occs[i].kind == OccKind::SimpleRef)
+            .collect();
+        assert_eq!(uses.len(), 2, "fixture must have two `a` uses");
+        assert_eq!(ords[uses[0]], 0);
+        assert_eq!(ords[uses[1]], 1);
     }
 
     fn bucket_set(pct: f64) -> BucketSet {
@@ -6001,8 +6325,8 @@ mod tests {
     #[test]
     fn sample_fingerprint_is_order_independent_and_sensitive() {
         let a = vec![
-            SampleId { path: "a.kt".into(), line: 1, col: 2, kind: "Call".into(), name: "x".into() },
-            SampleId { path: "b.kt".into(), line: 3, col: 4, kind: "TypeRef".into(), name: "Y".into() },
+            SampleId { path: "a.kt".into(), line: 1, col: 2, kind: "Call".into(), name: "x".into(), ordinal: Some(0) },
+            SampleId { path: "b.kt".into(), line: 3, col: 4, kind: "TypeRef".into(), name: "Y".into(), ordinal: Some(0) },
         ];
         let mut b = a.clone();
         b.reverse();
