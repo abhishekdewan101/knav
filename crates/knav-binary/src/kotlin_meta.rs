@@ -1456,9 +1456,11 @@ fn parse_type_proto_impl(
         let is_plain_fn = simple.starts_with("Function")
             && simple["Function".len()..].chars().all(|c| c.is_ascii_digit());
         let susp = is_suspend_fn || suspend_type;
-        if (is_suspend_fn || is_plain_fn)
-            && (is_extension_fn || susp || context_param_count > 0)
-        {
+        // A plain `kotlin.FunctionN<A, R>` callback (no extension receiver, not suspend, no
+        // context parameters) is a lambda too: render it as `(A) -> R` so lambda parameter
+        // types survive binary decoding (#484). Guard the argument list so a malformed proto
+        // can never panic.
+        if (is_suspend_fn || is_plain_fn) && args.len() >= 1 {
             let mut fn_args = args.clone();
             let mut suspend_ret: Option<String> = None;
             if susp {
@@ -2571,6 +2573,72 @@ mod tests {
         )
         .expect("decoded suspend type");
         assert_eq!(decoded, "suspend () -> kotlin.Unit");
+    }
+
+    #[test]
+    fn formats_plain_function_callback_types() {
+        // #484: a plain `kotlin.Function1<String, Unit>` callback (non-extension,
+        // non-suspend, 0 context params) is a lambda: it must render as
+        // `(kotlin.String) -> kotlin.Unit` so lambda parameter types survive decoding.
+        let strings = vec![
+            "kotlin/Function1".to_string(),
+            "kotlin/String".to_string(),
+            "kotlin/Unit".to_string(),
+        ];
+        let ty = |idx: u64| {
+            let mut t = Vec::new();
+            push_tag(&mut t, 6, 0);
+            push_varint(&mut t, idx);
+            t
+        };
+        let build = |nullable: bool, args: &[&Vec<u8>]| {
+            let mut fn_ty = Vec::new();
+            push_tag(&mut fn_ty, 6, 0);
+            push_varint(&mut fn_ty, 0); // kotlin/Function1
+            if nullable {
+                push_tag(&mut fn_ty, 3, 0);
+                push_varint(&mut fn_ty, 1);
+            }
+            for arg in args {
+                let mut wrapper = Vec::new();
+                push_len_delim(&mut wrapper, 2, arg);
+                push_len_delim(&mut fn_ty, 2, &wrapper);
+            }
+            fn_ty
+        };
+
+        let string_ty = ty(1);
+        let unit_ty = ty(2);
+        let decoded = parse_type_proto(
+            &build(false, &[&string_ty, &unit_ty]),
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+            0,
+        )
+        .expect("decoded plain function type");
+        assert_eq!(decoded, "(kotlin.String) -> kotlin.Unit");
+
+        let nullable = parse_type_proto(
+            &build(true, &[&string_ty, &unit_ty]),
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+            0,
+        )
+        .expect("decoded nullable plain function type");
+        assert_eq!(nullable, "((kotlin.String) -> kotlin.Unit)?");
+
+        // A malformed `Function1` with no argument must not panic and stays verbatim.
+        let malformed = parse_type_proto(
+            &build(false, &[]),
+            &strings,
+            &RawTypeTable::empty(),
+            &FxHashMap::default(),
+            0,
+        )
+        .expect("decoded malformed function type");
+        assert_eq!(malformed, "kotlin.Function1");
     }
 
     #[test]

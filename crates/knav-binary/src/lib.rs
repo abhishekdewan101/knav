@@ -753,7 +753,7 @@ impl JarCacheHeader {
     }
 }
 
-const CACHE_FORMAT_VERSION: u32 = 38;
+const CACHE_FORMAT_VERSION: u32 = 39;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -5349,7 +5349,7 @@ mod tests {
                         .map_or(false, |p| p.contains("String"))
                     && m.param_types()
                         .iter()
-                        .any(|p| p.contains("Function0"))
+                        .any(|p| p.contains("Function0") || p.contains("->"))
             }),
             "expected metadata-only assertFailsWith(String?, () -> Unit): T, got {:?}",
             fails

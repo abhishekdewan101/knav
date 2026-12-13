@@ -273,6 +273,9 @@ impl TypeExpr {
     /// For a Kotlin lambda/function type `(A, B) -> R`, `((A, B) -> R)?`, `suspend (A) -> R`,
     /// or `Receiver.(A) -> R`, count its value parameters.
     pub fn function_arity(&self) -> Option<usize> {
+        if let Some(args) = self.function_n_type_args() {
+            return Some(args.len() - 1);
+        }
         let s = unwrap_function_type(&self.base);
         let params_start = find_function_param_open_paren(s)?;
         let rest = &s[params_start..];
@@ -288,6 +291,9 @@ impl TypeExpr {
     /// For a Kotlin lambda/function type `(A, B) -> R`, `suspend (A) -> R`, `((A) -> R)?`,
     /// or `Receiver.(A) -> R`, extract its return type `R` (arrow-safe: `->` contains `>`).
     pub fn function_return_type(&self) -> Option<TypeExpr> {
+        if let Some(args) = self.function_n_type_args() {
+            return args.last().map(|a| TypeExpr::parse(a));
+        }
         let s = unwrap_function_type(&self.base);
         let params_start = find_function_param_open_paren(s)?;
         let rest = &s[params_start..];
@@ -299,6 +305,13 @@ impl TypeExpr {
     /// For a Kotlin lambda/function type `(A, B) -> R`, `suspend (A) -> R`, `((A) -> R)?`,
     /// or `Receiver.(A) -> R`, extract parameter `idx`.
     pub fn function_param_type(&self, idx: usize) -> Option<TypeExpr> {
+        if let Some(args) = self.function_n_type_args() {
+            // The last type argument is the return type, never a value parameter.
+            if idx + 1 >= args.len() {
+                return None;
+            }
+            return args.get(idx).map(|a| TypeExpr::parse(a));
+        }
         let s = unwrap_function_type(&self.base);
         let params_start = find_function_param_open_paren(s)?;
         let rest = &s[params_start..];
@@ -309,6 +322,22 @@ impl TypeExpr {
         // Strip optional parameter name `name: Type` (only top-level `:`)
         let ty = strip_param_label(p);
         Some(TypeExpr::parse(ty))
+    }
+
+    /// For a Java/`kotlin.jvm.functions` style function type spelled `FunctionN<A, B, R>`
+    /// (or `kotlin.FunctionN<A, B, R>`): N parameter types followed by the return type.
+    /// `None` for every other type. This is the spelling found in Java `.class`
+    /// `Signature` attributes and JVM bytecode descriptors.
+    fn function_n_type_args(&self) -> Option<&[String]> {
+        let simple = self.base.rsplit('.').next().unwrap_or(&self.base);
+        let digits = simple.strip_prefix("Function")?;
+        if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        if self.args.is_empty() {
+            return None;
+        }
+        Some(&self.args)
     }
 
     /// For a Kotlin function type `(input: String, count: Int) -> Unit`, return the
@@ -1181,6 +1210,34 @@ mod inference_regression_tests {
         assert_eq!(
             TypeExpr::parse("Function<? extends (Int) -> String>").args,
             vec!["(Int) -> String".to_string()]
+        );
+    }
+
+    /// #484: Java `.class` `Signature` fallbacks spell Kotlin lambdas as `FunctionN<...>`
+    /// (N parameter types followed by the return type).
+    #[test]
+    fn function_n_spelling_exposes_params_and_return() {
+        let t = TypeExpr::parse("kotlin.Function2<Int, String, Boolean>");
+        assert_eq!(t.function_arity(), Some(2));
+        assert_eq!(
+            t.function_param_type(1).map(|p| p.format()),
+            Some("String".to_string())
+        );
+        assert_eq!(
+            t.function_return_type().map(|r| r.format()),
+            Some("Boolean".to_string())
+        );
+        assert_eq!(t.function_param_type(2), None, "the 3rd arg is the return type");
+
+        let short = TypeExpr::parse("Function1<String, Unit>");
+        assert_eq!(short.function_arity(), Some(1));
+        assert_eq!(
+            short.function_param_type(0).map(|p| p.format()),
+            Some("String".to_string())
+        );
+        assert_eq!(
+            short.function_return_type().map(|r| r.format()),
+            Some("Unit".to_string())
         );
     }
 
