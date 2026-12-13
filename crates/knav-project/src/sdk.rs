@@ -1528,8 +1528,9 @@ mod gradle_module_meta {
         pub api: bool,
     }
 
-    /// Outcome of looking for a `.module` file: the caller must only probe artifact suffixes
-    /// when no metadata exists at all, never when metadata exists but has no usable variant.
+    /// Outcome of looking for a `.module` file. `Unusable` is a soft miss: the caller must
+    /// still fall back to suffix probing, because metadata that selects nothing locally must
+    /// never hide an artifact that probing would have found (#482).
     pub(super) enum ModuleLookup {
         NoModule,
         Resolved(ResolvedModule),
@@ -2016,7 +2017,8 @@ fn resolve_cached_libraries_in(
         // KMP/AndroidX artifacts often publish empty compatibility shells or metadata-only JARs at the
         // bare coordinate while actual JVM/Android bytecode lives in `-android`, `-jvm`, or `-desktop`!
         // Gradle Module Metadata (when published) decides this from variant attributes; suffix
-        // probing is only the fallback for artifacts without a `.module` file.
+        // probing remains the fallback whenever metadata exists but selects no usable artifact
+        // (`Unusable`), so `.module` selection can never index FEWER classes than probing did (#482).
         let artifact_candidates = artifact_suffix_candidates(&artifact, platform);
         'cand_loop: for cand_art in artifact_candidates {
             let artifact_dir = cache_root.join(&group).join(&cand_art);
@@ -2031,7 +2033,6 @@ fn resolve_cached_libraries_in(
             let mut module_deps: Option<Vec<((String, String), Option<String>, bool)>> = None;
             let mut module_constraints: FxHashMap<(String, String), String> =
                 FxHashMap::default();
-            let mut module_blocked = false;
             if artifact_dir.is_dir() {
                 match gradle_module_meta::resolve(
                     cache_root,
@@ -2052,8 +2053,11 @@ fn resolve_cached_libraries_in(
                             module.coordinates.module,
                         ));
                     }
-                    gradle_module_meta::ModuleLookup::Unusable => module_blocked = true,
-                    gradle_module_meta::ModuleLookup::NoModule => {
+                    // No metadata, or metadata that selected no usable variant (missing
+                    // platform variant, absent `available-at` target, artifact file not cached):
+                    // fall back to exactly the pre-`.module` suffix probing.
+                    gradle_module_meta::ModuleLookup::Unusable
+                    | gradle_module_meta::ModuleLookup::NoModule => {
                         for (ver, vdir) in
                             sorted_version_dirs(&artifact_dir, version_opt.as_deref())
                         {
@@ -2077,7 +2081,7 @@ fn resolve_cached_libraries_in(
             // `mavenLocal()` artifacts live in the flat Maven layout
             // (`<group>/<artifact>/<version>/<artifact>-<version>.jar`), so only consult
             // `~/.m2/repository` when the Gradle cache has no usable artifact (#316).
-            if resolved.is_none() && !module_blocked {
+            if resolved.is_none() {
                 if let Some(maven_root) = maven_root {
                     let maven_dir = maven_root.join(&group).join(&cand_art);
                     if maven_dir.is_dir() {
@@ -2100,10 +2104,6 @@ fn resolve_cached_libraries_in(
                         }
                     }
                 }
-            }
-            if module_blocked && resolved.is_none() {
-                // Metadata exists but selected no usable variant: never guess a suffix.
-                break 'cand_loop;
             }
             if let Some((ver, bin_path, src_path, vdir, root_kind, label_art)) = resolved {
                 resolved_via
@@ -3760,6 +3760,136 @@ mod tests {
         assert!(jvm[0].jar_path.to_string_lossy().ends_with("multi-jvm-1.0.jar"));
     }
 
+    /// #482: a `.module` whose selected variant names an artifact that is not cached locally must
+    /// not hide the base JAR that suffix probing would have indexed. `Unusable` metadata is a soft
+    /// miss, never a veto on the whole candidate list.
+    #[test]
+    fn module_variant_with_absent_artifact_falls_back_to_cached_base_jar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_module(
+            &root.join("com.ex/foo/2.0/h1/foo-2.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"foo","version":"2.0"},"variants":[
+              {"name":"jvmApiElements-published","attributes":{"org.jetbrains.kotlin.platform.type":"jvm","org.gradle.usage":"java-api"},"files":[{"name":"foo-2.0.jar","url":"foo-2.0.jar"}]}
+            ]}"#,
+        );
+        write_bytecode_jar(&root.join("com.ex/foo/1.0/h2/foo-1.0.jar"), "com/ex/Foo.class");
+
+        let mut by_ga = FxHashMap::default();
+        by_ga.insert(("com.ex".to_string(), "foo".to_string()), (None, false));
+        let libs = resolve_cached_libraries_in(
+            &by_ga,
+            root,
+            None,
+            &mut FxHashSet::default(),
+            &mut FxHashMap::default(),
+            false,
+        );
+        assert_eq!(libs.len(), 1, "{libs:?}");
+        assert!(libs[0].jar_path.to_string_lossy().ends_with("foo-1.0.jar"));
+    }
+
+    /// #482: when `available-at` points at a module that is not in the cache, resolution must
+    /// give up on the redirect and fall back to suffix probing instead of dropping the artifact.
+    #[test]
+    fn module_available_at_missing_target_falls_back_to_suffix_probing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_module(
+            &root.join("com.ex/bar/1.0/h1/bar-1.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"bar","version":"1.0"},"variants":[
+              {"name":"androidApiElements-published","attributes":{"org.jetbrains.kotlin.platform.type":"androidJvm","org.gradle.usage":"java-api"},"available-at":{"group":"com.ex","module":"bar-android","version":"1.0"}}
+            ]}"#,
+        );
+        write_bytecode_jar(&root.join("com.ex/bar/1.0/h2/bar-1.0.jar"), "com/ex/Bar.class");
+
+        let mut by_ga = FxHashMap::default();
+        by_ga.insert(
+            ("com.ex".to_string(), "bar".to_string()),
+            (Some("1.0".to_string()), false),
+        );
+        let libs = resolve_cached_libraries_in(
+            &by_ga,
+            root,
+            None,
+            &mut FxHashSet::default(),
+            &mut FxHashMap::default(),
+            true,
+        );
+        assert_eq!(libs.len(), 1, "{libs:?}");
+        assert!(libs[0].jar_path.to_string_lossy().ends_with("bar-1.0.jar"));
+    }
+
+    /// #482: `.module` selection is preferential. On a mixed fixture (usable metadata, unusable
+    /// metadata, no metadata) the resolved artifact set must be a superset of the same fixture
+    /// with every `.module` removed, i.e. the pre-`.module` suffix-probing result.
+    #[test]
+    fn module_aware_resolution_is_superset_of_suffix_probing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        // Usable metadata: variant names the JAR that probing would also pick.
+        write_module(
+            &root.join("com.ex/a/1.0/h1/a-1.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"a","version":"1.0"},"variants":[
+              {"name":"jvmApiElements-published","attributes":{"org.jetbrains.kotlin.platform.type":"jvm","org.gradle.usage":"java-api"},"files":[{"name":"a-jvm-1.0.jar","url":"a-jvm-1.0.jar"}]}
+            ]}"#,
+        );
+        write_bytecode_jar(&root.join("com.ex/a/1.0/h2/a-jvm-1.0.jar"), "com/ex/A.class");
+        // Unusable metadata: `available-at` target is absent, base JAR is cached.
+        write_module(
+            &root.join("com.ex/b/1.0/h1/b-1.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"b","version":"1.0"},"variants":[
+              {"name":"jvmApiElements-published","attributes":{"org.jetbrains.kotlin.platform.type":"jvm","org.gradle.usage":"java-api"},"available-at":{"group":"com.ex","module":"b-missing","version":"1.0"}}
+            ]}"#,
+        );
+        write_bytecode_jar(&root.join("com.ex/b/1.0/h2/b-1.0.jar"), "com/ex/B.class");
+        // No metadata at all.
+        write_bytecode_jar(&root.join("com.ex/c/1.0/h1/c-1.0.jar"), "com/ex/C.class");
+        // Usable metadata that redirects to an existing platform module.
+        write_module(
+            &root.join("com.ex/d/1.0/h1/d-1.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"d","version":"1.0"},"variants":[
+              {"name":"jvmApiElements-published","attributes":{"org.jetbrains.kotlin.platform.type":"jvm","org.gradle.usage":"java-api"},"files":[{"name":"d-jvm-1.0.jar","url":"d-jvm-1.0.jar"}]}
+            ]}"#,
+        );
+        write_bytecode_jar(&root.join("com.ex/d/1.0/h2/d-jvm-1.0.jar"), "com/ex/D.class");
+
+        let mut by_ga = FxHashMap::default();
+        for artifact in ["a", "b", "c", "d"] {
+            by_ga.insert(
+                ("com.ex".to_string(), artifact.to_string()),
+                (Some("1.0".to_string()), false),
+            );
+        }
+        let with_modules = resolved_jar_names(
+            &resolve_cached_libraries_in(
+                &by_ga,
+                root,
+                None,
+                &mut FxHashSet::default(),
+                &mut FxHashMap::default(),
+                false,
+            ),
+            root,
+        );
+        remove_module_files(root);
+        let without_modules = resolved_jar_names(
+            &resolve_cached_libraries_in(
+                &by_ga,
+                root,
+                None,
+                &mut FxHashSet::default(),
+                &mut FxHashMap::default(),
+                false,
+            ),
+            root,
+        );
+        assert!(
+            with_modules.is_superset(&without_modules),
+            ".module selection dropped artifacts: with={with_modules:?} without={without_modules:?}"
+        );
+    }
+
     /// #482: without a `.module`, pure-JVM workspaces probe `-jvm` before `-android`; Android
     /// workspaces keep the historical `-android` first order.
     #[test]
@@ -4111,6 +4241,30 @@ mod tests {
             std::fs::create_dir_all(parent).unwrap();
         }
         std::fs::write(path, body).unwrap();
+    }
+
+    fn resolved_jar_names(entries: &[LibraryEntry], root: &Path) -> std::collections::BTreeSet<String> {
+        entries
+            .iter()
+            .map(|e| {
+                e.jar_path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
+    fn remove_module_files(dir: &Path) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                remove_module_files(&path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("module") {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
     }
 
     fn write_bytecode_jar(path: &Path, class: &str) {
