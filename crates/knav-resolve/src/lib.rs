@@ -4161,6 +4161,69 @@ fun legacyContextReceivers() {
         resolve_ws(&idx, fid, 13, 4, "p.Ctx.hi");
     }
 
+    /// #502: a binary `context(Logger) fun log()` is callable from `with(logger) { }` /
+    /// `logger.run { }`, and the matching context overload wins over an unrelated one.
+    #[test]
+    fn binary_context_receiver_member_resolves_from_dispatch_scope() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun use(logger: Logger) {
+    with(logger) {
+        log()
+    }
+    logger.run {
+        log()
+    }
+}
+"#,
+        )]);
+        let ctx_member = |ctx: &str| {
+            let mut m = mk_binary_member("log", true, None, &[], &[], "kotlin.Unit");
+            m.context_receiver_types =
+                vec![std::sync::Arc::<str>::from(ctx)].into_boxed_slice();
+            m
+        };
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class("p.Logger", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class("p.Other", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class(
+                    "p.LogKt",
+                    BinaryClassKind::FileFacade,
+                    // The unrelated context overload is first: name/arity alone would pick it.
+                    vec![ctx_member("p.Other"), ctx_member("p.Logger")],
+                ),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (line, col) in [(4, 8), (7, 8)] {
+            match resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Strict) {
+                Some(ResolvedTarget::BinarySymbol {
+                    fqn,
+                    member_name,
+                    member_index,
+                }) => {
+                    assert_eq!(fqn, "p.LogKt");
+                    assert_eq!(member_name.as_deref(), Some("log"));
+                    let member = &idx.binary.classes
+                        [idx.binary.by_fqn["p.LogKt"] as usize]
+                        .members[member_index.unwrap() as usize];
+                    assert_eq!(
+                        member.context_receiver_types[0].as_ref(),
+                        "p.Logger",
+                        "wrong context overload at {line}:{col}"
+                    );
+                }
+                other => panic!("expected p.LogKt.log at {line}:{col}, got {other:?}"),
+            }
+        }
+    }
+
     /// #161: a `context(...)` lambda parameter type (`context(Raise<E>) () -> A`) is an
     /// implicit receiver scope, so `either { bind() }` resolves `Raise.bind`.
     #[test]

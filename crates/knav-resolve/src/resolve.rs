@@ -3378,6 +3378,20 @@ fn resolve_unqualified_expr_inner(
             deferred_ext.get_or_insert(ResolvedTarget::WorkspaceDecl(best));
         }
     }
+    // A binary context-receiver function/property is callable from an implicit dispatch
+    // scope (`with(logger) { log() }`, `logger.run { }`) exactly like a member extension.
+    if let Some((bcls, bmem)) = binary_context_member_in_dispatch_scope(
+        idx,
+        file_id,
+        occ.enclosing_decl,
+        Some(occ.span.start_byte),
+        &occ.name,
+        occ.arg_count,
+        arg_hints,
+        mode,
+    ) {
+        return Some(binary_member_target(bcls, bmem));
+    }
     // Same-package binary facade members (top-level functions/properties from a library in
     // the caller's own package) are in unqualified scope without an import, exactly like
     // same-package workspace declarations (#282).
@@ -9476,6 +9490,103 @@ pub(crate) fn enclosing_binary_dispatch_scopes(
     scopes
 }
 
+/// Rank a binary context receiver type against a dispatch-scope owner FQN.
+///
+/// Context receivers are ordinary types (`context(Logger)`, `context(RowScope)`), so the
+/// existing receiver matcher handles generics, nullability and supertypes once the owner's
+/// simple-name hierarchy is supplied. Returns `None` when the context type is unrelated.
+fn binary_context_receiver_rank(
+    idx: &WorkspaceIndex,
+    owner_fqn: &str,
+    context_type: &str,
+) -> Option<u8> {
+    let er = TypeExpr::parse(context_type);
+    if er.base == owner_fqn {
+        return Some(0);
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut queue = vec![owner_fqn.to_string()];
+    let mut seen = rustc_hash::FxHashSet::default();
+    while let Some(fqn) = queue.pop() {
+        if !seen.insert(fqn.clone()) {
+            continue;
+        }
+        let simple = fqn.rsplit('.').next().unwrap_or(&fqn).to_string();
+        if !names.contains(&simple) {
+            names.push(simple);
+        }
+        if let Some(cls) = idx.binary.lookup_fqn(&fqn) {
+            if let Some(sup) = &cls.super_fqn {
+                queue.push(sup.clone());
+            }
+            queue.extend(cls.interfaces.iter().cloned());
+        }
+    }
+    ext_receiver_matches(idx, None, context_type, &names, false)
+}
+
+/// Best binary FileFacade context-receiver function/property callable from the implicit
+/// dispatch scopes at `(from_enclosing, at_byte)` (`with(logger) { log() }`, `logger.run { }`,
+/// a `context(Logger)` body). Context parameters are implicit JVM parameters, so they are
+/// matched against the same dispatch scopes as member extensions rather than `receiver_type`.
+#[allow(clippy::too_many_arguments)]
+fn binary_context_member_in_dispatch_scope<'a>(
+    idx: &'a WorkspaceIndex,
+    file_id: FileId,
+    from_enclosing: Option<u32>,
+    at_byte: Option<u32>,
+    name: &str,
+    arg_count: Option<u16>,
+    arg_hints: &[ArgTypeHint],
+    mode: ResolveMode,
+) -> Option<(&'a knav_binary::BinaryClass, &'a knav_binary::BinaryMember)> {
+    let hits = idx.binary.lookup_facade_by_name(name);
+    if !hits
+        .iter()
+        .any(|(_, m)| !m.context_receiver_types.is_empty())
+    {
+        return None;
+    }
+    let scopes = enclosing_binary_dispatch_scopes(idx, file_id, from_enclosing, at_byte, mode);
+    let mut best: Option<(
+        u32,
+        u8,
+        u32,
+        bool,
+        usize,
+        (&'a knav_binary::BinaryClass, &'a knav_binary::BinaryMember),
+    )> = None;
+    for (ci, (cls, mem)) in hits.iter().copied().enumerate() {
+        if mem.context_receiver_types.is_empty() {
+            continue;
+        }
+        // A context element can match any enclosing scope; keep the strongest (exact type
+        // before supertype, generic last) across all of them.
+        let mut scope_rank: Option<u8> = None;
+        for scope in &scopes {
+            for ctx in mem.context_receiver_types.iter() {
+                if let Some(r) = binary_context_receiver_rank(idx, scope, ctx) {
+                    scope_rank = Some(scope_rank.map_or(r, |prev| prev.min(r)));
+                }
+            }
+        }
+        let Some(scope_rank) = scope_rank else {
+            continue;
+        };
+        let key = (
+            binary_arity_penalty(mem, arg_count),
+            scope_rank,
+            binary_arg_type_penalty_ex(idx, None, mem, arg_hints, &[]),
+            mem.is_method(),
+            ci,
+        );
+        if best.as_ref().map_or(true, |b| key < (b.0, b.1, b.2, b.3, b.4)) {
+            best = Some((key.0, key.1, key.2, key.3, key.4, (cls, mem)));
+        }
+    }
+    best.map(|b| b.5)
+}
+
 fn push_receiver_type(out: &mut Vec<TypeExpr>, ty: TypeExpr) {
     if ty.base.trim().is_empty() {
         return;
@@ -11180,6 +11291,20 @@ fn resolve_binary_extension(
         ) {
             return Some(binary_member_target(bcls, bmem));
         }
+    }
+    // Context-receiver functions/properties are callable from the same dispatch scopes even
+    // though their `receiver_type` is `None` (a context parameter is not an extension receiver).
+    if let Some((bcls, bmem)) = binary_context_member_in_dispatch_scope(
+        idx,
+        file_id,
+        from_enclosing,
+        at_byte,
+        name,
+        arg_count,
+        arg_hints,
+        mode,
+    ) {
+        return Some(binary_member_target(bcls, bmem));
     }
     for imp in &file.summary.imports {
         if imp.is_wildcard {

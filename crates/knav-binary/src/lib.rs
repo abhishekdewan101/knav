@@ -62,6 +62,12 @@ const TYPE_PARAM_DECL_SEPARATOR: &str = "\u{0}knav-type-param-decls";
 pub struct BinaryMemberParams {
     pub types: Box<[Arc<str>]>,
     pub names: Box<[Arc<str>]>,
+    /// Bit `i` is set when parameter `i` has a Kotlin default value.
+    #[serde(default)]
+    pub param_defaults_mask: u64,
+    /// Bit `i` is set when parameter `i` is a Kotlin `vararg` (accepts `0..N` arguments).
+    #[serde(default)]
+    pub vararg_mask: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,24 +75,53 @@ pub struct BinaryMember {
     pub name: Arc<str>,
     pub return_type: Arc<str>,
     pub receiver_type: Option<Arc<str>>,
+    /// Parameter types/names plus the default/vararg masks. The masks live here so this
+    /// struct stays within its 96-byte budget while gaining `context_receiver_types`.
     pub params: Option<Box<BinaryMemberParams>>,
-    #[serde(default)]
-    pub param_defaults_mask: u64,
-    /// Bit `i` is set when parameter `i` is a Kotlin `vararg` (accepts `0..N` arguments).
-    #[serde(default)]
-    pub vararg_mask: u64,
     /// Type parameters declared by this member's Kotlin `@Metadata` (`fun <Elem> ...`).
     /// Needed because the rendered signature alone cannot distinguish a type variable from a
     /// real class name (`Elem`, `Key`, `Value` are not `T`/`T1`). Boxed slice keeps
     /// `BinaryMember` within its 96-byte budget.
     #[serde(default)]
     pub type_params: Option<Box<[Arc<str>]>>,
+    /// Context receiver/parameter types required by this member (`context(Logger) fun log()`),
+    /// from `@Metadata` `Function.context_receiver_type` (fields 10/11) or
+    /// `Function.context_parameter` (field 13). Kept separate from `receiver_type`: a context
+    /// parameter is an implicit JVM parameter, not an extension receiver.
+    #[serde(default)]
+    pub context_receiver_types: Box<[Arc<str>]>,
     pub flags: u8,
     /// The member is JVM `protected` (or Kotlin `protected` in `@Metadata`). Consumers must
     /// only expose it from a subclass, matching the workspace-declaration rules (#447).
     #[serde(default)]
     pub is_protected: bool,
 }
+
+impl std::ops::Deref for BinaryMember {
+    type Target = BinaryMemberParams;
+
+    /// Keeps the historical `member.param_defaults_mask` / `member.vararg_mask` field reads
+    /// working now that the masks are stored alongside the parameters.
+    fn deref(&self) -> &Self::Target {
+        self.params
+            .as_deref()
+            .unwrap_or(&EMPTY_MEMBER_PARAMS)
+    }
+}
+
+impl std::ops::DerefMut for BinaryMember {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.masks_mut()
+    }
+}
+
+static EMPTY_MEMBER_PARAMS: std::sync::LazyLock<BinaryMemberParams> =
+    std::sync::LazyLock::new(|| BinaryMemberParams {
+        types: Box::new([]),
+        names: Box::new([]),
+        param_defaults_mask: 0,
+        vararg_mask: 0,
+    });
 
 impl BinaryMember {
     #[allow(clippy::too_many_arguments)]
@@ -129,7 +164,7 @@ impl BinaryMember {
                 mask |= 1u64 << i;
             }
         }
-        let params = if param_types.is_empty() && param_names.is_empty() {
+        let params = if param_types.is_empty() && param_names.is_empty() && mask == 0 {
             None
         } else {
             Some(Box::new(BinaryMemberParams {
@@ -141,6 +176,8 @@ impl BinaryMember {
                     .into_iter()
                     .map(Arc::<str>::from)
                     .collect(),
+                param_defaults_mask: mask,
+                vararg_mask: 0,
             }))
         };
         Self {
@@ -148,12 +185,24 @@ impl BinaryMember {
             return_type: return_type.into(),
             receiver_type: receiver_type.map(Arc::<str>::from),
             params,
-            param_defaults_mask: mask,
-            vararg_mask: 0,
             type_params: None,
+            context_receiver_types: Box::new([]),
             flags,
             is_protected: false,
         }
+    }
+
+    /// Mutable parameter masks, materializing the parameter box when a mask is set on a
+    /// zero-parameter member (keeps `params: None` meaning "no masks either").
+    fn masks_mut(&mut self) -> &mut BinaryMemberParams {
+        self.params.get_or_insert_with(|| {
+            Box::new(BinaryMemberParams {
+                types: Box::new([]),
+                names: Box::new([]),
+                param_defaults_mask: 0,
+                vararg_mask: 0,
+            })
+        })
     }
 
     /// Mark this member `protected` so completion/resolution can gate it on a subclass
@@ -169,9 +218,25 @@ impl BinaryMember {
         self.is_protected
     }
 
+    /// Attach the context receiver/parameter types required by this member.
+    pub fn with_context_receiver_types(mut self, types: &[String]) -> Self {
+        self.context_receiver_types = types
+            .iter()
+            .map(|t| Arc::<str>::from(t.as_str()))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        self
+    }
+
+    /// Context receiver/parameter types required by this member, in declaration order.
+    #[inline]
+    pub fn context_receiver_types(&self) -> &[Arc<str>] {
+        &self.context_receiver_types
+    }
+
     /// Record which parameters are Kotlin `vararg` parameters.
     pub fn with_vararg_mask(mut self, vararg_mask: u64) -> Self {
-        self.vararg_mask = vararg_mask;
+        self.masks_mut().vararg_mask = vararg_mask;
         self
     }
 
@@ -629,6 +694,9 @@ impl JarStringTable {
                     self.intern(tp);
                 }
             }
+            for ctx in m.context_receiver_types.iter() {
+                self.intern(ctx);
+            }
             if let Some(params) = &m.params {
                 for ty in params.types.iter() {
                     self.intern(ty);
@@ -703,9 +771,8 @@ struct CachedMemberRef {
     return_type: StrId,
     receiver_type: Option<StrId>,
     params: Option<CachedMemberParamsRef>,
-    param_defaults_mask: u64,
-    vararg_mask: u64,
     type_params: Option<Vec<StrId>>,
+    context_receiver_types: Vec<StrId>,
     flags: u8,
     is_protected: bool,
 }
@@ -719,13 +786,18 @@ impl CachedMemberRef {
             params: m.params.as_ref().map(|p| CachedMemberParamsRef {
                 types: p.types.iter().map(|s| table.id(s)).collect(),
                 names: p.names.iter().map(|s| table.id(s)).collect(),
+                param_defaults_mask: p.param_defaults_mask,
+                vararg_mask: p.vararg_mask,
             }),
-            param_defaults_mask: m.param_defaults_mask,
-            vararg_mask: m.vararg_mask,
             type_params: m
                 .type_params
                 .as_ref()
                 .map(|tps| tps.iter().map(|s| table.id(s)).collect()),
+            context_receiver_types: m
+                .context_receiver_types
+                .iter()
+                .map(|s| table.id(s))
+                .collect(),
             flags: m.flags,
             is_protected: m.is_protected,
         }
@@ -736,6 +808,8 @@ impl CachedMemberRef {
 struct CachedMemberParamsRef {
     types: Vec<StrId>,
     names: Vec<StrId>,
+    param_defaults_mask: u64,
+    vararg_mask: u64,
 }
 
 /// Owned deserialization mirror of [`BinaryClass`]; ids are resolved against the payload table.
@@ -762,9 +836,8 @@ struct CachedMember {
     return_type: StrId,
     receiver_type: Option<StrId>,
     params: Option<CachedMemberParams>,
-    param_defaults_mask: u64,
-    vararg_mask: u64,
     type_params: Option<Box<[StrId]>>,
+    context_receiver_types: Box<[StrId]>,
     flags: u8,
     is_protected: bool,
 }
@@ -773,6 +846,8 @@ struct CachedMember {
 struct CachedMemberParams {
     types: Box<[StrId]>,
     names: Box<[StrId]>,
+    param_defaults_mask: u64,
+    vararg_mask: u64,
 }
 
 fn table_get(table: &[Arc<str>], id: StrId) -> Option<Arc<str>> {
@@ -827,14 +902,18 @@ impl CachedMember {
             ),
             None => None,
         };
+        let context_receiver_types = self
+            .context_receiver_types
+            .iter()
+            .map(|&id| table_get(table, id))
+            .collect::<Option<Box<[_]>>>()?;
         Some(BinaryMember {
             name: table_get(table, self.name)?,
             return_type: table_get(table, self.return_type)?,
             receiver_type,
             params,
-            param_defaults_mask: self.param_defaults_mask,
-            vararg_mask: self.vararg_mask,
             type_params,
+            context_receiver_types,
             flags: self.flags,
             is_protected: self.is_protected,
         })
@@ -854,6 +933,8 @@ impl CachedMemberParams {
                 .iter()
                 .map(|&id| table_get(table, id))
                 .collect::<Option<Box<[_]>>>()?,
+            param_defaults_mask: self.param_defaults_mask,
+            vararg_mask: self.vararg_mask,
         })
     }
 }
@@ -1061,7 +1142,7 @@ impl JarCacheHeader {
     }
 }
 
-const CACHE_FORMAT_VERSION: u32 = 40;
+const CACHE_FORMAT_VERSION: u32 = 41;
 
 /// Highest `jar_id` stored in a [`JarSet`]'s dense bitset. Real JAR ids are small; the
 /// synthetic sentinel ids (`u32::MAX`, `u32::MAX - 1`) live in `high` instead of forcing a
@@ -3383,6 +3464,9 @@ fn finalize_classes_recording(
                 .map(|kf| kf.name.as_str())
                 .unwrap_or(clean_name);
 
+            let context_types = kt_info
+                .map(|k| decoded_context_types(&k.context_receiver_types, &k.context_params))
+                .unwrap_or_default();
             let mut member = BinaryMember::new(
                 member_name,
                 true,
@@ -3398,6 +3482,7 @@ fn finalize_classes_recording(
                 return_type.clone(),
             )
             .with_vararg_mask(vararg_mask)
+            .with_context_receiver_types(&context_types)
             .with_type_params(kt_info.map_or(&[][..], |k| &k.type_params))
             .with_type_param_decls(kt_info.map_or(&[][..], |k| &k.type_param_decls))
             .with_protected(is_protected || kt_info.map_or(false, |k| k.is_protected))
@@ -3447,6 +3532,14 @@ fn finalize_classes_recording(
                         let prop_ret = kt_prop
                             .and_then(|p| p.return_type.clone())
                             .unwrap_or(return_type);
+                        let prop_context = kt_prop
+                            .map(|p| {
+                                decoded_context_types(
+                                    &p.context_receiver_types,
+                                    &p.context_params,
+                                )
+                            })
+                            .unwrap_or_default();
                         let already = members.iter().any(|existing| {
                             &*existing.name == prop_name
                                 && !existing.is_method()
@@ -3468,6 +3561,7 @@ fn finalize_classes_recording(
                                     &[],
                                     prop_ret,
                                 )
+                                .with_context_receiver_types(&prop_context)
                                 .with_deprecated(kt_prop.map_or(false, |p| p.is_deprecated)),
                             );
                         }
@@ -3579,6 +3673,10 @@ fn finalize_classes_recording(
                     &param_defaults,
                     kf.return_type.clone().unwrap_or_else(|| "Any".to_string()),
                 )
+                .with_context_receiver_types(&decoded_context_types(
+                    &kf.context_receiver_types,
+                    &kf.context_params,
+                ))
                 .with_type_params(&kf.type_params)
                 .with_type_param_decls(&kf.type_param_decls)
                 .with_deprecated(kf.is_deprecated));
@@ -3657,6 +3755,10 @@ fn finalize_classes_recording(
                             &[],
                             p.return_type.clone().unwrap_or_else(|| "Any".to_string()),
                         )
+                        .with_context_receiver_types(&decoded_context_types(
+                            &p.context_receiver_types,
+                            &p.context_params,
+                        ))
                         .with_protected(p.is_protected)
                         .with_deprecated(p.is_deprecated),
                     );
@@ -3737,6 +3839,22 @@ fn finalize_classes_recording(
 /// Only `PUBLIC` constructors are exposed; the primary constructor (no `IS_SECONDARY`)
 /// comes first. When metadata has no public constructor (e.g. `FileTreeWalk`, whose
 /// constructors are marked private/internal) the public JVM `<init>` fallback is kept.
+fn decoded_context_types(
+    receiver_types: &[String],
+    context_params: &[kotlin_meta::DecodedKotlinParam],
+) -> Vec<String> {
+    // Kotlin 2.2 encodes one context element in both views (`context_receiver_type` and
+    // `context_parameter`); the receiver view is the canonical spelling. Older metadata has
+    // only one of the two, so fall back to the parameter types when the receiver list is empty.
+    if !receiver_types.is_empty() {
+        return receiver_types.to_vec();
+    }
+    context_params
+        .iter()
+        .filter_map(|p| p.ty.clone())
+        .collect()
+}
+
 fn select_ktor_params(
     km: Option<&kotlin_meta::DecodedKotlinClassMeta>,
     jvm_ctors: Vec<Vec<BinaryParam>>,
@@ -3849,6 +3967,9 @@ fn intern_member_strings(classes: &mut [BinaryClass]) {
                 for tp in tps.iter_mut() {
                     intern(&mut pool, tp);
                 }
+            }
+            for ctx in m.context_receiver_types.iter_mut() {
+                intern(&mut pool, ctx);
             }
             if let Some(recv) = &mut m.receiver_type {
                 intern(&mut pool, recv);
@@ -6942,6 +7063,7 @@ mod tests {
                 if let Some(tps) = &m.type_params {
                     out.extend(tps.iter().cloned());
                 }
+                out.extend(m.context_receiver_types.iter().cloned());
                 if let Some(params) = &m.params {
                     out.extend(params.types.iter().cloned());
                     out.extend(params.names.iter().cloned());
@@ -6957,6 +7079,58 @@ mod tests {
             seen.insert(Arc::as_ptr(arc));
         }
         seen.len()
+    }
+
+    #[test]
+    fn context_types_prefer_receivers_and_fall_back_to_context_parameters() {
+        let param = kotlin_meta::DecodedKotlinParam {
+            name: "ctx".to_string(),
+            ty: Some("kotlin.Int".to_string()),
+            has_default: false,
+            is_vararg: false,
+        };
+        assert_eq!(
+            decoded_context_types(&[], std::slice::from_ref(&param)),
+            vec!["kotlin.Int".to_string()]
+        );
+        assert_eq!(
+            decoded_context_types(&["kotlin.String".to_string()], &[param]),
+            vec!["kotlin.String".to_string()],
+            "the receiver view is canonical when both proto views are present"
+        );
+    }
+
+    #[test]
+    fn warm_jar_cache_preserves_context_receiver_types() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jar = tmp.path().join("lib.jar");
+        std::fs::write(&jar, b"not a zip").unwrap();
+        let stamp = jar_stamp(&jar).unwrap();
+        let cf = tmp.path().join("cache.bin");
+        let mut member = member_returning("log", "kotlin.Unit");
+        member.context_receiver_types = vec![
+            Arc::<str>::from("com.ex.Logger"),
+            Arc::<str>::from("com.ex.Audit"),
+        ]
+        .into_boxed_slice();
+        let mut peer = member_returning("audit", "kotlin.Unit");
+        peer.context_receiver_types =
+            vec![Arc::<str>::from("com.ex.Logger")].into_boxed_slice();
+        let classes = vec![cached_class("com.ex.LogKt", vec![member, peer])];
+        write_cached_jar(&cf, &jar, stamp, None, &FxHashMap::default(), &classes, 0);
+        let loaded = read_cached_jar(&cf, &jar, None, stamp, None).unwrap();
+        let got = &loaded.classes[0].members[0].context_receiver_types;
+        let want = &classes[0].members[0].context_receiver_types;
+        assert_eq!(
+            got.iter().map(|s| &**s).collect::<Vec<_>>(),
+            want.iter().map(|s| &**s).collect::<Vec<_>>(),
+            "context receiver spellings must survive the warm cache"
+        );
+        assert!(
+            Arc::ptr_eq(&loaded.classes[0].members[0].context_receiver_types[0],
+                &loaded.classes[0].members[1].context_receiver_types[0]),
+            "identical warm-cache context strings must share one Arc<str>"
+        );
     }
 
     #[test]
