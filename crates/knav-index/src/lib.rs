@@ -36,6 +36,10 @@ std::thread_local! {
     static COMPOSE_DIR_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Number of path canonicalizations performed (#476).
     static CANONICALIZE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Number of per-declaration `CompletionIndex` posting updates (one remove or insert
+    /// of a `DeclId`). Used to prove the batch-diff edit path touches only changed slots
+    /// instead of every declaration in the file (#488).
+    static COMPLETION_DECL_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -583,6 +587,24 @@ fn push_sorted<T: Ord>(v: &mut Vec<T>, item: T) {
     }
 }
 
+/// Remove `item` from an already-sorted posting list, preserving order.
+fn remove_sorted<T: Ord>(v: &mut Vec<T>, item: T) {
+    if let Ok(pos) = v.binary_search(&item) {
+        v.remove(pos);
+    }
+}
+
+/// Whether two declarations contribute identical postings to [`CompletionIndex`].
+/// Only the fields `insert_decl`/`remove_decl` read are compared; spans, docs, params
+/// and bodies never reach this index, so a body or signature edit is a no-op here.
+fn completion_shape_eq(a: &DeclSummary, b: &DeclSummary) -> bool {
+    a.name == b.name
+        && a.fqn == b.fqn
+        && a.kind == b.kind
+        && a.parent_idx == b.parent_idx
+        && a.modifiers.is_extension == b.modifiers.is_extension
+}
+
 /// Completion-oriented secondary indexes over workspace declarations.
 ///
 /// `names` is sorted by lowercased simple name so callers can do an O(log N + K)
@@ -632,11 +654,6 @@ impl CompletionIndex {
         let lower = name.to_lowercase();
         // Postings are kept sorted, so locate then remove instead of scanning the whole
         // (possibly six-figure) posting on every edit.
-        fn remove_sorted(v: &mut Vec<DeclId>, did: DeclId) {
-            if let Ok(pos) = v.binary_search(&did) {
-                v.remove(pos);
-            }
-        }
         if let Some(v) = self.names.get_mut(lower.as_str()) {
             remove_sorted(v, did);
             if v.is_empty() {
@@ -798,6 +815,8 @@ impl CompletionIndex {
 
     /// Incrementally add one declaration after a file edit.
     pub fn insert_decl(&mut self, pkg: &str, decl: &DeclSummary, did: DeclId) {
+        #[cfg(test)]
+        COMPLETION_DECL_UPDATES.with(|count| count.set(count.get() + 1));
         self.add_name(&decl.name, did);
         if decl.parent_idx.is_none() {
             push_sorted(
@@ -833,6 +852,8 @@ impl CompletionIndex {
 
     /// Incrementally remove one declaration before a file edit/delete.
     pub fn remove_decl(&mut self, pkg: &str, decl: &DeclSummary, did: DeclId) {
+        #[cfg(test)]
+        COMPLETION_DECL_UPDATES.with(|count| count.set(count.get() + 1));
         self.remove_name(&decl.name, did);
         if decl.parent_idx.is_none() {
             let lower = decl.name.to_lowercase();
@@ -864,10 +885,96 @@ impl CompletionIndex {
             }
         }
         if decl.kind == DeclKind::AnnotationClass {
-            self.annotations.retain(|d| *d != did);
+            remove_sorted(&mut self.annotations, did);
         }
         if decl.kind.is_type() {
-            self.types.retain(|d| *d != did);
+            remove_sorted(&mut self.types, did);
+        }
+    }
+
+    /// Index every declaration of a file (new file, or one that was previously external).
+    pub fn insert_file_decls(&mut self, fid: FileId, pkg: &str, decls: &[DeclSummary]) {
+        for (idx, decl) in decls.iter().enumerate() {
+            self.insert_decl(
+                pkg,
+                decl,
+                DeclId {
+                    file: fid,
+                    idx: idx as u32,
+                },
+            );
+        }
+    }
+
+    /// Unindex every declaration of a file (delete, or transition to external).
+    pub fn remove_file_decls(&mut self, fid: FileId, pkg: &str, decls: &[DeclSummary]) {
+        for (idx, decl) in decls.iter().enumerate() {
+            self.remove_decl(
+                pkg,
+                decl,
+                DeclId {
+                    file: fid,
+                    idx: idx as u32,
+                },
+            );
+        }
+    }
+
+    /// Batch-diff one file's declarations after an edit.
+    ///
+    /// Design choice for #488 Part B: diff the old and new declaration lists by `DeclId`
+    /// slot rather than adding a dirty-file overlay. Lookups stay single-source (there is
+    /// no overlay to filter on every query and no staleness window before compaction), and
+    /// only the slots whose completion-relevant shape actually changed are removed and
+    /// reinserted. Editing one declaration in a 60-declaration file therefore performs one
+    /// remove + one insert instead of 60 of each, and a body/signature-only edit performs
+    /// none at all.
+    pub fn replace_file_decls(
+        &mut self,
+        fid: FileId,
+        old_pkg: &str,
+        old_decls: &[DeclSummary],
+        new_pkg: &str,
+        new_decls: &[DeclSummary],
+    ) {
+        // A package move changes the `pkg_names` key of every declaration, so slot diffing
+        // would still touch all of them; take the straightforward full replace instead.
+        if old_pkg != new_pkg {
+            self.remove_file_decls(fid, old_pkg, old_decls);
+            self.insert_file_decls(fid, new_pkg, new_decls);
+            return;
+        }
+        let common = old_decls.len().min(new_decls.len());
+        for idx in 0..common {
+            if completion_shape_eq(&old_decls[idx], &new_decls[idx]) {
+                continue;
+            }
+            let did = DeclId {
+                file: fid,
+                idx: idx as u32,
+            };
+            self.remove_decl(old_pkg, &old_decls[idx], did);
+            self.insert_decl(new_pkg, &new_decls[idx], did);
+        }
+        for idx in common..old_decls.len() {
+            self.remove_decl(
+                old_pkg,
+                &old_decls[idx],
+                DeclId {
+                    file: fid,
+                    idx: idx as u32,
+                },
+            );
+        }
+        for idx in common..new_decls.len() {
+            self.insert_decl(
+                new_pkg,
+                &new_decls[idx],
+                DeclId {
+                    file: fid,
+                    idx: idx as u32,
+                },
+            );
         }
     }
 }
@@ -2082,12 +2189,14 @@ impl WorkspaceIndex {
 
         // Startup discovery inserts the walked (possibly symlinked) path while edits arrive
         // canonicalized: accept the raw key too so one file never gets two FileIds.
+        let mut completion_updated = false;
         let (file_id, tables_already_current) = if let Some(&fid) = self
             .path_to_file
             .get(&canon)
             .or_else(|| self.path_to_file.get(path))
         {
             let old = &self.files[fid.0 as usize];
+            let was_workspace = !old.is_external && !old.is_deleted;
             let reusable = !old.is_external
                 && !is_external
                 && !old.is_deleted
@@ -2096,7 +2205,26 @@ impl WorkspaceIndex {
                     == summary_facade_fqn(&canon, &new_summary);
             if reusable {
                 self.reuse_file_table_postings(fid, &new_summary);
-            } else if !old.is_external && !old.is_deleted {
+            } else if was_workspace {
+                // Batch-diff the completion postings by DeclId slot: a one-declaration
+                // edit touches one slot instead of removing and reinserting every
+                // declaration in the file (#488). A transition to external only removes.
+                if is_external {
+                    self.completion_index.remove_file_decls(
+                        fid,
+                        &self.files[fid.0 as usize].summary.package,
+                        &self.files[fid.0 as usize].summary.decls,
+                    );
+                } else {
+                    self.completion_index.replace_file_decls(
+                        fid,
+                        &self.files[fid.0 as usize].summary.package,
+                        &self.files[fid.0 as usize].summary.decls,
+                        &new_summary.package,
+                        &new_summary.decls,
+                    );
+                }
+                completion_updated = true;
                 self.remove_file_from_tables(fid);
             }
             release_summary_symbols(&self.files[fid.0 as usize].summary);
@@ -2135,6 +2263,15 @@ impl WorkspaceIndex {
 
         if !tables_already_current && !self.files[file_id.0 as usize].is_external {
             self.insert_file_into_tables(file_id);
+            if !completion_updated {
+                // New file, or one that was external/deleted before this edit: nothing of
+                // it was in the completion index, so index all of its declarations.
+                self.completion_index.insert_file_decls(
+                    file_id,
+                    &self.files[file_id.0 as usize].summary.package,
+                    &self.files[file_id.0 as usize].summary.decls,
+                );
+            }
         }
         // The caller just told us this is the current content: keep it as the text overlay so
         // resolvers never pair the new summary's spans with stale on-disk text (#138/#139).
@@ -2180,6 +2317,11 @@ impl WorkspaceIndex {
             return;
         };
         if !self.files[fid.0 as usize].is_external && !self.files[fid.0 as usize].is_deleted {
+            self.completion_index.remove_file_decls(
+                fid,
+                &self.files[fid.0 as usize].summary.package,
+                &self.files[fid.0 as usize].summary.decls,
+            );
             self.remove_file_from_tables(fid);
         }
         release_summary_symbols(&self.files[fid.0 as usize].summary);
@@ -2246,8 +2388,6 @@ impl WorkspaceIndex {
                 file: fid,
                 idx: idx as u32,
             };
-            self.completion_index
-                .remove_decl(&old.summary.package, decl, did);
             if let Some(v) = self.fqn_to_decls.get_mut(&decl.fqn) {
                 v.retain(|d| *d != did);
                 if v.is_empty() {
@@ -2365,8 +2505,6 @@ impl WorkspaceIndex {
                 file: fid,
                 idx: idx as u32,
             };
-            self.completion_index
-                .insert_decl(&f.summary.package, decl, did);
             push_sorted(self.fqn_to_decls.entry(decl.fqn.clone()).or_default(), did);
             push_sorted(self.name_to_decls.entry(decl.name.clone()).or_default(), did);
             if decl.parent_idx.is_none() {
@@ -5737,6 +5875,137 @@ mod tests {
         }
         assert_eq!(ci.name_bigrams, bigrams);
         assert_eq!(ci.name_chars, chars);
+    }
+
+    fn assert_completion_index_eq(a: &WorkspaceIndex, b: &WorkspaceIndex) {
+        assert_eq!(a.completion_index.names, b.completion_index.names, "names");
+        assert_eq!(
+            a.completion_index.name_bigrams, b.completion_index.name_bigrams,
+            "name_bigrams"
+        );
+        assert_eq!(
+            a.completion_index.name_chars, b.completion_index.name_chars,
+            "name_chars"
+        );
+        assert_eq!(
+            a.completion_index.pkg_names, b.completion_index.pkg_names,
+            "pkg_names"
+        );
+        assert_eq!(
+            a.completion_index.extensions, b.completion_index.extensions,
+            "extensions"
+        );
+        assert_eq!(a.completion_index.fqns, b.completion_index.fqns, "fqns");
+        assert_eq!(
+            a.completion_index.annotations, b.completion_index.annotations,
+            "annotations"
+        );
+        assert_eq!(a.completion_index.types, b.completion_index.types, "types");
+    }
+
+    /// #488: a long sequence of declaration-adding/renaming/removing edits plus a file
+    /// delete/restore must leave every `CompletionIndex` posting exactly equal to a fresh
+    /// rebuild. The batch diff only skips slots that are provably unchanged, so this is the
+    /// safety net for the diff predicate.
+    #[test]
+    fn completion_index_batch_diff_matches_fresh_rebuild_over_twenty_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let a = src.join("A.kt");
+        let b = src.join("B.kt");
+        let mut a_text = String::from("package com.example\n\nclass Alpha\ninterface Beta\n");
+        fs::write(&a, &a_text).unwrap();
+        fs::write(&b, "package com.example\n\nclass Gamma\n").unwrap();
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut incremental =
+            WorkspaceIndex::build_from_model(single_module_model(&root, &src), opts).unwrap();
+
+        for step in 0..20 {
+            match step % 5 {
+                0 => a_text.push_str(&format!("class Added{step}\n")),
+                1 => {
+                    a_text =
+                        a_text.replace(&format!("Added{}", step - 1), &format!("Renamed{step}"))
+                }
+                2 => a_text.push_str(&format!("fun helper{step}(): Int = {step}\n")),
+                3 => {
+                    a_text = a_text.replace(
+                        &format!("fun helper{}(): Int = {}\n", step - 1, step - 1),
+                        "",
+                    )
+                }
+                _ => {
+                    // Delete B once. It is intentionally not restored: a fresh build
+                    // would reuse the tombstoned FileId while the incremental index never
+                    // does, so DeclId parity is only meaningful without a resurrection.
+                    if b.exists() {
+                        incremental.remove_file(&b);
+                        fs::remove_file(&b).unwrap();
+                    }
+                }
+            }
+            fs::write(&a, &a_text).unwrap();
+            incremental.update_file(&a, &a_text).unwrap();
+
+            let fresh =
+                WorkspaceIndex::build_from_model(single_module_model(&root, &src), opts).unwrap();
+            assert_completion_index_eq(&incremental, &fresh);
+        }
+    }
+
+    /// #488: on 50k declarations a one-declaration edit performs exactly two `DeclId`
+    /// updates (one remove + one insert) instead of one per declaration in each direction.
+    /// A deterministic operation counter is used instead of flaky wall-clock timing.
+    #[test]
+    fn completion_batch_diff_touches_only_changed_declarations_on_50k() {
+        let span = TextSpan::default();
+        let decls: Vec<DeclSummary> = (0..50_000)
+            .map(|i| {
+                catalog_decl(
+                    format!("item{i}"),
+                    format!("p.Item{i}"),
+                    DeclKind::Class,
+                    None,
+                    span,
+                    None,
+                )
+            })
+            .collect();
+        let fid = FileId(0);
+        let mut ci = CompletionIndex::default();
+        ci.insert_file_decls(fid, "p", &decls);
+
+        // Rename exactly one declaration; every DeclId slot keeps its position.
+        let mut edited = decls.clone();
+        edited[30].name = "renamedItem".to_string();
+        edited[30].fqn = "p.RenamedItem".to_string();
+
+        COMPLETION_DECL_UPDATES.with(|count| count.set(0));
+        ci.replace_file_decls(fid, "p", &decls, "p", &edited);
+        let batch_updates = COMPLETION_DECL_UPDATES.with(|count| count.get());
+        let naive_updates = decls.len() + edited.len();
+        assert_eq!(batch_updates, 2, "only the changed slot may be touched");
+        assert!(
+            naive_updates >= 5 * batch_updates,
+            "batch diff must be at least 5x cheaper: {batch_updates} vs {naive_updates}"
+        );
+
+        let mut fresh = CompletionIndex::default();
+        fresh.insert_file_decls(fid, "p", &edited);
+        assert_eq!(ci.names, fresh.names);
+        assert_eq!(ci.name_bigrams, fresh.name_bigrams);
+        assert_eq!(ci.name_chars, fresh.name_chars);
+        assert_eq!(ci.pkg_names, fresh.pkg_names);
+        assert_eq!(ci.extensions, fresh.extensions);
+        assert_eq!(ci.fqns, fresh.fqns);
+        assert_eq!(ci.annotations, fresh.annotations);
+        assert_eq!(ci.types, fresh.types);
     }
 
     /// Regression for #73: a same-byte-length rewrite inside the same mtime tick must not
