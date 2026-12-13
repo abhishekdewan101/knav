@@ -60,9 +60,14 @@ pub struct CompletionCandidate {
     /// 0 = local/param/named-arg, 1 = direct member, 2 = in-scope/imported/builtin,
     /// 3 = extension (unimported), 4 = auto-import type/function, 5 = keyword.
     ///
-    /// `CandidateCollector::finish` rewrites this to the final 0-based rank, so `sort_key`
-    /// reproduces the exact order the server returned.
-    pub sort_priority: u8,
+    /// During collection this holds the scope tier (0..98); `CandidateCollector::finish` first
+    /// folds it into the `match_rank * 100 + tier` composite and finally rewrites it to the
+    /// final 0-based rank, so `sort_key` reproduces the exact order the server returned.
+    ///
+    /// It is `u16`, not `u8`: with `u8` the composite saturates for any match rank >= 3 (#519)
+    /// and the final rank saturates past 255 items (#521), which makes weaker matches tie with
+    /// stronger ones and stops the published `sortText` from reproducing the server order.
+    pub sort_priority: u16,
     pub insert_text: Option<String>,
     pub is_snippet: bool,
     pub is_deprecated: bool,
@@ -80,7 +85,7 @@ impl CompletionCandidate {
         // reproduces the server order; the remaining fields keep the key total for
         // hand-built candidates that never went through the collector.
         format!(
-            "{:03}{:05}{}{}",
+            "{:05}{:05}{}{}",
             self.sort_priority,
             self.label.len(),
             lower,
@@ -534,16 +539,17 @@ impl CandidateCollector {
             // Match quality is the primary bucket, scope tier only breaks ties inside it:
             // rank 0 (exact) < 1 (case-sensitive prefix) < 2 (case-insensitive prefix)
             // < 3 (camelCase) < 4 (substring). Encoding as `rank * 100 + tier` keeps the
-            // composite in the `u8` `sort_priority` (max 499) while sorting. The tier is a
-            // two-digit band so named-argument parameters can encode prefix coverage * 10 +
-            // declaration index without losing either signal.
+            // two signals independent: the composite is a `u16` (max 599) so no match rank
+            // can saturate onto a weaker one's value (#519). The tier is a two-digit band so
+            // named-argument parameters can encode prefix coverage * 10 + declaration index
+            // without losing either signal.
             // A named-argument parameter is only "the obvious next token" in an argument-name
             // slot. In an expression position (`callee(session)`) it must not outrank the
             // same-named local, so sink it one match bucket there.
             if item.is_named_arg() && !self.named_arg_slot {
                 match_rank = match_rank.saturating_add(1);
             }
-            item.sort_priority = match_rank
+            item.sort_priority = u16::from(match_rank)
                 .saturating_mul(100)
                 .saturating_add(item.sort_priority.min(99));
         }
@@ -672,10 +678,9 @@ impl CandidateCollector {
         }
         self.items = ranked.into_iter().map(|r| r.item).collect();
         // Publish the final rank so `sort_key` (the LSP `sortText`) mirrors this order exactly.
+        // The rank is a `u16`, so a 300-item member page never saturates (#521).
         for (rank, item) in self.items.iter_mut().enumerate() {
-            // A member page can exceed 255 entries; the published rank saturates and
-            // `sort_key`'s label tie-break keeps the key total.
-            item.sort_priority = rank.min(u8::MAX as usize) as u8;
+            item.sort_priority = rank.min(u16::MAX as usize) as u16;
         }
         CompletionResult {
             is_incomplete: self.is_incomplete,
@@ -2770,7 +2775,7 @@ fn make_workspace_decl_candidate(
         kind,
         detail,
         documentation: d.doc.as_deref().map(crate::hover::format_kdoc_markdown),
-        sort_priority: priority,
+        sort_priority: u16::from(priority),
         insert_text,
         is_snippet,
         is_deprecated: d.modifiers.is_deprecated,
@@ -2839,7 +2844,7 @@ fn make_binary_member_candidate(
         kind,
         detail,
         documentation: Some(format!("Declared in `{}`", cls.fqn)),
-        sort_priority: priority,
+        sort_priority: u16::from(priority),
         insert_text,
         is_snippet,
         is_deprecated: m.is_deprecated(),
@@ -2872,7 +2877,7 @@ fn make_binary_class_candidate(
         kind,
         detail: Some(cls.fqn.clone()),
         documentation: None,
-        sort_priority: priority,
+        sort_priority: u16::from(priority),
         insert_text: None,
         is_snippet: false,
         is_deprecated: false,
@@ -4018,7 +4023,7 @@ fn collect_workspace_type_members(
                             kind: CompletionKind::Property,
                             detail: md.return_type.clone(),
                             documentation: md.doc.as_deref().map(crate::hover::format_kdoc_markdown),
-                            sort_priority: base_prio,
+                            sort_priority: u16::from(base_prio),
                             insert_text: None,
                             is_snippet: false,
                             is_deprecated: md.modifiers.is_deprecated,
@@ -4035,7 +4040,7 @@ fn collect_workspace_type_members(
                 kind: CompletionKind::Method,
                 detail: Some(format!("fun copy(...): {}", cdecl.name)),
                 documentation: Some("Synthesized data class copy method".to_string()),
-                sort_priority: base_prio,
+                sort_priority: u16::from(base_prio),
                 insert_text: Some("copy($0)".to_string()),
                 is_snippet: true,
                 is_deprecated: false,
@@ -4749,9 +4754,9 @@ fn complete_labels(
 /// `finish` preserves. A strictly longer common prefix with the typed query therefore beats a
 /// better declaration position, while position still breaks ties among equally-covered names
 /// (`windowAdaptiveInfo` over `windowSizeClass` for `windowA`).
-fn named_arg_priority(index: usize, name: &str, query: &str) -> u8 {
-    let coverage = common_prefix_len_ci(name, query).min(9) as u8;
-    (9 - coverage) * 10 + index.min(8) as u8
+fn named_arg_priority(index: usize, name: &str, query: &str) -> u16 {
+    let coverage = common_prefix_len_ci(name, query).min(9);
+    ((9 - coverage) * 10 + index.min(8)) as u16
 }
 
 /// Length of the longest common prefix, ignoring ASCII case (`win` vs `windowAdaptiveInfo` = 3).
@@ -8024,7 +8029,7 @@ mod lexer_tests {
 mod ranking_tests {
     use super::*;
 
-    fn cand(label: &str, priority: u8, auto_import: bool, deprecated: bool) -> CompletionCandidate {
+    fn cand(label: &str, priority: u16, auto_import: bool, deprecated: bool) -> CompletionCandidate {
         CompletionCandidate {
             label: label.to_string(),
             kind: CompletionKind::Function,
@@ -8059,6 +8064,46 @@ mod ranking_tests {
         by_key.sort_by_cached_key(|i| i.sort_key());
         let key_labels: Vec<String> = by_key.iter().map(|i| i.label.clone()).collect();
         assert_eq!(labels, key_labels);
+    }
+
+    #[test]
+    fn published_sort_keys_stay_strictly_increasing_across_a_full_member_page() {
+        // #521: 300 candidates is more than a `u8` rank can hold. The popularity reorder runs
+        // after truncation, so the server order disagrees with the label tie-break inside a
+        // saturated rank band: the published key must still increase with the server order.
+        let mut c = CandidateCollector::new(
+            MAX_MEMBER_COMPLETION_ITEMS,
+            "m".to_string(),
+            None,
+        );
+        for i in 0..MAX_MEMBER_COMPLETION_ITEMS {
+            c.push(cand(&format!("m{i:03}"), 1, false, false));
+        }
+        let items = c
+            .finish_with(|label| label[1..].parse::<u32>().unwrap_or(0))
+            .items;
+        assert_eq!(items.len(), MAX_MEMBER_COMPLETION_ITEMS);
+        for pair in items.windows(2) {
+            assert!(
+                pair[0].sort_key() < pair[1].sort_key(),
+                "published key {} does not precede {} for server order {} then {}",
+                pair[0].sort_key(),
+                pair[1].sort_key(),
+                pair[0].label,
+                pair[1].label
+            );
+        }
+    }
+
+    #[test]
+    fn high_tier_prefix_match_still_beats_a_camel_case_match() {
+        // #519: a rank-2 prefix match with a high tier (the named-argument band reaches 98)
+        // must not saturate onto the same `u8` value as a rank-3 camelCase match.
+        let mut c = CandidateCollector::new(100, "se".to_string(), None);
+        c.push(cand("SExtraLongName", 90, false, false));
+        c.push(cand("getSession", 1, false, false));
+        let labels: Vec<String> = c.finish().items.into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["SExtraLongName", "getSession"]);
     }
 
     #[test]
@@ -8603,6 +8648,26 @@ mod scope_regression_tests {
         let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
         let col = (caret - line_start) as u32;
         complete_at(&idx, fid, &src, line, col).items
+    }
+
+    #[test]
+    fn exact_prefix_outranks_a_camel_case_match() {
+        // #519: `getSession` is only a camelCase match for `se`, while `session` is a literal
+        // prefix and `SExtra` a case-insensitive one. The composite must not saturate and let
+        // the weaker camelCase match win.
+        let labels = complete_labels(
+            "package com.app\n\
+             class Session { fun session() {} fun getSession() {} fun SExtra() {} }\n\
+             fun f(s: Session) { s.se| }\n",
+        );
+        let pos = |name: &str| {
+            labels
+                .iter()
+                .position(|l| l == name)
+                .unwrap_or_else(|| panic!("{name} missing from {labels:?}"))
+        };
+        assert!(pos("session") < pos("getSession"), "{labels:?}");
+        assert!(pos("SExtra") < pos("getSession"), "{labels:?}");
     }
 
     #[test]
