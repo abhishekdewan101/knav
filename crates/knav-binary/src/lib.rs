@@ -1253,13 +1253,24 @@ pub struct JarScope {
 }
 
 impl JarScope {
-    /// `0` = on this module's classpath, `1` = unknown/out of scope, `2` = build-logic-only.
+    /// `0` = on this module's classpath, `1` = unknown/out of scope, `2` = build-logic-only,
+    /// `3` = synthetic builtin/synthesized fallback.
     ///
     /// Higher ranks sort later; none of them are dropped. An empty `preferred` set means
     /// "module classpath unknown" (single-module or Bazel workspace): preserve the historical
     /// global lookup order.
+    ///
+    /// Synthetic classes are a last-resort fallback and never outrank a real JAR class, not
+    /// even a build-logic-only one (#529): a hand-written stub must not shadow the real
+    /// stdlib declaration just because the module classpath omits that JAR.
     fn rank(&self, jar_id: u32) -> u8 {
-        if self.preferred.is_empty() || jar_id >= u32::MAX - 1 || self.preferred.contains(jar_id) {
+        if self.preferred.is_empty() {
+            return 0;
+        }
+        if jar_id >= u32::MAX - 1 {
+            return 3;
+        }
+        if self.preferred.contains(jar_id) {
             0
         } else if self.build_script_only.contains(jar_id) {
             2
@@ -1826,9 +1837,6 @@ impl BinaryIndex {
 
     fn class_rank(&self, ci: u32, scope: Option<&JarScope>) -> u8 {
         let jar_id = self.classes[ci as usize].jar_id;
-        if jar_id >= u32::MAX - 1 {
-            return 0;
-        }
         scope.map_or(0, |scope| scope.rank(jar_id))
     }
 
@@ -7997,6 +8005,90 @@ mod tests {
             .map(|c| c.jar_id)
             .collect();
         assert_eq!(simple, vec![0, 1]);
+    }
+
+    /// #529: a synthetic builtin stub shares its FQN with the real stdlib class. A module
+    /// scope that does not list the stdlib JAR only ranks that JAR as out of scope; it must
+    /// never make the hand-written stub win. The stub stays as the last-resort fallback.
+    #[test]
+    fn synthetic_builtin_never_outranks_real_jar_class_under_scope() {
+        let mk = |fqn: &str, jar_id: u32| BinaryClass {
+            value_class_underlying: None,
+            fqn: fqn.to_string(),
+            simple_name: fqn.rsplit('.').next().unwrap_or(fqn).to_string(),
+            package: fqn
+                .rsplit_once('.')
+                .map(|(p, _)| p)
+                .unwrap_or("")
+                .to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            type_param_decls: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id,
+            is_deprecated: false,
+        };
+        let set = |ids: &[u32]| {
+            let mut set = JarSet::default();
+            for &id in ids {
+                set.insert(id);
+            }
+            Arc::new(set)
+        };
+        let mut idx = BinaryIndex {
+            jars: vec![
+                (PathBuf::from("kotlin-stdlib.jar"), None),
+                (PathBuf::from("app.jar"), None),
+            ],
+            classes: vec![
+                mk("kotlin.text.Regex", 0),
+                mk("kotlin.text.Regex", BUILTIN_JAR_ID),
+            ],
+            ..BinaryIndex::default()
+        };
+        idx.rebuild_maps();
+
+        let scope = JarScope {
+            preferred: set(&[1]),
+            build_script_only: set(&[]),
+        };
+        assert_eq!(
+            idx.lookup_fqn_with_scope("kotlin.text.Regex", Some(&scope))
+                .map(|c| c.jar_id),
+            Some(0),
+            "the real stdlib class must outrank its synthetic stub"
+        );
+        let simple: Vec<u32> = idx
+            .lookup_simple_with_scope("Regex", Some(&scope))
+            .iter()
+            .map(|c| c.jar_id)
+            .collect();
+        assert_eq!(simple, vec![0, BUILTIN_JAR_ID]);
+
+        // A build-logic-only real class is still real code: the stub ranks behind it too.
+        let build_logic_scope = JarScope {
+            preferred: set(&[1]),
+            build_script_only: set(&[0]),
+        };
+        assert_eq!(
+            idx.lookup_fqn_with_scope("kotlin.text.Regex", Some(&build_logic_scope))
+                .map(|c| c.jar_id),
+            Some(0)
+        );
+
+        // The stub must remain resolvable when it is the only definition.
+        idx.classes.remove(0);
+        idx.rebuild_maps();
+        assert_eq!(
+            idx.lookup_fqn_with_scope("kotlin.text.Regex", Some(&scope))
+                .map(|c| c.jar_id),
+            Some(BUILTIN_JAR_ID),
+            "a stub that is the only definition must still resolve"
+        );
     }
 
     #[test]
