@@ -525,6 +525,12 @@ pub struct RegressionThresholds {
     pub min_completion_mrr: Option<f64>,
     #[serde(default)]
     pub min_invariant_rate: Option<f64>,
+    /// Minimum fraction (0..1) of an invariant's checks that must have examined an oracle
+    /// hit. When set, an invariant with `covered == 0` always fails: a 60/60 pass against an
+    /// empty oracle proves nothing (#493). Kept out of `compare_ratchet` so old baselines
+    /// stay ratchetable.
+    #[serde(default)]
+    pub min_invariant_coverage: Option<f64>,
     // v3 keystroke handlers + 3-point RSS (#493). All optional so old gate files stay valid.
     #[serde(default)]
     pub max_semantic_tokens_p95_ms: Option<f64>,
@@ -568,6 +574,7 @@ impl RegressionThresholds {
             && self.min_completion_top1_pct.is_none()
             && self.min_completion_mrr.is_none()
             && self.min_invariant_rate.is_none()
+            && self.min_invariant_coverage.is_none()
             && self.max_semantic_tokens_p95_ms.is_none()
             && self.max_inlay_hint_p95_ms.is_none()
             && self.max_code_action_p95_ms.is_none()
@@ -1629,8 +1636,13 @@ pub fn run_benchmark(
 
     // ---- sampling (before the index moves into the engine) ----
     let order = sorted_file_order(&warm_idx);
-    let accuracy_points =
-        sample_occurrences(&warm_idx, &order, queries, seed ^ 0xA11CE, accuracy_sampleable);
+    let accuracy_points = sample_occurrences(
+        &warm_idx,
+        &order,
+        queries,
+        seed ^ 0xA11CE,
+        accuracy_sampleable,
+    );
     let completion_points = sample_occurrences_anchored(
         &warm_idx,
         root,
@@ -1641,8 +1653,14 @@ pub fn run_benchmark(
     );
     let decl_points = sample_decls(&warm_idx, &order, queries.min(200), seed ^ 0xDEC1);
     let correctness_points = {
-        let pool =
-            sample_occurrences_anchored(&warm_idx, root, &order, 600, seed ^ 0x5EED0, accuracy_sampleable);
+        let pool = sample_occurrences_anchored(
+            &warm_idx,
+            root,
+            &order,
+            600,
+            seed ^ 0x5EED0,
+            accuracy_sampleable,
+        );
         let qualifying: Vec<SamplePoint> = pool
             .into_iter()
             .filter(|p| {
@@ -1655,6 +1673,44 @@ pub fn run_benchmark(
             })
             .collect();
         bottom_k_points(&warm_idx, root, qualifying, 60, seed ^ 0x5EED)
+    };
+    // I1 extended coverage (#493): non-workspace targets are sampled separately so the
+    // workspace-only sample that feeds I2/I3/I4 keeps its coverage and ratchet anchors.
+    let i1_target_points = {
+        let pool = sample_occurrences_anchored(
+            &warm_idx,
+            root,
+            &order,
+            800,
+            seed ^ 0x11A2,
+            accuracy_sampleable,
+        );
+        let mut supported: Vec<SamplePoint> = Vec::new();
+        let mut unsupported: Vec<SamplePoint> = Vec::new();
+        for p in pool {
+            let f = &warm_idx.files[p.file];
+            let occ = &f.summary.occurrences[p.occ];
+            match resolve_occurrence_with_mode(&warm_idx, f.id, occ, ResolveMode::Strict) {
+                Some(ResolvedTarget::WorkspaceDecl(_)) | None => {}
+                Some(
+                    ResolvedTarget::BinarySymbol { .. }
+                    | ResolvedTarget::LocalVar { .. }
+                    | ResolvedTarget::AndroidResource { .. },
+                ) => supported.push(p),
+                Some(_) => unsupported.push(p),
+            }
+        }
+        let mut points = bottom_k_points(&warm_idx, root, supported, 60, seed ^ 0x11A2B);
+        // A few unsupported kinds are carried along only so the report can say *which*
+        // oracle is missing instead of silently dropping them (#493).
+        points.extend(bottom_k_points(
+            &warm_idx,
+            root,
+            unsupported,
+            10,
+            seed ^ 0x11A2C,
+        ));
+        points
     };
 
     // Concrete anchor identities (#492). Persisted so a later run can replay the paired
@@ -2254,6 +2310,7 @@ pub fn run_benchmark(
             root,
             &accuracy_points,
             &correctness_points,
+            &i1_target_points,
             &mut line_cache,
             &mut content_cache,
         );
@@ -2442,6 +2499,35 @@ fn first_definition_location(resp: GotoDefinitionResponse) -> Option<Location> {
     }
 }
 
+/// Drive the real `textDocument/definition` handler for one occurrence and return its first
+/// location. Shared by the I1 oracles so every target kind goes through the same LSP path.
+fn definition_location_at(
+    engine: &mut LspEngine,
+    fid: FileId,
+    path: &Path,
+    occ: &IdentOccurrence,
+    line_cache: &mut LineCache,
+) -> Option<Location> {
+    let uri = path_to_uri(path)?;
+    let pos = lsp_position(
+        &engine.index,
+        fid,
+        occ.span.start_line,
+        occ.span.start_col,
+        line_cache,
+    );
+    engine
+        .handle_definition(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position: pos,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .and_then(first_definition_location)
+}
+
 fn word_boundary_hits(text: &str, name: &str) -> Vec<usize> {
     if name.is_empty() {
         return Vec::new();
@@ -2480,11 +2566,363 @@ fn byte_to_line_col(text: &str, byte: usize) -> (u32, u32) {
     (line, (byte - last_nl) as u32)
 }
 
+/// `foo` -> `Foo`, used to derive Java bean accessor names.
+fn capitalize_ident(name: &str) -> String {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Java callers reach a Kotlin/Java property `foo` through `getFoo()` / `setFoo()` / `isFoo()`.
+/// I2 searches these names too, otherwise a reference that only exists in Java is invisible
+/// to the completeness oracle (#493).
+fn java_accessor_names(name: &str) -> Vec<String> {
+    let cap = capitalize_ident(name);
+    vec![format!("get{cap}"), format!("set{cap}"), format!("is{cap}")]
+}
+
+/// Whether a candidate file can unqualifiedly name `target_name` from `target_pkg`: same
+/// package, or an explicit (possibly aliased) import of the target. Wildcard imports are
+/// deliberately not scope: they make almost every file a candidate and turn unrelated
+/// homonyms into false I2 failures.
+fn file_brings_target_in_scope(
+    file_pkg: &str,
+    imports: &[ImportDecl],
+    target_pkg: &str,
+    target_name: &str,
+) -> bool {
+    if file_pkg == target_pkg {
+        return true;
+    }
+    imports.iter().any(|imp| {
+        if imp.is_wildcard {
+            return false;
+        }
+        imp.alias.as_deref() == Some(target_name)
+            || imp.path == target_name
+            || imp.path.ends_with(&format!(".{target_name}"))
+    })
+}
+
+/// Canonical form of a rename plan: file operations plus text edits, sorted and deduped so
+/// two plans can be compared independently of emission order.
+fn normalize_rename_edits(edits: &[knav_resolve::RenameEdit]) -> Vec<(PathBuf, u32, u32, String)> {
+    let mut out: Vec<(PathBuf, u32, u32, String)> = edits
+        .iter()
+        .map(|e| match &e.file_rename {
+            Some((from, to)) => (
+                from.clone(),
+                u32::MAX,
+                u32::MAX,
+                format!("rename->{}", to.display()),
+            ),
+            None => (
+                e.path.clone(),
+                e.span.start_byte,
+                e.span.end_byte,
+                e.new_text.clone(),
+            ),
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Flatten a `WorkspaceEdit` into text edits (plain `changes` plus `documentChanges`).
+fn workspace_edit_text_edits(edit: &WorkspaceEdit) -> Vec<TextEdit> {
+    let mut out: Vec<TextEdit> = Vec::new();
+    if let Some(changes) = &edit.changes {
+        for edits in changes.values() {
+            out.extend(edits.iter().cloned());
+        }
+    }
+    match &edit.document_changes {
+        Some(DocumentChanges::Edits(edits)) => {
+            for e in edits {
+                out.extend(e.edits.iter().filter_map(|one| match one {
+                    OneOf::Left(t) => Some(t.clone()),
+                    OneOf::Right(a) => Some(a.text_edit.clone()),
+                }));
+            }
+        }
+        Some(DocumentChanges::Operations(ops)) => {
+            for op in ops {
+                if let DocumentChangeOperation::Edit(e) = op {
+                    out.extend(e.edits.iter().filter_map(|one| match one {
+                        OneOf::Left(t) => Some(t.clone()),
+                        OneOf::Right(a) => Some(a.text_edit.clone()),
+                    }));
+                }
+            }
+        }
+        None => {}
+    }
+    out
+}
+
+/// Independent UTF-16 sanity check of an LSP position against the file text: the position
+/// must map to a char boundary and round-trip back to the same UTF-16 column.
+fn utf16_position_roundtrips(text: &str, pos: Position) -> bool {
+    let Some(line) = knav_lsp::utf16::nth_line(text, pos.line) else {
+        return false;
+    };
+    let byte = knav_lsp::utf16::utf16_to_utf8_col(line, pos.character);
+    line.is_char_boundary(byte as usize)
+        && knav_lsp::utf16::utf8_to_utf16_col(line, byte) == pos.character
+}
+
+/// Decode LSP relative semantic-token deltas into absolute `(line, start, length)` UTF-16
+/// positions and verify each token against the text without going through `LineIndex`:
+/// the start must be a real UTF-16 column and `length` must land exactly on a char boundary.
+/// This is what catches a wrong delta or a byte-vs-UTF-16 length (#493).
+fn semantic_token_deltas_are_utf16_consistent(
+    text: &str,
+    data: &[SemanticToken],
+) -> std::result::Result<usize, String> {
+    let mut line = 0u32;
+    let mut start = 0u32;
+    let mut checked = 0usize;
+    for (i, t) in data.iter().enumerate() {
+        if i == 0 || t.delta_line > 0 {
+            line += t.delta_line;
+            start = t.delta_start;
+        } else {
+            start += t.delta_start;
+        }
+        let Some(line_text) = knav_lsp::utf16::nth_line(text, line) else {
+            return Err(format!("token {i} on missing line {line}"));
+        };
+        let byte = knav_lsp::utf16::utf16_to_utf8_col(line_text, start);
+        if !line_text.is_char_boundary(byte as usize) {
+            return Err(format!("token {i} start {start} is not a char boundary"));
+        }
+        if knav_lsp::utf16::utf8_to_utf16_col(line_text, byte) != start {
+            return Err(format!("token {i} start {start} does not round-trip"));
+        }
+        let mut units = 0u32;
+        for ch in line_text[byte as usize..].chars() {
+            if units == t.length {
+                break;
+            }
+            units += ch.len_utf16() as u32;
+            if units > t.length {
+                return Err(format!(
+                    "token {i} length {} splits a surrogate pair at {start}",
+                    t.length
+                ));
+            }
+        }
+        if units != t.length {
+            return Err(format!(
+                "token {i} length {} exceeds the line at {start}",
+                t.length
+            ));
+        }
+        checked += 1;
+    }
+    Ok(checked)
+}
+
+/// I1 binary oracle: the target FQN must be reachable in the binary index and the selected
+/// member (by index when present, else by name) must exist with the expected name.
+fn binary_symbol_is_reachable(
+    binary: &knav_binary::BinaryIndex,
+    fqn: &str,
+    member_name: Option<&str>,
+    member_index: Option<u32>,
+) -> std::result::Result<String, String> {
+    let Some(cls) = binary.lookup_fqn(fqn) else {
+        return Err(format!("fqn {fqn} is not in the binary index"));
+    };
+    match member_name {
+        Some(name) => match member_index {
+            Some(i) => match cls.members.get(i as usize) {
+                Some(m) if m.name.as_ref() == name => Ok(name.to_string()),
+                Some(m) => Err(format!(
+                    "member index {i} is `{}`, expected `{name}`",
+                    m.name
+                )),
+                None => Err(format!("member index {i} out of range on {fqn}")),
+            },
+            None => {
+                if cls.members.iter().any(|m| m.name.as_ref() == name) {
+                    Ok(name.to_string())
+                } else {
+                    Err(format!("member `{name}` missing from {fqn}"))
+                }
+            }
+        },
+        None => Ok(cls.simple_name.clone()),
+    }
+}
+
+/// Extended I1 coverage (#493): `WorkspaceDecl` is already checked in the main loop, so
+/// this verifies the other target kinds that have a hermetic oracle: binary symbols
+/// (reachable FQN/member + materialized definition line), local variables (binding identity,
+/// span text and definition range) and Android resources (index lookup + declaration line).
+/// Kinds without a hermetic oracle are reported once instead of silently passing.
+fn run_i1_extra_targets(
+    engine: &mut LspEngine,
+    root: &Path,
+    points: &[SamplePoint],
+    acc: &mut InvAcc,
+    line_cache: &mut LineCache,
+    content_cache: &mut FxHashMap<FileId, Option<String>>,
+) {
+    let mut skipped: Vec<&'static str> = Vec::new();
+    for p in points {
+        let Some(f) = engine.index.files.get(p.file) else {
+            continue;
+        };
+        let Some(occ) = f.summary.occurrences.get(p.occ).cloned() else {
+            continue;
+        };
+        let fid = f.id;
+        let path = f.path.clone();
+        let Some(target) =
+            resolve_occurrence_with_mode(&engine.index, fid, &occ, ResolveMode::Strict)
+        else {
+            continue;
+        };
+        let prefix = format!(
+            "{}:{}:{} `{}`",
+            rel_path(root, &path),
+            occ.span.start_line,
+            occ.span.start_col,
+            occ.name
+        );
+        match &target {
+            // Already covered by the main I1 loop.
+            ResolvedTarget::WorkspaceDecl(_) => {}
+            ResolvedTarget::BinarySymbol {
+                fqn,
+                member_name,
+                member_index,
+            } => {
+                let reachable = binary_symbol_is_reachable(
+                    &engine.index.binary,
+                    fqn,
+                    member_name.as_deref(),
+                    *member_index,
+                );
+                let def = definition_location_at(engine, fid, &path, &occ, line_cache);
+                let def_ok = match (&reachable, &def) {
+                    (Ok(expected), Some(loc)) => knav_lsp::uri_to_path(&loc.uri)
+                        .and_then(|lp| std::fs::read_to_string(&lp).ok())
+                        .and_then(|text| {
+                            text.lines()
+                                .nth(loc.range.start.line as usize)
+                                .map(|line| line.contains(expected.as_str()))
+                        })
+                        .unwrap_or(false),
+                    _ => false,
+                };
+                let detail = match &reachable {
+                    Ok(e) => e.clone(),
+                    Err(e) => e.clone(),
+                };
+                acc.check(reachable.is_ok() && def_ok, || {
+                    format!(
+                        "{prefix} binary {fqn} member={member_name:?} idx={member_index:?} reachable={detail} def_ok={def_ok}"
+                    )
+                });
+            }
+            ResolvedTarget::LocalVar {
+                file,
+                binding_idx,
+                name,
+                span,
+            } => {
+                let target_file = engine.index.file(*file);
+                let target_path = target_file.path.clone();
+                let binding_ok = target_file
+                    .summary
+                    .locals
+                    .get(*binding_idx)
+                    .is_some_and(|b| {
+                        b.name == *name
+                            && b.decl_span == *span
+                            && b.scope_span.start_byte <= span.start_byte
+                            && span.end_byte <= b.scope_span.end_byte
+                    });
+                let text =
+                    file_text_cached(&engine.index, *file, content_cache).unwrap_or_default();
+                let text_ok = text.get(span.start_byte as usize..span.end_byte as usize)
+                    == Some(name.as_str());
+                let def_ok = definition_location_at(engine, fid, &path, &occ, line_cache)
+                    .is_some_and(|l| {
+                        knav_lsp::uri_to_path(&l.uri).as_deref() == Some(target_path.as_path())
+                            && l.range == span_range(&engine.index, *file, *span, line_cache)
+                    });
+                acc.check(binding_ok && text_ok && def_ok, || {
+                    format!(
+                        "{prefix} local binding={binding_idx} binding_ok={binding_ok} text_ok={text_ok} def_ok={def_ok}"
+                    )
+                });
+            }
+            ResolvedTarget::AndroidResource {
+                namespace,
+                kind,
+                name,
+                entries,
+                is_kind,
+            } => {
+                let entries_ok = entries
+                    .iter()
+                    .all(|e| e.kind == *kind && (*is_kind || e.name == *name));
+                let lookup_n = engine
+                    .index
+                    .android_res
+                    .lookup(namespace.as_deref(), *kind, name, &[])
+                    .len();
+                let def = definition_location_at(engine, fid, &path, &occ, line_cache);
+                let def_ok = if entries.is_empty() {
+                    // `R.<kind>` with no indexed resource has no declaration to point at;
+                    // `None` is the documented answer, not a failure.
+                    *is_kind && def.is_none()
+                } else {
+                    def.is_some_and(|l| {
+                        let Some(lp) = knav_lsp::uri_to_path(&l.uri) else {
+                            return false;
+                        };
+                        entries
+                            .iter()
+                            .any(|e| e.file == lp && l.range.start.line == e.line)
+                    })
+                };
+                let ok = entries_ok && def_ok && (*is_kind || lookup_n > 0);
+                let covered = !entries.is_empty() || !*is_kind;
+                acc.check_covered(ok, covered, || {
+                    format!(
+                        "{prefix} android {kind:?} `{name}` entries={} lookup={lookup_n} kind={is_kind} entries_ok={entries_ok} def_ok={def_ok}",
+                        entries.len()
+                    )
+                });
+            }
+            ResolvedTarget::NamedParam { .. } => skipped.push("NamedParam"),
+            ResolvedTarget::TypeParam { .. } => skipped.push("TypeParam"),
+            ResolvedTarget::FileFacade { .. } => skipped.push("FileFacade"),
+            ResolvedTarget::AndroidNamespace { .. } => skipped.push("AndroidNamespace"),
+        }
+    }
+    skipped.sort();
+    skipped.dedup();
+    for kind in skipped {
+        acc.notes.push(format!(
+            "I1: skipped {kind} targets: no hermetic oracle wired for that kind yet"
+        ));
+    }
+}
+
 fn run_invariants(
     engine: &mut LspEngine,
     root: &Path,
     accuracy_points: &[SamplePoint],
     correctness_points: &[SamplePoint],
+    i1_target_points: &[SamplePoint],
     line_cache: &mut LineCache,
     content_cache: &mut FxHashMap<FileId, Option<String>>,
 ) -> InvariantReport {
@@ -2536,26 +2974,7 @@ fn run_invariants(
 
         // I1: strict round-trip, family-relative.
         {
-            let uri = path_to_uri(&path);
-            let pos = lsp_position(
-                &engine.index,
-                fid,
-                occ.span.start_line,
-                occ.span.start_col,
-                line_cache,
-            );
-            let loc = uri.and_then(|uri| {
-                engine
-                    .handle_definition(GotoDefinitionParams {
-                        text_document_position_params: TextDocumentPositionParams {
-                            text_document: TextDocumentIdentifier { uri },
-                            position: pos,
-                        },
-                        work_done_progress_params: Default::default(),
-                        partial_result_params: Default::default(),
-                    })
-                    .and_then(first_definition_location)
-            });
+            let loc = definition_location_at(engine, fid, &path, &occ, line_cache);
             let def_ok = loc.as_ref().map_or(false, |l| {
                 let Some(lp) = knav_lsp::uri_to_path(&l.uri) else {
                     return false;
@@ -2584,8 +3003,14 @@ fn run_invariants(
         // I2: independent completeness oracle over candidate files.
         {
             let name = engine.index.decl(d).name.clone();
+            let target_pkg = engine.index.file(d.file).summary.package.clone();
             let mut candidates: Vec<FileId> = Vec::new();
             if let Some(set) = engine.index.ident_to_files.get(&Symbol::intern(&name)) {
+                candidates.extend(set.iter().copied());
+            }
+            // Import aliases: `import a.b.Real as Alias` puts the file in `alias_to_files`
+            // under the target name, which `ident_to_files` alone misses (#493).
+            if let Some(set) = engine.index.alias_to_files.get(&name) {
                 candidates.extend(set.iter().copied());
             }
             for r in &refs_all {
@@ -2596,52 +3021,120 @@ fn run_invariants(
             candidates.push(fid);
             candidates.sort_by_key(|c| c.0);
             candidates.dedup();
+            let candidate_count = candidates.len();
             let mut hits_checked = 0usize;
             let mut missing = 0usize;
             let mut missing_detail: Option<String> = None;
+            let mut strict_false_negatives = 0usize;
+            let mut strict_fn_detail: Option<String> = None;
             let mut truncated = false;
             'files: for fid in candidates.into_iter().take(50) {
-                if engine.index.get_file(fid).map_or(true, |cf| cf.is_external) {
+                let Some(file) = engine.index.get_file(fid) else {
+                    continue;
+                };
+                if file.is_external {
                     continue;
                 }
                 let Some(text) = file_text_cached(&engine.index, fid, content_cache) else {
                     continue;
                 };
-                for hit in word_boundary_hits(&text, &name) {
-                    if hits_checked >= 500 {
-                        truncated = true;
-                        break 'files;
-                    }
-                    hits_checked += 1;
-                    let (line, col) = byte_to_line_col(&text, hit);
-                    if let Some(ResolvedTarget::WorkspaceDecl(dd)) =
-                        resolve_at_with_mode(&engine.index, fid, line, col, ResolveMode::Strict)
-                    {
-                        let dd_span = engine.index.decl(dd).name_span;
-                        let in_family = family_contains(&family, dd.file, dd_span);
-                        if in_family {
-                            let hit_span = TextSpan {
-                                start_byte: hit as u32,
-                                end_byte: (hit + name.len()) as u32,
-                                start_line: line,
-                                start_col: col,
-                                end_line: line,
-                                end_col: col + name.len() as u32,
-                            };
-                            if !refs_contain(&refs_all, &engine.index.file(fid).path, hit_span) {
-                                missing += 1;
-                                if missing_detail.is_none() {
-                                    missing_detail = Some(format!(
-                                        "{}:{}:{}",
+                // Java reaches properties through bean accessors; search those names only
+                // in Java files so Kotlin `getFoo` methods are not mistaken for `foo` uses.
+                let mut search_names = vec![name.clone()];
+                if file.summary.language == SourceLanguage::Java {
+                    search_names.extend(java_accessor_names(&name));
+                }
+                let in_scope = file_brings_target_in_scope(
+                    &file.summary.package,
+                    &file.summary.imports,
+                    &target_pkg,
+                    &name,
+                );
+                let mut occ_by_start: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+                for (oi, o) in file.summary.occurrences.iter().enumerate() {
+                    occ_by_start.entry(o.span.start_byte).or_default().push(oi);
+                }
+                for searched in &search_names {
+                    for hit in word_boundary_hits(&text, searched) {
+                        if hits_checked >= 500 {
+                            truncated = true;
+                            break 'files;
+                        }
+                        // A textual hit in a comment/string has no indexed occurrence and
+                        // is not a Strict false negative: only real occurrences count.
+                        let Some(ois) = occ_by_start.get(&(hit as u32)) else {
+                            continue;
+                        };
+                        let Some(oi) = ois
+                            .iter()
+                            .copied()
+                            .find(|&i| file.summary.occurrences[i].name.as_str() == searched)
+                        else {
+                            continue;
+                        };
+                        hits_checked += 1;
+                        let hit_occ = &file.summary.occurrences[oi];
+                        let (line, col) = byte_to_line_col(&text, hit);
+                        match resolve_at_with_mode(
+                            &engine.index,
+                            fid,
+                            line,
+                            col,
+                            ResolveMode::Strict,
+                        ) {
+                            Some(ResolvedTarget::WorkspaceDecl(dd)) => {
+                                let dd_span = engine.index.decl(dd).name_span;
+                                if family_contains(&family, dd.file, dd_span) {
+                                    let hit_span = TextSpan {
+                                        start_byte: hit_occ.span.start_byte,
+                                        end_byte: hit_occ.span.end_byte,
+                                        start_line: hit_occ.span.start_line,
+                                        start_col: hit_occ.span.start_col,
+                                        end_line: hit_occ.span.end_line,
+                                        end_col: hit_occ.span.end_col,
+                                    };
+                                    if !refs_contain(
+                                        &refs_all,
+                                        &engine.index.file(fid).path,
+                                        hit_span,
+                                    ) {
+                                        missing += 1;
+                                        if missing_detail.is_none() {
+                                            missing_detail = Some(format!(
+                                                "{}:{}:{}",
+                                                rel_path(root, &engine.index.file(fid).path),
+                                                line,
+                                                col
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            None if in_scope => {
+                                // An in-scope occurrence that Strict cannot resolve is a
+                                // genuine false negative, not an ignorable miss (#493).
+                                strict_false_negatives += 1;
+                                if strict_fn_detail.is_none() {
+                                    strict_fn_detail = Some(format!(
+                                        "{}:{}:{} `{}`",
                                         rel_path(root, &engine.index.file(fid).path),
                                         line,
-                                        col
+                                        col,
+                                        searched
                                     ));
                                 }
                             }
+                            _ => {}
                         }
                     }
                 }
+            }
+            if candidate_count > 50 {
+                accs[1].notes.push(format!(
+                    "{}: file cap reached (50 of {} candidates) while checking `{name}`",
+                    rel_path(root, &path),
+                    candidate_count
+                ));
             }
             if truncated {
                 accs[1].notes.push(format!(
@@ -2650,19 +3143,26 @@ fn run_invariants(
                 ));
             }
             let label = format!(
-                "{}: `{}` missing={} checked={} first={}",
+                "{}: `{}` missing={} strict_false_negative={} checked={} first={} first_fn={}",
                 rel_path(root, &path),
                 name,
                 missing,
+                strict_false_negatives,
                 hits_checked,
-                missing_detail.unwrap_or_default()
+                missing_detail.unwrap_or_default(),
+                strict_fn_detail.unwrap_or_default()
             );
             if hits_checked == 0 {
-                accs[1]
-                    .notes
-                    .push(format!("{}: no oracle hits for `{name}`", rel_path(root, &path)));
+                accs[1].notes.push(format!(
+                    "{}: no oracle hits for `{name}`",
+                    rel_path(root, &path)
+                ));
             }
-            accs[1].check_covered(missing == 0, hits_checked > 0, || label);
+            accs[1].check_covered(
+                missing == 0 && strict_false_negatives == 0,
+                hits_checked > 0,
+                || label,
+            );
         }
 
         // I3: rename contract on a bounded subset.
@@ -2724,14 +3224,16 @@ fn run_invariants(
                             integrity_bad += 1;
                             continue;
                         };
-                        let text = file_text_cached(&engine.index, fid, content_cache)
-                            .unwrap_or_default();
+                        let text =
+                            file_text_cached(&engine.index, fid, content_cache).unwrap_or_default();
                         let old = text
                             .get(e.span.start_byte as usize..e.span.end_byte as usize)
                             .unwrap_or("");
                         let old_ok = old == name
                             || old.trim_start_matches(|c: char| c.is_ascii_lowercase()) == name
-                            || old.to_ascii_lowercase().contains(&name.to_ascii_lowercase());
+                            || old
+                                .to_ascii_lowercase()
+                                .contains(&name.to_ascii_lowercase());
                         let new_ok = e.new_text.contains(&new_name)
                             || e.new_text
                                 .to_ascii_lowercase()
@@ -2740,26 +3242,70 @@ fn run_invariants(
                             integrity_bad += 1;
                         }
                     }
+                    // The reference-site plan must equal the declaration-site plan when both
+                    // succeed; a divergence means rename silently depends on the cursor (#493).
+                    let mut parity = true;
+                    if let Some(r) = refs_nd
+                        .iter()
+                        .find(|r| !r.is_declaration && r.file_id.is_some())
+                    {
+                        let rfid = r.file_id.expect("checked is_some");
+                        match plan_rename(
+                            &engine.index,
+                            rfid,
+                            r.span.start_line,
+                            r.span.start_col,
+                            &new_name,
+                        ) {
+                            Ok(ref_edits) => {
+                                parity = normalize_rename_edits(ref_edits.as_slice())
+                                    == normalize_rename_edits(edits.as_slice());
+                            }
+                            Err(e) => {
+                                parity = true;
+                                accs[2].notes.push(format!(
+                                    "{}: rename from reference rejected: {e}",
+                                    rel_path(root, &path)
+                                ));
+                            }
+                        }
+                    }
                     let label = format!(
-                        "{}: rename `{}` edits={} uncovered={} unclassified={} integrity_bad={}",
+                        "{}: rename `{}` edits={} uncovered={} unclassified={} integrity_bad={} parity={}",
                         rel_path(root, &path),
                         name,
                         edits.len(),
                         uncovered,
                         unclassified,
-                        integrity_bad
+                        integrity_bad,
+                        parity
                     );
                     accs[2].check(
-                        !edits.is_empty() && unclassified == 0 && integrity_bad == 0,
+                        !edits.is_empty() && unclassified == 0 && integrity_bad == 0 && parity,
                         || label,
                     );
                 }
-                Err(_) => {
-                    // Not renameable: not applicable, do not count it.
+                Err(e) => {
+                    // A rejected rename is not a silent pass: count it so a benchmark that
+                    // suddenly refuses every rename is visible in the notes (#493).
+                    accs[2].notes.push(format!(
+                        "{}: rename `{name}` rejected: {e}",
+                        rel_path(root, &path)
+                    ));
                 }
             }
         }
     }
+
+    // I1 extended coverage (#493): binary/local/Android targets, bounded to the sample.
+    run_i1_extra_targets(
+        engine,
+        root,
+        i1_target_points,
+        &mut accs[0],
+        line_cache,
+        content_cache,
+    );
 
     // I4: unresolved sampled occurrences must not appear in any sampled declaration's refs.
     for p in accuracy_points {
@@ -2774,38 +3320,184 @@ fn run_invariants(
     for (path, span) in &unresolved_spans {
         let leaked = span_in(&all_ref_spans, path, *span);
         accs[3].check(!leaked, || {
-            format!("unresolved {}:{:?} appears in references", path.display(), span)
+            format!(
+                "unresolved {}:{:?} appears in references",
+                path.display(),
+                span
+            )
         });
     }
 
     // I5: UTF-8 byte column -> UTF-16 -> back must round-trip on every sampled position.
+    // `span_to_lsp_range`/`lsp_pos_to_utf8` are private to knav-lsp, so the handler checks
+    // drive the public entry points that call them: prepareRename (a bare span range),
+    // rename (TextEdit ranges), references (Location ranges) and semanticTokens (deltas).
+    let mut i5_handler_checks = 0usize;
+    let mut i5_token_files: FxHashSet<FileId> = FxHashSet::default();
     for p in accuracy_points {
-        let f = &engine.index.files[p.file];
-        let Some(occ) = f.summary.occurrences.get(p.occ) else {
-            continue;
+        let (fid, path, occ, has_non_ascii) = {
+            let f = &engine.index.files[p.file];
+            let Some(occ) = f.summary.occurrences.get(p.occ).cloned() else {
+                continue;
+            };
+            (f.id, f.path.clone(), occ, f.summary.has_non_ascii)
         };
-        if !f.summary.has_non_ascii {
+        if !has_non_ascii {
             continue;
         }
-        let Some(text) = file_text_cached(&engine.index, f.id, content_cache) else {
+        let Some(text) = file_text_cached(&engine.index, fid, content_cache) else {
             continue;
         };
-        let Some(line_text) = text.lines().nth(occ.span.start_line as usize) else {
+        let Some(line_text) = knav_lsp::utf16::nth_line(&text, occ.span.start_line) else {
             continue;
         };
         let u16col = standalone_utf16_col(line_text, occ.span.start_col);
         let back = knav_lsp::utf16::utf16_to_utf8_col(line_text, u16col);
-        accs[4].check(back == occ.span.start_col, || {
-            format!(
-                "{}:{}:{} byte_col={} utf16={} roundtrip={}",
-                rel_path(root, &f.path),
+        let end_line_text = knav_lsp::utf16::nth_line(&text, occ.span.end_line).unwrap_or("");
+        let u16end = standalone_utf16_col(end_line_text, occ.span.end_col);
+        let end_back = knav_lsp::utf16::utf16_to_utf8_col(end_line_text, u16end);
+        accs[4].check(
+            back == occ.span.start_col && end_back == occ.span.end_col,
+            || {
+                format!(
+                    "{}:{}:{} start byte={} utf16={} back={} end byte={} utf16={} back={}",
+                    rel_path(root, &path),
+                    occ.span.start_line,
+                    occ.span.start_col,
+                    occ.span.start_col,
+                    u16col,
+                    back,
+                    occ.span.end_col,
+                    u16end,
+                    end_back
+                )
+            },
+        );
+
+        // Handler round-trips are bounded: they are the expensive part of I5.
+        if i5_handler_checks >= 20 {
+            continue;
+        }
+        let Some(uri) = path_to_uri(&path) else {
+            continue;
+        };
+        i5_handler_checks += 1;
+        let expected = Range::new(
+            Position::new(occ.span.start_line, u16col),
+            Position::new(occ.span.end_line, u16end),
+        );
+        let position = Position::new(occ.span.start_line, u16col);
+        let tdpp = TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            position,
+        };
+        let prepare = engine.handle_prepare_rename(tdpp.clone());
+        let prepared_range = match prepare {
+            Some(PrepareRenameResponse::RangeWithPlaceholder { range, .. }) => Some(range),
+            Some(PrepareRenameResponse::Range(range)) => Some(range),
+            Some(PrepareRenameResponse::DefaultBehavior { .. }) => None,
+            None => None,
+        };
+        match prepared_range {
+            Some(range) => {
+                accs[4].check(range == expected, || {
+                    format!(
+                        "{}:{}:{} prepareRename range {:?} != expected {:?}",
+                        rel_path(root, &path),
+                        occ.span.start_line,
+                        occ.span.start_col,
+                        range,
+                        expected
+                    )
+                });
+                let new_name = format!("{}Renamed", occ.name);
+                match engine.handle_rename(RenameParams {
+                    text_document_position: tdpp,
+                    new_name,
+                    work_done_progress_params: Default::default(),
+                }) {
+                    Ok(edit) => {
+                        let edits = workspace_edit_text_edits(&edit);
+                        let hit = edits.iter().find(|e| e.range.start == expected.start);
+                        accs[4].check(hit.is_some_and(|e| e.range.end == expected.end), || {
+                            format!(
+                                "{}:{}:{} rename TextEdit missing/mismatched for {:?}",
+                                rel_path(root, &path),
+                                occ.span.start_line,
+                                occ.span.start_col,
+                                expected
+                            )
+                        });
+                    }
+                    Err(e) => accs[4].notes.push(format!(
+                        "{}:{}:{} rename rejected after prepareRename: {e}",
+                        rel_path(root, &path),
+                        occ.span.start_line,
+                        occ.span.start_col
+                    )),
+                }
+            }
+            None => accs[4].notes.push(format!(
+                "{}:{}:{} not renameable, handler round-trip skipped",
+                rel_path(root, &path),
                 occ.span.start_line,
-                occ.span.start_col,
-                occ.span.start_col,
-                u16col,
-                back
-            )
-        });
+                occ.span.start_col
+            )),
+        }
+
+        // Every Location column must decode to a char boundary and round-trip.
+        if let Some(locs) = engine.handle_references(ReferenceParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position,
+            },
+            context: ReferenceContext {
+                include_declaration: true,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        }) {
+            let same_file: Vec<&Location> = locs
+                .iter()
+                .filter(|l| knav_lsp::uri_to_path(&l.uri).as_deref() == Some(path.as_path()))
+                .collect();
+            let ranges_ok = same_file.iter().all(|l| {
+                utf16_position_roundtrips(&text, l.range.start)
+                    && utf16_position_roundtrips(&text, l.range.end)
+            });
+            accs[4].check(ranges_ok, || {
+                format!(
+                    "{}:{}:{} a reference Location range is not a UTF-16 char boundary",
+                    rel_path(root, &path),
+                    occ.span.start_line,
+                    occ.span.start_col
+                )
+            });
+        }
+
+        // Semantic-token deltas are relative and easy to get wrong: validate every token
+        // of the first few non-ASCII files independently of the LSP encoder.
+        if i5_token_files.len() < 5 && i5_token_files.insert(fid) {
+            if let Some(SemanticTokensResult::Tokens(tokens)) =
+                engine.handle_semantic_tokens_full(SemanticTokensParams {
+                    text_document: TextDocumentIdentifier { uri },
+                    work_done_progress_params: Default::default(),
+                    partial_result_params: Default::default(),
+                })
+            {
+                match semantic_token_deltas_are_utf16_consistent(&text, &tokens.data) {
+                    Ok(n) => accs[4].check(n > 0 || tokens.data.is_empty(), || {
+                        format!(
+                            "{}: semantic tokens decoded but no token was checked",
+                            rel_path(root, &path)
+                        )
+                    }),
+                    Err(e) => accs[4].check(false, || {
+                        format!("{}: semantic token deltas: {e}", rel_path(root, &path))
+                    }),
+                }
+            }
+        }
     }
 
     InvariantReport {
@@ -2998,6 +3690,27 @@ pub fn check_regression_gate(report: &BenchmarkReport, gate: &RegressionThreshol
         }
     }
 
+    if let Some(min_cov) = gate.min_invariant_coverage {
+        // Fail closed on a vacuous oracle: a check that never examined a hit proves
+        // nothing, no matter how many times it passed (#493).
+        for inv in &report.invariants.invariants {
+            if inv.covered == 0 {
+                failures.push(format!(
+                    "invariant {} has zero oracle coverage ({} checks) < min {:.2}",
+                    inv.id, inv.total, min_cov
+                ));
+            } else if inv.total > 0 {
+                let cov = inv.covered as f64 / inv.total as f64;
+                if cov < min_cov {
+                    failures.push(format!(
+                        "invariant {} coverage {:.2} < min {:.2}",
+                        inv.id, cov, min_cov
+                    ));
+                }
+            }
+        }
+    }
+
     if !failures.is_empty() {
         bail!("Regression gate FAILED:\n  - {}", failures.join("\n  - "));
     }
@@ -3145,6 +3858,18 @@ pub fn compare_ratchet(cur: &RatchetMetrics, base: &RatchetMetrics) -> (Vec<Stri
                 } else if *c_total > 0 && *c_covered == 0 {
                     fail.push(format!(
                         "invariant {id} has no oracle coverage: 0/{c_total} checks hit a candidate"
+                    ));
+                }
+                // A vacuous invariant is not a silent pass: it is reported as a
+                // warning-style improvement line so a zero-check oracle is visible in
+                // the ratchet narrative even when there is nothing to fail against (#493).
+                if *b_covered == 0 && *c_total == 0 {
+                    imp.push(format!(
+                        "invariant {id} vacuous: 0 checks and 0 oracle hits in both runs - no signal ({c_passed} passed)"
+                    ));
+                } else if *b_covered == 0 && *c_covered > 0 {
+                    imp.push(format!(
+                        "invariant {id} gained oracle coverage: {c_covered} > baseline 0"
                     ));
                 }
                 if c_fail > b_fail {
@@ -5838,8 +6563,302 @@ mod tests {
         base.cold_peak_rss_mb = Some(1.5);
         let failures = compare_perf(&measured_but_missing_now, &base);
         assert!(
-            failures.iter().any(|f| f.contains("cold_peak_rss_mb unavailable")),
+            failures
+                .iter()
+                .any(|f| f.contains("cold_peak_rss_mb unavailable")),
             "{failures:?}"
         );
+    }
+
+    // ---- #493: invariant-oracle hardening ----
+
+    fn test_span(start: u32, end: u32) -> TextSpan {
+        TextSpan {
+            start_byte: start,
+            end_byte: end,
+            start_line: 0,
+            start_col: start,
+            end_line: 0,
+            end_col: end,
+        }
+    }
+
+    #[test]
+    fn min_invariant_coverage_rejects_a_vacuous_oracle() {
+        let gate = RegressionThresholds {
+            min_invariant_coverage: Some(0.5),
+            ..Default::default()
+        };
+        assert!(
+            !RegressionThresholds {
+                min_invariant_coverage: Some(0.1),
+                ..Default::default()
+            }
+            .is_empty(),
+            "min_invariant_coverage must be part of is_empty"
+        );
+
+        let mut r = report_with(70.0, 50.0, 9);
+        r.invariants.invariants = vec![
+            InvariantStat {
+                id: I1.into(),
+                passed: 10,
+                total: 10,
+                covered: 0,
+                failures: vec![],
+                notes: vec![],
+            },
+            InvariantStat {
+                id: I2.into(),
+                passed: 2,
+                total: 10,
+                covered: 2,
+                failures: vec![],
+                notes: vec![],
+            },
+        ];
+        let err = check_regression_gate(&r, &gate).unwrap_err().to_string();
+        assert!(
+            err.contains("I1_strict_definition_roundtrip has zero oracle coverage"),
+            "{err}"
+        );
+        assert!(
+            err.contains("I2_reference_completeness coverage 0.20"),
+            "{err}"
+        );
+
+        r.invariants.invariants = vec![InvariantStat {
+            id: I1.into(),
+            passed: 10,
+            total: 10,
+            covered: 10,
+            failures: vec![],
+            notes: vec![],
+        }];
+        assert!(check_regression_gate(&r, &gate).is_ok());
+    }
+
+    #[test]
+    fn ratchet_reports_vacuous_invariants_instead_of_silently_passing() {
+        let base = RatchetMetrics {
+            invariants: vec![("I5".into(), 0, 0, 0)],
+            ..metrics(70.0, 80.0, 0)
+        };
+        let (fail, imp) = compare_ratchet(&base, &base);
+        assert!(fail.is_empty(), "{fail:?}");
+        assert!(imp.iter().any(|i| i.contains("vacuous")), "{imp:?}");
+
+        let gained = RatchetMetrics {
+            invariants: vec![("I5".into(), 5, 5, 5)],
+            ..metrics(70.0, 80.0, 5)
+        };
+        let (fail, imp) = compare_ratchet(&gained, &base);
+        assert!(fail.is_empty(), "{fail:?}");
+        assert!(
+            imp.iter().any(|i| i.contains("gained oracle coverage")),
+            "{imp:?}"
+        );
+    }
+
+    #[test]
+    fn rename_plan_normalization_is_order_independent_and_detects_divergence() {
+        let edit = |path: &str, start: u32, text: &str| knav_resolve::RenameEdit {
+            path: PathBuf::from(path),
+            span: test_span(start, start + 3),
+            new_text: text.to_string(),
+            file_rename: None,
+        };
+        let a = vec![edit("a.kt", 0, "X"), edit("b.kt", 10, "X")];
+        let mut b = a.clone();
+        b.reverse();
+        assert_eq!(normalize_rename_edits(&a), normalize_rename_edits(&b));
+        let mut c = a.clone();
+        c[0].new_text = "Y".into();
+        assert_ne!(normalize_rename_edits(&a), normalize_rename_edits(&c));
+        let file_op = vec![knav_resolve::RenameEdit {
+            path: PathBuf::from("old.kt"),
+            span: TextSpan::default(),
+            new_text: String::new(),
+            file_rename: Some((PathBuf::from("old.kt"), PathBuf::from("new.kt"))),
+        }];
+        assert_eq!(normalize_rename_edits(&file_op).len(), 1);
+    }
+
+    #[test]
+    fn semantic_token_deltas_validate_utf16_lengths_and_boundaries() {
+        let text = "val s = \"\u{1F680}x\"\nfun target() {}\n";
+        let token = |delta_line, delta_start, length| SemanticToken {
+            delta_line,
+            delta_start,
+            length,
+            token_type: 0,
+            token_modifiers_bitset: 0,
+        };
+        // The rocket starts at UTF-16 column 9 and is 2 code units long.
+        let good = vec![token(0, 9, 2), token(1, 4, 6)];
+        assert_eq!(
+            semantic_token_deltas_are_utf16_consistent(text, &good).unwrap(),
+            2
+        );
+        // A length that splits the surrogate pair is invalid.
+        let split = vec![token(0, 9, 1)];
+        assert!(semantic_token_deltas_are_utf16_consistent(text, &split).is_err());
+        // A start inside the surrogate pair does not round-trip.
+        let mid = vec![token(0, 10, 1)];
+        assert!(semantic_token_deltas_are_utf16_consistent(text, &mid).is_err());
+
+        assert!(utf16_position_roundtrips(text, Position::new(0, 9)));
+        assert!(!utf16_position_roundtrips(text, Position::new(0, 10)));
+    }
+
+    #[test]
+    fn java_accessor_names_cover_bean_conventions() {
+        assert_eq!(capitalize_ident("foo"), "Foo");
+        assert_eq!(capitalize_ident(""), "");
+        assert_eq!(
+            java_accessor_names("foo"),
+            vec!["getFoo", "setFoo", "isFoo"]
+        );
+    }
+
+    #[test]
+    fn target_scope_requires_same_package_or_explicit_import() {
+        let imp = |path: &str, alias: Option<&str>, wildcard: bool| ImportDecl {
+            path: path.into(),
+            alias: alias.map(Into::into),
+            is_wildcard: wildcard,
+            is_static: false,
+            span: TextSpan::default(),
+        };
+        let imports = vec![
+            imp("a.b.Real", None, false),
+            imp("a.b.Other", Some("Real"), false),
+            imp("a.b.*", None, true),
+        ];
+        assert!(file_brings_target_in_scope("pkg", &[], "pkg", "Real"));
+        assert!(file_brings_target_in_scope("x", &imports, "pkg", "Real"));
+        assert!(!file_brings_target_in_scope(
+            "x", &imports, "pkg", "Missing"
+        ));
+        assert!(!file_brings_target_in_scope(
+            "x",
+            &[imp("a.b.*", None, true)],
+            "pkg",
+            "Real"
+        ));
+    }
+
+    #[test]
+    fn binary_symbol_oracle_checks_reachability_and_member_identity() {
+        let cls = knav_binary::BinaryClass {
+            fqn: "p.Foo".into(),
+            simple_name: "Foo".into(),
+            package: "p".into(),
+            kind: knav_binary::BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: vec![],
+            members: vec![],
+            ctor_params: vec![],
+            type_params: vec![],
+            type_param_decls: vec![],
+            typealiases: vec![],
+            value_class_underlying: None,
+            is_deprecated: false,
+            jar_id: 0,
+        };
+        let mut binary = knav_binary::BinaryIndex::default();
+        binary.by_fqn.insert(cls.fqn.clone(), 0);
+        binary.classes.push(cls);
+        assert_eq!(
+            binary_symbol_is_reachable(&binary, "p.Foo", None, None).unwrap(),
+            "Foo"
+        );
+        assert!(binary_symbol_is_reachable(&binary, "p.Nope", None, None).is_err());
+        assert!(binary_symbol_is_reachable(&binary, "p.Foo", Some("bar"), None).is_err());
+        assert!(binary_symbol_is_reachable(&binary, "p.Foo", Some("bar"), Some(0)).is_err());
+    }
+
+    #[test]
+    fn i1_extra_targets_verify_local_vars_and_android_resources() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            "android { namespace = \"com.ex\" }\n",
+        )
+        .unwrap();
+        let values = root.join("app/src/main/res/values");
+        std::fs::create_dir_all(&values).unwrap();
+        std::fs::write(
+            values.join("strings.xml"),
+            "<resources><string name=\"app_name\">App</string></resources>",
+        )
+        .unwrap();
+        let kt = root.join("app/src/main/kotlin/com/ex");
+        std::fs::create_dir_all(&kt).unwrap();
+        let src = kt.join("Screen.kt");
+        std::fs::write(
+            &src,
+            "package com.ex\nfun use() {\n    val local = 1\n    println(local)\n    val label = R.string.app_name\n}\n",
+        )
+        .unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&src).unwrap();
+        let mut local_point = None;
+        let mut resource_point = None;
+        for (oi, o) in idx.file(fid).summary.occurrences.iter().enumerate() {
+            let Some(t) = resolve_occurrence_with_mode(&idx, fid, o, ResolveMode::Strict) else {
+                continue;
+            };
+            let point = SamplePoint {
+                file: fid.0 as usize,
+                occ: oi,
+            };
+            match &t {
+                ResolvedTarget::LocalVar { .. } if o.name == "local" && local_point.is_none() => {
+                    local_point = Some(point)
+                }
+                ResolvedTarget::AndroidResource { .. }
+                    if o.name == "app_name" && resource_point.is_none() =>
+                {
+                    resource_point = Some(point)
+                }
+                _ => {}
+            }
+        }
+        let points = vec![
+            local_point.expect("fixture resolves a local var"),
+            resource_point.expect("fixture resolves an Android resource"),
+        ];
+        assert_eq!(
+            points.len(),
+            2,
+            "fixture must resolve one local and one resource"
+        );
+        let mut engine = LspEngine::from_index(idx);
+        let mut acc = InvAcc::new(I1);
+        let mut line_cache = LineCache::default();
+        let mut content_cache = FxHashMap::default();
+        run_i1_extra_targets(
+            &mut engine,
+            root,
+            &points,
+            &mut acc,
+            &mut line_cache,
+            &mut content_cache,
+        );
+        assert_eq!(acc.total, 2);
+        assert_eq!(acc.passed, 2, "{:?}", acc.failures);
+        assert_eq!(acc.covered, 2);
     }
 }
