@@ -1542,6 +1542,10 @@ mod gradle_module_meta {
         pub version_dir: PathBuf,
         pub binary: PathBuf,
         pub sources: Option<PathBuf>,
+        /// Base artifacts kept alongside an `available-at` redirect, with their coordinate
+        /// label. The redirect is additive: a platform module must not hide the classes that
+        /// the original artifact already had cached (#482).
+        pub additional: Vec<(PathBuf, String)>,
         pub dependencies: Vec<((String, String), Option<String>, bool)>,
         pub constraints: Vec<((String, String), String)>,
     }
@@ -1808,11 +1812,33 @@ mod gradle_module_meta {
         };
         let mut version_dir = version_dir.to_path_buf();
         let mut meta = meta;
+        let mut additional: Vec<(PathBuf, String)> = Vec::new();
         for depth in 0..=MAX_AVAILABLE_AT_DEPTH {
             let variant = select_variant(&meta, platform)?;
             if let Some(target) = variant.available_at.clone() {
                 if depth == MAX_AVAILABLE_AT_DEPTH {
                     return None;
+                }
+                // The redirect points at a platform module, but the base artifact may hold
+                // classes the platform module does not (`window` -> `window-core`). Keep the
+                // base artifact when it is cached; the final `variant_files` still decides the
+                // primary binary, so this only ever adds artifacts (#482).
+                let original_dir = cache_root.join(&coordinates.group).join(&coordinates.module);
+                if let Some((base_binary, _)) = variant_files(
+                    &variant,
+                    &version_dir,
+                    &original_dir,
+                    &coordinates.version,
+                ) {
+                    if !additional.iter().any(|(path, _)| path == &base_binary) {
+                        additional.push((
+                            base_binary,
+                            format!(
+                                "{}:{}:{}",
+                                coordinates.group, coordinates.module, coordinates.version
+                            ),
+                        ));
+                    }
                 }
                 let target_meta = load_module(
                     cache_root,
@@ -1831,12 +1857,15 @@ mod gradle_module_meta {
                 continue;
             }
             let artifact_dir = cache_root.join(&coordinates.group).join(&coordinates.module);
-            let (binary, sources) = variant_files(
+            let vf = variant_files(
                 &variant,
                 &version_dir,
                 &artifact_dir,
                 &coordinates.version,
-            )?;
+            );
+            let (binary, sources) = vf?;
+            // Never index the primary artifact twice via the redirect trail.
+            additional.retain(|(path, _)| path != &binary);
             let constraints = all_constraints(&meta)
                 .into_iter()
                 .filter_map(|d| d.version.map(|v| ((d.group, d.module), v)))
@@ -1851,6 +1880,7 @@ mod gradle_module_meta {
                 version_dir,
                 binary,
                 sources,
+                additional,
                 dependencies,
                 constraints,
             });
@@ -1859,8 +1889,8 @@ mod gradle_module_meta {
     }
 
     /// Resolve a cached artifact through its Gradle Module Metadata, if any is published.
-    /// `version_opt` behaves like [`sorted_version_dirs`]: an exact version is tried first, then
-    /// newer cached versions.
+    /// An exact `version_opt` that is cached is authoritative; another cached version is only
+    /// considered when the requested one is absent (the caller records the chosen version).
     pub(super) fn resolve(
         cache_root: &Path,
         group: &str,
@@ -1870,7 +1900,16 @@ mod gradle_module_meta {
     ) -> ModuleLookup {
         let artifact_dir = cache_root.join(group).join(artifact);
         let mut saw_module = false;
-        for (version, version_dir) in sorted_version_dirs(&artifact_dir, version_opt) {
+        let mut versions = sorted_version_dirs(&artifact_dir, version_opt);
+        // A cached exact version is authoritative: never borrow a newer cached version's
+        // `.module` for it. Only an absent requested version falls back to another cached
+        // version (newest first), and the resolved label always names the version actually used.
+        if let Some(preferred) = version_opt {
+            if versions.iter().any(|(v, _)| v == preferred) {
+                versions.retain(|(v, _)| v == preferred);
+            }
+        }
+        for (version, version_dir) in versions {
             let Some(module_path) = find_module_in_version_dir(&version_dir) else {
                 continue;
             };
@@ -2029,6 +2068,7 @@ fn resolve_cached_libraries_in(
                 PathBuf,
                 ArtifactRootKind,
                 String,
+                Vec<(PathBuf, String)>,
             )> = None;
             let mut module_deps: Option<Vec<((String, String), Option<String>, bool)>> = None;
             let mut module_constraints: FxHashMap<(String, String), String> =
@@ -2051,6 +2091,7 @@ fn resolve_cached_libraries_in(
                             module.version_dir,
                             ArtifactRootKind::GradleModules,
                             module.coordinates.module,
+                            module.additional,
                         ));
                     }
                     // No metadata, or metadata that selected no usable variant (missing
@@ -2071,6 +2112,7 @@ fn resolve_cached_libraries_in(
                                     vdir,
                                     ArtifactRootKind::GradleModules,
                                     cand_art.clone(),
+                                    Vec::new(),
                                 ));
                                 break;
                             }
@@ -2098,6 +2140,7 @@ fn resolve_cached_libraries_in(
                                     vdir,
                                     ArtifactRootKind::MavenLocal,
                                     cand_art.clone(),
+                                    Vec::new(),
                                 ));
                                 break;
                             }
@@ -2105,7 +2148,7 @@ fn resolve_cached_libraries_in(
                     }
                 }
             }
-            if let Some((ver, bin_path, src_path, vdir, root_kind, label_art)) = resolved {
+            if let Some((ver, bin_path, src_path, vdir, root_kind, label_art, additional)) = resolved {
                 resolved_via
                     .entry(((group.clone(), artifact.clone()), version_opt.clone()))
                     .or_insert((root_kind, format!("{group}:{label_art}:{ver}")));
@@ -2116,14 +2159,47 @@ fn resolve_cached_libraries_in(
                         sources_jar: src_path,
                     });
                 }
+                // Base artifacts retained across an `available-at` redirect are additive and
+                // sorted so filesystem order can never change the indexed set.
+                let mut additional = additional;
+                additional.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+                for (path, label) in additional {
+                    if seen_jars.insert(path.clone()) {
+                        out.push(LibraryEntry {
+                            coordinates: Some(label),
+                            jar_path: path,
+                            sources_jar: None,
+                        });
+                    }
+                }
                 // `api` chains may run deeper (Compose BOM -> material3 -> foundation -> ui);
                 // `implementation` chains stay at the historical depth to bound the index.
                 let max_hop = if rank == 0 { 4 } else { 2 };
                 if can_expand && hop < max_hop && !skip_pom_expansion(&group, &artifact) {
-                    let mut deps = match module_deps {
-                        Some(deps) => deps,
-                        None => pom_transitive_deps(&vdir, cache_root),
-                    };
+                    // A variant dependency list is additive with the POM transitives, never a
+                    // replacement: publications frequently omit POM-only edges from their
+                    // `.module` variants (#482). Dedupe by coordinate, keeping the module
+                    // version when both describe the same dependency.
+                    let pom_deps = pom_transitive_deps(&vdir, cache_root);
+                    let mut deps: Vec<((String, String), Option<String>, bool)> = Vec::new();
+                    let mut dep_index: FxHashMap<(String, String), usize> = FxHashMap::default();
+                    for dep in module_deps.into_iter().flatten().chain(pom_deps) {
+                        match dep_index.get(&dep.0) {
+                            Some(&idx) => {
+                                let entry = &mut deps[idx];
+                                if entry.1.is_none() {
+                                    entry.1 = dep.1;
+                                }
+                                // `api` (false) wins over `runtime` so a compile edge is
+                                // never demoted by its runtime duplicate.
+                                entry.2 = entry.2 && dep.2;
+                            }
+                            None => {
+                                dep_index.insert(dep.0.clone(), deps.len());
+                                deps.push(dep);
+                            }
+                        }
+                    }
                     // `.module` dependencies may omit a version and rely on a sibling
                     // `dependencyConstraints` entry; fill it from the same metadata.
                     for (dep, dep_version, _) in deps.iter_mut() {
@@ -3818,6 +3894,187 @@ mod tests {
         );
         assert_eq!(libs.len(), 1, "{libs:?}");
         assert!(libs[0].jar_path.to_string_lossy().ends_with("bar-1.0.jar"));
+    }
+
+    /// #482: a cached requested version is authoritative. A newer cached version's `.module`
+    /// must never be borrowed when the requested version exists (even without its own metadata),
+    /// otherwise the resolved artifact silently drifts to a different version.
+    #[test]
+    fn module_resolution_does_not_borrow_a_newer_cached_version_when_requested_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        // Requested 1.5.0 is cached but publishes no `.module`; 1.6.0 does.
+        write_bytecode_jar(
+            &root.join("com.ex/lib/1.5.0/h1/lib-1.5.0.jar"),
+            "com/ex/Lib.class",
+        );
+        write_module(
+            &root.join("com.ex/lib/1.6.0/h1/lib-1.6.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"lib","version":"1.6.0"},"variants":[
+              {"name":"jvmApiElements-published","attributes":{"org.jetbrains.kotlin.platform.type":"jvm","org.gradle.usage":"java-api"},"files":[{"name":"lib-1.6.0.jar","url":"lib-1.6.0.jar"}]}
+            ]}"#,
+        );
+        write_bytecode_jar(
+            &root.join("com.ex/lib/1.6.0/h2/lib-1.6.0.jar"),
+            "com/ex/Lib.class",
+        );
+        let mut by_ga = FxHashMap::default();
+        by_ga.insert(
+            ("com.ex".to_string(), "lib".to_string()),
+            (Some("1.5.0".to_string()), false),
+        );
+        let libs = resolve_cached_libraries_in(
+            &by_ga,
+            root,
+            None,
+            &mut FxHashSet::default(),
+            &mut FxHashMap::default(),
+            false,
+        );
+        assert_eq!(libs.len(), 1, "{libs:?}");
+        assert!(
+            libs[0].jar_path.to_string_lossy().ends_with("lib-1.5.0.jar"),
+            "newer cached version shadowed the requested one: {libs:?}"
+        );
+        assert_eq!(libs[0].coordinates.as_deref(), Some("com.ex:lib:1.5.0"));
+    }
+
+    /// #482: only an absent requested version may fall back to another cached version.
+    #[test]
+    fn module_resolution_uses_a_cached_version_when_requested_is_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_module(
+            &root.join("com.ex/lib/1.6.0/h1/lib-1.6.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"lib","version":"1.6.0"},"variants":[
+              {"name":"jvmApiElements-published","attributes":{"org.jetbrains.kotlin.platform.type":"jvm","org.gradle.usage":"java-api"},"files":[{"name":"lib-1.6.0.jar","url":"lib-1.6.0.jar"}]}
+            ]}"#,
+        );
+        write_bytecode_jar(
+            &root.join("com.ex/lib/1.6.0/h2/lib-1.6.0.jar"),
+            "com/ex/Lib.class",
+        );
+        let mut by_ga = FxHashMap::default();
+        by_ga.insert(
+            ("com.ex".to_string(), "lib".to_string()),
+            (Some("9.9.9".to_string()), false),
+        );
+        let libs = resolve_cached_libraries_in(
+            &by_ga,
+            root,
+            None,
+            &mut FxHashSet::default(),
+            &mut FxHashMap::default(),
+            false,
+        );
+        assert_eq!(libs.len(), 1, "{libs:?}");
+        assert!(libs[0].jar_path.to_string_lossy().ends_with("lib-1.6.0.jar"));
+        assert_eq!(libs[0].coordinates.as_deref(), Some("com.ex:lib:1.6.0"));
+    }
+
+    /// #482: an `available-at` redirect is additive. The base artifact's cached classes must
+    /// stay indexed next to the redirected platform artifact.
+    #[test]
+    fn module_available_at_keeps_the_base_artifact_classes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_module(
+            &root.join("com.ex/win/1.0/h1/win-1.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"win","version":"1.0"},"variants":[
+              {"name":"androidApiElements-published","attributes":{"org.jetbrains.kotlin.platform.type":"androidJvm","org.gradle.usage":"java-api"},"available-at":{"group":"com.ex","module":"win-core","version":"1.0"}}
+            ]}"#,
+        );
+        write_module(
+            &root.join("com.ex/win-core/1.0/h2/win-core-1.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"win-core","version":"1.0"},"variants":[
+              {"name":"androidApiElements-published","attributes":{"org.jetbrains.kotlin.platform.type":"androidJvm","org.gradle.usage":"java-api"},"files":[{"name":"win-core-1.0.aar","url":"win-core-1.0.aar"}]}
+            ]}"#,
+        );
+        write_zip(
+            &root.join("com.ex/win/1.0/h3/win-1.0.aar"),
+            &[("classes.jar", b"PK")],
+        );
+        write_zip(
+            &root.join("com.ex/win-core/1.0/h4/win-core-1.0.aar"),
+            &[("classes.jar", b"PK")],
+        );
+        let mut by_ga = FxHashMap::default();
+        by_ga.insert(
+            ("com.ex".to_string(), "win".to_string()),
+            (Some("1.0".to_string()), false),
+        );
+        let names = resolved_jar_names(
+            &resolve_cached_libraries_in(
+                &by_ga,
+                root,
+                None,
+                &mut FxHashSet::default(),
+                &mut FxHashMap::default(),
+                true,
+            ),
+            root,
+        );
+        assert!(
+            names.iter().any(|n| n.ends_with("win-core-1.0.aar")),
+            "redirected artifact missing: {names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n.ends_with("win-1.0.aar")),
+            "available-at dropped the base artifact classes: {names:?}"
+        );
+    }
+
+    /// #482: a variant's dependency list is additive with the POM transitives, never a
+    /// replacement for them. Both edges must be expanded.
+    #[test]
+    fn module_variant_dependencies_are_unioned_with_pom_transitives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_module(
+            &root.join("com.ex/app/1.0/h1/app-1.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"app","version":"1.0"},"variants":[
+              {"name":"jvmApiElements-published","attributes":{"org.jetbrains.kotlin.platform.type":"jvm","org.gradle.usage":"java-api"},"files":[{"name":"app-1.0.jar","url":"app-1.0.jar"}],"dependencies":[{"group":"com.ex","module":"dep-a","version":{"requires":"1.0"}}]}
+            ]}"#,
+        );
+        write_bytecode_jar(&root.join("com.ex/app/1.0/h2/app-1.0.jar"), "com/ex/App.class");
+        write_pom(
+            &root.join("com.ex/app/1.0/h3/app-1.0.pom"),
+            r#"<project><groupId>com.ex</groupId><artifactId>app</artifactId><version>1.0</version>
+  <dependencies><dependency><groupId>com.ex</groupId><artifactId>dep-b</artifactId><version>1.0</version></dependency></dependencies>
+</project>"#,
+        );
+        write_bytecode_jar(
+            &root.join("com.ex/dep-a/1.0/h1/dep-a-1.0.jar"),
+            "com/ex/DepA.class",
+        );
+        write_bytecode_jar(
+            &root.join("com.ex/dep-b/1.0/h1/dep-b-1.0.jar"),
+            "com/ex/DepB.class",
+        );
+        let mut by_ga = FxHashMap::default();
+        by_ga.insert(
+            ("com.ex".to_string(), "app".to_string()),
+            (Some("1.0".to_string()), true),
+        );
+        let names = resolved_jar_names(
+            &resolve_cached_libraries_in(
+                &by_ga,
+                root,
+                None,
+                &mut FxHashSet::default(),
+                &mut FxHashMap::default(),
+                false,
+            ),
+            root,
+        );
+        assert!(
+            names.iter().any(|n| n.ends_with("dep-a-1.0.jar")),
+            "variant dependency missing: {names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n.ends_with("dep-b-1.0.jar")),
+            "POM transitive was replaced by the variant dependency list: {names:?}"
+        );
     }
 
     /// #482: `.module` selection is preferential. On a mixed fixture (usable metadata, unusable
