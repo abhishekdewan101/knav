@@ -20,5 +20,15 @@
   "min_completion_top5_pct": 68.0,
   "min_completion_mrr": 0.52,
   "min_invariant_coverage": 0.5,
-  "max_completion_p95_ms": 5.0
+  "max_completion_p95_ms": 5.0,
+  "min_invariant_rate": 95.0,
+  "max_semantic_tokens_p95_ms": 0.25,
+  "max_inlay_hint_p95_ms": 0.1,
+  "max_code_action_p95_ms": 0.1,
+  "max_signature_help_p95_ms": 0.1,
+  "max_rename_p95_ms": 4.0,
+  "max_workspace_symbol_p95_ms": 3.5,
+  "max_document_symbol_p95_ms": 0.1,
+  "max_cold_peak_rss_mb": 200.0,
+  "max_post_churn_rss_mb": 225.0
 }
