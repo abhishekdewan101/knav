@@ -2616,6 +2616,20 @@ impl<'a> JavaCtx<'a> {
             if let Some(t) = &lb.declared_type {
                 return ArgTypeHint::Type(strip_java_type_args(t).to_string());
             }
+            // `var x = api.fetch()` has no declared type: keep the initializer chain so the
+            // resolver can infer the real type instead of collapsing to `Unknown` (#486).
+            match &lb.init_hint {
+                Some(InitExprHint::Chain { segments, .. }) => {
+                    return ArgTypeHint::Chain {
+                        segments: segments.clone(),
+                        at_byte: lb.visible_from_byte,
+                    };
+                }
+                Some(InitExprHint::KnownType(t)) => {
+                    return ArgTypeHint::Type(strip_java_type_args(t).to_string());
+                }
+                _ => {}
+            }
             return ArgTypeHint::Unknown;
         }
         ArgTypeHint::Unknown
@@ -2918,6 +2932,45 @@ mod tests {
         assert_eq!(h.full_span.start_byte, h.name_span.start_byte);
         assert!(w.full_span.end_byte <= h.name_span.start_byte, "W's span must end before H");
         assert!(h.full_span.end_byte > h.name_span.end_byte, "H's span must include its initializer");
+    }
+
+    /// #486: `var x = api.fetch()` has no declared type, so the argument hint must come from
+    /// the initializer chain instead of collapsing to `Unknown`.
+    #[test]
+    fn java_var_local_hint_uses_initializer_chain() {
+        let s = parse_java(
+            "class A { void m(Api api) { var x = api.fetch(); use(x); } void use(Object o) {} }\n",
+        );
+        let hints: Vec<&ArgTypeHint> = s
+            .call_arg_type_hints
+            .iter()
+            .flat_map(|(_, hs)| hs.iter())
+            .collect();
+        assert!(
+            hints.iter().any(|h| matches!(h, ArgTypeHint::Chain { segments, .. } if segments == &["api", "fetch"])),
+            "var initializer chain missing from argument hints: {hints:?}"
+        );
+    }
+
+    /// #486: a declared local type still wins over the initializer hint.
+    #[test]
+    fn java_declared_local_type_wins_over_initializer() {
+        let s = parse_java(
+            "class A { void m(Api api) { String x = api.fetch(); use(x); } void use(Object o) {} }\n",
+        );
+        let hints: Vec<&ArgTypeHint> = s
+            .call_arg_type_hints
+            .iter()
+            .flat_map(|(_, hs)| hs.iter())
+            .collect();
+        assert!(
+            hints.iter().any(|h| matches!(h, ArgTypeHint::Type(t) if t == "String")),
+            "declared type must win over the initializer: {hints:?}"
+        );
+        assert!(
+            !hints.iter().any(|h| matches!(h, ArgTypeHint::Chain { segments, .. } if segments == &["api", "fetch"])),
+            "initializer chain must not shadow the declared type: {hints:?}"
+        );
     }
 
     /// #342: explicit `public` and implicitly-public interface / annotation members stay public.

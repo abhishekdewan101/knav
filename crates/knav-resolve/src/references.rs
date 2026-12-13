@@ -8,8 +8,8 @@ use crate::types::TypeExpr;
 use knav_android::{ResourceEntry, ResourceKind, ResourceReference};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
 use knav_syntax::{
-    DeclKind, IdentOccurrence, InitExprHint, OccKind, ParamSummary, SourceLanguage, Symbol,
-    TextSpan, Visibility,
+    ArgTypeHint, DeclKind, DeclSummary, IdentOccurrence, InitExprHint, OccKind, ParamSummary,
+    SourceLanguage, Symbol, TextSpan, Visibility,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1655,8 +1655,33 @@ pub(crate) fn static_import_brings_member(
         return false;
     }
     let f = idx.file(fid);
+    let member_name = idx.decl(member).name.as_str();
     for imp in &f.summary.imports {
         if imp.is_wildcard {
+            // `import static p.UtilKt.*` / `import p.UtilKt.*` names the owner, not the member:
+            // the facade token itself is never a reference to every member it re-exports.
+            if occ.kind == OccKind::ImportRef || occ.name != member_name {
+                continue;
+            }
+            let owner_fqn = imp.path.as_str();
+            if workspace_type_decls(idx, owner_fqn)
+                .iter()
+                .any(|&owner| member_reachable_from_type(idx, owner, member))
+            {
+                return true;
+            }
+            // Kotlin top-level members are re-exported through their JVM file facade, which is
+            // indexed as a source file rather than a type declaration. Stay strictly scoped to
+            // the wildcard-imported owner: never fall back to a global name lookup.
+            let md = idx.decl(member);
+            if md.parent_idx.is_none()
+                && idx
+                    .facade_to_files
+                    .get(owner_fqn)
+                    .is_some_and(|files| files.contains(&member.file))
+            {
+                return true;
+            }
             continue;
         }
         let local = imp
@@ -5821,11 +5846,265 @@ fn has_same_arity_sibling_overload(ctx: &mut RenameCtx, idx: &WorkspaceIndex, di
     for (member_id, sib) in collect_potential_overloads(ctx, idx, did) {
         let md = idx.decl(member_id);
         let sd = idx.decl(sib);
-        if arity_ranges_overlap(arity_range(&md.params), arity_range(&sd.params)) {
-            return true;
+        if !arity_ranges_overlap(arity_range(&md.params), arity_range(&sd.params)) {
+            continue;
         }
+        // #486: an overlapping arity is not by itself ambiguous when every parameter position
+        // has provably disjoint types (primitives/final classes) AND every call site resolves
+        // to exactly one of the two overloads. Anything unproven keeps the old refusal.
+        if params_provably_disjoint_for(idx, member_id, sib)
+            && call_sites_resolve_unambiguously(idx, member_id, sib)
+        {
+            continue;
+        }
+        return true;
     }
     false
+}
+
+/// Java/Kotlin primitive and boxed names are spelled differently but denote the same final type.
+fn normalize_final_type_name(t: &str) -> &str {
+    match t {
+        "int" => "Int",
+        "long" => "Long",
+        "short" => "Short",
+        "byte" => "Byte",
+        "float" => "Float",
+        "double" => "Double",
+        "boolean" => "Boolean",
+        "char" => "Char",
+        "void" => "Unit",
+        other => other,
+    }
+}
+
+/// Types that are final in both Kotlin and Java: primitives, boxed primitives and `String`.
+fn is_known_final_type_name(t: &str) -> bool {
+    matches!(
+        normalize_final_type_name(t),
+        "Int" | "Long" | "Short" | "Byte" | "Float" | "Double" | "Boolean" | "Char"
+            | "String" | "Unit" | "Nothing"
+    )
+}
+
+/// A workspace type that is provably final: enums, objects, annotations and data classes.
+/// Plain classes are never assumed final (`open class` is not recorded), so they stay refused.
+fn workspace_type_is_provably_final(idx: &WorkspaceIndex, did: DeclId) -> bool {
+    let d = idx.decl(did);
+    matches!(
+        d.kind,
+        DeclKind::EnumClass | DeclKind::Object | DeclKind::CompanionObject | DeclKind::AnnotationClass
+    ) || d.modifiers.is_data
+}
+
+/// True only when an argument can never match both parameter types: distinct primitives/final
+/// types, or two distinct provably-final workspace types with no subtype relation.
+fn param_types_provably_disjoint(
+    idx: &WorkspaceIndex,
+    file_a: FileId,
+    enc_a: Option<u32>,
+    type_params_a: &[String],
+    a: &ParamSummary,
+    file_b: FileId,
+    enc_b: Option<u32>,
+    type_params_b: &[String],
+    b: &ParamSummary,
+) -> bool {
+    let (Some(ta), Some(tb)) = (
+        a.type_ref.as_deref().filter(|t| !t.trim().is_empty()),
+        b.type_ref.as_deref().filter(|t| !t.trim().is_empty()),
+    ) else {
+        return false;
+    };
+    let ea = TypeExpr::parse(ta);
+    let eb = TypeExpr::parse(tb);
+    if ea.base.is_empty() || eb.base.is_empty() || ea.is_array || eb.is_array {
+        return false;
+    }
+    // `null` matches both nullable parameters, so two nullable types are never disjoint.
+    if ea.nullable && eb.nullable {
+        return false;
+    }
+    let sa = ea.simple_base();
+    let sb = eb.simple_base();
+    if sa == sb
+        || matches!(sa, "Any" | "*")
+        || matches!(sb, "Any" | "*")
+        || type_params_a.iter().any(|t| t == sa)
+        || type_params_b.iter().any(|t| t == sb)
+    {
+        return false;
+    }
+    let final_a = is_known_final_type_name(sa);
+    let final_b = is_known_final_type_name(sb);
+    if final_a && final_b {
+        return true;
+    }
+    let resolve = |file: FileId, enc: Option<u32>, ty: &TypeExpr| {
+        match resolve_type_target_with_mode(idx, file, &ty.base, enc, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => Some(did),
+            _ => None,
+        }
+    };
+    let (Some(da), Some(db)) = (resolve(file_a, enc_a, &ea), resolve(file_b, enc_b, &eb)) else {
+        return false;
+    };
+    if is_subtype_of(idx, da, db) || is_subtype_of(idx, db, da) {
+        return false;
+    }
+    let final_da = workspace_type_is_provably_final(idx, da);
+    let final_db = workspace_type_is_provably_final(idx, db);
+    (final_da && final_db) || (final_da && final_b) || (final_db && final_a)
+}
+
+fn params_provably_disjoint(
+    idx: &WorkspaceIndex,
+    file_a: FileId,
+    enc_a: Option<u32>,
+    type_params_a: &[String],
+    a: &[ParamSummary],
+    file_b: FileId,
+    enc_b: Option<u32>,
+    type_params_b: &[String],
+    b: &[ParamSummary],
+) -> bool {
+    if a.len() != b.len() || a.iter().any(|p| p.is_vararg) || b.iter().any(|p| p.is_vararg) {
+        return false;
+    }
+    a.iter().zip(b).all(|(pa, pb)| {
+        param_types_provably_disjoint(
+            idx,
+            file_a,
+            enc_a,
+            type_params_a,
+            pa,
+            file_b,
+            enc_b,
+            type_params_b,
+            pb,
+        )
+    })
+}
+
+fn params_provably_disjoint_for(idx: &WorkspaceIndex, a: DeclId, b: DeclId) -> bool {
+    let da = idx.decl(a);
+    let db = idx.decl(b);
+    params_provably_disjoint(
+        idx,
+        a.file,
+        da.parent_idx,
+        &da.type_params,
+        &da.params,
+        b.file,
+        db.parent_idx,
+        &db.type_params,
+        &db.params,
+    )
+}
+
+/// Can this hint still match `param`? Only clearly incompatible final types are excluded;
+/// chains/lambdas/unknown hints stay "possible" so unproven call sites keep the rename refused.
+fn hint_possibly_matches_param(hint: &ArgTypeHint, param: Option<&str>) -> bool {
+    let Some(param) = param else { return true };
+    let pt = TypeExpr::parse(param);
+    let ps = pt.simple_base();
+    if ps.is_empty() || ps == "Any" {
+        return true;
+    }
+    match hint.value() {
+        ArgTypeHint::Unknown | ArgTypeHint::Chain { .. } | ArgTypeHint::Lambda { .. } => true,
+        ArgTypeHint::Named(..) => true,
+        ArgTypeHint::Null => pt.nullable,
+        ArgTypeHint::Type(h) => {
+            let hs = TypeExpr::parse(h).simple_base().to_string();
+            if hs == ps {
+                return true;
+            }
+            !(is_known_final_type_name(&hs) && is_known_final_type_name(ps))
+        }
+    }
+}
+
+fn overload_possibly_applicable(
+    d: &DeclSummary,
+    arg_count: Option<u16>,
+    hints: &[ArgTypeHint],
+) -> bool {
+    let (min, max) = arity_range(&d.params);
+    if let Some(n) = arg_count {
+        let n = n as usize;
+        if n < min || n > max {
+            return false;
+        }
+    }
+    for (i, hint) in hints.iter().enumerate() {
+        // Named arguments bind by label, not position: never claim the mapping is proven.
+        if hint.name().is_some() {
+            return true;
+        }
+        let param = d.params.get(i).or_else(|| d.params.last().filter(|p| p.is_vararg));
+        if !hint_possibly_matches_param(hint, param.and_then(|p| p.type_ref.as_deref())) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Every call site that could target `a` or `b` must Strict-resolve to exactly one of them,
+/// and that one must be the only overload compatible with the recorded argument hints.
+fn call_sites_resolve_unambiguously(idx: &WorkspaceIndex, a: DeclId, b: DeclId) -> bool {
+    let name = idx.decl(a).name.clone();
+    let da = idx.decl(a);
+    let db = idx.decl(b);
+    let Some(files) = idx.ident_to_files.get(name.as_str()) else {
+        return true;
+    };
+    for &fid in files {
+        let f = idx.file(fid);
+        let in_scope = file_brings_decl_in_unqualified_scope(idx, fid, a)
+            || file_brings_decl_in_unqualified_scope(idx, fid, b);
+        for occ in &f.summary.occurrences {
+            if occ.name.as_str() != name
+                || !matches!(
+                    occ.kind,
+                    OccKind::Call | OccKind::SimpleRef | OccKind::MemberCall | OccKind::MemberAccess
+                )
+            {
+                continue;
+            }
+            if let Some(n) = occ.arg_count {
+                let n = n as usize;
+                let ar = arity_range(&da.params);
+                let br = arity_range(&db.params);
+                if !(n >= ar.0 && n <= ar.1) && !(n >= br.0 && n <= br.1) {
+                    continue;
+                }
+            }
+            let resolved = match resolve_occurrence_with_mode(idx, fid, occ, ResolveMode::Strict) {
+                Some(ResolvedTarget::WorkspaceDecl(d)) => Some(d),
+                _ => None,
+            };
+            if resolved != Some(a) && resolved != Some(b) {
+                // An unresolved occurrence in a file that brings either overload into scope
+                // could still be a call to it: never claim the rename is safe.
+                if resolved.is_none() && in_scope {
+                    return false;
+                }
+                continue;
+            }
+            let hints = f.summary.call_arg_hints(occ.span);
+            let applies_a = overload_possibly_applicable(da, occ.arg_count, hints);
+            let applies_b = overload_possibly_applicable(db, occ.arg_count, hints);
+            if applies_a == applies_b {
+                return false;
+            }
+            let unique = if applies_a { a } else { b };
+            if resolved != Some(unique) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Map a Java call-site name of a Kotlin property accessor to the accessor name after the
@@ -6620,6 +6899,96 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
                 "rename missed inherited static import/call line {line}: {run_edits:?}"
             );
         }
+    }
+
+    /// #486: a wildcard static import of a Kotlin file facade (`import static p.UtilKt.*;`)
+    /// brings every top-level member into scope, so its unqualified call must join the
+    /// reference family and be renamed - while the facade token itself stays untouched.
+    #[test]
+    fn wildcard_static_import_through_file_facade_is_a_reference() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/com/ex/util/Util.kt",
+                "package com.ex.util\nfun helper(): Int = 1\n",
+            ),
+            (
+                "app/src/main/java/com/ex/app/Wild.java",
+                "package com.ex.app;\nimport static com.ex.util.UtilKt.*;\nclass Wild { int x = helper(); }\n",
+            ),
+        ]);
+        let kfid = file_id(&idx, &tmp, "app/src/main/kotlin/com/ex/util/Util.kt");
+        let jfid = file_id(&idx, &tmp, "app/src/main/java/com/ex/app/Wild.java");
+        let (line, col) = occ_pos(&idx, kfid, "helper", Some(OccKind::DeclName), 0);
+        let refs = find_references(&idx, kfid, line, col, true);
+        assert!(
+            refs.iter()
+                .any(|r| r.file_id == Some(jfid) && r.span.start_line == 2),
+            "wildcard static import call site missing from references: {refs:?}"
+        );
+        assert!(
+            !refs
+                .iter()
+                .any(|r| r.file_id == Some(jfid) && r.span.start_line == 1),
+            "the wildcard facade token is not a reference to each member: {refs:?}"
+        );
+        let edits = plan_rename(&idx, kfid, line, col, "helper2").expect("rename top-level helper");
+        assert!(
+            edits
+                .iter()
+                .any(|e| e.path == sifid_path(&idx, jfid) && e.span.start_line == 2 && e.new_text == "helper2"),
+            "rename missed the wildcard-imported call site: {edits:?}"
+        );
+        assert!(
+            !edits
+                .iter()
+                .any(|e| e.path == sifid_path(&idx, jfid) && e.span.start_line == 1),
+            "rename must not rewrite the wildcard facade token: {edits:?}"
+        );
+    }
+
+    /// #486: same-arity overloads with provably disjoint parameter types can be renamed when
+    /// every call site Strict-resolves to exactly one of them.
+    #[test]
+    fn disjoint_overload_rename_is_allowed_when_call_sites_are_unambiguous() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            "package p\nfun process(x: Int) {}\nfun process(x: String) {}\nfun use() {\n    process(1)\n    process(\"a\")\n}\n",
+        )]);
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/A.kt");
+        let (line, col) = occ_pos(&idx, fid, "process", Some(OccKind::DeclName), 0);
+        assert!(
+            can_rename_at(&idx, fid, line, col).is_ok(),
+            "disjoint overload with unambiguous call sites must be renameable"
+        );
+        let edits = plan_rename(&idx, fid, line, col, "handle").expect("rename Int overload");
+        assert!(
+            edits.iter().any(|e| e.span.start_line == 4),
+            "the Int call site must be renamed: {edits:?}"
+        );
+        assert!(
+            !edits.iter().any(|e| e.span.start_line == 5),
+            "the String call site belongs to the other overload: {edits:?}"
+        );
+    }
+
+    /// #486 guardrail: an ambiguous call site keeps the rename refused even though the
+    /// parameter types are provably disjoint.
+    #[test]
+    fn ambiguous_call_site_still_blocks_disjoint_overload_rename() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            "package p\nfun process(x: Int) {}\nfun process(x: String) {}\nfun use(x: Any) {\n    process(x)\n}\n",
+        )]);
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/A.kt");
+        let (line, col) = occ_pos(&idx, fid, "process", Some(OccKind::DeclName), 0);
+        assert!(
+            can_rename_at(&idx, fid, line, col).is_err(),
+            "an ambiguous call site must keep the overload rename refused"
+        );
+        assert!(
+            plan_rename(&idx, fid, line, col, "handle").is_err(),
+            "rename must refuse while a call site is ambiguous"
+        );
     }
 
     /// #338: a Kotlin write to a Java bean property belongs to the setter, never the getter.

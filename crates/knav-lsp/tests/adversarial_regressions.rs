@@ -1839,15 +1839,15 @@ fun useRepos(r: Repo, a: RepoA, b: RepoB) {
         "expected all 6 sibling/interface/call edits, got {edits:?}"
     );
 
-    // C2: Same-arity overloads `parse(x: Int)` (line 3, col 9) and `parse(x: String)` (line 4, col 9)
-    // MUST be refused by both `can_rename_at` and `plan_rename`!
+    // C2 (#486): same-arity overloads `parse(x: Int)` (line 3) and `parse(x: String)` (line 4)
+    // have provably disjoint parameter types and no ambiguous call site, so both are renameable.
     assert!(
-        knav_resolve::can_rename_at(&engine.index, fid, 3, 9).is_err(),
-        "expected can_rename_at to refuse same-arity overload"
+        knav_resolve::can_rename_at(&engine.index, fid, 3, 9).is_ok(),
+        "disjoint same-arity overload must be renameable"
     );
     assert!(
-        plan_rename(&engine.index, fid, 3, 9, "decode").is_err(),
-        "expected plan_rename to refuse same-arity overload"
+        plan_rename(&engine.index, fid, 3, 9, "decode").is_ok(),
+        "disjoint same-arity overload rename must succeed"
     );
 
     // C2: `find_implementations` on `Repo.parse(x: Int)` (line 3, col 9) MUST return ONLY
@@ -2917,11 +2917,11 @@ fun show(n: Named) = n.title
         .file_id_for_path(&impl_kt.join("Impl.kt"))
         .unwrap();
 
-    // C2a: Renaming `RepoImpl.fetch(id: Int)` (line 5, col 18) MUST refuse because inherited
-    // `Repo` has same-arity sibling `fetch(id: String)`!
+    // C2a (#486): inherited `fetch(id: Int)` vs `fetch(id: String)` are provably disjoint and
+    // every call site resolves unambiguously, so the rename is now allowed.
     assert!(
-        plan_rename(&engine.index, impl_fid, 5, 18, "loadInt").is_err(),
-        "expected refusal for inherited same-arity overload"
+        plan_rename(&engine.index, impl_fid, 5, 18, "loadInt").is_ok(),
+        "disjoint inherited same-arity overload must be renameable"
     );
 
     // C2b: Renaming `Calc.add(a: Int, b: Int = 0)` (line 9, col 9) MUST refuse because
@@ -3225,14 +3225,15 @@ public class JLog {
         .file_id_for_path(&jv.join("JLog.java"))
         .unwrap();
 
-    // C1: Non-overriding subclass/superclass same-arity overloads MUST both refuse rename!
+    // C1 (#486): non-overriding subclass/superclass same-arity overloads with disjoint
+    // parameter types and unambiguous call sites are renameable.
     assert!(
-        plan_rename(&engine.index, fid, 2, 26, "processStr").is_err(),
-        "Sub.process(String) should refuse"
+        plan_rename(&engine.index, fid, 2, 26, "processStr").is_ok(),
+        "Sub.process(String) should be renameable"
     );
     assert!(
-        plan_rename(&engine.index, fid, 1, 28, "processInt").is_err(),
-        "Base.process(Int) should refuse"
+        plan_rename(&engine.index, fid, 1, 28, "processInt").is_ok(),
+        "Base.process(Int) should be renameable"
     );
 
     // C2: Generic-erased extension overloads `List<Int>.sumUp` vs `List<String>.sumUp` MUST refuse rename!
@@ -3967,8 +3968,9 @@ fun useShared() { sharedHelper(1) }
     .unwrap();
     let p1 = engine.index.file_id_for_path(&kp1.join("P1.kt")).unwrap();
 
-    // C7a: Same-arity member vs extension `Foo.sameArity(Int)` vs `fun Foo.sameArity(String)` refuses!
-    assert!(plan_rename(&engine.index, p1, 7, 9, "same2").is_err());
+    // C7a (#486): member vs extension `Foo.sameArity(Int)` vs `fun Foo.sameArity(String)` are
+    // disjoint with no ambiguous call site, so the rename is allowed.
+    assert!(plan_rename(&engine.index, p1, 7, 9, "same2").is_ok());
     // C7b: Different-arity member vs extension cleanly separates `f.diffArity(1, 2)` vs `f.diffArity(1)`!
     let mem_diff = plan_rename(&engine.index, p1, 8, 9, "diff2").unwrap();
     assert_eq!(
@@ -3990,13 +3992,16 @@ fun useShared() { sharedHelper(1) }
     // C8: Overloaded `Foo.bar` with ambiguous `Foo::bar` callable reference refuses rename!
     assert!(plan_rename(&engine.index, p1, 9, 9, "bar1").is_err());
 
-    // C9a: Subtype/supertype extension receivers `RecvSub.sFmt(String)` vs `RecvBase.sFmt(Int)` refuses!
-    assert!(plan_rename(&engine.index, p1, 33, 13, "sFmt2").is_err());
-    // C9b: Cross-package extension overloads `com.p1.Item.xFmt(Int)` vs `com.p2.Item.xFmt(String)` refuses!
-    assert!(plan_rename(&engine.index, p1, 2, 10, "xFmt2").is_err());
-    // C9c: Class vs Companion same-arity different-type `make(String)` vs `Companion.make(Int)` refuses;
-    // different-arity `build(Int, Int)` vs `Companion.build(Int)` separates `build(1)` and `build(1, 2)`!
-    assert!(plan_rename(&engine.index, p1, 11, 9, "make2").is_err());
+    // C9a (#486): subtype/supertype extension receivers `RecvSub.sFmt(String)` vs
+    // `RecvBase.sFmt(Int)` take disjoint types and have no ambiguous call site -> renameable.
+    assert!(plan_rename(&engine.index, p1, 33, 13, "sFmt2").is_ok());
+    // C9b (#486): cross-package extension overloads `Item.xFmt(Int)` vs `Item.xFmt(String)` are
+    // disjoint with no ambiguous call site -> renameable.
+    assert!(plan_rename(&engine.index, p1, 2, 10, "xFmt2").is_ok());
+    // C9c (#486): Class vs Companion `make(String)` vs `Companion.make(Int)` are disjoint ->
+    // renameable; different-arity `build(Int, Int)` vs `Companion.build(Int)` still separates
+    // `build(1)` and `build(1, 2)`!
+    assert!(plan_rename(&engine.index, p1, 11, 9, "make2").is_ok());
     let build2 = plan_rename(&engine.index, p1, 12, 9, "build2").unwrap();
     assert_eq!(
         build2.iter().map(|e| e.span.start_line).collect::<Vec<_>>(),
@@ -4479,8 +4484,9 @@ class OuterIn {
     // H9: Overloaded `send(msg = "hi")` refuses parameter rename on `msg`!
     assert!(plan_rename(&engine.index, fapp, 48, 10, "text").is_err());
 
-    // H10: `OuterIn` vs `inner class InnerIn` overlapping member extensions refuse rename!
-    assert!(plan_rename(&engine.index, fapp, 54, 18, "fmtInt").is_err());
+    // H10 (#486): `OuterIn` vs `inner class InnerIn` member extensions take disjoint
+    // `Int`/`String` parameters and their call sites resolve unambiguously, so rename is allowed.
+    assert!(plan_rename(&engine.index, fapp, 54, 18, "fmtInt").is_ok());
 }
 
 /// R8-M1..M10: Primary-ctor `allowed_spans`, `Map<(Int) -> Unit, Item>` arrow parsing,
