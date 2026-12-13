@@ -5335,7 +5335,7 @@ mod tests {
     }
 
     #[test]
-    fn truncated_named_arg_cursor_is_not_in_the_named_arg_slot() {
+    fn truncated_named_arg_cursor_stays_in_the_named_arg_slot() {
         // `in_named_arg_name_slot` is private to knav-resolve, so the only way to observe it
         // from this crate is through its single caller: `complete_at`. This is the real
         // function, not a mirror.
@@ -5382,14 +5382,17 @@ mod tests {
         let rank = |r: &knav_resolve::CompletionResult| {
             r.items.iter().position(|c| c.label == "greeting =")
         };
-        // The leak: `identifier_around` sees the whole word and `in_named_arg_name_slot`
-        // sees the `=`, so the answer ranks first. Truncated, the cursor has neither a
-        // suffix nor a separator, so the named-arg candidate is demoted below `greet`.
-        assert_eq!(rank(&full), Some(0), "the leaked buffer ranks the answer first");
-        assert_eq!(rank(&typed), Some(1), "the prefix-only cursor demotes it");
+        // The truncated cursor is the first token of the argument, which is the same
+        // argument-name slot as the full buffer that still shows the `=` (#509).
+        assert_eq!(rank(&full), Some(0), "the full buffer ranks the answer first");
+        assert_eq!(
+            rank(&typed),
+            Some(0),
+            "the prefix-only cursor stays in the named-arg slot"
+        );
         assert!(
-            typed.items[0].label == "greet",
-            "a plain function match outranks a named-arg candidate outside the slot"
+            typed.items[0].label == "greeting =",
+            "the named-arg candidate outranks a plain function match"
         );
     }
 

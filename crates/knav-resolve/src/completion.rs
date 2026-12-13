@@ -246,7 +246,20 @@ pub fn complete_at(
     // complete word is an extra ranking signal so the word itself sorts first (#181).
     let full_query = identifier_around(source_text, cursor_byte);
     let mut collector = CandidateCollector::new(MAX_COMPLETION_ITEMS, active_query, full_query);
-    collector.set_named_arg_slot(in_named_arg_name_slot(source_text, cursor_byte));
+    // The cursor is in an argument-name slot when a `=` already follows it, or when it is the
+    // first token of a call argument: `callee(win|` is the same edit as `callee(win = ...)`,
+    // the separator simply has not been typed yet (#509). `detect_call_arg_context_masked`
+    // returns `Some` only while the current argument has no other token before the prefix, so
+    // `callee(value + win|` is correctly excluded.
+    let in_named_arg_slot = in_named_arg_name_slot(source_text, cursor_byte)
+        || matches!(
+            &ctx,
+            CursorContext::Identifier {
+                call_arg_context: Some(_),
+                ..
+            }
+        );
+    collector.set_named_arg_slot(in_named_arg_slot);
     collector.set_cursor_file(&file.summary, cursor_byte);
 
     match ctx {
@@ -501,8 +514,10 @@ impl CandidateCollector {
             }
             // Match quality is the primary bucket, scope tier only breaks ties inside it:
             // rank 0 (exact) < 1 (case-sensitive prefix) < 2 (case-insensitive prefix)
-            // < 3 (camelCase) < 4 (substring). Encoding as `rank * 10 + tier` keeps the
-            // composite in the `u8` `sort_priority` (max 45) while sorting.
+            // < 3 (camelCase) < 4 (substring). Encoding as `rank * 100 + tier` keeps the
+            // composite in the `u8` `sort_priority` (max 499) while sorting. The tier is a
+            // two-digit band so named-argument parameters can encode prefix coverage * 10 +
+            // declaration index without losing either signal.
             // A named-argument parameter is only "the obvious next token" in an argument-name
             // slot. In an expression position (`callee(session)`) it must not outrank the
             // same-named local, so sink it one match bucket there.
@@ -510,8 +525,8 @@ impl CandidateCollector {
                 match_rank = match_rank.saturating_add(1);
             }
             item.sort_priority = match_rank
-                .saturating_mul(10)
-                .saturating_add(item.sort_priority.min(9));
+                .saturating_mul(100)
+                .saturating_add(item.sort_priority.min(99));
         }
         // Resolve the request-local relevance signals once per candidate, never inside the
         // comparator: `file_names` is a set built from the file's occurrences and
@@ -544,8 +559,8 @@ impl CandidateCollector {
             .collect();
         ranked.sort_by(|a, b| {
             let (a_item, b_item) = (&a.item, &b.item);
-            let (a_rank, a_tier) = (a_item.sort_priority / 10, a_item.sort_priority % 10);
-            let (b_rank, b_tier) = (b_item.sort_priority / 10, b_item.sort_priority % 10);
+            let (a_rank, a_tier) = (a_item.sort_priority / 100, a_item.sort_priority % 100);
+            let (b_rank, b_tier) = (b_item.sort_priority / 100, b_item.sort_priority % 100);
             a_rank
                 .cmp(&b_rank)
                 // Inside a match bucket a named-argument parameter beats everything else,
@@ -585,8 +600,8 @@ impl CandidateCollector {
         if use_popularity {
             ranked.sort_by(|a, b| {
                 let (a_item, b_item) = (&a.item, &b.item);
-                let (a_rank, a_tier) = (a_item.sort_priority / 10, a_item.sort_priority % 10);
-                let (b_rank, b_tier) = (b_item.sort_priority / 10, b_item.sort_priority % 10);
+                let (a_rank, a_tier) = (a_item.sort_priority / 100, a_item.sort_priority % 100);
+                let (b_rank, b_tier) = (b_item.sort_priority / 100, b_item.sort_priority % 100);
                 a_rank
                     .cmp(&b_rank)
                     .then_with(|| b_item.is_named_arg().cmp(&a_item.is_named_arg()))
@@ -4551,11 +4566,22 @@ fn complete_labels(
     }
 }
 
-/// Named-argument candidates keep the callee's parameter declaration order: the index is folded
-/// into `sort_priority` (clamped to the 0..=9 band `finish` preserves) so the comparator cannot
-/// reorder the signature by label length or alphabet.
-fn named_arg_priority(index: usize) -> u8 {
-    index.min(9) as u8
+/// Named-argument candidates rank by prefix coverage first, then by the callee's parameter
+/// declaration order: `(9 - coverage) * 10 + min(index, 8)` is folded into the two-digit tier
+/// `finish` preserves. A strictly longer common prefix with the typed query therefore beats a
+/// better declaration position, while position still breaks ties among equally-covered names
+/// (`windowAdaptiveInfo` over `windowSizeClass` for `windowA`).
+fn named_arg_priority(index: usize, name: &str, query: &str) -> u8 {
+    let coverage = common_prefix_len_ci(name, query).min(9) as u8;
+    (9 - coverage) * 10 + index.min(8) as u8
+}
+
+/// Length of the longest common prefix, ignoring ASCII case (`win` vs `windowAdaptiveInfo` = 3).
+fn common_prefix_len_ci(a: &str, b: &str) -> usize {
+    a.chars()
+        .zip(b.chars())
+        .take_while(|(x, y)| x.eq_ignore_ascii_case(y))
+        .count()
 }
 
 fn complete_named_args(
@@ -4677,7 +4703,7 @@ fn complete_named_args(
                         kind: CompletionKind::Parameter,
                         detail: Some(format!("{pname}: {ty}{def_suffix}")),
                         documentation: Some(format!("Named parameter of `{owner_name}`")),
-                        sort_priority: named_arg_priority(i),
+                        sort_priority: named_arg_priority(i, &pname, prefix),
                         insert_text: Some(format!("{pname} = $0")),
                         is_snippet: true,
                         is_deprecated: false,
@@ -4722,7 +4748,7 @@ fn complete_named_args(
                         kind: CompletionKind::Parameter,
                         detail: Some(format!("{}: {pty}{def_suffix}", p.name)),
                         documentation: Some(format!("Named parameter of `{}.invoke`", d.name)),
-                        sort_priority: named_arg_priority(i),
+                        sort_priority: named_arg_priority(i, &p.name, prefix),
                         insert_text: Some(format!("{} = $0", p.name)),
                         is_snippet: true,
                         is_deprecated: false,
@@ -4775,7 +4801,7 @@ fn complete_named_args(
                                 "Named parameter of `{}.{}`",
                                 owner_cls.simple_name, m.name
                             )),
-                            sort_priority: named_arg_priority(i),
+                            sort_priority: named_arg_priority(i, pname, prefix),
                             insert_text: Some(format!("{pname} = $0")),
                             is_snippet: true,
                             is_deprecated: false,
@@ -4803,7 +4829,7 @@ fn complete_named_args(
                             kind: CompletionKind::Parameter,
                             detail: Some(format!("{}: {ty}{def_suffix}", p.name)),
                             documentation: Some(format!("Parameter of `{}`", cls.simple_name)),
-                            sort_priority: named_arg_priority(i),
+                            sort_priority: named_arg_priority(i, &p.name, prefix),
                             insert_text: Some(format!("{} = $0", p.name)),
                             is_snippet: true,
                             is_deprecated: false,
@@ -4833,7 +4859,7 @@ fn complete_named_args(
                                     "Annotation attribute of `@{}`",
                                     cls.simple_name
                                 )),
-                                sort_priority: named_arg_priority(i),
+                                sort_priority: named_arg_priority(i, &m.name, prefix),
                                 insert_text: Some(format!("{} = $0", m.name)),
                                 is_snippet: true,
                                 is_deprecated: false,
@@ -8083,7 +8109,7 @@ mod ranking_tests {
     }
 
     #[test]
-    fn named_arg_does_not_outrank_a_same_named_local_in_expression_position() {
+    fn named_arg_outranks_a_same_named_local_in_the_first_argument_token() {
         use knav_index::BuildOptions;
 
         let tmp = tempfile::tempdir().unwrap();
@@ -8107,14 +8133,65 @@ mod ranking_tests {
         let line = 5u32;
         let line_text = src.lines().nth(5).unwrap();
         let col = (line_text.find("configure(").unwrap() + "configure(alpha".len()) as u32;
-        // Positional argument: the in-scope local is the expression the user is typing, so the
-        // `alpha =` named-argument suggestion must not be promoted above it.
+        // `alpha` is the first token of a call argument, so it is an argument-name slot even
+        // before `=` is typed: the parameter is the intended next token and must outrank the
+        // same-named local (#509).
         let labels: Vec<String> = complete_at(&idx, fid, src, line, col)
             .items
             .into_iter()
             .map(|i| i.label)
             .collect();
-        assert_eq!(labels, ["alpha", "alpha ="]);
+        assert_eq!(labels, ["alpha =", "alpha"]);
+    }
+
+    #[test]
+    fn named_arg_prefix_coverage_beats_declaration_order() {
+        // `windowA` covers 7 characters of `windowAdaptiveInfo` but only 6 of `windowSize`,
+        // so the later declaration wins over the earlier one.
+        assert!(
+            named_arg_priority(3, "windowAdaptiveInfo", "windowA")
+                < named_arg_priority(0, "windowSize", "windowA")
+        );
+        // Equal coverage falls back to declaration order.
+        assert!(
+            named_arg_priority(0, "windowAdaptiveInfo", "win")
+                < named_arg_priority(3, "windowSize", "win")
+        );
+    }
+
+    #[test]
+    fn named_arg_equal_coverage_falls_back_to_declaration_order() {
+        use knav_index::BuildOptions;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let src = "package com.app\n\nfun configure(windowAdaptiveInfo: Int, windowSize: Int) {}\nfun call() { configure(win) }\n";
+        let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+        std::fs::write(&path, src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let line = 3u32;
+        let line_text = src.lines().nth(3).unwrap();
+        let col = (line_text.find("configure(").unwrap() + "configure(win".len()) as u32;
+        // Both names cover exactly `win`: the earlier parameter keeps the slot.
+        let params: Vec<String> = complete_at(&idx, fid, src, line, col)
+            .items
+            .into_iter()
+            .filter(|i| i.kind == CompletionKind::Parameter && i.label.ends_with(" ="))
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(params, ["windowAdaptiveInfo =", "windowSize ="]);
     }
 }
 
