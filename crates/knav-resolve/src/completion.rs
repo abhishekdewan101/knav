@@ -4238,6 +4238,8 @@ fn collect_extensions_for_type(
         if prefix_lower.is_empty() && match_rank >= 2 {
             return;
         }
+        // An owner that is not in scope must not drop the extension: it is still offered
+        // below, with an auto-import when one is needed (#513).
         let in_scope = if let Some(pidx) = d.parent_idx {
             let owner = DeclId {
                 file: cid.file,
@@ -4248,13 +4250,10 @@ fn collect_extensions_for_type(
                 all_enc
                     .iter()
                     .any(|&e| e == owner || is_subtype_of(idx, e, owner))
-            } else if inst_chain
-                .iter()
-                .any(|&e| e == owner || is_subtype_of(idx, e, owner))
-            {
-                true
             } else {
-                return;
+                inst_chain
+                    .iter()
+                    .any(|&e| e == owner || is_subtype_of(idx, e, owner))
             }
         } else {
             let df = idx.file(cid.file);
@@ -4265,7 +4264,7 @@ fn collect_extensions_for_type(
                         || (imp.is_wildcard && imp.path == df.summary.package)
                 })
         };
-        let auto_imp = if in_scope || d.parent_idx.is_some() {
+        let auto_imp = if in_scope {
             None
         } else {
             make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor)
@@ -9165,5 +9164,132 @@ mod scope_regression_tests {
             labels.iter().any(|l| l == "abBc"),
             "camelCase extension missing: {labels:?}"
         );
+    }
+
+    /// Like [`complete_items`], but indexes several files so an extension can live in a
+    /// different package from the use site, and completes in `caret_path` (caret written `|`).
+    fn complete_items_in_files(
+        files: &[(&str, &str)],
+        caret_path: &str,
+        marked: &str,
+    ) -> Vec<CompletionCandidate> {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        for (rel_path, content) in files {
+            let path = root.join(rel_path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, content).unwrap();
+        }
+        let caret = marked.find('|').expect("caret marker");
+        let src = marked.replacen('|', "", 1);
+        let path = root.join(caret_path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let before = &src[..caret];
+        let line = before.matches('\n').count() as u32;
+        let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let col = (caret - line_start) as u32;
+        complete_at(&idx, fid, &src, line, col).items
+    }
+
+    /// #513: a member extension whose owner is not in scope must still be offered, with an
+    /// auto-import, instead of being dropped by an early return.
+    #[test]
+    fn out_of_scope_member_extension_is_offered_with_auto_import() {
+        let items = complete_items_in_files(
+            &[(
+                "app/src/main/kotlin/com/owner/Owner.kt",
+                "package com.owner\n\nimport com.app.Foo\n\nobject Owner {\n    fun Foo.gamma(): String = \"g\"\n}\n",
+            )],
+            "app/src/main/kotlin/com/app/Demo.kt",
+            "package com.app\n\nclass Foo\n\nfun use(foo: Foo) {\n    foo.|\n}\n",
+        );
+        let gamma = items.iter().find(|i| i.label == "gamma").unwrap_or_else(|| {
+            panic!(
+                "gamma missing: {:?}",
+                items.iter().map(|i| &i.label).collect::<Vec<_>>()
+            )
+        });
+        let auto = gamma
+            .auto_import
+            .as_ref()
+            .unwrap_or_else(|| panic!("gamma has no auto-import: {gamma:?}"));
+        assert_eq!(auto.fqn, "com.owner.Owner.gamma");
+        assert!(
+            auto.insert_text.ends_with("import com.owner.Owner.gamma\n"),
+            "wrong edit: {:?}",
+            auto.insert_text
+        );
+    }
+
+    /// #513: an in-scope owner keeps priority 2 and no auto-import, and outranks the
+    /// auto-import tier of an out-of-scope owner for the same receiver.
+    #[test]
+    fn in_scope_member_extension_has_no_auto_import_and_outranks_out_of_scope() {
+        let items = complete_items_in_files(
+            &[
+                (
+                    "app/src/main/kotlin/com/app/Foo.kt",
+                    "package com.app\n\nclass Foo\n",
+                ),
+                (
+                    "app/src/main/kotlin/com/other/Other.kt",
+                    "package com.other\n\nimport com.app.Foo\n\nobject Other {\n    fun Foo.gamma(): String = \"g\"\n}\n",
+                ),
+            ],
+            "app/src/main/kotlin/com/app/Demo.kt",
+            "package com.app\n\nclass Owner {\n    fun Foo.alpha(): String = \"a\"\n    fun use(foo: Foo) {\n        foo.|\n    }\n}\n",
+        );
+        let pos = |label: &str| {
+            items.iter().position(|i| i.label == label).unwrap_or_else(|| {
+                panic!(
+                    "{label} missing: {:?}",
+                    items.iter().map(|i| &i.label).collect::<Vec<_>>()
+                )
+            })
+        };
+        let alpha = &items[pos("alpha")];
+        assert!(
+            alpha.auto_import.is_none(),
+            "in-scope owner needs no import: {alpha:?}"
+        );
+        let gamma = &items[pos("gamma")];
+        assert!(
+            gamma.auto_import.is_some(),
+            "out-of-scope owner needs an import: {gamma:?}"
+        );
+        assert!(
+            pos("alpha") < pos("gamma"),
+            "in-scope tier must outrank the auto-import tier"
+        );
+    }
+
+    /// #513: the same member extension reachable through several owners (a subclass and its
+    /// superclass both in the enclosing instance chain) is pushed exactly once.
+    #[test]
+    fn member_extension_reachable_through_several_owners_is_not_duplicated() {
+        let items = complete_items_in_files(
+            &[(
+                "app/src/main/kotlin/com/app/Foo.kt",
+                "package com.app\n\nclass Foo\n",
+            )],
+            "app/src/main/kotlin/com/app/Demo.kt",
+            "package com.app\n\nopen class Base {\n    fun Foo.delta(): String = \"d\"\n}\n\nclass Sub : Base() {\n    fun use(foo: Foo) {\n        foo.|\n    }\n}\n",
+        );
+        let deltas: Vec<_> = items.iter().filter(|i| i.label == "delta").collect();
+        assert_eq!(deltas.len(), 1, "delta duplicated: {deltas:?}");
     }
 }
