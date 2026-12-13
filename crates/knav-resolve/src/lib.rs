@@ -12220,4 +12220,98 @@ fun foo() {
             "return@foo missing from foo references: {refs:?}"
         );
     }
+
+    /// #501: the stdlib container shortcut must not shadow a workspace type that happens to
+    /// share a simple name with a stdlib/reactive container (`State`, `Result`, `Flow`, ...).
+    #[test]
+    fn stdlib_container_shortcut_does_not_shadow_workspace_types() {
+        let source = r#"package p
+
+class State<T>(val value: String)
+
+class Result<T>(val payload: String) {
+    fun get(): String = payload
+}
+
+class Flow<T>(val payload: String) {
+    fun first(): String = payload
+}
+
+fun f(s: State<Int>, r: Result<Int>, fl: Flow<Int>) {
+    val a = s.value
+    val b = r.get()
+    val c = fl.first()
+}
+"#;
+        let (_tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/Containers.kt", source)]);
+        let fid = idx
+            .path_to_file
+            .iter()
+            .find(|(p, _)| p.to_string_lossy().ends_with("Containers.kt"))
+            .map(|(_, id)| *id)
+            .expect("indexed Containers.kt");
+        let f_did = decl_named(&idx, fid, "f", 0);
+        let inferred = |marker: &str, chain: &[&str]| {
+            let at_byte = source.find(marker).expect("marker") as u32 + marker.len() as u32;
+            let chain: Vec<String> = chain.iter().map(|s| (*s).to_string()).collect();
+            crate::resolve::infer_chain_type(
+                &idx,
+                fid,
+                &chain,
+                at_byte,
+                Some(f_did.idx),
+                0,
+            )
+            .map(|t| t.simple_base().to_string())
+        };
+        assert_eq!(
+            inferred("s.value", &["s", "value"]).as_deref(),
+            Some("String"),
+            "workspace State<T>.value must infer its declared String, not T"
+        );
+        assert_eq!(
+            inferred("r.get()", &["r", "get()"]).as_deref(),
+            Some("String"),
+            "workspace Result<T>.get() must infer its declared String, not T"
+        );
+        assert_eq!(
+            inferred("fl.first()", &["fl", "first()"]).as_deref(),
+            Some("String"),
+            "workspace Flow<T>.first() must infer its declared String, not T"
+        );
+    }
+
+    /// #501: gating on workspace shadowing must not disable the shortcut for real stdlib
+    /// collections, even when an unrelated workspace class shares the simple name.
+    #[test]
+    fn stdlib_container_shortcut_still_applies_to_binary_collections() {
+        let source = r#"package p
+
+fun f(xs: java.util.List<Int>) {
+    val a = xs.first()
+}
+"#;
+        let (_tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/p/A.kt", source),
+            ("app/src/main/kotlin/q/Other.kt", "package q\nclass List\n"),
+        ]);
+        let fid = idx
+            .path_to_file
+            .iter()
+            .find(|(p, _)| p.to_string_lossy().ends_with("A.kt"))
+            .map(|(_, id)| *id)
+            .expect("indexed A.kt");
+        let f_did = decl_named(&idx, fid, "f", 0);
+        let at_byte = source.find("xs.first()").unwrap() as u32 + "xs.first()".len() as u32;
+        let inferred = crate::resolve::infer_chain_type(
+            &idx,
+            fid,
+            &["xs".to_string(), "first()".to_string()],
+            at_byte,
+            Some(f_did.idx),
+            0,
+        )
+        .map(|t| t.simple_base().to_string());
+        assert_eq!(inferred.as_deref(), Some("Int"));
+    }
 }

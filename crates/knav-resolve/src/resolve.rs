@@ -4214,7 +4214,9 @@ fn infer_chain_type_ex_args(
         current_type = expand_typealias(idx, file_id, &current_type, enclosing, mode, 0);
         // Apply stdlib/reactive shortcuts FIRST only for standard container/reactive types so custom
         // workspace classes with methods like `.filter()` / `.take()` / `.size` are never shadowed!
-        if !is_type_ref && is_stdlib_container_type(current_type.simple_base()) {
+        if !is_type_ref
+            && stdlib_shortcut_applies(idx, file_id, enclosing, mode, &current_type, seg)
+        {
             if let Some(next) = infer_stdlib_step(&current_type, seg) {
                 current_type = next;
                 is_type_ref = false;
@@ -4951,6 +4953,82 @@ fn occurrence_expr_type(
             }
         }
         _ => None,
+    }
+}
+
+/// Package prefixes whose container/reactive members [`infer_stdlib_step`] models.
+///
+/// `kotlinx.coroutines.flow.` is covered by `kotlinx.coroutines.` but is listed explicitly so
+/// the Flow/StateFlow/SharedFlow family is documented where it is handled.
+const STDLIB_REACTIVE_PACKAGES: &[&str] = &[
+    "kotlin.",
+    "kotlinx.coroutines.",
+    "kotlinx.coroutines.flow.",
+    "androidx.compose.runtime.",
+    "androidx.lifecycle.",
+];
+
+fn is_stdlib_reactive_fqn(fqn: &str) -> bool {
+    STDLIB_REACTIVE_PACKAGES
+        .iter()
+        .any(|prefix| fqn.starts_with(prefix))
+}
+
+/// Whether the stdlib/reactive shortcut may run for `ty` before member lookup (#501).
+///
+/// The shortcut is keyed on a bare simple name, so a workspace `State<T>`, `Result<T>` or
+/// `Flow<T>` would otherwise be treated as the stdlib container and its own members skipped.
+/// The O(1) `name_to_decls` probe keeps the common case (no workspace type shares the name)
+/// free; only when a same-named declaration exists do we pay for a resolution.
+///
+/// The resolved workspace type only shadows the shortcut when it actually provides `member`
+/// (directly or inherited): then member lookup below is authoritative and yields the declared
+/// type (`State<T>(val value: String).value` is `String`, not `T`). When it has no such member,
+/// the shortcut still wins on purpose - `Flow<T>.map { }` must keep the element type instead of
+/// binding the unbound lambda result parameter `R` from a workspace `fun Flow<T>.map(...)`.
+/// Binary types are always allowed so `java.util.List` still gets the shortcut even though it
+/// is not under one of the listed packages.
+fn stdlib_shortcut_applies(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    ty: &TypeExpr,
+    member: &str,
+) -> bool {
+    let simple = ty.simple_base();
+    if !is_stdlib_container_type(simple) {
+        return false;
+    }
+    if !idx.name_to_decls.contains_key(simple) {
+        return true;
+    }
+    // A qualified type already names its package: resolve the full base so an unrelated
+    // workspace `List` cannot disable the shortcut for `java.util.List`.
+    let type_name = if ty.base.contains('.') { &ty.base } else { simple };
+    match resolve_type_target_with_mode(idx, file_id, type_name, enclosing, mode) {
+        Some(ResolvedTarget::WorkspaceDecl(did)) => {
+            if is_stdlib_reactive_fqn(&idx.decl(did).fqn) {
+                return true;
+            }
+            lookup_member_in_workspace_type_ex(
+                idx,
+                file_id,
+                enclosing,
+                did,
+                member,
+                None,
+                &[],
+                Some(ty),
+                mode,
+                false,
+                false,
+            )
+            .is_none()
+        }
+        // A generic type parameter shadows the stdlib name inside its scope.
+        Some(ResolvedTarget::TypeParam { .. }) => false,
+        _ => true,
     }
 }
 
