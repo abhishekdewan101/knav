@@ -2509,6 +2509,70 @@ fn for_each_pkg_matching_decl(
     }
 }
 
+/// Emit `CompletionKind::Module` candidates for the direct sub-packages of `pkg` whose next
+/// segment matches `prefix` (#516). Workspace packages are derived from the `pkg_to_decls`
+/// keys (a declaration in `a.b.c` implies the sub-packages `a.b` and `a.b.c`), binary
+/// packages from the prebuilt `BinaryIndex` sub-package map; neither needs a new scan.
+fn collect_subpackage_candidates(
+    idx: &WorkspaceIndex,
+    pkg: &str,
+    prefix: &str,
+    prefix_lower: &str,
+    out: &mut CandidateCollector,
+) {
+    if prefix.is_empty() {
+        return;
+    }
+    let mut seen: FxHashSet<String> = FxHashSet::default();
+    let mut emit = |label: &str, out: &mut CandidateCollector| {
+        if !seen.insert(label.to_string()) {
+            return;
+        }
+        // A class/declaration with the same label is the more specific answer.
+        if out.items.iter().any(|i| i.label == label) {
+            return;
+        }
+        out.push(CompletionCandidate {
+            label: label.to_string(),
+            kind: CompletionKind::Module,
+            detail: Some(if pkg.is_empty() {
+                label.to_string()
+            } else {
+                format!("{pkg}.{label}")
+            }),
+            documentation: None,
+            sort_priority: 1,
+            insert_text: None,
+            is_snippet: false,
+            is_deprecated: false,
+            auto_import: None,
+        });
+    };
+    for decl_pkg in idx.pkg_to_decls.keys().map(|(p, _)| p.as_str()) {
+        let rest = if pkg.is_empty() {
+            decl_pkg
+        } else if let Some(rest) = decl_pkg
+            .strip_prefix(pkg)
+            .and_then(|rest| rest.strip_prefix('.'))
+        {
+            rest
+        } else {
+            continue;
+        };
+        let Some(seg) = rest.split('.').next().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if matches_query(seg, prefix, prefix_lower) {
+            emit(seg, out);
+        }
+    }
+    for next_pkg in idx.binary.lookup_subpackages(pkg) {
+        if matches_query(next_pkg, prefix, prefix_lower) {
+            emit(next_pkg, out);
+        }
+    }
+}
+
 /// Extension-only variant of [`for_each_matching_decl`].
 fn for_each_extension_matching_decl(
     idx: &WorkspaceIndex,
@@ -3718,6 +3782,11 @@ fn complete_member(
             if matches_query(&cls.simple_name, prefix, &prefix_lower) {
                 out.push(make_binary_class_candidate(cls, 2, None));
             }
+        }
+        // Sub-package segments (`androidx.com|pose.ui`), only while the chain is a package
+        // path (or unresolved) - a resolved type receiver already returned its members.
+        if !receiver_inferred {
+            collect_subpackage_candidates(idx, &pkg, prefix, &prefix_lower, out);
         }
     }
 
@@ -8665,6 +8734,28 @@ mod scope_regression_tests {
         assert!(ins.contains(": String"), "binary generic not substituted: {ins:?}");
     }
 
+    /// #516: binary packages participate in package-segment completion too.
+    #[test]
+    fn package_qualifier_offers_binary_subpackage() {
+        let items = complete_items_with_binary(
+            "package com.app\n\nfun use() {\n    androidx.com|\n}\n",
+            vec![binary_class(
+                "androidx.compose.ui.Foo",
+                BinaryClassKind::Class,
+                &[],
+                None,
+                Vec::new(),
+            )],
+        );
+        assert!(
+            items
+                .iter()
+                .any(|i| i.label == "compose" && i.kind == CompletionKind::Module),
+            "binary compose sub-package missing: {:?}",
+            items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn sealed_subtype_expected_type_value_carries_auto_import() {
         let tmp = tempfile::tempdir().unwrap();
@@ -9618,5 +9709,67 @@ mod receiver_fallback_tests {
             "known receiver got a global fallback: {:?}",
             labels(&items)
         );
+    }
+
+    /// #516: a partially typed package path must offer the next package segment, not just
+    /// declarations that happen to live directly in the already-typed package.
+    #[test]
+    fn package_qualifier_offers_workspace_subpackage() {
+        let items = complete_items_in_files(
+            &[(
+                "app/src/main/kotlin/androidx/compose/ui/Widget.kt",
+                "package androidx.compose.ui\n\nclass Widget\n",
+            )],
+            "app/src/main/kotlin/com/app/Demo.kt",
+            "package com.app\n\nfun use() {\n    androidx.com|\n}\n",
+        );
+        let item = items
+            .iter()
+            .find(|i| i.label == "compose")
+            .unwrap_or_else(|| panic!("compose missing: {:?}", labels(&items)));
+        assert_eq!(item.kind, CompletionKind::Module);
+        assert_eq!(item.detail.as_deref(), Some("androidx.compose"));
+    }
+
+    /// #516: a fully typed package path offers its direct sub-packages.
+    #[test]
+    fn fully_typed_package_path_offers_subpackages() {
+        let items = complete_items_in_files(
+            &[(
+                "app/src/main/kotlin/androidx/compose/ui/Widget.kt",
+                "package androidx.compose.ui\n\nclass Widget\n",
+            )],
+            "app/src/main/kotlin/com/app/Demo.kt",
+            "package com.app\n\nfun use() {\n    androidx.compose.u|\n}\n",
+        );
+        assert!(
+            items
+                .iter()
+                .any(|i| i.label == "ui" && i.kind == CompletionKind::Module),
+            "ui sub-package missing: {:?}",
+            labels(&items)
+        );
+    }
+
+    /// #516: a class/declaration with the same label is the more specific answer, so the
+    /// package segment must not be emitted twice.
+    #[test]
+    fn subpackage_candidate_is_deduplicated_against_declaration() {
+        let items = complete_items_in_files(
+            &[
+                (
+                    "app/src/main/kotlin/androidx/compose/ui/Widget.kt",
+                    "package androidx.compose.ui\n\nclass Widget\n",
+                ),
+                (
+                    "app/src/main/kotlin/androidx/compose.kt",
+                    "package androidx\n\nobject compose\n",
+                ),
+            ],
+            "app/src/main/kotlin/com/app/Demo.kt",
+            "package com.app\n\nfun use() {\n    androidx.com|\n}\n",
+        );
+        let count = items.iter().filter(|i| i.label == "compose").count();
+        assert_eq!(count, 1, "duplicate compose candidates: {:?}", labels(&items));
     }
 }
