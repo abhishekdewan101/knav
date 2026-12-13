@@ -1,5 +1,6 @@
 use knav_index::{BuildOptions, WorkspaceIndex};
-use knav_lsp::{path_to_uri, LspEngine};
+use knav_lsp::{main_loop, path_to_uri, LspEngine};
+use lsp_server::{Connection, Message, Notification, Request, RequestId};
 use lsp_types::*;
 use tempfile::tempdir;
 
@@ -545,4 +546,172 @@ fn e2e_unopened_file_request_does_not_block_watched_changes() {
         new,
         "a watched CHANGED event must re-index the file"
     );
+}
+
+/// #487: a `$/cancelRequest` queued behind a burst of read requests must be honoured before
+/// any of them runs, and pending `didChange` notifications must be applied (coalesced to the
+/// last content) before the queries behind them.
+#[test]
+fn queued_requests_are_cancelled_before_dispatch_and_edits_apply_first() {
+    let (_tmp, mut engine) = setup_e2e_workspace();
+    let (server, client) = Connection::memory();
+    let scratch: Uri = "untitled:Queued.kt".parse().unwrap();
+
+    // Queue everything before the loop starts so the batch is deterministic.
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "textDocument/didOpen".to_string(),
+            DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: scratch.clone(),
+                    language_id: "kotlin".to_string(),
+                    version: 1,
+                    text: "package p\nfun f() { val alpha = 1; alpha }\n".to_string(),
+                },
+            },
+        )))
+        .unwrap();
+
+    // Ten read requests. The first nine carry invalid params, so dispatching one would
+    // answer InvalidParams (-32602); getting RequestCanceled (-32800) instead proves the
+    // handler never ran.
+    for id in 1..=10 {
+        let params = if id <= 9 {
+            serde_json::json!({ "query": id })
+        } else {
+            serde_json::json!({ "query": "FeedScreen" })
+        };
+        client
+            .sender
+            .send(Message::Request(Request::new(
+                RequestId::from(id),
+                "workspace/symbol".to_string(),
+                params,
+            )))
+            .unwrap();
+    }
+    for id in 1..=9 {
+        client
+            .sender
+            .send(Message::Notification(Notification::new(
+                "$/cancelRequest".to_string(),
+                CancelParams {
+                    id: NumberOrString::Number(id),
+                },
+            )))
+            .unwrap();
+    }
+
+    let v2 = "package p\nfun f() { val alpha = 1; alpha }\n";
+    let v3 = "package p\nfun f() { val beta = 2; be }\n";
+    for (version, text) in [(2, v2), (3, v3)] {
+        client
+            .sender
+            .send(Message::Notification(Notification::new(
+                "textDocument/didChange".to_string(),
+                DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier {
+                        uri: scratch.clone(),
+                        version,
+                    },
+                    content_changes: vec![TextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: text.to_string(),
+                    }],
+                },
+            )))
+            .unwrap();
+    }
+    let cursor_col = v3.lines().nth(1).unwrap().find("be }").unwrap() as u32 + 2;
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(100),
+            "textDocument/completion".to_string(),
+            CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: scratch },
+                    position: Position::new(1, cursor_col),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            },
+        )))
+        .unwrap();
+
+    let handle = std::thread::spawn(move || main_loop(&server, &mut engine));
+
+    let mut responses = std::collections::HashMap::new();
+    while responses.len() < 11 {
+        match client.receiver.recv().unwrap() {
+            Message::Response(resp) => {
+                responses.insert(resp.id.clone(), resp);
+            }
+            other => panic!("unexpected message from the server: {other:?}"),
+        }
+    }
+
+    for id in 1..=9 {
+        let resp = responses
+            .get(&RequestId::from(id))
+            .unwrap_or_else(|| panic!("missing response for cancelled request {id}"));
+        let err = resp
+            .response_result
+            .as_ref()
+            .expect_err("a cancelled request must not return a result");
+        assert_eq!(
+            err.code, -32800,
+            "request {id} must be RequestCanceled, got {err:?}"
+        );
+    }
+    let survivor = responses.get(&RequestId::from(10)).expect("tenth response");
+    let survivor_value = survivor.response_result.as_ref().expect("tenth must run");
+    assert!(
+        survivor_value.to_string().contains("FeedScreen"),
+        "the surviving request must return its real result: {survivor_value}"
+    );
+
+    let completion = responses.get(&RequestId::from(100)).expect("completion response");
+    let completion: CompletionResponse =
+        serde_json::from_value(completion.response_result.as_ref().unwrap().clone()).unwrap();
+    let CompletionResponse::List(list) = completion else {
+        panic!("expected a completion list");
+    };
+    assert!(
+        list.items.iter().any(|i| i.label == "beta"),
+        "completion must see the last didChange content: {:?}",
+        list.items.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+    assert!(
+        !list.items.iter().any(|i| i.label == "alpha"),
+        "the superseded didChange content must not win"
+    );
+
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(200),
+            "shutdown".to_string(),
+            (),
+        )))
+        .unwrap();
+    loop {
+        if let Message::Response(resp) = client.receiver.recv().unwrap() {
+            if resp.id == RequestId::from(200) {
+                break;
+            }
+        }
+    }
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "exit".to_string(),
+            (),
+        )))
+        .unwrap();
+    drop(client);
+    handle.join().unwrap().expect("clean shutdown");
 }

@@ -22,7 +22,7 @@ use lsp_types::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -82,6 +82,7 @@ thread_local! {
     static ROOT_CANONICALIZATIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static SPAN_FILE_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static DID_CHANGE_BASE_FETCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static DID_CHANGE_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -100,10 +101,16 @@ fn did_change_base_fetches() -> u32 {
 }
 
 #[cfg(test)]
+fn did_change_calls() -> u32 {
+    DID_CHANGE_CALLS.with(|c| c.get())
+}
+
+#[cfg(test)]
 fn reset_test_counters() {
     ROOT_CANONICALIZATIONS.with(|c| c.set(0));
     SPAN_FILE_READS.with(|c| c.set(0));
     DID_CHANGE_BASE_FETCHES.with(|c| c.set(0));
+    DID_CHANGE_CALLS.with(|c| c.set(0));
 }
 
 fn canonicalize_root(path: &Path) -> PathBuf {
@@ -580,6 +587,8 @@ impl LspEngine {
     }
 
     pub fn handle_did_change(&mut self, params: DidChangeTextDocumentParams) {
+        #[cfg(test)]
+        DID_CHANGE_CALLS.with(|c| c.set(c.get() + 1));
         if params.content_changes.is_empty() {
             return;
         }
@@ -2116,8 +2125,11 @@ pub fn run_stdio_server(opts: BuildOptions) -> Result<()> {
             .map(|r| format!(" {}", r.display()))
             .collect::<String>()
     );
+    let progress = begin_startup_progress(&connection, &init_params.capabilities)?;
     let t0 = std::time::Instant::now();
-    let mut engine = open_engine(&roots, opts, init_params.capabilities.clone())?;
+    let engine_result = open_engine(&roots, opts, init_params.capabilities.clone());
+    end_startup_progress(&connection, progress)?;
+    let mut engine = engine_result?;
     eprintln!(
         "[knav] ready in {:.0}ms ({} modules, {} files, {} decls, {} bin classes, {} xml resources)",
         t0.elapsed().as_secs_f64() * 1000.0,
@@ -2134,47 +2146,35 @@ pub fn run_stdio_server(opts: BuildOptions) -> Result<()> {
     Ok(())
 }
 
-fn main_loop(connection: &Connection, engine: &mut LspEngine) -> Result<()> {
+/// Run the LSP message loop until the client sends `shutdown` + `exit`.
+///
+/// Messages are drained into a local inbox before dispatching so that a
+/// `$/cancelRequest` queued behind a burst of read requests is honoured before any of
+/// them runs, and so pending document edits are applied before queries observe them.
+pub fn main_loop(connection: &Connection, engine: &mut LspEngine) -> Result<()> {
     // After `shutdown`, LSP 3.17 still requires the server to answer every request
     // (`InvalidRequest`), ignore every notification except `exit`, and keep running until
     // the client sends `exit`. Delegating this to `Connection::handle_shutdown` turned any
     // message in between into a `ProtocolError` that killed the server (#466).
     let mut shutdown_received = false;
-    for msg in &connection.receiver {
-        match msg {
-            Message::Request(req) => {
-                let resp = if shutdown_received || req.method == "shutdown" {
-                    if req.method == "shutdown" && !shutdown_received {
-                        shutdown_received = true;
-                        Response::new_ok(req.id, serde_json::Value::Null)
-                    } else {
-                        Response::new_err(
-                            req.id,
-                            ErrorCode::InvalidRequest as i32,
-                            "server is shutting down".to_string(),
-                        )
-                    }
-                } else {
-                    dispatch_request(engine, req)
-                };
-                connection.sender.send(Message::Response(resp))?;
+    let mut inbox: VecDeque<Message> = VecDeque::new();
+    loop {
+        if inbox.is_empty() {
+            match connection.receiver.recv() {
+                Ok(msg) => inbox.push_back(msg),
+                Err(_) => break,
             }
-            Message::Notification(not) => {
-                if not.method == "exit" {
-                    if shutdown_received {
-                        return Ok(());
-                    }
-                    // LSP 3.17 requires exit code 1 for `exit` without a preceding
-                    // `shutdown` request (#370).
-                    anyhow::bail!("received `exit` without a preceding `shutdown` request");
-                }
-                // Notifications (including `$/cancelRequest` and client responses sent as
-                // notifications) are ignored after shutdown.
-                if !shutdown_received {
-                    dispatch_notification(engine, not);
-                }
-            }
-            Message::Response(_) => {}
+        }
+        // Drain everything the client has already sent. The loop stays single-threaded;
+        // this only batches messages that are already queued.
+        while let Ok(msg) = connection.receiver.try_recv() {
+            inbox.push_back(msg);
+        }
+        if matches!(
+            process_inbox(connection, engine, &mut inbox, &mut shutdown_received)?,
+            LoopFlow::Exit
+        ) {
+            break;
         }
     }
     // LSP 3.17: the server exits successfully only after `shutdown`; a plain client
@@ -2185,6 +2185,284 @@ fn main_loop(connection: &Connection, engine: &mut LspEngine) -> Result<()> {
         anyhow::bail!("client disconnected without a preceding `shutdown` request")
     }
 }
+
+enum LoopFlow {
+    Continue,
+    Exit,
+}
+
+fn is_exit_notification(msg: &Message) -> bool {
+    matches!(msg, Message::Notification(not) if not.method == "exit")
+}
+
+fn is_document_notification(method: &str) -> bool {
+    matches!(
+        method,
+        "textDocument/didOpen"
+            | "textDocument/didChange"
+            | "textDocument/didSave"
+            | "textDocument/didClose"
+    )
+}
+
+/// Process one drained batch: cancel queued requests, apply document edits, then run the
+/// surviving messages in their original order.
+fn process_inbox(
+    connection: &Connection,
+    engine: &mut LspEngine,
+    inbox: &mut VecDeque<Message>,
+    shutdown_received: &mut bool,
+) -> Result<LoopFlow> {
+    // Nothing after `exit` is ever processed.
+    if let Some(pos) = inbox.iter().position(is_exit_notification) {
+        inbox.truncate(pos + 1);
+    }
+
+    // Split at `shutdown`: messages queued behind it must keep the post-shutdown
+    // semantics (`InvalidRequest` for requests, notifications ignored) instead of having
+    // their document notifications hoisted ahead of the shutdown.
+    let mut after_shutdown = VecDeque::new();
+    if *shutdown_received {
+        after_shutdown = std::mem::take(inbox);
+    } else if let Some(pos) = inbox
+        .iter()
+        .position(|m| matches!(m, Message::Request(r) if r.method == "shutdown"))
+    {
+        after_shutdown = inbox.split_off(pos + 1);
+    }
+
+    cancel_queued_requests(connection, inbox)?;
+    apply_document_notifications(engine, inbox);
+
+    for msg in inbox.drain(..) {
+        if matches!(
+            handle_message(connection, engine, msg, shutdown_received)?,
+            LoopFlow::Exit
+        ) {
+            return Ok(LoopFlow::Exit);
+        }
+    }
+    for msg in after_shutdown {
+        if matches!(
+            handle_message(connection, engine, msg, shutdown_received)?,
+            LoopFlow::Exit
+        ) {
+            return Ok(LoopFlow::Exit);
+        }
+    }
+    Ok(LoopFlow::Continue)
+}
+
+fn request_id_from_number_or_string(id: NumberOrString) -> RequestId {
+    match id {
+        NumberOrString::Number(n) => RequestId::from(n),
+        NumberOrString::String(s) => RequestId::from(s),
+    }
+}
+
+/// Pull every `$/cancelRequest` out of the batch and answer each queued request with
+/// `RequestCanceled` (-32800) instead of dispatching it.
+fn cancel_queued_requests(connection: &Connection, inbox: &mut VecDeque<Message>) -> Result<()> {
+    let mut cancelled: Vec<RequestId> = Vec::new();
+    let mut retained = VecDeque::with_capacity(inbox.len());
+    for msg in inbox.drain(..) {
+        match &msg {
+            Message::Notification(not) if not.method == "$/cancelRequest" => {
+                if let Ok(params) = serde_json::from_value::<CancelParams>(not.params.clone()) {
+                    cancelled.push(request_id_from_number_or_string(params.id));
+                }
+            }
+            _ => retained.push_back(msg),
+        }
+    }
+    *inbox = retained;
+    if cancelled.is_empty() {
+        return Ok(());
+    }
+    let mut kept = VecDeque::with_capacity(inbox.len());
+    for msg in inbox.drain(..) {
+        match msg {
+            Message::Request(req) if cancelled.contains(&req.id) => {
+                connection
+                    .sender
+                    .send(Message::Response(Response::new_err(
+                        req.id,
+                        ErrorCode::RequestCanceled as i32,
+                        "request cancelled".to_string(),
+                    )))?;
+            }
+            other => kept.push_back(other),
+        }
+    }
+    *inbox = kept;
+    Ok(())
+}
+
+fn did_change_params(not: &Notification) -> Option<DidChangeTextDocumentParams> {
+    serde_json::from_value(not.params.clone()).ok()
+}
+
+/// Merge a consecutive `didChange` into the previous one for the same document.
+/// Incremental edits are concatenated in order; a full replacement subsumes every change
+/// before it. A version decrease is never merged (the handler's stale-version guard must
+/// still see the older event and drop it).
+fn merge_did_change_pair(
+    previous: &Notification,
+    next: &Notification,
+) -> Option<Notification> {
+    let prev = did_change_params(previous)?;
+    let next = did_change_params(next)?;
+    if prev.text_document.uri != next.text_document.uri
+        || next.text_document.version < prev.text_document.version
+    {
+        return None;
+    }
+    let mut changes = prev.content_changes;
+    changes.extend(next.content_changes);
+    // The last full-document replacement resets the buffer, so earlier changes are moot.
+    if let Some(last_full) = changes.iter().rposition(|c| c.range.is_none()) {
+        changes.drain(..last_full);
+    }
+    let merged = DidChangeTextDocumentParams {
+        text_document: next.text_document,
+        content_changes: changes,
+    };
+    let mut not = previous.clone();
+    not.params = serde_json::to_value(merged).ok()?;
+    Some(not)
+}
+
+/// Apply queued document notifications before any read request runs. Consecutive
+/// `didChange` events on the same URI are coalesced into one handler call.
+fn apply_document_notifications(engine: &mut LspEngine, inbox: &mut VecDeque<Message>) {
+    let mut documents: Vec<Notification> = Vec::new();
+    let mut rest = VecDeque::with_capacity(inbox.len());
+    let mut iter = inbox.drain(..).peekable();
+    while let Some(msg) = iter.next() {
+        match msg {
+            Message::Notification(mut not) if is_document_notification(&not.method) => {
+                if not.method == "textDocument/didChange" {
+                    while let Some(Message::Notification(next)) = iter.peek() {
+                        if next.method != "textDocument/didChange" {
+                            break;
+                        }
+                        let Some(merged) = merge_did_change_pair(&not, next) else {
+                            break;
+                        };
+                        not = merged;
+                        iter.next();
+                    }
+                }
+                documents.push(not);
+            }
+            other => rest.push_back(other),
+        }
+    }
+    drop(iter);
+    *inbox = rest;
+    for not in documents {
+        dispatch_notification(engine, not);
+    }
+}
+
+fn handle_message(
+    connection: &Connection,
+    engine: &mut LspEngine,
+    msg: Message,
+    shutdown_received: &mut bool,
+) -> Result<LoopFlow> {
+    match msg {
+        Message::Request(req) => {
+            let resp = if *shutdown_received || req.method == "shutdown" {
+                if req.method == "shutdown" && !*shutdown_received {
+                    *shutdown_received = true;
+                    Response::new_ok(req.id, serde_json::Value::Null)
+                } else {
+                    Response::new_err(
+                        req.id,
+                        ErrorCode::InvalidRequest as i32,
+                        "server is shutting down".to_string(),
+                    )
+                }
+            } else {
+                dispatch_request(engine, req)
+            };
+            connection.sender.send(Message::Response(resp))?;
+            Ok(LoopFlow::Continue)
+        }
+        Message::Notification(not) => {
+            if not.method == "exit" {
+                if *shutdown_received {
+                    return Ok(LoopFlow::Exit);
+                }
+                // LSP 3.17 requires exit code 1 for `exit` without a preceding
+                // `shutdown` request (#370).
+                anyhow::bail!("received `exit` without a preceding `shutdown` request");
+            }
+            // Notifications (including client responses sent as notifications) are
+            // ignored after shutdown.
+            if !*shutdown_received {
+                dispatch_notification(engine, not);
+            }
+            Ok(LoopFlow::Continue)
+        }
+        Message::Response(_) => Ok(LoopFlow::Continue),
+    }
+}
+
+/// Ask the client to create a work-done progress token and report `Begin` for startup
+/// indexing. Returns the token when the client advertised `window.workDoneProgress`.
+fn begin_startup_progress(
+    connection: &Connection,
+    client_caps: &ClientCapabilities,
+) -> Result<Option<ProgressToken>> {
+    let supported = client_caps
+        .window
+        .as_ref()
+        .and_then(|w| w.work_done_progress)
+        == Some(true);
+    if !supported {
+        return Ok(None);
+    }
+    let token = ProgressToken::String("knav/startup-indexing".to_string());
+    connection.sender.send(Message::Request(Request::new(
+        RequestId::from("knav/startup-indexing".to_string()),
+        "window/workDoneProgress/create".to_string(),
+        WorkDoneProgressCreateParams { token: token.clone() },
+    )))?;
+    let begin = ProgressParams {
+        token: token.clone(),
+        value: ProgressParamsValue::WorkDone(WorkDoneProgress::Begin(WorkDoneProgressBegin {
+            title: "Indexing workspace".to_string(),
+            cancellable: Some(false),
+            message: None,
+            percentage: None,
+        })),
+    };
+    connection.sender.send(Message::Notification(Notification::new(
+        "$/progress".to_string(),
+        begin,
+    )))?;
+    Ok(Some(token))
+}
+
+fn end_startup_progress(connection: &Connection, token: Option<ProgressToken>) -> Result<()> {
+    let Some(token) = token else {
+        return Ok(());
+    };
+    let end = ProgressParams {
+        token,
+        value: ProgressParamsValue::WorkDone(WorkDoneProgress::End(WorkDoneProgressEnd {
+            message: None,
+        })),
+    };
+    connection.sender.send(Message::Notification(Notification::new(
+        "$/progress".to_string(),
+        end,
+    )))?;
+    Ok(())
+}
+
 
 fn dispatch_notification(engine: &mut LspEngine, not: Notification) {
     match not.method.as_str() {
@@ -3747,5 +4025,168 @@ class Caller {
             }
             other => panic!("expected an error response, got {other:?}"),
         }
+    }
+
+    fn did_change_notification(uri: &str, version: i32, changes: Vec<TextDocumentContentChangeEvent>) -> Notification {
+        Notification::new(
+            "textDocument/didChange".to_string(),
+            DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    uri: uri.parse().unwrap(),
+                    version,
+                },
+                content_changes: changes,
+            },
+        )
+    }
+
+    fn full(text: &str) -> TextDocumentContentChangeEvent {
+        TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: text.to_string(),
+        }
+    }
+
+    /// #487: consecutive `didChange` events coalesce without losing edits or versions.
+    #[test]
+    fn merge_did_change_pair_coalesces_consecutive_edits() {
+        let uri = "untitled:Coalesce.kt";
+        let v2 = did_change_notification(uri, 2, vec![full("fun f() { val a = 1 }")]);
+        let v3 = did_change_notification(uri, 3, vec![full("fun f() { val b = 2 }")]);
+
+        // Two full replacements: only the last content survives, but the version is the
+        // newest one.
+        let merged = merge_did_change_pair(&v2, &v3).expect("same URI, newer version");
+        let params: DidChangeTextDocumentParams = serde_json::from_value(merged.params).unwrap();
+        assert_eq!(params.text_document.version, 3);
+        assert_eq!(params.content_changes.len(), 1);
+        assert_eq!(params.content_changes[0].text, "fun f() { val b = 2 }");
+
+        // Incremental edits are concatenated in order (never dropped).
+        let inc2 = did_change_notification(
+            uri,
+            2,
+            vec![TextDocumentContentChangeEvent {
+                range: Some(Range::new(Position::new(0, 0), Position::new(0, 0))),
+                range_length: None,
+                text: "X".to_string(),
+            }],
+        );
+        let inc3 = did_change_notification(
+            uri,
+            3,
+            vec![TextDocumentContentChangeEvent {
+                range: Some(Range::new(Position::new(1, 0), Position::new(1, 0))),
+                range_length: None,
+                text: "Y".to_string(),
+            }],
+        );
+        let merged = merge_did_change_pair(&inc2, &inc3).unwrap();
+        let params: DidChangeTextDocumentParams = serde_json::from_value(merged.params).unwrap();
+        assert_eq!(params.content_changes.len(), 2);
+        assert_eq!(params.content_changes[0].text, "X");
+        assert_eq!(params.content_changes[1].text, "Y");
+
+        // A full replacement subsumes earlier incremental edits.
+        let merged = merge_did_change_pair(&inc2, &v3).unwrap();
+        let params: DidChangeTextDocumentParams = serde_json::from_value(merged.params).unwrap();
+        assert_eq!(params.content_changes.len(), 1);
+        assert_eq!(params.content_changes[0].text, "fun f() { val b = 2 }");
+
+        // A version decrease is never merged: the handler must still see and drop it.
+        let v2_again = did_change_notification(uri, 2, vec![full("stale")]);
+        assert!(merge_did_change_pair(&v3, &v2_again).is_none());
+        // Different documents never merge.
+        let other = did_change_notification("untitled:Other.kt", 4, vec![full("other")]);
+        assert!(merge_did_change_pair(&v3, &other).is_none());
+    }
+
+    /// #487: the inbox applies consecutive `didChange` events with a single handler call.
+    #[test]
+    fn apply_document_notifications_coalesces_consecutive_did_changes() {
+        let tmp = test_workspace();
+        let root = tmp.path();
+        let path =
+            std::fs::canonicalize(root.join("app/src/main/kotlin/com/ex/Repo.kt")).unwrap();
+        let uri = path_to_uri(&path).unwrap();
+        let mut engine =
+            open_engine(&[root.to_path_buf()], test_opts(), ClientCapabilities::default())
+                .unwrap();
+        let mut inbox = VecDeque::from(vec![
+            Message::Notification(did_change_notification(
+                uri.as_str(),
+                2,
+                vec![full("package com.ex\nclass A\n")],
+            )),
+            Message::Notification(did_change_notification(
+                uri.as_str(),
+                3,
+                vec![full("package com.ex\nclass B\n")],
+            )),
+            Message::Request(Request::new(
+                RequestId::from(1),
+                "workspace/symbol".to_string(),
+                serde_json::json!({ "query": "B" }),
+            )),
+        ]);
+        reset_test_counters();
+        apply_document_notifications(&mut engine, &mut inbox);
+        assert_eq!(did_change_calls(), 1, "two events must be one handler call");
+        assert_eq!(engine.document_versions.get(&uri), Some(&3));
+        assert_eq!(inbox.len(), 1, "the read request stays queued");
+        assert!(matches!(&inbox[0], Message::Request(r) if r.method == "workspace/symbol"));
+    }
+
+    /// #487: startup indexing reports progress only when the client supports it.
+    #[test]
+    fn startup_progress_begin_end_only_when_supported() {
+        let (server, client) = Connection::memory();
+        let caps = ClientCapabilities {
+            window: Some(WindowClientCapabilities {
+                work_done_progress: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let token = begin_startup_progress(&server, &caps).unwrap().expect("token");
+        match client.receiver.try_recv().unwrap() {
+            Message::Request(req) => {
+                assert_eq!(req.method, "window/workDoneProgress/create");
+                let params: WorkDoneProgressCreateParams = serde_json::from_value(req.params).unwrap();
+                assert_eq!(params.token, token);
+            }
+            other => panic!("expected create request, got {other:?}"),
+        }
+        match client.receiver.try_recv().unwrap() {
+            Message::Notification(not) => {
+                assert_eq!(not.method, "$/progress");
+                let params: ProgressParams = serde_json::from_value(not.params).unwrap();
+                match params.value {
+                    ProgressParamsValue::WorkDone(WorkDoneProgress::Begin(begin)) => {
+                        assert_eq!(begin.title, "Indexing workspace");
+                    }
+                    other => panic!("expected Begin, got {other:?}"),
+                }
+            }
+            other => panic!("expected $/progress, got {other:?}"),
+        }
+        end_startup_progress(&server, Some(token)).unwrap();
+        match client.receiver.try_recv().unwrap() {
+            Message::Notification(not) => {
+                let params: ProgressParams = serde_json::from_value(not.params).unwrap();
+                assert!(matches!(
+                    params.value,
+                    ProgressParamsValue::WorkDone(WorkDoneProgress::End(_))
+                ));
+            }
+            other => panic!("expected $/progress End, got {other:?}"),
+        }
+
+        // Without the capability nothing is sent at all.
+        assert!(begin_startup_progress(&server, &ClientCapabilities::default())
+            .unwrap()
+            .is_none());
+        assert!(client.receiver.try_recv().is_err());
     }
 }
