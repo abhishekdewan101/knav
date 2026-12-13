@@ -1654,7 +1654,7 @@ impl LspEngine {
                         .iter()
                         .any(|o| kind_of(sug.kind).as_str().starts_with(o.as_str()))
             })
-            .map(|sug| {
+            .filter_map(|sug| {
                 let edits: Vec<TextEdit> = sug
                     .edits
                     .into_iter()
@@ -1681,7 +1681,10 @@ impl LspEngine {
                     changes: Some(changes),
                     ..Default::default()
                 };
-                if literal_support {
+                // Clients without `codeActionLiteralSupport` cannot deserialize a
+                // structured CodeAction, and a Command would need a
+                // `workspace/executeCommand` handler this server does not provide (#466).
+                literal_support.then(|| {
                     CodeActionOrCommand::CodeAction(CodeAction {
                         title: sug.title,
                         kind: Some(kind_of(sug.kind)),
@@ -1689,15 +1692,7 @@ impl LspEngine {
                         is_preferred: Some(sug.is_preferred),
                         ..Default::default()
                     })
-                } else {
-                    // Clients without `codeActionLiteralSupport` cannot deserialize a
-                    // structured CodeAction; send the equivalent Command (#419).
-                    CodeActionOrCommand::Command(Command {
-                        title: sug.title,
-                        command: "knav.applyWorkspaceEdit".to_string(),
-                        arguments: Some(vec![serde_json::to_value(edit).unwrap_or_default()]),
-                    })
-                }
+                })
             })
             .collect();
 
@@ -2087,23 +2082,44 @@ pub fn run_stdio_server(opts: BuildOptions) -> Result<()> {
 }
 
 fn main_loop(connection: &Connection, engine: &mut LspEngine) -> Result<()> {
+    // After `shutdown`, LSP 3.17 still requires the server to answer every request
+    // (`InvalidRequest`), ignore every notification except `exit`, and keep running until
+    // the client sends `exit`. Delegating this to `Connection::handle_shutdown` turned any
+    // message in between into a `ProtocolError` that killed the server (#466).
+    let mut shutdown_received = false;
     for msg in &connection.receiver {
         match msg {
             Message::Request(req) => {
-                if connection.handle_shutdown(&req)? {
-                    return Ok(());
-                }
-                let resp = dispatch_request(engine, req);
+                let resp = if shutdown_received || req.method == "shutdown" {
+                    if req.method == "shutdown" && !shutdown_received {
+                        shutdown_received = true;
+                        Response::new_ok(req.id, serde_json::Value::Null)
+                    } else {
+                        Response::new_err(
+                            req.id,
+                            ErrorCode::InvalidRequest as i32,
+                            "server is shutting down".to_string(),
+                        )
+                    }
+                } else {
+                    dispatch_request(engine, req)
+                };
                 connection.sender.send(Message::Response(resp))?;
             }
             Message::Notification(not) => {
                 if not.method == "exit" {
-                    // `handle_shutdown` consumes the `exit` that follows a `shutdown`, so an
-                    // `exit` reaching this loop was sent without one: LSP 3.17 requires exit
-                    // code 1 in that case (#370).
+                    if shutdown_received {
+                        return Ok(());
+                    }
+                    // LSP 3.17 requires exit code 1 for `exit` without a preceding
+                    // `shutdown` request (#370).
                     anyhow::bail!("received `exit` without a preceding `shutdown` request");
                 }
-                dispatch_notification(engine, not);
+                // Notifications (including `$/cancelRequest` and client responses sent as
+                // notifications) are ignored after shutdown.
+                if !shutdown_received {
+                    dispatch_notification(engine, not);
+                }
             }
             Message::Response(_) => {}
         }
@@ -2169,6 +2185,13 @@ pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
     }
 
     match req.method.as_str() {
+        // `initialize` is a known method, so a second one is out-of-order
+        // (`InvalidRequest`), never an unknown method (#466).
+        "initialize" => Response::new_err(
+            id,
+            ErrorCode::InvalidRequest as i32,
+            "initialize may only be sent once".to_string(),
+        ),
         "textDocument/definition" => {
             let p = parse_or_err!(GotoDefinitionParams);
             ok_resp(id, engine.handle_definition(p))
@@ -3261,6 +3284,73 @@ mod tests {
         assert!(
             handle.join().unwrap().is_err(),
             "exit without shutdown must not report success"
+        );
+    }
+
+    /// #466(1): messages between `shutdown` and `exit` must not kill the server. Requests
+    /// are answered with `InvalidRequest`, notifications are ignored, and `exit` still ends
+    /// the loop successfully.
+    #[test]
+    fn post_shutdown_messages_are_answered_or_ignored() {
+        let tmp = test_workspace();
+        let mut engine =
+            open_engine(&[tmp.path().to_path_buf()], test_opts(), ClientCapabilities::default())
+                .unwrap();
+        let (server, client) = Connection::memory();
+        let handle = std::thread::spawn(move || main_loop(&server, &mut engine));
+        let recv_response = || match client.receiver.recv().unwrap() {
+            Message::Response(resp) => resp,
+            other => panic!("expected a response, got {other:?}"),
+        };
+
+        client
+            .sender
+            .send(Message::Request(Request::new(
+                RequestId::from(1),
+                "shutdown".to_string(),
+                (),
+            )))
+            .unwrap();
+        let shutdown = recv_response();
+        assert_eq!(shutdown.id, RequestId::from(1));
+        assert!(shutdown.response_result.unwrap().is_null());
+
+        // A late notification (e.g. the client's response to registerCapability or a
+        // cancelled request) must be swallowed, not turned into a ProtocolError.
+        client
+            .sender
+            .send(Message::Notification(Notification::new(
+                "$/cancelRequest".to_string(),
+                (),
+            )))
+            .unwrap();
+        // Requests after shutdown are invalid, but must still be answered.
+        client
+            .sender
+            .send(Message::Request(Request::new(
+                RequestId::from(2),
+                "textDocument/definition".to_string(),
+                serde_json::json!({}),
+            )))
+            .unwrap();
+        let late = recv_response();
+        assert_eq!(late.id, RequestId::from(2));
+        assert_eq!(
+            late.response_result.unwrap_err().code,
+            ErrorCode::InvalidRequest as i32
+        );
+
+        client
+            .sender
+            .send(Message::Notification(Notification::new(
+                "exit".to_string(),
+                (),
+            )))
+            .unwrap();
+        drop(client);
+        assert!(
+            handle.join().unwrap().is_ok(),
+            "exit after shutdown must end the loop cleanly"
         );
     }
 

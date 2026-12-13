@@ -13055,9 +13055,13 @@ fn completion_and_code_actions_respect_unadvertised_client_capabilities() {
             partial_result_params: Default::default(),
         })
         .expect("code actions");
+    // #466: a Command fallback would be unexecutable (no workspace/executeCommand
+    // handler), so without literal support the suggestion is simply not offered.
     assert!(
-        actions.iter().any(|a| matches!(a, CodeActionOrCommand::Command(c) if c.title.contains("SpecialRepo"))),
-        "expected a Command fallback without codeActionLiteralSupport: {actions:?}"
+        !actions
+            .iter()
+            .any(|a| matches!(a, CodeActionOrCommand::Command(_))),
+        "unexecutable Command fallback without codeActionLiteralSupport: {actions:?}"
     );
 
     // With literal support the same suggestion is a structured CodeAction.
@@ -13143,5 +13147,95 @@ fn multi_root_workspace_indexes_every_folder_and_handles_folder_changes() {
     assert!(
         workspace_symbol_names(&engine, "Beta").contains(&"Beta".to_string()),
         "workspace/didChangeWorkspaceFolders must index the added folder"
+    );
+}
+
+/// #466(3): `initialize` is a known method, so a repeated initialize is `InvalidRequest`
+/// (-32600), never `MethodNotFound` (-32601).
+#[test]
+fn issue_466_repeated_initialize_is_invalid_request() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/p")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let resp = dispatch_request(
+        &mut engine,
+        Request {
+            id: RequestId::from(466),
+            method: "initialize".to_string(),
+            params: serde_json::json!({}),
+        },
+    );
+    assert_eq!(resp.id, RequestId::from(466));
+    assert_eq!(
+        resp.response_result.unwrap_err().code,
+        ErrorCode::InvalidRequest as i32,
+        "a second initialize is out of order, not an unknown method"
+    );
+}
+
+/// #466(2): a client without `codeActionLiteralSupport` must never receive a `Command`
+/// that the server cannot execute (there is no `workspace/executeCommand` handler).
+#[test]
+fn issue_466_code_action_command_fallback_is_not_unexecutable() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/com/other")).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    std::fs::write(
+        root.join("app/src/main/kotlin/com/other/SpecialRepo.kt"),
+        "package com.other\nclass SpecialRepo\n",
+    )
+    .unwrap();
+    let src_path = root.join("app/src/main/kotlin/com/app/Main.kt");
+    let src = "package com.app\nfun demo() {\n    val r: SpecialRepo? = null\n}\n";
+    std::fs::write(&src_path, src).unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    // Default capabilities: no codeActionLiteralSupport.
+    let uri = path_to_uri(&std::fs::canonicalize(&src_path).unwrap()).unwrap();
+    let (line, col) = pos_in(src, "SpecialRepo", "SpecialRepo");
+    let actions = engine
+        .handle_code_action(CodeActionParams {
+            text_document: TextDocumentIdentifier { uri },
+            range: Range::new(Position::new(line, col), Position::new(line, col)),
+            context: CodeActionContext::default(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .unwrap_or_default();
+    for action in &actions {
+        if let CodeActionOrCommand::Command(cmd) = action {
+            assert_ne!(
+                cmd.command, "knav.applyWorkspaceEdit",
+                "the server emitted a command it has no workspace/executeCommand arm for"
+            );
+        }
+    }
+    assert!(
+        !LspEngine::server_capabilities_json()
+            .as_object()
+            .unwrap()
+            .contains_key("executeCommandProvider"),
+        "executeCommandProvider must not be advertised without a handler"
     );
 }
