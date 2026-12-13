@@ -1081,6 +1081,289 @@ fn in_flight_request_aborts_on_cancel_at_loop_boundary() {
     handle.join().unwrap().expect("clean shutdown");
 }
 
+/// #525: a `$/cancelRequest` that arrives while a handler is already running must abort it.
+///
+/// A barrier request drained in the same batch is answered before the long request is
+/// dispatched, so the cancel is sent strictly after the batch was drained and the
+/// pre-dispatch collector can never see it: only real in-flight polling can turn it into
+/// -32800. `processed < decl_count` proves the handler stopped early instead of finishing.
+#[test]
+fn in_flight_cancel_during_handler_aborts_it() {
+    let (_tmp, mut engine) = setup_e2e_workspace();
+    let (server, client) = Connection::memory();
+    let uri: Uri = "untitled:InFlight.kt".parse().unwrap();
+    let decl_count = 60_000usize;
+    let mut text = String::from("package p\n");
+    for i in 0..decl_count {
+        text.push_str(&format!("class C{i}\n"));
+    }
+
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "textDocument/didOpen".to_string(),
+            DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: "kotlin".to_string(),
+                    version: 1,
+                    text,
+                },
+            },
+        )))
+        .unwrap();
+    // Barrier answered before the long request is dispatched (they are drained together).
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(1),
+            "workspace/symbol".to_string(),
+            WorkspaceSymbolParams {
+                query: "FeedScreen".to_string(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            },
+        )))
+        .unwrap();
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(2),
+            "textDocument/documentSymbol".to_string(),
+            DocumentSymbolParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            },
+        )))
+        .unwrap();
+
+    let handle = std::thread::spawn(move || main_loop(&server, &mut engine));
+
+    let recv_response = |wanted: RequestId| loop {
+        match client
+            .receiver
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("server must answer")
+        {
+            Message::Response(resp) if resp.id == wanted => break resp,
+            Message::Response(_) => continue,
+            other => panic!("unexpected message from the server: {other:?}"),
+        }
+    };
+
+    // The barrier answer proves the long request is queued next; cancel it while it runs.
+    recv_response(RequestId::from(1));
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "$/cancelRequest".to_string(),
+            CancelParams {
+                id: NumberOrString::Number(2),
+            },
+        )))
+        .unwrap();
+
+    let cancelled = recv_response(RequestId::from(2));
+    let err = cancelled
+        .response_result
+        .as_ref()
+        .expect_err("a cancelled in-flight request must not return a result");
+    assert_eq!(err.code, -32800, "in-flight cancel must be RequestCanceled: {err:?}");
+    let processed = err
+        .data
+        .as_ref()
+        .and_then(|d| d.get("processed"))
+        .and_then(|v| v.as_u64())
+        .expect("cancelled response carries the processed counter");
+    assert!(
+        processed < decl_count as u64,
+        "handler must abort before processing every declaration (processed {processed} of {decl_count})"
+    );
+
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(200),
+            "shutdown".to_string(),
+            (),
+        )))
+        .unwrap();
+    recv_response(RequestId::from(200));
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "exit".to_string(),
+            (),
+        )))
+        .unwrap();
+    drop(client);
+    handle.join().unwrap().expect("clean shutdown");
+}
+
+/// #525: messages an in-flight token peeks at are replayed in arrival order and never
+/// dropped. While the long documentSymbol runs, a `didChange` is sent between two requests;
+/// the first must still see the old text and the second the new one, and both must answer.
+#[test]
+fn in_flight_polling_replays_messages_in_order_without_loss() {
+    let (_tmp, mut engine) = setup_e2e_workspace();
+    let (server, client) = Connection::memory();
+    let big: Uri = "untitled:PollingBig.kt".parse().unwrap();
+    let small: Uri = "untitled:PollingSmall.kt".parse().unwrap();
+    let decl_count = 60_000usize;
+    let mut text = String::from("package p\n");
+    for i in 0..decl_count {
+        text.push_str(&format!("class C{i}\n"));
+    }
+    let open = |uri: &Uri, text: &str| {
+        Message::Notification(Notification::new(
+            "textDocument/didOpen".to_string(),
+            DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: "kotlin".to_string(),
+                    version: 1,
+                    text: text.to_string(),
+                },
+            },
+        ))
+    };
+    let symbols = |id: i32, uri: &Uri| {
+        Message::Request(Request::new(
+            RequestId::from(id),
+            "textDocument/documentSymbol".to_string(),
+            DocumentSymbolParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            },
+        ))
+    };
+
+    client.sender.send(open(&big, &text)).unwrap();
+    client
+        .sender
+        .send(open(&small, "package p\nclass Before\n"))
+        .unwrap();
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(1),
+            "workspace/symbol".to_string(),
+            WorkspaceSymbolParams {
+                query: "FeedScreen".to_string(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            },
+        )))
+        .unwrap();
+    client.sender.send(symbols(2, &big)).unwrap();
+
+    let handle = std::thread::spawn(move || main_loop(&server, &mut engine));
+
+    let recv_response = |wanted: RequestId| loop {
+        match client
+            .receiver
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("server must answer")
+        {
+            Message::Response(resp) if resp.id == wanted => break resp,
+            Message::Response(_) => continue,
+            other => panic!("unexpected message from the server: {other:?}"),
+        }
+    };
+
+    recv_response(RequestId::from(1));
+    // Sent while id 2 runs, in this exact order.
+    client
+        .sender
+        .send(symbols(3, &small))
+        .unwrap();
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "textDocument/didChange".to_string(),
+            DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    uri: small.clone(),
+                    version: 2,
+                },
+                content_changes: vec![TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
+                    text: "package p\nclass After\n".to_string(),
+                }],
+            },
+        )))
+        .unwrap();
+    client.sender.send(symbols(4, &small)).unwrap();
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "$/cancelRequest".to_string(),
+            CancelParams {
+                id: NumberOrString::Number(2),
+            },
+        )))
+        .unwrap();
+
+    let aborted = recv_response(RequestId::from(2));
+    let err = aborted
+        .response_result
+        .as_ref()
+        .expect_err("the long request must be aborted");
+    assert_eq!(err.code, -32800, "long request must be RequestCanceled: {err:?}");
+
+    let first: DocumentSymbolResponse = serde_json::from_value(
+        recv_response(RequestId::from(3))
+            .response_result
+            .expect("request sent before didChange must answer"),
+    )
+    .unwrap();
+    let DocumentSymbolResponse::Flat(first) = first else {
+        panic!("expected flat symbol information");
+    };
+    assert_eq!(
+        first.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        vec!["Before"],
+        "a request sent before the didChange must see the older text"
+    );
+
+    let second: DocumentSymbolResponse = serde_json::from_value(
+        recv_response(RequestId::from(4))
+            .response_result
+            .expect("request sent after didChange must answer"),
+    )
+    .unwrap();
+    let DocumentSymbolResponse::Flat(second) = second else {
+        panic!("expected flat symbol information");
+    };
+    assert_eq!(
+        second.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        vec!["After"],
+        "a request sent after the didChange must see the newer text"
+    );
+
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(200),
+            "shutdown".to_string(),
+            (),
+        )))
+        .unwrap();
+    recv_response(RequestId::from(200));
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "exit".to_string(),
+            (),
+        )))
+        .unwrap();
+    drop(client);
+    handle.join().unwrap().expect("clean shutdown");
+}
+
 /// UTF-16 `Position` of the `nth` occurrence of `needle` in `text`.
 fn position_of(text: &str, needle: &str, nth: usize) -> Position {
     let mut from = 0;

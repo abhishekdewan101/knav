@@ -2759,14 +2759,20 @@ pub fn run_stdio_server(opts: BuildOptions) -> Result<()> {
     Ok(())
 }
 
-/// Request ids cancelled with `$/cancelRequest` in the current batch.
+/// Request ids cancelled with `$/cancelRequest` plus the in-flight polling plumbing.
 ///
-/// The main loop stays single-threaded: only this set (and the per-request flags it
-/// hands out) is shared, so an in-flight handler can observe a cancellation at a loop
-/// boundary without an async runtime.
+/// The main loop stays single-threaded: while a handler runs its [`CancelToken`] is the
+/// only reader of the connection receiver, so it can observe a `$/cancelRequest` that
+/// arrives *during* the request. Every other polled message is re-queued in arrival order
+/// and replayed into the inbox when the handler returns, so nothing is lost or reordered.
 #[derive(Clone, Default)]
 struct CancellationRegistry {
     state: Arc<Mutex<CancellationState>>,
+    /// Non-blocking peek at the connection receiver (empty for the connection-less
+    /// `dispatch_request` entry point).
+    poll: Option<Arc<dyn Fn() -> Option<Message> + Send + Sync>>,
+    /// Messages pulled out of the receiver by an in-flight token, in arrival order.
+    requeued: Arc<Mutex<VecDeque<Message>>>,
 }
 
 #[derive(Default)]
@@ -2776,6 +2782,15 @@ struct CancellationState {
 }
 
 impl CancellationRegistry {
+    /// A registry whose in-flight tokens may peek at the connection receiver through
+    /// `poll`.
+    fn connected(poll: Arc<dyn Fn() -> Option<Message> + Send + Sync>) -> Self {
+        Self {
+            poll: Some(poll),
+            ..Self::default()
+        }
+    }
+
     /// Mark `id` cancelled, waking any token already handed out for it.
     fn cancel(&self, id: RequestId) {
         let mut state = self.state.lock().unwrap();
@@ -2783,6 +2798,11 @@ impl CancellationRegistry {
         if let Some(flag) = state.flags.get(&id) {
             flag.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Append `msg` to the ordered replay queue drained after the current handler.
+    fn requeue(&self, msg: Message) {
+        self.requeued.lock().unwrap().push_back(msg);
     }
 
     /// Create the token observed by the handler for `id`.
@@ -2811,15 +2831,52 @@ struct CancelToken {
     processed: std::cell::Cell<usize>,
 }
 
+/// Upper bound on receiver messages drained per [`CancelToken::check`] so polling can
+/// never dominate the work unit it guards.
+const IN_FLIGHT_POLL_BUDGET: usize = 16;
+
 impl CancelToken {
     fn is_cancelled(&self) -> bool {
         self.flag.load(Ordering::Relaxed)
     }
 
     /// Count one unit of work and report whether the request must stop.
+    ///
+    /// Besides the shared flag (set by the pre-dispatch collector), every check peeks at
+    /// the connection receiver so a `$/cancelRequest` that arrives while this handler runs
+    /// is observed here. Any other message is re-queued in order for the main loop.
     fn check(&self) -> bool {
         self.processed.set(self.processed.get() + 1);
+        if self.is_cancelled() {
+            return true;
+        }
+        self.poll_incoming();
         self.is_cancelled()
+    }
+
+    fn poll_incoming(&self) {
+        let Some(poll) = self.registry.poll.as_ref() else {
+            return;
+        };
+        for _ in 0..IN_FLIGHT_POLL_BUDGET {
+            let Some(msg) = poll() else { break };
+            match msg {
+                Message::Notification(not) if not.method == "$/cancelRequest" => {
+                    let id = serde_json::from_value::<CancelParams>(not.params.clone())
+                        .ok()
+                        .map(|p| request_id_from_number_or_string(p.id));
+                    if id.as_ref() == Some(&self.id) {
+                        self.flag.store(true, Ordering::Relaxed);
+                    } else {
+                        // Keep it in order: the next collection pass applies it only if
+                        // the request is still queued, so a stale cancel can never poison
+                        // a later request that reuses the id.
+                        self.registry.requeue(Message::Notification(not));
+                    }
+                }
+                other => self.registry.requeue(other),
+            }
+        }
     }
 
     fn processed(&self) -> usize {
@@ -2987,6 +3044,7 @@ fn process_inbox(
     // semantics (`InvalidRequest` for requests, notifications ignored) instead of having
     // their document notifications hoisted ahead of the shutdown.
     let mut after_shutdown = VecDeque::new();
+    let mut replay_behind_shutdown = *shutdown_received;
     if *shutdown_received {
         after_shutdown = std::mem::take(inbox);
     } else if let Some(pos) = inbox
@@ -2994,26 +3052,42 @@ fn process_inbox(
         .position(|m| matches!(m, Message::Request(r) if r.method == "shutdown"))
     {
         after_shutdown = inbox.split_off(pos + 1);
+        replay_behind_shutdown = true;
     }
 
-    let cancellations = CancellationRegistry::default();
+    let cancellations = CancellationRegistry::connected({
+        let receiver = connection.receiver.clone();
+        Arc::new(move || receiver.try_recv().ok())
+    });
     collect_cancellations(inbox, &cancellations);
 
     // #524: process the batch strictly in order. A request must observe the document state
     // it was sent with, so a later `didChange`/`didSave`/`didClose` is never hoisted ahead of
     // it. Only the leading run of document notifications before the next request is applied
     // (and consecutive `didChange`s in that run are coalesced).
+    let mut recollect = false;
     while !inbox.is_empty() {
+        // A handler may have peeked at the receiver and re-queued messages (including
+        // cancels for requests still waiting here). Replay them in order and re-run the
+        // pre-dispatch collector so those cancels keep their original meaning.
+        if recollect {
+            collect_cancellations(inbox, &cancellations);
+            recollect = false;
+        }
         if !*shutdown_received {
             apply_leading_document_notifications(engine, inbox);
         }
         let Some(msg) = inbox.pop_front() else {
             break;
         };
-        if matches!(
-            handle_message(connection, engine, msg, shutdown_received, &cancellations)?,
-            LoopFlow::Exit
-        ) {
+        let flow = handle_message(connection, engine, msg, shutdown_received, &cancellations)?;
+        recollect |= drain_requeued(
+            &cancellations,
+            inbox,
+            &mut after_shutdown,
+            replay_behind_shutdown,
+        );
+        if matches!(flow, LoopFlow::Exit) {
             return Ok(LoopFlow::Exit);
         }
     }
@@ -3032,6 +3106,34 @@ fn request_id_from_number_or_string(id: NumberOrString) -> RequestId {
     match id {
         NumberOrString::Number(n) => RequestId::from(n),
         NumberOrString::String(s) => RequestId::from(s),
+    }
+}
+
+/// Move messages an in-flight token pulled out of the receiver back into the stream.
+///
+/// They arrived after everything already queued, so they are appended to the tail. When
+/// this batch crosses a `shutdown` boundary the tail is the post-shutdown queue, which keeps
+/// the stream order intact. Returns whether anything was replayed into the inbox (so the
+/// pre-dispatch cancellation pass must run again).
+fn drain_requeued(
+    registry: &CancellationRegistry,
+    inbox: &mut VecDeque<Message>,
+    after_shutdown: &mut VecDeque<Message>,
+    behind_shutdown: bool,
+) -> bool {
+    let mut requeued = registry.requeued.lock().unwrap();
+    if requeued.is_empty() {
+        return false;
+    }
+    if behind_shutdown {
+        // Everything here is post-shutdown (`InvalidRequest` / ignored), so a cancel for a
+        // request still waiting in the inbox is merely advisory and may be dropped with
+        // the rest of the post-shutdown stream.
+        after_shutdown.append(&mut requeued);
+        false
+    } else {
+        inbox.append(&mut requeued);
+        true
     }
 }
 
