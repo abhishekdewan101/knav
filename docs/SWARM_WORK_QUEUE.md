@@ -462,3 +462,23 @@ Each package must be measured before/after with `knav bench <repo> --queries 250
 - **`WP-12.2`** Pair a bare nested-subtype label with its own auto-import, not the outer type's.
 - **`WP-12.3`** Gate the name-index receiver fallback on a non-empty (ideally 2-char) prefix.
 - **`WP-12.4`** Dedup sub-package candidates by kind, not only by label.
+
+---
+
+## Wave 13 - LSP Protocol & Concurrency Audit (`#524`-`#528`)
+
+> Sliced from the read-only LSP-layer audit. All packages lock `crates/knav-lsp/src/lib.rs` and are **strictly serialized**.
+
+| WP | Issue | Exclusive File Lock | Cache Bump |
+| --- | --- | --- | --- |
+| `WP-13.1` | #524 | `crates/knav-lsp/src/lib.rs` + `tests/lsp_e2e.rs` | None |
+| `WP-13.2` | #525 | `crates/knav-lsp/src/lib.rs` (`[SERIALIZE]`) | None |
+| `WP-13.3` | #526 | `crates/knav-lsp/src/lib.rs` (`[SERIALIZE]`) | None |
+| `WP-13.4` | #527 | `crates/knav-lsp/src/lib.rs` (`[SERIALIZE]`) | None |
+| `WP-13.5` | #528 | `crates/knav-lsp/src/lib.rs` (`[SERIALIZE]`) | None |
+
+- **`WP-13.1`** Apply document notifications only up to each queued request (no reordering across a request).
+- **`WP-13.2`** Decide and implement the real in-flight cancellation story (poll the channel from the token, run handlers off the reader thread, or honestly downgrade and rename the test).
+- **`WP-13.3`** Refresh synthesis when a deleted tree removed Android resources.
+- **`WP-13.4`** Thread the cancel token into rename / `codeAction/resolve` / hierarchy handlers and budget the resolve path.
+- **`WP-13.5`** Only extend the diagnostics debounce deadline on document-notification batches.
