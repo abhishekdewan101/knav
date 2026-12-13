@@ -701,8 +701,24 @@ fn all_unresolved(
 
 /// Resolve declared Maven coordinates (`group:artifact:version` or `group:artifact`)
 /// against the local Gradle cache without running Gradle or hitting the network.
+///
+/// This keeps the historical Android-first artifact selection. A workspace that knows it has
+/// no Android module should call [`resolve_cached_libraries_for`] with `has_android_module =
+/// false` so `-jvm` artifacts are preferred.
 pub fn resolve_cached_libraries(
     coordinates: &[(String, String, Option<String>)],
+) -> Vec<LibraryEntry> {
+    resolve_cached_libraries_for(coordinates, true)
+}
+
+/// [`resolve_cached_libraries`] with an explicit workspace platform decision.
+///
+/// `has_android_module` selects `android`/`androidJvm` Gradle Module Metadata variants (and
+/// `-android` suffix probing) when true, and `jvm`/`standard-jvm` variants (`-jvm` first) when
+/// false.
+pub fn resolve_cached_libraries_for(
+    coordinates: &[(String, String, Option<String>)],
+    has_android_module: bool,
 ) -> Vec<LibraryEntry> {
     let roots = ArtifactRoots::discover(None);
     let Some(cache_root) = roots.gradle_modules.as_deref() else {
@@ -713,6 +729,7 @@ pub fn resolve_cached_libraries(
         coordinates,
         cache_root,
         roots.maven_local.as_deref(),
+        has_android_module,
     );
     report.scanned_roots = roots.scanned_roots();
     record_artifact_resolution(report);
@@ -733,7 +750,7 @@ fn resolve_cached_libraries_with_roots(
     cache_root: &Path,
     maven_root: Option<&Path>,
 ) -> Vec<LibraryEntry> {
-    resolve_cached_libraries_with_roots_reporting(coordinates, cache_root, maven_root).0
+    resolve_cached_libraries_with_roots_reporting(coordinates, cache_root, maven_root, true).0
 }
 
 /// Resolve coordinates and describe which declared ones were satisfied by which root.
@@ -742,6 +759,7 @@ fn resolve_cached_libraries_with_roots_reporting(
     coordinates: &[(String, String, Option<String>)],
     cache_root: &Path,
     maven_root: Option<&Path>,
+    has_android_module: bool,
 ) -> (Vec<LibraryEntry>, ArtifactResolution) {
     let mut seen_jars = FxHashSet::default();
 
@@ -854,6 +872,7 @@ fn resolve_cached_libraries_with_roots_reporting(
         maven_root,
         &mut seen_jars,
         &mut resolved_via,
+        has_android_module,
     );
     out.sort_by(|a, b| a.jar_path.cmp(&b.jar_path));
     let report = build_artifact_resolution(
@@ -1091,6 +1110,16 @@ pub fn resolve_cached_libraries_scoped(
     coordinates: &[(String, String, Option<String>)],
     scopes: &ScopedImportRoots,
 ) -> Vec<LibraryEntry> {
+    resolve_cached_libraries_scoped_for(root, coordinates, scopes, true)
+}
+
+/// [`resolve_cached_libraries_scoped`] with an explicit workspace platform decision.
+pub fn resolve_cached_libraries_scoped_for(
+    root: &Path,
+    coordinates: &[(String, String, Option<String>)],
+    scopes: &ScopedImportRoots,
+    has_android_module: bool,
+) -> Vec<LibraryEntry> {
     let roots = ArtifactRoots::discover(Some(root));
     let Some(cache_root) = roots.gradle_modules.as_deref() else {
         record_artifact_resolution(all_unresolved(coordinates, &roots));
@@ -1102,6 +1131,7 @@ pub fn resolve_cached_libraries_scoped(
         cache_root,
         roots.maven_local.as_deref(),
         scopes,
+        has_android_module,
     );
     report.scanned_roots = roots.scanned_roots();
     record_artifact_resolution(report);
@@ -1132,6 +1162,7 @@ fn resolve_cached_libraries_scoped_with_roots(
         cache_root,
         maven_root,
         scopes,
+        true,
     );
     report.scanned_roots = ArtifactRoots::discover(Some(root)).scanned_roots();
     record_artifact_resolution(report);
@@ -1144,9 +1175,14 @@ fn resolve_cached_libraries_scoped_reporting(
     cache_root: &Path,
     maven_root: Option<&Path>,
     scopes: &ScopedImportRoots,
+    has_android_module: bool,
 ) -> (Vec<LibraryEntry>, ArtifactResolution) {
-    let (mut out, report) =
-        resolve_cached_libraries_with_roots_reporting(coordinates, cache_root, maven_root);
+    let (mut out, report) = resolve_cached_libraries_with_roots_reporting(
+        coordinates,
+        cache_root,
+        maven_root,
+        has_android_module,
+    );
     if scopes.is_empty() {
         return (out, report);
     }
@@ -1435,12 +1471,498 @@ impl Ord for PomQueueEntry {
     }
 }
 
+/// Lightweight Gradle Module Metadata (`.module`, JSON format 1.1) reader.
+///
+/// Modern KMP/AndroidX/Compose publications describe their platform artifacts as variants
+/// (`android`, `jvm`, ...) and may redirect the root component to a platform-specific module
+/// with `available-at`. Reading that metadata is what lets `knav` pick the right artifact
+/// without guessing `-android`/`-jvm` suffixes, and it exposes `dependencyConstraints` that
+/// behave like a BOM's managed versions.
+mod gradle_module_meta {
+    use super::{find_artifact_files, sorted_version_dirs};
+    use std::path::{Path, PathBuf};
+
+    /// Upper bound on `available-at` redirects (root module -> platform module -> ...).
+    const MAX_AVAILABLE_AT_DEPTH: u8 = 4;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Platform {
+        Android,
+        Jvm,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(super) struct Coordinates {
+        pub group: String,
+        pub module: String,
+        pub version: String,
+    }
+
+    #[derive(Debug, Clone, Default)]
+    pub(super) struct ModuleMeta {
+        pub variants: Vec<Variant>,
+    }
+
+    #[derive(Debug, Clone, Default)]
+    pub(super) struct Variant {
+        pub name: String,
+        pub platform: Option<Platform>,
+        pub usage: Option<String>,
+        pub files: Vec<FileRef>,
+        pub dependencies: Vec<Dependency>,
+        pub constraints: Vec<Dependency>,
+        pub available_at: Option<Coordinates>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(super) struct FileRef {
+        pub name: String,
+        pub url: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(super) struct Dependency {
+        pub group: String,
+        pub module: String,
+        pub version: Option<String>,
+        pub api: bool,
+    }
+
+    /// Outcome of looking for a `.module` file: the caller must only probe artifact suffixes
+    /// when no metadata exists at all, never when metadata exists but has no usable variant.
+    pub(super) enum ModuleLookup {
+        NoModule,
+        Resolved(ResolvedModule),
+        Unusable,
+    }
+
+    pub(super) struct ResolvedModule {
+        pub coordinates: Coordinates,
+        pub version_dir: PathBuf,
+        pub binary: PathBuf,
+        pub sources: Option<PathBuf>,
+        pub dependencies: Vec<((String, String), Option<String>, bool)>,
+        pub constraints: Vec<((String, String), String)>,
+    }
+
+    fn attribute<'a>(attributes: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+        attributes.get(key).and_then(|v| v.as_str())
+    }
+
+    /// Platform classification from the variant attributes, with a conservative name fallback
+    /// for fixtures/publications that predate the standard attribute set.
+    fn variant_platform(attributes: &serde_json::Value, name: &str) -> Option<Platform> {
+        let kotlin_platform = attribute(attributes, "org.jetbrains.kotlin.platform.type");
+        let jvm_environment = attribute(attributes, "org.gradle.jvm.environment");
+        if kotlin_platform == Some("androidJvm") || jvm_environment == Some("android") {
+            return Some(Platform::Android);
+        }
+        if matches!(kotlin_platform, Some("jvm")) || jvm_environment == Some("standard-jvm") {
+            return Some(Platform::Jvm);
+        }
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("android") {
+            Some(Platform::Android)
+        } else if lower.contains("jvm") || lower.contains("desktop") {
+            Some(Platform::Jvm)
+        } else {
+            None
+        }
+    }
+
+    fn dependency(value: &serde_json::Value, api: bool) -> Option<Dependency> {
+        let group = value.get("group")?.as_str()?.to_string();
+        let module = value.get("module")?.as_str()?.to_string();
+        let version = match value.get("version") {
+            Some(serde_json::Value::String(s)) => Some(s.clone()),
+            Some(serde_json::Value::Object(o)) => {
+                o.get("requires").and_then(|v| v.as_str()).map(str::to_string)
+            }
+            _ => None,
+        };
+        Some(Dependency {
+            group,
+            module,
+            version,
+            api,
+        })
+    }
+
+    /// Parse Gradle Module Metadata format 1.1 (unknown fields are ignored).
+    pub(super) fn parse(bytes: &[u8]) -> Option<ModuleMeta> {
+        let root: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        let format = root.get("formatVersion").and_then(|v| v.as_str());
+        if !matches!(format, Some("1.0") | Some("1.1")) {
+            return None;
+        }
+        let variants = root.get("variants")?.as_array()?;
+        let mut parsed = Vec::with_capacity(variants.len());
+        for variant in variants {
+            let name = variant
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let attributes = variant
+                .get("attributes")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let usage = attribute(&attributes, "org.gradle.usage").map(str::to_string);
+            let api = !matches!(usage.as_deref(), Some("java-runtime") | Some("kotlin-runtime"));
+            let files = variant
+                .get("files")
+                .and_then(|v| v.as_array())
+                .map(|files| {
+                    files
+                        .iter()
+                        .filter_map(|f| {
+                            Some(FileRef {
+                                name: f.get("name")?.as_str()?.to_string(),
+                                url: f.get("url")?.as_str()?.to_string(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let dependencies = variant
+                .get("dependencies")
+                .and_then(|v| v.as_array())
+                .map(|deps| deps.iter().filter_map(|d| dependency(d, api)).collect())
+                .unwrap_or_default();
+            let constraints = variant
+                .get("dependencyConstraints")
+                .and_then(|v| v.as_array())
+                .map(|deps| deps.iter().filter_map(|d| dependency(d, api)).collect())
+                .unwrap_or_default();
+            let available_at = variant.get("available-at").and_then(|at| {
+                Some(Coordinates {
+                    group: at.get("group")?.as_str()?.to_string(),
+                    module: at.get("module")?.as_str()?.to_string(),
+                    version: at.get("version")?.as_str()?.to_string(),
+                })
+            });
+            parsed.push(Variant {
+                name: name.clone(),
+                platform: variant_platform(&attributes, &name),
+                usage,
+                files,
+                dependencies,
+                constraints,
+                available_at,
+            });
+        }
+        Some(ModuleMeta { variants: parsed })
+    }
+
+    fn usage_rank(usage: Option<&str>) -> u8 {
+        match usage {
+            Some("java-api") => 0,
+            Some("kotlin-api") => 1,
+            Some("java-runtime") => 2,
+            Some("kotlin-runtime") => 3,
+            _ => 4,
+        }
+    }
+
+    /// Pick the variant for a platform, preferring the compile (`api`) view. Ties break on the
+    /// variant name so the choice never depends on JSON ordering.
+    pub(super) fn select_variant(meta: &ModuleMeta, platform: Platform) -> Option<Variant> {
+        let mut candidates: Vec<&Variant> = meta
+            .variants
+            .iter()
+            .filter(|v| v.platform == Some(platform))
+            .collect();
+        candidates.sort_by(|a, b| {
+            usage_rank(a.usage.as_deref())
+                .cmp(&usage_rank(b.usage.as_deref()))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        candidates.first().map(|v| (*v).clone())
+    }
+
+    /// Every `dependencyConstraints` entry across all variants, deduplicated deterministically.
+    pub(super) fn all_constraints(meta: &ModuleMeta) -> Vec<Dependency> {
+        let mut constraints: Vec<Dependency> = meta
+            .variants
+            .iter()
+            .flat_map(|v| v.constraints.iter().cloned())
+            .collect();
+        constraints.sort_by(|a, b| {
+            (&a.group, &a.module, &a.version).cmp(&(&b.group, &b.module, &b.version))
+        });
+        constraints.dedup();
+        constraints
+    }
+
+    fn sorted_hash_dirs(version_dir: &Path) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(version_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.path())
+            .collect();
+        dirs.sort();
+        dirs
+    }
+
+    /// Find `<artifact>-<version>.module` in a Gradle hash directory, deterministically.
+    pub(super) fn find_module_in_version_dir(version_dir: &Path) -> Option<PathBuf> {
+        for dir in sorted_hash_dirs(version_dir) {
+            let mut modules: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("module"))
+                .collect();
+            modules.sort();
+            if let Some(module) = modules.into_iter().next() {
+                return Some(module);
+            }
+        }
+        None
+    }
+
+    fn find_file_in_version_dir(version_dir: &Path, name: &str) -> Option<PathBuf> {
+        for dir in sorted_hash_dirs(version_dir) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    fn load_module(
+        cache_root: &Path,
+        group: &str,
+        module: &str,
+        version: &str,
+    ) -> Option<ModuleMeta> {
+        let artifact_dir = cache_root.join(group).join(module);
+        for (ver, version_dir) in sorted_version_dirs(&artifact_dir, Some(version)) {
+            if ver != version {
+                continue;
+            }
+            let module_path = find_module_in_version_dir(&version_dir)?;
+            return parse(&std::fs::read(module_path).ok()?);
+        }
+        None
+    }
+
+    fn variant_files(
+        variant: &Variant,
+        version_dir: &Path,
+        artifact_dir: &Path,
+        version: &str,
+    ) -> Option<(PathBuf, Option<PathBuf>)> {
+        let mut sources: Option<PathBuf> = None;
+        let mut binaries: Vec<&FileRef> = Vec::new();
+        for file in &variant.files {
+            let name = if file.name.is_empty() {
+                file.url.rsplit('/').next().unwrap_or_default()
+            } else {
+                file.name.as_str()
+            };
+            if name.ends_with("-sources.jar") && !name.contains("-samples-sources.jar") {
+                sources = find_file_in_version_dir(version_dir, name).or(sources);
+            } else if name.ends_with(".jar") || name.ends_with(".aar") {
+                binaries.push(file);
+            }
+        }
+        binaries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.url.cmp(&b.url)));
+        for file in binaries {
+            let name = if file.name.is_empty() {
+                file.url.rsplit('/').next().unwrap_or_default()
+            } else {
+                file.name.as_str()
+            };
+            let Some(path) = find_file_in_version_dir(version_dir, name) else {
+                continue;
+            };
+            if super::archive_has_bytecode(&path) {
+                return Some((path, sources));
+            }
+        }
+        // Metadata may list a classifier we cannot map; the version directory still holds the
+        // primary artifact, so reuse the bytecode-validated lookup.
+        find_artifact_files(version_dir, artifact_dir, version)
+            .map(|(bin, src)| (bin, sources.or(src)))
+    }
+
+    fn resolve_meta(
+        cache_root: &Path,
+        group: &str,
+        artifact: &str,
+        version: &str,
+        version_dir: &Path,
+        meta: ModuleMeta,
+        platform: Platform,
+    ) -> Option<ResolvedModule> {
+        let mut coordinates = Coordinates {
+            group: group.to_string(),
+            module: artifact.to_string(),
+            version: version.to_string(),
+        };
+        let mut version_dir = version_dir.to_path_buf();
+        let mut meta = meta;
+        for depth in 0..=MAX_AVAILABLE_AT_DEPTH {
+            let variant = select_variant(&meta, platform)?;
+            if let Some(target) = variant.available_at.clone() {
+                if depth == MAX_AVAILABLE_AT_DEPTH {
+                    return None;
+                }
+                let target_meta = load_module(
+                    cache_root,
+                    &target.group,
+                    &target.module,
+                    &target.version,
+                )?;
+                let target_dir = cache_root.join(&target.group).join(&target.module);
+                let target_version_dir = sorted_version_dirs(&target_dir, Some(&target.version))
+                    .into_iter()
+                    .find(|(v, _)| v == &target.version)
+                    .map(|(_, p)| p)?;
+                coordinates = target;
+                version_dir = target_version_dir;
+                meta = target_meta;
+                continue;
+            }
+            let artifact_dir = cache_root.join(&coordinates.group).join(&coordinates.module);
+            let (binary, sources) = variant_files(
+                &variant,
+                &version_dir,
+                &artifact_dir,
+                &coordinates.version,
+            )?;
+            let constraints = all_constraints(&meta)
+                .into_iter()
+                .filter_map(|d| d.version.map(|v| ((d.group, d.module), v)))
+                .collect();
+            let dependencies = variant
+                .dependencies
+                .iter()
+                .map(|d| ((d.group.clone(), d.module.clone()), d.version.clone(), !d.api))
+                .collect();
+            return Some(ResolvedModule {
+                coordinates,
+                version_dir,
+                binary,
+                sources,
+                dependencies,
+                constraints,
+            });
+        }
+        None
+    }
+
+    /// Resolve a cached artifact through its Gradle Module Metadata, if any is published.
+    /// `version_opt` behaves like [`sorted_version_dirs`]: an exact version is tried first, then
+    /// newer cached versions.
+    pub(super) fn resolve(
+        cache_root: &Path,
+        group: &str,
+        artifact: &str,
+        version_opt: Option<&str>,
+        platform: Platform,
+    ) -> ModuleLookup {
+        let artifact_dir = cache_root.join(group).join(artifact);
+        let mut saw_module = false;
+        for (version, version_dir) in sorted_version_dirs(&artifact_dir, version_opt) {
+            let Some(module_path) = find_module_in_version_dir(&version_dir) else {
+                continue;
+            };
+            saw_module = true;
+            let Ok(bytes) = std::fs::read(module_path) else {
+                continue;
+            };
+            let Some(meta) = parse(&bytes) else {
+                continue;
+            };
+            if let Some(resolved) = resolve_meta(
+                cache_root,
+                group,
+                artifact,
+                &version,
+                &version_dir,
+                meta,
+                platform,
+            ) {
+                return ModuleLookup::Resolved(resolved);
+            }
+        }
+        if saw_module {
+            ModuleLookup::Unusable
+        } else {
+            ModuleLookup::NoModule
+        }
+    }
+
+    /// Managed versions contributed by an artifact's `.module` metadata.
+    pub(super) fn managed_constraints(
+        cache_root: &Path,
+        group: &str,
+        artifact: &str,
+        version: &str,
+    ) -> Vec<((String, String), String)> {
+        let artifact_dir = cache_root.join(group).join(artifact);
+        for (ver, version_dir) in sorted_version_dirs(&artifact_dir, Some(version)) {
+            if ver != version {
+                continue;
+            }
+            let Some(module_path) = find_module_in_version_dir(&version_dir) else {
+                continue;
+            };
+            let Ok(bytes) = std::fs::read(module_path) else {
+                continue;
+            };
+            let Some(meta) = parse(&bytes) else {
+                continue;
+            };
+            return all_constraints(&meta)
+                .into_iter()
+                .filter_map(|d| d.version.map(|v| ((d.group, d.module), v)))
+                .collect();
+        }
+        Vec::new()
+    }
+}
+
+/// Candidate artifact names to probe when no `.module` metadata is available.
+///
+/// Android workspaces keep the historical `-android` first order; pure-JVM workspaces must try
+/// `-jvm` first so an Android-only sibling can never shadow the JVM bytecode.
+fn artifact_suffix_candidates(artifact: &str, platform: gradle_module_meta::Platform) -> Vec<String> {
+    if artifact.ends_with("-android")
+        || artifact.ends_with("-jvm")
+        || artifact.ends_with("-desktop")
+    {
+        return vec![artifact.to_string()];
+    }
+    match platform {
+        gradle_module_meta::Platform::Android => vec![
+            format!("{artifact}-android"),
+            format!("{artifact}-jvm"),
+            format!("{artifact}-desktop"),
+            artifact.to_string(),
+        ],
+        gradle_module_meta::Platform::Jvm => vec![
+            format!("{artifact}-jvm"),
+            format!("{artifact}-android"),
+            format!("{artifact}-desktop"),
+            artifact.to_string(),
+        ],
+    }
+}
+
 fn resolve_cached_libraries_in(
     entries: &FxHashMap<(String, String), (Option<String>, bool)>,
     cache_root: &Path,
     maven_root: Option<&Path>,
     seen_jars: &mut FxHashSet<PathBuf>,
     resolved_via: &mut FxHashMap<((String, String), Option<String>), (ArtifactRootKind, String)>,
+    has_android_module: bool,
 ) -> Vec<LibraryEntry> {
     let mut out = Vec::new();
     // Bound total transitive expansion so a large monorepo can never inflate the binary index
@@ -1448,6 +1970,11 @@ fn resolve_cached_libraries_in(
     // they can never be starved by a flood of `runtime` decoys.
     const MAX_POM_EXPANSIONS: usize = 64;
     const MAX_API_EXPANSIONS: usize = 192;
+    let platform = if has_android_module {
+        gradle_module_meta::Platform::Android
+    } else {
+        gradle_module_meta::Platform::Jvm
+    };
     let mut pom_expansions = 0usize;
     let mut api_expansions = 0usize;
     let mut seq = 0u64;
@@ -1488,43 +2015,69 @@ fn resolve_cached_libraries_in(
     {
         // KMP/AndroidX artifacts often publish empty compatibility shells or metadata-only JARs at the
         // bare coordinate while actual JVM/Android bytecode lives in `-android`, `-jvm`, or `-desktop`!
-        let artifact_candidates: Vec<String> = if artifact.ends_with("-android")
-            || artifact.ends_with("-jvm")
-            || artifact.ends_with("-desktop")
-        {
-            vec![artifact.clone()]
-        } else {
-            vec![
-                format!("{artifact}-android"),
-                format!("{artifact}-jvm"),
-                format!("{artifact}-desktop"),
-                artifact.clone(),
-            ]
-        };
+        // Gradle Module Metadata (when published) decides this from variant attributes; suffix
+        // probing is only the fallback for artifacts without a `.module` file.
+        let artifact_candidates = artifact_suffix_candidates(&artifact, platform);
         'cand_loop: for cand_art in artifact_candidates {
             let artifact_dir = cache_root.join(&group).join(&cand_art);
-            let mut resolved: Option<(String, PathBuf, Option<PathBuf>, PathBuf, ArtifactRootKind)> =
-                None;
+            let mut resolved: Option<(
+                String,
+                PathBuf,
+                Option<PathBuf>,
+                PathBuf,
+                ArtifactRootKind,
+                String,
+            )> = None;
+            let mut module_deps: Option<Vec<((String, String), Option<String>, bool)>> = None;
+            let mut module_constraints: FxHashMap<(String, String), String> =
+                FxHashMap::default();
+            let mut module_blocked = false;
             if artifact_dir.is_dir() {
-                for (ver, vdir) in sorted_version_dirs(&artifact_dir, version_opt.as_deref()) {
-                    if let Some((bin_path, src_path)) =
-                        find_artifact_files(&vdir, &artifact_dir, &ver)
-                    {
+                match gradle_module_meta::resolve(
+                    cache_root,
+                    &group,
+                    &cand_art,
+                    version_opt.as_deref(),
+                    platform,
+                ) {
+                    gradle_module_meta::ModuleLookup::Resolved(module) => {
+                        module_constraints.extend(module.constraints);
+                        module_deps = Some(module.dependencies);
                         resolved = Some((
-                            ver,
-                            bin_path,
-                            src_path,
-                            vdir,
+                            module.coordinates.version,
+                            module.binary,
+                            module.sources,
+                            module.version_dir,
                             ArtifactRootKind::GradleModules,
+                            module.coordinates.module,
                         ));
-                        break;
+                    }
+                    gradle_module_meta::ModuleLookup::Unusable => module_blocked = true,
+                    gradle_module_meta::ModuleLookup::NoModule => {
+                        for (ver, vdir) in
+                            sorted_version_dirs(&artifact_dir, version_opt.as_deref())
+                        {
+                            if let Some((bin_path, src_path)) =
+                                find_artifact_files(&vdir, &artifact_dir, &ver)
+                            {
+                                resolved = Some((
+                                    ver,
+                                    bin_path,
+                                    src_path,
+                                    vdir,
+                                    ArtifactRootKind::GradleModules,
+                                    cand_art.clone(),
+                                ));
+                                break;
+                            }
+                        }
                     }
                 }
             }
             // `mavenLocal()` artifacts live in the flat Maven layout
             // (`<group>/<artifact>/<version>/<artifact>-<version>.jar`), so only consult
             // `~/.m2/repository` when the Gradle cache has no usable artifact (#316).
-            if resolved.is_none() {
+            if resolved.is_none() && !module_blocked {
                 if let Some(maven_root) = maven_root {
                     let maven_dir = maven_root.join(&group).join(&cand_art);
                     if maven_dir.is_dir() {
@@ -1540,6 +2093,7 @@ fn resolve_cached_libraries_in(
                                     src_path,
                                     vdir,
                                     ArtifactRootKind::MavenLocal,
+                                    cand_art.clone(),
                                 ));
                                 break;
                             }
@@ -1547,13 +2101,17 @@ fn resolve_cached_libraries_in(
                     }
                 }
             }
-            if let Some((ver, bin_path, src_path, vdir, root_kind)) = resolved {
+            if module_blocked && resolved.is_none() {
+                // Metadata exists but selected no usable variant: never guess a suffix.
+                break 'cand_loop;
+            }
+            if let Some((ver, bin_path, src_path, vdir, root_kind, label_art)) = resolved {
                 resolved_via
                     .entry(((group.clone(), artifact.clone()), version_opt.clone()))
-                    .or_insert((root_kind, format!("{group}:{cand_art}:{ver}")));
+                    .or_insert((root_kind, format!("{group}:{label_art}:{ver}")));
                 if seen_jars.insert(bin_path.clone()) {
                     out.push(LibraryEntry {
-                        coordinates: Some(format!("{group}:{cand_art}:{ver}")),
+                        coordinates: Some(format!("{group}:{label_art}:{ver}")),
                         jar_path: bin_path,
                         sources_jar: src_path,
                     });
@@ -1562,7 +2120,17 @@ fn resolve_cached_libraries_in(
                 // `implementation` chains stay at the historical depth to bound the index.
                 let max_hop = if rank == 0 { 4 } else { 2 };
                 if can_expand && hop < max_hop && !skip_pom_expansion(&group, &artifact) {
-                    let mut deps = pom_transitive_deps(&vdir, cache_root);
+                    let mut deps = match module_deps {
+                        Some(deps) => deps,
+                        None => pom_transitive_deps(&vdir, cache_root),
+                    };
+                    // `.module` dependencies may omit a version and rely on a sibling
+                    // `dependencyConstraints` entry; fill it from the same metadata.
+                    for (dep, dep_version, _) in deps.iter_mut() {
+                        if dep_version.is_none() {
+                            *dep_version = module_constraints.get(dep).cloned();
+                        }
+                    }
                     // Document order is stable, but sort so a malformed/duplicated POM cannot
                     // make the bounded budget pick a different dependency run to run.
                     deps.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -1870,13 +2438,18 @@ fn bom_managed_versions(
     candidates.sort();
     candidates.dedup();
     for (group, artifact, version) in candidates {
-        let Some(pom) = find_cached_pom(cache_root, &group, &artifact, &version) else {
-            continue;
-        };
-        if !pom_is_bom(&pom) {
-            continue;
+        if let Some(pom) = find_cached_pom(cache_root, &group, &artifact, &version) {
+            if pom_is_bom(&pom) {
+                for (key, val) in pom_managed_versions(&pom, cache_root, 0) {
+                    out.entry(key).or_insert(val);
+                }
+            }
         }
-        for (key, val) in pom_managed_versions(&pom, cache_root, 0) {
+        // Gradle Module Metadata publishes constraints on its platform/API variants even when
+        // the component has no POM (or a POM that is not recognisable as a BOM).
+        for (key, val) in
+            gradle_module_meta::managed_constraints(cache_root, &group, &artifact, &version)
+        {
             out.entry(key).or_insert(val);
         }
     }
@@ -3012,7 +3585,14 @@ mod tests {
             (Some("3.6.1".to_string()), false),
         );
         let mut seen = FxHashSet::default();
-        let libs = resolve_cached_libraries_in(&by_ga, root, None, &mut seen, &mut FxHashMap::default());
+        let libs = resolve_cached_libraries_in(
+            &by_ga,
+            root,
+            None,
+            &mut seen,
+            &mut FxHashMap::default(),
+            true,
+        );
         assert_eq!(
             libs.len(),
             2,
@@ -3023,6 +3603,238 @@ mod tests {
         assert!(
             libs.iter()
                 .any(|l| l.coordinates.as_deref() == Some("io.ktor:ktor-client-core-jvm:3.6.1"))
+        );
+    }
+
+    const GRADLE_MODULE_FIXTURE: &str = r#"{
+      "formatVersion": "1.1",
+      "component": {"group": "androidx.compose.material3", "module": "material3", "version": "1.3.0", "attributes": {"org.gradle.status": "release"}},
+      "variants": [
+        {
+          "name": "androidApiElements-published",
+          "attributes": {"org.gradle.jvm.environment": "android", "org.jetbrains.kotlin.platform.type": "androidJvm", "org.gradle.usage": "java-api"},
+          "files": [{"name": "material3-android-1.3.0.aar", "url": "material3-android-1.3.0.aar"}],
+          "dependencies": [{"group": "androidx.compose.ui", "module": "ui", "version": {"requires": "1.7.0"}}],
+          "dependencyConstraints": [{"group": "androidx.compose.foundation", "module": "foundation", "version": {"requires": "1.7.0"}}],
+          "available-at": {"group": "androidx.compose.material3", "module": "material3-android", "version": "1.3.0"}
+        },
+        {
+          "name": "jvmApiElements-published",
+          "attributes": {"org.gradle.jvm.environment": "standard-jvm", "org.jetbrains.kotlin.platform.type": "jvm", "org.gradle.usage": "java-api"},
+          "files": [{"name": "material3-jvm-1.3.0.jar", "url": "material3-jvm-1.3.0.jar"}]
+        },
+        {
+          "name": "jvmRuntimeElements-published",
+          "attributes": {"org.gradle.jvm.environment": "standard-jvm", "org.gradle.usage": "java-runtime"},
+          "files": [{"name": "material3-jvm-1.3.0.jar", "url": "material3-jvm-1.3.0.jar"}]
+        }
+      ]
+    }"#;
+
+    /// #482: parse real-shaped Gradle Module Metadata 1.1 and prefer the `java-api` variant.
+    #[test]
+    fn gradle_module_metadata_parses_v1_1_variants() {
+        let meta = gradle_module_meta::parse(GRADLE_MODULE_FIXTURE.as_bytes()).unwrap();
+        assert_eq!(meta.variants.len(), 3);
+        let android = &meta.variants[0];
+        assert_eq!(
+            android.platform,
+            Some(gradle_module_meta::Platform::Android)
+        );
+        assert_eq!(
+            android.available_at.as_ref().map(|c| c.module.as_str()),
+            Some("material3-android")
+        );
+        assert_eq!(android.constraints.len(), 1);
+        assert_eq!(
+            gradle_module_meta::select_variant(&meta, gradle_module_meta::Platform::Jvm)
+                .unwrap()
+                .name,
+            "jvmApiElements-published"
+        );
+    }
+
+    /// #482: `available-at` redirects the root component to the platform module, and each
+    /// platform selects only its own variants.
+    #[test]
+    fn gradle_module_metadata_follows_available_at_per_platform() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_module(
+            &root.join("com.ex/root/1.0/h1/root-1.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"root","version":"1.0"},"variants":[
+              {"name":"androidApiElements-published","attributes":{"org.jetbrains.kotlin.platform.type":"androidJvm","org.gradle.usage":"java-api"},"available-at":{"group":"com.ex","module":"root-android","version":"1.0"}},
+              {"name":"jvmApiElements-published","attributes":{"org.jetbrains.kotlin.platform.type":"jvm","org.gradle.usage":"java-api"},"files":[{"name":"root-jvm-1.0.jar","url":"root-jvm-1.0.jar"}]}
+            ]}"#,
+        );
+        write_module(
+            &root.join("com.ex/root-android/1.0/h2/root-android-1.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"root-android","version":"1.0"},"variants":[
+              {"name":"androidApiElements-published","attributes":{"org.jetbrains.kotlin.platform.type":"androidJvm","org.gradle.usage":"java-api"},"files":[{"name":"root-android-1.0.aar","url":"root-android-1.0.aar"}]}
+            ]}"#,
+        );
+        write_zip(
+            &root.join("com.ex/root/1.0/h3/root-jvm-1.0.jar"),
+            &[("com/ex/Root.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        write_zip(
+            &root.join("com.ex/root-android/1.0/h4/root-android-1.0.aar"),
+            &[("classes.jar", b"PK")],
+        );
+
+        match gradle_module_meta::resolve(
+            root,
+            "com.ex",
+            "root",
+            Some("1.0"),
+            gradle_module_meta::Platform::Android,
+        ) {
+            gradle_module_meta::ModuleLookup::Resolved(module) => {
+                assert_eq!(module.coordinates.module, "root-android");
+                assert!(module.binary.to_string_lossy().ends_with("root-android-1.0.aar"));
+            }
+            _ => panic!("android variant did not follow available-at"),
+        }
+        match gradle_module_meta::resolve(
+            root,
+            "com.ex",
+            "root",
+            Some("1.0"),
+            gradle_module_meta::Platform::Jvm,
+        ) {
+            gradle_module_meta::ModuleLookup::Resolved(module) => {
+                assert_eq!(module.coordinates.module, "root");
+                assert!(module.binary.to_string_lossy().ends_with("root-jvm-1.0.jar"));
+            }
+            _ => panic!("jvm variant was not selected"),
+        }
+    }
+
+    /// #482: the workspace platform decides which `.module` variant is indexed when both are
+    /// published under the same component.
+    #[test]
+    fn gradle_module_metadata_selects_variant_by_workspace_platform() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_module(
+            &root.join("com.ex/multi/1.0/h1/multi-1.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"multi","version":"1.0"},"variants":[
+              {"name":"androidApiElements-published","attributes":{"org.gradle.jvm.environment":"android","org.gradle.usage":"java-api"},"files":[{"name":"multi-android-1.0.aar","url":"multi-android-1.0.aar"}]},
+              {"name":"jvmApiElements-published","attributes":{"org.gradle.jvm.environment":"standard-jvm","org.gradle.usage":"java-api"},"files":[{"name":"multi-jvm-1.0.jar","url":"multi-jvm-1.0.jar"}]}
+            ]}"#,
+        );
+        write_zip(
+            &root.join("com.ex/multi/1.0/h2/multi-android-1.0.aar"),
+            &[("classes.jar", b"PK")],
+        );
+        write_zip(
+            &root.join("com.ex/multi/1.0/h3/multi-jvm-1.0.jar"),
+            &[("com/ex/Multi.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        let mut by_ga = FxHashMap::default();
+        by_ga.insert(
+            ("com.ex".to_string(), "multi".to_string()),
+            (Some("1.0".to_string()), false),
+        );
+        let android = resolve_cached_libraries_in(
+            &by_ga,
+            root,
+            None,
+            &mut FxHashSet::default(),
+            &mut FxHashMap::default(),
+            true,
+        );
+        assert_eq!(
+            android[0].coordinates.as_deref(),
+            Some("com.ex:multi:1.0")
+        );
+        assert!(android[0].jar_path.to_string_lossy().ends_with("multi-android-1.0.aar"));
+        let jvm = resolve_cached_libraries_in(
+            &by_ga,
+            root,
+            None,
+            &mut FxHashSet::default(),
+            &mut FxHashMap::default(),
+            false,
+        );
+        assert!(jvm[0].jar_path.to_string_lossy().ends_with("multi-jvm-1.0.jar"));
+    }
+
+    /// #482: without a `.module`, pure-JVM workspaces probe `-jvm` before `-android`; Android
+    /// workspaces keep the historical `-android` first order.
+    #[test]
+    fn suffix_probing_orders_jvm_first_for_pure_jvm_workspaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_zip(
+            &root.join("com.ex/probe-android/1.0/h1/probe-android-1.0.aar"),
+            &[("classes.jar", b"PK")],
+        );
+        write_zip(
+            &root.join("com.ex/probe-jvm/1.0/h2/probe-jvm-1.0.jar"),
+            &[("com/ex/Probe.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        let mut by_ga = FxHashMap::default();
+        by_ga.insert(
+            ("com.ex".to_string(), "probe".to_string()),
+            (Some("1.0".to_string()), false),
+        );
+        let jvm = resolve_cached_libraries_in(
+            &by_ga,
+            root,
+            None,
+            &mut FxHashSet::default(),
+            &mut FxHashMap::default(),
+            false,
+        );
+        assert_eq!(
+            jvm[0].coordinates.as_deref(),
+            Some("com.ex:probe-jvm:1.0")
+        );
+        let android = resolve_cached_libraries_in(
+            &by_ga,
+            root,
+            None,
+            &mut FxHashSet::default(),
+            &mut FxHashMap::default(),
+            true,
+        );
+        assert_eq!(
+            android[0].coordinates.as_deref(),
+            Some("com.ex:probe-android:1.0")
+        );
+    }
+
+    /// #482: `.module` `dependencyConstraints` pin versionless dependencies like a BOM.
+    #[test]
+    fn gradle_module_constraints_feed_managed_versions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_module(
+            &root.join("com.ex/bom/1.0/h1/bom-1.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"bom","version":"1.0"},"variants":[
+              {"name":"apiElements-published","attributes":{"org.gradle.usage":"java-api"},"dependencyConstraints":[{"group":"com.ex","module":"lib","version":{"requires":"1.2.0"}}]}
+            ]}"#,
+        );
+        for version in ["1.2.0", "2.0.0"] {
+            write_bytecode_jar(
+                &root.join(format!("com.ex/lib/{version}/h/lib-{version}.jar")),
+                "com/ex/Lib.class",
+            );
+        }
+        let coords = vec![
+            ("com.ex".to_string(), "bom".to_string(), Some("1.0".to_string())),
+            ("com.ex".to_string(), "lib".to_string(), None),
+        ];
+        let libs = resolve_cached_libraries_with_root(&coords, root);
+        let got: Vec<String> = libs.iter().filter_map(|l| l.coordinates.clone()).collect();
+        assert!(
+            got.iter().any(|c| c == "com.ex:lib:1.2.0"),
+            ".module dependencyConstraints were not applied: {got:?}"
+        );
+        assert!(
+            !got.iter().any(|c| c == "com.ex:lib:2.0.0"),
+            "newest cached version beat the module constraint: {got:?}"
         );
     }
 
@@ -3049,7 +3861,14 @@ mod tests {
         );
         let mut seen = FxHashSet::default();
         let libs =
-            resolve_cached_libraries_in(&by_ga, root, None, &mut seen, &mut FxHashMap::default());
+            resolve_cached_libraries_in(
+                &by_ga,
+                root,
+                None,
+                &mut seen,
+                &mut FxHashMap::default(),
+                true,
+            );
         assert_eq!(libs.len(), 1, "{libs:?}");
         assert!(libs[0]
             .jar_path
@@ -3119,6 +3938,7 @@ mod tests {
             None,
             &mut FxHashSet::default(),
             &mut FxHashMap::default(),
+            true,
         );
         let coords: Vec<_> = libs.iter().filter_map(|l| l.coordinates.clone()).collect();
         assert!(
@@ -3200,6 +4020,7 @@ mod tests {
             None,
             &mut FxHashSet::default(),
             &mut FxHashMap::default(),
+            true,
         );
         let coords: Vec<_> = libs.iter().filter_map(|l| l.coordinates.clone()).collect();
         assert!(
@@ -3265,6 +4086,7 @@ mod tests {
             None,
             &mut FxHashSet::default(),
             &mut FxHashMap::default(),
+            true,
         );
         let coords: Vec<_> = libs.iter().filter_map(|l| l.coordinates.clone()).collect();
         assert!(
@@ -3278,6 +4100,13 @@ mod tests {
     }
 
     fn write_pom(path: &Path, body: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn write_module(path: &Path, body: &str) {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
@@ -3741,7 +4570,7 @@ mod tests {
         ];
 
         let (libs, report) =
-            resolve_cached_libraries_with_roots_reporting(&coords, &gradle, Some(&maven));
+            resolve_cached_libraries_with_roots_reporting(&coords, &gradle, Some(&maven), true);
 
         // The diagnostic never changes library selection.
         let plain = resolve_cached_libraries_with_roots(&coords, &gradle, Some(&maven));
@@ -3800,7 +4629,7 @@ mod tests {
             Some("1.0".to_string()),
         )];
         let (libs, report) =
-            resolve_cached_libraries_with_roots_reporting(&coords, &gradle, Some(&maven));
+            resolve_cached_libraries_with_roots_reporting(&coords, &gradle, Some(&maven), true);
         assert_eq!(libs.len(), 1, "{libs:?}");
         assert_eq!(report.resolved, 1);
         let gradle_root = report
@@ -3943,6 +4772,7 @@ mod tests {
             None,
             &mut FxHashSet::default(),
             &mut FxHashMap::default(),
+            true,
         );
         assert_eq!(libs_none.len(), 1);
         assert_eq!(
@@ -3961,6 +4791,7 @@ mod tests {
             None,
             &mut FxHashSet::default(),
             &mut FxHashMap::default(),
+            true,
         );
         assert_eq!(libs_exact.len(), 1);
         assert_eq!(
