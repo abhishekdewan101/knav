@@ -46,9 +46,9 @@ gradle.projectsEvaluated {
                     try { namespace = proj.extensions.findByName("android").namespace } catch (ignored) {}
                 }
 
-                // kind -> [src: LinkedHashSet, res: LinkedHashSet]
+                // kind -> [src: LinkedHashSet, res: LinkedHashSet, manifest: String]
                 def byKind = [:].withDefault {
-                    [src: new LinkedHashSet<String>(), res: new LinkedHashSet<String>()]
+                    [src: new LinkedHashSet<String>(), res: new LinkedHashSet<String>(), manifest: null]
                 }
 
                 if (isAndroid) {
@@ -58,6 +58,12 @@ gradle.projectsEvaluated {
                             ss.java.srcDirs.each { if (it.isDirectory()) byKind[k].src.add(it.absolutePath) }
                             try { ss.kotlin.srcDirs.each { if (it.isDirectory()) byKind[k].src.add(it.absolutePath) } } catch (ignored) {}
                             try { ss.res.srcDirs.each { if (it.isDirectory()) byKind[k].res.add(it.absolutePath) } } catch (ignored) {}
+                            try {
+                                def mf = ss.manifest.srcFile
+                                if (mf != null && mf.isFile() && (byKind[k].manifest == null || ss.name == "main")) {
+                                    byKind[k].manifest = mf.absolutePath
+                                }
+                            } catch (ignored) {}
                         }
                     } catch (ignored) {}
                 }
@@ -82,6 +88,10 @@ gradle.projectsEvaluated {
                     }
                     def r = proj.file("src/${n}/res")
                     if (r.isDirectory()) byKind[classifySourceSet(n)].res.add(r.absolutePath)
+                    def mf = proj.file("src/${n}/AndroidManifest.xml")
+                    if (mf.isFile() && byKind[classifySourceSet(n)].manifest == null) {
+                        byKind[classifySourceSet(n)].manifest = mf.absolutePath
+                    }
                 }
 
                 // Existing generated sources under build/generated
@@ -142,7 +152,7 @@ gradle.projectsEvaluated {
 
                 def sourceSets = []
                 byKind.each { kind, dirs ->
-                    if (dirs.src.isEmpty() && dirs.res.isEmpty()) return
+                    if (dirs.src.isEmpty() && dirs.res.isEmpty() && dirs.manifest == null) return
                     def apiPaths = apiPathsFor(kind)
                     def modDeps = new LinkedHashMap<String, Boolean>()
                     def libs = new LinkedHashMap<String, Map>()
@@ -178,20 +188,21 @@ gradle.projectsEvaluated {
                         sourceDirectories: dirs.src.toList(),
                         generatedDirectories: kind == "main" ? genDirs.toList() : [],
                         resourceDirectories: dirs.res.toList(),
+                        manifest: dirs.manifest,
                         moduleDependencies: modDeps.collect { k, v -> [module: k, isApi: v] },
                         libraries: libs.values().toList()
                     ]
                 }
 
-                if (!sourceSets.isEmpty()) {
-                    modules << [
-                        path: proj.path,
-                        directory: proj.projectDir.absolutePath,
-                        namespace: namespace,
-                        isAndroid: isAndroid,
-                        sourceSets: sourceSets
-                    ]
-                }
+                // Emit EVERY project, even a resources-only/generated-only/includeBuild module:
+                // leaving it out silently drops dependency edges from its importers (#465).
+                modules << [
+                    path: proj.path,
+                    directory: proj.projectDir.absolutePath,
+                    namespace: namespace,
+                    isAndroid: isAndroid,
+                    sourceSets: sourceSets
+                ]
             }
 
             def outDir = new File(rootProject.projectDir, ".knav")

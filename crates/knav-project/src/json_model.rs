@@ -103,6 +103,43 @@ pub fn find_model_json(root: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Record one project dependency edge, merging api flags for repeated targets. Returns false
+/// when the target module is absent from the exported model so the caller can warn instead of
+/// silently dropping the edge (#465).
+fn add_module_dependency(
+    deps: &mut FxHashMap<(ModuleId, bool), bool>,
+    path_to_id: &FxHashMap<String, ModuleId>,
+    module_id: ModuleId,
+    module: &str,
+    is_api: bool,
+    is_test: bool,
+) -> bool {
+    let Some(&target) = path_to_id.get(module) else {
+        return false;
+    };
+    if target != module_id {
+        let e = deps.entry((target, is_test)).or_insert(false);
+        *e = *e || is_api;
+    }
+    true
+}
+
+/// Closest `AndroidManifest.xml` at or above `source_dir`, never escaping `module_dir`.
+fn manifest_near_source_dir(source_dir: &Path, module_dir: &Path) -> Option<PathBuf> {
+    let mut current = Some(source_dir);
+    while let Some(dir) = current {
+        let candidate = dir.join("AndroidManifest.xml");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if dir == module_dir {
+            break;
+        }
+        current = dir.parent().filter(|p| p.starts_with(module_dir));
+    }
+    None
+}
+
 pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> {
     let raw = std::fs::read_to_string(json_path)
         .with_context(|| format!("reading {}", json_path.display()))?;
@@ -159,11 +196,18 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
             let is_test = kind != SourceSetKind::Main;
 
             for d in jss.module_dependencies {
-                if let Some(&tid) = path_to_id.get(&d.module) {
-                    if tid != id {
-                        let e = deps_map.entry((tid, is_test)).or_insert(false);
-                        *e = *e || d.is_api;
-                    }
+                if !add_module_dependency(
+                    &mut deps_map,
+                    &path_to_id,
+                    id,
+                    &d.module,
+                    d.is_api,
+                    is_test,
+                ) {
+                    eprintln!(
+                        "warning: dropping dependency on unknown module {} (declared by {})",
+                        d.module, jm.path
+                    );
                 }
             }
 
@@ -198,18 +242,31 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
                     .collect()
             };
 
-            let manifest = if let Some(m) = jss.manifest.as_deref() {
-                let p = resolve_path(m);
-                p.is_file().then_some(p)
-            } else {
-                res_dirs
-                    .iter()
-                    .filter_map(|r| r.parent().map(|p| p.join("AndroidManifest.xml")))
-                    .chain(std::iter::once(
-                        dir.join("src").join(&jss.name).join("AndroidManifest.xml"),
-                    ))
-                    .find(|p| p.is_file())
-            };
+            let manifest = jss
+                .manifest
+                .as_deref()
+                .map(|m| resolve_path(m))
+                .filter(|p| p.is_file())
+                .or_else(|| {
+                    res_dirs
+                        .iter()
+                        .filter_map(|r| r.parent().map(|p| p.join("AndroidManifest.xml")))
+                        .find(|p| p.is_file())
+                })
+                .or_else(|| {
+                    // Exported source sets are named after their KIND ("main"), not their
+                    // Gradle name ("androidMain"), so `src/<name>/AndroidManifest.xml` misses
+                    // KMP/variant manifests. Probe each real source directory and its ancestors
+                    // up to the module root instead (#465, regression of #432).
+                    jss.source_directories
+                        .iter()
+                        .map(|s| resolve_path(s))
+                        .find_map(|sd| manifest_near_source_dir(&sd, &dir))
+                })
+                .or_else(|| {
+                    let p = dir.join("src").join(&jss.name).join("AndroidManifest.xml");
+                    p.is_file().then_some(p)
+                });
 
             source_sets.push(SourceSet {
                 name: jss.name,
@@ -240,6 +297,12 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
                 is_test,
             })
             .collect();
+        // The exporter only knows namespaces for Android extensions; manifests are the
+        // authoritative source for KMP/JVM modules too (#465).
+        let namespace = jm
+            .namespace
+            .or_else(|| crate::gradle_static::namespace_from_source_sets(&source_sets));
+
         // Fields not exported by older Tier-1 JSON are re-derived statically so behavior matches
         // the zero-Gradle path (`resValue`, `buildConfigField`, `viewBinding`), independently per
         // field. `buildConfigFields` in the JSON only carries names, so the static parse is also
@@ -299,7 +362,7 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
             accessor_key: gradle_path_to_accessor(&jm.path),
             gradle_path: jm.path,
             dir,
-            namespace: jm.namespace,
+            namespace,
             is_android,
             source_sets,
             deps,
@@ -329,7 +392,10 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
     }
     let jdk_home = parsed
         .jdk
-        .and_then(|j| j.home.map(PathBuf::from))
+        .and_then(|j| j.home.map(|h| resolve_path(&h)))
+        // A relative path must resolve against the workspace root, and an existing-but-invalid
+        // directory must not suppress discovery of a usable JDK (#465).
+        .filter(|p| crate::sdk::is_jdk_home(p))
         .or_else(crate::sdk::discover_jdk_home);
     // jdk_home used to be dead data. Feed the JDK's core API into the binary index whenever
     // `android.jar` is absent - including Android workspaces whose SDK was not found, where it is
@@ -922,4 +988,160 @@ mod tests {
         assert!(load_model_json(root, &root.join(".knav/project.json")).is_err());
     }
 
+    /// #465: the exporter only knows Android namespaces; manifests must fill the gap.
+    #[test]
+    fn namespace_falls_back_to_manifest_when_json_omits_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        write(
+            root,
+            "app/src/main/AndroidManifest.xml",
+            r#"<manifest package="com.example.app" />"#,
+        );
+        write(
+            root,
+            ".knav/project.json",
+            r#"{
+              "version": 1,
+              "modules": [{
+                "path": ":app",
+                "directory": "app",
+                "sourceSets": [{ "name": "main", "sourceDirectories": ["app/src/main/kotlin"] }]
+              }]
+            }"#,
+        );
+
+        let model = load_model_json(root, &root.join(".knav/project.json")).unwrap();
+        assert_eq!(
+            model.modules[0].namespace.as_deref(),
+            Some("com.example.app")
+        );
+    }
+
+    /// #465 (regression of #432): source sets are exported by KIND, so a KMP `androidMain`
+    /// manifest without an adjacent `res/` used to be lost.
+    #[test]
+    fn manifest_is_found_for_kmp_variant_source_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("app/src/androidMain/kotlin")).unwrap();
+        write(
+            root,
+            "app/src/androidMain/AndroidManifest.xml",
+            r#"<manifest package="com.example.kmp" />"#,
+        );
+        write(
+            root,
+            ".knav/project.json",
+            r#"{
+              "version": 1,
+              "modules": [{
+                "path": ":app",
+                "directory": "app",
+                "sourceSets": [{ "name": "main", "kind": "main", "sourceDirectories": ["app/src/androidMain/kotlin"] }]
+              }]
+            }"#,
+        );
+
+        let model = load_model_json(root, &root.join(".knav/project.json")).unwrap();
+        let manifest = model.modules[0].source_sets[0]
+            .manifest
+            .as_deref()
+            .expect("KMP variant manifest");
+        assert!(manifest.ends_with("app/src/androidMain/AndroidManifest.xml"));
+        assert_eq!(
+            model.modules[0].namespace.as_deref(),
+            Some("com.example.kmp")
+        );
+    }
+
+    /// #465: dependency edges to modules absent from the JSON must be reported, not silently
+    /// discarded.
+    #[test]
+    fn unresolvable_module_dependency_is_reported() {
+        let mut path_to_id = FxHashMap::default();
+        path_to_id.insert(":core".to_string(), ModuleId(0));
+        let mut deps = FxHashMap::default();
+
+        assert!(add_module_dependency(
+            &mut deps,
+            &path_to_id,
+            ModuleId(1),
+            ":core",
+            true,
+            false
+        ));
+        assert!(!add_module_dependency(
+            &mut deps,
+            &path_to_id,
+            ModuleId(1),
+            ":missing",
+            true,
+            false
+        ));
+        assert_eq!(deps.get(&(ModuleId(0), false)), Some(&true));
+        assert_eq!(deps.len(), 1, "the missing edge must not be invented");
+    }
+
+    /// #465: `jdk.home` is workspace-relative, not process-CWD-relative.
+    #[test]
+    fn relative_jdk_home_resolves_against_workspace_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        write_fake_android_sdk(root, false);
+        write_zip(
+            &root.join("fake-jdk/jmods/java.base.jmod"),
+            &[("classes/java/lang/Object.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        write(
+            root,
+            ".knav/project.json",
+            r#"{
+              "version": 1,
+              "jdk": { "home": "fake-jdk" },
+              "modules": [{
+                "path": ":app",
+                "directory": "app",
+                "sourceSets": [{ "name": "main", "sourceDirectories": ["app/src/main/kotlin"] }]
+              }]
+            }"#,
+        );
+
+        let model = load_model_json(root, &root.join(".knav/project.json")).unwrap();
+        assert_eq!(
+            model.jdk_home.as_deref(),
+            Some(root.join("fake-jdk").as_path())
+        );
+    }
+
+    /// #465: an existing-but-invalid `jdk.home` must not suppress JDK discovery.
+    #[test]
+    fn invalid_jdk_home_falls_back_to_discovery() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        fs::create_dir_all(root.join("not-a-jdk/bin")).unwrap();
+        write_fake_android_sdk(root, false);
+        write(
+            root,
+            ".knav/project.json",
+            r#"{
+              "version": 1,
+              "jdk": { "home": "not-a-jdk" },
+              "modules": [{
+                "path": ":app",
+                "directory": "app",
+                "sourceSets": [{ "name": "main", "sourceDirectories": ["app/src/main/kotlin"] }]
+              }]
+            }"#,
+        );
+
+        let model = load_model_json(root, &root.join(".knav/project.json")).unwrap();
+        assert_ne!(
+            model.jdk_home.as_deref(),
+            Some(root.join("not-a-jdk").as_path())
+        );
+    }
 }

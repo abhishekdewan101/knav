@@ -2233,7 +2233,7 @@ fn discover_source_sets(module_dir: &Path, is_android: &mut bool) -> Vec<SourceS
 /// Namespace fallback from every discovered source-set manifest. `main` wins, then Android
 /// variants, then anything else. AGP 8 manifests usually have no `package=` attribute, so the
 /// module's own source packages are used as a last resort.
-fn namespace_from_source_sets(source_sets: &[SourceSet]) -> Option<String> {
+pub(crate) fn namespace_from_source_sets(source_sets: &[SourceSet]) -> Option<String> {
     let mut manifests: Vec<(&str, &PathBuf)> = source_sets
         .iter()
         .filter_map(|ss| ss.manifest.as_ref().map(|m| (ss.name.as_str(), m)))

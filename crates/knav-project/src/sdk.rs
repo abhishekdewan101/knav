@@ -209,7 +209,7 @@ fn brew_jdk_homes(base: &Path) -> Vec<PathBuf> {
 /// legacy `rt.jar` (JDK 8). A jimage-only image (`lib/modules` + launcher, e.g. a stripped
 /// JRE) is deliberately rejected: [`jdk_class_sources`] cannot read it without a JVM, so
 /// accepting it would let an unusable newest JDK shadow a usable older one (#425).
-fn is_jdk_home(p: &Path) -> bool {
+pub(crate) fn is_jdk_home(p: &Path) -> bool {
     p.is_dir()
         && (p.join("jmods").is_dir()
             || p.join("lib/rt.jar").is_file()
