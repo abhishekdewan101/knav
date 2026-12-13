@@ -3171,7 +3171,7 @@ fn version_satisfies_range(version: &str, spec: &str) -> bool {
 
 /// SemVer-aware version comparison where stable releases (`1.0.0`) sort higher than
 /// pre-releases (`1.0.0-alpha01`, `1.0.0-beta02`, `1.0.0-rc01`).
-fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     let (a_core, a_pre) = a.split_once('-').map_or((a, None), |(c, p)| (c, Some(p)));
     let (b_core, b_pre) = b.split_once('-').map_or((b, None), |(c, p)| (c, Some(p)));
 
@@ -4817,6 +4817,64 @@ mod tests {
             !got.iter()
                 .any(|c| c.contains("1.4.0-alpha04") || c.contains("foundation:1.9.0")),
             "newest cached version beat the BOM pin: {got:?}"
+        );
+    }
+
+    /// #518: a BOM declared on a test configuration pins versionless test dependencies and an
+    /// androidTest artifact resolves from the cache exactly like a main one.
+    #[test]
+    fn test_configuration_bom_managed_and_android_test_artifacts_resolve() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_pom(
+            &root.join("androidx.test/junit-bom/1.1.5/h1/junit-bom-1.1.5.pom"),
+            r#"<project>
+  <groupId>androidx.test</groupId><artifactId>junit-bom</artifactId>
+  <version>1.1.5</version><packaging>pom</packaging>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>androidx.test.ext</groupId><artifactId>junit</artifactId><version>1.1.5</version></dependency>
+    <dependency><groupId>androidx.test</groupId><artifactId>runner</artifactId><version>1.6.2</version></dependency>
+  </dependencies></dependencyManagement>
+</project>"#,
+        );
+        // A newer cached version must never beat the BOM pin.
+        for (version, hash) in [("1.1.5", "h2"), ("1.2.0", "h3")] {
+            write_bytecode_jar(
+                &root.join(format!(
+                    "androidx.test.ext/junit/{version}/{hash}/junit-{version}.jar"
+                )),
+                "androidx/test/ext/junit/AndroidJUnit4.class",
+            );
+        }
+        write_bytecode_jar(
+            &root.join("androidx.test/runner/1.6.2/h2/runner-1.6.2.jar"),
+            "androidx/test/runner/AndroidJUnitRunner.class",
+        );
+
+        // Coordinates as discovered from `testImplementation(platform(libs.junit.bom))` plus
+        // versionless test deps and `androidTestImplementation("androidx.test:runner")`.
+        let coords = vec![
+            (
+                "androidx.test".to_string(),
+                "junit-bom".to_string(),
+                Some("1.1.5".to_string()),
+            ),
+            ("androidx.test.ext".to_string(), "junit".to_string(), None),
+            ("androidx.test".to_string(), "runner".to_string(), None),
+        ];
+        let libs = resolve_cached_libraries_with_root(&coords, root);
+        let got: Vec<String> = libs.iter().filter_map(|l| l.coordinates.clone()).collect();
+        assert!(
+            got.iter().any(|c| c == "androidx.test.ext:junit:1.1.5"),
+            "test BOM pin was not applied: {got:?}"
+        );
+        assert!(
+            got.iter().any(|c| c == "androidx.test:runner:1.6.2"),
+            "androidTestImplementation artifact not resolved: {got:?}"
+        );
+        assert!(
+            !got.iter().any(|c| c == "androidx.test.ext:junit:1.2.0"),
+            "newest cached version beat the test BOM pin: {got:?}"
         );
     }
 

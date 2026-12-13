@@ -1500,6 +1500,11 @@ fn parse_module(
         }
     }
 
+    // Dependency-locking files record the exact resolved graph, including test/androidTest
+    // configurations and transitive artifacts that no build script names. Merge them last so a
+    // locked version wins over a conflicting declaration.
+    collect_lockfile_coords(dir, &mut coords);
+
     // The same coordinate can be declared several ways (`platform(libs.bom)` plus a direct
     // `libs.bom`); resolve each once.
     let mut seen_coords: FxHashSet<(String, String, Option<String>)> = FxHashSet::default();
@@ -1741,6 +1746,127 @@ fn collect_applied_script_texts(
     }
 }
 
+/// Configuration names that put a dependency on a test (or test-fixture) classpath:
+/// `testImplementation`, `androidTestImplementation`, `debugUnitTestApi`, `kspTest`,
+/// `testFixturesImplementation`, `testRuntimeOnly`, ... Every variant carries a `test`
+/// segment, so the classification is a case-insensitive marker match rather than a fixed
+/// list that would silently miss new AGP/KMP configurations.
+fn configuration_is_test(cfg: &str) -> bool {
+    let cfg = cfg.trim_matches(|c| c == '\'' || c == '"');
+    cfg.to_ascii_lowercase().contains("test")
+}
+
+/// Dependency-lock files that belong to one module, in deterministic order.
+///
+/// Supports the modern per-project `gradle.lockfile` (plus its `settings-` / `buildscript-`
+/// siblings) and the legacy `gradle/dependency-locks/<configuration>.lockfile` layout.
+fn lockfile_paths(module_dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(module_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().ends_with(".lockfile"))
+            {
+                paths.push(path);
+            }
+        }
+    }
+    let legacy = module_dir.join("gradle/dependency-locks");
+    if let Ok(entries) = std::fs::read_dir(&legacy) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && path.extension().is_some_and(|ext| ext == "lockfile") {
+                paths.push(path);
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// Parse one lockfile line: `group:artifact:version=configuration[,configuration]` (modern)
+/// or a bare `group:artifact:version` (legacy per-configuration locks). `empty=...` markers
+/// and comments are not coordinates.
+fn parse_lockfile_entry(line: &str) -> Option<((String, String), String)> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let coord = line.split_once('=').map_or(line, |(coord, _)| coord).trim();
+    if coord.is_empty() || coord == "empty" {
+        return None;
+    }
+    let mut parts = coord.split(':');
+    let group = parts.next()?.trim();
+    let artifact = parts.next()?.trim();
+    let version = parts.next()?.trim();
+    if group.is_empty() || artifact.is_empty() || version.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some(((group.to_string(), artifact.to_string()), version.to_string()))
+}
+
+/// Merge dependency-lock coordinates into the statically declared ones.
+///
+/// A lockfile records the exact graph Gradle resolved (all configurations, including test and
+/// androidTest, plus transitives no build script names). Lockfile entries are added when the
+/// coordinate is otherwise unknown and override a conflicting declared version - a lock is the
+/// build's authoritative pin. Ties between locked versions of the same `group:artifact` (one
+/// per configuration) are broken by version order, so the merge never depends on file order.
+fn collect_lockfile_coords(
+    module_dir: &Path,
+    coords: &mut Vec<(String, String, Option<String>)>,
+) {
+    let mut locked: Vec<((String, String), String)> = Vec::new();
+    for path in lockfile_paths(module_dir) {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in raw.lines() {
+            if let Some(entry) = parse_lockfile_entry(line) {
+                locked.push(entry);
+            }
+        }
+    }
+    if locked.is_empty() {
+        return;
+    }
+    locked.sort();
+    locked.dedup();
+    let mut by_ga: FxHashMap<(String, String), String> = FxHashMap::default();
+    for ((group, artifact), version) in locked {
+        let key = (group, artifact);
+        by_ga
+            .entry(key)
+            .and_modify(|existing| {
+                if crate::sdk::compare_versions(&version, existing).is_gt() {
+                    *existing = version.clone();
+                }
+            })
+            .or_insert(version);
+    }
+
+    for coord in coords.iter_mut() {
+        if let Some(locked_version) = by_ga.get(&(coord.0.clone(), coord.1.clone())) {
+            coord.2 = Some(locked_version.clone());
+        }
+    }
+    let declared: FxHashSet<(String, String)> =
+        coords.iter().map(|c| (c.0.clone(), c.1.clone())).collect();
+    let mut additions: Vec<((String, String), String)> = by_ga
+        .into_iter()
+        .filter(|(ga, _)| !declared.contains(ga))
+        .collect();
+    additions.sort();
+    for ((group, artifact), version) in additions {
+        coords.push((group, artifact, Some(version)));
+    }
+}
+
 /// Extract project/catalog/Maven/`kotlin(...)` dependencies from one Gradle script body and
 /// attribute them to `id` (the module that owns or applies the script).
 #[allow(clippy::too_many_arguments)]
@@ -1767,8 +1893,7 @@ fn collect_dependency_coords(
         if let Some(&target_id) = path_to_id.get(&target_path) {
             if target_id != id {
                 let is_api = cfg == "api" || cfg.ends_with("Api");
-                let is_test = cfg.contains("test")
-                    || cfg.contains("Test")
+                let is_test = configuration_is_test(cfg)
                     || in_test_source_set(cap.get(0).unwrap().start());
                 let entry = deps_set.entry((target_id, is_test)).or_insert(false);
                 *entry = *entry || is_api;
@@ -1786,8 +1911,7 @@ fn collect_dependency_coords(
         if let Some(&target_id) = target {
             if target_id != id {
                 let is_api = cfg == "api" || cfg.ends_with("Api");
-                let is_test = cfg.contains("test")
-                    || cfg.contains("Test")
+                let is_test = configuration_is_test(cfg)
                     || in_test_source_set(cap.get(0).unwrap().start());
                 let entry = deps_set.entry((target_id, is_test)).or_insert(false);
                 *entry = *entry || is_api;
@@ -1885,6 +2009,47 @@ fn collect_dependency_coords(
         });
         coords.push((cap[1].to_string(), cap[2].to_string(), version));
     }
+
+    // Map notation: testImplementation(group = "junit", name = "junit", version = "4.13.2")
+    // (also `add("androidTestImplementation", mapOf(...))`-style named arguments). Test
+    // configurations use this form as often as the string form, so missing it dropped whole
+    // androidTest/test classpaths.
+    for cap in regex_dep_maven_map().captures_iter(text) {
+        let version = cap.get(3).and_then(|m| {
+            resolve_map_notation_version(
+                m.as_str(),
+                catalog,
+                build_constants,
+                gradle_properties,
+            )
+        });
+        coords.push((cap[1].to_string(), cap[2].to_string(), version));
+    }
+}
+
+/// Version expression of a map-notation dependency (`version = "1.0"`,
+/// `version = libs.versions.foo.get()` or `version = "$fooVersion"`).
+fn resolve_map_notation_version(
+    expr: &str,
+    catalog: &VersionCatalog,
+    build_constants: &FxHashMap<String, String>,
+    gradle_properties: &FxHashMap<String, String>,
+) -> Option<String> {
+    let expr = expr
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .trim();
+    if expr.is_empty() {
+        return None;
+    }
+    if expr.contains('$') {
+        return resolve_dependency_version(expr, catalog, build_constants, gradle_properties);
+    }
+    if expr.contains("libs.versions.") || expr.ends_with(".get()") {
+        return resolve_version_token(expr, catalog, build_constants, gradle_properties);
+    }
+    Some(expr.split(':').next().unwrap_or(expr).trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 /// Resolve a Gradle dependency version expression: string literals plus `$name` /
@@ -5152,6 +5317,18 @@ fn regex_dep_maven() -> &'static Regex {
     })
 }
 
+/// Map-notation dependencies: `group = "g", name = "a"[, version = "v"]` (named arguments
+/// of `implementation(...)`, `add("testImplementation", ...)` or a Kotlin `mapOf(...)`).
+fn regex_dep_maven_map() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r#"group\s*[:=]\s*["']([A-Za-z0-9_.\-]+)["']\s*,\s*name\s*[:=]\s*["']([A-Za-z0-9_.\-]+)["'](?:\s*,\s*version\s*[:=]\s*([^,)]+))?"#,
+        )
+        .unwrap()
+    })
+}
+
 fn regex_dep_kotlin() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r#"\bkotlin\s*\(\s*["']([A-Za-z0-9_.\-]+)["']\s*\)"#).unwrap())
@@ -8108,6 +8285,165 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
                 None,
             )),
             "versionless dependent must stay version-less for BOM pre-resolution: {coords:?}"
+        );
+    }
+
+    /// #518: test / androidTest / debug configurations are discovered like main ones, BOMs
+    /// declared on a test configuration pin versionless test dependencies, and map notation is
+    /// read as a coordinate.
+    #[test]
+    fn test_configuration_dependencies_bom_and_map_notation_are_discovered() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let module = root.join("app");
+        std::fs::create_dir_all(module.join("src/main/kotlin")).unwrap();
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            dependencies {
+                testImplementation(platform(libs.junit.bom))
+                testImplementation("org.junit.jupiter:junit-jupiter-api")
+                androidTestImplementation("androidx.test.ext:junit:1.1.5")
+                androidTestImplementation(libs.espresso.core)
+                debugImplementation("com.squareup.leakcanary:leakcanary-android:2.14")
+                testImplementation(group = "com.willowtreeapps.assertk", name = "assertk", version = "0.28.1")
+                kspTest("com.google.devtools.ksp:symbol-processing-api:2.0.0")
+                testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.10.0")
+            }
+            "#,
+        )
+        .unwrap();
+
+        let mut catalog = VersionCatalog::default();
+        catalog.libraries.insert(
+            "junit.bom".to_string(),
+            ("org.junit".to_string(), "junit-bom".to_string(), Some("5.10.0".to_string())),
+        );
+        catalog.libraries.insert(
+            "espresso.core".to_string(),
+            (
+                "androidx.test.espresso".to_string(),
+                "espresso-core".to_string(),
+                Some("3.6.1".to_string()),
+            ),
+        );
+        let (_, coords) = parse_module_deps(
+            root,
+            &module,
+            ":app",
+            &catalog,
+            &FxHashMap::default(),
+            &FxHashMap::default(),
+            &[],
+        );
+        let has = |g: &str, a: &str, v: Option<&str>| {
+            coords.contains(&(g.to_string(), a.to_string(), v.map(str::to_string)))
+        };
+        assert!(has("org.junit", "junit-bom", Some("5.10.0")), "{coords:?}");
+        assert!(
+            has("org.junit.jupiter", "junit-jupiter-api", None),
+            "testImplementation string coordinate: {coords:?}"
+        );
+        assert!(
+            has("androidx.test.ext", "junit", Some("1.1.5")),
+            "androidTestImplementation: {coords:?}"
+        );
+        assert!(
+            has("androidx.test.espresso", "espresso-core", Some("3.6.1")),
+            "androidTestImplementation catalog alias: {coords:?}"
+        );
+        assert!(
+            has("com.squareup.leakcanary", "leakcanary-android", Some("2.14")),
+            "debugImplementation: {coords:?}"
+        );
+        assert!(
+            has("com.willowtreeapps.assertk", "assertk", Some("0.28.1")),
+            "map notation: {coords:?}"
+        );
+        assert!(
+            has("com.google.devtools.ksp", "symbol-processing-api", Some("2.0.0")),
+            "kspTest: {coords:?}"
+        );
+        assert!(
+            has("org.junit.platform", "junit-platform-launcher", Some("1.10.0")),
+            "testRuntimeOnly: {coords:?}"
+        );
+    }
+
+    /// #518: a lockfile coordinate overrides a conflicting declared version and contributes
+    /// transitives no build script names. Duplicate locks for one `group:artifact` (one per
+    /// configuration) resolve to the highest version, independent of file order.
+    #[test]
+    fn lockfile_coordinates_override_declared_versions_and_add_transitives() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let module = root.join("app");
+        std::fs::create_dir_all(module.join("src/main/kotlin")).unwrap();
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            dependencies {
+                testImplementation("com.willowtreeapps.assertk:assertk:0.28.0")
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            module.join("gradle.lockfile"),
+            "# Gradle generated\n\
+             com.willowtreeapps.assertk:assertk:0.28.1=testCompileClasspath,testRuntimeClasspath\n\
+             org.junit.jupiter:junit-jupiter-api:5.10.2=testCompileClasspath\n\
+             com.ex:multi:1.0=testCompileClasspath\n\
+             com.ex:multi:1.2=compileClasspath\n\
+             empty=annotationProcessor\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(module.join("gradle/dependency-locks")).unwrap();
+        std::fs::write(
+            module.join("gradle/dependency-locks/compileClasspath.lockfile"),
+            "com.squareup.okio:okio:3.6.0\n",
+        )
+        .unwrap();
+
+        let (_, coords) = parse_module_deps(
+            root,
+            &module,
+            ":app",
+            &VersionCatalog::default(),
+            &FxHashMap::default(),
+            &FxHashMap::default(),
+            &[],
+        );
+        let versions = |a: &str| -> Vec<Option<String>> {
+            coords
+                .iter()
+                .filter(|(_, artifact, _)| artifact == a)
+                .map(|(_, _, v)| v.clone())
+                .collect()
+        };
+        assert_eq!(
+            versions("assertk"),
+            vec![Some("0.28.1".to_string())],
+            "lockfile must win over the declared version: {coords:?}"
+        );
+        assert_eq!(
+            versions("junit-jupiter-api"),
+            vec![Some("5.10.2".to_string())],
+            "lockfile-only transitive: {coords:?}"
+        );
+        assert_eq!(
+            versions("okio"),
+            vec![Some("3.6.0".to_string())],
+            "legacy dependency-locks layout: {coords:?}"
+        );
+        assert_eq!(
+            versions("multi"),
+            vec![Some("1.2".to_string())],
+            "per-configuration locks resolve deterministically: {coords:?}"
+        );
+        assert!(
+            !coords.iter().any(|(_, _, v)| v.as_deref() == Some("0.28.0")),
+            "conflicting declared version must be replaced: {coords:?}"
         );
     }
 
