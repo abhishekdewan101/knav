@@ -11,6 +11,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1062,12 +1063,168 @@ impl JarCacheHeader {
 
 const CACHE_FORMAT_VERSION: u32 = 40;
 
+/// Highest `jar_id` stored in a [`JarSet`]'s dense bitset. Real JAR ids are small; the
+/// synthetic sentinel ids (`u32::MAX`, `u32::MAX - 1`) live in `high` instead of forcing a
+/// multi-gigabit allocation.
+const JAR_SET_MAX_DENSE_ID: u32 = 1 << 20;
+
+/// Compact set of `BinaryClass::jar_id` values.
+///
+/// One `JarSet` describes one module's binary classpath (or the JARs that only build-logic
+/// modules can see). Iteration is ascending, so no result ever depends on hash order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JarSet {
+    words: Vec<u64>,
+    /// Sparse ids at or above [`JAR_SET_MAX_DENSE_ID`], kept sorted.
+    high: Vec<u32>,
+}
+
+impl JarSet {
+    pub fn insert(&mut self, id: u32) {
+        if id < JAR_SET_MAX_DENSE_ID {
+            let word = (id / 64) as usize;
+            if self.words.len() <= word {
+                self.words.resize(word + 1, 0);
+            }
+            self.words[word] |= 1u64 << (id % 64);
+        } else if let Err(pos) = self.high.binary_search(&id) {
+            self.high.insert(pos, id);
+        }
+    }
+
+    pub fn remove(&mut self, id: u32) {
+        if id < JAR_SET_MAX_DENSE_ID {
+            let word = (id / 64) as usize;
+            if let Some(w) = self.words.get_mut(word) {
+                *w &= !(1u64 << (id % 64));
+            }
+        } else if let Ok(pos) = self.high.binary_search(&id) {
+            self.high.remove(pos);
+        }
+    }
+
+    pub fn contains(&self, id: u32) -> bool {
+        if id < JAR_SET_MAX_DENSE_ID {
+            let word = (id / 64) as usize;
+            self.words
+                .get(word)
+                .is_some_and(|w| w & (1u64 << (id % 64)) != 0)
+        } else {
+            self.high.binary_search(&id).is_ok()
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words.iter().all(|w| *w == 0) && self.high.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.words
+            .iter()
+            .map(|w| w.count_ones() as usize)
+            .sum::<usize>()
+            + self.high.len()
+    }
+
+    pub fn extend(&mut self, other: &JarSet) {
+        if self.words.len() < other.words.len() {
+            self.words.resize(other.words.len(), 0);
+        }
+        for (dst, src) in self.words.iter_mut().zip(&other.words) {
+            *dst |= *src;
+        }
+        for &id in &other.high {
+            if let Err(pos) = self.high.binary_search(&id) {
+                self.high.insert(pos, id);
+            }
+        }
+    }
+
+    /// Ascending iterator over every contained id.
+    pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        self.words
+            .iter()
+            .enumerate()
+            .flat_map(|(wi, word)| {
+                let base = (wi as u32) * 64;
+                (0..64).filter_map(move |bit| (word & (1u64 << bit) != 0).then_some(base + bit))
+            })
+            .chain(self.high.iter().copied())
+    }
+}
+
+/// The classpath a query is evaluated against.
+///
+/// `preferred` is the querying module's own JAR set. `build_script_only` are JARs that only
+/// build-logic modules can see: a regular module must never resolve a class from them even
+/// when its own (static) classpath is incomplete.
+#[derive(Clone, Debug, Default)]
+pub struct JarScope {
+    pub preferred: Arc<JarSet>,
+    pub build_script_only: Arc<JarSet>,
+}
+
+impl JarScope {
+    /// `0` = on this module's classpath, `1` = unknown but not build-logic-only, `2` = hidden.
+    ///
+    /// An empty `preferred` set means "module classpath unknown" (single-module or Bazel
+    /// workspace): preserve the historical global lookup instead of filtering anything out.
+    fn rank(&self, jar_id: u32) -> u8 {
+        if self.preferred.is_empty() || jar_id >= u32::MAX - 1 || self.preferred.contains(jar_id) {
+            0
+        } else if self.build_script_only.contains(jar_id) {
+            2
+        } else {
+            1
+        }
+    }
+}
+
+thread_local! {
+    static ACTIVE_JAR_SCOPE: RefCell<Option<JarScope>> = const { RefCell::new(None) };
+}
+
+/// Install the classpath scope for subsequent [`BinaryIndex`] lookups on this thread.
+///
+/// Re-installing an identical scope is a no-op (the common case: every file access during one
+/// resolution belongs to the same module).
+pub fn set_jar_scope(scope: Option<JarScope>) {
+    ACTIVE_JAR_SCOPE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let (Some(old), Some(new)) = (slot.as_ref(), scope.as_ref()) {
+            if Arc::ptr_eq(&old.preferred, &new.preferred)
+                && Arc::ptr_eq(&old.build_script_only, &new.build_script_only)
+            {
+                return;
+            }
+        }
+        *slot = scope;
+    });
+}
+
+/// Remove any installed classpath scope (tests and single-shot lookups).
+pub fn clear_jar_scope() {
+    ACTIVE_JAR_SCOPE.with(|slot| *slot.borrow_mut() = None);
+}
+
+pub fn current_jar_scope() -> Option<JarScope> {
+    ACTIVE_JAR_SCOPE.with(|slot| slot.borrow().clone())
+}
+
+fn with_jar_scope<R>(f: impl FnOnce(Option<&JarScope>) -> R) -> R {
+    ACTIVE_JAR_SCOPE.with(|slot| f(slot.borrow().as_ref()))
+}
+
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
     /// Interned `(jar_or_aar_path, optional_sources_jar)` referenced by `BinaryClass.jar_id`.
     pub jars: Vec<(PathBuf, Option<PathBuf>)>,
     pub classes: Vec<BinaryClass>,
+    /// Primary class for an FQN (first indexed version). Kept for callers that only need
+    /// existence/first-match; scoped lookups use [`Self::by_fqn_all`].
     pub by_fqn: FxHashMap<String, u32>,
+    /// Every retained version of an FQN, one per `jar_id` (deterministic class order).
+    pub by_fqn_all: FxHashMap<String, Vec<u32>>,
     pub by_simple_name: FxHashMap<String, Vec<u32>>,
     /// Decoded Kotlin `@Metadata` typealiases (`alias_fqn` -> alias definition)
     pub typealiases: FxHashMap<String, BinaryTypeAlias>,
@@ -1211,6 +1368,7 @@ impl BinaryIndex {
 
     pub fn rebuild_maps(&mut self) {
         self.by_fqn.clear();
+        self.by_fqn_all.clear();
         self.by_simple_name.clear();
         self.typealiases.clear();
         self.typealiases_by_simple_name.clear();
@@ -1227,10 +1385,13 @@ impl BinaryIndex {
         self.sorted_classes.clear();
         self.sorted_facade_members.clear();
 
-        // Deduplicate duplicate FQNs across JARs in-place so dead BinaryClass trees are freed from RAM!
-        let mut seen_fqns: rustc_hash::FxHashSet<String> =
+        // Deduplicate an FQN *within one JAR* in-place so dead BinaryClass trees are freed from
+        // RAM, while keeping one version per `jar_id`: conflicting JAR versions must both stay
+        // resolvable and be selected by the querying module's classpath scope (#490).
+        let mut seen_fqns: rustc_hash::FxHashSet<(u32, String)> =
             rustc_hash::FxHashSet::with_capacity_and_hasher(self.classes.len(), Default::default());
-        self.classes.retain(|cls| seen_fqns.insert(cls.fqn.clone()));
+        self.classes
+            .retain(|cls| seen_fqns.insert((cls.jar_id, cls.fqn.clone())));
         drop(seen_fqns);
         self.classes.shrink_to_fit();
 
@@ -1267,7 +1428,8 @@ impl BinaryIndex {
 
         for (ci_usize, cls) in self.classes.iter().enumerate() {
             let ci = ci_usize as u32;
-            self.by_fqn.insert(cls.fqn.clone(), ci);
+            self.by_fqn.entry(cls.fqn.clone()).or_insert(ci);
+            self.by_fqn_all.entry(cls.fqn.clone()).or_default().push(ci);
             self.by_simple_name
                 .entry(cls.simple_name.clone())
                 .or_default()
@@ -1440,7 +1602,8 @@ impl BinaryIndex {
                 });
                 new_ci
             };
-            self.by_fqn.insert(alias_fqn, ci);
+            self.by_fqn.entry(alias_fqn.clone()).or_insert(ci);
+            self.by_fqn_all.entry(alias_fqn).or_default().push(ci);
             self.by_simple_name
                 .entry(aname.clone())
                 .or_default()
@@ -1487,6 +1650,36 @@ impl BinaryIndex {
         }
     }
 
+    fn has_active_scope() -> bool {
+        with_jar_scope(|scope| scope.is_some())
+    }
+
+    fn class_rank(&self, ci: u32) -> u8 {
+        let jar_id = self.classes[ci as usize].jar_id;
+        if jar_id >= u32::MAX - 1 {
+            return 0;
+        }
+        with_jar_scope(|scope| scope.map_or(0, |scope| scope.rank(jar_id)))
+    }
+
+    /// Stable ordered view of class indices: preferred JARs first, build-logic-only JARs last.
+    fn order_class_indices(&self, ids: &mut Vec<u32>) {
+        if !Self::has_active_scope() {
+            return;
+        }
+        ids.retain(|&ci| self.class_rank(ci) < 2);
+        ids.sort_by_key(|&ci| (self.class_rank(ci), ci));
+    }
+
+    /// Same ordering for `(class_idx, member_idx)` pairs.
+    fn order_class_pairs(&self, pairs: &mut Vec<(u32, u32)>) {
+        if !Self::has_active_scope() {
+            return;
+        }
+        pairs.retain(|(ci, _)| self.class_rank(*ci) < 2);
+        pairs.sort_by_key(|&(ci, mi)| (self.class_rank(ci), ci, mi));
+    }
+
     pub fn lookup_typealias(&self, fqn: &str) -> Option<&BinaryTypeAlias> {
         self.typealiases.get(fqn)
     }
@@ -1500,42 +1693,61 @@ impl BinaryIndex {
     }
 
     pub fn lookup_fqn(&self, fqn: &str) -> Option<&BinaryClass> {
+        if let Some(versions) = self.by_fqn_all.get(fqn) {
+            if !Self::has_active_scope() {
+                return versions.first().map(|&i| &self.classes[i as usize]);
+            }
+            return versions
+                .iter()
+                .copied()
+                .map(|ci| (self.class_rank(ci), ci))
+                .filter(|(rank, _)| *rank < 2)
+                .min()
+                .map(|(_, ci)| &self.classes[ci as usize]);
+        }
         self.by_fqn.get(fqn).map(|&i| &self.classes[i as usize])
     }
 
     pub fn lookup_simple(&self, name: &str) -> Vec<&BinaryClass> {
-        self.by_simple_name
-            .get(name)
-            .map(|v| v.iter().map(|&i| &self.classes[i as usize]).collect())
-            .unwrap_or_default()
+        let Some(ids) = self.by_simple_name.get(name) else {
+            return Vec::new();
+        };
+        let mut ids = ids.clone();
+        self.order_class_indices(&mut ids);
+        ids.into_iter().map(|i| &self.classes[i as usize]).collect()
     }
 
     pub fn lookup_nested_classes(&self, outer_fqn: &str) -> Vec<&BinaryClass> {
-        self.nested_by_outer
-            .get(outer_fqn)
-            .map(|v| v.iter().map(|&i| &self.classes[i as usize]).collect())
-            .unwrap_or_default()
+        let Some(ids) = self.nested_by_outer.get(outer_fqn) else {
+            return Vec::new();
+        };
+        let mut ids = ids.clone();
+        self.order_class_indices(&mut ids);
+        ids.into_iter().map(|i| &self.classes[i as usize]).collect()
     }
 
     pub fn lookup_package_classes(&self, pkg: &str) -> Vec<&BinaryClass> {
-        self.by_package
-            .get(pkg)
-            .map(|v| v.iter().map(|&i| &self.classes[i as usize]).collect())
-            .unwrap_or_default()
+        let Some(ids) = self.by_package.get(pkg) else {
+            return Vec::new();
+        };
+        let mut ids = ids.clone();
+        self.order_class_indices(&mut ids);
+        ids.into_iter().map(|i| &self.classes[i as usize]).collect()
     }
 
     pub fn lookup_package_facade_members(&self, pkg: &str) -> Vec<(&BinaryClass, &BinaryMember)> {
-        self.facade_by_package
-            .get(pkg)
-            .map(|v| {
-                v.iter()
-                    .map(|&(ci, mi)| {
-                        let cls = &self.classes[ci as usize];
-                        (cls, &cls.members[mi as usize])
-                    })
-                    .collect()
+        let Some(pairs) = self.facade_by_package.get(pkg) else {
+            return Vec::new();
+        };
+        let mut pairs = pairs.clone();
+        self.order_class_pairs(&mut pairs);
+        pairs
+            .into_iter()
+            .map(|(ci, mi)| {
+                let cls = &self.classes[ci as usize];
+                (cls, &cls.members[mi as usize])
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     pub fn lookup_subpackages(&self, pkg_prefix: &str) -> &[Box<str>] {
@@ -1553,23 +1765,26 @@ impl BinaryIndex {
         &self,
         recv_simple: &str,
     ) -> Vec<(&BinaryClass, &BinaryMember)> {
-        self.facade_ext_by_receiver
-            .get(recv_simple)
-            .map(|v| {
-                v.iter()
-                    .map(|&(ci, mi)| {
-                        let cls = &self.classes[ci as usize];
-                        (cls, &cls.members[mi as usize])
-                    })
-                    .collect()
+        let Some(pairs) = self.facade_ext_by_receiver.get(recv_simple) else {
+            return Vec::new();
+        };
+        let mut pairs = pairs.clone();
+        self.order_class_pairs(&mut pairs);
+        pairs
+            .into_iter()
+            .map(|(ci, mi)| {
+                let cls = &self.classes[ci as usize];
+                (cls, &cls.members[mi as usize])
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     pub fn generic_facade_extensions(&self) -> Vec<(&BinaryClass, &BinaryMember)> {
-        self.facade_generic_extensions
-            .iter()
-            .map(|&(ci, mi)| {
+        let mut pairs = self.facade_generic_extensions.clone();
+        self.order_class_pairs(&mut pairs);
+        pairs
+            .into_iter()
+            .map(|(ci, mi)| {
                 let cls = &self.classes[ci as usize];
                 (cls, &cls.members[mi as usize])
             })
@@ -1581,17 +1796,21 @@ impl BinaryIndex {
         pkg: &str,
         name: &str,
     ) -> Vec<(&BinaryClass, &BinaryMember)> {
-        self.facade_members
+        let Some(pairs) = self
+            .facade_members
             .get(&(pkg.to_string(), name.to_string()))
-            .map(|v| {
-                v.iter()
-                    .map(|&(ci, mi)| {
-                        let cls = &self.classes[ci as usize];
-                        (cls, &cls.members[mi as usize])
-                    })
-                    .collect()
+        else {
+            return Vec::new();
+        };
+        let mut pairs = pairs.clone();
+        self.order_class_pairs(&mut pairs);
+        pairs
+            .into_iter()
+            .map(|(ci, mi)| {
+                let cls = &self.classes[ci as usize];
+                (cls, &cls.members[mi as usize])
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     /// Arity-aware facade member lookup: prefers a member that accepts `arg_count`
@@ -1620,17 +1839,18 @@ impl BinaryIndex {
     }
 
     pub fn lookup_facade_by_name(&self, name: &str) -> Vec<(&BinaryClass, &BinaryMember)> {
-        self.facade_by_name
-            .get(name)
-            .map(|v| {
-                v.iter()
-                    .map(|&(ci, mi)| {
-                        let cls = &self.classes[ci as usize];
-                        (cls, &cls.members[mi as usize])
-                    })
-                    .collect()
+        let Some(pairs) = self.facade_by_name.get(name) else {
+            return Vec::new();
+        };
+        let mut pairs = pairs.clone();
+        self.order_class_pairs(&mut pairs);
+        pairs
+            .into_iter()
+            .map(|(ci, mi)| {
+                let cls = &self.classes[ci as usize];
+                (cls, &cls.members[mi as usize])
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     /// Look up non-static member extensions (`receiver_type.is_some()`, e.g. `RowScope.weight`,
@@ -1704,17 +1924,28 @@ impl BinaryIndex {
         let start = self
             .sorted_classes
             .partition_point(|(k, _)| k.as_ref() < prefix_lower);
-        let mut out = Vec::new();
+        // With a scope installed, collect a bounded superset first so a preferred JAR's
+        // duplicate is never cut off before ordering.
+        let cap = if Self::has_active_scope() {
+            limit.saturating_mul(8).max(limit)
+        } else {
+            limit
+        };
+        let mut ids = Vec::new();
         for (k, ci) in &self.sorted_classes[start..] {
             if !k.starts_with(prefix_lower) {
                 break;
             }
-            out.push(&self.classes[*ci as usize]);
-            if out.len() >= limit {
+            ids.push(*ci);
+            if ids.len() >= cap {
                 break;
             }
         }
-        out
+        self.order_class_indices(&mut ids);
+        ids.truncate(limit);
+        ids.into_iter()
+            .map(|ci| &self.classes[ci as usize])
+            .collect()
     }
 
     /// O(log N + K) prefix lookup over indexed Kotlin `FileFacade` top-level/extension functions & properties.
@@ -1726,18 +1957,30 @@ impl BinaryIndex {
         let start = self
             .sorted_facade_members
             .partition_point(|(k, _, _)| k.as_ref() < prefix_lower);
-        let mut out = Vec::new();
+        let cap = if Self::has_active_scope() {
+            limit.saturating_mul(8).max(limit)
+        } else {
+            limit
+        };
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
         for (k, ci, mi) in &self.sorted_facade_members[start..] {
             if !k.starts_with(prefix_lower) {
                 break;
             }
-            let cls = &self.classes[*ci as usize];
-            out.push((cls, &cls.members[*mi as usize]));
-            if out.len() >= limit {
+            pairs.push((*ci, *mi));
+            if pairs.len() >= cap {
                 break;
             }
         }
-        out
+        self.order_class_pairs(&mut pairs);
+        pairs.truncate(limit);
+        pairs
+            .into_iter()
+            .map(|(ci, mi)| {
+                let cls = &self.classes[ci as usize];
+                (cls, &cls.members[mi as usize])
+            })
+            .collect()
     }
 
     /// Resolve a binary class (and optional member) to a real extracted source file from `sources.jar`
@@ -1810,11 +2053,10 @@ const BUILTIN_JVM_COUNTERPARTS: &[(&str, &str)] = &[
 /// builtin classes that shadow them. A same-named synthetic member with no parameters is
 /// replaced by the real signature when one exists (e.g. `Map.get` -> `get(key)`).
 fn merge_mapped_jvm_members(classes: &mut [BinaryClass]) {
-    let by_fqn: FxHashMap<&str, usize> = classes
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (c.fqn.as_str(), i))
-        .collect();
+    let mut by_fqn: FxHashMap<&str, usize> = FxHashMap::default();
+    for (i, c) in classes.iter().enumerate() {
+        by_fqn.entry(c.fqn.as_str()).or_insert(i);
+    }
     let mut additions: Vec<(usize, Vec<BinaryMember>, bool)> = Vec::new();
     for &(kt_fqn, jvm_fqn) in BUILTIN_JVM_COUNTERPARTS {
         let Some(&builtin_idx) = by_fqn.get(kt_fqn) else {
@@ -7204,6 +7446,90 @@ mod tests {
                 .iter()
                 .any(|p| &**p == "app")
         );
+    }
+
+    #[test]
+    fn jar_scope_selects_conflicting_version_and_hides_build_logic_only_classes() {
+        clear_jar_scope();
+        let mk = |fqn: &str, jar_id: u32| BinaryClass {
+            value_class_underlying: None,
+            fqn: fqn.to_string(),
+            simple_name: fqn.rsplit('.').next().unwrap_or(fqn).to_string(),
+            package: fqn
+                .rsplit_once('.')
+                .map(|(p, _)| p)
+                .unwrap_or("")
+                .to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            type_param_decls: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id,
+            is_deprecated: false,
+        };
+        let mut idx = BinaryIndex {
+            jars: vec![
+                (PathBuf::from("app-lib.jar"), None),
+                (PathBuf::from("build-logic.jar"), None),
+            ],
+            classes: vec![
+                mk("com.example.Foo", 0),
+                mk("com.example.Foo", 1),
+                mk("com.example.OnlyBuildLogic", 1),
+            ],
+            ..BinaryIndex::default()
+        };
+        idx.rebuild_maps();
+        assert_eq!(
+            idx.classes.len(),
+            3,
+            "one version per JarId must be retained"
+        );
+
+        // No scope: historical first-match behavior.
+        assert_eq!(idx.lookup_fqn("com.example.Foo").unwrap().jar_id, 0);
+        assert!(idx.lookup_fqn("com.example.OnlyBuildLogic").is_some());
+
+        let set = |ids: &[u32]| {
+            let mut set = JarSet::default();
+            for &id in ids {
+                set.insert(id);
+            }
+            Arc::new(set)
+        };
+
+        // :app sees its own Foo and never the build-logic-only class.
+        set_jar_scope(Some(JarScope {
+            preferred: set(&[0]),
+            build_script_only: set(&[1]),
+        }));
+        assert_eq!(idx.lookup_fqn("com.example.Foo").unwrap().jar_id, 0);
+        assert!(
+            idx.lookup_fqn("com.example.OnlyBuildLogic").is_none(),
+            "build-logic-only class leaked into :app"
+        );
+
+        // :build-logic sees its own Foo version and its own classes.
+        set_jar_scope(Some(JarScope {
+            preferred: set(&[1]),
+            build_script_only: set(&[1]),
+        }));
+        assert_eq!(idx.lookup_fqn("com.example.Foo").unwrap().jar_id, 1);
+        assert!(idx.lookup_fqn("com.example.OnlyBuildLogic").is_some());
+
+        // Unknown/empty module set falls back to the global lookup unchanged.
+        set_jar_scope(Some(JarScope {
+            preferred: set(&[]),
+            build_script_only: set(&[1]),
+        }));
+        assert_eq!(idx.lookup_fqn("com.example.Foo").unwrap().jar_id, 0);
+        assert!(idx.lookup_fqn("com.example.OnlyBuildLogic").is_some());
+
+        clear_jar_scope();
     }
 
     #[test]

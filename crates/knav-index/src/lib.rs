@@ -1,6 +1,6 @@
 use anyhow::Result;
 use knav_android::AndroidResourceIndex;
-use knav_binary::BinaryIndex;
+use knav_binary::{BinaryIndex, JarScope, JarSet};
 use knav_project::{ModuleId, SourceSetKind, WorkspaceModel};
 use knav_syntax::{
     DeclKind, DeclModifiers, DeclSummary, InternGuard, ParsedFileSummary, SourceLanguage, Symbol,
@@ -15,6 +15,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use walkdir::WalkDir;
 
 /// `jar_id` marker for binary classes synthesized by this crate (`BuildConfig`, ViewBinding
@@ -544,6 +545,13 @@ pub struct WorkspaceIndex {
     pub android_res: AndroidResourceIndex,
     pub binary: BinaryIndex,
     pub cache_dir: PathBuf,
+
+    /// Per-module binary classpath (`ModuleId` -> `JarId` set). Empty sets mean "unknown":
+    /// binary lookups then keep the historical global behavior (#490).
+    pub module_jars: Vec<Arc<JarSet>>,
+    /// JARs that only build-logic / buildSrc modules can see. A regular module never
+    /// resolves a class from one, even when its own static classpath is incomplete.
+    pub build_script_jars: Arc<JarSet>,
 
     pub files: Vec<IndexedFile>,
     pub path_to_file: FxHashMap<PathBuf, FileId>,
@@ -1276,6 +1284,93 @@ fn reuse_or_store_module(
     false
 }
 
+/// Map the project model's per-module libraries onto `BinaryIndex` `JarId`s (#490).
+///
+/// Returns `(module_jars, build_script_jars)`. `module_jars[m]` is the union of the JARs of
+/// every module on `m`'s compile classpath; `build_script_jars` holds JARs that only
+/// build-logic / buildSrc / root build-script modules can see.
+fn build_module_jar_sets(
+    project: &WorkspaceModel,
+    binary: &BinaryIndex,
+) -> (Vec<Arc<JarSet>>, Arc<JarSet>) {
+    let mut path_to_jar: FxHashMap<PathBuf, u32> = FxHashMap::default();
+    for (jid, (path, _)) in binary.jars.iter().enumerate() {
+        path_to_jar.insert(canonicalize_best_effort(path), jid as u32);
+    }
+
+    let n = project.modules.len();
+    // Bazel (and any non-Gradle workspace) keeps the historical global lookup: its module
+    // libraries are not a Gradle classpath and must not start filtering binary symbols.
+    let gradle_like = project.tier == knav_project::ModelTier::GradleJson
+        || project.root.join("settings.gradle.kts").is_file()
+        || project.root.join("settings.gradle").is_file();
+    if !gradle_like {
+        return (
+            vec![Arc::new(JarSet::default()); n],
+            Arc::new(JarSet::default()),
+        );
+    }
+
+    let mut own: Vec<JarSet> = vec![JarSet::default(); n];
+    for module in &project.modules {
+        let Some(slot) = own.get_mut(module.id.0 as usize) else {
+            continue;
+        };
+        for library in &module.libraries {
+            if let Some(&jid) = path_to_jar.get(&canonicalize_best_effort(&library.jar_path)) {
+                slot.insert(jid);
+            }
+        }
+    }
+
+    let root_module = project
+        .modules
+        .iter()
+        .find(|module| module.gradle_path == ":")
+        .map(|module| module.id);
+    let mut build_logic: FxHashSet<ModuleId> = FxHashSet::default();
+    for module in &project.modules {
+        if knav_project::gradle_static::module_is_build_logic(module)
+            || Some(module.id) == root_module
+        {
+            build_logic.insert(module.id);
+        }
+    }
+
+    // JARs owned only by build-logic modules are invisible to everyone else.
+    let mut non_build_logic: JarSet = JarSet::default();
+    for module in &project.modules {
+        if !build_logic.contains(&module.id) {
+            non_build_logic.extend(&own[module.id.0 as usize]);
+        }
+    }
+    let mut build_script_jars = JarSet::default();
+    for &module in &build_logic {
+        for jid in own[module.0 as usize].iter() {
+            if !non_build_logic.contains(jid) {
+                build_script_jars.insert(jid);
+            }
+        }
+    }
+
+    let mut module_jars: Vec<Arc<JarSet>> = Vec::with_capacity(n);
+    for module in &project.modules {
+        let mut set = JarSet::default();
+        match project.visible_modules.get(module.id.0 as usize) {
+            Some(visible) => {
+                for &other in visible {
+                    if let Some(other_set) = own.get(other.0 as usize) {
+                        set.extend(other_set);
+                    }
+                }
+            }
+            None => set.extend(&own[module.id.0 as usize]),
+        }
+        module_jars.push(Arc::new(set));
+    }
+    (module_jars, Arc::new(build_script_jars))
+}
+
 impl WorkspaceIndex {
     pub fn build(root: &Path, opts: BuildOptions) -> Result<Self> {
         let project = if opts.static_project_only {
@@ -1456,11 +1551,14 @@ impl WorkspaceIndex {
         }
         android_res.rebuild_maps();
 
+        let (module_jars, build_script_jars) = build_module_jar_sets(&project, &binary);
         let mut index = Self {
             project,
             android_res,
             binary,
             cache_dir,
+            module_jars,
+            build_script_jars,
             files,
             path_to_file: FxHashMap::default(),
             fqn_to_decls: FxHashMap::default(),
@@ -2714,7 +2812,30 @@ impl WorkspaceIndex {
         }
     }
 
+    /// Install `id`'s module classpath for the binary lookups that follow (#490).
+    ///
+    /// An empty module set means "unknown" (single-module or Bazel workspace): the historical
+    /// global lookup is kept, so no class becomes unresolvable.
+    fn enter_binary_scope(&self, id: FileId) {
+        let Some(file) = self.files.get(id.0 as usize) else {
+            return;
+        };
+        let Some(jars) = self.module_jars.get(file.module_id.0 as usize) else {
+            knav_binary::set_jar_scope(None);
+            return;
+        };
+        if jars.is_empty() {
+            knav_binary::set_jar_scope(None);
+            return;
+        }
+        knav_binary::set_jar_scope(Some(JarScope {
+            preferred: jars.clone(),
+            build_script_only: self.build_script_jars.clone(),
+        }));
+    }
+
     pub fn file(&self, id: FileId) -> &IndexedFile {
+        self.enter_binary_scope(id);
         &self.files[id.0 as usize]
     }
 
@@ -2772,6 +2893,7 @@ impl WorkspaceIndex {
     }
 
     pub fn get_file(&self, id: FileId) -> Option<&IndexedFile> {
+        self.enter_binary_scope(id);
         self.files.get(id.0 as usize)
     }
 
@@ -4834,6 +4956,163 @@ mod tests {
             version_catalogs: Vec::new(),
             artifact_resolution: Default::default(),
         }
+    }
+
+    /// #490: a two-module workspace where `:app` and `:build-logic` each resolve a different
+    /// version of `Foo`; each module must see its own, and `:app` never sees build-logic-only
+    /// classes.
+    #[test]
+    fn module_jar_sets_isolate_conflicting_versions() {
+        use knav_binary::{BinaryClass, BinaryClassKind};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        fs::write(
+            root.join("settings.gradle.kts"),
+            "include(\":app\", \":build-logic\")\n",
+        )
+        .unwrap();
+        let app_jar = root.join("app-lib.jar");
+        let bl_jar = root.join("build-logic.jar");
+        let module = |id: u32, path: &str, dir: PathBuf, lib: &Path| ModuleInfo {
+            id: ModuleId(id),
+            gradle_path: path.to_string(),
+            accessor_key: path.trim_start_matches(':').to_string(),
+            dir,
+            namespace: None,
+            is_android: false,
+            source_sets: Vec::new(),
+            deps: Vec::new(),
+            libraries: vec![knav_project::LibraryEntry {
+                coordinates: Some(format!("com.example:foo:{id}.0")),
+                jar_path: lib.to_path_buf(),
+                sources_jar: None,
+            }],
+            res_values: Vec::new(),
+            build_config_fields: Vec::new(),
+            view_binding: false,
+            compose_resources_package: None,
+            compose_resources_dirs: Vec::new(),
+        };
+        let project = WorkspaceModel {
+            root: root.clone(),
+            tier: ModelTier::StaticZeroGradle,
+            modules: vec![
+                module(0, ":app", root.join("app"), &app_jar),
+                module(1, ":build-logic", root.join("build-logic"), &bl_jar),
+            ],
+            android_jar: None,
+            android_sources_dir: None,
+            jdk_home: None,
+            global_libraries: Vec::new(),
+            path_to_id: FxHashMap::default(),
+            visible_modules: vec![vec![ModuleId(0)], vec![ModuleId(1)]],
+            module_ranks: Vec::new(),
+            reverse_dependents: Vec::new(),
+            all_reverse_dependents: Default::default(),
+            build_scripts: Vec::new(),
+            version_catalogs: Vec::new(),
+            artifact_resolution: Default::default(),
+        };
+        let mk = |fqn: &str, jar_id: u32| BinaryClass {
+            value_class_underlying: None,
+            fqn: fqn.to_string(),
+            simple_name: fqn.rsplit('.').next().unwrap_or(fqn).to_string(),
+            package: fqn
+                .rsplit_once('.')
+                .map(|(p, _)| p)
+                .unwrap_or("")
+                .to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            type_param_decls: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id,
+            is_deprecated: false,
+        };
+        let mut binary = BinaryIndex {
+            jars: vec![(app_jar, None), (bl_jar, None)],
+            classes: vec![
+                mk("com.example.Foo", 0),
+                mk("com.example.Foo", 1),
+                mk("com.example.OnlyBuildLogic", 1),
+            ],
+            ..BinaryIndex::default()
+        };
+        binary.rebuild_maps();
+
+        let (module_jars, build_script_jars) = build_module_jar_sets(&project, &binary);
+        assert!(module_jars[0].contains(0));
+        assert!(!module_jars[0].contains(1));
+        assert!(module_jars[1].contains(1));
+        assert!(build_script_jars.contains(1));
+
+        knav_binary::set_jar_scope(Some(JarScope {
+            preferred: module_jars[0].clone(),
+            build_script_only: build_script_jars.clone(),
+        }));
+        assert_eq!(binary.lookup_fqn("com.example.Foo").unwrap().jar_id, 0);
+        assert!(binary.lookup_fqn("com.example.OnlyBuildLogic").is_none());
+
+        knav_binary::set_jar_scope(Some(JarScope {
+            preferred: module_jars[1].clone(),
+            build_script_only: build_script_jars,
+        }));
+        assert_eq!(binary.lookup_fqn("com.example.Foo").unwrap().jar_id, 1);
+        assert!(binary.lookup_fqn("com.example.OnlyBuildLogic").is_some());
+        knav_binary::clear_jar_scope();
+    }
+
+    /// #490: a single-module workspace with no per-module library information keeps the
+    /// historical global binary lookup (never an empty result).
+    #[test]
+    fn single_module_without_libraries_falls_back_to_global_lookup() {
+        use knav_binary::{BinaryClass, BinaryClassKind};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        let src = root.join("src");
+        let model = single_module_model(&root, &src);
+        let mut binary = BinaryIndex {
+            jars: vec![(root.join("only.jar"), None)],
+            classes: vec![BinaryClass {
+                value_class_underlying: None,
+                fqn: "com.example.Foo".to_string(),
+                simple_name: "Foo".to_string(),
+                package: "com.example".to_string(),
+                kind: BinaryClassKind::Class,
+                super_fqn: None,
+                interfaces: Vec::new(),
+                members: Vec::new(),
+                ctor_params: Vec::new(),
+                type_params: Vec::new(),
+                type_param_decls: Vec::new(),
+                typealiases: Vec::new(),
+                jar_id: 0,
+                is_deprecated: false,
+            }],
+            ..BinaryIndex::default()
+        };
+        binary.rebuild_maps();
+
+        let (module_jars, build_script_jars) = build_module_jar_sets(&model, &binary);
+        assert!(
+            module_jars[0].is_empty(),
+            "unknown module classpath must stay empty"
+        );
+        assert!(build_script_jars.is_empty());
+
+        knav_binary::set_jar_scope(Some(JarScope {
+            preferred: module_jars[0].clone(),
+            build_script_only: build_script_jars,
+        }));
+        assert_eq!(binary.lookup_fqn("com.example.Foo").unwrap().jar_id, 0);
+        knav_binary::clear_jar_scope();
     }
 
     /// #122/#154: AGP built-in BuildConfig fields are synthesized for every Android module, and

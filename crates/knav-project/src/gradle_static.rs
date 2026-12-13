@@ -92,12 +92,17 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     let mut modules = Vec::with_capacity(parsed.len());
     let mut preferred_sdk: Option<u32> = None;
     let mut all_coords: Vec<(String, String, Option<String>)> = Vec::new();
+    // Each module's own external coordinates, in ModuleId order. Kept so per-module
+    // classpaths can be populated after the workspace-wide artifact resolution below.
+    let mut module_coords: Vec<Vec<(String, String, Option<String>)>> =
+        Vec::with_capacity(parsed.len());
 
     for (m, sdk_ver, coords) in parsed {
         if let Some(v) = sdk_ver {
             preferred_sdk = Some(preferred_sdk.map_or(v, |prev| prev.max(v)));
         }
-        all_coords.extend(coords);
+        all_coords.extend(coords.iter().cloned());
+        module_coords.push(coords);
         modules.push(m);
     }
 
@@ -133,8 +138,42 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         || crate::sdk::detect_scoped_imports(source_dirs),
         || discover_build_scripts(root, &modules, root_module),
     );
+    // A coordinate declared at several versions (typically `:app` on 1.x and
+    // `:build-logic` on 2.x) must resolve once per version: the workspace-wide
+    // resolution below keeps a single version per group:artifact by design.
+    let conflict_coords = conflicting_module_coordinates(&module_coords);
+    let mut conflict_entries: FxHashMap<(String, String, Option<String>), Vec<LibraryEntry>> =
+        FxHashMap::default();
+    for coord in &conflict_coords {
+        let resolved = crate::sdk::resolve_cached_libraries_scoped_for(
+            root,
+            std::slice::from_ref(coord),
+            &scoped_imports,
+            has_android_module,
+        );
+        let entries: Vec<LibraryEntry> = resolved
+            .into_iter()
+            .filter(|entry| coordinate_belongs_to(entry.coordinates.as_deref(), coord))
+            .collect();
+        conflict_entries.insert(coord.clone(), entries);
+    }
     let mut global_libraries =
         crate::sdk::resolve_cached_libraries_scoped(root, &all_coords, &scoped_imports);
+    // Add the extra versions before any platform/JDK entry is inserted so JarId order stays
+    // deterministic (sorted by path) regardless of hash-map iteration.
+    for coord in &conflict_coords {
+        if let Some(entries) = conflict_entries.get(coord) {
+            for entry in entries {
+                if !global_libraries
+                    .iter()
+                    .any(|existing| existing.jar_path == entry.jar_path)
+                {
+                    global_libraries.push(entry.clone());
+                }
+            }
+        }
+    }
+    global_libraries.sort_by(|a, b| a.jar_path.cmp(&b.jar_path));
     // Gradle's own API JARs for `build-logic` / `java-gradle-plugin` / `kotlin-dsl` modules.
     let gradle_home = std::env::var("GRADLE_USER_HOME")
         .ok()
@@ -175,6 +214,18 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         global_libraries.insert(0, entry);
     }
 
+    // Per-module resolved classpaths (#490): each module sees the JARs owned by itself and
+    // the modules on its compile classpath, and Gradle's own API JARs are gated strictly to
+    // build-logic/buildSrc modules.
+    let build_logic_modules = build_logic_module_ids(&modules, &build_scripts, root_module);
+    populate_module_libraries(
+        &mut modules,
+        &module_coords,
+        &global_libraries,
+        &conflict_entries,
+        &build_logic_modules,
+    );
+
     Ok(WorkspaceModel {
         root: root.to_path_buf(),
         tier: ModelTier::StaticZeroGradle,
@@ -192,6 +243,222 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         version_catalogs: catalog.models.clone(),
         artifact_resolution: Default::default(),
     })
+}
+
+/// Split a resolved library label (`group:artifact:version`) into its parts.
+fn split_library_coordinates(coordinates: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = coordinates.rsplitn(3, ':');
+    let version = parts.next()?;
+    let artifact = parts.next()?;
+    let group = parts.next()?;
+    if group.is_empty() || artifact.is_empty() || version.is_empty() {
+        return None;
+    }
+    Some((group, artifact, version))
+}
+
+/// Every `(group, artifact, version)` declared by more than one version across modules.
+///
+/// Version-less declarations are not conflicts: they intentionally resolve to the newest
+/// cached artifact and are matched permissively later.
+fn conflicting_module_coordinates(
+    module_coords: &[Vec<(String, String, Option<String>)>],
+) -> Vec<(String, String, Option<String>)> {
+    let mut versions: FxHashMap<(String, String), FxHashSet<String>> = FxHashMap::default();
+    for coords in module_coords {
+        for (group, artifact, version) in coords {
+            if let Some(version) = version {
+                versions
+                    .entry((group.clone(), artifact.clone()))
+                    .or_default()
+                    .insert(version.clone());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for ((group, artifact), seen) in versions {
+        if seen.len() > 1 {
+            for version in seen {
+                out.push((group.clone(), artifact.clone(), Some(version)));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Whether a resolved `group:artifact:version` label belongs to the declared seed coordinate.
+/// Variant artifacts (`foo-android`, `foo-jvm`) share the seed's group and version.
+fn coordinate_belongs_to(resolved: Option<&str>, seed: &(String, String, Option<String>)) -> bool {
+    let Some((group, _artifact, version)) = resolved.and_then(split_library_coordinates) else {
+        return false;
+    };
+    group == seed.0 && seed.2.as_deref().map_or(true, |wanted| wanted == version)
+}
+
+/// Whether this module belongs to `buildSrc` / an included `build-logic` build / a
+/// convention-plugin project. Their classpath may contain Gradle's own API JARs; regular
+/// application and library modules must never see them.
+pub fn module_is_build_logic(module: &ModuleInfo) -> bool {
+    path_has_build_logic_component(Path::new(&module.gradle_path.replace(':', "/")))
+        || path_has_build_logic_component(&module.dir)
+}
+
+fn path_has_build_logic_component(path: &Path) -> bool {
+    path.components().any(|component| {
+        matches!(
+            component.as_os_str().to_str(),
+            Some("build-logic" | "buildSrc" | "convention-plugins")
+        )
+    })
+}
+
+/// Modules whose compile classpath legitimately contains Gradle's own API JARs: modules of an
+/// included `build-logic` build, `buildSrc`, convention-plugin projects, and the root project
+/// (which owns `settings.gradle.kts` / the root build script).
+fn build_logic_module_ids(
+    modules: &[ModuleInfo],
+    build_scripts: &[BuildScript],
+    root_module: Option<ModuleId>,
+) -> FxHashSet<ModuleId> {
+    let mut ids: FxHashSet<ModuleId> = FxHashSet::default();
+    for module in modules {
+        if module_is_build_logic(module) {
+            ids.insert(module.id);
+        }
+    }
+    for script in build_scripts {
+        if path_has_build_logic_component(&script.path) {
+            ids.insert(script.module_id);
+        }
+    }
+    if let Some(root) = root_module {
+        ids.insert(root);
+    }
+    ids
+}
+
+/// Compile-classpath visibility closure for one module: itself, every direct non-test module
+/// dependency, and their transitive non-test dependencies (a superset of Gradle's `api`
+/// propagation, which is safe for symbol resolution).
+fn visible_module_closure(modules: &[ModuleInfo], start: ModuleId) -> FxHashSet<ModuleId> {
+    let mut seen: FxHashSet<ModuleId> = FxHashSet::default();
+    seen.insert(start);
+    let mut queue = vec![start];
+    while let Some(current) = queue.pop() {
+        let Some(module) = modules.get(current.0 as usize) else {
+            continue;
+        };
+        for dep in &module.deps {
+            if dep.is_test {
+                continue;
+            }
+            if seen.insert(dep.target) {
+                queue.push(dep.target);
+            }
+        }
+    }
+    seen
+}
+
+/// Fill `ModuleInfo.libraries` from the workspace-wide resolved pool (#490).
+///
+/// A library is owned by every module that declares it (or a conflicting version of it).
+/// A module's list is the owned libraries of every module on its compile classpath, so a
+/// `:build-logic`-only JAR is never listed for `:app`. Unowned libraries (Android SDK, JDK,
+/// catalog defaults) stay in the global pool and are never copied into every module.
+fn populate_module_libraries(
+    modules: &mut [ModuleInfo],
+    module_coords: &[Vec<(String, String, Option<String>)>],
+    global_libraries: &[LibraryEntry],
+    conflict_entries: &FxHashMap<(String, String, Option<String>), Vec<LibraryEntry>>,
+    build_logic_modules: &FxHashSet<ModuleId>,
+) {
+    let n = modules.len();
+    let mut owned: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for mi in 0..n {
+        let mut ids: Vec<usize> = Vec::new();
+        for coord in module_coords.get(mi).into_iter().flatten() {
+            if let Some(entries) = conflict_entries.get(coord) {
+                for entry in entries {
+                    if let Some(gi) = global_libraries
+                        .iter()
+                        .position(|existing| existing.jar_path == entry.jar_path)
+                    {
+                        ids.push(gi);
+                    }
+                }
+            } else {
+                for (gi, library) in global_libraries.iter().enumerate() {
+                    let Some((group, artifact, version)) = library
+                        .coordinates
+                        .as_deref()
+                        .and_then(split_library_coordinates)
+                    else {
+                        continue;
+                    };
+                    // KMP/AndroidX artifacts are published under variant names
+                    // (`foo-android`, `foo-jvm`) of the declared artifact.
+                    let artifact_matches = artifact == coord.1
+                        || artifact.starts_with(&format!("{}-", coord.1))
+                        || coord.1.starts_with(&format!("{}-", artifact));
+                    if group != coord.0 || !artifact_matches {
+                        continue;
+                    }
+                    if coord.2.as_deref().map_or(true, |wanted| wanted == version) {
+                        ids.push(gi);
+                    }
+                }
+            }
+        }
+        if build_logic_modules.contains(&modules[mi].id) {
+            for (gi, library) in global_libraries.iter().enumerate() {
+                if library
+                    .coordinates
+                    .as_deref()
+                    .is_some_and(|c| c.starts_with("org.gradle:gradle-api:"))
+                {
+                    ids.push(gi);
+                }
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        owned[mi] = ids;
+    }
+
+    let mut owners: Vec<Vec<ModuleId>> = vec![Vec::new(); global_libraries.len()];
+    for (mi, ids) in owned.iter().enumerate() {
+        for &gi in ids {
+            owners[gi].push(ModuleId(mi as u32));
+        }
+    }
+
+    let visibility: Vec<FxHashSet<ModuleId>> = (0..n)
+        .map(|mi| visible_module_closure(modules, ModuleId(mi as u32)))
+        .collect();
+
+    for mi in 0..n {
+        let mut libraries: Vec<&LibraryEntry> = Vec::new();
+        for (gi, library) in global_libraries.iter().enumerate() {
+            let jar_owners = &owners[gi];
+            if jar_owners.is_empty() {
+                continue;
+            }
+            if jar_owners
+                .iter()
+                .any(|owner| visibility[mi].contains(owner))
+            {
+                libraries.push(library);
+            }
+        }
+        libraries.sort_by(|a, b| {
+            (a.coordinates.as_deref(), a.jar_path.as_os_str())
+                .cmp(&(b.coordinates.as_deref(), b.jar_path.as_os_str()))
+        });
+        libraries.dedup_by(|a, b| a.jar_path == b.jar_path);
+        modules[mi].libraries = libraries.into_iter().cloned().collect();
+    }
 }
 
 /// Collect Gradle Kotlin build scripts (`.kts`) under `root`, excluding build output and
@@ -5048,6 +5315,121 @@ mod tests {
             None,
         );
         (module, coords)
+    }
+
+    fn test_module(id: u32, path: &str, deps: Vec<ModuleDep>) -> ModuleInfo {
+        ModuleInfo {
+            id: ModuleId(id),
+            gradle_path: path.to_string(),
+            accessor_key: gradle_path_to_accessor(path),
+            dir: PathBuf::from(path.trim_start_matches(':')),
+            namespace: None,
+            is_android: false,
+            source_sets: Vec::new(),
+            deps,
+            libraries: Vec::new(),
+            res_values: Vec::new(),
+            build_config_fields: Vec::new(),
+            view_binding: false,
+            compose_resources_package: None,
+            compose_resources_dirs: Vec::new(),
+        }
+    }
+
+    fn test_library(coordinates: &str, jar: &str) -> LibraryEntry {
+        LibraryEntry {
+            coordinates: Some(coordinates.to_string()),
+            jar_path: PathBuf::from(jar),
+            sources_jar: None,
+        }
+    }
+
+    #[test]
+    fn module_libraries_are_classpath_scoped_and_gate_gradle_api() {
+        let app = test_module(
+            0,
+            ":app",
+            vec![ModuleDep {
+                target: ModuleId(2),
+                is_api: true,
+                is_test: false,
+            }],
+        );
+        let build_logic = test_module(1, ":build-logic", Vec::new());
+        let core = test_module(2, ":core", Vec::new());
+        let mut modules = vec![app, build_logic, core];
+
+        let app_foo = test_library("com.example:foo:1.0", "/cache/foo-1.0.jar");
+        let bl_foo = test_library("com.example:foo:2.0", "/cache/foo-2.0.jar");
+        let gradle_api = test_library("org.gradle:gradle-api:8.0.jar", "/cache/gradle-api.jar");
+        let android = test_library("com.android:android-sdk", "/cache/android.jar");
+        let global = vec![
+            app_foo.clone(),
+            bl_foo.clone(),
+            gradle_api.clone(),
+            android.clone(),
+        ];
+        let module_coords = vec![
+            vec![(
+                "com.example".to_string(),
+                "foo".to_string(),
+                Some("1.0".to_string()),
+            )],
+            vec![(
+                "com.example".to_string(),
+                "foo".to_string(),
+                Some("2.0".to_string()),
+            )],
+            vec![(
+                "com.example".to_string(),
+                "foo".to_string(),
+                Some("1.0".to_string()),
+            )],
+        ];
+        let mut conflicts: FxHashMap<_, Vec<LibraryEntry>> = FxHashMap::default();
+        conflicts.insert(
+            (
+                "com.example".to_string(),
+                "foo".to_string(),
+                Some("1.0".to_string()),
+            ),
+            vec![app_foo.clone()],
+        );
+        conflicts.insert(
+            (
+                "com.example".to_string(),
+                "foo".to_string(),
+                Some("2.0".to_string()),
+            ),
+            vec![bl_foo.clone()],
+        );
+        let build_logic_ids: FxHashSet<ModuleId> = [ModuleId(1)].into_iter().collect();
+
+        populate_module_libraries(
+            &mut modules,
+            &module_coords,
+            &global,
+            &conflicts,
+            &build_logic_ids,
+        );
+
+        let jars = |module: &ModuleInfo| -> Vec<PathBuf> {
+            module
+                .libraries
+                .iter()
+                .map(|library| library.jar_path.clone())
+                .collect()
+        };
+        // :app sees 1.0 (its own + :core's) and never build-logic's 2.0 or gradle-api.
+        assert!(jars(&modules[0]).contains(&app_foo.jar_path));
+        assert!(!jars(&modules[0]).contains(&bl_foo.jar_path));
+        assert!(!jars(&modules[0]).contains(&gradle_api.jar_path));
+        // :build-logic sees its own 2.0 and Gradle's API, never :app's 1.0.
+        assert!(jars(&modules[1]).contains(&bl_foo.jar_path));
+        assert!(jars(&modules[1]).contains(&gradle_api.jar_path));
+        assert!(!jars(&modules[1]).contains(&app_foo.jar_path));
+        // Unowned platform JARs are not copied into every module.
+        assert!(!jars(&modules[0]).contains(&android.jar_path));
     }
 
     #[test]
