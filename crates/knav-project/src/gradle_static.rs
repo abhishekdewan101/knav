@@ -1231,6 +1231,11 @@ fn parse_module(
         }
     }
 
+    // The same coordinate can be declared several ways (`platform(libs.bom)` plus a direct
+    // `libs.bom`); resolve each once.
+    let mut seen_coords: FxHashSet<(String, String, Option<String>)> = FxHashSet::default();
+    coords.retain(|c| seen_coords.insert(c.clone()));
+
     generated.finish();
     let source_sets = discover_source_sets(dir, &mut is_android);
 
@@ -1478,6 +1483,34 @@ fn collect_dependency_coords(
                     || in_test_source_set(cap.get(0).unwrap().start());
                 let entry = deps_set.entry((target_id, is_test)).or_insert(false);
                 *entry = *entry || is_api;
+            }
+        }
+    }
+
+    // `platform(...)` / `enforcedPlatform(...)` import a BOM whose `dependencyManagement` pins
+    // versionless dependents. Record the BOM coordinate explicitly (deduplicated) so SDK
+    // resolution can pre-resolve its constraints. There is no separate model field: BOMs travel
+    // through the normal coordinate channel and `sdk.rs` recognizes them by their POM.
+    for cap in regex_dep_platform().captures_iter(text) {
+        let arg = cap[1].trim();
+        let coord = if let Some(alias) = arg.strip_prefix("libs.") {
+            catalog.libraries.get(alias).cloned()
+        } else {
+            regex_dep_maven().captures(arg).map(|m| {
+                let version = m.get(3).and_then(|vm| {
+                    resolve_dependency_version(
+                        vm.as_str(),
+                        catalog,
+                        build_constants,
+                        gradle_properties,
+                    )
+                });
+                (m[1].to_string(), m[2].to_string(), version)
+            })
+        };
+        if let Some(coord) = coord {
+            if !coords.contains(&coord) {
+                coords.push(coord);
             }
         }
     }
@@ -4106,6 +4139,13 @@ fn regex_dep_accessor() -> &'static Regex {
     })
 }
 
+fn regex_dep_platform() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r#"\b(?:enforcedPlatform|platform)\s*\(\s*([^()]*)\)"#).unwrap()
+    })
+}
+
 fn regex_dep_libs() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r#"\blibs\.([A-Za-z0-9_.]+)"#).unwrap())
@@ -6573,6 +6613,58 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
             Some(Some("2024.09.00".to_string()))
         );
         assert_eq!(coord("unresolved"), Some(None));
+    }
+
+    /// #482: `platform(...)`/`enforcedPlatform(...)` BOM coordinates are recorded (exactly
+    /// once) so SDK resolution can pre-resolve their `dependencyManagement` constraints.
+    #[test]
+    fn platform_bom_coordinates_are_recorded_once() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let module = root.join("app");
+        std::fs::create_dir_all(module.join("src/main/kotlin")).unwrap();
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            dependencies {
+                implementation(platform(libs.androidx.compose.bom))
+                implementation(libs.androidx.compose.bom)
+                implementation(enforcedPlatform("com.ex:other-bom:1.2.3"))
+                implementation("androidx.compose.material3:material3")
+            }
+            "#,
+        )
+        .unwrap();
+
+        let mut catalog = VersionCatalog::default();
+        catalog.libraries.insert(
+            "androidx.compose.bom".to_string(),
+            (
+                "androidx.compose".to_string(),
+                "compose-bom".to_string(),
+                Some("2024.09.00".to_string()),
+            ),
+        );
+        let (_, coords) = parse_module_deps(
+            root,
+            &module,
+            ":app",
+            &catalog,
+            &FxHashMap::default(),
+            &FxHashMap::default(),
+            &[],
+        );
+        let count = |artifact: &str| coords.iter().filter(|(_, a, _)| a == artifact).count();
+        assert_eq!(count("compose-bom"), 1, "{coords:?}");
+        assert_eq!(count("other-bom"), 1, "{coords:?}");
+        assert!(
+            coords.contains(&(
+                "androidx.compose.material3".to_string(),
+                "material3".to_string(),
+                None,
+            )),
+            "versionless dependent must stay version-less for BOM pre-resolution: {coords:?}"
+        );
     }
 
     /// #135: Gradle Kotlin scripts are discovered as build scripts (never build output), and
