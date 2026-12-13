@@ -585,6 +585,12 @@ pub struct WorkspaceIndex {
     /// Per-layout / per-module synthesis cache so an XML keystroke only re-parses what changed.
     synthesis: SynthesisCache,
 
+    /// The `BuildOptions` the index was built with, so a live workspace-model reload can
+    /// rediscover the project the same way startup did and keep the same binary policy.
+    index_binaries: bool,
+    use_disk_cache: bool,
+    static_project_only: bool,
+
     pub last_stats: IndexStats,
 }
 
@@ -1096,6 +1102,30 @@ impl Default for BuildOptions {
     }
 }
 
+/// Work performed by an incremental [`WorkspaceIndex::reload_project_model`].
+///
+/// A reload never re-parses a file that is still part of the project unchanged: the
+/// counters make that property observable in tests (and in diagnostics).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ReloadStats {
+    /// Newly discovered source/build-script files that were parsed and indexed.
+    pub added_files: usize,
+    /// Files that left the project (removed modules, deleted sources) and were dropped.
+    pub removed_files: usize,
+    /// Files that were re-parsed. Only new files count: retained files keep their summaries.
+    pub reparsed_files: usize,
+    /// Retained files whose module/source-set classification changed (no re-parse).
+    pub remapped_files: usize,
+    /// Regenerated virtual files (`libs.*` catalog + Gradle DSL accessors).
+    pub virtual_files: usize,
+    /// Whether the binary index had to be rebuilt because the JAR set changed.
+    pub binary_rebuilt: bool,
+    /// Android resource files indexed for newly added/changed resource roots.
+    pub android_resource_files_added: usize,
+    /// Android resource files dropped with removed/changed resource roots.
+    pub android_resource_files_removed: usize,
+}
+
 /// Parse or reuse one layout's ViewBinding shape (#384).
 ///
 /// `canon` is the layout's canonical path (the caller canonicalizes once per refresh, #476).
@@ -1575,6 +1605,9 @@ impl WorkspaceIndex {
             symbol_index: SymbolSearchIndex::default(),
             completion_index: CompletionIndex::default(),
             synthesis: SynthesisCache::default(),
+            index_binaries: opts.index_binaries,
+            use_disk_cache: opts.use_disk_cache,
+            static_project_only: opts.static_project_only,
             last_stats: IndexStats {
                 module_count: 0,
                 file_count: 0,
@@ -1594,6 +1627,335 @@ impl WorkspaceIndex {
         index.last_stats.cache_hits = cache_hits;
         index.last_stats.parsed_fresh = parsed_fresh;
         Ok(index)
+    }
+
+    /// Re-discover the workspace model from disk and apply it incrementally.
+    ///
+    /// This is the live-reload entry point for watched build scripts, version catalogs and
+    /// `.knav/project.json`. Discovery mirrors startup (static-only vs full, per
+    /// [`BuildOptions`]); applying the model keeps every unchanged source summary and every
+    /// unchanged binary JAR in place (see [`Self::reload_from_model`]).
+    pub fn reload_project_model(&mut self) -> Result<ReloadStats> {
+        let project = if self.static_project_only {
+            WorkspaceModel::discover_static_only(&self.project.root)?
+        } else {
+            WorkspaceModel::discover(&self.project.root)?
+        };
+        Ok(self.reload_from_model(project))
+    }
+
+    /// Apply an already-discovered [`WorkspaceModel`] without re-indexing unchanged work.
+    ///
+    /// What is preserved:
+    /// - summaries (and therefore interned symbols) of every file still in the project,
+    /// - open-buffer overlays (`text_overlays` / `path_text_overlays`),
+    /// - the binary index when the resolved JAR set is unchanged,
+    /// - external library stubs (they are never part of the project model).
+    ///
+    /// What is recomputed: module/source-set classification, virtual `libs.*` / Gradle DSL
+    /// files, `module_jars` / `build_script_jars`, the resource index for added/removed
+    /// resource roots, synthesized Android classes, and the lookup tables.
+    pub fn reload_from_model(&mut self, project: WorkspaceModel) -> ReloadStats {
+        let old_project = std::mem::replace(&mut self.project, project);
+        let mut stats = ReloadStats::default();
+
+        // ---- Source tree ---------------------------------------------------------------
+        // The walk is cheap relative to parsing and gives the authoritative desired set,
+        // including newly added modules. Paths are canonicalized so symlinked roots and
+        // macOS `/var` -> `/private/var` spellings match the existing index entries.
+        let raw_files = collect_workspace_files(&self.project);
+        let mut desired: FxHashMap<PathBuf, RawSourceFile> =
+            FxHashMap::with_capacity_and_hasher(raw_files.len(), Default::default());
+        for rf in raw_files {
+            desired.insert(canonicalize_best_effort(&rf.path), rf);
+        }
+
+        // Virtual files are synthesized from the model, so they are regenerated rather
+        // than treated as removed project files (see the virtual-file section below).
+        let mut old_virtual: Vec<PathBuf> = old_project
+            .version_catalogs
+            .iter()
+            .map(|c| c.toml_path.clone())
+            .collect();
+        old_virtual.push(old_project.root.join("gradle/knav-gradle-dsl.kt"));
+        let old_virtual_set: FxHashSet<PathBuf> = old_virtual
+            .iter()
+            .map(|p| canonicalize_best_effort(p))
+            .collect();
+
+        // Drop files that left the project. Open buffers and external stubs stay: the
+        // client still owns the document, and library sources are not project files.
+        let mut to_remove: Vec<FileId> = self
+            .files
+            .iter()
+            .filter(|f| {
+                let canon = canonicalize_best_effort(&f.path);
+                !f.is_deleted
+                    && !f.is_external
+                    && !self.text_overlays.contains_key(&f.id)
+                    && !old_virtual_set.contains(&canon)
+                    && !desired.contains_key(&canon)
+            })
+            .map(|f| f.id)
+            .collect();
+        to_remove.sort_unstable_by_key(|f| f.0);
+        for fid in to_remove {
+            let path = self.files[fid.0 as usize].path.clone();
+            self.remove_file(&path);
+            stats.removed_files += 1;
+        }
+
+        // Retained files keep their summaries; only their project classification is
+        // refreshed. New files are the only ones parsed here.
+        let mut existing: FxHashMap<PathBuf, FileId> = FxHashMap::default();
+        for f in &self.files {
+            if f.is_deleted {
+                continue;
+            }
+            existing
+                .entry(canonicalize_best_effort(&f.path))
+                .or_insert(f.id);
+        }
+        let mut desired_sorted: Vec<(PathBuf, RawSourceFile)> = desired.into_iter().collect();
+        desired_sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        for (canon, rf) in desired_sorted {
+            if let Some(&fid) = existing.get(&canon) {
+                let f = &mut self.files[fid.0 as usize];
+                if f.module_id != rf.module_id
+                    || f.source_set != rf.source_set
+                    || f.is_generated != rf.is_generated
+                    || f.is_external
+                {
+                    f.module_id = rf.module_id;
+                    f.source_set = rf.source_set;
+                    f.is_generated = rf.is_generated;
+                    // A file that is part of the project is never external. Tables are
+                    // rebuilt at the end, so flipping this cannot leave stale postings.
+                    f.is_external = false;
+                    stats.remapped_files += 1;
+                }
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&rf.path) else {
+                continue;
+            };
+            if let Some(fid) = self.update_file(&rf.path, &text) {
+                {
+                    let f = &mut self.files[fid.0 as usize];
+                    f.module_id = rf.module_id;
+                    f.source_set = rf.source_set;
+                    f.is_generated = rf.is_generated;
+                }
+                // `update_file` installs the text as an overlay (it is the newest known
+                // content). This file is not an open document, so drop it again and let
+                // disk state stay authoritative for later watched events.
+                self.clear_text_overlay(fid);
+                stats.added_files += 1;
+                stats.reparsed_files += 1;
+            }
+        }
+
+        // ---- Virtual files (version catalog + Gradle DSL accessors) -------------------
+        // They are synthesized from the model, so the old ones are dropped before the new
+        // model's are appended. The catalog pseudo-file is keyed by the TOML path.
+        for path in old_virtual {
+            if self.file_id_for_path(&path).is_some() {
+                self.remove_file(&path);
+            }
+        }
+        let virtual_start = self.files.len();
+        append_version_catalog_files(&mut self.files, &self.project);
+        append_gradle_dsl_files(&mut self.files, &self.project);
+        for i in virtual_start..self.files.len() {
+            let summary = &self.files[i].summary;
+            retain_summary_symbols(summary);
+            stats.virtual_files += 1;
+        }
+
+        // ---- Binary classpath ---------------------------------------------------------
+        let jar_inputs: Vec<(PathBuf, Option<PathBuf>)> = if self.index_binaries {
+            self.project
+                .global_libraries
+                .iter()
+                .map(|l| (l.jar_path.clone(), l.sources_jar.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if jar_inputs != self.binary.jars {
+            let cache_dir = self.use_disk_cache.then(|| self.cache_dir.clone());
+            self.binary = BinaryIndex::build(
+                &jar_inputs,
+                cache_dir.as_deref(),
+                self.project.android_sources_dir.clone(),
+            );
+            stats.binary_rebuilt = true;
+        }
+        let (module_jars, build_script_jars) = build_module_jar_sets(&self.project, &self.binary);
+        self.module_jars = module_jars;
+        self.build_script_jars = build_script_jars;
+
+        // ---- Android resources (incremental, per resource root) -----------------------
+        let mut old_res: FxHashMap<PathBuf, (ModuleId, Option<String>)> = FxHashMap::default();
+        let mut new_res: FxHashMap<PathBuf, (ModuleId, Option<String>)> = FxHashMap::default();
+        let mut old_manifests: FxHashMap<PathBuf, (ModuleId, Option<String>)> =
+            FxHashMap::default();
+        let mut new_manifests: FxHashMap<PathBuf, (ModuleId, Option<String>)> =
+            FxHashMap::default();
+        for (model, res, manifests) in [
+            (&old_project, &mut old_res, &mut old_manifests),
+            (&self.project, &mut new_res, &mut new_manifests),
+        ] {
+            for m in &model.modules {
+                for ss in &m.source_sets {
+                    for d in &ss.resource_dirs {
+                        res.insert(canonicalize_best_effort(d), (m.id, m.namespace.clone()));
+                    }
+                    if let Some(p) = &ss.manifest {
+                        manifests.insert(canonicalize_best_effort(p), (m.id, m.namespace.clone()));
+                    }
+                }
+            }
+        }
+
+        let mut removed_res_files: Vec<PathBuf> = Vec::new();
+        let mut added_res_dirs: Vec<(PathBuf, ModuleId, Option<String>)> = Vec::new();
+        for (dir, (mid, ns)) in &old_res {
+            if new_res.get(dir) != Some(&(*mid, ns.clone())) {
+                for e in &self.android_res.entries {
+                    if e.file.starts_with(dir) {
+                        removed_res_files.push(e.file.clone());
+                    }
+                }
+                for r in &self.android_res.references {
+                    if r.file.starts_with(dir) {
+                        removed_res_files.push(r.file.clone());
+                    }
+                }
+                for n in &self.android_res.navigation {
+                    if n.file.starts_with(dir) {
+                        removed_res_files.push(n.file.clone());
+                    }
+                }
+            }
+        }
+        for (dir, (mid, ns)) in &new_res {
+            if old_res.get(dir) != Some(&(*mid, ns.clone())) {
+                added_res_dirs.push((dir.clone(), *mid, ns.clone()));
+            }
+        }
+        added_res_dirs.sort_by(|a, b| a.0.cmp(&b.0));
+        for (path, (mid, ns)) in &old_manifests {
+            if new_manifests.get(path) != Some(&(*mid, ns.clone())) {
+                removed_res_files.push(path.clone());
+            }
+        }
+        removed_res_files.sort();
+        removed_res_files.dedup();
+        stats.android_resource_files_removed = removed_res_files.len();
+        self.android_res.remove_files(&removed_res_files);
+
+        // The allow-list is the union of every workspace namespace: an incremental update
+        // must filter references exactly like a full build does.
+        self.android_res.set_workspace_namespaces(
+            new_res
+                .values()
+                .filter_map(|(_, ns)| ns.clone())
+                .chain(new_manifests.values().filter_map(|(_, ns)| ns.clone())),
+        );
+        for (dir, mid, ns) in added_res_dirs {
+            for entry in WalkDir::new(&dir).into_iter().flatten() {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let path = canonicalize_best_effort(entry.path());
+                let overlay = self.path_text_overlays.get(&path).cloned();
+                self.android_res.update_file_with_text(
+                    mid.0,
+                    ns.as_deref(),
+                    &path,
+                    overlay.as_deref(),
+                );
+                stats.android_resource_files_added += 1;
+            }
+        }
+        let mut added_manifests: Vec<(PathBuf, ModuleId, Option<String>)> = new_manifests
+            .iter()
+            .filter(|(path, (mid, ns))| old_manifests.get(*path) != Some(&(*mid, ns.clone())))
+            .map(|(path, (mid, ns))| (path.clone(), *mid, ns.clone()))
+            .collect();
+        added_manifests.sort_by(|a, b| a.0.cmp(&b.0));
+        for (path, mid, ns) in added_manifests {
+            let overlay = self.path_text_overlays.get(&path).cloned();
+            self.android_res.update_file_with_text(
+                mid.0,
+                ns.as_deref(),
+                &path,
+                overlay.as_deref(),
+            );
+            stats.android_resource_files_added += 1;
+        }
+
+        // `resValue(...)` declarations are synthetic resources anchored at build scripts:
+        // drop the old anchors and re-add from the new model.
+        let mut old_res_value_files: Vec<PathBuf> = self
+            .android_res
+            .entries
+            .iter()
+            .filter(|e| {
+                e.file.file_name().is_some_and(|n| {
+                    n == "build.gradle" || n == "build.gradle.kts"
+                })
+            })
+            .map(|e| e.file.clone())
+            .collect();
+        old_res_value_files.sort();
+        old_res_value_files.dedup();
+        self.android_res.remove_files(&old_res_value_files);
+        let mut res_values_added = false;
+        for m in &self.project.modules {
+            let Some(ns) = m.namespace.as_deref() else {
+                continue;
+            };
+            for rv in &m.res_values {
+                let Some(kind) = knav_android::ResourceKind::from_r_class_name(&rv.kind) else {
+                    continue;
+                };
+                let build_file = ["build.gradle.kts", "build.gradle"]
+                    .iter()
+                    .map(|f| m.dir.join(f))
+                    .find(|p| p.is_file())
+                    .unwrap_or_else(|| m.dir.join("build.gradle.kts"));
+                self.android_res.entries.push(knav_android::ResourceEntry {
+                    module_id: m.id.0,
+                    namespace: Some(ns.to_string()),
+                    kind,
+                    name: rv.name.clone(),
+                    file: build_file,
+                    line: rv.line,
+                    col: 0,
+                    value_preview: None,
+                    name_span: None,
+                });
+                res_values_added = true;
+            }
+        }
+        if res_values_added {
+            self.android_res.rebuild_maps();
+        }
+
+        // ---- Synthesis + lookup tables -----------------------------------------------
+        // Module synthesis is keyed by ModuleId, which may have shifted when modules were
+        // added/removed: drop those entries but keep the per-layout/per-compose caches.
+        self.synthesis.modules.clear();
+        self.synthesis.classes_signature = None;
+        self.refresh_synthesis_inner();
+        // One table rebuild keeps every posting consistent with the final file set
+        // (including files whose external/workspace classification changed).
+        self.rebuild_tables();
+        self.last_stats.parsed_fresh =
+            self.last_stats.parsed_fresh.saturating_add(stats.reparsed_files);
+        stats
     }
 
     /// Classify `path` exactly like startup discovery (`collect_workspace_files`).
@@ -8634,5 +8996,102 @@ mod tests {
                 .any(|d| d.name == "implementation" && d.receiver_type.is_some()),
             "dependency configuration accessors must be modeled"
         );
+    }
+
+    /// #490: a live model reload keeps every unchanged file's summary (and DeclId) and
+    /// parses only the files of newly added modules.
+    #[test]
+    fn reload_project_model_keeps_untouched_summaries_and_adds_new_modules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::create_dir_all(root.join("gradle")).unwrap();
+        fs::write(root.join("settings.gradle.kts"), "include(\":a\")\n").unwrap();
+        fs::write(
+            root.join("gradle/libs.versions.toml"),
+            "[libraries]\nfoo = \"g:a:1\"\n",
+        )
+        .unwrap();
+        let a_dir = root.join("a/src/main/kotlin");
+        fs::create_dir_all(&a_dir).unwrap();
+        let a_path = a_dir.join("A.kt");
+        fs::write(&a_path, "package a\nclass A\n").unwrap();
+
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let mut index = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        let a_fid = index.file_id_for_path(&a_path).expect("A indexed");
+        let a_did = index
+            .fqn_to_decls
+            .get("a.A")
+            .and_then(|v| v.first().copied())
+            .expect("A declaration");
+        assert_eq!(index.fqn_to_decls.get("libs.foo").map(Vec::len), Some(1));
+
+        // Add a version-catalog library and a whole new module with one source file.
+        fs::write(
+            root.join("gradle/libs.versions.toml"),
+            "[libraries]\nfoo = \"g:a:1\"\nbar = \"g:b:2\"\n",
+        )
+        .unwrap();
+        fs::write(root.join("settings.gradle.kts"), "include(\":a\", \":b\")\n").unwrap();
+        let b_dir = root.join("b/src/main/kotlin");
+        fs::create_dir_all(&b_dir).unwrap();
+        fs::write(b_dir.join("B.kt"), "package b\nclass B\n").unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let stats = index.reload_from_model(model);
+        assert_eq!(
+            stats.reparsed_files, 1,
+            "only the new module's source is parsed"
+        );
+        assert_eq!(stats.added_files, 1);
+        assert_eq!(stats.removed_files, 0);
+        assert_eq!(
+            index.file_id_for_path(&a_path),
+            Some(a_fid),
+            "an untouched file keeps its slot"
+        );
+        assert_eq!(
+            index
+                .fqn_to_decls
+                .get("a.A")
+                .and_then(|v| v.first().copied()),
+            Some(a_did),
+            "an untouched declaration keeps its DeclId"
+        );
+        assert_eq!(index.fqn_to_decls.get("libs.foo").map(Vec::len), Some(1));
+        assert_eq!(index.fqn_to_decls.get("libs.bar").map(Vec::len), Some(1));
+        assert_eq!(index.fqn_to_decls.get("b.B").map(Vec::len), Some(1));
+
+        // A catalog-only change re-parses nothing at all.
+        fs::write(
+            root.join("gradle/libs.versions.toml"),
+            "[libraries]\nfoo = \"g:a:1\"\nbar = \"g:b:2\"\nbaz = \"g:c:3\"\n",
+        )
+        .unwrap();
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let stats = index.reload_from_model(model);
+        assert_eq!(stats.reparsed_files, 0);
+        assert_eq!(stats.added_files, 0);
+        assert_eq!(index.fqn_to_decls.get("libs.baz").map(Vec::len), Some(1));
+
+        // Idempotent: reloading the same model again changes nothing.
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let stats = index.reload_from_model(model);
+        assert_eq!(stats.reparsed_files, 0);
+        assert_eq!(stats.added_files, 0);
+        assert_eq!(stats.removed_files, 0);
+
+        // Deleting a source removes exactly that file.
+        fs::remove_file(b_dir.join("B.kt")).unwrap();
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let stats = index.reload_from_model(model);
+        assert_eq!(stats.removed_files, 1, "only b/B.kt leaves");
+        assert_eq!(index.fqn_to_decls.get("b.B").map(Vec::len), None);
+        assert_eq!(index.fqn_to_decls.get("a.A").map(Vec::len), Some(1));
     }
 }

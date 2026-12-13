@@ -715,3 +715,135 @@ fn queued_requests_are_cancelled_before_dispatch_and_edits_apply_first() {
     drop(client);
     handle.join().unwrap().expect("clean shutdown");
 }
+
+/// #490: watched build-script / version-catalog changes reload the workspace model in place.
+/// A new `libs.*` accessor and a newly included module's symbol resolve without a restart.
+#[test]
+fn watched_build_and_catalog_changes_reload_the_workspace_model() {
+    let (tmp, mut engine) = setup_e2e_workspace();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let uri = |p: &std::path::Path| path_to_uri(p).unwrap();
+
+    let toml_path = root.join("gradle/libs.versions.toml");
+    std::fs::create_dir_all(toml_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &toml_path,
+        "[libraries]\nnewlib = \"com.example:newlib:1.0\"\n",
+    )
+    .unwrap();
+
+    let settings_path = root.join("settings.gradle.kts");
+    std::fs::write(
+        &settings_path,
+        "include(\":core:model\", \":feature:feed\", \":feature:new\")\n",
+    )
+    .unwrap();
+
+    let new_dir = root.join("feature/new/src/main/kotlin/com/app/new");
+    std::fs::create_dir_all(&new_dir).unwrap();
+    std::fs::write(
+        root.join("feature/new/build.gradle.kts"),
+        "android { namespace = \"com.app.new\" }\n",
+    )
+    .unwrap();
+    let new_src = new_dir.join("NewThing.kt");
+    let new_src_text = "package com.app.new\n\nclass NewThing\n\nval use: NewThing? = null\n";
+    std::fs::write(&new_src, new_src_text).unwrap();
+
+    // An existing build script starts using the new catalog accessor.
+    let feed_build = root.join("feature/feed/build.gradle.kts");
+    let feed_build_text = "android { namespace = \"com.app.feed\" }\ndependencies {\n    implementation(projects.core.model)\n    implementation(libs.newlib)\n}\n";
+    std::fs::write(&feed_build, feed_build_text).unwrap();
+
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![
+            FileEvent {
+                uri: uri(&toml_path),
+                typ: FileChangeType::CHANGED,
+            },
+            FileEvent {
+                uri: uri(&settings_path),
+                typ: FileChangeType::CHANGED,
+            },
+            FileEvent {
+                uri: uri(&feed_build),
+                typ: FileChangeType::CHANGED,
+            },
+        ],
+    });
+
+    assert_eq!(
+        engine.index.fqn_to_decls.get("libs.newlib").map(Vec::len),
+        Some(1),
+        "the new catalog accessor must be indexed"
+    );
+    assert_eq!(
+        engine
+            .index
+            .fqn_to_decls
+            .get("com.app.new.NewThing")
+            .map(Vec::len),
+        Some(1),
+        "the new module's source must be indexed"
+    );
+
+    // `libs.newlib` in the build script resolves to the catalog entry.
+    let build_line = feed_build_text
+        .lines()
+        .position(|l| l.contains("libs.newlib"))
+        .unwrap() as u32;
+    let build_col = feed_build_text
+        .lines()
+        .nth(build_line as usize)
+        .unwrap()
+        .find("newlib")
+        .unwrap() as u32;
+    let catalog_def = engine
+        .handle_definition(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: uri(&feed_build),
+                },
+                position: Position::new(build_line, build_col),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("catalog definition");
+    match catalog_def {
+        GotoDefinitionResponse::Scalar(loc) => {
+            assert_eq!(loc.uri, uri(&toml_path), "catalog accessor points at the TOML");
+        }
+        other => panic!("unexpected catalog definition: {other:?}"),
+    }
+
+    // The new module's symbol resolves inside its own file.
+    let new_line = new_src_text
+        .lines()
+        .position(|l| l.contains("val use"))
+        .unwrap() as u32;
+    let new_col = new_src_text
+        .lines()
+        .nth(new_line as usize)
+        .unwrap()
+        .find("NewThing")
+        .unwrap() as u32;
+    let symbol_def = engine
+        .handle_definition(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: uri(&new_src),
+                },
+                position: Position::new(new_line, new_col),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("new module definition");
+    match symbol_def {
+        GotoDefinitionResponse::Scalar(loc) => {
+            assert_eq!(loc.uri, uri(&new_src));
+        }
+        other => panic!("unexpected new module definition: {other:?}"),
+    }
+}

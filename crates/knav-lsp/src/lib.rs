@@ -146,6 +146,29 @@ pub struct LspEngine {
     build_options: BuildOptions,
 }
 
+/// Whether a watched path is an input to the workspace model (Gradle/Bazel build scripts,
+/// version catalogs or an exported `.knav/project.json`) rather than ordinary source.
+fn is_workspace_model_input(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    matches!(
+        name,
+        "build.gradle"
+            | "settings.gradle"
+            | "build.gradle.kts"
+            | "settings.gradle.kts"
+            | "BUILD"
+            | "BUILD.bazel"
+            | "MODULE.bazel"
+    ) || name.ends_with(".versions.toml")
+        || (name == "project.json"
+            && path
+                .parent()
+                .and_then(|p| p.file_name())
+                .is_some_and(|n| n == ".knav"))
+}
+
 impl LspEngine {
     pub fn open_workspace(root: &Path, opts: BuildOptions) -> Result<Self> {
         let index = WorkspaceIndex::build(root, opts)?;
@@ -351,6 +374,15 @@ impl LspEngine {
                 "**/*.xml",
                 "**/res/**",
                 "**/composeResources/**",
+                // Workspace-model inputs: a change to any of these re-discovers the project
+                // (modules, version catalog, binary classpath) without a server restart.
+                "**/build.gradle",
+                "**/settings.gradle",
+                "**/*.versions.toml",
+                "**/BUILD",
+                "**/BUILD.bazel",
+                "**/MODULE.bazel",
+                "**/.knav/project.json",
             ]
                 .into_iter()
                 .map(|glob| FileSystemWatcher {
@@ -828,6 +860,15 @@ impl LspEngine {
     }
 
     pub fn handle_watched_files(&mut self, params: DidChangeWatchedFilesParams) {
+        // A batch that touches a build script, version catalog or project.json can change
+        // the project model itself (modules, classpath, `libs.*` accessors). Detect it up
+        // front so an open buffer (which is skipped below) still triggers the reload.
+        let model_changed = params
+            .changes
+            .iter()
+            .filter_map(|change| uri_to_path(&change.uri))
+            .any(|path| is_workspace_model_input(&path));
+
         for change in params.changes {
             let Some(path) = uri_to_path(&change.uri) else {
                 continue;
@@ -869,6 +910,59 @@ impl LspEngine {
                 }
                 _ => {}
             }
+        }
+
+        if model_changed {
+            // The reload is incremental (unchanged summaries and JARs are kept), so it is
+            // bounded by newly added modules rather than the size of the workspace. Open
+            // document overlays survive it by construction.
+            if self.workspace_roots.len() > 1 {
+                self.reload_multi_root_index();
+            } else {
+                match self.index.reload_project_model() {
+                    Ok(_) => self.resource_roots = None,
+                    Err(err) => {
+                        eprintln!("knav: workspace model reload failed: {err:#}")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rebuild a multi-root index from its workspace folders while preserving open buffers.
+    /// Multi-root projects are merged models, so a model change is applied by re-merging
+    /// rather than by reloading the single common-ancestor project.
+    fn reload_multi_root_index(&mut self) {
+        let overlays: Vec<(PathBuf, String)> = self
+            .index
+            .text_overlays
+            .iter()
+            .filter_map(|(fid, text)| {
+                self.index
+                    .get_file(*fid)
+                    .map(|f| (f.path.clone(), text.clone()))
+            })
+            .collect();
+        let path_overlays: Vec<(PathBuf, String)> = self
+            .index
+            .path_text_overlays
+            .iter()
+            .map(|(path, text)| (path.clone(), text.clone()))
+            .collect();
+        match build_multi_root_index(&self.workspace_roots, self.build_options) {
+            Ok(mut index) => {
+                for (path, text) in overlays {
+                    if let Some(fid) = index.update_file(&path, &text) {
+                        index.set_text_overlay(fid, text);
+                    }
+                }
+                for (path, text) in path_overlays {
+                    index.set_path_text_overlay(&path, text);
+                }
+                self.index = index;
+                self.resource_roots = None;
+            }
+            Err(err) => eprintln!("knav: workspace model reload failed: {err:#}"),
         }
     }
 
