@@ -3186,6 +3186,44 @@ fn resolve_unqualified_expr_inner(
             }
         }
     }
+    // 2b-ter. A local/anonymous object captures the extension receiver of the function it is
+    // declared in. It is an *outer* dispatch scope: consult it only after the object's own
+    // members, and let an exact-arity outer member beat an arity-mismatched inner fallback
+    // (`addListener("k", listener = l)` in an override of `addListener(listener)`).
+    if let Some(ext_recv) =
+        enclosing_captured_extension_receiver(idx, file_id, occ.enclosing_decl)
+    {
+        let recv_ty = TypeExpr::parse(&ext_recv);
+        if let Some(target) = resolve_member_on_type_ex_h(
+            idx,
+            file_id,
+            &recv_ty,
+            &occ.name,
+            occ.arg_count,
+            arg_hints,
+            occ.enclosing_decl,
+            mode,
+            true,
+            false,
+            false,
+            Some(occ.span.start_byte),
+        ) {
+            let exact = match &target {
+                ResolvedTarget::WorkspaceDecl(did) => {
+                    arg_count_penalty(idx.decl(*did), occ.arg_count) == 0
+                }
+                ResolvedTarget::BinarySymbol { fqn, member_name, .. } => {
+                    binary_target_arity_penalty(idx, &target, occ.arg_count) == 0
+                        || (member_name.is_none() && idx.binary.lookup_fqn(fqn).is_some())
+                }
+                _ => true,
+            };
+            if exact || enclosing_fallback.is_none() {
+                return Some(target);
+            }
+        }
+    }
+
     // Check workspace extensions targeting an enclosing instance type (e.g. `fun Widget.work(a: Int)`
     // called unqualified as `work(1)` inside `Widget` when `Widget.work(a, b)` mismatches arity).
     // Always enforce `strict_import = true` here so an unimported `fun <T> T.check()` in another
@@ -8873,6 +8911,27 @@ fn extension_receiver_is_type_param(
     })
 }
 
+/// True when `t` is a bare type name that resolves to no known workspace or binary type: an
+/// unbound generic from an enclosing binary declaration (`TurbineTestContext<T>`), or a type from
+/// a dependency that is not indexed. It provides no receiver identity, so extension filtering
+/// must treat it as unknown rather than rejecting every candidate.
+fn receiver_is_unbound_type_param(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    t: &TypeExpr,
+) -> bool {
+    if !t.args.is_empty() || t.base.contains('.') || t.base.contains("->") {
+        return false;
+    }
+    t.base
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_uppercase())
+        && resolve_type_target_with_mode(idx, file_id, &t.base, enclosing, ResolveMode::Strict)
+            .is_none()
+}
+
 pub(crate) fn collect_receiver_simple_names(
     idx: &WorkspaceIndex,
     file_id: FileId,
@@ -9040,6 +9099,17 @@ fn resolve_extension_by_name(
     mode: ResolveMode,
 ) -> Option<DeclId> {
     let file = idx.file(file_id);
+    // A receiver type that is only an unbound type parameter (`T` from an enclosing binary
+    // generic lambda) carries no usable identity. Filtering extensions by it would reject the
+    // very extension that binds the lambda's own receiver, so in Lenient mode treat it as the
+    // unknown receiver it is (Strict mode keeps the literal name for rename safety).
+    let recv_type = if mode == ResolveMode::Lenient
+        && recv_type.is_some_and(|t| receiver_is_unbound_type_param(idx, file_id, from_enclosing, t))
+    {
+        None
+    } else {
+        recv_type
+    };
     // #336: an aliased import (`import p1.alias as renamed`) makes the extension callable
     // under the alias, but `extension_by_name` is keyed by the declared name only.
     let mut cands: Vec<DeclId> = idx
@@ -9654,6 +9724,7 @@ fn enclosing_lambda_receiver_types_matching(
                             out.first(),
                             did,
                             &pty,
+                            lambda_start,
                         );
                         push_lambda_receiver_from_type_text(
                             idx,
@@ -10614,10 +10685,8 @@ fn substitute_lambda_param_type(
     recv: Option<&TypeExpr>,
     did: DeclId,
     raw: &str,
+    lambda_start: u32,
 ) -> String {
-    let Some(recv) = recv else {
-        return raw.to_string();
-    };
     let d = idx.decl(did);
     let mut candidates: Vec<&str> = d.type_params.iter().map(|s| s.as_str()).collect();
     if let Some(parent_idx) = d.parent_idx {
@@ -10634,7 +10703,116 @@ fn substitute_lambda_param_type(
     if candidates.is_empty() || !candidates.iter().any(|tp| type_mentions_param(raw, tp)) {
         return raw.to_string();
     }
-    substitute_type_params(idx, file_id, from_enclosing, at_byte, mode, recv, did, raw).format()
+    // Explicit call-site type arguments bind the callee's leading parameters before any
+    // receiver-based inference (`assertChecksThreadConfinement<TransactionWithoutReturn> { ...
+    // afterRollback {} }`): the lambda parameter `T.() -> Unit` is `TransactionWithoutReturn`.
+    let mut substituted = raw.to_string();
+    let explicit = explicit_call_type_args(idx, file_id, lambda_start);
+    if !explicit.is_empty() && !d.type_params.is_empty() {
+        let mapping: Vec<(String, String)> = d
+            .type_params
+            .iter()
+            .cloned()
+            .zip(explicit.into_iter())
+            .collect();
+        if mapping
+            .iter()
+            .any(|(tp, _)| type_mentions_param(&substituted, tp))
+        {
+            substituted = TypeExpr::parse(&substituted).substitute(&mapping).format();
+        }
+    }
+    let Some(recv) = recv else {
+        return substituted;
+    };
+    substitute_type_params(
+        idx,
+        file_id,
+        from_enclosing,
+        at_byte,
+        mode,
+        recv,
+        did,
+        &substituted,
+    )
+    .format()
+}
+
+/// Explicit type arguments of the call whose trailing lambda starts at `lambda_start`
+/// (`callee<A, B> { ... }`), parsed from source. Empty for ordinary calls.
+fn explicit_call_type_args(idx: &WorkspaceIndex, file_id: FileId, lambda_start: u32) -> Vec<String> {
+    let text = idx.file_text(file_id);
+    let Some(text) = text else {
+        return Vec::new();
+    };
+    let bytes = text.as_bytes();
+    let upto = (lambda_start as usize).min(bytes.len());
+    let slice = &bytes[..upto];
+    // `callee<T> { ... }` has no parentheses: the type argument list ends right before the
+    // trailing lambda.
+    let mut end = upto;
+    while end > 0 && slice[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    if end == 0 || slice[end - 1] != b'>' {
+        // Otherwise find the `(` that opens the call containing the lambda, skipping nested
+        // argument parentheses, and require the type argument list immediately before it.
+        let mut depth = 0usize;
+        let mut open = None;
+        for (i, &b) in slice.iter().enumerate().rev() {
+            match b {
+                b')' => depth += 1,
+                b'(' => {
+                    if depth == 0 {
+                        open = Some(i);
+                        break;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+        }
+        let Some(open) = open else {
+            return Vec::new();
+        };
+        end = open;
+        while end > 0 && slice[end - 1].is_ascii_whitespace() {
+            end -= 1;
+        }
+        if end == 0 || slice[end - 1] != b'>' {
+            return Vec::new();
+        }
+    }
+    // Walk back to the matching `<`, ignoring arrow `->` and nested generic brackets.
+    // `end - 1` is the closing `>` itself, so the scan starts just before it.
+    let close = end - 1;
+    let mut depth = 0usize;
+    let mut start = None;
+    for i in (0..close).rev() {
+        match slice[i] {
+            b'>' if i == 0 || slice[i - 1] != b'-' => depth += 1,
+            b'<' => {
+                if depth == 0 {
+                    start = Some(i);
+                    break;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    let Some(start) = start else {
+        return Vec::new();
+    };
+    if start == 0
+        || !(slice[start - 1].is_ascii_alphanumeric() || slice[start - 1] == b'_')
+    {
+        return Vec::new();
+    }
+    let Ok(inner) = std::str::from_utf8(&slice[start + 1..end - 1]) else {
+        return Vec::new();
+    };
+    crate::types::split_top_level_args(inner)
 }
 
 fn select_binary_lambda_param_type(
@@ -11452,6 +11630,38 @@ pub(crate) fn enclosing_extension_receiver(
         // unlabeled `this` inside it refers to the object itself, NOT an outer extension function!
         if d.kind.is_type() {
             break;
+        }
+        enclosing = d.parent_idx;
+    }
+    None
+}
+
+/// Extension receiver captured by a local/anonymous object expression (or an `inner` class)
+/// declared inside `enclosing`. Unlike [`enclosing_extension_receiver`], this deliberately walks
+/// past those boundaries: the object body can still reach the outer receiver, but only *after*
+/// its own members (`object : Query<T> { ... executeQuery(...) }` inside `fun SqlDriver.f()`).
+/// Returns `None` when no such boundary was crossed, so the ordinary dispatch path stays in
+/// charge, and when a non-inner named type blocks the walk.
+fn enclosing_captured_extension_receiver(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    mut enclosing: Option<u32>,
+) -> Option<String> {
+    let file = idx.file(file_id);
+    let mut crossed = false;
+    while let Some(didx) = enclosing {
+        let d = &file.summary.decls[didx as usize];
+        if let Some(ref rt) = d.receiver_type {
+            return crossed.then(|| rt.clone());
+        }
+        if d.kind.is_type() {
+            let is_local = d
+                .parent_idx
+                .is_none_or(|pidx| !file.summary.decls[pidx as usize].kind.is_type());
+            if !d.modifiers.is_inner && !is_local {
+                return None;
+            }
+            crossed = true;
         }
         enclosing = d.parent_idx;
     }
@@ -12896,6 +13106,99 @@ mod tests {
             .nth(nth)?
             .clone();
         resolve_occurrence(idx, fid, &occ)
+    }
+
+    /// #485: a binary generic lambda receiver (`TurbineTestContext<T>`) leaves `T` unbound.
+    /// Extension filtering must treat that bare parameter as unknown, otherwise the extension
+    /// that declares the next lambda receiver (`Query<T>.assert { QueryAssert.() -> Unit }`)
+    /// is rejected and every member of `QueryAssert` is lost.
+    #[test]
+    fn unbound_generic_lambda_receiver_keeps_extension_lambda_scope() {
+        let src = r#"package p
+
+class Ctx { fun hasRow() {} }
+class Query<T>
+fun <T> Query<T>.assert(block: Ctx.() -> Unit) {}
+class TurbineTestContext<T> { fun awaitItem(): T = TODO() }
+class Flow<T>
+fun <T> Flow<T>.test(block: TurbineTestContext<T>.() -> Unit) {}
+fun makeFlow(): Flow<Query<Int>> = TODO()
+fun main() {
+    makeFlow().test {
+        awaitItem().assert {
+            hasRow()
+        }
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ(&idx, fid, "hasRow", OccKind::Call) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "hasRow")
+            }
+            other => panic!("expected Ctx.hasRow, got {other:?}"),
+        }
+    }
+
+    /// #485: a local/anonymous object expression captures the extension receiver of the function
+    /// it is declared in. Stopping the receiver walk at that boundary lost every unqualified
+    /// member call in the object body (`executeQuery(...)` inside `fun SqlDriver.f()`).
+    #[test]
+    fn anonymous_object_body_keeps_enclosing_extension_receiver() {
+        let src = r#"package p
+
+class Driver { fun executeQuery(x: Int) {} }
+
+fun Driver.run() {
+    val o = object {
+        fun probe() {
+            executeQuery(1)
+        }
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "executeQuery", OccKind::Call) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "executeQuery")
+            }
+            other => panic!("expected Driver.executeQuery, got {other:?}"),
+        }
+    }
+
+    /// #485: explicit call-site type arguments bind the trailing-lambda receiver's type
+    /// parameters (`check<TxImpl> { afterRollback() }` where `block: T.() -> Unit`).
+    #[test]
+    fn explicit_call_type_args_bind_lambda_receiver() {
+        let src = r#"package p
+
+interface Tx { fun afterRollback() {} }
+class TxImpl : Tx
+
+inline fun <T> check(block: T.() -> Unit) {}
+
+fun probe() {
+    check<TxImpl> {
+        afterRollback()
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        match resolve_first_occ_strict(&idx, fid, "afterRollback", OccKind::Call) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "afterRollback")
+            }
+            other => panic!("expected Tx.afterRollback, got {other:?}"),
+        }
     }
 
     /// #313: a `val` initialized with an `object : Super { ... }` literal has the anonymous
