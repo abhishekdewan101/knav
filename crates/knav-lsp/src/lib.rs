@@ -12,13 +12,13 @@ use knav_resolve::{
     collect_semantic_tokens, complete_at, find_android_xml_references, find_implementations,
     find_references, format_decl_signature_for_lang, hover_at, inlay_hints, inlay_hints_with_source,
     plan_android_resource_rename, plan_rename, resolve_android_xml_at, resolve_at,
-    resolve_type_definition, safe_delete_action, safe_delete_title, signature_help_at,
-    type_hierarchy_subtypes, type_hierarchy_supertypes, CodeActionEdit, CompletionKind,
-    ResolvedTarget, SemanticTokenSpan, SuggestionKind, SEMANTIC_TOKEN_MODIFIERS,
-    SEMANTIC_TOKEN_TYPES,
+    resolve_at_with_mode, resolve_occurrence_with_mode, resolve_type_definition, safe_delete_action,
+    safe_delete_title, signature_help_at, type_hierarchy_subtypes, type_hierarchy_supertypes,
+    CodeActionEdit, CompletionKind, ResolveMode, ResolvedTarget, SemanticTokenSpan, SuggestionKind,
+    SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
 };
 use knav_resolve::semantic_tokens::collect_semantic_tokens_in_range;
-use knav_syntax::{DeclKind, SourceLanguage, TextSpan};
+use knav_syntax::{DeclKind, IdentOccurrence, OccKind, SourceLanguage, TextSpan};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -446,6 +446,7 @@ impl LspEngine {
             references_provider: Some(OneOf::Left(true)),
             hover_provider: Some(HoverProviderCapability::Simple(true)),
             document_symbol_provider: Some(OneOf::Left(true)),
+            document_highlight_provider: Some(OneOf::Left(true)),
             workspace_symbol_provider: Some(OneOf::Left(true)),
             rename_provider: Some(OneOf::Right(RenameOptions {
                 prepare_provider: Some(true),
@@ -1351,6 +1352,88 @@ impl LspEngine {
             locs.push(Location { uri, range });
         }
         Some(locs)
+    }
+
+    /// `textDocument/documentHighlight`: every occurrence of the symbol under the cursor in
+    /// the same file, with LSP read/write/text kinds (#506). Strict resolution only - a wrong
+    /// highlight is worse than none - and an empty array (never an error) when the cursor is
+    /// not on a resolvable symbol.
+    pub fn handle_document_highlight(
+        &mut self,
+        params: DocumentHighlightParams,
+    ) -> Vec<DocumentHighlight> {
+        let position = params.text_document_position_params;
+        let uri = &position.text_document.uri;
+        let Some(fid) = self
+            .resolve_file_id(uri)
+            .or_else(|| self.sync_non_file_document(uri))
+        else {
+            return Vec::new();
+        };
+        let (line, col) = self.lsp_pos_to_utf8(fid, position.position);
+        self.document_highlights(fid, line, col)
+    }
+
+    fn document_highlights(&self, fid: FileId, line: u32, col: u32) -> Vec<DocumentHighlight> {
+        let Some(file) = self.index.get_file(fid) else {
+            return Vec::new();
+        };
+        let Some(target) = resolve_at_with_mode(
+            &self.index,
+            fid,
+            line,
+            col,
+            ResolveMode::Strict,
+        ) else {
+            return Vec::new();
+        };
+
+        // Source text is only needed to recognize assignment-target writes, so it is read at
+        // most once and only when such an occurrence is actually highlighted.
+        let mut text: Option<Option<std::borrow::Cow<'_, str>>> = None;
+        let mut seen: FxHashSet<(u32, u32)> = FxHashSet::default();
+        let mut out = Vec::new();
+        for occ in &file.summary.occurrences {
+            if !seen.insert((occ.span.start_byte, occ.span.end_byte)) {
+                continue;
+            }
+            let Some(resolved) =
+                resolve_occurrence_with_mode(&self.index, fid, occ, ResolveMode::Strict)
+            else {
+                continue;
+            };
+            if !same_highlight_target(&target, &resolved) {
+                continue;
+            }
+            let kind = match occ.kind {
+                OccKind::DeclName => DocumentHighlightKind::WRITE,
+                OccKind::ImportRef | OccKind::TypeRef | OccKind::SupertypeRef => {
+                    DocumentHighlightKind::TEXT
+                }
+                _ => {
+                    let text = text.get_or_insert_with(|| self.index.file_text(fid));
+                    match text.as_deref() {
+                        Some(text) if occurrence_is_write(text, occ) => {
+                            DocumentHighlightKind::WRITE
+                        }
+                        _ => DocumentHighlightKind::READ,
+                    }
+                }
+            };
+            out.push(DocumentHighlight {
+                range: self.span_to_lsp_range(fid, occ.span),
+                kind: Some(kind),
+            });
+        }
+        out.sort_by_key(|h| {
+            (
+                h.range.start.line,
+                h.range.start.character,
+                h.range.end.line,
+                h.range.end.character,
+            )
+        });
+        out
     }
 
     pub fn handle_hover(&mut self, params: HoverParams) -> Option<Hover> {
@@ -3048,6 +3131,10 @@ fn dispatch_request_inner(engine: &mut LspEngine, req: Request, token: &CancelTo
             let p = parse_or_err!(DocumentSymbolParams);
             ok_resp(id, engine.handle_document_symbol_with_cancel(p, Some(token)))
         }
+        "textDocument/documentHighlight" => {
+            let p = parse_or_err!(DocumentHighlightParams);
+            ok_resp(id, engine.handle_document_highlight(p))
+        }
         "workspace/symbol" => {
             let p = parse_or_err!(WorkspaceSymbolParams);
             ok_resp(id, engine.handle_workspace_symbol_with_cancel(p, Some(token)))
@@ -3138,6 +3225,88 @@ fn ok_resp<T: Serialize>(id: RequestId, val: T) -> Response {
 /// `RequestFailed` (-32803), not an `InvalidRequest` (-32600) (#391).
 fn err_resp(id: RequestId, msg: String) -> Response {
     Response::new_err(id, ErrorCode::RequestFailed as i32, msg)
+}
+
+/// Same symbol identity for document highlights: prefer the existing `TargetIdentity`,
+/// but keep `LocalVar` bound to its binding index and `NamedParam` bound to its parameter
+/// (`identity()` deliberately returns `None` for named params).
+fn same_highlight_target(a: &ResolvedTarget, b: &ResolvedTarget) -> bool {
+    match (a, b) {
+        (
+            ResolvedTarget::LocalVar {
+                file: af,
+                binding_idx: ab,
+                ..
+            },
+            ResolvedTarget::LocalVar {
+                file: bf,
+                binding_idx: bb,
+                ..
+            },
+        ) => af == bf && ab == bb,
+        (
+            ResolvedTarget::NamedParam {
+                decl: ad,
+                param_name: an,
+                ..
+            },
+            ResolvedTarget::NamedParam {
+                decl: bd,
+                param_name: bn,
+                ..
+            },
+        ) => ad == bd && an == bn,
+        // A parameter declaration resolves as `LocalVar` while a named argument at a call
+        // site resolves as `NamedParam`; both carry the same declaration span, so unify them.
+        _ => match (param_decl_span(a), param_decl_span(b)) {
+            (Some(a), Some(b)) if a == b => true,
+            _ => match (a.identity(), b.identity()) {
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            },
+        },
+    }
+}
+
+/// Declaration span of a parameter-like target (`LocalVar` declarations and `NamedParam`).
+fn param_decl_span(target: &ResolvedTarget) -> Option<(FileId, TextSpan)> {
+    match target {
+        ResolvedTarget::LocalVar { file, span, .. } => Some((*file, *span)),
+        ResolvedTarget::NamedParam { decl, span, .. } => Some((decl.file, *span)),
+        _ => None,
+    }
+}
+
+/// True when `occ` is the LHS of a plain/compound assignment or an increment/decrement.
+/// Mirrors the write classification used by reference search, kept local to the LSP layer.
+fn occurrence_is_write(text: &str, occ: &IdentOccurrence) -> bool {
+    if !matches!(
+        occ.kind,
+        OccKind::MemberAccess | OccKind::SimpleRef | OccKind::Call | OccKind::MemberCall
+    ) {
+        return false;
+    }
+    let start = occ.span.start_byte as usize;
+    let end = occ.span.end_byte as usize;
+    if start > end || end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end)
+    {
+        return false;
+    }
+    if start >= 2
+        && text.is_char_boundary(start - 2)
+        && matches!(&text[start - 2..start], "++" | "--")
+    {
+        return true;
+    }
+    let rest = text[end..].trim_start();
+    if rest.starts_with("==") || rest.starts_with("=>") {
+        return false;
+    }
+    if rest.starts_with('=') {
+        return true;
+    }
+    const COMPOUND: [&str; 9] = ["+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++"];
+    COMPOUND.iter().any(|op| rest.starts_with(op)) || rest.starts_with("--")
 }
 
 /// Convert UTF-8 `knav` code-action edits into one LSP `WorkspaceEdit` for `uri`.

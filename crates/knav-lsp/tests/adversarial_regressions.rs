@@ -483,6 +483,11 @@ fun Screen(vm: VM, uc: UseCase, pairs: Map<String, UiState>) {
 fn h2_protocol_compliance_did_close_and_keyword_rejection() {
     let caps = LspEngine::server_capabilities_json();
     assert_eq!(caps["typeHierarchyProvider"], serde_json::Value::Bool(true));
+    assert_eq!(
+        caps["documentHighlightProvider"],
+        serde_json::Value::Bool(true),
+        "documentHighlight must be advertised (#506)"
+    );
 
     let tmp = tempdir().unwrap();
     let root = tmp.path();
@@ -530,6 +535,26 @@ fn h2_protocol_compliance_did_close_and_keyword_rejection() {
     assert_eq!(
         unk_resp.response_result.unwrap_err().code,
         ErrorCode::MethodNotFound as i32
+    );
+
+    // documentHighlight is dispatched, and a cursor off any symbol answers an empty array
+    // (never an error) (#506).
+    let canon_k = std::fs::canonicalize(kt.join("K.kt")).unwrap();
+    let hl_resp = dispatch_request(
+        &mut engine,
+        Request {
+            id: RequestId::from(889),
+            method: "textDocument/documentHighlight".to_string(),
+            params: serde_json::json!({
+                "textDocument": { "uri": path_to_uri(&canon_k).unwrap() },
+                "position": { "line": 1, "character": 0 }
+            }),
+        },
+    );
+    assert_eq!(hl_resp.id, RequestId::from(889));
+    assert_eq!(
+        hl_resp.response_result.unwrap(),
+        serde_json::Value::Array(Vec::new())
     );
 
     // Unsaved ghost edit is discarded on didClose

@@ -976,3 +976,140 @@ fn in_flight_request_aborts_on_cancel_at_loop_boundary() {
     drop(client);
     handle.join().unwrap().expect("clean shutdown");
 }
+
+/// UTF-16 `Position` of the `nth` occurrence of `needle` in `text`.
+fn position_of(text: &str, needle: &str, nth: usize) -> Position {
+    let mut from = 0;
+    let mut seen = 0;
+    loop {
+        let at = text[from..].find(needle).expect("needle not found") + from;
+        if seen == nth {
+            let before = &text[..at];
+            let line = before.matches('\n').count() as u32;
+            let line_start = before.rfind('\n').map(|p| p + 1).unwrap_or(0);
+            let character = before[line_start..].encode_utf16().count() as u32;
+            return Position::new(line, character);
+        }
+        seen += 1;
+        from = at + needle.len();
+    }
+}
+
+fn document_highlights_at(
+    engine: &mut LspEngine,
+    uri: &Uri,
+    position: Position,
+) -> Vec<DocumentHighlight> {
+    engine.handle_document_highlight(DocumentHighlightParams {
+        text_document_position_params: TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            position,
+        },
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    })
+}
+
+/// #506: documentHighlight returns the declaration and every same-file use of a local, a
+/// property and a function with LSP kinds, never a same-named symbol from another scope.
+#[test]
+fn document_highlight_kinds_and_scope() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let app = root.join("app");
+    std::fs::create_dir_all(app.join("src/main/kotlin/com/app")).unwrap();
+    std::fs::write(app.join("build.gradle.kts"), r#"android { namespace = "com.app" }"#).unwrap();
+
+    let src = r#"package com.app
+
+class Counter {
+    var count: Int = 0
+
+    fun increment() {
+        count = count + 1
+    }
+}
+
+class Other {
+    var count: Int = 0
+}
+
+fun main() {
+    val total = 0
+    println("café $total")
+    val nested = run {
+        val total = 5
+        total
+    }
+    val c = Counter()
+    c.increment()
+}
+"#;
+    let path = app.join("src/main/kotlin/com/app/Highlight.kt");
+    std::fs::write(&path, src).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&std::fs::canonicalize(&path).unwrap()).unwrap();
+
+    // Property: declaration is a Write, assignment LHS a Write, RHS a Read, and the
+    // same-named `Other.count` is not part of the result.
+    let count = document_highlights_at(
+        &mut engine,
+        &uri,
+        position_of(src, "count: Int", 0),
+    );
+    assert_eq!(count.len(), 3, "count highlights: {count:?}");
+    assert_eq!(
+        count
+            .iter()
+            .map(|h| (h.range.start.line, h.kind.unwrap()))
+            .collect::<Vec<_>>(),
+        vec![
+            (3, DocumentHighlightKind::WRITE),
+            (6, DocumentHighlightKind::WRITE),
+            (6, DocumentHighlightKind::READ),
+        ],
+        "count kinds: {count:?}"
+    );
+    assert!(
+        count.iter().all(|h| h.range.start.line != 11),
+        "Other.count must not be highlighted: {count:?}"
+    );
+
+    // Local: declaration + read, but not the shadowing `total` in the nested scope.
+    let total = document_highlights_at(
+        &mut engine,
+        &uri,
+        position_of(src, "total = 0", 0),
+    );
+    assert_eq!(total.len(), 2, "total highlights: {total:?}");
+    assert_eq!(total[0].kind, Some(DocumentHighlightKind::WRITE));
+    assert_eq!(total[0].range.start.line, 15);
+    assert_eq!(total[1].kind, Some(DocumentHighlightKind::READ));
+    let dollar = position_of(src, "$total", 0);
+    assert_eq!(
+        total[1].range.start,
+        Position::new(dollar.line, dollar.character + 1),
+        "non-ASCII prefix must still map to the right UTF-16 column"
+    );
+
+    // Function: declaration Write + call Read.
+    let increment = document_highlights_at(&mut engine, &uri, position_of(src, "increment", 1));
+    assert_eq!(increment.len(), 2, "increment highlights: {increment:?}");
+    assert_eq!(increment[0].kind, Some(DocumentHighlightKind::WRITE));
+    assert_eq!(increment[0].range.start.line, 5);
+    assert_eq!(increment[1].kind, Some(DocumentHighlightKind::READ));
+    assert_eq!(increment[1].range.start.line, 22);
+
+    // Cursor not on a resolvable symbol: an empty array, never an error.
+    assert!(document_highlights_at(&mut engine, &uri, Position::new(0, 0)).is_empty());
+}
