@@ -123,6 +123,9 @@ type SpanRangeCache = FxHashMap<SpanRangeKey, Option<utf16::LineIndex>>;
 pub struct LspEngine {
     pub index: WorkspaceIndex,
     non_file_documents: HashMap<Uri, NonFileDocument>,
+    /// Reverse of the transient index path for a non-file buffer: responses must address
+    /// the client's `untitled:` URI, never the materialized file under `.knav/cache` (#467).
+    transient_uris: HashMap<PathBuf, Uri>,
     /// Last applied `textDocument/didChange` version per open document. A duplicate or
     /// out-of-order notification is dropped instead of being applied to a newer buffer (#424).
     document_versions: HashMap<Uri, i32>,
@@ -140,6 +143,7 @@ impl LspEngine {
         Ok(Self {
             index,
             non_file_documents: HashMap::new(),
+            transient_uris: HashMap::new(),
             document_versions: HashMap::new(),
             client_capabilities: ClientCapabilities::default(),
             resource_roots: None,
@@ -159,6 +163,7 @@ impl LspEngine {
         Ok(Self {
             index,
             non_file_documents: HashMap::new(),
+            transient_uris: HashMap::new(),
             document_versions: HashMap::new(),
             client_capabilities: ClientCapabilities::default(),
             resource_roots: None,
@@ -175,6 +180,7 @@ impl LspEngine {
         Self {
             index,
             non_file_documents: HashMap::new(),
+            transient_uris: HashMap::new(),
             document_versions: HashMap::new(),
             client_capabilities: ClientCapabilities::default(),
             resource_roots: None,
@@ -728,6 +734,9 @@ impl LspEngine {
             // Drop the transient external file backing this buffer, if a request materialized it.
             if let Some(path) = self.transient_path(&params.text_document.uri, &doc.language_id) {
                 self.index.remove_file(&path);
+                self.transient_uris.remove(&path);
+                self.transient_uris
+                    .remove(&knav_index::canonicalize_best_effort(&path));
             }
         }
     }
@@ -764,7 +773,24 @@ impl LspEngine {
             let doc = self.non_file_documents.get(uri)?;
             (self.transient_path(uri, &doc.language_id)?, doc.text.clone())
         };
+        // Remember the reverse mapping before indexing: any response that points at the
+        // materialized file must be rewritten to the client's URI (#467).
+        self.transient_uris
+            .insert(knav_index::canonicalize_best_effort(&path), uri.clone());
         self.index.update_file(&path, &text)
+    }
+
+    /// URI for a path in a client response. Transient buffer files are mapped back to the
+    /// `untitled:` URI the client knows; everything else is a normal file URI.
+    fn path_uri(&self, path: &Path) -> Option<Uri> {
+        if let Some(uri) = self.transient_uris.get(path) {
+            return Some(uri.clone());
+        }
+        let canon = knav_index::canonicalize_best_effort(path);
+        if let Some(uri) = self.transient_uris.get(&canon) {
+            return Some(uri.clone());
+        }
+        path_to_uri(path)
     }
 
     pub fn handle_watched_files(&mut self, params: DidChangeWatchedFilesParams) {
@@ -1118,7 +1144,7 @@ impl LspEngine {
             .into_iter()
             .filter_map(|r| {
                 Some(Location {
-                    uri: path_to_uri(&r.path)?,
+                    uri: self.path_uri(&r.path)?,
                     range: match r.file_id {
                         Some(fid) => self.span_to_lsp_range_cached(fid, r.span, &mut cache),
                         None => self.span_to_lsp_range_path_cached(&r.path, r.span, &mut cache),
@@ -1140,10 +1166,7 @@ impl LspEngine {
             let (line, col) = self.lsp_pos_to_utf8(fid, position);
             let info = hover_at(&self.index, fid, line, col)?;
             return Some(Hover {
-                contents: HoverContents::Markup(MarkupContent {
-                    kind: hover_kind,
-                    value: info.markdown,
-                }),
+                contents: HoverContents::Markup(markup_content(hover_kind, info.markdown)),
                 range: info.span.map(|s| self.span_to_lsp_range(fid, s)),
             });
         }
@@ -1177,10 +1200,7 @@ impl LspEngine {
             ));
         }
         Some(Hover {
-            contents: HoverContents::Markup(MarkupContent {
-                kind: hover_kind,
-                value,
-            }),
+            contents: HoverContents::Markup(markup_content(hover_kind, value)),
             range: None,
         })
     }
@@ -1243,7 +1263,7 @@ impl LspEngine {
                     tags: deprecated_tags(d.modifiers.is_deprecated),
                     deprecated: deprecated_flag(d.modifiers.is_deprecated),
                     location: Location {
-                        uri: path_to_uri(&f.path)?,
+                        uri: self.path_uri(&f.path)?,
                         range: self.span_to_lsp_range_cached(did.file, d.name_span, &mut cache),
                     },
                     container_name,
@@ -1314,7 +1334,7 @@ impl LspEngine {
         let mut file_renames: Vec<RenameFile> = Vec::new();
         for e in edits {
             if let Some((from, to)) = e.file_rename {
-                if let (Some(old_uri), Some(new_uri)) = (path_to_uri(&from), path_to_uri(&to)) {
+                if let (Some(old_uri), Some(new_uri)) = (self.path_uri(&from), self.path_uri(&to)) {
                     file_renames.push(RenameFile {
                         old_uri,
                         new_uri,
@@ -1324,7 +1344,7 @@ impl LspEngine {
                 }
                 continue;
             }
-            if let Some(uri) = path_to_uri(&e.path) {
+            if let Some(uri) = self.path_uri(&e.path) {
                 let range = self.span_to_lsp_range_path_cached(&e.path, e.span, &mut cache);
                 changes.entry(uri).or_default().push(TextEdit {
                     range,
@@ -1581,12 +1601,9 @@ impl LspEngine {
                     .collect();
                 SignatureInformation {
                     label: sig.label,
-                    documentation: sig.documentation.map(|d| {
-                        Documentation::MarkupContent(MarkupContent {
-                            kind: doc_kind.clone(),
-                            value: d,
-                        })
-                    }),
+                    documentation: sig
+                        .documentation
+                        .map(|d| Documentation::MarkupContent(markup_content(doc_kind.clone(), d))),
                     parameters: Some(params),
                     active_parameter: sig.active_parameter,
                 }
@@ -1871,20 +1888,20 @@ impl LspEngine {
             )),
             ResolvedTarget::LocalVar { file, span, .. } => Some(GotoDefinitionResponse::Scalar(
                 Location {
-                    uri: path_to_uri(&self.index.get_file(file)?.path)?,
+                    uri: self.path_uri(&self.index.get_file(file)?.path)?,
                     range: self.span_to_lsp_range_cached(file, span, cache),
                 },
             )),
             ResolvedTarget::NamedParam { decl, span, .. } => {
                 Some(GotoDefinitionResponse::Scalar(Location {
-                    uri: path_to_uri(&self.index.get_file(decl.file)?.path)?,
+                    uri: self.path_uri(&self.index.get_file(decl.file)?.path)?,
                     range: self.span_to_lsp_range_cached(decl.file, span, cache),
                 }))
             }
             ResolvedTarget::AndroidNamespace { .. } => None,
             ResolvedTarget::TypeParam { decl, span, .. } => {
                 Some(GotoDefinitionResponse::Scalar(Location {
-                    uri: path_to_uri(&self.index.get_file(decl.file)?.path)?,
+                    uri: self.path_uri(&self.index.get_file(decl.file)?.path)?,
                     range: self.span_to_lsp_range_cached(decl.file, span, cache),
                 }))
             }
@@ -1910,7 +1927,7 @@ impl LspEngine {
                             .unwrap_or(e.col);
                         let pos = Position::new(e.line, col);
                         Some(Location {
-                            uri: path_to_uri(&e.file)?,
+                            uri: self.path_uri(&e.file)?,
                             range: Range::new(pos, pos),
                         })
                     })
@@ -1927,7 +1944,7 @@ impl LspEngine {
                 let f = self.index.get_file(file)?;
                 let pos = Position::new(0, 0);
                 Some(GotoDefinitionResponse::Scalar(Location {
-                    uri: path_to_uri(&f.path)?,
+                    uri: self.path_uri(&f.path)?,
                     range: Range::new(pos, pos),
                 }))
             }
@@ -1945,7 +1962,7 @@ impl LspEngine {
                 )?;
                 let pos = Position::new(line, 0);
                 Some(GotoDefinitionResponse::Scalar(Location {
-                    uri: path_to_uri(&path)?,
+                    uri: self.path_uri(&path)?,
                     range: Range::new(pos, pos),
                 }))
             }
@@ -1956,7 +1973,7 @@ impl LspEngine {
         let f = self.index.get_file(did.file)?;
         let d = self.index.get_decl(did)?;
         Some(Location {
-            uri: path_to_uri(&f.path)?,
+            uri: self.path_uri(&f.path)?,
             range: self.span_to_lsp_range_cached(did.file, d.name_span, cache),
         })
     }
@@ -1978,7 +1995,7 @@ impl LspEngine {
             kind: decl_kind_to_lsp(d.kind),
             tags: deprecated_tags(d.modifiers.is_deprecated),
             detail: mod_path,
-            uri: path_to_uri(&f.path)?,
+            uri: self.path_uri(&f.path)?,
             range: self.span_to_lsp_range_cached(did.file, d.full_span, cache),
             selection_range: self.span_to_lsp_range_cached(did.file, d.name_span, cache),
             data: serde_json::to_value(HierarchyData {
@@ -2002,7 +2019,7 @@ impl LspEngine {
             kind: decl_kind_to_lsp(d.kind),
             tags: d.modifiers.is_deprecated.then_some(SymbolTag::DEPRECATED),
             detail: Some(d.fqn.clone()),
-            uri: path_to_uri(&f.path)?,
+            uri: self.path_uri(&f.path)?,
             range: self.span_to_lsp_range_cached(did.file, d.full_span, cache),
             selection_range: self.span_to_lsp_range_cached(did.file, d.name_span, cache),
             data: serde_json::to_value(HierarchyData {
@@ -2313,6 +2330,118 @@ fn preferred_markup_kind(formats: Option<&Vec<MarkupKind>>) -> MarkupKind {
     }
 }
 
+/// Build markup content in the negotiated format. The engine always produces Markdown,
+/// so a plaintext-only client gets the Markdown markers stripped instead of literal
+/// `**`, backticks and fences (#467).
+fn markup_content(kind: MarkupKind, markdown: String) -> MarkupContent {
+    let value = if kind == MarkupKind::Markdown {
+        markdown
+    } else {
+        markdown_to_plain_text(&markdown)
+    };
+    MarkupContent { kind, value }
+}
+
+/// Best-effort Markdown -> plain text conversion for clients that only accept
+/// `MarkupKind::PlainText`. Fenced code blocks keep their contents, inline code loses
+/// only the backticks, and emphasis/link syntax is removed.
+fn markdown_to_plain_text(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut in_fence = false;
+    for line in markdown.split_inclusive('\n') {
+        let (body, newline) = match line.strip_suffix('\n') {
+            Some(b) => (b.strip_suffix('\r').unwrap_or(b), "\n"),
+            None => (line, ""),
+        };
+        let trimmed = body.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            out.push_str(body);
+            out.push_str(newline);
+            continue;
+        }
+        if matches!(trimmed, "---" | "***" | "___") {
+            continue;
+        }
+        let mut content = body.trim_end().to_string();
+        let lead = content.trim_start();
+        let heading = lead.chars().take_while(|c| *c == '#').count();
+        if heading > 0 {
+            content = lead[heading..].trim_start().to_string();
+        } else if let Some(quote) = lead.strip_prefix("> ") {
+            content = quote.to_string();
+        }
+        out.push_str(&strip_inline_markdown(&content));
+        out.push_str(newline);
+    }
+    out.trim_end().to_string()
+}
+
+fn strip_inline_markdown(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    let mut in_code = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '`' {
+            in_code = !in_code;
+            i += 1;
+            continue;
+        }
+        if in_code {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if c == '\\' && i + 1 < chars.len() {
+            out.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
+        if c == '*' {
+            while i < chars.len() && chars[i] == '*' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '_' {
+            // Keep underscores inside identifiers (`snake_case`), drop emphasis markers.
+            let prev_word = out.chars().last().is_some_and(|p| p.is_alphanumeric());
+            let next_word = chars.get(i + 1).is_some_and(|n| n.is_alphanumeric());
+            if prev_word && next_word {
+                out.push(c);
+                i += 1;
+                continue;
+            }
+            while i < chars.len() && chars[i] == '_' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '[' {
+            // `[text](url)` -> `text`
+            if let Some(close) = chars[i + 1..].iter().position(|&c| c == ']') {
+                let text_end = i + 1 + close;
+                if chars.get(text_end + 1) == Some(&'(') {
+                    if let Some(paren) = chars[text_end + 2..].iter().position(|&c| c == ')') {
+                        let text: String = chars[i + 1..text_end].iter().collect();
+                        out.push_str(&strip_inline_markdown(&text));
+                        i = text_end + 2 + paren + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 /// All workspace roots advertised by the client, in order (#420). Never silently keeps
 /// only the first folder.
 #[allow(deprecated)]
@@ -2534,12 +2663,9 @@ fn completion_items(
             } else {
                 (c.insert_text, Some(InsertTextFormat::PLAIN_TEXT))
             };
-            let documentation = c.documentation.map(|doc| {
-                Documentation::MarkupContent(MarkupContent {
-                    kind: doc_kind.clone(),
-                    value: doc,
-                })
-            });
+            let documentation = c
+                .documentation
+                .map(|doc| Documentation::MarkupContent(markup_content(doc_kind.clone(), doc)));
             let tags = if c.is_deprecated {
                 Some(vec![CompletionItemTag::DEPRECATED])
             } else {

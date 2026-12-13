@@ -28,13 +28,32 @@ pub fn path_to_uri(path: &Path) -> Option<Uri> {
 
 pub fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
     let s = uri.as_str();
-    let rest = s.strip_prefix("file://")?;
+    // `file:/path` (no authority) and `file:///path` are both valid file URIs.
+    let rest = s.strip_prefix("file:")?;
     // Strip optional query / fragment
     let rest = rest.split(&['?', '#'][..]).next().unwrap_or(rest);
-    // Handle `file://localhost/path` authority
-    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-    let decoded = percent_decode(rest);
-    // Handle Windows drive letter `/C:/...` -> `C:/...`
+    // Split the authority from the path. The authority ends at the first `/`.
+    let (authority, path) = match rest.strip_prefix("//") {
+        Some(after) => match after.find('/') {
+            Some(i) => (&after[..i], &after[i..]),
+            None => (after, ""),
+        },
+        None => ("", rest),
+    };
+    let authority = percent_decode(authority);
+    let path = percent_decode(path);
+    let mut decoded = Vec::with_capacity(authority.len() + path.len() + 2);
+    if authority.is_empty() || authority.eq_ignore_ascii_case(b"localhost") {
+        decoded.extend_from_slice(&path);
+    } else {
+        // A non-local authority is a UNC share, not a relative path segment.
+        decoded.extend_from_slice(b"//");
+        decoded.extend_from_slice(&authority);
+        decoded.extend_from_slice(&path);
+    }
+    // Handle Windows drive letter `/C:/...` -> `C:/...` (only on Windows: on Unix
+    // `/C:/proj` is a legitimate absolute path).
+    #[cfg(windows)]
     let cleaned: &[u8] = if decoded.len() >= 3
         && decoded[0] == b'/'
         && decoded[1].is_ascii_alphabetic()
@@ -44,6 +63,8 @@ pub fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
     } else {
         &decoded
     };
+    #[cfg(not(windows))]
+    let cleaned: &[u8] = &decoded;
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;
@@ -93,6 +114,47 @@ fn percent_decode(s: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn parse(s: &str) -> Uri {
+        Uri::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn file_uris_round_trip_authorities_and_drive_letters() {
+        // No authority (`file:/path` and the empty-authority form).
+        assert_eq!(uri_to_path(&parse("file:/tmp/a.kt")).unwrap(), PathBuf::from("/tmp/a.kt"));
+        assert_eq!(uri_to_path(&parse("file:///tmp/a.kt")).unwrap(), PathBuf::from("/tmp/a.kt"));
+        // `localhost` is local, but only as a complete authority.
+        assert_eq!(uri_to_path(&parse("file://localhost/tmp/a.kt")).unwrap(), PathBuf::from("/tmp/a.kt"));
+        assert_eq!(
+            uri_to_path(&parse("file://localhostfoo/tmp/a.kt")).unwrap(),
+            PathBuf::from("//localhostfoo/tmp/a.kt"),
+            "a `localhost` prefix must not be stripped without a delimiter"
+        );
+        // Non-local authorities stay UNC paths instead of becoming relative.
+        assert_eq!(
+            uri_to_path(&parse("file://server/share/A.kt")).unwrap(),
+            PathBuf::from("//server/share/A.kt")
+        );
+        // Query and fragment are not part of the path.
+        assert_eq!(
+            uri_to_path(&parse("file:///tmp/a.kt?q=1#frag")).unwrap(),
+            PathBuf::from("/tmp/a.kt")
+        );
+        // The drive-letter rewrite is Windows-only.
+        #[cfg(unix)]
+        assert_eq!(
+            uri_to_path(&parse("file:///C:/proj/A.kt")).unwrap(),
+            PathBuf::from("/C:/proj/A.kt")
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            uri_to_path(&parse("file:///C:/proj/A.kt")).unwrap(),
+            PathBuf::from("C:/proj/A.kt")
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn non_utf8_paths_round_trip() {

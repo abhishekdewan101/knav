@@ -12520,6 +12520,12 @@ fn non_resource_xml_buffer_overlay_drives_definition_and_hover() {
         "hover must reflect the buffer, not disk: {}",
         markup.value
     );
+    assert_eq!(markup.kind, MarkupKind::PlainText);
+    assert!(
+        !markup.value.contains('`') && !markup.value.contains("**"),
+        "plain-text hover must not contain Markdown markers: {}",
+        markup.value
+    );
 
     engine.handle_did_close(DidCloseTextDocumentParams {
         text_document: TextDocumentIdentifier { uri },
@@ -12672,11 +12678,11 @@ fn markup_kinds_follow_client_capabilities_with_plain_text_fallback() {
             work_done_progress_params: Default::default(),
         })
     };
-    let hover_kind = |hover: Hover| match hover.contents {
-        HoverContents::Markup(m) => m.kind,
+    let hover_markup = |hover: Hover| match hover.contents {
+        HoverContents::Markup(m) => m,
         other => panic!("expected markup hover, got {other:?}"),
     };
-    let signature_doc_kind = |engine: &mut LspEngine| {
+    let signature_doc = |engine: &mut LspEngine| {
         let (line, _) = pos_in(src, "add(1)", "add");
         let line_text = src.lines().nth(line as usize).unwrap();
         let col = line_text.find("add(").unwrap() as u32 + 4;
@@ -12693,13 +12699,13 @@ fn markup_kinds_follow_client_capabilities_with_plain_text_fallback() {
         help.signatures
             .into_iter()
             .find_map(|s| match s.documentation {
-                Some(Documentation::MarkupContent(m)) => Some(m.kind),
+                Some(Documentation::MarkupContent(m)) => Some(m),
                 _ => None,
             })
             .expect("add has KDoc documentation")
     };
 
-    let completion_doc_kind = |engine: &mut LspEngine| {
+    let completion_doc = |engine: &mut LspEngine| {
         let (line, _) = pos_in(src, "add(1)", "add");
         let line_text = src.lines().nth(line as usize).unwrap();
         let col = line_text.find("ad").unwrap() as u32 + 2;
@@ -12720,28 +12726,36 @@ fn markup_kinds_follow_client_capabilities_with_plain_text_fallback() {
         list.items
             .into_iter()
             .find_map(|i| match i.documentation {
-                Some(Documentation::MarkupContent(m)) => Some(m.kind),
+                Some(Documentation::MarkupContent(m)) => Some(m),
                 _ => None,
             })
             .expect("add completion has KDoc documentation")
     };
+    let assert_plain = |m: MarkupContent| {
+        assert_eq!(m.kind, MarkupKind::PlainText);
+        assert!(
+            !m.value.contains("```") && !m.value.contains('`') && !m.value.contains("**"),
+            "plain-text payload still contains Markdown markers: {}",
+            m.value
+        );
+    };
 
-    // No advertised format: fall back to plain text.
-    assert_eq!(hover_kind(hover_at_pos(&mut engine).unwrap()), MarkupKind::PlainText);
-    assert_eq!(completion_doc_kind(&mut engine), MarkupKind::PlainText);
-    assert_eq!(signature_doc_kind(&mut engine), MarkupKind::PlainText);
+    // No advertised format: fall back to plain text, with the Markdown markers stripped.
+    assert_plain(hover_markup(hover_at_pos(&mut engine).unwrap()));
+    assert_plain(completion_doc(&mut engine));
+    assert_plain(signature_doc(&mut engine));
 
     // Markdown advertised: markdown is used.
     engine.set_client_capabilities(markup_capabilities(MarkupKind::Markdown));
-    assert_eq!(hover_kind(hover_at_pos(&mut engine).unwrap()), MarkupKind::Markdown);
-    assert_eq!(completion_doc_kind(&mut engine), MarkupKind::Markdown);
-    assert_eq!(signature_doc_kind(&mut engine), MarkupKind::Markdown);
+    assert_eq!(hover_markup(hover_at_pos(&mut engine).unwrap()).kind, MarkupKind::Markdown);
+    assert_eq!(completion_doc(&mut engine).kind, MarkupKind::Markdown);
+    assert_eq!(signature_doc(&mut engine).kind, MarkupKind::Markdown);
 
     // Only plain text advertised: plain text wins over the markdown default.
     engine.set_client_capabilities(markup_capabilities(MarkupKind::PlainText));
-    assert_eq!(hover_kind(hover_at_pos(&mut engine).unwrap()), MarkupKind::PlainText);
-    assert_eq!(completion_doc_kind(&mut engine), MarkupKind::PlainText);
-    assert_eq!(signature_doc_kind(&mut engine), MarkupKind::PlainText);
+    assert_plain(hover_markup(hover_at_pos(&mut engine).unwrap()));
+    assert_plain(completion_doc(&mut engine));
+    assert_plain(signature_doc(&mut engine));
 }
 
 /// #402: untitled buffers already serve hover/completion/signature help; folding ranges and
@@ -13238,4 +13252,87 @@ fn issue_466_code_action_command_fallback_is_not_unexecutable() {
             .contains_key("executeCommandProvider"),
         "executeCommandProvider must not be advertised without a handler"
     );
+}
+
+/// #467(2): locations and edits for an `untitled:` buffer must use the client's URI, not
+/// the transient file the engine indexes under `.knav/cache/untitled`.
+#[test]
+fn issue_467_untitled_buffer_responses_use_client_uri() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/p")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let text = [
+        "package p",
+        "fun g() {",
+        "    val local = 1",
+        "    println(local)",
+        "}",
+    ]
+    .join("\n");
+    let pos_of = |line: &str, needle: &str| {
+        let line_idx = text.lines().position(|l| l == line).unwrap() as u32;
+        Position::new(line_idx, line.find(needle).unwrap() as u32)
+    };
+    let local_decl = pos_of("    val local = 1", "local");
+    let local_use = pos_of("    println(local)", "local");
+    let uri: Uri = "untitled:Untitled-467".parse().unwrap();
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "kotlin".to_string(),
+            version: 1,
+            text: text.clone(),
+        },
+    });
+    let tdpp = |pos: Position| TextDocumentPositionParams {
+        text_document: TextDocumentIdentifier { uri: uri.clone() },
+        position: pos,
+    };
+    let definition = engine
+        .handle_definition(GotoDefinitionParams {
+            text_document_position_params: tdpp(local_use),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("definition inside an untitled buffer");
+    let locs = match definition {
+        GotoDefinitionResponse::Scalar(loc) => vec![loc],
+        GotoDefinitionResponse::Array(locs) => locs,
+        other => panic!("unexpected definition response: {other:?}"),
+    };
+    for loc in &locs {
+        assert_eq!(
+            loc.uri, uri,
+            "definition must point at the client's untitled URI, got {}",
+            loc.uri.as_str()
+        );
+    }
+    let references = engine
+        .handle_references(ReferenceParams {
+            text_document_position: tdpp(local_decl),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: ReferenceContext {
+                include_declaration: true,
+            },
+        })
+        .expect("references inside an untitled buffer");
+    for loc in &references {
+        assert_eq!(
+            loc.uri, uri,
+            "references must point at the client's untitled URI, got {}",
+            loc.uri.as_str()
+        );
+    }
 }
