@@ -3215,8 +3215,25 @@ impl WorkspaceIndex {
     }
 
     /// Install `id`'s module classpath for the binary lookups that follow (#490).
+    ///
+    /// Accessors run millions of times per reference query, so the common case (the module's
+    /// scope is already installed) must not build a [`JarScope`] or touch an `Arc` refcount.
+    /// The key is the pair of `Arc` addresses the scope would be built from: identical while
+    /// the module classpath is unchanged, different after any rebuild.
+    #[inline]
     fn enter_binary_scope(&self, id: FileId) {
-        knav_binary::set_jar_scope(self.jar_scope_for(id));
+        let Some(file) = self.files.get(id.0 as usize) else {
+            return;
+        };
+        let Some(jars) = self.module_jars.get(file.module_id.0 as usize) else {
+            knav_binary::set_jar_scope(None);
+            return;
+        };
+        let key = (
+            Arc::as_ptr(jars) as usize,
+            Arc::as_ptr(&self.build_script_jars) as usize,
+        );
+        knav_binary::set_jar_scope_if(key, || self.jar_scope_for(id));
     }
 
     /// Run `f` with `id`'s module classpath installed, restoring the previous scope afterwards.
@@ -5710,6 +5727,22 @@ mod tests {
             index.binary.lookup_fqn("com.example.Foo").map(|c| c.jar_id),
             Some(1),
             "with_binary_scope must restore the scope it found"
+        );
+
+        // The accessor fast path caches the installed scope by the identity of the module's
+        // `JarSet`s. Rebuilding the table behind the same `ModuleId` must invalidate that
+        // cache, or a stale classpath would silently decide the lookup.
+        index.file(app_file);
+        assert_eq!(
+            index.binary.lookup_fqn("com.example.Foo").map(|c| c.jar_id),
+            Some(0)
+        );
+        index.module_jars[0] = set(&[1]);
+        index.file(app_file);
+        assert_eq!(
+            index.binary.lookup_fqn("com.example.Foo").map(|c| c.jar_id),
+            Some(1),
+            "a rebuilt module classpath must replace the cached scope"
         );
     }
 

@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1271,6 +1271,11 @@ impl JarScope {
 
 thread_local! {
     static ACTIVE_JAR_SCOPE: RefCell<Option<JarScope>> = const { RefCell::new(None) };
+    /// Identity of the installed scope; `(0, 0)` means "unknown".
+    ///
+    /// [`set_jar_scope_if`] compares this *before* touching the scope, so the hot path is one
+    /// thread-local read and one comparison, with no `Arc` refcount traffic.
+    static ACTIVE_JAR_SCOPE_KEY: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
 }
 
 /// Install the classpath scope for subsequent [`BinaryIndex`] lookups on this thread.
@@ -1289,11 +1294,31 @@ pub fn set_jar_scope(scope: Option<JarScope>) {
         }
         *slot = scope;
     });
+    // An explicitly installed scope carries no module identity, so the next keyed install must
+    // recompute instead of trusting a stale key.
+    ACTIVE_JAR_SCOPE_KEY.with(|key| key.set((0, 0)));
+}
+
+/// Install `scope` for `key` unless the scope already installed on this thread has that key.
+///
+/// `key` identifies the *contents* of the scope: callers derive it from the stable addresses
+/// of the `Arc`s the scope is built from, so a rebuild that allocates new sets changes the key
+/// automatically. A repeated access in the same module then costs one thread-local read and
+/// one comparison instead of two `Arc` clones, a `RefCell` borrow and two drops (#503).
+#[inline]
+pub fn set_jar_scope_if(key: (usize, usize), scope: impl FnOnce() -> Option<JarScope>) {
+    if key == (0, 0) || ACTIVE_JAR_SCOPE_KEY.with(|current| current.get()) == key {
+        return;
+    }
+    let scope = scope();
+    ACTIVE_JAR_SCOPE.with(|slot| *slot.borrow_mut() = scope);
+    ACTIVE_JAR_SCOPE_KEY.with(|current| current.set(key));
 }
 
 /// Remove any installed classpath scope (tests and single-shot lookups).
 pub fn clear_jar_scope() {
     ACTIVE_JAR_SCOPE.with(|slot| *slot.borrow_mut() = None);
+    ACTIVE_JAR_SCOPE_KEY.with(|key| key.set((0, 0)));
 }
 
 pub fn current_jar_scope() -> Option<JarScope> {
@@ -1308,20 +1333,26 @@ pub fn current_jar_scope() -> Option<JarScope> {
 #[must_use = "the scope is only installed while the guard is alive"]
 pub struct JarScopeGuard {
     previous: Option<JarScope>,
+    previous_key: (usize, usize),
 }
 
 impl Drop for JarScopeGuard {
     fn drop(&mut self) {
         let previous = self.previous.take();
         ACTIVE_JAR_SCOPE.with(|slot| *slot.borrow_mut() = previous);
+        ACTIVE_JAR_SCOPE_KEY.with(|key| key.set(self.previous_key));
     }
 }
 
 /// Install `scope` for the duration of the returned guard, restoring the previous scope on drop.
 pub fn scoped_jar_scope(scope: Option<JarScope>) -> JarScopeGuard {
     let previous = current_jar_scope();
+    let previous_key = ACTIVE_JAR_SCOPE_KEY.with(|key| key.get());
     set_jar_scope(scope);
-    JarScopeGuard { previous }
+    JarScopeGuard {
+        previous,
+        previous_key,
+    }
 }
 
 /// Run `f` with `scope` installed, restoring the previous scope afterwards.
@@ -8005,6 +8036,76 @@ mod tests {
             current_jar_scope().is_none(),
             "dropping the outer guard must restore the empty scope"
         );
+    }
+
+    /// #503 perf follow-up: a keyed install is skipped while the key is unchanged, and every
+    /// explicit install (or guard) invalidates the key so a stale scope is never trusted.
+    #[test]
+    fn keyed_jar_scope_install_skips_only_an_unchanged_scope() {
+        let scope = |ids: &[u32]| {
+            let mut set = JarSet::default();
+            for &id in ids {
+                set.insert(id);
+            }
+            JarScope {
+                preferred: Arc::new(set),
+                build_script_only: Arc::new(JarSet::default()),
+            }
+        };
+        let key_of = |scope: &JarScope| {
+            (
+                Arc::as_ptr(&scope.preferred) as usize,
+                Arc::as_ptr(&scope.build_script_only) as usize,
+            )
+        };
+        clear_jar_scope();
+        let a = scope(&[0]);
+        let key = key_of(&a);
+        let mut builds = 0;
+
+        set_jar_scope_if(key, || {
+            builds += 1;
+            Some(a.clone())
+        });
+        assert_eq!(builds, 1);
+        assert!(current_jar_scope().unwrap().preferred.contains(0));
+
+        // Same key: the closure must not run and the installed scope must survive.
+        set_jar_scope_if(key, || {
+            builds += 1;
+            None
+        });
+        assert_eq!(builds, 1, "an unchanged key must not rebuild the scope");
+        assert!(current_jar_scope().unwrap().preferred.contains(0));
+
+        // An explicit install has no key, so the next keyed install must recompute.
+        set_jar_scope(Some(scope(&[1])));
+        assert!(current_jar_scope().unwrap().preferred.contains(1));
+        set_jar_scope_if(key, || {
+            builds += 1;
+            Some(a.clone())
+        });
+        assert_eq!(builds, 2, "an explicit install must invalidate the key");
+        assert!(current_jar_scope().unwrap().preferred.contains(0));
+
+        // A guard restores the key it found on drop, not the key installed inside it.
+        let b = scope(&[2]);
+        let key_b = key_of(&b);
+        let guard = scoped_jar_scope(Some(scope(&[3])));
+        set_jar_scope_if(key_b, || {
+            builds += 1;
+            Some(b.clone())
+        });
+        assert_eq!(builds, 3, "the guard's explicit scope must block the outer key");
+        assert!(current_jar_scope().unwrap().preferred.contains(2));
+        drop(guard);
+        assert!(current_jar_scope().unwrap().preferred.contains(0));
+        set_jar_scope_if(key, || {
+            builds += 1;
+            None
+        });
+        assert_eq!(builds, 3, "dropping the guard must restore the outer key");
+        clear_jar_scope();
     }
 
     #[test]
