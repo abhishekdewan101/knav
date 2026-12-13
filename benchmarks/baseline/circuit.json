@@ -6,29 +6,29 @@
     "modules": 46,
     "files": 614,
     "decls": 6596,
-    "binary_classes": 48898,
+    "binary_classes": 51478,
     "android_resources": 101,
-    "cold_index_ms": 2544.83,
-    "warm_index_ms": 308.14,
-    "rss_mb": 491.41,
-    "cold_peak_rss_mb": 424.53,
-    "warm_rss_mb": 491.41,
-    "post_churn_rss_mb": 512.58,
-    "rss_delta_mb": 21.17,
+    "cold_index_ms": 2499.91,
+    "warm_index_ms": 258.66,
+    "rss_mb": 514.42,
+    "cold_peak_rss_mb": 481.45,
+    "warm_rss_mb": 514.42,
+    "post_churn_rss_mb": 536.88,
+    "rss_delta_mb": 22.45,
     "resolution": {
       "total_occurrences": 68028,
-      "resolved_total": 59796,
-      "resolution_pct": 87.9,
-      "workspace_hits": 27289,
+      "resolved_total": 59852,
+      "resolution_pct": 87.98,
+      "workspace_hits": 27347,
       "local_hits": 11247,
-      "binary_hits": 21184,
+      "binary_hits": 21182,
       "android_res_hits": 76,
       "type_refs_total": 11832,
       "type_refs_resolved": 11345,
       "calls_total": 10595,
-      "calls_resolved": 8190,
+      "calls_resolved": 8189,
       "member_refs_total": 14106,
-      "member_refs_resolved": 10742,
+      "member_refs_resolved": 10806,
       "top_unresolved": [
         [
           "onNodeWithTag",
@@ -91,10 +91,6 @@
           57
         ],
         [
-          "screen",
-          55
-        ],
-        [
           "assertDoesNotExist",
           54
         ],
@@ -109,6 +105,10 @@
         [
           "assertTextContains",
           46
+        ],
+        [
+          "assertWidthIsEqualTo",
+          46
         ]
       ],
       "buckets": {
@@ -119,13 +119,13 @@
         },
         "calls": {
           "total": 10401,
-          "resolved": 7996,
-          "pct": 76.88
+          "resolved": 7995,
+          "pct": 76.87
         },
         "members": {
           "total": 14104,
-          "resolved": 10740,
-          "pct": 76.15
+          "resolved": 10804,
+          "pct": 76.6
         },
         "named_args": {
           "total": 4403,
@@ -134,8 +134,8 @@
         },
         "refs": {
           "total": 9921,
-          "resolved": 9267,
-          "pct": 93.41
+          "resolved": 9260,
+          "pct": 93.34
         },
         "imports": {
           "total": 6754,
@@ -145,8 +145,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 85.46,
-        "bottleneck": 76.15,
+        "knav_score": 85.57,
+        "bottleneck": 76.6,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -163,13 +163,13 @@
         },
         "calls": {
           "total": 10391,
-          "resolved": 7983,
-          "pct": 76.83
+          "resolved": 7982,
+          "pct": 76.82
         },
         "members": {
           "total": 14104,
-          "resolved": 10224,
-          "pct": 72.49
+          "resolved": 10250,
+          "pct": 72.67
         },
         "named_args": {
           "total": 4403,
@@ -178,8 +178,8 @@
         },
         "refs": {
           "total": 9921,
-          "resolved": 9266,
-          "pct": 93.4
+          "resolved": 9259,
+          "pct": 93.33
         },
         "imports": {
           "total": 6754,
@@ -187,11 +187,11 @@
           "pct": 84.99
         }
       },
-      "strict_knav_score": 82.49,
-      "strict_bottleneck": 72.49,
+      "strict_knav_score": 82.53,
+      "strict_bottleneck": 72.67,
       "strict_bottleneck_bucket": "members",
-      "lenient_only_count": 908,
-      "lenient_strict_target_mismatch": 66,
+      "lenient_only_count": 946,
+      "lenient_strict_target_mismatch": 69,
       "dependency_unavailable": {
         "by_bucket": {
           "calls": 1759,
@@ -492,19 +492,19 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 177,
-      "top5_hits": 257,
+      "top1_hits": 182,
+      "top5_hits": 259,
       "any_hits": 289,
-      "top1_pct": 44.25,
-      "top5_pct": 64.25,
+      "top1_pct": 45.5,
+      "top5_pct": 64.75,
       "any_pct": 72.25,
-      "mrr": 0.531,
+      "mrr": 0.538,
       "latency": {
         "count": 400,
-        "p50_ms": 0.355,
-        "p95_ms": 0.658,
-        "p99_ms": 0.798,
-        "max_ms": 0.958
+        "p50_ms": 0.449,
+        "p95_ms": 0.854,
+        "p99_ms": 1.038,
+        "max_ms": 1.165
       },
       "sample_misses": [
         "MemberAccess:screen (prefix=scr)",
@@ -524,11 +524,11 @@
         "MemberCall:isEqualTo (prefix=isE)"
       ],
       "rank_histogram": [
-        177,
-        45,
-        8,
-        14,
-        13
+        182,
+        41,
+        10,
+        10,
+        16
       ],
       "sample_rank_misses": [
         "MemberAccess:ScreenB (prefix=Scr, rank=2)",
@@ -538,14 +538,14 @@
         "SimpleRef:originalFallbackSaver (prefix=ori, rank=2)",
         "Call:TestState (prefix=Tes, rank=3)",
         "SimpleRef:TAG_COUNT (prefix=TAG, rank=5)",
-        "Call:assertEquals (prefix=ass, rank=2)",
         "TypeRef:Navigator (prefix=Nav, rank=3)",
         "SimpleRef:TAG_COUNT (prefix=TAG, rank=4)",
         "SimpleRef:TAG_COUNT (prefix=TAG, rank=5)",
         "SimpleRef:TAG_COUNT (prefix=TAG, rank=5)",
         "TypeRef:CircuitContext (prefix=Cir, rank=2)",
         "TypeRef:Navigator (prefix=Nav, rank=2)",
-        "Call:slideOutHorizontally (prefix=sli, rank=2)"
+        "Call:slideOutHorizontally (prefix=sli, rank=2)",
+        "SimpleRef:Navigation (prefix=Nav, rank=2)"
       ],
       "zero_prefix_member": 5,
       "zero_prefix_member_queries": 82,
@@ -553,87 +553,87 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.049,
-      "p95_ms": 1.741,
-      "p99_ms": 4.264,
-      "max_ms": 4.889
+      "p50_ms": 0.046,
+      "p95_ms": 0.737,
+      "p99_ms": 4.514,
+      "max_ms": 6.11
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.24,
-      "p95_ms": 3.327,
-      "p99_ms": 5.116,
-      "max_ms": 6.206
+      "p50_ms": 0.278,
+      "p95_ms": 11.612,
+      "p99_ms": 23.042,
+      "max_ms": 31.405
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.033,
-      "p95_ms": 0.532,
-      "p99_ms": 1.36,
-      "max_ms": 4.867
+      "p95_ms": 0.252,
+      "p99_ms": 0.742,
+      "max_ms": 1.978
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.286,
-      "p95_ms": 0.488,
-      "p99_ms": 0.52,
-      "max_ms": 0.53
+      "p50_ms": 0.308,
+      "p95_ms": 0.561,
+      "p99_ms": 0.596,
+      "max_ms": 0.619
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.017,
-      "p95_ms": 0.065,
-      "p99_ms": 0.078,
-      "max_ms": 0.093
+      "p50_ms": 0.018,
+      "p95_ms": 0.069,
+      "p99_ms": 0.082,
+      "max_ms": 0.09
     },
     "incremental_edit": {
       "count": 9,
-      "p50_ms": 0.673,
-      "p95_ms": 6.313,
-      "p99_ms": 6.313,
-      "max_ms": 6.313
+      "p50_ms": 0.669,
+      "p95_ms": 6.497,
+      "p99_ms": 6.497,
+      "max_ms": 6.497
     },
     "incremental_decl_edit": {
       "count": 13,
-      "p50_ms": 0.725,
-      "p95_ms": 5.393,
-      "p99_ms": 7.582,
-      "max_ms": 7.582
+      "p50_ms": 0.663,
+      "p95_ms": 5.195,
+      "p99_ms": 7.736,
+      "max_ms": 7.736
     },
     "semantic_tokens": {
       "count": 20,
-      "p50_ms": 6.483,
-      "p95_ms": 36.626,
-      "p99_ms": 166.797,
-      "max_ms": 166.797
+      "p50_ms": 3.37,
+      "p95_ms": 27.226,
+      "p99_ms": 51.467,
+      "max_ms": 51.467
     },
     "inlay_hint": {
       "count": 20,
-      "p50_ms": 3.03,
-      "p95_ms": 25.062,
-      "p99_ms": 62.126,
-      "max_ms": 62.126
+      "p50_ms": 1.733,
+      "p95_ms": 23.321,
+      "p99_ms": 25.587,
+      "max_ms": 25.587
     },
     "code_action": {
       "count": 40,
-      "p50_ms": 0.462,
-      "p95_ms": 2.697,
-      "p99_ms": 2.798,
-      "max_ms": 2.798
+      "p50_ms": 0.46,
+      "p95_ms": 0.625,
+      "p99_ms": 2.996,
+      "max_ms": 2.996
     },
     "signature_help": {
       "count": 17,
-      "p50_ms": 0.063,
-      "p95_ms": 0.109,
-      "p99_ms": 0.114,
-      "max_ms": 0.114
+      "p50_ms": 0.065,
+      "p95_ms": 0.075,
+      "p99_ms": 0.077,
+      "max_ms": 0.077
     },
     "rename": {
       "count": 27,
-      "p50_ms": 0.631,
-      "p95_ms": 7.815,
-      "p99_ms": 13.085,
-      "max_ms": 13.085
+      "p50_ms": 1.451,
+      "p95_ms": 20.002,
+      "p99_ms": 20.355,
+      "max_ms": 20.355
     },
     "invariants": {
       "invariants": [
@@ -654,7 +654,7 @@
           "total": 60,
           "covered": 60,
           "failures": [
-            "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt: `screen` missing=0 strict_false_negative=31 checked=484 first= first_fn=circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/navstack/RememberSaveableNavStackTest.kt:42:42 `screen`",
+            "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt: `screen` missing=0 strict_false_negative=30 checked=484 first= first_fn=circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/navstack/RememberSaveableNavStackTest.kt:42:42 `screen`",
             "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/FirstPartyRetainRecordLifecycleTest.kt: `events` missing=0 strict_false_negative=13 checked=108 first= first_fn=circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/EventListenerTest.kt:54:24 `events`",
             "samples/tacos/src/main/kotlin/com/slack/circuit/tacos/OrderTacosCircuit.kt: `headerResId` missing=0 strict_false_negative=1 checked=10 first= first_fn=samples/tacos/src/main/kotlin/com/slack/circuit/tacos/OrderTacosCircuit.kt:136:32 `headerResId`",
             "samples/bottom-navigation/src/commonMain/kotlin/com/slack/circuit/sample/navigation/TabScreen.kt: `forwardItems` missing=0 strict_false_negative=1 checked=36 first= first_fn=circuit-runtime-navigation/src/commonMain/kotlin/com/slack/circuit/runtime/navigation/NavStackList.kt:164:28 `forwardItems`",
@@ -707,7 +707,7 @@
           ]
         }
       ],
-      "lenient_strict_divergence": 66
+      "lenient_strict_divergence": 69
     },
     "seed": 0,
     "sample_fingerprint": "54f925e582098860",
@@ -3943,7 +3943,7 @@
       0,
       1,
       0,
-      2,
+      1,
       1,
       6,
       0,
@@ -3954,7 +3954,7 @@
       4,
       0,
       4,
-      9,
+      5,
       1,
       1,
       1,
@@ -3963,12 +3963,12 @@
       0,
       1,
       0,
-      7,
+      6,
       1,
-      17,
+      19,
       0,
       0,
-      7,
+      4,
       0,
       1,
       3,
@@ -3998,7 +3998,7 @@
       0,
       1,
       1,
-      2,
+      1,
       9,
       8,
       1,
@@ -4013,17 +4013,17 @@
       0,
       8,
       1,
-      7,
+      6,
       4,
       1,
       0,
       3,
       1,
       2,
-      2,
+      1,
       2,
       0,
-      4,
+      5,
       1,
       1,
       5,
@@ -4035,7 +4035,7 @@
       5,
       0,
       7,
-      4,
+      12,
       1,
       0,
       0,
@@ -4046,8 +4046,8 @@
       1,
       0,
       0,
-      3,
-      4,
+      2,
+      12,
       1,
       1,
       0,
@@ -4075,7 +4075,7 @@
       2,
       1,
       1,
-      6,
+      5,
       0,
       5,
       2,
@@ -4090,7 +4090,7 @@
       1,
       1,
       1,
-      4,
+      3,
       1,
       1,
       0,
@@ -4109,7 +4109,7 @@
       1,
       1,
       1,
-      2,
+      1,
       1,
       1,
       59,
@@ -4121,7 +4121,7 @@
       2,
       2,
       1,
-      6,
+      5,
       1,
       1,
       5,
@@ -4137,15 +4137,15 @@
       1,
       1,
       0,
-      5,
-      0,
-      1,
-      1,
-      0,
-      1,
-      1,
-      2,
       4,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      2,
+      13,
       1,
       1,
       0,
@@ -4163,7 +4163,7 @@
       1,
       0,
       0,
-      5,
+      4,
       0,
       2,
       1,
@@ -4188,7 +4188,7 @@
       1,
       1,
       1,
-      2,
+      1,
       1,
       1,
       0,
@@ -4230,7 +4230,7 @@
       1,
       2,
       0,
-      5,
+      6,
       0,
       1,
       0,
@@ -4243,7 +4243,7 @@
       2,
       10,
       1,
-      15,
+      18,
       1,
       0,
       2,
@@ -4265,7 +4265,7 @@
       1,
       0,
       1,
-      4,
+      5,
       1,
       1,
       1,
@@ -4275,8 +4275,8 @@
       1,
       2,
       1,
-      9,
-      6,
+      5,
+      3,
       0,
       1,
       0,
@@ -4310,9 +4310,9 @@
       9,
       1,
       2,
-      8,
+      11,
       1,
-      4,
+      3,
       2,
       2,
       0,
@@ -4321,7 +4321,7 @@
       1,
       2,
       1,
-      7,
+      6,
       0,
       1,
       1,

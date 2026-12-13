@@ -6,29 +6,29 @@
     "modules": 36,
     "files": 693,
     "decls": 13706,
-    "binary_classes": 30912,
+    "binary_classes": 31319,
     "android_resources": 7,
-    "cold_index_ms": 1769.22,
-    "warm_index_ms": 220.36,
-    "rss_mb": 337.53,
-    "cold_peak_rss_mb": 284.63,
-    "warm_rss_mb": 337.53,
-    "post_churn_rss_mb": 413.72,
-    "rss_delta_mb": 76.19,
+    "cold_index_ms": 1765.81,
+    "warm_index_ms": 186.96,
+    "rss_mb": 369.66,
+    "cold_peak_rss_mb": 329.25,
+    "warm_rss_mb": 369.66,
+    "post_churn_rss_mb": 414.84,
+    "rss_delta_mb": 45.19,
     "resolution": {
-      "total_occurrences": 170450,
-      "resolved_total": 149000,
-      "resolution_pct": 87.42,
-      "workspace_hits": 83830,
-      "local_hits": 27957,
+      "total_occurrences": 170446,
+      "resolved_total": 149068,
+      "resolution_pct": 87.46,
+      "workspace_hits": 83902,
+      "local_hits": 27953,
       "binary_hits": 37213,
       "android_res_hits": 0,
       "type_refs_total": 21722,
       "type_refs_resolved": 18377,
       "calls_total": 22605,
-      "calls_resolved": 15579,
+      "calls_resolved": 15580,
       "member_refs_total": 57485,
-      "member_refs_resolved": 48413,
+      "member_refs_resolved": 48483,
       "top_unresolved": [
         [
           "assertThat",
@@ -119,13 +119,13 @@
         },
         "calls": {
           "total": 22568,
-          "resolved": 15542,
+          "resolved": 15543,
           "pct": 68.87
         },
         "members": {
           "total": 57478,
-          "resolved": 48406,
-          "pct": 84.22
+          "resolved": 48476,
+          "pct": 84.34
         },
         "named_args": {
           "total": 4738,
@@ -134,8 +134,8 @@
         },
         "refs": {
           "total": 27068,
-          "resolved": 26804,
-          "pct": 99.02
+          "resolved": 26805,
+          "pct": 99.03
         },
         "imports": {
           "total": 9122,
@@ -145,7 +145,7 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 84.24,
+        "knav_score": 84.27,
         "bottleneck": 68.87,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
@@ -163,23 +163,23 @@
         },
         "calls": {
           "total": 22552,
-          "resolved": 15518,
+          "resolved": 15519,
           "pct": 68.81
         },
         "members": {
           "total": 57478,
-          "resolved": 44759,
-          "pct": 77.87
+          "resolved": 44762,
+          "pct": 77.88
         },
         "named_args": {
           "total": 4738,
-          "resolved": 4679,
-          "pct": 98.75
+          "resolved": 4677,
+          "pct": 98.71
         },
         "refs": {
           "total": 27068,
-          "resolved": 26801,
-          "pct": 99.01
+          "resolved": 26802,
+          "pct": 99.02
         },
         "imports": {
           "total": 9122,
@@ -187,11 +187,11 @@
           "pct": 81.33
         }
       },
-      "strict_knav_score": 82.53,
+      "strict_knav_score": 82.52,
       "strict_bottleneck": 68.81,
       "strict_bottleneck_bucket": "calls",
-      "lenient_only_count": 3695,
-      "lenient_strict_target_mismatch": 85,
+      "lenient_only_count": 3764,
+      "lenient_strict_target_mismatch": 73,
       "dependency_unavailable": {
         "by_bucket": {
           "calls": 6972,
@@ -288,6 +288,7 @@
       "declared": 91,
       "resolved": 22,
       "unresolved": [
+        "org.bouncycastle:bc-jdk15to18-bom:1.87",
         "com.google.android.gms:play-services-safetynet:18.1.0",
         "androidx.test.ext:junit-ktx:1.3.0",
         "com.willowtreeapps.assertk:assertk:0.28.1",
@@ -298,7 +299,6 @@
         "org.conscrypt:conscrypt-openjdk-uber:2.10.0",
         "org.junit.jupiter:junit-jupiter-engine:5.13.4",
         "org.junit.vintage:junit-vintage-engine:5.13.4",
-        "org.bouncycastle:bc-jdk15to18-bom:1.87",
         "org.bouncycastle:bcprov-jdk15to18",
         "org.bouncycastle:bcutil-jdk15to18",
         "org.bouncycastle:bctls-jdk15to18",
@@ -365,6 +365,7 @@
           "declared": 91,
           "resolved": 22,
           "unresolved": [
+            "org.bouncycastle:bc-jdk15to18-bom:1.87",
             "com.google.android.gms:play-services-safetynet:18.1.0",
             "androidx.test.ext:junit-ktx:1.3.0",
             "com.willowtreeapps.assertk:assertk:0.28.1",
@@ -375,7 +376,6 @@
             "org.conscrypt:conscrypt-openjdk-uber:2.10.0",
             "org.junit.jupiter:junit-jupiter-engine:5.13.4",
             "org.junit.vintage:junit-vintage-engine:5.13.4",
-            "org.bouncycastle:bc-jdk15to18-bom:1.87",
             "org.bouncycastle:bcprov-jdk15to18",
             "org.bouncycastle:bcutil-jdk15to18",
             "org.bouncycastle:bctls-jdk15to18",
@@ -467,10 +467,10 @@
       "mrr": 0.631,
       "latency": {
         "count": 400,
-        "p50_ms": 0.432,
-        "p95_ms": 1.01,
-        "p99_ms": 1.233,
-        "max_ms": 1.938
+        "p50_ms": 0.583,
+        "p95_ms": 1.349,
+        "p99_ms": 1.617,
+        "max_ms": 1.789
       },
       "sample_misses": [
         "MemberCall:containsExactly (prefix=con)",
@@ -509,9 +509,9 @@
         "TypeRef:IllegalStateException (prefix=Ill, rank=2)",
         "SimpleRef:connection (prefix=con, rank=2)",
         "Call:RecordedRequest (prefix=Rec, rank=2)",
+        "SimpleRef:copyFromWebSocketListener (prefix=cop, rank=2)",
         "SimpleRef:connection (prefix=con, rank=2)",
-        "SimpleRef:DnsMessage (prefix=Dns, rank=4)",
-        "TypeRef:DnsResolver (prefix=Dns, rank=5)"
+        "SimpleRef:DnsMessage (prefix=Dns, rank=4)"
       ],
       "zero_prefix_member": 12,
       "zero_prefix_member_queries": 147,
@@ -519,87 +519,87 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.054,
-      "p95_ms": 1.045,
-      "p99_ms": 2.407,
-      "max_ms": 2.513
+      "p50_ms": 0.06,
+      "p95_ms": 1.419,
+      "p99_ms": 2.658,
+      "max_ms": 3.132
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.242,
-      "p95_ms": 3.693,
-      "p99_ms": 9.998,
-      "max_ms": 44.303
+      "p50_ms": 0.274,
+      "p95_ms": 39.388,
+      "p99_ms": 98.4,
+      "max_ms": 516.209
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.035,
-      "p95_ms": 0.357,
-      "p99_ms": 0.575,
-      "max_ms": 1.162
+      "p50_ms": 0.043,
+      "p95_ms": 0.382,
+      "p99_ms": 0.717,
+      "max_ms": 0.83
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.573,
-      "p95_ms": 0.908,
-      "p99_ms": 1.019,
-      "max_ms": 1.088
+      "p50_ms": 0.568,
+      "p95_ms": 1.052,
+      "p99_ms": 1.413,
+      "max_ms": 1.925
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.032,
-      "p95_ms": 0.145,
-      "p99_ms": 0.178,
-      "max_ms": 0.187
+      "p50_ms": 0.034,
+      "p95_ms": 0.154,
+      "p99_ms": 0.189,
+      "max_ms": 0.212
     },
     "incremental_edit": {
       "count": 10,
-      "p50_ms": 1.01,
-      "p95_ms": 15.358,
-      "p99_ms": 15.358,
-      "max_ms": 15.358
+      "p50_ms": 0.972,
+      "p95_ms": 15.11,
+      "p99_ms": 15.11,
+      "max_ms": 15.11
     },
     "incremental_decl_edit": {
       "count": 13,
-      "p50_ms": 1.023,
-      "p95_ms": 19.275,
-      "p99_ms": 34.77,
-      "max_ms": 34.77
+      "p50_ms": 0.859,
+      "p95_ms": 19.391,
+      "p99_ms": 37.463,
+      "max_ms": 37.463
     },
     "semantic_tokens": {
       "count": 20,
-      "p50_ms": 2.493,
-      "p95_ms": 89.259,
-      "p99_ms": 210.355,
-      "max_ms": 210.355
+      "p50_ms": 4.192,
+      "p95_ms": 71.702,
+      "p99_ms": 108.023,
+      "max_ms": 108.023
     },
     "inlay_hint": {
       "count": 20,
-      "p50_ms": 2.458,
-      "p95_ms": 67.371,
-      "p99_ms": 92.97,
-      "max_ms": 92.97
+      "p50_ms": 2.38,
+      "p95_ms": 50.144,
+      "p99_ms": 82.898,
+      "max_ms": 82.898
     },
     "code_action": {
       "count": 40,
-      "p50_ms": 0.833,
-      "p95_ms": 1.174,
-      "p99_ms": 20.01,
-      "max_ms": 20.01
+      "p50_ms": 1.15,
+      "p95_ms": 1.196,
+      "p99_ms": 2.868,
+      "max_ms": 2.868
     },
     "signature_help": {
       "count": 26,
       "p50_ms": 0.049,
-      "p95_ms": 0.056,
+      "p95_ms": 0.059,
       "p99_ms": 0.062,
       "max_ms": 0.062
     },
     "rename": {
       "count": 21,
-      "p50_ms": 0.428,
-      "p95_ms": 5.589,
-      "p99_ms": 70.309,
-      "max_ms": 70.309
+      "p50_ms": 0.491,
+      "p95_ms": 23.165,
+      "p99_ms": 416.509,
+      "max_ms": 416.509
     },
     "invariants": {
       "invariants": [
@@ -682,33 +682,34 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 36,
-          "total": 36,
-          "covered": 36,
+          "passed": 26,
+          "total": 26,
+          "covered": 26,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 108,
-          "total": 108,
-          "covered": 108,
+          "passed": 104,
+          "total": 104,
+          "covered": 104,
           "failures": [],
           "notes": [
-            "android-test/src/androidTest/java/okhttp/android/test/AndroidNetworksTest.kt:218:20 not renameable, handler round-trip skipped",
-            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/ConnectionSpec.kt:124:66 not renameable, handler round-trip skipped",
-            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/HttpUrl.kt:1811:14 not renameable, handler round-trip skipped",
-            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/OkHttpClient.kt:384:4 not renameable, handler round-trip skipped",
-            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/concurrent/TaskLogger.kt:59:12 not renameable, handler round-trip skipped",
-            "okhttp/src/jvmTest/kotlin/okhttp3/CacheTest.kt:347:57 not renameable, handler round-trip skipped",
-            "okhttp/src/jvmTest/kotlin/okhttp3/CacheTest.kt:711:9 not renameable, handler round-trip skipped"
+            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/ConnectionSpec.kt:201:8 not renameable, handler round-trip skipped",
+            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/HttpUrl.kt:1273:29 not renameable, handler round-trip skipped",
+            "okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/-HeadersCommon.kt:104:30 not renameable, handler round-trip skipped",
+            "okhttp/src/jvmTest/kotlin/okhttp3/CacheTest.kt:364:54 not renameable, handler round-trip skipped",
+            "okhttp/src/jvmTest/kotlin/okhttp3/CacheTest.kt:3399:10 not renameable, handler round-trip skipped",
+            "okhttp/src/jvmTest/kotlin/okhttp3/CacheTest.kt:3968:9 not renameable, handler round-trip skipped",
+            "okhttp/src/jvmTest/kotlin/okhttp3/CookieTest.kt:503:22 not renameable, handler round-trip skipped",
+            "okhttp/src/jvmTest/kotlin/okhttp3/HttpUrlJvmTest.kt:104:7 not renameable, handler round-trip skipped"
           ]
         }
       ],
-      "lenient_strict_divergence": 85
+      "lenient_strict_divergence": 73
     },
     "seed": 0,
-    "sample_fingerprint": "ac63e63a4e8c4d10",
+    "sample_fingerprint": "d9c5243b99128d50",
     "completion_fingerprint": "8666ebcfba120968",
     "correctness_fingerprint": "6d2c93c50deece58",
     "completion_anchors": [
@@ -3938,7 +3939,7 @@
     "completion_anchor_ranks": [
       1,
       1,
-      2,
+      1,
       0,
       2,
       1,
@@ -3959,7 +3960,7 @@
       0,
       0,
       1,
-      2,
+      3,
       0,
       1,
       1,
@@ -3992,7 +3993,7 @@
       1,
       0,
       1,
-      5,
+      7,
       1,
       1,
       1,
@@ -4029,7 +4030,7 @@
       0,
       1,
       3,
-      3,
+      2,
       0,
       1,
       1,
@@ -4076,7 +4077,7 @@
       1,
       5,
       1,
-      12,
+      5,
       1,
       1,
       5,
@@ -4237,7 +4238,7 @@
       0,
       0,
       5,
-      1,
+      2,
       1,
       2,
       0,
@@ -4321,7 +4322,7 @@
       0,
       2,
       1,
-      39,
+      42,
       1,
       1,
       1,

@@ -6,37 +6,33 @@
     "modules": 29,
     "files": 497,
     "decls": 4644,
-    "binary_classes": 31342,
+    "binary_classes": 32794,
     "android_resources": 44,
-    "cold_index_ms": 1718.34,
-    "warm_index_ms": 198.79,
-    "rss_mb": 323.89,
-    "cold_peak_rss_mb": 261.08,
-    "warm_rss_mb": 323.89,
-    "post_churn_rss_mb": 336.61,
-    "rss_delta_mb": 12.72,
+    "cold_index_ms": 1741.31,
+    "warm_index_ms": 258.12,
+    "rss_mb": 337.55,
+    "cold_peak_rss_mb": 320.42,
+    "warm_rss_mb": 337.55,
+    "post_churn_rss_mb": 346.84,
+    "rss_delta_mb": 9.3,
     "resolution": {
-      "total_occurrences": 49462,
-      "resolved_total": 47245,
-      "resolution_pct": 95.52,
-      "workspace_hits": 22077,
-      "local_hits": 9450,
-      "binary_hits": 15467,
+      "total_occurrences": 49460,
+      "resolved_total": 47448,
+      "resolution_pct": 95.93,
+      "workspace_hits": 22178,
+      "local_hits": 9448,
+      "binary_hits": 15571,
       "android_res_hits": 251,
       "type_refs_total": 8162,
-      "type_refs_resolved": 7968,
+      "type_refs_resolved": 8004,
       "calls_total": 6521,
-      "calls_resolved": 6279,
+      "calls_resolved": 6282,
       "member_refs_total": 11333,
-      "member_refs_resolved": 10204,
+      "member_refs_resolved": 10329,
       "top_unresolved": [
         [
           "setContent",
           61
-        ],
-        [
-          "build",
-          53
         ],
         [
           "Test",
@@ -55,10 +51,6 @@
           37
         ],
         [
-          "Lifecycle",
-          35
-        ],
-        [
           "source",
           35
         ],
@@ -75,7 +67,7 @@
           24
         ],
         [
-          "image",
+          "build",
           24
         ],
         [
@@ -91,6 +83,10 @@
           20
         ],
         [
+          "image",
+          20
+        ],
+        [
           "resumeWithException",
           20
         ],
@@ -99,33 +95,37 @@
           18
         ],
         [
-          "value",
-          17
-        ],
-        [
           "Bitmap",
           16
         ],
         [
           "atomic",
           16
+        ],
+        [
+          "value",
+          16
+        ],
+        [
+          "scenario",
+          15
         ]
       ],
       "buckets": {
         "types": {
           "total": 7949,
-          "resolved": 7774,
-          "pct": 97.8
+          "resolved": 7810,
+          "pct": 98.25
         },
         "calls": {
           "total": 6462,
-          "resolved": 6220,
-          "pct": 96.26
+          "resolved": 6223,
+          "pct": 96.3
         },
         "members": {
           "total": 11329,
-          "resolved": 10200,
-          "pct": 90.03
+          "resolved": 10325,
+          "pct": 91.14
         },
         "named_args": {
           "total": 2680,
@@ -134,19 +134,19 @@
         },
         "refs": {
           "total": 7009,
-          "resolved": 6811,
-          "pct": 97.18
+          "resolved": 6819,
+          "pct": 97.29
         },
         "imports": {
           "total": 4564,
-          "resolved": 4188,
-          "pct": 91.76
+          "resolved": 4221,
+          "pct": 92.48
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 95.3,
-        "bottleneck": 90.03,
+        "knav_score": 95.7,
+        "bottleneck": 91.14,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -158,18 +158,18 @@
       "strict_buckets": {
         "types": {
           "total": 7949,
-          "resolved": 7768,
-          "pct": 97.72
+          "resolved": 7804,
+          "pct": 98.18
         },
         "calls": {
           "total": 6462,
-          "resolved": 6219,
-          "pct": 96.24
+          "resolved": 6222,
+          "pct": 96.29
         },
         "members": {
           "total": 11329,
-          "resolved": 9577,
-          "pct": 84.54
+          "resolved": 9641,
+          "pct": 85.1
         },
         "named_args": {
           "total": 2680,
@@ -178,26 +178,26 @@
         },
         "refs": {
           "total": 7009,
-          "resolved": 6786,
-          "pct": 96.82
+          "resolved": 6796,
+          "pct": 96.96
         },
         "imports": {
           "total": 4564,
-          "resolved": 4188,
-          "pct": 91.76
+          "resolved": 4221,
+          "pct": 92.48
         }
       },
-      "strict_knav_score": 92.73,
-      "strict_bottleneck": 84.54,
+      "strict_knav_score": 93.0,
+      "strict_bottleneck": 85.1,
       "strict_bottleneck_bucket": "members",
-      "lenient_only_count": 788,
-      "lenient_strict_target_mismatch": 71,
+      "lenient_only_count": 848,
+      "lenient_strict_target_mismatch": 123,
       "dependency_unavailable": {
         "by_bucket": {
           "calls": 113,
-          "imports": 223,
+          "imports": 222,
           "members": 115,
-          "refs": 71,
+          "refs": 70,
           "types": 100
         },
         "top_missing_packages": [
@@ -406,22 +406,23 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 196,
-      "top5_hits": 253,
-      "any_hits": 276,
-      "top1_pct": 49.0,
-      "top5_pct": 63.25,
-      "any_pct": 69.0,
-      "mrr": 0.552,
+      "top1_hits": 193,
+      "top5_hits": 255,
+      "any_hits": 274,
+      "top1_pct": 48.25,
+      "top5_pct": 63.75,
+      "any_pct": 68.5,
+      "mrr": 0.549,
       "latency": {
         "count": 400,
-        "p50_ms": 0.247,
-        "p95_ms": 0.508,
-        "p99_ms": 0.616,
-        "max_ms": 0.731
+        "p50_ms": 0.312,
+        "p95_ms": 0.646,
+        "p99_ms": 0.814,
+        "max_ms": 0.995
       },
       "sample_misses": [
         "MemberCall:setContent (prefix=set)",
+        "SimpleRef:request (prefix=req)",
         "MemberCall:waitForIdle (prefix=wai)",
         "Call:waitForRequestComplete (prefix=wai)",
         "SimpleRef:observableValue (prefix=obs)",
@@ -434,15 +435,14 @@
         "MemberAccess:dispatcher (prefix=dis)",
         "MemberCall:toFloat (prefix=toF)",
         "SimpleRef:other (prefix=ot)",
-        "SimpleRef:onLoading (prefix=onL)",
-        "SimpleRef:constraints (prefix=con)"
+        "SimpleRef:onLoading (prefix=onL)"
       ],
       "rank_histogram": [
-        196,
-        28,
+        193,
+        31,
+        14,
         12,
-        11,
-        6
+        5
       ],
       "sample_rank_misses": [
         "Call:rememberAsyncImagePainter (prefix=rem, rank=2)",
@@ -467,87 +467,87 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.045,
-      "p95_ms": 1.969,
-      "p99_ms": 4.855,
-      "max_ms": 12.499
+      "p50_ms": 0.032,
+      "p95_ms": 1.105,
+      "p99_ms": 2.235,
+      "max_ms": 3.049
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.222,
-      "p95_ms": 2.216,
-      "p99_ms": 5.118,
-      "max_ms": 9.207
+      "p50_ms": 0.335,
+      "p95_ms": 15.686,
+      "p99_ms": 49.403,
+      "max_ms": 61.891
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.019,
-      "p95_ms": 0.44,
-      "p99_ms": 4.942,
-      "max_ms": 12.433
+      "p50_ms": 0.02,
+      "p95_ms": 0.232,
+      "p99_ms": 0.333,
+      "max_ms": 0.509
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.168,
-      "p95_ms": 0.235,
-      "p99_ms": 0.263,
-      "max_ms": 0.358
+      "p50_ms": 0.179,
+      "p95_ms": 0.318,
+      "p99_ms": 0.416,
+      "max_ms": 0.459
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.014,
-      "p95_ms": 0.043,
-      "p99_ms": 0.076,
-      "max_ms": 0.09
+      "p50_ms": 0.016,
+      "p95_ms": 0.06,
+      "p99_ms": 0.09,
+      "max_ms": 0.103
     },
     "incremental_edit": {
       "count": 9,
-      "p50_ms": 0.559,
-      "p95_ms": 6.311,
-      "p99_ms": 6.311,
-      "max_ms": 6.311
+      "p50_ms": 0.607,
+      "p95_ms": 6.304,
+      "p99_ms": 6.304,
+      "max_ms": 6.304
     },
     "incremental_decl_edit": {
       "count": 12,
-      "p50_ms": 0.605,
-      "p95_ms": 7.088,
-      "p99_ms": 35.775,
-      "max_ms": 35.775
+      "p50_ms": 0.467,
+      "p95_ms": 6.971,
+      "p99_ms": 39.72,
+      "max_ms": 39.72
     },
     "semantic_tokens": {
       "count": 20,
-      "p50_ms": 5.416,
-      "p95_ms": 96.856,
-      "p99_ms": 124.717,
-      "max_ms": 124.717
+      "p50_ms": 5.14,
+      "p95_ms": 38.92,
+      "p99_ms": 64.326,
+      "max_ms": 64.326
     },
     "inlay_hint": {
       "count": 20,
-      "p50_ms": 3.81,
-      "p95_ms": 58.412,
-      "p99_ms": 82.685,
-      "max_ms": 82.685
+      "p50_ms": 3.477,
+      "p95_ms": 25.902,
+      "p99_ms": 41.34,
+      "max_ms": 41.34
     },
     "code_action": {
       "count": 40,
-      "p50_ms": 11.228,
-      "p95_ms": 11.406,
-      "p99_ms": 11.681,
-      "max_ms": 11.681
+      "p50_ms": 14.684,
+      "p95_ms": 14.82,
+      "p99_ms": 15.826,
+      "max_ms": 15.826
     },
     "signature_help": {
       "count": 24,
-      "p50_ms": 0.042,
-      "p95_ms": 0.11,
-      "p99_ms": 0.151,
-      "max_ms": 0.151
+      "p50_ms": 0.044,
+      "p95_ms": 0.115,
+      "p99_ms": 0.155,
+      "max_ms": 0.155
     },
     "rename": {
       "count": 25,
-      "p50_ms": 0.381,
-      "p95_ms": 3.217,
-      "p99_ms": 9.82,
-      "max_ms": 9.82
+      "p50_ms": 0.59,
+      "p95_ms": 8.528,
+      "p99_ms": 29.574,
+      "max_ms": 29.574
     },
     "invariants": {
       "invariants": [
@@ -614,30 +614,35 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 19,
-          "total": 19,
-          "covered": 19,
+          "passed": 18,
+          "total": 18,
+          "covered": 18,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 56,
-          "total": 56,
-          "covered": 56,
+          "passed": 37,
+          "total": 37,
+          "covered": 37,
           "failures": [],
           "notes": [
-            "coil-core/src/commonTest/kotlin/coil3/UriTest.kt:147:5 not renameable, handler round-trip skipped",
-            "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt:373:75 not renameable, handler round-trip skipped"
+            "coil-core/src/commonMain/kotlin/coil3/RealImageLoader.kt:173:32 not renameable, handler round-trip skipped",
+            "coil-core/src/commonTest/kotlin/coil3/UriTest.kt:193:8 not renameable, handler round-trip skipped",
+            "coil-core/src/commonTest/kotlin/coil3/UriTest.kt:247:8 not renameable, handler round-trip skipped",
+            "coil-core/src/commonTest/kotlin/coil3/UriTest.kt:274:5 not renameable, handler round-trip skipped",
+            "coil-core/src/commonTest/kotlin/coil3/UriTest.kt:291:8 not renameable, handler round-trip skipped",
+            "coil-core/src/commonTest/kotlin/coil3/UriTest.kt:336:8 not renameable, handler round-trip skipped",
+            "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt:221:58 not renameable, handler round-trip skipped"
           ]
         }
       ],
-      "lenient_strict_divergence": 71
+      "lenient_strict_divergence": 123
     },
     "seed": 0,
-    "sample_fingerprint": "7acee1f7c549d4c9",
+    "sample_fingerprint": "8047ad79ceb4af81",
     "completion_fingerprint": "a4067af978f40825",
-    "correctness_fingerprint": "122214cccaf1f1ea",
+    "correctness_fingerprint": "a02e1ef8977fdf9a",
     "completion_anchors": [
       {
         "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
@@ -3470,6 +3475,13 @@
         "name": "ImageSource"
       },
       {
+        "path": "samples/compose/src/commonMain/kotlin/sample/compose/App.kt",
+        "line": 246,
+        "col": 34,
+        "kind": "MemberAccess",
+        "name": "extras"
+      },
+      {
         "path": "coil-core/src/androidMain/kotlin/coil3/decode/BitmapFactoryDecoder.kt",
         "line": 79,
         "col": 36,
@@ -3853,13 +3865,6 @@
         "col": 38,
         "kind": "SimpleRef",
         "name": "cacheDir"
-      },
-      {
-        "path": "coil-compose/src/commonMain/kotlin/coil3/compose/SingletonAsyncImage.kt",
-        "line": 13,
-        "col": 21,
-        "kind": "ImportRef",
-        "name": "AsyncImagePainter"
       }
     ],
     "completion_anchor_ranks": [
@@ -3873,7 +3878,7 @@
       0,
       0,
       0,
-      6,
+      0,
       1,
       0,
       4,
@@ -3942,7 +3947,7 @@
       2,
       0,
       0,
-      24,
+      22,
       1,
       1,
       0,
@@ -3969,7 +3974,7 @@
       1,
       1,
       1,
-      22,
+      25,
       1,
       1,
       3,
@@ -3988,7 +3993,7 @@
       1,
       1,
       1,
-      10,
+      12,
       0,
       0,
       1,
@@ -4013,7 +4018,7 @@
       4,
       5,
       4,
-      1,
+      2,
       4,
       2,
       0,
@@ -4028,127 +4033,127 @@
       4,
       0,
       0,
+      4,
+      7,
+      4,
+      3,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      3,
+      0,
+      3,
+      1,
+      0,
       2,
+      1,
+      4,
+      1,
+      2,
+      0,
+      1,
+      1,
+      2,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      2,
+      0,
+      1,
+      1,
+      25,
+      3,
+      1,
+      1,
+      1,
+      1,
+      0,
+      7,
+      1,
+      0,
+      1,
+      1,
+      1,
+      3,
+      0,
+      1,
+      4,
+      2,
+      1,
+      0,
+      1,
+      2,
+      1,
+      0,
+      1,
+      2,
+      4,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      0,
+      3,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      2,
+      0,
+      1,
+      1,
+      4,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      3,
+      1,
+      5,
+      1,
+      0,
+      0,
+      0,
+      1,
       8,
-      4,
-      3,
-      1,
+      0,
       1,
       0,
       1,
-      1,
-      1,
       0,
-      1,
-      1,
-      1,
-      1,
-      3,
-      0,
-      3,
-      1,
-      0,
-      2,
-      1,
-      4,
-      1,
-      2,
-      0,
-      1,
-      1,
-      1,
-      1,
-      1,
-      0,
-      0,
-      0,
-      0,
-      2,
-      0,
-      1,
-      1,
-      22,
-      7,
-      1,
-      1,
-      1,
       1,
       0,
       6,
-      1,
-      0,
-      1,
-      1,
-      1,
-      3,
-      0,
-      1,
-      4,
-      2,
-      1,
-      0,
-      1,
-      1,
-      1,
-      0,
-      1,
-      2,
-      4,
-      1,
-      1,
-      1,
-      1,
-      0,
-      0,
-      1,
-      1,
-      0,
-      8,
-      0,
-      1,
-      1,
-      1,
-      1,
-      1,
-      0,
-      1,
-      1,
-      2,
-      0,
-      1,
-      1,
-      4,
-      0,
-      1,
-      0,
-      0,
-      0,
-      1,
-      1,
-      1,
-      1,
-      1,
-      1,
-      0,
-      1,
-      0,
-      3,
-      1,
-      5,
-      1,
-      0,
-      0,
-      0,
-      1,
-      0,
-      0,
-      1,
-      0,
-      1,
-      0,
-      1,
-      0,
-      5,
       0,
       1,
       0,
@@ -4163,7 +4168,7 @@
       0,
       3,
       1,
-      6,
+      0,
       1,
       0,
       2,
@@ -4190,7 +4195,7 @@
       1,
       3,
       1,
-      7,
+      6,
       2,
       1,
       1,
@@ -4200,7 +4205,7 @@
       3,
       0,
       1,
-      0,
+      2,
       1,
       1,
       0,
@@ -4215,7 +4220,7 @@
       5,
       1,
       1,
-      7,
+      0,
       0,
       1,
       1,
@@ -4242,7 +4247,7 @@
       1,
       1,
       2,
-      7,
+      0,
       1,
       0,
       1,

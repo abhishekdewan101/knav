@@ -6,29 +6,29 @@
     "modules": 41,
     "files": 628,
     "decls": 5403,
-    "binary_classes": 29675,
+    "binary_classes": 29786,
     "android_resources": 0,
-    "cold_index_ms": 1717.81,
-    "warm_index_ms": 242.12,
-    "rss_mb": 301.48,
-    "cold_peak_rss_mb": 268.19,
-    "warm_rss_mb": 301.48,
-    "post_churn_rss_mb": 331.78,
-    "rss_delta_mb": 30.3,
+    "cold_index_ms": 1648.93,
+    "warm_index_ms": 201.86,
+    "rss_mb": 301.7,
+    "cold_peak_rss_mb": 281.25,
+    "warm_rss_mb": 301.7,
+    "post_churn_rss_mb": 320.39,
+    "rss_delta_mb": 18.69,
     "resolution": {
       "total_occurrences": 63582,
-      "resolved_total": 48862,
-      "resolution_pct": 76.85,
-      "workspace_hits": 19815,
+      "resolved_total": 48926,
+      "resolution_pct": 76.95,
+      "workspace_hits": 19920,
       "local_hits": 12474,
-      "binary_hits": 16573,
+      "binary_hits": 16532,
       "android_res_hits": 0,
       "type_refs_total": 9936,
       "type_refs_resolved": 7914,
       "calls_total": 6017,
-      "calls_resolved": 4484,
+      "calls_resolved": 4487,
       "member_refs_total": 19825,
-      "member_refs_resolved": 13459,
+      "member_refs_resolved": 13552,
       "top_unresolved": [
         [
           "assertThat",
@@ -48,7 +48,7 @@
         ],
         [
           "text",
-          240
+          246
         ],
         [
           "tableName",
@@ -63,10 +63,6 @@
           138
         ],
         [
-          "name",
-          130
-        ],
-        [
           "containsExactly",
           119
         ],
@@ -75,11 +71,11 @@
           116
         ],
         [
-          "parent",
-          115
+          "SqlColumnName",
+          114
         ],
         [
-          "SqlColumnName",
+          "parent",
           114
         ],
         [
@@ -88,6 +84,10 @@
         ],
         [
           "Truth",
+          109
+        ],
+        [
+          "name",
           109
         ],
         [
@@ -119,23 +119,23 @@
         },
         "calls": {
           "total": 5900,
-          "resolved": 4367,
-          "pct": 74.02
+          "resolved": 4370,
+          "pct": 74.07
         },
         "members": {
           "total": 19825,
-          "resolved": 13459,
-          "pct": 67.89
+          "resolved": 13552,
+          "pct": 68.36
         },
         "named_args": {
           "total": 1247,
-          "resolved": 903,
-          "pct": 72.41
+          "resolved": 906,
+          "pct": 72.65
         },
         "refs": {
           "total": 9056,
-          "resolved": 6756,
-          "pct": 74.6
+          "resolved": 6721,
+          "pct": 74.22
         },
         "imports": {
           "total": 5600,
@@ -145,8 +145,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 73.29,
-        "bottleneck": 67.89,
+        "knav_score": 73.48,
+        "bottleneck": 68.36,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -163,23 +163,23 @@
         },
         "calls": {
           "total": 5900,
-          "resolved": 4357,
-          "pct": 73.85
+          "resolved": 4346,
+          "pct": 73.66
         },
         "members": {
           "total": 19825,
-          "resolved": 12105,
-          "pct": 61.06
+          "resolved": 12116,
+          "pct": 61.11
         },
         "named_args": {
           "total": 1247,
-          "resolved": 891,
-          "pct": 71.45
+          "resolved": 892,
+          "pct": 71.53
         },
         "refs": {
           "total": 9056,
-          "resolved": 6756,
-          "pct": 74.6
+          "resolved": 6721,
+          "pct": 74.22
         },
         "imports": {
           "total": 5600,
@@ -187,11 +187,11 @@
           "pct": 61.52
         }
       },
-      "strict_knav_score": 71.26,
-      "strict_bottleneck": 61.06,
+      "strict_knav_score": 71.24,
+      "strict_bottleneck": 61.11,
       "strict_bottleneck_bucket": "members",
-      "lenient_only_count": 1402,
-      "lenient_strict_target_mismatch": 107,
+      "lenient_only_count": 1505,
+      "lenient_strict_target_mismatch": 142,
       "dependency_unavailable": {
         "by_bucket": {
           "calls": 1217,
@@ -421,18 +421,18 @@
     "completion": {
       "queries": 400,
       "top1_hits": 144,
-      "top5_hits": 182,
+      "top5_hits": 180,
       "any_hits": 200,
       "top1_pct": 36.0,
-      "top5_pct": 45.5,
+      "top5_pct": 45.0,
       "any_pct": 50.0,
-      "mrr": 0.404,
+      "mrr": 0.403,
       "latency": {
         "count": 400,
-        "p50_ms": 0.206,
-        "p95_ms": 0.479,
-        "p99_ms": 0.612,
-        "max_ms": 1.044
+        "p50_ms": 0.26,
+        "p95_ms": 0.606,
+        "p99_ms": 0.782,
+        "max_ms": 0.851
       },
       "sample_misses": [
         "MemberAccess:startOffset (prefix=sta)",
@@ -456,14 +456,12 @@
         22,
         8,
         3,
-        5
+        3
       ],
       "sample_rank_misses": [
-        "TypeRef:IntermediateType (prefix=Int, rank=5)",
         "SimpleRef:MySqlType (prefix=MyS, rank=3)",
         "MemberAccess:TIMESTAMP_TIMEZONE (prefix=TIM, rank=3)",
         "MemberAccess:fixtures_sqlite_3_18 (prefix=fix, rank=2)",
-        "TypeRef:IntermediateType (prefix=Int, rank=5)",
         "Call:assertSame (prefix=ass, rank=2)",
         "Call:assertEquals (prefix=ass, rank=4)",
         "AnnotationRef:JvmName (prefix=Jvm, rank=3)",
@@ -473,7 +471,9 @@
         "Call:LinkedList (prefix=Lin, rank=2)",
         "MemberCall:mapToList (prefix=map, rank=2)",
         "MemberCall:getParentOfType (prefix=get, rank=5)",
-        "TypeRef:IntermediateType (prefix=Int, rank=5)"
+        "TypeRef:IntermediateType (prefix=Int, rank=5)",
+        "TypeRef:NamedQuery (prefix=Nam, rank=2)",
+        "Call:DatabaseExposerGenerator (prefix=Dat, rank=2)"
       ],
       "zero_prefix_member": 11,
       "zero_prefix_member_queries": 155,
@@ -481,87 +481,87 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.029,
-      "p95_ms": 1.898,
-      "p99_ms": 4.19,
-      "max_ms": 4.401
+      "p50_ms": 0.021,
+      "p95_ms": 1.894,
+      "p99_ms": 4.398,
+      "max_ms": 4.53
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.213,
-      "p95_ms": 2.606,
-      "p99_ms": 6.653,
-      "max_ms": 11.739
+      "p50_ms": 0.253,
+      "p95_ms": 6.739,
+      "p99_ms": 12.439,
+      "max_ms": 36.744
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.02,
-      "p95_ms": 0.225,
-      "p99_ms": 0.434,
-      "max_ms": 1.507
+      "p50_ms": 0.021,
+      "p95_ms": 0.217,
+      "p99_ms": 0.412,
+      "max_ms": 1.87
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.183,
-      "p95_ms": 0.329,
-      "p99_ms": 0.352,
-      "max_ms": 0.361
+      "p50_ms": 0.21,
+      "p95_ms": 0.383,
+      "p99_ms": 0.439,
+      "max_ms": 0.45
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.011,
-      "p95_ms": 0.043,
-      "p99_ms": 0.069,
-      "max_ms": 0.106
+      "p95_ms": 0.056,
+      "p99_ms": 0.08,
+      "max_ms": 0.101
     },
     "incremental_edit": {
       "count": 10,
-      "p50_ms": 0.641,
-      "p95_ms": 5.19,
-      "p99_ms": 5.19,
-      "max_ms": 5.19
+      "p50_ms": 0.677,
+      "p95_ms": 5.111,
+      "p99_ms": 5.111,
+      "max_ms": 5.111
     },
     "incremental_decl_edit": {
       "count": 13,
-      "p50_ms": 0.414,
-      "p95_ms": 2.15,
-      "p99_ms": 5.913,
-      "max_ms": 5.913
+      "p50_ms": 0.505,
+      "p95_ms": 2.159,
+      "p99_ms": 5.958,
+      "max_ms": 5.958
     },
     "semantic_tokens": {
       "count": 20,
-      "p50_ms": 1.529,
-      "p95_ms": 36.857,
-      "p99_ms": 99.554,
-      "max_ms": 99.554
+      "p50_ms": 1.34,
+      "p95_ms": 9.126,
+      "p99_ms": 58.521,
+      "max_ms": 58.521
     },
     "inlay_hint": {
       "count": 20,
-      "p50_ms": 0.373,
-      "p95_ms": 11.082,
-      "p99_ms": 32.89,
-      "max_ms": 32.89
+      "p50_ms": 0.315,
+      "p95_ms": 5.003,
+      "p99_ms": 19.102,
+      "max_ms": 19.102
     },
     "code_action": {
       "count": 40,
-      "p50_ms": 0.327,
-      "p95_ms": 2.345,
-      "p99_ms": 4.23,
-      "max_ms": 4.23
+      "p50_ms": 0.146,
+      "p95_ms": 2.518,
+      "p99_ms": 2.719,
+      "max_ms": 2.719
     },
     "signature_help": {
       "count": 13,
-      "p50_ms": 0.037,
-      "p95_ms": 0.087,
-      "p99_ms": 0.216,
-      "max_ms": 0.216
+      "p50_ms": 0.031,
+      "p95_ms": 0.059,
+      "p99_ms": 0.235,
+      "max_ms": 0.235
     },
     "rename": {
       "count": 27,
-      "p50_ms": 0.705,
-      "p95_ms": 8.358,
-      "p99_ms": 12.805,
-      "max_ms": 12.805
+      "p50_ms": 0.45,
+      "p95_ms": 8.745,
+      "p99_ms": 17.554,
+      "max_ms": 17.554
     },
     "invariants": {
       "invariants": [
@@ -589,7 +589,7 @@
             "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/model/BindableQuery.kt: `sqFile` missing=0 strict_false_negative=10 checked=30 first= first_fn=sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/QueryGenerator.kt:44:42 `sqFile`",
             "extensions/rxjava3-extensions/src/test/kotlin/app/cash/sqldelight/rx3/TestDb.kt: `value` missing=0 strict_false_negative=18 checked=233 first= first_fn=drivers/driver-test/src/commonMain/kotlin/com/squareup/sqldelight/driver/test/DriverTest.kt:11:39 `value`",
             "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightClassNameElementAnnotator.kt: `findChildOfType` missing=0 strict_false_negative=8 checked=37 first= first_fn=sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightCopyPasteProcessor.kt:123:32 `findChildOfType`",
-            "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/ExprUtil.kt: `type` missing=0 strict_false_negative=29 checked=276 first= first_fn=sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/model/BindableQuery.kt:132:14 `type`",
+            "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/ExprUtil.kt: `type` missing=0 strict_false_negative=31 checked=276 first= first_fn=sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/model/BindableQuery.kt:128:20 `type`",
             "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/MutatorQueryFunctionTest.kt: `function` missing=0 strict_false_negative=1 checked=108 first= first_fn=sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/QueriesTypeGenerator.kt:89:28 `function`"
           ],
           "notes": [
@@ -626,7 +626,7 @@
           ]
         }
       ],
-      "lenient_strict_divergence": 107
+      "lenient_strict_divergence": 142
     },
     "seed": 0,
     "sample_fingerprint": "2d04cc4d689bfdca",
@@ -3917,7 +3917,7 @@
       0,
       1,
       0,
-      5,
+      6,
       1,
       1,
       1,
@@ -3938,7 +3938,7 @@
       0,
       1,
       1,
-      5,
+      6,
       10,
       1,
       2,
