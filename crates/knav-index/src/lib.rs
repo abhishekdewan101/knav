@@ -584,10 +584,20 @@ pub struct WorkspaceIndex {
 
     /// Per-module binary classpath (`ModuleId` -> `JarId` set). Empty sets mean "unknown":
     /// binary lookups then keep the historical global behavior (#490).
-    pub module_jars: Vec<Arc<JarSet>>,
+    ///
+    /// Mutate only through [`Self::set_jar_classpath`] so the fast-path generation below
+    /// stays in sync.
+    module_jars: Vec<Arc<JarSet>>,
     /// JARs that only build-logic / buildSrc modules can see. A regular module never
     /// resolves a class from one, even when its own static classpath is incomplete.
-    pub build_script_jars: Arc<JarSet>,
+    build_script_jars: Arc<JarSet>,
+    /// Monotonic generation of [`Self::module_jars`] / [`Self::build_script_jars`].
+    ///
+    /// [`Self::enter_binary_scope`] folds it into the thread-local fast-path key. Without it
+    /// the key only holds `Arc` addresses: after a rebuild frees the old sets the allocator
+    /// may hand the same address to the new ones (ABA), and a stale scope would compare
+    /// equal and silently keep deciding binary lookups (#534).
+    jar_scope_generation: u64,
 
     pub files: Vec<IndexedFile>,
     pub path_to_file: FxHashMap<PathBuf, FileId>,
@@ -1625,6 +1635,7 @@ impl WorkspaceIndex {
             cache_dir,
             module_jars,
             build_script_jars,
+            jar_scope_generation: 0,
             files,
             path_to_file: FxHashMap::default(),
             fqn_to_decls: FxHashMap::default(),
@@ -1829,8 +1840,7 @@ impl WorkspaceIndex {
             stats.binary_rebuilt = true;
         }
         let (module_jars, build_script_jars) = build_module_jar_sets(&self.project, &self.binary);
-        self.module_jars = module_jars;
-        self.build_script_jars = build_script_jars;
+        self.set_jar_classpath(module_jars, build_script_jars);
 
         // ---- Android resources (incremental, per resource root) -----------------------
         let mut old_res: FxHashMap<PathBuf, (ModuleId, Option<String>)> = FxHashMap::default();
@@ -3234,6 +3244,21 @@ impl WorkspaceIndex {
         }
     }
 
+    /// Replace the binary classpath tables and invalidate every cached fast-path key.
+    ///
+    /// The key installed in `knav-binary` identifies a scope by allocation address, and a
+    /// rebuild frees the old `Arc`s. Bumping the generation makes every key derived from the
+    /// new tables differ from the old one even if the allocator reuses an address (#534).
+    fn set_jar_classpath(
+        &mut self,
+        module_jars: Vec<Arc<JarSet>>,
+        build_script_jars: Arc<JarSet>,
+    ) {
+        self.module_jars = module_jars;
+        self.build_script_jars = build_script_jars;
+        self.jar_scope_generation = self.jar_scope_generation.wrapping_add(1);
+    }
+
     /// The classpath scope for `id`'s module (#490).
     ///
     /// An empty module set means "unknown" (single-module or Bazel workspace): `None` keeps the
@@ -3254,8 +3279,9 @@ impl WorkspaceIndex {
     ///
     /// Accessors run millions of times per reference query, so the common case (the module's
     /// scope is already installed) must not build a [`JarScope`] or touch an `Arc` refcount.
-    /// The key is the pair of `Arc` addresses the scope would be built from: identical while
-    /// the module classpath is unchanged, different after any rebuild.
+    /// The key is the module's `Arc` address plus the classpath generation: identical while
+    /// the module classpath is unchanged, different after any rebuild - even when the
+    /// allocator hands the new sets the old addresses (#534).
     #[inline]
     fn enter_binary_scope(&self, id: FileId) {
         // Inside an explicit scope guard the scanned file owns the classpath. A lookup reached
@@ -3272,7 +3298,7 @@ impl WorkspaceIndex {
         };
         let key = (
             Arc::as_ptr(jars) as usize,
-            Arc::as_ptr(&self.build_script_jars) as usize,
+            self.jar_scope_generation as usize,
         );
         knav_binary::set_jar_scope_if(key, || self.jar_scope_for(id));
     }
@@ -5769,8 +5795,7 @@ mod tests {
             }
             Arc::new(set)
         };
-        index.module_jars = vec![set(&[0]), set(&[1])];
-        index.build_script_jars = set(&[1]);
+        index.set_jar_classpath(vec![set(&[0]), set(&[1])], set(&[1]));
 
         let app_file = index
             .file_id_for_path(&app_src.join("App.kt"))
@@ -5813,12 +5838,45 @@ mod tests {
             index.binary.lookup_fqn("com.example.Foo").map(|c| c.jar_id),
             Some(0)
         );
-        index.module_jars[0] = set(&[1]);
+        let old_module_jar = index.module_jars[0].clone();
+        let old_build_script = index.build_script_jars.clone();
+        let generation_before_rebuild = index.jar_scope_generation;
+        index.set_jar_classpath(vec![set(&[1]), set(&[1])], set(&[1]));
+        assert_eq!(
+            index.jar_scope_generation,
+            generation_before_rebuild + 1,
+            "a classpath rebuild must bump the fast-path generation"
+        );
         index.file(app_file);
         assert_eq!(
             index.binary.lookup_fqn("com.example.Foo").map(|c| c.jar_id),
             Some(1),
             "a rebuilt module classpath must replace the cached scope"
+        );
+
+        // Force the ABA scenario deterministically: keep the OLD scope installed under the
+        // key a pointer-only fast path would compute for the NEW tables (as if the allocator
+        // had reused both addresses). The generation in the key must still force a recompute.
+        let old_scope = JarScope {
+            preferred: old_module_jar.clone(),
+            build_script_only: old_build_script.clone(),
+        };
+        let reused_address_key = (
+            Arc::as_ptr(&index.module_jars[0]) as usize,
+            Arc::as_ptr(&index.build_script_jars) as usize,
+        );
+        knav_binary::set_jar_scope(Some(old_scope));
+        knav_binary::set_jar_scope_if(reused_address_key, || {
+            Some(JarScope {
+                preferred: old_module_jar,
+                build_script_only: old_build_script,
+            })
+        });
+        index.file(app_file);
+        assert_eq!(
+            index.binary.lookup_fqn("com.example.Foo").map(|c| c.jar_id),
+            Some(1),
+            "a reused Arc address must not resurrect the pre-rebuild scope"
         );
     }
 
@@ -5909,8 +5967,7 @@ mod tests {
         let mut module_jars: Vec<Arc<JarSet>> = vec![Arc::new(JarSet::default()); app_module.max(bl_module) + 1];
         module_jars[app_module] = set(&[0]);
         module_jars[bl_module] = set(&[1]);
-        index.module_jars = module_jars;
-        index.build_script_jars = set(&[1]);
+        index.set_jar_classpath(module_jars, set(&[1]));
 
         index.with_binary_scope(app_file, || {
             // Reading a file and a declaration from the other module must not re-rank the
