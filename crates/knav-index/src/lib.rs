@@ -4261,10 +4261,15 @@ fn parse_all_files(
         misses.push((idx, stamp));
     }
     // Entries that were never reused (changed or deleted files) were deserialized but never
-    // retained in an index. Interning does not take a reference, so releasing them would
-    // decrement counts owned by live summaries that share a name (and recycle their slots).
-    // Dropping is safe: unowned interned names stay valid for the process lifetime (#223).
-    drop(cached);
+    // retained in an index. Deserialization interns their names at reference count 0, so a
+    // plain drop would leak every unique name for the process lifetime. Retain then release
+    // each discarded summary: names shared with live summaries net to zero, unique ones are
+    // reclaimed (#532, #223). The caller's `InternGuard` keeps the slots alive across this
+    // pair and defers reclamation until every in-flight summary has been retained.
+    for entry in cached.into_values() {
+        retain_summary_symbols(&entry.summary);
+        release_summary_symbols(&entry.summary);
+    }
 
     // 3. Parse only cache misses in parallel.
     let parsed_misses: Vec<(usize, Option<ParsedWorkItem>)> = misses
@@ -4507,9 +4512,12 @@ fn load_file_cache(cache_dir: &Path) -> Vec<CachedFileEntry> {
         return Vec::new();
     };
     if !rest.is_empty() {
-        // Decoded but unusable. These summaries were never retained, so releasing them would
-        // steal references from live summaries sharing a name; just drop them (#223).
-        drop(entries);
+        // Decoded but unusable. Retain then release each summary so names shared with live
+        // summaries net to zero while unique ones are reclaimed instead of leaking (#532).
+        for entry in entries {
+            retain_summary_symbols(&entry.summary);
+            release_summary_symbols(&entry.summary);
+        }
         return Vec::new();
     }
     entries
@@ -7794,6 +7802,70 @@ mod tests {
         drop(second);
         drop(first);
         assert_symbols_reclaimed(prefix);
+    }
+
+    /// #532: a warm-cache entry that is decoded but not reused (because the file changed)
+    /// must release its unique interned names. Only the reused entry's names may stay
+    /// owned by the new index.
+    #[test]
+    fn workspace_cache_releases_discarded_entries_symbols() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let changed = src.join("Changed.kt");
+        let kept = src.join("Kept.kt");
+        let old_prefix = "zq532old";
+        let new_prefix = "zq532new";
+        let kept_prefix = "zq532keep";
+        fs::write(
+            &changed,
+            format!("package com.example\nclass {old_prefix}Alpha\n"),
+        )
+        .unwrap();
+        fs::write(
+            &kept,
+            format!("package com.example\nclass {kept_prefix}Beta\n"),
+        )
+        .unwrap();
+
+        let model = single_module_model(root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: true,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let cold = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        assert_eq!(cold.last_stats.parsed_fresh, 2);
+        drop(cold);
+        assert_symbols_reclaimed(old_prefix);
+        assert_symbols_reclaimed(kept_prefix);
+
+        // Change `Changed.kt` (different length, so the stat stamp cannot match) while
+        // `Kept.kt` stays a cache hit.
+        fs::write(
+            &changed,
+            format!("package com.example\nclass {new_prefix}GammaLonger\n"),
+        )
+        .unwrap();
+        let warm = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        assert_eq!(warm.last_stats.cache_hits, 1);
+        assert_eq!(warm.last_stats.parsed_fresh, 1);
+
+        // The discarded entry's unique names must be gone; the reused entry's stay owned.
+        assert_symbols_reclaimed(old_prefix);
+        assert!(
+            knav_syntax::file_owned_symbol_count_with_prefix(new_prefix) > 0,
+            "the re-parsed file must own its new names"
+        );
+        assert!(
+            knav_syntax::file_owned_symbol_count_with_prefix(kept_prefix) > 0,
+            "the reused cache entry must stay retained"
+        );
+
+        drop(warm);
+        assert_symbols_reclaimed(new_prefix);
+        assert_symbols_reclaimed(kept_prefix);
     }
 
     /// #217: a cache written by an older `ParsedFileSummary` layout carries an older
