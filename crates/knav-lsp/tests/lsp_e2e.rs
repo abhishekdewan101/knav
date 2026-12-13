@@ -716,6 +716,110 @@ fn queued_requests_are_cancelled_before_dispatch_and_edits_apply_first() {
     handle.join().unwrap().expect("clean shutdown");
 }
 
+/// #524: a request must resolve against the document state it was sent with. A `didChange`
+/// queued behind it in the same drained batch may never be hoisted ahead of it.
+#[test]
+fn request_before_later_did_change_sees_the_older_text() {
+    let (_tmp, mut engine) = setup_e2e_workspace();
+    let (server, client) = Connection::memory();
+    let uri: Uri = "untitled:Ordering.kt".parse().unwrap();
+    let v1 = "package p\nfun f() {\n    val alpha = 1\n    alpha\n}\n";
+    let v2 = "package p\n// shifted\nfun f() {\n    val alpha = 1\n    alpha\n}\n";
+
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "textDocument/didOpen".to_string(),
+            DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: "kotlin".to_string(),
+                    version: 1,
+                    text: v1.to_string(),
+                },
+            },
+        )))
+        .unwrap();
+    // The request is queued BEFORE the edit that shifts every line by one.
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(1),
+            "textDocument/definition".to_string(),
+            GotoDefinitionParams {
+                text_document_position_params: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(3, 5),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            },
+        )))
+        .unwrap();
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "textDocument/didChange".to_string(),
+            DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    uri: uri.clone(),
+                    version: 2,
+                },
+                content_changes: vec![TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
+                    text: v2.to_string(),
+                }],
+            },
+        )))
+        .unwrap();
+
+    let handle = std::thread::spawn(move || main_loop(&server, &mut engine));
+
+    let response = loop {
+        if let Message::Response(resp) = client.receiver.recv().unwrap() {
+            if resp.id == RequestId::from(1) {
+                break resp;
+            }
+        }
+    };
+    let def: GotoDefinitionResponse =
+        serde_json::from_value(response.response_result.unwrap()).unwrap();
+    let GotoDefinitionResponse::Scalar(loc) = def else {
+        panic!("expected a single definition, got {def:?}");
+    };
+    assert_eq!(loc.uri, uri);
+    assert_eq!(
+        loc.range.start.line, 2,
+        "the request must resolve against v1, where alpha is declared on line 2"
+    );
+
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(200),
+            "shutdown".to_string(),
+            (),
+        )))
+        .unwrap();
+    loop {
+        if let Message::Response(resp) = client.receiver.recv().unwrap() {
+            if resp.id == RequestId::from(200) {
+                break;
+            }
+        }
+    }
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "exit".to_string(),
+            (),
+        )))
+        .unwrap();
+    drop(client);
+    handle.join().unwrap().expect("clean shutdown");
+}
+
 /// #490: watched build-script / version-catalog changes reload the workspace model in place.
 /// A new `libs.*` accessor and a newly included module's symbol resolve without a restart.
 #[test]

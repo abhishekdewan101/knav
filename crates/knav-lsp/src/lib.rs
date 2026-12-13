@@ -2998,9 +2998,18 @@ fn process_inbox(
 
     let cancellations = CancellationRegistry::default();
     collect_cancellations(inbox, &cancellations);
-    apply_document_notifications(engine, inbox);
 
-    for msg in inbox.drain(..) {
+    // #524: process the batch strictly in order. A request must observe the document state
+    // it was sent with, so a later `didChange`/`didSave`/`didClose` is never hoisted ahead of
+    // it. Only the leading run of document notifications before the next request is applied
+    // (and consecutive `didChange`s in that run are coalesced).
+    while !inbox.is_empty() {
+        if !*shutdown_received {
+            apply_leading_document_notifications(engine, inbox);
+        }
+        let Some(msg) = inbox.pop_front() else {
+            break;
+        };
         if matches!(
             handle_message(connection, engine, msg, shutdown_received, &cancellations)?,
             LoopFlow::Exit
@@ -3092,35 +3101,32 @@ fn merge_did_change_pair(
     Some(not)
 }
 
-/// Apply queued document notifications before any read request runs. Consecutive
-/// `didChange` events on the same URI are coalesced into one handler call.
-fn apply_document_notifications(engine: &mut LspEngine, inbox: &mut VecDeque<Message>) {
-    let mut documents: Vec<Notification> = Vec::new();
-    let mut rest = VecDeque::with_capacity(inbox.len());
-    let mut iter = inbox.drain(..).peekable();
-    while let Some(msg) = iter.next() {
-        match msg {
-            Message::Notification(mut not) if is_document_notification(&not.method) => {
-                if not.method == "textDocument/didChange" {
-                    while let Some(Message::Notification(next)) = iter.peek() {
-                        if next.method != "textDocument/didChange" {
-                            break;
-                        }
-                        let Some(merged) = merge_did_change_pair(&not, next) else {
-                            break;
-                        };
-                        not = merged;
-                        iter.next();
-                    }
-                }
-                documents.push(not);
-            }
-            other => rest.push_back(other),
+/// Apply the leading run of document notifications, stopping at the first non-document
+/// message (which stays at the front of `inbox`). Consecutive `didChange` events on the same
+/// URI are coalesced into one handler call.
+fn apply_leading_document_notifications(engine: &mut LspEngine, inbox: &mut VecDeque<Message>) {
+    loop {
+        let Some(Message::Notification(not)) = inbox.front() else {
+            return;
+        };
+        if !is_document_notification(&not.method) {
+            return;
         }
-    }
-    drop(iter);
-    *inbox = rest;
-    for not in documents {
+        let Some(Message::Notification(mut not)) = inbox.pop_front() else {
+            return;
+        };
+        if not.method == "textDocument/didChange" {
+            while let Some(Message::Notification(next)) = inbox.front() {
+                if next.method != "textDocument/didChange" {
+                    break;
+                }
+                let Some(merged) = merge_did_change_pair(&not, next) else {
+                    break;
+                };
+                not = merged;
+                inbox.pop_front();
+            }
+        }
         dispatch_notification(engine, not);
     }
 }
@@ -5117,7 +5123,7 @@ class Caller {
             )),
         ]);
         reset_test_counters();
-        apply_document_notifications(&mut engine, &mut inbox);
+        apply_leading_document_notifications(&mut engine, &mut inbox);
         assert_eq!(did_change_calls(), 1, "two events must be one handler call");
         assert_eq!(engine.document_versions.get(&uri), Some(&3));
         assert_eq!(inbox.len(), 1, "the read request stays queued");
