@@ -383,3 +383,27 @@ Once `Wave 0` through `Wave 5` are merged and baselines re-recorded:
 - **Exclusive File Lock:** `crates/knav-resolve/src/references.rs`
 - **Exact Pointers:** okhttp `build` 7 / `headers` 1 / `protocols` 19, metro `optionalKeys` 2, circuit `headerResId` 1.
 - **Verify:** `cargo test -p knav-resolve`.
+
+---
+
+## Wave 7 - Post-Wave-5 Staff Audit Findings (`#497`-`#503`)
+
+> Produced by the Autonomous Audit Wave that ran after Wave 5 (7 lenses, 2 scouts, every claim re-verified against source). Same swarm rules as above: 4 worktrees max, disjoint Exclusive File Locks, failing test first, Red-Team gate before merge.
+
+| WP | Issue | Tier | Exclusive File Lock | Cache Bump |
+| --- | --- | --- | --- | --- |
+| `WP-7.1` | #497 | subq-savant (high) | `crates/knav-cli/src/bench.rs`, `benchmarks/*_gate.json` | None |
+| `WP-7.2` | #498 | Swarm Worker | `benchmarks/*_gate.json`, `benchmarks/corpus/*_gate.json` (`[SERIALIZE ON gate JSON with WP-7.1]`) | None |
+| `WP-7.3` | #499 | subq-savant (high) | `crates/knav-lsp/src/lib.rs`, `tests/lsp_e2e.rs` | None |
+| `WP-7.4` | #500 | Swarm Worker | `crates/knav-lsp/src/lib.rs` (`[SERIALIZE ON knav-lsp with WP-7.3]`) | None |
+| `WP-7.5` | #501 | subq-savant (high) | `crates/knav-resolve/src/resolve.rs` | None |
+| `WP-7.6` | #502 | subq-savant (high) | `crates/knav-binary/src/{kotlin_meta.rs,lib.rs}`, `crates/knav-resolve/src/resolve.rs` (`[SERIALIZE ON resolve.rs with WP-7.5]`) | `CACHE_FORMAT_VERSION` +1 |
+| `WP-7.7` | #503 | subq-savant (high) | `crates/knav-binary/src/lib.rs`, `crates/knav-index/src/lib.rs` (`[SERIALIZE ON knav-binary with WP-7.6]`) | None |
+
+- **`WP-7.1`** Ratchet and gate the Strict buckets (`strict_score`, `strict_buckets`, `lenient_only_count`, `lenient_strict_target_mismatch`) with Strict-monotone comparison; a Lenient-only fallback must FAIL.
+- **`WP-7.2`** Populate the v3 gate keys (handler p95s, `incremental_decl_edit`, cold-peak/post-churn RSS, `min_invariant_rate`) from the recorded baselines with headroom, never raising an existing floor.
+- **`WP-7.3`** `CancellationRegistry` so an in-flight request observes `$/cancelRequest` at loop boundaries and returns `-32800`.
+- **`WP-7.4`** Remove the `< 500` files heuristic: defer Safe Delete to `codeAction/resolve`, or bound the eager path by estimated work.
+- **`WP-7.5`** Gate the stdlib fast path on the resolved FQN (or the absence of a workspace decl), not the simple name.
+- **`WP-7.6`** Store `context_receiver_types` on `BinaryMember`/`BinaryClass` and feed it into `enclosing_binary_dispatch_scopes`.
+- **`WP-7.7`** Thread the `JarScope` explicitly instead of a never-cleared thread-local set by `get_file`.
