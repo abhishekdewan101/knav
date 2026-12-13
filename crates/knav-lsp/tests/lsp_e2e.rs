@@ -1,5 +1,6 @@
 use knav_index::{BuildOptions, WorkspaceIndex};
 use knav_lsp::{main_loop, path_to_uri, LspEngine};
+use knav_resolve::resolve_at;
 use lsp_server::{Connection, Message, Notification, Request, RequestId};
 use lsp_types::*;
 use tempfile::tempdir;
@@ -1649,4 +1650,87 @@ fn opt_in_syntax_diagnostics_are_debounced_and_cleared() {
         .unwrap();
     drop(client);
     handle.join().unwrap().expect("clean shutdown");
+}
+
+/// #526: a DELETED watched event may name a parent directory (`rm -rf app`, a branch switch)
+/// rather than a resource file. Removing the resources below it must also refresh Android
+/// synthesis, otherwise the synthesized surface (here a ViewBinding class) keeps resolving
+/// until an unrelated resource edit happens to refresh it.
+#[test]
+fn deleted_parent_tree_refreshes_android_synthesis() {
+    let (tmp, mut engine) = setup_e2e_workspace();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let feed = root.join("feature/feed");
+    let screen_path = feed.join("src/main/kotlin/com/app/feed/FeedScreen.kt");
+
+    // Enable ViewBinding and let the model reload pick it up.
+    let build = feed.join("build.gradle.kts");
+    std::fs::write(
+        &build,
+        "android { namespace = \"com.app.feed\"; viewBinding = true }\n",
+    )
+    .unwrap();
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: path_to_uri(&build).unwrap(),
+            typ: FileChangeType::CHANGED,
+        }],
+    });
+
+    // A layout below the tree becomes a synthesized `WidgetBinding` when its CREATED event is
+    // synced (the same synthesis a restart would build).
+    let layout = feed.join("src/main/res/layout/widget.xml");
+    std::fs::create_dir_all(layout.parent().unwrap()).unwrap();
+    std::fs::write(
+        &layout,
+        r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+    <TextView android:id="@+id/title" />
+</LinearLayout>"#,
+    )
+    .unwrap();
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: path_to_uri(&layout).unwrap(),
+            typ: FileChangeType::CREATED,
+        }],
+    });
+
+    // Keep the referencing file open: the DELETED event names its parent tree, but an open
+    // buffer survives the on-disk deletion and must still be resolved against.
+    let text = format!(
+        "{}\nval widget = com.app.feed.databinding.WidgetBinding\n",
+        std::fs::read_to_string(&screen_path).unwrap()
+    );
+    let screen_uri = path_to_uri(&screen_path).unwrap();
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: screen_uri,
+            language_id: "kotlin".to_string(),
+            version: 1,
+            text: text.clone(),
+        },
+    });
+    let (line, col) = text
+        .lines()
+        .enumerate()
+        .find_map(|(i, l)| l.find("WidgetBinding").map(|c| (i as u32, c as u32)))
+        .expect("the binding reference line");
+    let fid = engine.index.file_id_for_path(&screen_path).unwrap();
+    assert!(
+        resolve_at(&engine.index, fid, line, col).is_some(),
+        "the synthesized WidgetBinding must resolve before the tree is deleted"
+    );
+
+    std::fs::remove_dir_all(&feed).unwrap();
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: path_to_uri(&feed).unwrap(),
+            typ: FileChangeType::DELETED,
+        }],
+    });
+
+    assert!(
+        resolve_at(&engine.index, fid, line, col).is_none(),
+        "the synthesized WidgetBinding must stop resolving once the deleted tree removed its layout"
+    );
 }

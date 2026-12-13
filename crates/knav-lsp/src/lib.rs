@@ -1076,7 +1076,12 @@ impl LspEngine {
                     // just a file: remove every indexed file below it before the exact-path
                     // handling below (#422).
                     self.index.remove_tree(&path);
-                    self.remove_android_res_tree(&path);
+                    // A deleted directory can remove resource entries even when the event path
+                    // itself is not under a resource root (`rm -rf app`), so the tree removal
+                    // must mark synthesis dirty too (#526).
+                    if self.remove_android_res_tree(&path) {
+                        android_synthesis_dirty = true;
+                    }
                     if self.try_sync_android_resource(&path, true, None, true) {
                         android_synthesis_dirty = true;
                         continue;
@@ -1168,8 +1173,9 @@ impl LspEngine {
 
     /// Remove every Android resource entry/reference coming from a file under `prefix`.
     /// `AndroidResourceIndex::remove_file` is exact-path only, so a deleted directory needs
-    /// the owning files removed one by one (#422). Open buffers are left alone.
-    fn remove_android_res_tree(&mut self, prefix: &Path) {
+    /// the owning files removed one by one (#422). Open buffers are left alone. Returns
+    /// whether anything was removed, so the caller can refresh synthesis (#526).
+    fn remove_android_res_tree(&mut self, prefix: &Path) -> bool {
         let canon = knav_index::canonicalize_best_effort(prefix);
         let mut files: Vec<PathBuf> = self
             .index
@@ -1185,8 +1191,12 @@ impl LspEngine {
             .collect();
         files.sort();
         files.dedup();
+        if files.is_empty() {
+            return false;
+        }
         // One filter + one map rebuild for the whole tree, not one per file (#462).
         self.index.android_res.remove_files(&files);
+        true
     }
 
     /// Sync one watched file, mirroring startup discovery (only `.kt`/`.java` under a
