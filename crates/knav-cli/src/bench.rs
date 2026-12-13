@@ -249,6 +249,22 @@ pub struct ResolutionStats {
     pub buckets: BucketSet,
     #[serde(default)]
     pub score: Option<ScoreSummary>,
+    // Strict-mode mirror of `buckets`/`score` over the full unfiltered population (#492).
+    // `buckets`/`score` stay Lenient so existing gate files keep their exact meaning.
+    #[serde(default)]
+    pub strict_buckets: Option<BucketSet>,
+    #[serde(default)]
+    pub strict_knav_score: Option<f64>,
+    #[serde(default)]
+    pub strict_bottleneck: Option<f64>,
+    #[serde(default)]
+    pub strict_bottleneck_bucket: Option<String>,
+    /// Lenient returned a target while Strict returned none: a Lenient-only false positive.
+    #[serde(default)]
+    pub lenient_only_count: usize,
+    /// Both modes returned a target, but a different one: real disagreement (never a hit).
+    #[serde(default)]
+    pub lenient_strict_target_mismatch: usize,
     /// Environment diagnostic: unresolved occurrences whose explicit import owner is
     /// provably absent from both the workspace and binary indexes. Reported, never scored.
     #[serde(default)]
@@ -428,6 +444,16 @@ pub struct BenchmarkReport {
     pub completion_fingerprint: String,
     #[serde(default)]
     pub correctness_fingerprint: String,
+    /// Concrete completion anchors selected by bottom-k identity hashing (#492). Empty in
+    /// old baselines: those keep ratcheting under the fingerprint rules.
+    #[serde(default)]
+    pub completion_anchors: Vec<SampleId>,
+    #[serde(default)]
+    pub correctness_anchors: Vec<SampleId>,
+    /// Parallel to `completion_anchors`: 0 = expected label missed, N = 1-based rank.
+    /// Used for the paired-anchor replay when the sample fingerprint moved (#408).
+    #[serde(default)]
+    pub completion_anchor_ranks: Vec<u8>,
     #[serde(default)]
     pub machine: String,
 }
@@ -525,6 +551,12 @@ struct FileStats {
     mem_t: usize,
     mem_r: usize,
     buckets: [BucketStat; 6],
+    /// Strict-mode mirror of `buckets` over the full (unfiltered) occurrence population.
+    strict_buckets: [BucketStat; 6],
+    /// Lenient resolved but Strict did not: a Lenient-only false positive (#430).
+    lenient_only: usize,
+    /// Both modes resolved, but to a different target: a real disagreement, not a hit.
+    target_mismatch: usize,
     unres: FxHashMap<String, usize>,
     /// Missing-dependency misses per bucket index.
     dep: [usize; 6],
@@ -568,6 +600,16 @@ fn missing_dependency_owner(
     } else {
         None
     }
+}
+
+/// `ResolvedTarget` deliberately exposes no `PartialEq` (it carries full resource entries),
+/// so identity is compared through `Debug`. The discriminant check first keeps the common
+/// cross-kind mismatch allocation-free.
+fn targets_differ(a: &ResolvedTarget, b: &ResolvedTarget) -> bool {
+    if std::mem::discriminant(a) != std::mem::discriminant(b) {
+        return true;
+    }
+    format!("{a:?}") != format!("{b:?}")
 }
 
 pub fn compute_resolution_stats(idx: &WorkspaceIndex, index_binaries: bool) -> ResolutionStats {
@@ -618,6 +660,17 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex, index_binaries: bool) -> R
                 }
 
                 let target = resolve_occurrence(idx, f.id, occ);
+                // Dual-mode scoring (#492): the same occurrence is also resolved in
+                // Strict mode. The Lenient pass above stays byte-for-byte identical so the
+                // existing gate files and `buckets`/`score` keep their meaning; Strict is a
+                // parallel measurement over the FULL population (never pre-filtered).
+                let strict_target =
+                    resolve_occurrence_with_mode(idx, f.id, occ, ResolveMode::Strict);
+                match (&target, &strict_target) {
+                    (Some(_), None) => s.lenient_only += 1,
+                    (Some(a), Some(b)) if targets_differ(a, b) => s.target_mismatch += 1,
+                    _ => {}
+                }
                 // Misflagging guard: a package qualifier is never a type, so it must never
                 // resolve to a workspace or binary type. If it does, the segment was a real
                 // type-like qualifier and must stay scored.
@@ -638,10 +691,17 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex, index_binaries: bool) -> R
                     &target,
                     Some(ResolvedTarget::LocalVar { .. }) | Some(ResolvedTarget::TypeParam { .. })
                 );
+                let is_local_strict = matches!(
+                    &strict_target,
+                    Some(ResolvedTarget::LocalVar { .. }) | Some(ResolvedTarget::TypeParam { .. })
+                );
                 let bi = bucket_index(occ);
                 if let Some(bi) = bi {
                     if !is_local {
                         s.buckets[bi].total += 1;
+                    }
+                    if !is_local_strict {
+                        s.strict_buckets[bi].total += 1;
                     }
                 }
 
@@ -691,6 +751,13 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex, index_binaries: bool) -> R
                         }
                     }
                 }
+                if strict_target.is_some() {
+                    if let Some(bi) = bi {
+                        if !is_local_strict {
+                            s.strict_buckets[bi].resolved += 1;
+                        }
+                    }
+                }
             }
             s
         })
@@ -710,9 +777,13 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex, index_binaries: bool) -> R
         agg.call_r += s.call_r;
         agg.mem_t += s.mem_t;
         agg.mem_r += s.mem_r;
+        agg.lenient_only += s.lenient_only;
+        agg.target_mismatch += s.target_mismatch;
         for i in 0..6 {
             agg.buckets[i].total += s.buckets[i].total;
             agg.buckets[i].resolved += s.buckets[i].resolved;
+            agg.strict_buckets[i].total += s.strict_buckets[i].total;
+            agg.strict_buckets[i].resolved += s.strict_buckets[i].resolved;
         }
         for (k, v) in s.unres {
             *agg.unres.entry(k).or_insert(0) += v;
@@ -728,7 +799,12 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex, index_binaries: bool) -> R
     for b in agg.buckets.iter_mut() {
         b.finish();
     }
+    for b in agg.strict_buckets.iter_mut() {
+        b.finish();
+    }
     let buckets = BucketSet::from_array(&agg.buckets);
+    let strict_buckets = BucketSet::from_array(&agg.strict_buckets);
+    let strict_score = score_from_buckets(&strict_buckets);
 
     let mut top_unresolved: Vec<(String, usize)> = agg.unres.into_iter().collect();
     top_unresolved.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -773,6 +849,12 @@ pub fn compute_resolution_stats(idx: &WorkspaceIndex, index_binaries: bool) -> R
         top_unresolved,
         score: Some(score_from_buckets(&buckets)),
         buckets,
+        strict_buckets: Some(strict_buckets),
+        strict_knav_score: Some(strict_score.knav_score),
+        strict_bottleneck: Some(strict_score.bottleneck),
+        strict_bottleneck_bucket: Some(strict_score.bottleneck_bucket),
+        lenient_only_count: agg.lenient_only,
+        lenient_strict_target_mismatch: agg.target_mismatch,
         dependency_unavailable,
     }
 }
@@ -821,7 +903,7 @@ pub fn sample_indices(total: usize, k: usize, rng: &mut SplitMix64) -> Vec<usize
     chosen.into_iter().collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SampleId {
     pub path: String,
     pub line: u32,
@@ -847,6 +929,70 @@ pub fn sample_fingerprint(ids: &[SampleId]) -> String {
     }
     format!("{h:016x}")
 }
+
+/// Stable anchor hash for bottom-k sampling (#492): FNV-1a over the identity tuple
+/// `(rel_path, line, col, kind, name)`, finalized with SplitMix64(seed).
+///
+/// The hash depends only on the occurrence's identity, never on its flat index in
+/// `[0..total)`. Adding occurrences therefore cannot renumber the existing ones: the
+/// bottom-k set only changes when a new anchor hashes below the current k-th anchor.
+pub fn sample_anchor_hash(
+    seed: u64,
+    rel_path: &str,
+    line: u32,
+    col: u32,
+    kind: OccKind,
+    name: &str,
+) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |bytes: &[u8]| {
+        for b in bytes {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        // Field separator so adjacent fields cannot collide by concatenation.
+        h ^= 0xff;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    };
+    eat(rel_path.as_bytes());
+    eat(&line.to_le_bytes());
+    eat(&col.to_le_bytes());
+    eat(format!("{kind:?}").as_bytes());
+    eat(name.as_bytes());
+    SplitMix64::new(seed ^ h).next_u64()
+}
+
+fn anchor_id(idx: &WorkspaceIndex, root: &Path, file: usize, occ: &IdentOccurrence) -> SampleId {
+    SampleId {
+        path: rel_path(root, &idx.files[file].path),
+        line: occ.span.start_line,
+        col: occ.span.start_col,
+        kind: format!("{:?}", occ.kind),
+        name: occ.name.to_string(),
+    }
+}
+
+fn anchor_hash(seed: u64, id: &SampleId, kind: OccKind) -> u64 {
+    sample_anchor_hash(seed, &id.path, id.line, id.col, kind, &id.name)
+}
+
+/// Bottom-k selection: keep the `k` smallest `(hash, SampleId)` keys.
+///
+/// Sorting by the full key (hash, then identity) makes ties deterministic, and the result
+/// is independent of the input order (a permutation yields the same set).
+fn bottom_k_by_anchor<T>(mut items: Vec<(u64, SampleId, T)>, k: usize) -> Vec<T> {
+    if k == 0 || items.is_empty() {
+        return Vec::new();
+    }
+    let cmp = |a: &(u64, SampleId, T), b: &(u64, SampleId, T)| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1));
+    if items.len() > k {
+        items.select_nth_unstable_by(k, cmp);
+        items.truncate(k);
+    }
+    items.sort_by(cmp);
+    items.into_iter().map(|(_, _, v)| v).collect()
+}
+
 
 #[derive(Debug, Clone, Copy)]
 struct SamplePoint {
@@ -915,6 +1061,55 @@ fn sample_occurrences(
     out
 }
 
+/// Bottom-k anchored occurrence sample (#492): same eligible population as
+/// `sample_occurrences`, but selection is by stable identity hash instead of a flat
+/// `[0..total)` index. A new occurrence can only displace the current k-th anchor, so the
+/// pre-existing anchors survive an AST addition (paired-anchor replay, #408).
+fn sample_occurrences_anchored(
+    idx: &WorkspaceIndex,
+    root: &Path,
+    order: &[usize],
+    k: usize,
+    seed: u64,
+    pred: impl Fn(&IdentOccurrence) -> bool,
+) -> Vec<SamplePoint> {
+    let mut cands: Vec<(u64, SampleId, SamplePoint)> = Vec::new();
+    for &fi in order {
+        if idx.is_build_script(idx.files[fi].id) {
+            continue;
+        }
+        for (oi, occ) in idx.files[fi].summary.occurrences.iter().enumerate() {
+            if !pred(occ) {
+                continue;
+            }
+            let id = anchor_id(idx, root, fi, occ);
+            let h = anchor_hash(seed, &id, occ.kind);
+            cands.push((h, id, SamplePoint { file: fi, occ: oi }));
+        }
+    }
+    bottom_k_by_anchor(cands, k)
+}
+
+/// Bottom-k re-selection of an already sampled point set, used to make the correctness
+/// sample stable across AST additions as well.
+fn bottom_k_points(
+    idx: &WorkspaceIndex,
+    root: &Path,
+    points: Vec<SamplePoint>,
+    k: usize,
+    seed: u64,
+) -> Vec<SamplePoint> {
+    let cands: Vec<(u64, SampleId, SamplePoint)> = points
+        .into_iter()
+        .filter_map(|p| {
+            let occ = idx.files[p.file].summary.occurrences.get(p.occ)?;
+            let id = anchor_id(idx, root, p.file, occ);
+            Some((anchor_hash(seed, &id, occ.kind), id, p))
+        })
+        .collect();
+    bottom_k_by_anchor(cands, k)
+}
+
 /// Uniform sample over declarations (name spans), for reference/rename queries.
 fn sample_decls(idx: &WorkspaceIndex, order: &[usize], k: usize, seed: u64) -> Vec<(usize, usize)> {
     let counts: Vec<usize> = order
@@ -948,9 +1143,9 @@ fn sample_decls(idx: &WorkspaceIndex, order: &[usize], k: usize, seed: u64) -> V
 
 /// Reservoir-sample up to `k` qualifying items from `pool` with the seeded RNG.
 ///
-/// The correctness sample used to take the first `k` qualifying occurrences in path order,
-/// which confined it to the alphabetically first files. Reservoir sampling is uniform over
-/// the whole pool while staying deterministic for a seed.
+/// Retained for tests only: the correctness sample now uses bottom-k anchor selection
+/// (#492) so an AST addition cannot renumber it.
+#[cfg(test)]
 fn reservoir_sample_qualifying<T: Copy>(
     pool: impl IntoIterator<Item = T>,
     k: usize,
@@ -1136,8 +1331,9 @@ pub fn run_benchmark(
     let order = sorted_file_order(&warm_idx);
     let accuracy_points =
         sample_occurrences(&warm_idx, &order, queries, seed ^ 0xA11CE, accuracy_sampleable);
-    let completion_points = sample_occurrences(
+    let completion_points = sample_occurrences_anchored(
         &warm_idx,
+        root,
         &order,
         (queries * 2).clamp(50, 400),
         seed ^ 0xC0B1E7,
@@ -1145,22 +1341,29 @@ pub fn run_benchmark(
     );
     let decl_points = sample_decls(&warm_idx, &order, queries.min(200), seed ^ 0xDEC1);
     let correctness_points = {
-        let mut rng = SplitMix64::new(seed ^ 0x5EED);
         let pool =
-            sample_occurrences(&warm_idx, &order, 600, seed ^ 0x5EED0, accuracy_sampleable);
-        reservoir_sample_qualifying(pool, 60, &mut rng, |p| {
-            let f = &warm_idx.files[p.file];
-            let occ = &f.summary.occurrences[p.occ];
-            matches!(
-                resolve_occurrence_with_mode(&warm_idx, f.id, occ, ResolveMode::Strict),
-                Some(ResolvedTarget::WorkspaceDecl(_))
-            )
-        })
+            sample_occurrences_anchored(&warm_idx, root, &order, 600, seed ^ 0x5EED0, accuracy_sampleable);
+        let qualifying: Vec<SamplePoint> = pool
+            .into_iter()
+            .filter(|p| {
+                let f = &warm_idx.files[p.file];
+                let occ = &f.summary.occurrences[p.occ];
+                matches!(
+                    resolve_occurrence_with_mode(&warm_idx, f.id, occ, ResolveMode::Strict),
+                    Some(ResolvedTarget::WorkspaceDecl(_))
+                )
+            })
+            .collect();
+        bottom_k_points(&warm_idx, root, qualifying, 60, seed ^ 0x5EED)
     };
 
+    // Concrete anchor identities (#492). Persisted so a later run can replay the paired
+    // sample instead of bailing on any fingerprint mismatch caused by an AST addition.
+    let completion_anchors = sample_ids(&warm_idx, root, &completion_points);
+    let correctness_anchors = sample_ids(&warm_idx, root, &correctness_points);
     let sample_fp = sample_fingerprint(&sample_ids(&warm_idx, root, &accuracy_points));
-    let completion_fp = sample_fingerprint(&sample_ids(&warm_idx, root, &completion_points));
-    let correctness_fp = sample_fingerprint(&sample_ids(&warm_idx, root, &correctness_points));
+    let completion_fp = sample_fingerprint(&completion_anchors);
+    let correctness_fp = sample_fingerprint(&correctness_anchors);
 
     let mut engine = LspEngine::from_index(warm_idx);
 
@@ -1348,6 +1551,7 @@ pub fn run_benchmark(
     let mut zero_prefix_member_queries = 0usize;
     let mut sample_misses = Vec::new();
     let mut ranks = CompletionRankStats::default();
+    let mut completion_anchor_ranks = vec![0u8; completion_points.len()];
     let mut content_cache: FxHashMap<FileId, Option<String>> = FxHashMap::default();
 
     // Group query points by file so a single restore covers every truncated query in it.
@@ -1368,6 +1572,7 @@ pub fn run_benchmark(
     groups.sort_by_key(|g| g.0);
 
     struct TypedQuery {
+        qi: usize,
         truncated: String,
         zero_prefix: Option<String>,
         line: u32,
@@ -1390,6 +1595,7 @@ pub fn run_benchmark(
             let zero_prefix = matches!(occ.kind, OccKind::MemberCall | OccKind::MemberAccess)
                 .then(|| truncate_for_typing_completion(original, occ, 0));
             queries.push(TypedQuery {
+                qi,
                 truncated: truncate_for_typing_completion(original, occ, prefix_len),
                 zero_prefix,
                 line: occ.span.start_line,
@@ -1426,6 +1632,7 @@ pub fn run_benchmark(
                     comp_top1 += 1;
                 }
                 ranks.record(q.kind, &expected, &q.name[..prefix_len], Some(pos));
+                completion_anchor_ranks[q.qi] = (pos + 1).min(u8::MAX as usize) as u8;
             } else if sample_misses.len() < 15 {
                 sample_misses.push(format!(
                     "{:?}:{} (prefix={})",
@@ -1470,14 +1677,21 @@ pub fn run_benchmark(
     };
 
     // ---- correctness invariants ----
-    let invariants = run_invariants(
-        &mut engine,
-        root,
-        &accuracy_points,
-        &correctness_points,
-        &mut line_cache,
-        &mut content_cache,
-    );
+    let invariants = {
+        let mut inv = run_invariants(
+            &mut engine,
+            root,
+            &accuracy_points,
+            &correctness_points,
+            &mut line_cache,
+            &mut content_cache,
+        );
+        // Unfiltered divergence (#492): `run_invariants` only sees the correctness sample,
+        // which is pre-filtered to Strict workspace hits, so its own count is always 0.
+        // The full-population mismatch from `compute_resolution_stats` is the real signal.
+        inv.lenient_strict_divergence = resolution.lenient_strict_target_mismatch;
+        inv
+    };
 
     Ok(BenchmarkReport {
         root: root.display().to_string(),
@@ -1503,6 +1717,9 @@ pub fn run_benchmark(
         sample_fingerprint: sample_fp,
         completion_fingerprint: completion_fp,
         correctness_fingerprint: correctness_fp,
+        completion_anchors,
+        correctness_anchors,
+        completion_anchor_ranks,
         machine: machine_fingerprint(),
     })
 }
@@ -2393,6 +2610,97 @@ pub fn load_baseline(path: &Path) -> Result<BaselineFile> {
     Ok(serde_json::from_str(&raw)?)
 }
 
+/// Paired-anchor replay result (#492/#408): the completion score over the baseline anchors
+/// that still exist in the current run, compared against the baseline score on that same
+/// shared subset.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PairedReplay {
+    pub shared: usize,
+    pub baseline_total: usize,
+    pub paired_top1: f64,
+    pub baseline_top1: f64,
+    pub paired_mrr: f64,
+    pub baseline_mrr: f64,
+}
+
+impl PairedReplay {
+    pub fn shared_ratio(&self) -> f64 {
+        if self.baseline_total == 0 {
+            0.0
+        } else {
+            self.shared as f64 / self.baseline_total as f64
+        }
+    }
+
+    pub fn top1_ok(&self) -> bool {
+        self.paired_top1 >= self.baseline_top1 - TOL_COMPLETION
+    }
+
+    pub fn mrr_ok(&self) -> bool {
+        self.paired_mrr >= self.baseline_mrr - TOL_MRR
+    }
+}
+
+/// Replay the completion sample on the baseline's anchors that still exist in `cur`.
+///
+/// Returns `None` when either report has no anchors (old baselines) or the parallel rank
+/// vectors are inconsistent: the caller must then fall back to the fingerprint bail.
+pub fn paired_completion_replay(
+    base: &BenchmarkReport,
+    cur: &BenchmarkReport,
+) -> Option<PairedReplay> {
+    if base.completion_anchors.is_empty()
+        || base.completion_anchor_ranks.len() != base.completion_anchors.len()
+        || cur.completion_anchor_ranks.len() != cur.completion_anchors.len()
+    {
+        return None;
+    }
+    let cur_rank: FxHashMap<&SampleId, u8> = cur
+        .completion_anchors
+        .iter()
+        .zip(cur.completion_anchor_ranks.iter())
+        .map(|(id, rank)| (id, *rank))
+        .collect();
+    let mut shared = 0usize;
+    let mut base_hits = 0usize;
+    let mut cur_hits = 0usize;
+    let mut base_rr = 0.0f64;
+    let mut cur_rr = 0.0f64;
+    for (id, base_rank) in base
+        .completion_anchors
+        .iter()
+        .zip(base.completion_anchor_ranks.iter())
+    {
+        let Some(&cur_rank) = cur_rank.get(id) else {
+            continue;
+        };
+        shared += 1;
+        if *base_rank > 0 {
+            base_hits += 1;
+            base_rr += 1.0 / *base_rank as f64;
+        }
+        if cur_rank > 0 {
+            cur_hits += 1;
+            cur_rr += 1.0 / cur_rank as f64;
+        }
+    }
+    if shared == 0 {
+        return None;
+    }
+    Some(PairedReplay {
+        shared,
+        baseline_total: base.completion_anchors.len(),
+        paired_top1: pct(cur_hits, shared),
+        baseline_top1: pct(base_hits, shared),
+        paired_mrr: cur_rr / shared as f64,
+        baseline_mrr: base_rr / shared as f64,
+    })
+}
+
+/// Minimum fraction of baseline anchors that must still exist for a paired replay to be
+/// trusted instead of treating the sample as stale.
+pub const MIN_PAIRED_SHARED_RATIO: f64 = 0.95;
+
 pub fn check_ratchet(
     report: &BenchmarkReport,
     baseline: &BaselineFile,
@@ -2406,20 +2714,53 @@ pub fn check_ratchet(
             report.machine
         );
     }
-    if baseline.report.sample_fingerprint != report.sample_fingerprint
-        || baseline.report.completion_fingerprint != report.completion_fingerprint
-        || baseline.report.correctness_fingerprint != report.correctness_fingerprint
-    {
-        bail!(
-            "ratchet: baseline was recorded with a different sample set (stale); re-record with --update"
-        );
+    let mut paired_note = None;
+    let mut suppress_completion = false;
+    let fingerprints_match = baseline.report.sample_fingerprint == report.sample_fingerprint
+        && baseline.report.completion_fingerprint == report.completion_fingerprint
+        && baseline.report.correctness_fingerprint == report.correctness_fingerprint;
+    if !fingerprints_match {
+        // AST-addition suppression (#408): a new occurrence renumbers the flat sample, so
+        // the fingerprints move even though every pre-existing anchor is still valid. When
+        // the baseline anchors survive, compare like with like instead of bailing.
+        match paired_completion_replay(&baseline.report, report) {
+            Some(p) if p.shared_ratio() >= MIN_PAIRED_SHARED_RATIO && p.top1_ok() && p.mrr_ok() => {
+                paired_note = Some(format!(
+                    "paired replay: {}/{} anchors shared, paired top1 {:.2} vs baseline {:.2}\n",
+                    p.shared, p.baseline_total, p.paired_top1, p.baseline_top1
+                ));
+                // The overall completion rate is not comparable across a changed sample:
+                // the paired replay owns that judgment.
+                suppress_completion = true;
+            }
+            Some(p) if p.shared_ratio() >= MIN_PAIRED_SHARED_RATIO => {
+                bail!(
+                    "ratchet: paired replay regressed: {}/{} anchors shared, paired top1 {:.2} vs baseline {:.2}, paired mrr {:.3} vs baseline {:.3}",
+                    p.shared,
+                    p.baseline_total,
+                    p.paired_top1,
+                    p.baseline_top1,
+                    p.paired_mrr,
+                    p.baseline_mrr
+                );
+            }
+            _ => bail!(
+                "ratchet: baseline was recorded with a different sample set (stale); re-record with --update"
+            ),
+        }
     }
 
     let cur = ratchet_metrics(report);
     let base = ratchet_metrics(&baseline.report);
-    let (failures, improvements) = compare_ratchet(&cur, &base);
+    let (mut failures, improvements) = compare_ratchet(&cur, &base);
+    if suppress_completion {
+        failures.retain(|f| !f.starts_with("completion "));
+    }
 
-    let gap_table = format_gap_table(report, baseline, targets);
+    let mut gap_table = format_gap_table(report, baseline, targets);
+    if let Some(note) = paired_note {
+        gap_table.push_str(&note);
+    }
     let mut all = failures;
     if opts.perf {
         all.extend(compare_perf(report, &baseline.report));
@@ -2450,6 +2791,34 @@ pub fn render_ratchet(
     Ok(())
 }
 
+/// Precision re-anchor (#430/#492): a Lenient bucket may be lowered on `--update` without
+/// `--force` only when the Strict measurement proves the change is not a real quality loss:
+/// every Strict bucket is non-decreasing AND the Lenient-only false-positive count fell.
+/// Strict is the refactoring-safe mode, so this can only accept a change that removed
+/// Lenient false positives, never one that lost Strict hits.
+fn precision_reanchor_allowed(base: &BenchmarkReport, cur: &BenchmarkReport) -> bool {
+    let (Some(base_strict), Some(cur_strict)) = (
+        &base.resolution.strict_buckets,
+        &cur.resolution.strict_buckets,
+    ) else {
+        return false;
+    };
+    let strict_non_decreasing = BUCKET_NAMES.iter().all(|name| {
+        let c = cur_strict.get(name).unwrap_or(0.0);
+        let b = base_strict.get(name).unwrap_or(0.0);
+        c >= b
+    });
+    strict_non_decreasing
+        && cur.resolution.lenient_only_count < base.resolution.lenient_only_count
+}
+
+/// Regressions that come from the Lenient measurement (the buckets, the derived score and
+/// the legacy micro-average). Only the precision re-anchor may suppress these.
+fn is_lenient_metric_regression(msg: &str) -> bool {
+    let name = msg.split_whitespace().next().unwrap_or("");
+    BUCKET_NAMES[..4].contains(&name) || name == "knav_score" || name == "legacy resolution"
+}
+
 pub fn update_baseline(
     path: &Path,
     report: &BenchmarkReport,
@@ -2478,8 +2847,11 @@ pub fn update_baseline(
         // but a re-record must still never silently ratchet DOWN: the monotone guard is
         // applied unconditionally and a lower value needs --force even when the sample
         // fingerprint changed (the old code skipped the guard entirely in that case).
-        let (regressions, _) =
+        let (mut regressions, _) =
             compare_ratchet(&ratchet_metrics(report), &ratchet_metrics(&base.report));
+        if precision_reanchor_allowed(&base.report, report) {
+            regressions.retain(|r| !is_lenient_metric_regression(r));
+        }
         // Performance is part of the baseline too: a slower index or query must not be
         // recorded silently. Missing perf data in an old baseline is what this re-record
         // fixes, so only real regressions count.
@@ -2850,6 +3222,175 @@ mod tests {
         assert_eq!(evens.len(), 5);
         let unique: std::collections::BTreeSet<_> = evens.iter().collect();
         assert_eq!(unique.len(), 5);
+    }
+
+    fn anchor_id(i: usize) -> SampleId {
+        SampleId {
+            path: format!("src/f{}.kt", i % 7),
+            line: i as u32,
+            col: (i % 3) as u32,
+            kind: "Call".into(),
+            name: format!("n{i}"),
+        }
+    }
+
+    fn bottom_k_ids(ids: &[SampleId], k: usize, seed: u64) -> Vec<SampleId> {
+        let items: Vec<(u64, SampleId, SampleId)> = ids
+            .iter()
+            .map(|id| {
+                let h = sample_anchor_hash(
+                    seed,
+                    &id.path,
+                    id.line,
+                    id.col,
+                    OccKind::Call,
+                    &id.name,
+                );
+                (h, id.clone(), id.clone())
+            })
+            .collect();
+        bottom_k_by_anchor(items, k)
+    }
+
+    /// #492: bottom-k selection is a pure function of the anchor identity set, so a
+    /// permuted input yields exactly the same anchors.
+    #[test]
+    fn bottom_k_anchor_sampling_is_deterministic_and_order_independent() {
+        let ids: Vec<SampleId> = (0..200).map(anchor_id).collect();
+        let a = bottom_k_ids(&ids, 20, 42);
+        assert_eq!(a.len(), 20);
+        assert_eq!(a, bottom_k_ids(&ids, 20, 42));
+        // A different seed is a different sample.
+        assert_ne!(a, bottom_k_ids(&ids, 20, 43));
+
+        let mut permuted = ids.clone();
+        permuted.reverse();
+        permuted.swap(0, 57);
+        permuted.swap(11, 130);
+        assert_eq!(a, bottom_k_ids(&permuted, 20, 42));
+
+        // Adding occurrences leaves every pre-existing anchor that still fits in k
+        // untouched: this is what makes paired replay possible after an AST addition.
+        let selected: FxHashSet<SampleId> = a.iter().cloned().collect();
+        let hash = |id: &SampleId| {
+            sample_anchor_hash(42, &id.path, id.line, id.col, OccKind::Call, &id.name)
+        };
+        let max_selected = ids
+            .iter()
+            .filter(|id| selected.contains(id))
+            .map(hash)
+            .max()
+            .unwrap();
+        let extra: Vec<SampleId> = (200..260)
+            .map(anchor_id)
+            .filter(|id| hash(id) > max_selected)
+            .collect();
+        assert!(!extra.is_empty(), "no above-threshold anchors to add");
+        let mut grown = ids.clone();
+        grown.extend(extra);
+        let before: FxHashSet<SampleId> = a.iter().cloned().collect();
+        let after: FxHashSet<SampleId> = bottom_k_ids(&grown, 20, 42).into_iter().collect();
+        assert!(before.is_subset(&after), "bottom-k renumbered existing anchors");
+    }
+
+    /// #492/#408: a fingerprint mismatch caused by new occurrences must be judged on the
+    /// paired anchors, not by bailing. A real paired top1 loss still fails.
+    #[test]
+    fn paired_anchor_replay_passes_ast_addition_and_fails_a_real_drop() {
+        let anchors: Vec<SampleId> = (0..40).map(anchor_id).collect();
+        let ranks: Vec<u8> = (0..40).map(|i| if i % 2 == 0 { 1 } else { 0 }).collect();
+
+        let mut base = report_with(70.0, 50.0, 9);
+        base.completion_anchors = anchors.clone();
+        base.completion_anchor_ranks = ranks.clone();
+        base.sample_fingerprint = "old".into();
+        base.completion_fingerprint = "old-c".into();
+        base.correctness_fingerprint = "old-k".into();
+        let baseline = BaselineFile {
+            format_version: 1,
+            machine: base.machine.clone(),
+            report: base,
+        };
+
+        // AST addition: every baseline anchor survives, ten new (missed) occurrences push
+        // the overall completion rate down, and the fingerprints all move.
+        let mut cur = report_with(70.0, 50.0, 9);
+        cur.completion_anchors = anchors
+            .iter()
+            .cloned()
+            .chain((40..50).map(anchor_id))
+            .collect();
+        cur.completion_anchor_ranks = ranks
+            .iter()
+            .cloned()
+            .chain(std::iter::repeat(0).take(10))
+            .collect();
+        cur.sample_fingerprint = "new".into();
+        cur.completion_fingerprint = "new-c".into();
+        cur.correctness_fingerprint = "new-k".into();
+        cur.completion.top1_pct = 40.0;
+        cur.completion.mrr = 0.4;
+
+        let outcome = check_ratchet(&cur, &baseline, &RatchetOptions::default(), None).unwrap();
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        assert!(
+            outcome.gap_table.contains("paired replay: 40/40 anchors shared"),
+            "{}",
+            outcome.gap_table
+        );
+
+        // Genuine paired top1 drop: the shared anchors no longer rank first.
+        let mut worse = cur.clone();
+        worse.completion_anchor_ranks = std::iter::repeat(0u8).take(50).collect();
+        let err = check_ratchet(&worse, &baseline, &RatchetOptions::default(), None).unwrap_err();
+        assert!(err.to_string().contains("paired replay regressed"), "{err}");
+    }
+
+    fn bucket_set(pct: f64) -> BucketSet {
+        let b = BucketStat {
+            total: 10,
+            resolved: 5,
+            pct,
+        };
+        BucketSet {
+            types: b,
+            calls: b,
+            members: b,
+            named_args: b,
+            refs: b,
+            imports: b,
+        }
+    }
+
+    /// #430/#492: lowering a Lenient bucket is accepted on `--update` only when Strict did
+    /// not move and Lenient-only false positives actually fell.
+    #[test]
+    fn update_reanchors_lenient_buckets_only_for_a_proven_precision_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("baseline.json");
+
+        let mut base = report_with(70.0, 50.0, 9);
+        base.resolution.strict_buckets = Some(bucket_set(90.0));
+        base.resolution.lenient_only_count = 10;
+        update_baseline(&path, &base, false, false).unwrap();
+
+        // Removed 10 Lenient-only false positives: Lenient falls, Strict is constant.
+        let mut fixed = report_with(60.0, 40.0, 9);
+        fixed.resolution.strict_buckets = Some(bucket_set(90.0));
+        fixed.resolution.lenient_only_count = 0;
+        update_baseline(&path, &fixed, false, false).unwrap();
+
+        // Same Lenient drop but Strict also fell: a real loss, still refused.
+        let path2 = dir.path().join("baseline2.json");
+        update_baseline(&path2, &base, false, false).unwrap();
+        let mut regressed = report_with(60.0, 40.0, 9);
+        regressed.resolution.strict_buckets = Some(bucket_set(70.0));
+        regressed.resolution.lenient_only_count = 0;
+        let err = update_baseline(&path2, &regressed, false, false).unwrap_err();
+        assert!(
+            err.to_string().contains("refusing to lower the baseline"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -3526,6 +4067,12 @@ mod tests {
                 contributing_buckets: vec!["calls".into()],
             }),
             buckets,
+            strict_buckets: Some(BucketSet::default()),
+            strict_knav_score: Some(score),
+            strict_bottleneck: Some(calls),
+            strict_bottleneck_bucket: Some("calls".into()),
+            lenient_only_count: 0,
+            lenient_strict_target_mismatch: 0,
             dependency_unavailable: DependencyGap::default(),
         };
         BenchmarkReport {
@@ -3583,6 +4130,9 @@ mod tests {
             sample_fingerprint: "abc".into(),
             completion_fingerprint: "def".into(),
             correctness_fingerprint: "ghi".into(),
+            completion_anchors: vec![],
+            correctness_anchors: vec![],
+            completion_anchor_ranks: vec![],
             machine: "test/arch".into(),
         }
     }
