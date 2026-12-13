@@ -3,19 +3,20 @@
 Read this first, then `AGENTS.md`, `benchmarks/README.md` and `docs/IMPROVEMENT_LOOP.md`
 (the running memory: decisions, progress log, lessons).
 
-## State at handoff (2026-12-12, after iteration 61)
+## State at handoff (2026-12-12, after iteration 65)
 
-- `main` = `e50b680`, **pushed to origin** (no local-only work).
-- 61 loop iterations recorded. Live scores: NowInAndroid **87.92**, synth250 **100.00**.
+- `main` = `1f0a804`, **pushed to origin** (no local-only work).
+- 65 loop iterations recorded. Live scores: NowInAndroid **87.89**, synth250 **100.00**.
   Last full `./scripts/run-regression.sh` PASSED (ground truth NIA 9/9, synth 19/19).
 - **The 12-repo corpus is blocked at Metro** by a documented correctness-vs-ratchet conflict (#430):
   enforcing container visibility removes 615 wrong cross-file bindings, dropping Metro members
   81.33 -> 80.61 (tol 0.25). The baseline was deliberately NOT re-anchored (never lower a
   baseline) and the fix was NOT reverted (never weaken Strict-mode resolution).
 - Open issues: **#250** (tracking), **#408** (sampler stability; the stable-sampler migration was
-  measured then reverted because Coil redrew lower - `fix/v57-sampler` has the code), **#430**.
-- Cache versions: `WORKSPACE_CACHE_VERSION` 43, `CACHE_FORMAT_VERSION` 31,
-  `ANDROID_RES_CACHE_VERSION` 7.
+  measured then reverted because Coil redrew lower - `fix/v57-sampler` has the code), **#430**,
+  plus a newly filed P1 architecture/metrics/coverage audit **#482-#493** (not yet worked).
+- Cache versions: `WORKSPACE_CACHE_VERSION` 45, `CACHE_FORMAT_VERSION` 38,
+  `ANDROID_RES_CACHE_VERSION` 9.
 - Startup: NIA cold ~1.55-1.65 s, warm ~0.17-0.19 s; Circuit cold peak ~369 MB.
 - VS Code extension lives in `editors/vscode-extension` (verified against real VS Code 1.150:
   multi-root integration test 4 passing, VSIX packaged and installed).
