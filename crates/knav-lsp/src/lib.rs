@@ -92,6 +92,8 @@ thread_local! {
     static SPAN_FILE_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static DID_CHANGE_BASE_FETCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static DID_CHANGE_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Android/Compose synthesis refreshes triggered by resource events (#504).
+    static ANDROID_SYNTHESIS_REFRESHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -115,11 +117,17 @@ fn did_change_calls() -> u32 {
 }
 
 #[cfg(test)]
+fn android_synthesis_refreshes() -> u32 {
+    ANDROID_SYNTHESIS_REFRESHES.with(|c| c.get())
+}
+
+#[cfg(test)]
 fn reset_test_counters() {
     ROOT_CANONICALIZATIONS.with(|c| c.set(0));
     SPAN_FILE_READS.with(|c| c.set(0));
     DID_CHANGE_BASE_FETCHES.with(|c| c.set(0));
     DID_CHANGE_CALLS.with(|c| c.set(0));
+    ANDROID_SYNTHESIS_REFRESHES.with(|c| c.set(0));
 }
 
 fn canonicalize_root(path: &Path) -> PathBuf {
@@ -615,7 +623,7 @@ impl LspEngine {
             .insert(params.text_document.uri.clone(), params.text_document.version);
         if let Some(path) = uri_to_path(&params.text_document.uri) {
             let text = params.text_document.text;
-            if self.try_sync_android_resource(&path, false, Some(&text)) {
+            if self.try_sync_android_resource(&path, false, Some(&text), false) {
                 self.index.set_path_text_overlay(&path, text);
                 return;
             }
@@ -705,7 +713,7 @@ impl LspEngine {
         for change in changes {
             apply_content_change(&mut text, change);
         }
-        if self.try_sync_android_resource(path, false, Some(&text)) {
+        if self.try_sync_android_resource(path, false, Some(&text), false) {
             self.index.set_path_text_overlay(path, text);
             return;
         }
@@ -725,7 +733,7 @@ impl LspEngine {
             let overlay_text = self.index.path_text_overlay(&path).map(str::to_owned);
             let text_override = params.text.as_deref().or(overlay_text.as_deref());
             if self
-                .try_sync_android_resource(&path, false, text_override)
+                .try_sync_android_resource(&path, false, text_override, false)
             {
                 match params.text {
                     Some(text) if was_open_path => {
@@ -777,7 +785,7 @@ impl LspEngine {
     pub fn handle_did_close(&mut self, params: DidCloseTextDocumentParams) {
         self.document_versions.remove(&params.text_document.uri);
         if let Some(path) = uri_to_path(&params.text_document.uri) {
-            if self.try_sync_android_resource(&path, !path.is_file(), None) {
+            if self.try_sync_android_resource(&path, !path.is_file(), None, false) {
                 self.index.clear_path_text_overlay(&path);
                 return;
             }
@@ -876,7 +884,30 @@ impl LspEngine {
             .filter_map(|change| uri_to_path(&change.uri))
             .any(|path| is_workspace_model_input(&path));
 
-        for change in params.changes {
+        // Android/Compose synthesis is coalesced across the whole batch (#504): every event
+        // still updates `android_res`, but the (expensive) synthesis + binary-map rebuild
+        // runs once at the end. Watched-file notifications have no request id, so there is
+        // no `$/cancelRequest` token to poll; the loop stays single-threaded and bounded.
+        //
+        // Exact duplicate events in one batch are idempotent (each re-reads disk or removes
+        // the same entries), so keep only the first occurrence. Order is preserved and a
+        // DELETED followed by a CREATED for the same path is still two distinct events.
+        let mut seen_events: FxHashSet<(String, u8)> = FxHashSet::default();
+        let changes: Vec<FileEvent> = params
+            .changes
+            .into_iter()
+            .filter(|change| {
+                let typ = match change.typ {
+                    FileChangeType::CREATED => 1,
+                    FileChangeType::CHANGED => 2,
+                    FileChangeType::DELETED => 3,
+                    _ => 0,
+                };
+                seen_events.insert((change.uri.as_str().to_string(), typ))
+            })
+            .collect();
+        let mut android_synthesis_dirty = false;
+        for change in changes {
             let Some(path) = uri_to_path(&change.uri) else {
                 continue;
             };
@@ -891,7 +922,8 @@ impl LspEngine {
                     // handling below (#422).
                     self.index.remove_tree(&path);
                     self.remove_android_res_tree(&path);
-                    if self.try_sync_android_resource(&path, true, None) {
+                    if self.try_sync_android_resource(&path, true, None, true) {
+                        android_synthesis_dirty = true;
                         continue;
                     }
                     // An open document is authoritative over disk: a DELETED event for a
@@ -910,13 +942,19 @@ impl LspEngine {
                     if path.is_dir() {
                         // A recursively created tree is only reported once for its root by
                         // some clients, so walk it instead of waiting for per-file events.
-                        self.sync_watched_tree(&path);
+                        self.sync_watched_tree(&path, &mut android_synthesis_dirty);
                     } else {
-                        self.sync_watched_file(&path);
+                        self.sync_watched_file(&path, &mut android_synthesis_dirty);
                     }
                 }
                 _ => {}
             }
+        }
+
+        if android_synthesis_dirty {
+            #[cfg(test)]
+            ANDROID_SYNTHESIS_REFRESHES.with(|c| c.set(c.get() + 1));
+            self.index.refresh_android_synthesis();
         }
 
         if model_changed {
@@ -998,11 +1036,12 @@ impl LspEngine {
 
     /// Sync one watched file, mirroring startup discovery (only `.kt`/`.java` under a
     /// declared source dir enter the workspace index; resource files go to `android_res`).
-    fn sync_watched_file(&mut self, path: &Path) {
+    fn sync_watched_file(&mut self, path: &Path, android_synthesis_dirty: &mut bool) {
         if !path.is_file() || self.index.has_path_text_overlay(path) {
             return;
         }
-        if self.try_sync_android_resource(path, false, None) {
+        if self.try_sync_android_resource(path, false, None, true) {
+            *android_synthesis_dirty = true;
             return;
         }
         if let Some(fid) = self.index.file_id_for_path(path) {
@@ -1026,7 +1065,7 @@ impl LspEngine {
     }
 
     /// Recursively sync a watched directory tree (CREATED events may name only the root).
-    fn sync_watched_tree(&mut self, root: &Path) {
+    fn sync_watched_tree(&mut self, root: &Path, android_synthesis_dirty: &mut bool) {
         let mut stack = vec![root.to_path_buf()];
         while let Some(dir) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1037,7 +1076,7 @@ impl LspEngine {
                 if path.is_dir() {
                     stack.push(path);
                 } else if path.is_file() {
-                    self.sync_watched_file(&path);
+                    self.sync_watched_file(&path, android_synthesis_dirty);
                 }
             }
         }
@@ -1115,6 +1154,7 @@ impl LspEngine {
         path: &Path,
         is_deleted: bool,
         text_override: Option<&str>,
+        defer_synthesis: bool,
     ) -> bool {
         self.ensure_resource_roots();
         let canon = knav_index::canonicalize_best_effort(path);
@@ -1153,9 +1193,14 @@ impl LspEngine {
         }
         if is_compose_resource {
             // `Res` is synthesized from `composeResources/**`; any edit there must refresh it
-            // from the same buffer text the client sent (#344).
-            self.index
-                .refresh_android_synthesis_with_overlay(&canon, text_override);
+            // from the same buffer text the client sent (#344). Inside a watched-file batch
+            // the refresh is deferred to the end of the batch (#504).
+            if !defer_synthesis {
+                #[cfg(test)]
+                ANDROID_SYNTHESIS_REFRESHES.with(|c| c.set(c.get() + 1));
+                self.index
+                    .refresh_android_synthesis_with_overlay(&canon, text_override);
+            }
             return true;
         }
         let Some((module_id, namespace)) = android_target else {
@@ -1172,9 +1217,14 @@ impl LspEngine {
             );
         }
         // `android_res` moved on: re-synthesize BuildConfig/ViewBinding/Compose `Res` from the
-        // same text so the session matches a restart (#285, #344).
-        self.index
-            .refresh_android_synthesis_with_overlay(&canon, text_override);
+        // same text so the session matches a restart (#285, #344). Inside a watched-file batch
+        // the refresh is deferred to the end of the batch (#504).
+        if !defer_synthesis {
+            #[cfg(test)]
+            ANDROID_SYNTHESIS_REFRESHES.with(|c| c.set(c.get() + 1));
+            self.index
+                .refresh_android_synthesis_with_overlay(&canon, text_override);
+        }
         true
     }
 
@@ -3923,6 +3973,63 @@ mod tests {
             .expect("a recursively created file must be indexed");
         assert!(engine.index.name_to_decls.contains_key("Created"));
         assert!(!engine.index.text_overlays.contains_key(&fid));
+    }
+
+    /// #504: a watched-resource batch must coalesce Android synthesis (and therefore the
+    /// binary-map rebuild) into ONE refresh for the whole batch, not one per event, while
+    /// still applying every event.
+    #[test]
+    fn watched_resource_batch_refreshes_synthesis_once() {
+        let tmp = test_workspace();
+        let root = tmp.path();
+        let values = root.join("app/src/main/res/values");
+        std::fs::create_dir_all(&values).unwrap();
+        let mut engine =
+            open_engine(&[root.to_path_buf()], test_opts(), ClientCapabilities::default())
+                .unwrap();
+
+        let mut changes = Vec::new();
+        for i in 0..20u32 {
+            let file = values.join(format!("strings_{i}.xml"));
+            std::fs::write(
+                &file,
+                format!("<resources><string name=\"k{i}\">v{i}</string></resources>"),
+            )
+            .unwrap();
+            changes.push(FileEvent {
+                uri: path_to_uri(&std::fs::canonicalize(&file).unwrap()).unwrap(),
+                typ: FileChangeType::CHANGED,
+            });
+        }
+
+        // Duplicate events are idempotent and must be coalesced too, without losing the
+        // effect of any distinct event.
+        let unique = changes.clone();
+        changes.extend(unique);
+        let batch_len = changes.len();
+
+        reset_test_counters();
+        let started = std::time::Instant::now();
+        engine.handle_watched_files(DidChangeWatchedFilesParams { changes });
+        let elapsed = started.elapsed();
+        eprintln!(
+            "#504 {batch_len}-event watched resource batch (20 unique): refreshes={} elapsed={elapsed:?}",
+            android_synthesis_refreshes()
+        );
+
+        assert_eq!(
+            android_synthesis_refreshes(),
+            1,
+            "one watched-file batch must refresh Android synthesis at most once"
+        );
+        assert_eq!(engine.index.android_res.entries.len(), 20, "every event applied once");
+        for i in 0..20u32 {
+            let name = format!("k{i}");
+            assert!(
+                engine.index.android_res.entries.iter().any(|e| e.name == name),
+                "event for {name} was dropped"
+            );
+        }
     }
 
     /// #423: path-only references (Android XML) have no `FileId`, so the request-scoped
