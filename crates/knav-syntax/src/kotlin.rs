@@ -722,6 +722,12 @@ impl<'a> KtCtx<'a> {
                                     for sub in member.children(&mut pc) {
                                         match sub.kind() {
                                             "=" | "by" => seen_eq_or_by = true,
+                                            "backing_field" => {
+                                                if let Some(v) = self.backing_field_value(sub) {
+                                                    ctor_param_allowed_spans.push(self.span(v));
+                                                }
+                                                break;
+                                            }
                                             "property_delegate" => {
                                                 ctor_param_allowed_spans.push(self.span(sub));
                                                 break;
@@ -1451,6 +1457,11 @@ impl<'a> KtCtx<'a> {
                     }
                 }
                 "=" | "by" => seen_eq_or_by = true,
+                // Kotlin 2.2 explicit backing field (`field = expr`) wraps its initializer in
+                // a `backing_field` node; treat that expression like any other initializer (#478).
+                "backing_field" if init_node.is_none() => {
+                    init_node = self.backing_field_value(child);
+                }
                 _ if seen_eq_or_by && init_node.is_none() && is_code_node(child) => {
                     init_node = Some(child);
                 }
@@ -1546,14 +1557,33 @@ impl<'a> KtCtx<'a> {
             .map(|n| n.kind() == "object_literal")
             .unwrap_or(false);
         let mut primary_decl = enclosing;
-        for (vnode, vtype) in var_decls {
+        for (comp_idx, (vnode, vtype)) in var_decls.into_iter().enumerate() {
             let vname = self.text(vnode).to_string();
             let name_span = self.span(vnode);
             let fqn = self.make_fqn(enclosing, &vname);
             let decl_idx = self.decls.len() as u32;
             primary_decl = Some(decl_idx);
 
-            let ret_ty = vtype.or_else(|| inferred_type.clone());
+            // Mirror the local path: each destructured component carries its own hint (the
+            // whole initializer plus its index) and its own span instead of the property's
+            // full span, so both components do not look like the un-destructured value (#478).
+            let base_hint = init_hint
+                .clone()
+                .or_else(|| inferred_type.clone().map(InitExprHint::KnownType));
+            let (ret_ty, bind_hint) = if is_destructured {
+                (
+                    vtype.clone(),
+                    base_hint.map(|inner| InitExprHint::DestructuredComponent {
+                        inner: Box::new(inner),
+                        index: comp_idx,
+                    }),
+                )
+            } else {
+                (
+                    vtype.clone().or_else(|| inferred_type.clone()),
+                    init_hint.clone(),
+                )
+            };
             self.decls.push(DeclSummary {
                 name: vname.clone(),
                 fqn,
@@ -1568,15 +1598,15 @@ impl<'a> KtCtx<'a> {
                 return_type: ret_ty.clone(),
                 // An object literal carries its anonymous-object type in `return_type` but keeps
                 // the declared supertype hint too, so hover/tests still see the supertype (#313).
-                init_hint: if ret_ty.is_none() || is_object_literal_init {
-                    init_hint.clone()
+                init_hint: if is_destructured || ret_ty.is_none() || is_object_literal_init {
+                    bind_hint
                 } else {
                     None
                 },
                 supertypes: Vec::new(),
                 doc: doc.clone(),
                 name_span,
-                full_span: prop_full_span,
+                full_span: if is_destructured { name_span } else { prop_full_span },
             });
             self.occurrences.push(IdentOccurrence {
                 name: (vname).into(),
@@ -1677,6 +1707,21 @@ impl<'a> KtCtx<'a> {
         None
     }
 
+    /// The initializer expression of a Kotlin 2.2 explicit backing field
+    /// (`field = expr` / `field: Type = expr`), if it has one.
+    fn backing_field_value<'b>(&self, node: Node<'b>) -> Option<Node<'b>> {
+        let mut seen_eq = false;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "=" {
+                seen_eq = true;
+            } else if seen_eq && is_code_node(ch) {
+                return Some(ch);
+            }
+        }
+        None
+    }
+
     fn property_type_from_node(&self, node: Node) -> Option<String> {
         let mut init_node = None;
         let mut seen_eq_or_by = false;
@@ -1700,6 +1745,9 @@ impl<'a> KtCtx<'a> {
                 }
                 "getter" | "setter" => {}
                 "=" | "by" => seen_eq_or_by = true,
+                "backing_field" if init_node.is_none() => {
+                    init_node = self.backing_field_value(ch)
+                }
                 "property_delegate" if init_node.is_none() => init_node = Some(ch),
                 _ if seen_eq_or_by && init_node.is_none() && is_code_node(ch) => {
                     init_node = Some(ch)
@@ -2280,11 +2328,9 @@ impl<'a> KtCtx<'a> {
                 decl_span: pspan,
                 scope_span,
                 visible_from_byte: pspan.end_byte,
-                declared_type: param_type
-                    .or_else(|| prop_type.map(str::to_string))
-                    .or_else(|| {
-                        enclosing.and_then(|e| self.decls.get(e as usize)?.return_type.clone())
-                    }),
+                // Never fall back to the enclosing declaration's return type: an untyped
+                // setter parameter belongs to the property (the resolver infers it from there).
+                declared_type: param_type.or_else(|| prop_type.map(str::to_string)),
                 init_hint: None,
                 is_param: true,
                 is_implicit: false,
@@ -2939,10 +2985,15 @@ impl<'a> KtCtx<'a> {
             if ch.kind() == "lambda_parameters" {
                 let mut pc = ch.walk();
                 for p in ch.children(&mut pc) {
-                    if p.kind() == "variable_declaration"
-                        || p.kind() == "multi_variable_declaration"
-                    {
-                        self.walk_var_decl_types(p, enclosing);
+                    match p.kind() {
+                        "variable_declaration" | "multi_variable_declaration" => {
+                            self.walk_var_decl_types(p, enclosing);
+                        }
+                        // `{ (k, v): Map.Entry<K, V> -> }`: the annotation is a sibling of the
+                        // destructuring declaration, not one of its children (#478).
+                        "user_type" | "nullable_type" | "function_type" | "not_nullable_type"
+                        | "parenthesized_type" => self.walk_node(p, enclosing),
+                        _ => {}
                     }
                 }
             } else {

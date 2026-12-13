@@ -1223,6 +1223,102 @@ class C(x: (Baz)) {
             );
         }
     }
+
+    /// #478: an untyped setter parameter must not inherit the enclosing function's return type.
+    #[test]
+    fn kotlin_setter_parameter_does_not_inherit_enclosing_return_type() {
+        let src = r#"package p
+fun f(): String {
+    var items = mutableListOf<Int>()
+    set(value) { field = value }
+    return ""
+}
+"#;
+        let p = kotlin::parse_kotlin(src);
+        let value = p
+            .locals
+            .iter()
+            .find(|l| l.name == "value")
+            .expect("setter parameter");
+        assert_ne!(
+            value.declared_type.as_deref(),
+            Some("String"),
+            "setter parameter inherited the enclosing return type"
+        );
+    }
+
+    /// #478: each destructured member property gets its own span and component hint.
+    #[test]
+    fn kotlin_destructured_member_components_have_distinct_spans_and_hints() {
+        let src = "package p\nclass C(p: Pair<Int, String>) { val (a, b) = p }\n";
+        let p = kotlin::parse_kotlin(src);
+        let a = p.decls.iter().find(|d| d.name == "a").expect("a");
+        let b = p.decls.iter().find(|d| d.name == "b").expect("b");
+        assert_ne!(a.full_span, b.full_span, "components share one full_span");
+        let index = |d: &DeclSummary| match d.init_hint.as_ref() {
+            Some(InitExprHint::DestructuredComponent { index, .. }) => Some(*index),
+            _ => None,
+        };
+        assert_eq!(index(a), Some(0), "a hint: {:?}", a.init_hint);
+        assert_eq!(index(b), Some(1), "b hint: {:?}", b.init_hint);
+    }
+
+    /// #478: Kotlin 2.2 `field = expr` backing fields are initializers.
+    #[test]
+    fn kotlin_backing_field_is_an_initializer() {
+        let src = "package p\nclass C { val x field = compute() }\n";
+        let p = kotlin::parse_kotlin(src);
+        let x = p.decls.iter().find(|d| d.name == "x").expect("x");
+        match x.init_hint.as_ref() {
+            Some(InitExprHint::Chain { segments, .. }) => {
+                assert_eq!(segments, &["compute".to_string()])
+            }
+            other => panic!("backing field produced no initializer hint: {other:?}"),
+        }
+    }
+
+    /// #478: a primary-constructor parameter used by a backing field is in scope.
+    #[test]
+    fn kotlin_primary_ctor_param_is_allowed_in_backing_field() {
+        let src = "package p\nclass C(p: Int) { val x: Int field = p }\n";
+        let p = kotlin::parse_kotlin(src);
+        let occ = p
+            .occurrences
+            .iter()
+            .find(|o| o.name == "p" && o.kind == OccKind::SimpleRef)
+            .expect("p reference");
+        let param = p
+            .locals
+            .iter()
+            .find(|l| l.name == "p")
+            .expect("constructor parameter");
+        assert!(
+            param
+                .allowed_spans
+                .iter()
+                .any(|sp| sp.contains_byte(occ.span.start_byte)),
+            "constructor parameter is not allowed at its backing-field use: {:?}",
+            param.allowed_spans
+        );
+    }
+
+    /// #478: a destructured lambda parameter's type annotation is walked.
+    #[test]
+    fn kotlin_destructured_lambda_parameter_type_is_walked() {
+        let src = "package p\nfun f() { list.map { (k, v): Map.Entry<K, V> -> k } }\n";
+        let p = kotlin::parse_kotlin(src);
+        assert!(
+            p.occurrences
+                .iter()
+                .any(|o| o.name == "Entry" && o.kind == OccKind::TypeRef),
+            "missing TypeRef for the destructured lambda parameter annotation: {:?}",
+            p.occurrences
+                .iter()
+                .map(|o| (o.name.as_str(), o.kind))
+                .collect::<Vec<_>>()
+        );
+    }
+
 }
 
 #[cfg(test)]
