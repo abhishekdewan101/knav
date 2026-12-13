@@ -3823,7 +3823,12 @@ fn complete_member(
     // workspace callable matching the typed prefix is still offered with an auto-import,
     // ranked below every real member tier. Never run this when the receiver resolved: that
     // would inject unrelated globals into a genuine member menu.
-    if !receiver_inferred && out.items.is_empty() {
+    //
+    // #523: require a real prefix first. `for_each_matching_decl` with an empty query walks every
+    // name in the workspace, so an untyped receiver with nothing typed would page unrelated
+    // globals per keystroke; every other global name-index search gates the same way.
+    const RECEIVER_FALLBACK_CAP: usize = 60;
+    if !receiver_inferred && out.items.is_empty() && prefix_lower.len() >= 2 {
         let mut hits: Vec<DeclId> = Vec::new();
         for_each_matching_decl(idx, prefix, &prefix_lower, |did| {
             note_completion_index_visit(1);
@@ -3832,9 +3837,15 @@ fn complete_member(
                 hits.push(did);
             }
         });
-        // Name-index postings are DeclId-sorted; keep that deterministic order.
-        hits.sort_unstable();
-        for did in hits {
+        // Prefer the caller's own module before capping: a 2-char prefix can match hundreds of
+        // postings and the near ones are the plausible ones. Ties keep the DeclId order.
+        let from_mod = file.module_id;
+        let mut ranked: Vec<(u32, DeclId)> = hits
+            .into_iter()
+            .map(|did| (idx.project.module_rank(from_mod, idx.file(did.file).module_id), did))
+            .collect();
+        ranked.sort_unstable_by_key(|&(rank, did)| (rank, did));
+        for (_, did) in ranked.into_iter().take(RECEIVER_FALLBACK_CAP) {
             let d = idx.decl(did);
             let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
             out.push(make_workspace_decl_candidate(
@@ -9953,6 +9964,47 @@ mod receiver_fallback_tests {
             )],
             "app/src/main/kotlin/com/app/Demo.kt",
             "package com.app\n\nfun use() {\n    mystery { item ->\n        item.qux|\n    }\n}\n",
+        );
+        let qux = items
+            .iter()
+            .find(|i| i.label == "qux")
+            .unwrap_or_else(|| panic!("qux missing: {:?}", labels(&items)));
+        let auto = qux
+            .auto_import
+            .as_ref()
+            .unwrap_or_else(|| panic!("qux has no auto-import: {qux:?}"));
+        assert_eq!(auto.fqn, "com.other.qux");
+    }
+
+    /// #523: an unknown receiver with NO typed prefix must return an empty menu instead of
+    /// walking the whole name index and offering every global function.
+    #[test]
+    fn unknown_receiver_with_empty_prefix_gets_no_name_index_fallback() {
+        let items = complete_items_in_files(
+            &[(
+                "app/src/main/kotlin/com/other/Util.kt",
+                "package com.other\n\nfun qux(): Int = 1\n",
+            )],
+            "app/src/main/kotlin/com/app/Demo.kt",
+            "package com.app\n\nfun use() {\n    mystery { item ->\n        item.|\n    }\n}\n",
+        );
+        assert!(
+            items.is_empty(),
+            "empty prefix on an unknown receiver must not list globals: {:?}",
+            labels(&items)
+        );
+    }
+
+    /// #523: a 2-char prefix still reaches the name-index fallback, with its auto-import.
+    #[test]
+    fn unknown_receiver_with_two_char_prefix_keeps_name_index_fallback() {
+        let items = complete_items_in_files(
+            &[(
+                "app/src/main/kotlin/com/other/Util.kt",
+                "package com.other\n\nfun qux(): Int = 1\n",
+            )],
+            "app/src/main/kotlin/com/app/Demo.kt",
+            "package com.app\n\nfun use() {\n    mystery { item ->\n        item.qu|\n    }\n}\n",
         );
         let qux = items
             .iter()
