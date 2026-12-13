@@ -2,12 +2,12 @@
 {"iteration": 1, "date": "2026-12-10", "nia": 86.97, "note": "I2 oracle file identity, members cluster, receiver-lambda scopes"}
 {"iteration": 3, "date": "2026-12-10", "nia": 86.98, "note": "@JvmName/vararg overloads, with()/lambda receivers, references prefilter"}
 {"iteration": 5, "date": "2026-12-10", "nia": 86.99, "note": "Java-Kotlin accessors, remaining member edges"}
-{"iteration": 6, "date": "2026-12-10", "nia": 87.10, "note": "override stubs, literal receivers, version-catalog accessors"}
+{"iteration": 6, "date": "2026-12-10", "nia": 87.1, "note": "override stubs, literal receivers, version-catalog accessors"}
 {"iteration": 8, "date": "2026-12-10", "nia": 87.23, "note": "convention plugins, signature help, index-owned text overlays"}
 {"iteration": 9, "date": "2026-12-10", "nia": 87.47, "note": "Gradle Kotlin DSL jars, context-parameter receivers, R.* XML references"}
 {"iteration": 13, "date": "2026-12-10", "nia": 87.46, "note": "KMP test source sets, XML resources, narrow out-of-scope-extension redo"}
-{"iteration": 15, "date": "2026-12-10", "nia": 87.50, "note": "adversarial review of the cumulative loop diff"}
-{"iteration": 16, "date": "2026-12-10", "nia": 87.50, "note": "content-addressed Gradle subsets, cache validation"}
+{"iteration": 15, "date": "2026-12-10", "nia": 87.5, "note": "adversarial review of the cumulative loop diff"}
+{"iteration": 16, "date": "2026-12-10", "nia": 87.5, "note": "content-addressed Gradle subsets, cache validation"}
 {"iteration": 18, "date": "2026-12-10", "nia": 87.52, "note": "function-typed results, overload ties, extension ranking"}
 {"iteration": 24, "date": "2026-12-11", "nia": 87.52, "synth250": 100.0, "note": "fresh 4-area sweep (#259-#269)"}
 {"iteration": 26, "date": "2026-12-11", "nia": 87.52, "synth250": 100.0, "note": "trailing-lambda pinning, binary extension ranking"}
@@ -17,5 +17,5 @@
 {"iteration": 54, "date": "2026-12-12", "nia": 87.89, "note": "gap-analysis wave: binary generic substitution, named-arg completion, local chain hints (stdlib step table reverted)"}
 {"iteration": 59, "date": "2026-12-12", "nia": 87.92, "note": "sweep wave: member lookup ranking, SDK resolution, Android XML, LSP sync"}
 {"iteration": 62, "date": "2026-12-12", "nia": 87.95, "note": "sweep wave: gradle/binary/references/kotlin fixes"}
-{"iteration": 66, "date": "2026-12-13", "nia": 87.89, "synth250": 100.0, "note": "wave 0: honest yardstick (leakage-free completion, Strict buckets, paired anchors, realistic didChange/RSS) + #408 redo; baselines re-anchored"}
-{"iteration": 70, "date": "2026-12-13", "nia": 87.99, "synth250": 100.0, "note": "wave 4: reverse-dependent pruning (DDG refs p95 16.8 -> 6.0 ms), indexed completion, lazy codeAction, ResolveSessionGuard"}
+{"iteration": 66, "date": "2026-12-13", "nia": 87.89, "synth250": 100.0, "nia_strict": 86.69, "nia_types": 89.66, "nia_calls": 87.98, "nia_members": 77.26, "nia_named_args": 91.87, "corpus_avg": 84.88, "corpus_strict_avg": 82.65, "nia_comp_top1": 43.75, "nia_comp_top5": 58.0, "corpus_comp_top1": 42.88, "safety_pct": 97.5, "nia_warm_ms": 180.74, "nia_rss_mb": 277.33, "note": "wave 0: honest yardstick (leakage-free completion, Strict buckets, paired anchors, realistic didChange/RSS) + #408 redo; baselines re-anchored"}
+{"iteration": 70, "date": "2026-12-13", "nia": 87.99, "synth250": 100.0, "nia_strict": 86.69, "nia_types": 89.66, "nia_calls": 87.98, "nia_members": 77.26, "nia_named_args": 91.87, "corpus_avg": 84.88, "corpus_strict_avg": 82.65, "nia_comp_top1": 43.75, "nia_comp_top5": 58.0, "corpus_comp_top1": 42.88, "safety_pct": 97.5, "nia_warm_ms": 180.74, "nia_rss_mb": 277.33, "note": "wave 4: reverse-dependent pruning (DDG refs p95 16.8 -> 6.0 ms), indexed completion, lazy codeAction, ResolveSessionGuard"}
