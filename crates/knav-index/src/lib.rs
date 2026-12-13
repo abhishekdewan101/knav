@@ -139,7 +139,9 @@ struct WorkspaceFileCacheRef<'a> {
 // v44: `super@Label` occurrences, implicit accessor `field` bindings, typealias modifiers,
 //      init-block scopes, anonymous-function receivers, member-call type arguments and
 //      parenthesized type extraction (#452, #453, #454).
-const WORKSPACE_CACHE_VERSION: u32 = 44;
+// v45: Java record-accessor dedupe, array/class receivers, constructor-reference anchors and
+//      generic/array method references changed the Java summary contents (#468, #469).
+const WORKSPACE_CACHE_VERSION: u32 = 45;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.
