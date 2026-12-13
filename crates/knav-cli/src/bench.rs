@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use knav_index::{BuildOptions, FileId, WorkspaceIndex};
+use knav_index::{BuildOptions, DeclId, FileId, WorkspaceIndex};
 use knav_lsp::{path_to_uri, LspEngine};
 use knav_resolve::{
     complete_at, find_references_for_decl, plan_rename, resolve_at_with_mode, resolve_occurrence,
@@ -2501,6 +2501,68 @@ fn span_in(list: &[(PathBuf, TextSpan)], path: &Path, span: TextSpan) -> bool {
     list.iter().any(|(p, s)| p == path && same_span(s, &span))
 }
 
+/// Whether an LSP location is exactly the declaration site (file + name span) of `did`.
+fn location_is_decl(
+    idx: &WorkspaceIndex,
+    did: DeclId,
+    loc: &Location,
+    line_cache: &mut LineCache,
+) -> bool {
+    let d = idx.decl(did);
+    knav_lsp::uri_to_path(&loc.uri).as_deref() == Some(idx.file(did.file).path.as_path())
+        && loc.range == span_range(idx, did.file, d.name_span, line_cache)
+}
+
+/// Whether `loc` is the declaration of a constructor owned by `owner`. A constructor call
+/// (`new ErrorInfo(...)`) resolves Strict to the owning type so references/rename stay unified
+/// with it, while the Lenient definition handler jumps to the constructor declaration (#494).
+fn location_is_owned_constructor(
+    idx: &WorkspaceIndex,
+    owner: DeclId,
+    loc: &Location,
+    line_cache: &mut LineCache,
+) -> bool {
+    idx.file(owner.file)
+        .summary
+        .decls
+        .iter()
+        .enumerate()
+        .any(|(i, cd)| {
+            cd.kind == DeclKind::Constructor
+                && cd.parent_idx == Some(owner.idx)
+                && location_is_decl(
+                    idx,
+                    DeclId {
+                        file: owner.file,
+                        idx: i as u32,
+                    },
+                    loc,
+                    line_cache,
+                )
+        })
+}
+
+/// `textDocument/definition` is the Lenient resolver by design (AGENTS.md §3.1): a call on a
+/// local whose type declares `operator fun invoke` jumps to `invoke`, not to the local. That is
+/// a documented Lenient redirect, so the I1 local oracle accepts it only when the returned
+/// location is the real `invoke` declaration - it never drops the round-trip check (#494).
+fn lenient_invoke_redirect(
+    idx: &WorkspaceIndex,
+    lenient: &Option<ResolvedTarget>,
+    loc: &Location,
+    line_cache: &mut LineCache,
+) -> bool {
+    match lenient {
+        Some(ResolvedTarget::WorkspaceDecl(did)) => {
+            let d = idx.decl(*did);
+            d.kind == DeclKind::Function
+                && d.name == "invoke"
+                && location_is_decl(idx, *did, loc, line_cache)
+        }
+        _ => false,
+    }
+}
+
 fn refs_contain(refs: &[knav_resolve::ReferenceLocation], path: &Path, span: TextSpan) -> bool {
     refs.iter()
         .any(|r| r.path == path && same_span(&r.span, &span))
@@ -2856,25 +2918,47 @@ fn run_i1_extra_targets(
             } => {
                 let target_file = engine.index.file(*file);
                 let target_path = target_file.path.clone();
-                let binding_ok = target_file
-                    .summary
-                    .locals
-                    .get(*binding_idx)
-                    .is_some_and(|b| {
-                        b.name == *name
-                            && b.decl_span == *span
-                            && b.scope_span.start_byte <= span.start_byte
-                            && span.end_byte <= b.scope_span.end_byte
-                    });
+                let binding = target_file.summary.locals.get(*binding_idx);
+                let binding_ok = binding.is_some_and(|b| {
+                    b.name == *name
+                        && b.decl_span == *span
+                        && b.scope_span.start_byte <= span.start_byte
+                        && span.end_byte <= b.scope_span.end_byte
+                });
                 let text =
                     file_text_cached(&engine.index, *file, content_cache).unwrap_or_default();
-                let text_ok = text.get(span.start_byte as usize..span.end_byte as usize)
+                // Synthetic implicit bindings (lambda `it`, accessor `field`) have no
+                // declaration token: their `decl_span` is the whole lambda/accessor scope by
+                // design, so slicing it can never equal the name. For those - and only when
+                // the span really is the synthetic scope span - verify the textual *use site*
+                // instead. Implicit bindings with a real declaration token (Java record
+                // compact-constructor parameters point at the record component) keep the
+                // strict declaration-text check (#494).
+                let decl_text_ok = text.get(span.start_byte as usize..span.end_byte as usize)
                     == Some(name.as_str());
-                let def_ok = definition_location_at(engine, fid, &path, &occ, line_cache)
-                    .is_some_and(|l| {
-                        knav_lsp::uri_to_path(&l.uri).as_deref() == Some(target_path.as_path())
-                            && l.range == span_range(&engine.index, *file, *span, line_cache)
-                    });
+                let synthetic_implicit = binding.is_some_and(|b| {
+                    b.is_implicit && b.decl_span.start_byte == b.scope_span.start_byte
+                        && b.decl_span.end_byte == b.scope_span.end_byte
+                });
+                let use_text_ok = text
+                    .get(occ.span.start_byte as usize..occ.span.end_byte as usize)
+                    == Some(name.as_str());
+                let text_ok = decl_text_ok || (synthetic_implicit && use_text_ok);
+                let loc = definition_location_at(engine, fid, &path, &occ, line_cache);
+                let lenient = resolve_occurrence(&engine.index, fid, &occ);
+                let direct_ok = loc.as_ref().is_some_and(|l| {
+                    knav_lsp::uri_to_path(&l.uri).as_deref() == Some(target_path.as_path())
+                        && l.range == span_range(&engine.index, *file, *span, line_cache)
+                });
+                let invoke_redirect = loc.as_ref().is_some_and(|l| {
+                    lenient_invoke_redirect(&engine.index, &lenient, l, line_cache)
+                });
+                if invoke_redirect && !direct_ok {
+                    acc.notes.push(format!(
+                        "{prefix}: definition follows the documented Lenient `invoke` redirect"
+                    ));
+                }
+                let def_ok = direct_ok || invoke_redirect;
                 acc.check(binding_ok && text_ok && def_ok, || {
                     format!(
                         "{prefix} local binding={binding_idx} binding_ok={binding_ok} text_ok={text_ok} def_ok={def_ok}"
@@ -2993,7 +3077,7 @@ fn run_invariants(
         // I1: strict round-trip, family-relative.
         {
             let loc = definition_location_at(engine, fid, &path, &occ, line_cache);
-            let def_ok = loc.as_ref().map_or(false, |l| {
+            let decl_ok = loc.as_ref().map_or(false, |l| {
                 let Some(lp) = knav_lsp::uri_to_path(&l.uri) else {
                     return false;
                 };
@@ -3005,6 +3089,23 @@ fn run_invariants(
                         })
                 })
             });
+            // A constructor call (`new ErrorInfo(...)`) resolves Strict to the owning type so
+            // references/rename stay unified with it, while the Lenient definition handler
+            // jumps to the constructor declaration. Accept that only when the returned location
+            // is the declaration of a constructor really owned by the Strict target (#494).
+            let constructor_redirect = loc.as_ref().is_some_and(|l| {
+                location_is_owned_constructor(&engine.index, d, l, line_cache)
+            });
+            if constructor_redirect {
+                accs[0].notes.push(format!(
+                    "{}:{}:{} `{}`: definition follows the documented Lenient constructor redirect",
+                    rel_path(root, &path),
+                    occ.span.start_line,
+                    occ.span.start_col,
+                    occ.name
+                ));
+            }
+            let def_ok = decl_ok || constructor_redirect;
             let in_refs = refs_contain(&refs_nd, &path, occ.span);
             let label = format!(
                 "{}:{}:{} `{}` def_ok={} in_refs={}",
@@ -7179,5 +7280,197 @@ mod tests {
         assert_eq!(acc.total, 2);
         assert_eq!(acc.passed, 2, "{:?}", acc.failures);
         assert_eq!(acc.covered, 2);
+    }
+
+    /// Index a one-file Gradle workspace so the I1 oracle can be exercised end-to-end.
+    fn index_one_source(
+        file_name: &str,
+        source: &str,
+    ) -> (tempfile::TempDir, std::path::PathBuf, WorkspaceIndex) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            "android { namespace = \"com.ex\" }\n",
+        )
+        .unwrap();
+        let src_dir = if file_name.ends_with(".java") {
+            root.join("app/src/main/java/com/ex")
+        } else {
+            root.join("app/src/main/kotlin/com/ex")
+        };
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let src = src_dir.join(file_name);
+        std::fs::write(&src, source).unwrap();
+        let idx = WorkspaceIndex::build(
+            &root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        (dir, root, idx)
+    }
+
+    fn first_point_matching(
+        idx: &WorkspaceIndex,
+        fid: FileId,
+        pred: impl Fn(&IdentOccurrence, &ResolvedTarget) -> bool,
+    ) -> SamplePoint {
+        idx.file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .enumerate()
+            .find_map(|(oi, o)| {
+                let t = resolve_occurrence_with_mode(idx, fid, o, ResolveMode::Strict)?;
+                pred(o, &t).then_some(SamplePoint {
+                    file: fid.0 as usize,
+                    occ: oi,
+                })
+            })
+            .expect("fixture has a matching occurrence")
+    }
+
+    #[test]
+    fn i1_local_oracle_accepts_synthetic_implicit_it_span() {
+        // #494: implicit lambda `it` has no declaration token - its LocalBinding `decl_span`
+        // is the whole lambda scope, so the oracle must verify the textual use site instead.
+        let (_dir, root, idx) =
+            index_one_source("Screen.kt", "package com.ex\nfun use(xs: List<Int>) {\n    xs.forEach { println(it) }\n}\n");
+        let fid = idx
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("Screen.kt"))
+            .unwrap()
+            .id;
+        let point = first_point_matching(&idx, fid, |o, t| {
+            o.name == "it" && matches!(t, ResolvedTarget::LocalVar { .. })
+        });
+        let implicit = match resolve_occurrence_with_mode(
+            &idx,
+            fid,
+            &idx.file(fid).summary.occurrences[point.occ],
+            ResolveMode::Strict,
+        ) {
+            Some(ResolvedTarget::LocalVar { binding_idx, .. }) => {
+                let b = &idx.file(fid).summary.locals[binding_idx];
+                b.is_implicit && b.decl_span == b.scope_span
+            }
+            other => panic!("expected an implicit `it` binding, got {other:?}"),
+        };
+        assert!(implicit, "fixture must be the synthetic implicit `it`");
+        let mut engine = LspEngine::from_index(idx);
+        let mut acc = InvAcc::new(I1);
+        let mut line_cache = LineCache::default();
+        let mut content_cache = FxHashMap::default();
+        run_i1_extra_targets(
+            &mut engine,
+            &root,
+            &[point],
+            &mut acc,
+            &mut line_cache,
+            &mut content_cache,
+        );
+        assert_eq!(acc.total, 1);
+        assert_eq!(acc.passed, 1, "{:?}", acc.failures);
+        assert_eq!(acc.covered, 1);
+    }
+
+    #[test]
+    fn i1_local_oracle_accepts_the_documented_lenient_invoke_redirect() {
+        // #494: definition on `factory(...)` is Lenient and jumps to `operator fun invoke`;
+        // the oracle accepts it only when the location is that real invoke declaration.
+        let (_dir, root, idx) = index_one_source(
+            "Screen.kt",
+            "package com.ex\nclass Factory {\n    operator fun invoke(id: String): Int = 0\n}\nfun use() {\n    val factory = Factory()\n    val x = factory(id = \"a\")\n}\n",
+        );
+        let fid = idx
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("Screen.kt"))
+            .unwrap()
+            .id;
+        let point = first_point_matching(&idx, fid, |o, t| {
+            o.name == "factory" && o.kind == OccKind::Call && matches!(t, ResolvedTarget::LocalVar { .. })
+        });
+        let mut engine = LspEngine::from_index(idx);
+        let mut acc = InvAcc::new(I1);
+        let mut line_cache = LineCache::default();
+        let mut content_cache = FxHashMap::default();
+        run_i1_extra_targets(
+            &mut engine,
+            &root,
+            &[point],
+            &mut acc,
+            &mut line_cache,
+            &mut content_cache,
+        );
+        assert_eq!(acc.total, 1);
+        assert_eq!(acc.passed, 1, "{:?}", acc.failures);
+        assert!(
+            acc.notes.iter().any(|n| n.contains("Lenient `invoke` redirect")),
+            "{:?}",
+            acc.notes
+        );
+    }
+
+    #[test]
+    fn i1_definition_accepts_a_constructor_owned_by_the_strict_target() {
+        // #494: `new Foo(...)` is Strict-unified with the class, but definition points at the
+        // constructor declaration. The redirect is accepted only for Foo, never for Bar.
+        let (_dir, _src, idx) = index_one_source(
+            "Foo.java",
+            "package com.ex;\nclass Foo { Foo(int x) {} }\nclass Bar { void use() { Foo f = new Foo(1); } }\n",
+        );
+        let fid = idx
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("Foo.java"))
+            .unwrap()
+            .id;
+        let decl = |name: &str| DeclId {
+            file: fid,
+            idx: idx
+                .file(fid)
+                .summary
+                .decls
+                .iter()
+                .position(|d| d.name == name && d.kind == DeclKind::Class)
+                .unwrap() as u32,
+        };
+        let foo = decl("Foo");
+        let bar = decl("Bar");
+        let ctor = DeclId {
+            file: fid,
+            idx: idx
+                .file(fid)
+                .summary
+                .decls
+                .iter()
+                .position(|d| d.kind == DeclKind::Constructor && d.parent_idx == Some(foo.idx))
+                .expect("Foo has a constructor") as u32,
+        };
+        let mut line_cache = LineCache::default();
+        let loc = Location {
+            uri: path_to_uri(&idx.file(fid).path).unwrap(),
+            range: span_range(&idx, fid, idx.decl(ctor).name_span, &mut line_cache),
+        };
+        assert!(location_is_owned_constructor(
+            &idx,
+            foo,
+            &loc,
+            &mut line_cache
+        ));
+        assert!(!location_is_owned_constructor(
+            &idx,
+            bar,
+            &loc,
+            &mut line_cache
+        ));
     }
 }
