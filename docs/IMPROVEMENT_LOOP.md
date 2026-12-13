@@ -502,3 +502,26 @@ these LSP-parity items go in waves when a wave has a free slot or when a file ar
 - 2026-12-12 (iteration 64 DONE, improvements-v64): 4-area sweep (Tier-1 JSON model, class-file reader r3, LSP protocol r4, Java syntax r3) filed #464-#471. One 4-agent wave merged all of it: Tier-1 build scripts/catalogs/schema version/manifest fallbacks/dependency edges/jdk.home (#464/#465); LSP shutdown lifecycle, executable code-action commands, repeated initialize, plaintext markup stripping, untitled response URIs, URI authority handling (#466/#467); Java constructor-reference spans, generic/array method refs, enum-constant calls, array/class receivers, duplicate record accessors, pattern scope, annotation qualifiers (#468/#469); generic Signature scope across method/enclosing type params, class-level ACC_SYNTHETIC, inner-class ctor enclosing instance, class deprecation (#470/#471). A follow-up optimized the refs p95 regression introduced by the untitled-URI canonicalization (4.2 -> 1.17 ms, baseline 1.15). NIA 87.89, synth250 100.00, full regression gate PASSED (ground truth 9/9 + 19/19). The 12-repo corpus remains blocked at Metro by the #430 correctness-vs-ratchet conflict.
 
 - 2026-12-12 (iteration 65 DONE, improvements-v65): 4-area sweep (Kotlin syntax r4, hover/code actions r2, index r3, LSP server r5) filed #472-#481. One 4-agent wave merged all of it: hover/code-action stub correctness (binary supertype substitution, JVM-accurate Java stubs, resolved overload identity, Java-syntax details, for-destructuring hints, override guards, inlay range bounds); index cache/synthesis/search (untrusted stat stamps, signature-after-rebuild, qualified workspace/symbol filtering, hash-ordered owner lookup, tombstones, posting parity, double canonicalization); Kotlin setter/destructuring/backing-field/lambda-type/KDoc/rename-source fixes; LSP android-definition overlay decoding, didSave overlay retention, markup preference order, disconnect exit code and initialize validation. Also bumped WORKSPACE_CACHE_VERSION to 45 (the previous Java summary changes had missed it, #475) and repaired the adversarial test suite after a bad rebase conflict resolution. NIA 87.89, synth250 100.00, full regression gate PASSED (ground truth 9/9 + 19/19). Metro remains the corpus blocker (#430).
+
+- 2026-12-13 (iteration 66 DONE, improvements-v0 - Wave 0: fix the yardstick, #491/#492/#493 + #408 redo):
+  Executed the first wave of `docs/SWARM_WORK_QUEUE.md` in strict order on 4 file-locked worktree agents.
+  Merged (integration `improvements-v0`): #408 indexing-suffix on a directly-assignable LHS
+  (`f496808`; `handle_nav_expr` keeps `indexing_suffix` in source order, walks it once and pushes a
+  `get` sentinel so `a.b[i].c` resolves on the element type; `WORKSPACE_CACHE_VERSION` 47 -> 48),
+  #493 pin nowinandroid in `run-regression.sh` + non-ASCII/negative-control synth fixtures
+  (`49e28fa`; ground truth 19/19 before and after, I4/I5 no longer vacuous), #491 leakage-free
+  completion (`a40c95b`; the buffer is truncated at the cursor per file, NamedArg clamps the `=`
+  separator, plus a `zero_prefix_member` metric - the leak was worth 55 pp of top1),
+  #492 Strict/Lenient dual buckets + full-population divergence + bottom-k paired-anchor ratchet
+  (`d11b700`; `legacy resolution` label fix in `5f42ab7`), and #493 realistic `didChange`
+  (body + declaration edits through `LspEngine`), keystroke handler latencies for
+  semanticTokens/inlayHint/codeAction/signatureHelp/rename, 3-point RSS (cold peak / warm / post-churn)
+  with a 1.15x record guard (`36bffae`), then I1-I5 oracle hardening (`cdf8822`).
+  Honest yardstick after the fix: NIA completion top1 43.8 / top5 58.0 / MRR 0.504 (was 80+ from
+  leakage), synth250 46.2 / 70.2 / 0.546. KNAV Score unchanged (NIA 87.89, synth 100.00) but
+  `lenient/strict divergence` is now real (12 on NIA, 199 on synth) instead of hardcoded 0.
+  Gate floors recalibrated once (~2pp below the honest value) with `--force` used only for this
+  documented metric redefinition, and all 13 baselines re-anchored (`4d89ec0`, `9b4485b`).
+  New oracle findings worth filing: I1 `def_ok=false` for a local `factory` (synth feat164) and
+  Java `ErrorInfo` (newpipe), I2 Strict false negatives on NIA (57/60) and Metro (48/60).
+  Full `./scripts/run-regression.sh` PASSED (ground truth 9/9 + 19/19).
