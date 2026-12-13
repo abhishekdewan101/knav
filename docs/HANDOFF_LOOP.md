@@ -123,3 +123,11 @@ Do NOT run random micro-sweeps while `#482`–`#493` are open. Execute the pre-s
 5. **Wave 4 (`WP-4.1`..`WP-4.4` — `#489`):** `all_reverse_dependents` module-cone pruning in `find_references`, indexed type/extension completion, `codeAction` `context.only` + lazy `codeAction/resolve` Safe Delete, and request-scoped `ResolveSessionGuard` memoization.
 6. **Wave 5 (`WP-5.1`..`WP-5.4` — `#490`):** String-table warm JAR cache (`Arc<str>` sharing), quiescent `RETIRED_SYMBOLS` reclamation, per-module `JarId` classpaths, and live `WorkspaceModel` reload on watched build/catalog files.
 7. **Post-Wave 5 Audit Loop:** Trigger a fresh Staff Audit Wave via [`docs/AUTONOMOUS_AUDIT_PLAYBOOK.md`](./AUTONOMOUS_AUDIT_PLAYBOOK.md) using `subq-savant` (`thinking: high`), decompose findings into new `WP-*` cards, and repeat.
+
+## Scheduled close-out (2026-12-13)
+
+- **11:30 PM PST today**: subq-savant model access is cut off at midnight. At 11:30 PM: stop
+  launching new packages, verify/merge every in-flight agent branch, run
+  `./scripts/run-regression.sh` + `./scripts/bench-corpus.sh`, push `main`, and record any
+  branch that is still unmerged here so the next agent does not have to pick up in-progress work.
+- A one-shot scheduled reminder agent is queued in the session for that time.
