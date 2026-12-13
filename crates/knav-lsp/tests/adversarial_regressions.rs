@@ -13364,6 +13364,45 @@ fn java_document_symbol_details_use_java_syntax() {
     let src = "package p;\n\nclass Foo {\n    int count;\n    String getName(int id) { return \"\"; }\n}\n";
     let path = dir.join("Foo.java");
     std::fs::write(&path, src).unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&std::fs::canonicalize(&path).unwrap()).unwrap();
+    engine.set_client_capabilities(ClientCapabilities {
+        text_document: Some(TextDocumentClientCapabilities {
+            document_symbol: Some(DocumentSymbolClientCapabilities {
+                hierarchical_document_symbol_support: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let syms = match engine
+        .handle_document_symbol(DocumentSymbolParams {
+            text_document: TextDocumentIdentifier { uri },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("document symbols")
+    {
+        DocumentSymbolResponse::Nested(syms) => syms,
+        other => panic!("expected nested document symbols, got {other:?}"),
+    };
+    let field = nested_detail(&syms, "count").expect("count symbol");
+    assert!(field.contains("int count"), "{field}");
+    assert!(!field.contains("field count"), "{field}");
+    let method = nested_detail(&syms, "getName").expect("getName symbol");
+    assert!(method.contains("String getName(int id)"), "{method}");
+    assert!(!method.contains("fun getName"), "{method}");
+}
+
 /// #480: Android-resource definition positions are decoded from the OPEN buffer
 /// (overlay-aware, request-scoped cache), never from stale disk text.
 #[test]
@@ -13470,17 +13509,6 @@ fn did_save_without_text_keeps_open_source_overlay() {
     )
     .unwrap();
     let uri = path_to_uri(&std::fs::canonicalize(&path).unwrap()).unwrap();
-    engine.set_client_capabilities(ClientCapabilities {
-        text_document: Some(TextDocumentClientCapabilities {
-            document_symbol: Some(DocumentSymbolClientCapabilities {
-                hierarchical_document_symbol_support: Some(true),
-                ..Default::default()
-            }),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
-    let syms = match engine
     let opened = "package p\nclass Opened {\n    fun before() {}\n}\n";
     engine.handle_did_open(DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
@@ -13513,18 +13541,6 @@ fn did_save_without_text_keeps_open_source_overlay() {
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
         })
-        .expect("document symbols")
-    {
-        DocumentSymbolResponse::Nested(syms) => syms,
-        other => panic!("expected nested document symbols, got {other:?}"),
-    };
-    let field = nested_detail(&syms, "count").expect("count symbol");
-    assert!(field.contains("int count"), "{field}");
-    assert!(!field.contains("field count"), "{field}");
-    let method = nested_detail(&syms, "getName").expect("getName symbol");
-    assert!(method.contains("String getName(int id)"), "{method}");
-    assert!(!method.contains("fun getName"), "{method}");
-}
         .expect("document symbols");
     let names: Vec<String> = match syms {
         DocumentSymbolResponse::Nested(s) => s.into_iter().map(|s| s.name).collect(),
