@@ -72,10 +72,53 @@ pub struct SemanticTokenSpan {
     pub modifiers: u32,
 }
 
+// Test-only record of the source lines for which semantic-token collection actually
+// invoked the resolver. Thread-local so parallel tests never observe each other's counts.
+#[cfg(test)]
+thread_local! {
+    static RESOLVED_LINES: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn record_resolved_line(line: u32) {
+    RESOLVED_LINES.with(|lines| lines.borrow_mut().push(line));
+}
+
+#[cfg(test)]
+fn reset_resolved_lines() {
+    RESOLVED_LINES.with(|lines| lines.borrow_mut().clear());
+}
+
+#[cfg(test)]
+fn take_resolved_lines() -> Vec<u32> {
+    RESOLVED_LINES.with(|lines| std::mem::take(&mut *lines.borrow_mut()))
+}
+
 /// Collect sorted, strictly non-overlapping semantic tokens for a single workspace file.
 /// Designed for Zed's `"semantic_tokens": "combined"` mode (Tree-sitter handles keywords/strings/comments,
 /// `knav` overlays Android Studio–grade semantic classification on identifiers, calls, types & resources).
 pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<SemanticTokenSpan> {
+    collect_semantic_tokens_impl(idx, file_id, None)
+}
+
+/// Range-bounded variant for `textDocument/semanticTokens/range` (#487): occurrences whose
+/// raw span lies outside `[start_line, end_line]` are dropped BEFORE any resolution work, so a
+/// small visible range never pays for resolving the whole file. `end_line` is inclusive here;
+/// the LSP handler still applies its exact half-open column filter to the resulting tokens.
+pub fn collect_semantic_tokens_in_range(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    start_line: u32,
+    end_line: u32,
+) -> Vec<SemanticTokenSpan> {
+    collect_semantic_tokens_impl(idx, file_id, Some((start_line, end_line)))
+}
+
+fn collect_semantic_tokens_impl(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    line_range: Option<(u32, u32)>,
+) -> Vec<SemanticTokenSpan> {
     let Some(file) = idx.get_file(file_id) else {
         return Vec::new();
     };
@@ -83,6 +126,13 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
     let mut raw: Vec<SemanticTokenSpan> = Vec::with_capacity(file.summary.occurrences.len());
 
     for occ in &file.summary.occurrences {
+        // Range-bounded collection filters on the RAW span before any resolution.
+        if let Some((start_line, end_line)) = line_range
+            && (occ.span.start_line < start_line || occ.span.start_line > end_line)
+        {
+            continue;
+        }
+
         // LSP semantic tokens must be single-line and non-empty
         if occ.span.start_line != occ.span.end_line || occ.span.end_col <= occ.span.start_col {
             continue;
@@ -128,6 +178,8 @@ pub fn collect_semantic_tokens(idx: &WorkspaceIndex, file_id: FileId) -> Vec<Sem
 
         let is_decl = occ.kind == OccKind::DeclName;
 
+        #[cfg(test)]
+        record_resolved_line(occ.span.start_line);
         let Some(target) = resolve_occurrence_with_mode(idx, file_id, occ, ResolveMode::Strict)
         else {
             continue;
@@ -373,4 +425,77 @@ fn is_enclosing_type_param(
         enclosing = d.parent_idx;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use knav_index::BuildOptions;
+    use tempfile::tempdir;
+
+    fn build_single_file(rel: &str, src: &str) -> (tempfile::TempDir, WorkspaceIndex, FileId) {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        (tmp, idx, fid)
+    }
+
+    /// #487: range collection must equal filtering the full stream by the same line range,
+    /// and must never invoke the resolver for an occurrence outside that range.
+    #[test]
+    fn range_collection_matches_full_filter_and_never_resolves_out_of_range() {
+        let src = r#"package p
+class Alpha { fun first() {} }
+class Beta { fun second() {} }
+fun demo(a: Alpha, b: Beta) {
+    a.first()
+    b.second()
+}
+"#;
+        let (_tmp, idx, fid) = build_single_file("app/src/main/kotlin/p/A.kt", src);
+        let full = collect_semantic_tokens(&idx, fid);
+        let (start_line, end_line) = (4, 4);
+        let expected: Vec<SemanticTokenSpan> = full
+            .iter()
+            .copied()
+            .filter(|t| (start_line..=end_line).contains(&t.span.start_line))
+            .collect();
+        // Guard against a vacuous test: the file must have tokens outside the range.
+        assert!(
+            full.iter()
+                .any(|t| !(start_line..=end_line).contains(&t.span.start_line)),
+            "fixture has no out-of-range tokens: {full:?}"
+        );
+
+        reset_resolved_lines();
+        let ranged = collect_semantic_tokens_in_range(&idx, fid, start_line, end_line);
+        let resolved_lines = take_resolved_lines();
+
+        assert_eq!(ranged, expected);
+        assert!(
+            !resolved_lines.is_empty(),
+            "in-range occurrences must still be resolved"
+        );
+        assert!(
+            resolved_lines
+                .iter()
+                .all(|l| (start_line..=end_line).contains(l)),
+            "resolver ran for out-of-range lines: {resolved_lines:?}"
+        );
+    }
 }

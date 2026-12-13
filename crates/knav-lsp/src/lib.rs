@@ -16,6 +16,7 @@ use knav_resolve::{
     CompletionKind, ResolvedTarget, SemanticTokenSpan, SuggestionKind, SEMANTIC_TOKEN_MODIFIERS,
     SEMANTIC_TOKEN_TYPES,
 };
+use knav_resolve::semantic_tokens::collect_semantic_tokens_in_range;
 use knav_syntax::{DeclKind, SourceLanguage, TextSpan};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::*;
@@ -1776,7 +1777,12 @@ impl LspEngine {
         let fid = self
             .resolve_file_id(&params.text_document.uri)
             .or_else(|| self.sync_non_file_document(&params.text_document.uri))?;
-        let spans = collect_semantic_tokens(&self.index, fid);
+        let spans = collect_semantic_tokens_in_range(
+            &self.index,
+            fid,
+            params.range.start.line,
+            params.range.end.line,
+        );
         let line_idx = self.line_index_for(fid);
         let (start_line, start_col) = range_pos_to_utf8(line_idx.as_ref(), params.range.start);
         let (end_line, end_col) = range_pos_to_utf8(line_idx.as_ref(), params.range.end);
