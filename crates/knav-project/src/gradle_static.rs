@@ -3002,10 +3002,35 @@ fn parse_artifacts_scoped(
     let mut out = GeneratedArtifacts {
         res_values: values.into_values().map(|(_, _, v)| v).collect(),
         build_config_fields: fields.into_values().map(|(_, _, f)| f).collect(),
-        view_binding: regex_view_binding().is_match(text) || regex_data_binding().is_match(text),
+        view_binding: scoped_view_binding(text, &ranges),
     };
     out.finish();
     out
+}
+
+/// Variant-scoped `viewBinding` / `dataBinding`: each feature keeps the value from the
+/// highest-priority active (or unscoped) declaration, and either feature enabling synthesis is
+/// enough. Declarations in inactive scopes never contribute.
+fn scoped_view_binding(text: &str, ranges: &[(usize, usize, ScopePriority)]) -> bool {
+    let mut best: [Option<(u32, usize, bool)>; 2] = [None, None];
+    for (offset, feature, enabled) in binding_feature_decls(text) {
+        let priority = match scope_priority_at(ranges, offset) {
+            Some(ScopePriority::Active(priority)) => priority,
+            Some(ScopePriority::Inactive) => continue,
+            None => 0,
+        };
+        let slot = match feature {
+            BindingFeature::View => 0,
+            BindingFeature::Data => 1,
+        };
+        let replace = best[slot].is_none_or(|(best_priority, best_offset, _)| {
+            priority > best_priority || (priority == best_priority && offset < best_offset)
+        });
+        if replace {
+            best[slot] = Some((priority, offset, enabled));
+        }
+    }
+    best.iter().flatten().any(|(_, _, enabled)| *enabled)
 }
 
 fn parse_artifacts_with_applied_variant(
@@ -5446,6 +5471,36 @@ fn regex_data_binding() -> &'static Regex {
     R.get_or_init(|| Regex::new(r#"dataBinding\s*(?:=\s*)?true\b"#).unwrap())
 }
 
+/// The two AGP build features that synthesize binding classes, with their explicit value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingFeature {
+    View,
+    Data,
+}
+
+fn regex_binding_feature() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r#"\b(viewBinding|dataBinding)\s*(?:=\s*)?(true|false)\b"#).unwrap()
+    })
+}
+
+/// `(offset, feature, enabled)` for every `viewBinding`/`dataBinding` declaration, covering
+/// both the Groovy (`viewBinding true`) and Kotlin (`viewBinding = true`) spellings.
+fn binding_feature_decls(text: &str) -> Vec<(usize, BindingFeature, bool)> {
+    regex_binding_feature()
+        .captures_iter(text)
+        .filter_map(|cap| {
+            let offset = cap.get(0)?.start();
+            let feature = match &cap[1] {
+                "viewBinding" => BindingFeature::View,
+                _ => BindingFeature::Data,
+            };
+            Some((offset, feature, &cap[2] == "true"))
+        })
+        .collect()
+}
+
 /// `apply from: "..."` (Groovy) / `apply(from = "...")` (Kotlin).
 fn regex_apply_from() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -7443,6 +7498,92 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         assert!(
             !view_binding,
             "dataBinding = false must not enable synthesis"
+        );
+    }
+
+    /// #538: `viewBinding` is variant-scoped: the active build type's value wins, in both
+    /// the Groovy (`viewBinding true`) and Kotlin (`viewBinding = true`) spellings.
+    #[test]
+    fn view_binding_follows_active_build_type() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            android {
+                buildTypes {
+                    debug   { buildFeatures { viewBinding true } }
+                    release { buildFeatures { viewBinding = false } }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        let release = parse_generated_artifacts_in_with_variant(module, module, Some("release"));
+        assert!(
+            !release.view_binding,
+            "release explicitly disables viewBinding"
+        );
+        let debug = parse_generated_artifacts_in_with_variant(module, module, Some("debug"));
+        assert!(debug.view_binding, "debug enables viewBinding");
+    }
+
+    /// #538: `dataBinding = true` in an inactive flavor must not enable binding synthesis.
+    #[test]
+    fn inactive_flavor_data_binding_does_not_enable_binding() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            android {
+                flavorDimensions("tier")
+                productFlavors {
+                    free {
+                        dimension = "tier"
+                        buildFeatures { dataBinding = true }
+                    }
+                    paid {
+                        dimension = "tier"
+                        buildFeatures { dataBinding = false }
+                    }
+                }
+                buildTypes {
+                    debug { }
+                    release { }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        let paid = parse_generated_artifacts_in_with_variant(module, module, Some("paidDebug"));
+        assert!(!paid.view_binding, "inactive free flavor must not enable");
+        let free = parse_generated_artifacts_in_with_variant(module, module, Some("freeDebug"));
+        assert!(free.view_binding, "active free flavor enables dataBinding");
+    }
+
+    /// #538: with no scoped binding declaration, the textual enable is still honored.
+    #[test]
+    fn unscoped_view_binding_keeps_textual_enable() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            android {
+                buildFeatures { viewBinding = true }
+                buildTypes {
+                    debug { }
+                    release { }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        let release = parse_generated_artifacts_in_with_variant(module, module, Some("release"));
+        assert!(
+            release.view_binding,
+            "an unscoped enable applies to every variant"
         );
     }
 
