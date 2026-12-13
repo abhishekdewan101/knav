@@ -13,6 +13,8 @@ pub struct ParsedClassFile {
     /// Type parameter names declared by the class-level generic `Signature` attribute
     /// (JVMS 4.7.9.1). `@Metadata` is authoritative when present.
     pub type_params: Vec<String>,
+    /// Source-like declarations for `type_params` (JVMS bounds: `T : Number`).
+    pub type_param_decls: Vec<String>,
     /// `@Deprecated` / `Deprecated` attribute on the class itself.
     pub is_deprecated: bool,
 }
@@ -276,6 +278,7 @@ pub fn parse_class_file(data: &[u8]) -> Option<ParsedClassFile> {
     let attr_count = r.u2()? as usize;
     let mut kotlin_metadata = None;
     let mut type_params = Vec::new();
+    let mut type_param_decls = Vec::new();
     let mut is_deprecated = false;
     for _ in 0..attr_count {
         let aname_idx = r.u2()?;
@@ -291,7 +294,7 @@ pub fn parse_class_file(data: &[u8]) -> Option<ParsedClassFile> {
             Some("Signature") if alen == 2 => {
                 let sidx = r.u2()?;
                 if let Some(sig) = cp_utf8(&cp, sidx) {
-                    type_params = class_signature_type_params(sig);
+                    (type_params, type_param_decls) = class_signature_type_params_and_decls(sig);
                 }
             }
             Some("Deprecated") => {
@@ -311,6 +314,7 @@ pub fn parse_class_file(data: &[u8]) -> Option<ParsedClassFile> {
         methods,
         kotlin_metadata,
         type_params,
+        type_param_decls,
         is_deprecated,
     })
 }
@@ -658,7 +662,9 @@ pub fn method_signature_to_kotlin_in_scope(
     scope: &[String],
 ) -> Option<(Vec<String>, String)> {
     let mut p = SigParser::new(sig);
-    p.parse_type_params();
+    // A method may declare its own type parameters (`<T> T id(T)`), which are in scope
+    // for its parameter and return types in addition to the enclosing class parameters.
+    let method_type_params = p.parse_type_params();
     p.eat(b'(')?;
     let mut params = Vec::new();
     while p.peek() != Some(b')') {
@@ -666,17 +672,28 @@ pub fn method_signature_to_kotlin_in_scope(
     }
     p.eat(b')')?;
     let ret = p.parse_type()?;
-    if !p.type_vars.iter().all(|v| scope.contains(v)) {
+    if !p
+        .type_vars
+        .iter()
+        .all(|v| scope.contains(v) || method_type_params.contains(v))
+    {
         return None;
     }
     Some((params, ret))
 }
 
+/// Declared type parameter names and source-like declarations of a class `Signature`
+/// (`<T:Ljava/lang/Number;>Ljava/lang/Object;` -> `(["T"], ["T : Number"])`).
+pub fn class_signature_type_params_and_decls(sig: &str) -> (Vec<String>, Vec<String>) {
+    let mut p = SigParser::new(sig);
+    let names = p.parse_type_params();
+    (names, p.type_param_decls)
+}
+
 /// Declared type parameter names of a class `Signature`
 /// (`<T:Ljava/lang/Object;U:Ljava/lang/Number;>Ljava/lang/Object;` -> `["T", "U"]`).
 pub fn class_signature_type_params(sig: &str) -> Vec<String> {
-    let mut p = SigParser::new(sig);
-    p.parse_type_params()
+    class_signature_type_params_and_decls(sig).0
 }
 
 struct SigParser<'a> {
@@ -684,6 +701,8 @@ struct SigParser<'a> {
     pos: usize,
     /// Every `TT;` type variable the parsed signature references.
     type_vars: Vec<String>,
+    /// Source-like declarations collected from `<...>` type parameter sections.
+    type_param_decls: Vec<String>,
 }
 
 impl<'a> SigParser<'a> {
@@ -692,6 +711,7 @@ impl<'a> SigParser<'a> {
             bytes: sig.as_bytes(),
             pos: 0,
             type_vars: Vec::new(),
+            type_param_decls: Vec::new(),
         }
     }
 
@@ -846,13 +866,24 @@ impl<'a> SigParser<'a> {
         while self.peek() != Some(b'>') {
             let Some(name) = self.ident() else { break };
             names.push(name.to_string());
+            let mut bounds = Vec::new();
             let _ = self.eat(b':');
             // Optional class bound, then zero or more interface bounds.
             if self.peek() != Some(b':') {
-                let _ = self.parse_type();
+                if let Some(bound) = self.parse_type() {
+                    bounds.push(bound);
+                }
             }
             while self.eat(b':').is_some() {
-                let _ = self.parse_type();
+                if let Some(bound) = self.parse_type() {
+                    bounds.push(bound);
+                }
+            }
+            if bounds.is_empty() {
+                self.type_param_decls.push(name.to_string());
+            } else {
+                self.type_param_decls
+                    .push(format!("{name} : {}", bounds.join(" & ")));
             }
         }
         let _ = self.eat(b'>');
@@ -863,6 +894,8 @@ impl<'a> SigParser<'a> {
 /// Class-file fixtures shared with the `lib.rs` tests.
 #[cfg(test)]
 pub(crate) mod test_support {
+    use super::{ACC_PUBLIC, ACC_SYNTHETIC};
+
     /// `public class Signed<T> { public List<String> items; }`, carrying a class-level
     /// generic `Signature`, a field `Signature`, and a class-level `@Deprecated`.
     pub fn signed_deprecated_class() -> Vec<u8> {
@@ -925,6 +958,185 @@ pub(crate) mod test_support {
         b.extend_from_slice(&11u16.to_be_bytes());
         b
     }
+
+    #[derive(Default)]
+    struct CpBuilder {
+        entries: Vec<Vec<u8>>,
+    }
+
+    impl CpBuilder {
+        fn push(&mut self, entry: Vec<u8>) -> u16 {
+            self.entries.push(entry);
+            self.entries.len() as u16
+        }
+
+        fn utf8(&mut self, s: &str) -> u16 {
+            let mut v = vec![1u8];
+            v.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            v.extend_from_slice(s.as_bytes());
+            self.push(v)
+        }
+
+        fn class(&mut self, name_idx: u16) -> u16 {
+            let mut v = vec![7u8];
+            v.extend_from_slice(&name_idx.to_be_bytes());
+            self.push(v)
+        }
+    }
+
+    /// Minimal class-file fixture: one superclass, no interfaces, public fields/methods.
+    pub fn class_file(
+        internal_name: &str,
+        access_flags: u16,
+        super_internal: &str,
+        class_signature: Option<&str>,
+        fields: &[(&str, &str, Option<&str>)],
+        methods: &[(&str, &str, Option<&str>)],
+    ) -> Vec<u8> {
+        let mut cp = CpBuilder::default();
+        let this_name = cp.utf8(internal_name);
+        let this_class = cp.class(this_name);
+        let super_name = cp.utf8(super_internal);
+        let super_class = cp.class(super_name);
+        let signature_name = cp.utf8("Signature");
+        let class_sig = class_signature.map(|s| cp.utf8(s));
+        let mut field_entries = Vec::new();
+        for (name, desc, sig) in fields {
+            field_entries.push((
+                cp.utf8(name),
+                cp.utf8(desc),
+                sig.map(|s| cp.utf8(s)),
+            ));
+        }
+        let mut method_entries = Vec::new();
+        for (name, desc, sig) in methods {
+            method_entries.push((
+                cp.utf8(name),
+                cp.utf8(desc),
+                sig.map(|s| cp.utf8(s)),
+            ));
+        }
+
+        let mut b = Vec::new();
+        b.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+        b.extend_from_slice(&0u16.to_be_bytes()); // minor
+        b.extend_from_slice(&52u16.to_be_bytes()); // major
+        b.extend_from_slice(&((cp.entries.len() + 1) as u16).to_be_bytes());
+        for entry in &cp.entries {
+            b.extend_from_slice(entry);
+        }
+        b.extend_from_slice(&access_flags.to_be_bytes());
+        b.extend_from_slice(&this_class.to_be_bytes());
+        b.extend_from_slice(&super_class.to_be_bytes());
+        b.extend_from_slice(&0u16.to_be_bytes()); // interfaces
+        b.extend_from_slice(&(field_entries.len() as u16).to_be_bytes());
+        for (name, desc, sig) in &field_entries {
+            b.extend_from_slice(&0x0001u16.to_be_bytes()); // public
+            b.extend_from_slice(&name.to_be_bytes());
+            b.extend_from_slice(&desc.to_be_bytes());
+            b.extend_from_slice(&u16::from(sig.is_some()).to_be_bytes());
+            if let Some(sig) = sig {
+                b.extend_from_slice(&signature_name.to_be_bytes());
+                b.extend_from_slice(&2u32.to_be_bytes());
+                b.extend_from_slice(&sig.to_be_bytes());
+            }
+        }
+        b.extend_from_slice(&(method_entries.len() as u16).to_be_bytes());
+        for (name, desc, sig) in &method_entries {
+            b.extend_from_slice(&0x0001u16.to_be_bytes()); // public
+            b.extend_from_slice(&name.to_be_bytes());
+            b.extend_from_slice(&desc.to_be_bytes());
+            b.extend_from_slice(&u16::from(sig.is_some()).to_be_bytes());
+            if let Some(sig) = sig {
+                b.extend_from_slice(&signature_name.to_be_bytes());
+                b.extend_from_slice(&2u32.to_be_bytes());
+                b.extend_from_slice(&sig.to_be_bytes());
+            }
+        }
+        b.extend_from_slice(&u16::from(class_sig.is_some()).to_be_bytes());
+        if let Some(sig) = class_sig {
+            b.extend_from_slice(&signature_name.to_be_bytes());
+            b.extend_from_slice(&2u32.to_be_bytes());
+            b.extend_from_slice(&sig.to_be_bytes());
+        }
+        b
+    }
+
+    /// `public class Box<T extends Number>` with a JVM-only class-level `Signature`.
+    pub fn bounded_class() -> Vec<u8> {
+        class_file(
+            "com/example/Box",
+            ACC_PUBLIC | ACC_SUPER_FLAG,
+            "java/lang/Object",
+            Some("<T:Ljava/lang/Number;>Ljava/lang/Object;"),
+            &[],
+            &[],
+        )
+    }
+
+    /// `public class Generic { public <T> T id(T value); }` with no Kotlin metadata.
+    pub fn generic_method_class() -> Vec<u8> {
+        class_file(
+            "com/example/Generic",
+            ACC_PUBLIC | ACC_SUPER_FLAG,
+            "java/lang/Object",
+            None,
+            &[],
+            &[(
+                "id",
+                "(Ljava/lang/Object;)Ljava/lang/Object;",
+                Some("<T:Ljava/lang/Object;>(TT;)TT;"),
+            )],
+        )
+    }
+
+    /// `public class Outer<T> { public class Inner { public T get(); } }`, JVM-only.
+    pub fn enclosing_type_param_classes() -> Vec<Vec<u8>> {
+        vec![
+            class_file(
+                "com/example/Outer",
+                ACC_PUBLIC | ACC_SUPER_FLAG,
+                "java/lang/Object",
+                Some("<T:Ljava/lang/Object;>Ljava/lang/Object;"),
+                &[],
+                &[],
+            ),
+            class_file(
+                "com/example/Outer$Inner",
+                ACC_PUBLIC | ACC_SUPER_FLAG,
+                "java/lang/Object",
+                None,
+                &[("value", "Ljava/lang/Object;", Some("TT;"))],
+                &[("get", "()Ljava/lang/Object;", Some("()TT;"))],
+            ),
+        ]
+    }
+
+    /// `public synthetic class Foo$WhenMappings` as emitted for Kotlin `when` tables.
+    pub fn synthetic_when_mappings_class() -> Vec<u8> {
+        class_file(
+            "com/example/Foo$WhenMappings",
+            ACC_PUBLIC | ACC_SUPER_FLAG | ACC_SYNTHETIC,
+            "java/lang/Object",
+            None,
+            &[],
+            &[],
+        )
+    }
+
+    /// `public class Outer { public class Inner { public Inner(int maxLength); } }`.
+    pub fn inner_class_with_enclosing_ctor() -> Vec<u8> {
+        class_file(
+            "com/example/Outer$Inner",
+            ACC_PUBLIC | ACC_SUPER_FLAG,
+            "java/lang/Object",
+            None,
+            &[],
+            &[("<init>", "(Lcom/example/Outer;I)V", None)],
+        )
+    }
+
+    const ACC_SUPER_FLAG: u16 = 0x0020;
 }
 
 #[cfg(test)]
@@ -1086,7 +1298,11 @@ mod tests {
         .expect("valid method signature");
         assert_eq!(params, vec!["List<String>", "Int"]);
         assert_eq!(ret, "Map<String, Int>");
-        // A method-level `<T>` is not a type parameter of the member, so it is out of scope.
+        // A type variable declared by the method itself is in scope (#470).
+        assert_eq!(
+            method_signature_to_kotlin_in_scope("<T:Ljava/lang/Throwable;>(TT;)TT;", &[]),
+            Some((vec!["T".to_string()], "T".to_string()))
+        );
         assert_eq!(method_signature_to_kotlin_in_scope("(TT;)TT;", &[]), None);
         assert!(
             method_signature_to_kotlin_in_scope("(TT;)TT;", &["T".to_string()]).is_some()
@@ -1102,6 +1318,21 @@ mod tests {
             vec!["T".to_string(), "U".to_string()]
         );
         assert!(class_signature_type_params("Ljava/lang/Object;").is_empty());
+    }
+
+    #[test]
+    fn class_signature_keeps_type_parameter_bounds() {
+        // #470: `class Box<T extends Number>` used to stub as `class Box<T>`.
+        assert_eq!(
+            class_signature_type_params_and_decls("<T:Ljava/lang/Number;>Ljava/lang/Object;"),
+            (
+                vec!["T".to_string()],
+                vec!["T : java.lang.Number".to_string()]
+            )
+        );
+        let parsed = parse_class_file(&test_support::bounded_class()).expect("valid class");
+        assert_eq!(parsed.type_params, vec!["T".to_string()]);
+        assert_eq!(parsed.type_param_decls, vec!["T : java.lang.Number".to_string()]);
     }
 
     #[test]

@@ -753,7 +753,7 @@ impl JarCacheHeader {
     }
 }
 
-const CACHE_FORMAT_VERSION: u32 = 36;
+const CACHE_FORMAT_VERSION: u32 = 37;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -2317,6 +2317,20 @@ fn finalize_classes_recording(
     let mut all_looked_up: FxHashSet<String> = FxHashSet::default();
     let value_classes = shared_value_classes.unwrap_or(value_class_underlyings);
 
+    // A member's generic `Signature` may reference type parameters declared by an
+    // enclosing class (`Outer<T>.Inner.get(): T`), so precompute the archive's
+    // `internal_name -> type parameter names` map once (#470).
+    let mut archive_type_params: FxHashMap<String, Vec<String>> = FxHashMap::default();
+    for (parsed, kt_meta) in &parsed_classes {
+        let tps = kt_meta
+            .as_ref()
+            .map(|m| m.type_params.clone())
+            .unwrap_or_else(|| parsed.type_params.clone());
+        if !tps.is_empty() {
+            archive_type_params.insert(parsed.internal_name.clone(), tps);
+        }
+    }
+
     for (parsed, kt_meta) in parsed_classes {
         // Per-class lookup log: if this class consults a value class the archive does not
         // declare, keep the parsed entry instead of its finalized form so the
@@ -2378,6 +2392,20 @@ fn finalize_classes_recording(
             Some(km) => km.type_params.clone(),
             None => parsed.type_params.clone(),
         };
+        // Extend the signature scope with the type parameters of every enclosing class
+        // on the `$` chain, outermost last (#470).
+        let mut type_param_scope = type_params.clone();
+        let mut enclosing = parsed.internal_name.as_str();
+        while let Some((outer, _)) = enclosing.rsplit_once('$') {
+            if let Some(outer_tps) = archive_type_params.get(outer) {
+                for tp in outer_tps {
+                    if !type_param_scope.contains(tp) {
+                        type_param_scope.push(tp.clone());
+                    }
+                }
+            }
+            enclosing = outer;
+        }
 
         let mut members = Vec::new();
 
@@ -2464,7 +2492,7 @@ fn finalize_classes_recording(
                 if let Some((sig_params, sig_ret)) = m
                     .signature
                     .as_deref()
-                    .and_then(|s| classfile::method_signature_to_kotlin_in_scope(s, &type_params))
+                    .and_then(|s| classfile::method_signature_to_kotlin_in_scope(s, &type_param_scope))
                 {
                     if sig_params.len() == params.len() {
                         params = sig_params;
@@ -2813,7 +2841,7 @@ fn finalize_classes_recording(
                 &f.descriptor,
                 f.signature.as_deref(),
                 kt_meta.is_none(),
-                &type_params,
+                &type_param_scope,
             );
             members.push(
                 BinaryMember::new(
@@ -2926,7 +2954,7 @@ fn finalize_classes_recording(
             type_param_decls: kt_meta
                 .as_ref()
                 .map(|m| m.type_param_decls.clone())
-                .unwrap_or_default(),
+                .unwrap_or_else(|| parsed.type_param_decls.clone()),
             typealiases,
             value_class_underlying: kt_meta
                 .as_ref()
@@ -8678,6 +8706,176 @@ mod source_and_stub_tests {
             "DefaultImpls must not be indexed as a nested type, got {:?}",
             classes.iter().map(|c| &c.fqn).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn generic_method_signature_uses_method_type_parameters() {
+        use std::io::{Cursor, Write};
+
+        // #470: `<T> T id(T)` declares T on the method itself; rejecting it fell back to
+        // the erased descriptor (`Any`).
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            zip.start_file(
+                "com/example/Generic.class",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&crate::classfile::test_support::generic_method_class())
+                .unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let classes = read_classes_from_zip(&mut archive);
+        let generic = classes
+            .iter()
+            .find(|c| c.fqn == "com.example.Generic")
+            .expect("Generic indexed");
+        let id = generic
+            .members
+            .iter()
+            .find(|m| &*m.name == "id")
+            .expect("id indexed");
+        assert_eq!(id.param_types()[0].as_ref(), "T");
+        assert_eq!(id.return_type.as_ref(), "T");
+    }
+
+    #[test]
+    fn member_signatures_see_enclosing_class_type_parameters() {
+        use std::io::{Cursor, Write};
+
+        // #470: `Outer<T>.Inner.get(): T` references T declared by the enclosing class,
+        // which is not in Inner's own class signature.
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            for (i, class) in crate::classfile::test_support::enclosing_type_param_classes()
+                .into_iter()
+                .enumerate()
+            {
+                let name = if i == 0 {
+                    "com/example/Outer.class"
+                } else {
+                    "com/example/Outer$Inner.class"
+                };
+                zip.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(&class).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let classes = read_classes_from_zip(&mut archive);
+        let inner = classes
+            .iter()
+            .find(|c| c.fqn == "com.example.Outer.Inner")
+            .expect("Inner indexed");
+        let get = inner
+            .members
+            .iter()
+            .find(|m| &*m.name == "get")
+            .expect("get indexed");
+        assert_eq!(get.return_type.as_ref(), "T");
+        let value = inner
+            .members
+            .iter()
+            .find(|m| &*m.name == "value")
+            .expect("value indexed");
+        assert_eq!(value.return_type.as_ref(), "T");
+    }
+
+    #[test]
+    fn synthetic_when_mappings_classes_are_not_indexed() {
+        use std::io::{Cursor, Write};
+
+        // #471: Kotlin `$WhenMappings` is public but ACC_SYNTHETIC and unreferenceable.
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            zip.start_file(
+                "com/example/Foo$WhenMappings.class",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&crate::classfile::test_support::synthetic_when_mappings_class())
+                .unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let classes = read_classes_from_zip(&mut archive);
+        assert!(
+            classes.iter().all(|c| !c.fqn.contains("WhenMappings")),
+            "synthetic when-mappings class must not be indexed: {:?}",
+            classes.iter().map(|c| &c.fqn).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn inner_class_constructor_drops_enclosing_instance_parameter() {
+        use std::io::{Cursor, Write};
+
+        // #471: the JVM <init> of a non-static inner class starts with the enclosing
+        // instance, which is not part of the source constructor.
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            zip.start_file(
+                "com/example/Outer$Inner.class",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&crate::classfile::test_support::inner_class_with_enclosing_ctor())
+                .unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let classes = read_classes_from_zip(&mut archive);
+        let inner = classes
+            .iter()
+            .find(|c| c.fqn == "com.example.Outer.Inner")
+            .expect("Inner indexed");
+        let ctor = inner
+            .ctor_params
+            .iter()
+            .find(|c| !c.is_empty())
+            .expect("constructor parameters indexed");
+        assert_eq!(ctor.len(), 1);
+        assert_eq!(ctor[0].ty, "Int");
+    }
+
+    #[test]
+    fn class_metadata_deprecation_reaches_binary_class() {
+        use std::io::{Cursor, Write};
+
+        // #471: `@Metadata` class annotations were decoded but never ORed into
+        // `BinaryClass::is_deprecated`.
+        let mut payload = Vec::new();
+        let mut annotation = Vec::new();
+        push_tag(&mut annotation, 1, 0);
+        push_varint(&mut annotation, 0);
+        push_len_delim(&mut payload, 25, &annotation);
+        let meta = raw_metadata(1, &payload, &["kotlin/Deprecated"]);
+        let class = class_with_metadata("com/example/LegacyMeta", &meta);
+
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            zip.start_file(
+                "com/example/LegacyMeta.class",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&class).unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let classes = read_classes_from_zip(&mut archive);
+        let legacy = classes
+            .iter()
+            .find(|c| c.fqn == "com.example.LegacyMeta")
+            .expect("LegacyMeta indexed");
+        assert!(legacy.is_deprecated);
     }
 
     #[test]
