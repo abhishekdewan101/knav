@@ -3686,6 +3686,7 @@ fn complete_member(
         recv_info = numeric_literal_receiver_type(&chain[0]).map(|t| (t, false));
     }
 
+    let receiver_inferred = recv_info.is_some();
     if let Some((rt, is_type_ref)) = recv_info {
         let static_only = is_type_ref && !is_callable_ref;
         collect_members_for_type(
@@ -3717,6 +3718,35 @@ fn complete_member(
             if matches_query(&cls.simple_name, prefix, &prefix_lower) {
                 out.push(make_binary_class_candidate(cls, 2, None));
             }
+        }
+    }
+
+    // 5. Receiver type unknown (`foo.bar` where `foo` is opaque: an untyped lambda parameter, a
+    // generic, an uncached JAR type, or a chained call result). Fall back to the name index so a
+    // workspace callable matching the typed prefix is still offered with an auto-import,
+    // ranked below every real member tier. Never run this when the receiver resolved: that
+    // would inject unrelated globals into a genuine member menu.
+    if !receiver_inferred && out.items.is_empty() {
+        let mut hits: Vec<DeclId> = Vec::new();
+        for_each_matching_decl(idx, prefix, &prefix_lower, |did| {
+            note_completion_index_visit(1);
+            let d = idx.decl(did);
+            if d.kind == DeclKind::Function && is_decl_visible_from(idx, file_id, enclosing, did) {
+                hits.push(did);
+            }
+        });
+        // Name-index postings are DeclId-sorted; keep that deterministic order.
+        hits.sort_unstable();
+        for did in hits {
+            let d = idx.decl(did);
+            let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
+            out.push(make_workspace_decl_candidate(
+                d,
+                6,
+                auto_imp,
+                is_callable_ref,
+                idx.file(file_id).summary.language,
+            ));
         }
     }
 }
@@ -9498,5 +9528,95 @@ mod scope_regression_tests {
         );
         let deltas: Vec<_> = items.iter().filter(|i| i.label == "delta").collect();
         assert_eq!(deltas.len(), 1, "delta duplicated: {deltas:?}");
+    }
+}
+
+#[cfg(test)]
+mod receiver_fallback_tests {
+    use super::*;
+    use knav_index::BuildOptions;
+
+    /// Build a project with `files` plus the `marked` caret file (caret written as `|`) and
+    /// return the completion candidates at the caret.
+    fn complete_items_in_files(
+        files: &[(&str, &str)],
+        caret_path: &str,
+        marked: &str,
+    ) -> Vec<CompletionCandidate> {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        for (rel_path, content) in files {
+            let path = root.join(rel_path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, content).unwrap();
+        }
+        let caret = marked.find('|').expect("caret marker");
+        let src = marked.replacen('|', "", 1);
+        let path = root.join(caret_path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let before = &src[..caret];
+        let line = before.matches('\n').count() as u32;
+        let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let col = (caret - line_start) as u32;
+        complete_at(&idx, fid, &src, line, col).items
+    }
+
+    fn labels(items: &[CompletionCandidate]) -> Vec<&str> {
+        items.iter().map(|i| i.label.as_str()).collect()
+    }
+
+    /// #515: `foo.bar` where `foo`'s type cannot be inferred must still offer a workspace
+    /// `bar()` from the name index, with an auto-import, instead of an empty menu.
+    #[test]
+    fn unknown_receiver_falls_back_to_name_index_with_auto_import() {
+        let items = complete_items_in_files(
+            &[(
+                "app/src/main/kotlin/com/other/Util.kt",
+                "package com.other\n\nfun qux(): Int = 1\n",
+            )],
+            "app/src/main/kotlin/com/app/Demo.kt",
+            "package com.app\n\nfun use() {\n    mystery { item ->\n        item.qux|\n    }\n}\n",
+        );
+        let qux = items
+            .iter()
+            .find(|i| i.label == "qux")
+            .unwrap_or_else(|| panic!("qux missing: {:?}", labels(&items)));
+        let auto = qux
+            .auto_import
+            .as_ref()
+            .unwrap_or_else(|| panic!("qux has no auto-import: {qux:?}"));
+        assert_eq!(auto.fqn, "com.other.qux");
+    }
+
+    /// #515: a receiver whose type IS known must not gain unrelated global names.
+    #[test]
+    fn known_receiver_does_not_get_name_index_fallback() {
+        let items = complete_items_in_files(
+            &[(
+                "app/src/main/kotlin/com/other/Util.kt",
+                "package com.other\n\nfun qux(): Int = 1\n",
+            )],
+            "app/src/main/kotlin/com/app/Demo.kt",
+            "package com.app\n\nclass Known { fun member(): Int = 1 }\n\nfun use(known: Known) {\n    known.qux|\n}\n",
+        );
+        assert!(
+            !items.iter().any(|i| i.label == "qux"),
+            "known receiver got a global fallback: {:?}",
+            labels(&items)
+        );
     }
 }
